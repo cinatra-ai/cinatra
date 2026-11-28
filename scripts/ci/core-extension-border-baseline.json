@@ -11,6 +11,7 @@
     "pack-step-kind-in-core",
     "pack-table-literal",
     "pack-type-id-in-core",
+    "registry-word-in-core",
     "single-package-declaration-reader",
     "skill-legacy-exception",
     "unbounded-port-member"
@@ -1069,6 +1070,21 @@
       "rule": "pack-type-id-in-core",
       "key": "src/lib/trigger-email-send-use-cases.ts::@cinatra-ai/email:body",
       "reason": "standing debt: the send use cases name pack-declared type ids to read the objects they assemble."
+    },
+    {
+      "rule": "registry-word-in-core",
+      "key": "src/lib/background-jobs-names.ts::blog-post-linkedin-draft-publish (blog, linkedin)",
+      "reason": "standing host job of the blog pipeline that publishes a draft to one vendor; stays until the job moves to the pack that owns the publishing (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core",
+      "key": "src/lib/background-jobs-names.ts::blog-post-wordpress-draft-creation (blog, wordpress)",
+      "reason": "standing host job of the blog pipeline that writes a draft to one vendor; stays until the job moves to the pack that owns the publishing (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core",
+      "key": "src/lib/background-jobs-names.ts::twenty-pointer-repair (twenty)",
+      "reason": "standing host job named for one CRM connector's vendor (the pointer repair after a CRM write); stays until it is renamed to a generic pointer repair (cinatra#4873)"
     },
     {
       "rule": "skill-legacy-exception",
