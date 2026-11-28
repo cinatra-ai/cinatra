@@ -8,6 +8,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -87,8 +88,40 @@ function makeRoot({ packs, pinned, list }) {
   writeJson(join(root, LOCKS[1]), { packages: rest.map(entry) });
   writeJson(join(root, "package.json"), { name: "fixture-root", cinatra: { devExtensions: Object.fromEntries(names.map((n) => [n, "https://example.invalid/x.git"])) } });
   writeFile(join(root, ".gitignore"), "extensions/\n");
-  if (list) writeJson(join(root, LIST_REL), list);
+  if (list) writeList(root, list);
   return root;
+}
+
+// The digest class (cinatra#4885, class 11) records, for the files the size
+// class records, the SHA-256 of each blob at the pinned commit. A fixture list
+// that records sizes and does not name the digest class gets the digests of
+// what its pins hold, read here from the git objects (an own key with the value
+// `undefined` keeps the class out of the written list).
+const DIGESTS = "nonContentFileDigests";
+const sha256 = (blob) => `sha256:${createHash("sha256").update(blob).digest("hex")}`;
+function pinnedDigests(root, sized) {
+  const shas = new Map(LOCKS.flatMap((f) => JSON.parse(readFileSync(join(root, f), "utf8")).packages.map((p) => [p.packageName, p.resolvedSha])));
+  const out = {};
+  for (const [name, e] of Object.entries(sized)) {
+    const dir = packDir(root, name.slice(name.indexOf("/") + 1));
+    const items = [];
+    for (const item of e.items) {
+      const rel = item.slice(0, item.lastIndexOf(": "));
+      let blob;
+      try {
+        blob = execFileSync("git", ["cat-file", "blob", `${shas.get(name)}:${rel}`], { cwd: dir, stdio: ["ignore", "pipe", "ignore"] });
+      } catch {
+        continue;
+      }
+      items.push(`${rel}: ${sha256(blob)}`);
+    }
+    if (items.length) out[name] = { count: items.length, items };
+  }
+  return out;
+}
+function writeList(root, list) {
+  const sized = list.nonContentFileLines;
+  writeJson(join(root, LIST_REL), sized && !Object.hasOwn(list, DIGESTS) ? { ...list, [DIGESTS]: pinnedDigests(root, sized) } : list);
 }
 
 const packs = () => ({
@@ -263,7 +296,7 @@ test("a malformed list is refused; parsed maps carry no prototype", () => {
   assert.throws(() => parseList(JSON.stringify({ ...recorded(), toolDeclarations: { [READ]: { count: 2, items: ["read"] } } })), /not \{ count, items \}/);
   const parsed = parseList(JSON.stringify({ ...recorded(), toolDeclarations: { __proto__: { count: 1, items: ["a"] }, constructor: { count: 1, items: ["b"] } } }));
   assert.equal(Object.getPrototypeOf(parsed.toolDeclarations), null);
-  assert.deepEqual(CLASSES, ["nonContentFiles", "toolDeclarations", "extensionToolSteps", "unreadableSteps", "uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines", "primitiveCopies"]);
+  assert.deepEqual(CLASSES, ["nonContentFiles", "toolDeclarations", "extensionToolSteps", "unreadableSteps", "uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines", "primitiveCopies", "nonContentFileDigests"]);
 });
 
 test("the agent rule mirrors the product's discovery: the paths its two readers test, at a pack root", () => {
@@ -522,7 +555,7 @@ test("live base guard: seeds once, an added item fails (a same-count substitutio
   withRoot({ packs: packs() }, (root) => {
     git(root, "init", "-q");
     const before = commitAll(root, "base without the gate");
-    writeJson(join(root, LIST_REL), recorded());
+    writeList(root, recorded());
     writeFile(join(root, "scripts", "audit", "agent-extension-code-gate.mjs"), "// the gate\n");
     const seed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: before });
     assert.equal(seed.status, 0, seed.out);
@@ -532,27 +565,27 @@ test("live base guard: seeds once, an added item fails (a same-count substitutio
     const pack = packDir(root, "read-agent");
     writeFile(join(pack, "src", "more.ts"), "export {};\n");
     repin(root, "read-agent", READ);
-    writeJson(join(root, LIST_REL), { ...recorded(), nonContentFiles: { [READ]: { count: 3, items: ["cinatra/tools/read.mjs", "src/more.ts", "test/helper.mjs"] } }, nonContentFileLines: { [READ]: oneLine("cinatra/tools/read.mjs", "src/more.ts") } });
+    writeList(root, { ...recorded(), nonContentFiles: { [READ]: { count: 3, items: ["cinatra/tools/read.mjs", "src/more.ts", "test/helper.mjs"] } }, nonContentFileLines: { [READ]: oneLine("cinatra/tools/read.mjs", "src/more.ts") } });
     const grew = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
     assert.equal(grew.status, 1);
     assert.match(grew.out, /GREW against the base[\s\S]*\[nonContentFiles\] @example-org\/read-agent: src\/more\.ts \(the base does not hold it\)/);
 
     rmSync(join(pack, "test"), { recursive: true });
     repin(root, "read-agent", READ);
-    writeJson(join(root, LIST_REL), { ...recorded(), nonContentFiles: { [READ]: { count: 2, items: ["cinatra/tools/read.mjs", "src/more.ts"] } }, nonContentFileLines: { [READ]: oneLine("cinatra/tools/read.mjs", "src/more.ts") } });
+    writeList(root, { ...recorded(), nonContentFiles: { [READ]: { count: 2, items: ["cinatra/tools/read.mjs", "src/more.ts"] } }, nonContentFileLines: { [READ]: oneLine("cinatra/tools/read.mjs", "src/more.ts") } });
     const swapped = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
     assert.equal(swapped.status, 1, swapped.out);
     assert.match(swapped.out, /GREW against the base[\s\S]*\[nonContentFiles\] @example-org\/read-agent: src\/more\.ts \(the base does not hold it\)/);
 
     rmSync(join(pack, "src"), { recursive: true });
     repin(root, "read-agent", READ);
-    writeJson(join(root, LIST_REL), { ...recorded(), nonContentFiles: { [READ]: { count: 1, items: ["cinatra/tools/read.mjs"] } }, nonContentFileLines: { [READ]: oneLine("cinatra/tools/read.mjs") } });
+    writeList(root, { ...recorded(), nonContentFiles: { [READ]: { count: 1, items: ["cinatra/tools/read.mjs"] } }, nonContentFileLines: { [READ]: oneLine("cinatra/tools/read.mjs") } });
     const shrank = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
     assert.equal(shrank.status, 0, shrank.out);
 
     rmSync(join(root, LIST_REL));
     const noList = commitAll(root, "list deleted");
-    writeJson(join(root, LIST_REL), { ...recorded(), nonContentFiles: { [READ]: { count: 1, items: ["cinatra/tools/read.mjs"] } }, nonContentFileLines: { [READ]: oneLine("cinatra/tools/read.mjs") } });
+    writeList(root, { ...recorded(), nonContentFiles: { [READ]: { count: 1, items: ["cinatra/tools/read.mjs"] } }, nonContentFileLines: { [READ]: oneLine("cinatra/tools/read.mjs") } });
     const reseed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: noList });
     assert.equal(reseed.status, 1, reseed.out);
     assert.match(reseed.out, /cannot be compared with the base/);
@@ -660,7 +693,7 @@ test("live base guard: a base list without the uiDependencies class seeds it onc
     writeFile(join(root, "scripts", "audit", "agent-extension-code-gate.mjs"), "// the gate\n");
     git(root, "init", "-q");
     const before = commitAll(root, "base with a list of four classes");
-    writeJson(join(root, LIST_REL), roleRecorded());
+    writeList(root, roleRecorded());
     const seed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: before });
     assert.equal(seed.status, 0, seed.out);
     const seeded = commitAll(root, "seed the class");
@@ -669,14 +702,14 @@ test("live base guard: a base list without the uiDependencies class seeds it onc
     const pkg = JSON.parse(readFileSync(join(pack, "package.json"), "utf8"));
     writeJson(join(pack, "package.json"), { ...pkg, peerDependencies: { react: "^19.0.0", "react-dom": "^19.0.0" } });
     repin(root, "pick-skill", SKILL);
-    writeJson(join(root, LIST_REL), { ...roleRecorded(), uiDependencies: { ...roleRecorded().uiDependencies, [SKILL]: { count: 2, items: ["peerDependencies: react", "peerDependencies: react-dom"] } } });
+    writeList(root, { ...roleRecorded(), uiDependencies: { ...roleRecorded().uiDependencies, [SKILL]: { count: 2, items: ["peerDependencies: react", "peerDependencies: react-dom"] } } });
     const grew = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
     assert.equal(grew.status, 1, grew.out);
     assert.match(grew.out, /GREW against the base[\s\S]*\[uiDependencies\] @example-org\/pick-skill: peerDependencies: react-dom \(the base does not hold it\)/);
 
     writeJson(join(pack, "package.json"), pkg);
     repin(root, "pick-skill", SKILL);
-    writeJson(join(root, LIST_REL), recorded());
+    writeList(root, recorded());
     const removed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
     assert.equal(removed.status, 1, removed.out);
     assert.match(removed.out, /\[uiDependencies\] the class is removed/);
@@ -766,7 +799,7 @@ test("the renderer rule: an entry counts by its component key, in an array of pl
   // The logic names no package: no key of the list appears in the gate's source.
   const source = readFileSync(GATE_SCRIPT, "utf8");
   for (const key of Object.keys(JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8")).rendererComponents ?? {})) assert.ok(!source.includes(key), key);
-  assert.deepEqual(CLASSES.at(-5), "rendererComponents");
+  assert.deepEqual(CLASSES.at(-6), "rendererComponents");
   assert.ok(gate.LATER_CLASSES.has("rendererComponents"));
 });
 
@@ -817,7 +850,7 @@ test("live base guard: a base list without the rendererComponents class seeds it
     writeFile(join(root, "scripts", "audit", "agent-extension-code-gate.mjs"), "// the gate\n");
     git(root, "init", "-q");
     const before = commitAll(root, "base with a list of four classes");
-    writeJson(join(root, LIST_REL), rendererRecorded());
+    writeList(root, rendererRecorded());
     const seed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: before });
     assert.equal(seed.status, 0, seed.out);
     const seeded = commitAll(root, "seed the class");
@@ -827,14 +860,14 @@ test("live base guard: a base list without the rendererComponents class seeds it
     writeJson(join(pack, "package.json"), { ...pkg, cinatra: { ...pkg.cinatra, fieldRenderers: [...pkg.cinatra.fieldRenderers, withComponent(`${SKILL}:more`)] } });
     repin(root, "pick-skill", SKILL);
     const skillItems = { count: 2, items: [`fieldRenderers: ${SKILL}:more`, `fieldRenderers: ${SKILL}:shape`] };
-    writeJson(join(root, LIST_REL), { ...rendererRecorded(), rendererComponents: { ...rendererRecorded().rendererComponents, [SKILL]: skillItems }, hitlDeclarations: { ...rendererRecorded().hitlDeclarations, [SKILL]: skillItems } });
+    writeList(root, { ...rendererRecorded(), rendererComponents: { ...rendererRecorded().rendererComponents, [SKILL]: skillItems }, hitlDeclarations: { ...rendererRecorded().hitlDeclarations, [SKILL]: skillItems } });
     const grew = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
     assert.equal(grew.status, 1, grew.out);
     assert.match(grew.out, /GREW against the base[\s\S]*\[rendererComponents\] @example-org\/pick-skill: fieldRenderers: @example-org\/pick-skill:more \(the base does not hold it\)/);
 
     writeJson(join(pack, "package.json"), pkg);
     repin(root, "pick-skill", SKILL);
-    writeJson(join(root, LIST_REL), recorded());
+    writeList(root, recorded());
     const removed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
     assert.equal(removed.status, 1, removed.out);
     assert.match(removed.out, /\[rendererComponents\] the class is removed/);
@@ -922,7 +955,7 @@ test("the HITL rule: a skill, workflow or connector that is no agent declares no
   // The logic names no package: no key of the list appears in the gate's source.
   const source = readFileSync(GATE_SCRIPT, "utf8");
   for (const key of Object.keys(JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8")).hitlDeclarations ?? {})) assert.ok(!source.includes(key), key);
-  assert.deepEqual(CLASSES.at(-4), "hitlDeclarations");
+  assert.deepEqual(CLASSES.at(-5), "hitlDeclarations");
   assert.ok(gate.LATER_CLASSES.has("hitlDeclarations"));
 });
 
@@ -998,7 +1031,7 @@ test("live base guard: a base list without the hitlDeclarations class seeds it o
     writeFile(join(root, "scripts", "audit", "agent-extension-code-gate.mjs"), "// the gate\n");
     git(root, "init", "-q");
     const before = commitAll(root, "base with a list of four classes");
-    writeJson(join(root, LIST_REL), hitlRecorded());
+    writeList(root, hitlRecorded());
     const seed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: before });
     assert.equal(seed.status, 0, seed.out);
     const seeded = commitAll(root, "seed the classes");
@@ -1008,7 +1041,7 @@ test("live base guard: a base list without the hitlDeclarations class seeds it o
     writeJson(join(pack, "package.json"), { ...pkg, cinatra: { ...pkg.cinatra, fieldRenderers: [...pkg.cinatra.fieldRenderers, renderer(`${CONNECTOR}:more`)] } });
     repin(root, "mail-connector", CONNECTOR);
     const held = hitlRecorded().hitlDeclarations;
-    writeJson(join(root, LIST_REL), { ...hitlRecorded(), hitlDeclarations: { ...held, [CONNECTOR]: { count: 3, items: [`fieldRenderers: ${CONNECTOR}:more`, ...held[CONNECTOR].items] } } });
+    writeList(root, { ...hitlRecorded(), hitlDeclarations: { ...held, [CONNECTOR]: { count: 3, items: [`fieldRenderers: ${CONNECTOR}:more`, ...held[CONNECTOR].items] } } });
     const grew = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
     assert.equal(grew.status, 1, grew.out);
     assert.match(grew.out, /GREW against the base[\s\S]*\[hitlDeclarations\] @example-org\/mail-connector: fieldRenderers: @example-org\/mail-connector:more \(the base does not hold it\)/);
@@ -1016,7 +1049,7 @@ test("live base guard: a base list without the hitlDeclarations class seeds it o
     writeJson(join(pack, "package.json"), pkg);
     repin(root, "mail-connector", CONNECTOR);
     const { hitlDeclarations: _dropped, ...withoutClass } = hitlRecorded();
-    writeJson(join(root, LIST_REL), withoutClass);
+    writeList(root, withoutClass);
     const removed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
     assert.equal(removed.status, 1, removed.out);
     assert.match(removed.out, /\[hitlDeclarations\] the class is removed/);
@@ -1103,7 +1136,7 @@ test("the screen-file rule: a .tsx or .jsx file is an item unless the check's ow
   // The logic names no package: no key of the list appears in the gate's source.
   const source = readFileSync(GATE_SCRIPT, "utf8");
   for (const key of Object.keys(JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8")).jsxFiles ?? {})) assert.ok(!source.includes(key), key);
-  assert.deepEqual(CLASSES.at(-3), "jsxFiles");
+  assert.deepEqual(CLASSES.at(-4), "jsxFiles");
   assert.ok(gate.LATER_CLASSES.has("jsxFiles"));
 });
 
@@ -1198,7 +1231,7 @@ test("live: a role pack with a tracked tools/preview.tsx is reported for that fi
       assert.match(res.out, /\[jsxFiles\] items the list does not hold[^\n]*\n  \+ @example-org\/kept-skill: tools\/preview\.tsx\n\[agent-extension-code\] Fix:/, what);
       assert.doesNotMatch(res.out, /preview\.test\.tsx/, what);
       // Recorded, it passes: the test file is not an item, so the list holds the one file.
-      writeJson(join(root, LIST_REL), listOf({ [KEPT_SKILL]: { count: 1, items: ["tools/preview.tsx"] } }));
+      writeList(root, listOf({ [KEPT_SKILL]: { count: 1, items: ["tools/preview.tsx"] } }));
       const ok = runGate(root);
       assert.equal(ok.status, 0, `${what}\n${ok.out}`);
       assert.match(ok.out, /1 jsxFiles in 1 key\(s\)/, what);
@@ -1221,7 +1254,7 @@ test("live base guard: a base list without the jsxFiles class seeds it once; the
     writeFile(join(root, "scripts", "audit", "agent-extension-code-gate.mjs"), "// the gate\n");
     git(root, "init", "-q");
     const before = commitAll(root, "base with a list of seven classes");
-    writeJson(join(root, LIST_REL), jsxRecorded());
+    writeList(root, jsxRecorded());
     const seed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: before });
     assert.equal(seed.status, 0, seed.out);
     assert.match(seed.out, JSX_SUMMARY);
@@ -1230,14 +1263,14 @@ test("live base guard: a base list without the jsxFiles class seeds it once; the
     const pack = packDir(root, "pick-skill");
     writeFile(join(pack, "src/more.tsx"), SCREEN);
     repin(root, "pick-skill", SKILL);
-    writeJson(join(root, LIST_REL), { ...jsxRecorded(), jsxFiles: { ...jsxRecorded().jsxFiles, [SKILL]: { count: 3, items: ["scripts/preview.tsx", "src/more.tsx", "src/panel.tsx"] } } });
+    writeList(root, { ...jsxRecorded(), jsxFiles: { ...jsxRecorded().jsxFiles, [SKILL]: { count: 3, items: ["scripts/preview.tsx", "src/more.tsx", "src/panel.tsx"] } } });
     const grew = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
     assert.equal(grew.status, 1, grew.out);
     assert.match(grew.out, /GREW against the base[\s\S]*\[jsxFiles\] @example-org\/pick-skill: src\/more\.tsx \(the base does not hold it\)/);
 
     rmSync(join(pack, "src/more.tsx"));
     repin(root, "pick-skill", SKILL);
-    writeJson(join(root, LIST_REL), jsxWithoutClass());
+    writeList(root, jsxWithoutClass());
     const removed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
     assert.equal(removed.status, 1, removed.out);
     assert.match(removed.out, /\[jsxFiles\] the class is removed/);
@@ -1322,9 +1355,9 @@ test("the size rule counts lines the plain way: one per newline, one more for a 
   for (const rel of ["cinatra/tools/a.mjs", "src/a.ts", "src/deep/b.ts", "cinatra/x"]) assert.equal(gate.isSizeBound(rel), true, rel);
   for (const rel of ["a.mjs", "cinatra", "src", "cinatra.mjs", "src.mjs", "src2/a.ts", "Src/a.ts", "scripts/src/a.mjs", "lib/cinatra/a.mjs", "tests/a.mjs", "test/a.mjs", "vitest.config.ts", "/src/a.ts", ""]) assert.equal(gate.isSizeBound(rel), false, rel);
 
-  // The class is the last but one, later than the list was seeded, and the logic names no package.
+  // The class is the third from last, later than the list was seeded, and the logic names no package.
   assert.equal(gate.LINES_CLASS, LINES);
-  assert.deepEqual(CLASSES.at(-2), LINES);
+  assert.deepEqual(CLASSES.at(-3), LINES);
   assert.ok(gate.LATER_CLASSES.has(LINES));
   const source = readFileSync(GATE_SCRIPT, "utf8");
   const listed = JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8"));
@@ -1376,8 +1409,13 @@ test("live: a recorded program file of an agent under cinatra/ or src/ may not g
     assert.equal(grown.status, 1, grown.out);
     assert.match(grown.out, /\[nonContentFileLines\] items the list does not hold \([^\n]*\):\n {2}\+ @example-org\/read-agent: cinatra\/tools\/read\.mjs: 4 lines, recorded 3\n/);
     assert.doesNotMatch(grown.out, /\[nonContentFiles\]/);
-    // A same-length change is not seen (a stated limit): the count is the only thing read.
+    // A same-length change passes this class (the count is the only thing it reads); the digest class names it.
     setLines(root, READ_JS, "x\ny\nz\n");
+    const same = runGate(root);
+    assert.equal(same.status, 1, same.out);
+    assert.doesNotMatch(same.out, /\[nonContentFileLines\]/);
+    assert.match(same.out, /\[nonContentFileDigests\] items the list does not hold[^\n]*\n {2}\+ @example-org\/read-agent: cinatra\/tools\/read\.mjs: the content changed: /);
+    assert.equal(runGate(root, ["--accept-digests", "the pin rewrites the reader body with three new lines"]).status, 0);
     assert.equal(runGate(root).status, 0);
 
     // The writer refuses a larger count against the list it rewrites; the list is unchanged.
@@ -1385,15 +1423,15 @@ test("live: a recorded program file of an agent under cinatra/ or src/ may not g
     const before = readFileSync(join(root, LIST_REL), "utf8");
     const refused = runGate(root, ["--write-baseline"]);
     assert.equal(refused.status, 1, refused.out);
-    assert.match(refused.out, /REFUSING --write-baseline[^\n]*\n {2}\+ \[nonContentFileLines\] @example-org\/read-agent: cinatra\/tools\/read\.mjs: 5 lines \(the base records 3\)/);
+    assert.match(refused.out, /REFUSING --write-baseline[^\n]*\n(?: {2}\+ [^\n]*\n)* {2}\+ \[nonContentFileLines\] @example-org\/read-agent: cinatra\/tools\/read\.mjs: 5 lines \(the base records 3\)/);
     assert.equal(readFileSync(join(root, LIST_REL), "utf8"), before);
 
-    // Fewer lines: stale, and the list is rewritten smaller by the writer, then clean.
+    // Fewer lines: stale, and the list is rewritten smaller by the writer (the changed digest accepted with it), then clean.
     setLines(root, READ_JS, rows(2));
     const shrunk = runGate(root);
     assert.equal(shrunk.status, 1, shrunk.out);
     assert.match(shrunk.out, /\[nonContentFileLines\] recorded items that are gone[^\n]*\n {2}- @example-org\/read-agent: cinatra\/tools\/read\.mjs: 3 lines recorded, now 2\n/);
-    assert.equal(runGate(root, ["--write-baseline"]).status, 0);
+    assert.equal(runGate(root, ["--accept-digests", "the pin drops one row from the reader on its way out"]).status, 0);
     assert.deepEqual(JSON.parse(readFileSync(join(root, LIST_REL), "utf8"))[LINES][READ].items, [`${READ_JS}: 2`, `${LIB_TS}: 2`]);
     assert.equal(runGate(root).status, 0);
 
@@ -1449,7 +1487,7 @@ test("live: a class 1 file at the pack root, under scripts/, test/, tests/ or a 
     repin(root, "read-agent", READ);
     const bound = runGate(root);
     assert.equal(bound.status, 1, bound.out);
-    assert.match(bound.out, /^\[agent-extension-code\] FAIL — \[nonContentFileLines\] items the list does not hold[^\n]*\n {2}\+ @example-org\/read-agent: cinatra\/tools\/read\.mjs: 30 lines, recorded 3\n {2}\+ @example-org\/read-agent: src\/lib\.ts: 40 lines, recorded 2\n\[agent-extension-code\] Fix:/m);
+    assert.match(bound.out, /^\[agent-extension-code\] FAIL — \[nonContentFileLines\] items the list does not hold[^\n]*\n {2}\+ @example-org\/read-agent: cinatra\/tools\/read\.mjs: 30 lines, recorded 3\n {2}\+ @example-org\/read-agent: src\/lib\.ts: 40 lines, recorded 2\n\[agent-extension-code\] FAIL — \[nonContentFileDigests\]/m);
     assert.doesNotMatch(own(bound.out), /extension-kind-gate|vitest|helper|build\.mjs|cinatra\.mjs|src\.mjs|src2|deep\.mjs|y\.mjs/);
   });
 });
@@ -1515,8 +1553,8 @@ test("live base guard: a base list without the size class seeds it once; then a 
     // Without the class the list holds no count: every sized file fails (it is new to the list); the tooling files are not sized.
     const unseeded = runGate(root);
     assert.equal(unseeded.status, 1, unseeded.out);
-    assert.match(unseeded.out, /\[nonContentFileLines\] items the list does not hold[^\n]*\n {2}\+ @example-org\/read-agent: cinatra\/tools\/read\.mjs: 3 lines, no recorded count\n {2}\+ @example-org\/read-agent: src\/lib\.ts: 2 lines, no recorded count\n\[agent-extension-code\] Fix:/);
-    writeJson(join(root, LIST_REL), sizeRecorded());
+    assert.match(unseeded.out, /\[nonContentFileLines\] items the list does not hold[^\n]*\n {2}\+ @example-org\/read-agent: cinatra\/tools\/read\.mjs: 3 lines, no recorded count\n {2}\+ @example-org\/read-agent: src\/lib\.ts: 2 lines, no recorded count\n\[agent-extension-code\] FAIL — \[nonContentFileDigests\]/);
+    writeList(root, sizeRecorded());
     const seed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: before });
     assert.equal(seed.status, 0, seed.out);
     assert.match(seed.out, /2 nonContentFileLines in 1 key\(s\)/);
@@ -1524,7 +1562,7 @@ test("live base guard: a base list without the size class seeds it once; then a 
 
     // Above the base's count: the list records it, the base guard refuses it.
     setLines(root, READ_JS, rows(4));
-    writeJson(join(root, LIST_REL), sizeList({ [READ_JS]: 4, [LIB_TS]: 2 }));
+    writeList(root, sizeList({ [READ_JS]: 4, [LIB_TS]: 2 }));
     const grew = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
     assert.equal(grew.status, 1, grew.out);
     assert.match(grew.out, /GREW against the base[\s\S]*\[nonContentFileLines\] @example-org\/read-agent: cinatra\/tools\/read\.mjs: 4 lines \(the base records 3\)/);
@@ -1533,20 +1571,20 @@ test("live base guard: a base list without the size class seeds it once; then a 
     setLines(root, READ_JS, READ_TEXT);
     writeFile(join(packOf(root), "src/more.ts"), "export {};\n");
     repin(root, "read-agent", READ);
-    writeJson(join(root, LIST_REL), sizeList({ [READ_JS]: 3, [LIB_TS]: 2, "src/more.ts": 1 }));
+    writeList(root, sizeList({ [READ_JS]: 3, [LIB_TS]: 2, "src/more.ts": 1 }));
     const added = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
     assert.equal(added.status, 1, added.out);
     assert.match(added.out, /GREW against the base[\s\S]*\[nonContentFileLines\] @example-org\/read-agent: src\/more\.ts \(the base does not hold it\)/);
 
-    // A smaller count passes, once the list is written smaller.
+    // A smaller count passes, once the list is written smaller (the changed digest with its reason, class 11).
     rmSync(join(packOf(root), "src"), { recursive: true });
     setLines(root, READ_JS, rows(2));
-    writeJson(join(root, LIST_REL), sizeList({ [READ_JS]: 2 }));
+    writeList(root, { ...sizeList({ [READ_JS]: 2 }), [DIGESTS]: { [READ]: { count: 1, items: [`${READ_JS}: ${sha256(Buffer.from(rows(2)))}`], reasons: { [READ_JS]: "the pin drops one row from the reader on its way out" } } } });
     const shrank = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
     assert.equal(shrank.status, 0, shrank.out);
 
     // A removed class fails.
-    writeJson(join(root, LIST_REL), withoutClass(sizeList({ [READ_JS]: 2 })));
+    writeList(root, withoutClass(sizeList({ [READ_JS]: 2 })));
     const removed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
     assert.equal(removed.status, 1, removed.out);
     assert.match(removed.out, /\[nonContentFileLines\] the class is removed/);
@@ -1650,8 +1688,8 @@ test("the primitive-copy rule: a path counts when its first three segments are e
   assert.equal(gate.primitiveCopyItems.length, 1);
   assert.deepEqual(gate.primitiveCopyItems(plain(`${UI}/a.json`, "tools/b.json"), { files: ["tools"] }), [`${UI}/a.json`]);
 
-  // The class is the last one, later than the list was seeded; the logic names no package; the real list carries the class.
-  assert.deepEqual(CLASSES.at(-1), PRIMITIVES);
+  // The class is the last but one, later than the list was seeded; the logic names no package; the real list carries the class.
+  assert.deepEqual(CLASSES.at(-2), PRIMITIVES);
   assert.ok(gate.LATER_CLASSES.has(PRIMITIVES));
   const source = readFileSync(GATE_SCRIPT, "utf8");
   const listed = JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8"));
@@ -1667,7 +1705,7 @@ test("live: a file under src/components/ui/ of an agent, skill or workflow pack 
     assert.match(res.out, /\[nonContentFiles\] items the list does not hold[^\n]*\n(?:  [+-] [^\n]*\n)*  \+ @example-org\/read-agent: src\/components\/ui\/label\.tsx\n/);
     assert.match(res.out, /\[jsxFiles\] items the list does not hold[^\n]*\n(?:  [+-] [^\n]*\n)*  \+ @example-org\/read-agent: src\/components\/ui\/label\.tsx\n/);
     const own = res.out.slice(res.out.indexOf("[primitiveCopies]"));
-    assert.match(own, /^\[primitiveCopies\] items the list does not hold \(an agent, skill or workflow extension tracks no file under src\/components\/ui\/\):\n  \+ @example-org\/kept-skill: src\/components\/ui\/x\.json\n  \+ @example-org\/oas-connector: src\/components\/ui\/switch\.json\n  \+ @example-org\/pick-skill: src\/components\/ui\/panel\.css\n  \+ @example-org\/pick-skill: src\/components\/ui\/panel\.tsx\n  \+ @example-org\/post-workflow: src\/components\/ui\/styles\.json\n  \+ @example-org\/read-agent: src\/components\/ui\/deep\/er\/tokens\.json\n  \+ @example-org\/read-agent: src\/components\/ui\/icons\/check\.svg\n  \+ @example-org\/read-agent: src\/components\/ui\/label\.tsx\n\[agent-extension-code\] Fix:/);
+    assert.match(own, /^\[primitiveCopies\] items the list does not hold \(an agent, skill or workflow extension tracks no file under src\/components\/ui\/\):\n  \+ @example-org\/kept-skill: src\/components\/ui\/x\.json\n  \+ @example-org\/oas-connector: src\/components\/ui\/switch\.json\n  \+ @example-org\/pick-skill: src\/components\/ui\/panel\.css\n  \+ @example-org\/pick-skill: src\/components\/ui\/panel\.tsx\n  \+ @example-org\/post-workflow: src\/components\/ui\/styles\.json\n  \+ @example-org\/read-agent: src\/components\/ui\/deep\/er\/tokens\.json\n  \+ @example-org\/read-agent: src\/components\/ui\/icons\/check\.svg\n  \+ @example-org\/read-agent: src\/components\/ui\/label\.tsx\n\[agent-extension-code\] FAIL — \[nonContentFileDigests\]/);
     assert.doesNotMatch(own, /note-artifact|mail-connector|label\.test|tokens\.spec|panel\.test|theme\.json|lib\/components|card\.json|button\.tsx/);
     const report = runGate(root, ["--report"]).out;
     assert.match(report, PRIM_SUMMARY);
@@ -1763,7 +1801,7 @@ test("live: a skill pack with a tracked src/components/ui/ file is reported for 
       assert.match(res.out, /\[primitiveCopies\] items the list does not hold[^\n]*\n  \+ @example-org\/kept-skill: src\/components\/ui\/x\.json\n\[agent-extension-code\] Fix:/, what);
       assert.doesNotMatch(res.out, /x\.test\.json/, what);
       // Recorded, it passes: the test file is not an item, so the list holds the one file.
-      writeJson(join(root, LIST_REL), listOf({ [KEPT_SKILL]: { count: 1, items: [`${UI}/x.json`] } }));
+      writeList(root, listOf({ [KEPT_SKILL]: { count: 1, items: [`${UI}/x.json`] } }));
       const ok = runGate(root);
       assert.equal(ok.status, 0, `${what}\n${ok.out}`);
       assert.match(ok.out, /1 primitiveCopies in 1 key\(s\)/, what);
@@ -1788,7 +1826,7 @@ test("live base guard: a base list without the primitiveCopies class seeds it on
     writeFile(join(root, "scripts", "audit", "agent-extension-code-gate.mjs"), "// the gate\n");
     git(root, "init", "-q");
     const before = commitAll(root, "base with a list of nine classes");
-    writeJson(join(root, LIST_REL), primRecorded());
+    writeList(root, primRecorded());
     const seed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: before });
     assert.equal(seed.status, 0, seed.out);
     assert.match(seed.out, PRIM_SUMMARY);
@@ -1799,17 +1837,220 @@ test("live base guard: a base list without the primitiveCopies class seeds it on
     repin(root, "pick-skill", SKILL);
     const grown = primRecorded();
     grown[PRIMITIVES][SKILL] = { count: 3, items: [`${UI}/more.json`, `${UI}/panel.css`, `${UI}/panel.tsx`] };
-    writeJson(join(root, LIST_REL), grown);
+    writeList(root, grown);
     const grew = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
     assert.equal(grew.status, 1, grew.out);
     assert.match(grew.out, /GREW against the base[\s\S]*\[primitiveCopies\] @example-org\/pick-skill: src\/components\/ui\/more\.json \(the base does not hold it\)/);
 
     rmSync(join(pack, `${UI}/more.json`));
     repin(root, "pick-skill", SKILL);
-    writeJson(join(root, LIST_REL), withoutPrimitives());
+    writeList(root, withoutPrimitives());
     const removed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
     assert.equal(removed.status, 1, removed.out);
     assert.match(removed.out, /\[primitiveCopies\] the class is removed/);
+  });
+});
+
+// The digest rule (cinatra#4885, class 11, `nonContentFileDigests`): for the
+// files the size class records, the SHA-256 of each blob at the pinned commit,
+// as the item `<file>: sha256:<hex>`. A changed digest fails until it is
+// accepted on purpose with a reason (`--accept-digests "<reason>"`), recorded
+// under the entry's `reasons`; the list of files only shrinks. Read through the
+// module namespace so this file still loads where the gate has no such export.
+const WHY = "the pin rewrites the reader body with the same line count";
+const WHY2 = "a later pin edits the reader again while keeping its size";
+const digestEntry = (rels, reasons) => ({ count: rels.length, items: rels.map(([rel, text]) => `${rel}: ${sha256(Buffer.from(text, "utf8"))}`), ...(reasons ? { reasons } : {}) });
+const listedDigests = (root) => JSON.parse(readFileSync(join(root, LIST_REL), "utf8"))[DIGESTS];
+
+test("the digest rule: an item is `<file>: sha256:<hex>` of the blob's bytes; the class is the last one, later than the list was seeded; the real list digests exactly the files it sizes and names no package in the logic", () => {
+  for (const name of ["digestOf", "digestItem", "parseDigestItem", "digestDiffWithList", "sizedFileItems"]) assert.equal(typeof gate[name], "function", `the gate has no ${name}`);
+  assert.equal(gate.DIGEST_CLASS, DIGESTS);
+  const blob = Buffer.from("export {};\n", "utf8");
+  assert.equal(gate.digestOf(blob), sha256(blob));
+  assert.match(gate.digestOf(Buffer.alloc(0)), /^sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855$/);
+  assert.equal(gate.digestItem("src/a.ts", blob), `src/a.ts: ${sha256(blob)}`);
+  const hex = "a".repeat(64);
+  assert.deepEqual(gate.parseDigestItem(`src/a.ts: sha256:${hex}`), { rel: "src/a.ts", digest: `sha256:${hex}` });
+  assert.deepEqual(gate.parseDigestItem(`odd: name.ts: sha256:${hex}`), { rel: "odd: name.ts", digest: `sha256:${hex}` });
+  for (const bad of ["src/a.ts", `src/a.ts: ${hex}`, `src/a.ts: sha256:${hex.slice(1)}`, `src/a.ts: sha256:${"A".repeat(64)}`, `src/a.ts: sha1:${hex}`, `: sha256:${hex}`, "src/a.ts: 3"]) assert.equal(gate.parseDigestItem(bad), null, bad);
+
+  assert.deepEqual(CLASSES.at(-1), DIGESTS);
+  assert.ok(gate.LATER_CLASSES.has(DIGESTS));
+  const source = readFileSync(GATE_SCRIPT, "utf8");
+  const listed = JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8"));
+  assert.ok(Object.hasOwn(listed, DIGESTS), "the real list does not carry the class");
+  const filesOf = (entry, parse) => entry.items.map((i) => parse(i).rel).sort();
+  assert.deepEqual(Object.keys(listed[DIGESTS]).sort(), Object.keys(listed[LINES]).sort());
+  for (const key of Object.keys(listed[DIGESTS])) {
+    assert.deepEqual(filesOf(listed[DIGESTS][key], gate.parseDigestItem), filesOf(listed[LINES][key], gate.parseLineItem), key);
+    assert.ok(!source.includes(key), key);
+  }
+});
+
+test("the digest class compares per file: another digest or no record is fresh, a gone file is stale; against the base a new file, a removed class and a changed digest without a new reason grow; a list item and a reason are checked", () => {
+  const [a1, a2, b1] = [sha256(Buffer.from("a1")), sha256(Buffer.from("a2")), sha256(Buffer.from("b1"))];
+  const entry = (items, reasons) => ({ count: items.length, items, ...(reasons ? { reasons } : {}) });
+  assert.deepEqual(gate.digestDiffWithList({ K: entry([`a: ${a2}`, `c: ${b1}`]) }, { K: entry([`a: ${a1}`, `b: ${b1}`]) }), {
+    fresh: [`K: a: the content changed: ${a2}, recorded ${a1}`, `K: c: ${b1}, no recorded digest`],
+    stale: ["K: b: digest recorded, the file is gone"],
+  });
+  assert.deepEqual(gate.digestDiffWithList({ K: entry([`a: ${a1}`]) }, { K: entry([`a: ${a1}`], { a: WHY }) }), { fresh: [], stale: [] });
+  const empty = Object.fromEntries(CLASSES.map((c) => [c, {}]));
+  assert.deepEqual(diffWithList({ ...empty, [DIGESTS]: { K: entry([`a: ${a2}`]) } }, { ...empty, [DIGESTS]: { K: entry([`a: ${a1}`]) } })[DIGESTS].fresh, [`K: a: the content changed: ${a2}, recorded ${a1}`]);
+
+  const base = { [DIGESTS]: { K: entry([`a: ${a1}`, `b: ${b1}`]) } };
+  assert.deepEqual(listGrowth(base, { [DIGESTS]: { K: entry([`a: ${a1}`]) } }), []);
+  assert.deepEqual(listGrowth(base, { [DIGESTS]: { K: entry([`a: ${a1}`, `b: ${b1}`, `c: ${b1}`]) } }), [`[${DIGESTS}] K: c (the base does not hold it)`]);
+  assert.deepEqual(listGrowth(base, {}), [`[${DIGESTS}] the class is removed (a class is never removed)`]);
+  assert.deepEqual(listGrowth({ nonContentFiles: {} }, { nonContentFiles: {}, [DIGESTS]: { K: entry([`a: ${a1}`]) } }), []);
+  const changed = `[${DIGESTS}] K: a: the digest changed (${a2}, the base records ${a1}) without a new reason (accept it with --accept-digests "<reason>")`;
+  assert.deepEqual(listGrowth(base, { [DIGESTS]: { K: entry([`a: ${a2}`]) } }), [changed]);
+  assert.deepEqual(listGrowth(base, { [DIGESTS]: { K: entry([`a: ${a2}`], { a: WHY }) } }), []);
+  const reasoned = { [DIGESTS]: { K: entry([`a: ${a1}`], { a: WHY }) } };
+  assert.deepEqual(listGrowth(reasoned, { [DIGESTS]: { K: entry([`a: ${a2}`], { a: WHY }) } }), [changed]);
+  assert.deepEqual(listGrowth(reasoned, { [DIGESTS]: { K: entry([`a: ${a2}`], { a: WHY2 }) } }), []);
+  assert.deepEqual(listGrowth(reasoned, { [DIGESTS]: { K: entry([`a: ${a2}`]) } }), [changed]);
+
+  const whole = (extra) => JSON.stringify({ ...Object.fromEntries(CLASSES.filter((c) => !gate.LATER_CLASSES.has(c)).map((c) => [c, {}])), ...extra });
+  const parsed = parseList(whole({ [DIGESTS]: { K: entry([`a: ${a1}`], { a: WHY }) } }))[DIGESTS].K;
+  assert.deepEqual([parsed.items, { ...parsed.reasons }], [[`a: ${a1}`], { a: WHY }]);
+  assert.equal(Object.getPrototypeOf(parsed.reasons), null);
+  assert.throws(() => parseList(whole({ [DIGESTS]: { K: entry(["a: 3"]) } })), /nonContentFileDigests\.K holds an item that is not "<file>: sha256:<hex>"/);
+  assert.throws(() => parseList(whole({ [DIGESTS]: { K: entry([`a: ${a1}`, `a: ${a2}`]) } })), /names a file twice/);
+  assert.throws(() => parseList(whole({ [DIGESTS]: { K: entry([`a: ${a1}`], [WHY]) } })), /reasons that are not an object/);
+  assert.throws(() => parseList(whole({ [DIGESTS]: { K: entry([`a: ${a1}`], { b: WHY }) } })), /a reason for "b", which it does not record/);
+  assert.throws(() => parseList(whole({ [DIGESTS]: { K: entry([`a: ${a1}`], { a: "ok" }) } })), /a reason for "a" that is no sentence/);
+});
+
+test("live: a recorded file whose content changes at an equal or smaller line count fails and names the file; plain --write-baseline refuses it; --accept-digests needs a sentence and records it next to the file; the reason stays while the digest stays; an unpinned change and a vendored script are not read", () => {
+  withRoot({ packs: sizePacks(), list: sizeRecorded() }, (root) => {
+    const ok = runGate(root);
+    assert.equal(ok.status, 0, ok.out);
+    assert.match(ok.out, /2 nonContentFileDigests in 1 key\(s\)/);
+    assert.match(runGate(root, ["--report"]).out, /\nnonContentFileDigests: 2\n {2}@example-org\/read-agent: 2\n {4}cinatra\/tools\/read\.mjs: sha256:[0-9a-f]{64}\n {4}src\/lib\.ts: sha256:[0-9a-f]{64}\n/);
+
+    // A vendored script and other class 1 files outside cinatra/ and src/ are not digested: the template update every pack takes changes nothing.
+    writeFile(join(packOf(root), "extension-kind-gate.mjs"), rows(20).replace("row 1", "ROW 1"));
+    repin(root, "read-agent", READ);
+    assert.equal(runGate(root).status, 0);
+
+    // An edit in the working tree, or committed but not pinned, is not read.
+    writeFile(join(packOf(root), READ_JS), "x\ny\nz\n");
+    assert.equal(runGate(root).status, 0);
+    const later = commitAll(packOf(root), "later");
+    assert.equal(runGate(root).status, 0);
+
+    // The pin moves to it: same line count, the digest class names the file with both digests, and only that class fails.
+    pin(root, READ, later);
+    const same = runGate(root);
+    assert.equal(same.status, 1, same.out);
+    const recordedRead = `${READ_JS}: ${sha256(Buffer.from(READ_TEXT))}`;
+    assert.ok(listedDigests(root)[READ].items.includes(recordedRead));
+    assert.match(same.out, new RegExp(`^\\[agent-extension-code\\] FAIL — \\[nonContentFileDigests\\] items the list does not hold \\(a recorded program file of an agent extension under cinatra/ or src/ keeps its recorded content[^\\n]*\\):\\n {2}\\+ @example-org/read-agent: cinatra/tools/read\\.mjs: the content changed: ${sha256(Buffer.from("x\ny\nz\n"))}, recorded ${sha256(Buffer.from(READ_TEXT))}\\n`, "m"));
+    assert.match(same.out, /--accept-digests "<what changed in the file and why>"/);
+    assert.doesNotMatch(same.out, /\[nonContentFileLines\]|\[nonContentFiles\]/);
+
+    // Plain --write-baseline refuses the changed digest and leaves the list as it was.
+    const before = readFileSync(join(root, LIST_REL), "utf8");
+    const refused = runGate(root, ["--write-baseline"]);
+    assert.equal(refused.status, 1, refused.out);
+    assert.match(refused.out, /REFUSING --write-baseline — the list only shrinks:\n {2}\+ \[nonContentFileDigests\] @example-org\/read-agent: cinatra\/tools\/read\.mjs: the digest changed \(sha256:[0-9a-f]{64}, the base records sha256:[0-9a-f]{64}\) without a new reason/);
+    // --accept-digests without a reason, or with no sentence, refuses too.
+    for (const args of [["--accept-digests"], ["--accept-digests", "pin bump"], ["--accept-digests", ""], ["--accept-digests", "--write-baseline"]]) {
+      const bad = runGate(root, args);
+      assert.equal(bad.status, 1, bad.out);
+      assert.match(bad.out, /REFUSING --accept-digests — give the reason/);
+    }
+    assert.equal(readFileSync(join(root, LIST_REL), "utf8"), before);
+
+    // Accepted on purpose: the new digest and the reason next to that file only.
+    const accepted = runGate(root, ["--accept-digests", WHY]);
+    assert.equal(accepted.status, 0, accepted.out);
+    assert.deepEqual(listedDigests(root)[READ].reasons, { [READ_JS]: WHY });
+    assert.ok(listedDigests(root)[READ].items.includes(`${READ_JS}: ${sha256(Buffer.from("x\ny\nz\n"))}`));
+    assert.equal(runGate(root).status, 0);
+
+    // Fewer lines and another content in the other file: both classes name it; the reason of the unchanged file stays.
+    setLines(root, LIB_TS, "c\n");
+    const shrunk = runGate(root);
+    assert.equal(shrunk.status, 1, shrunk.out);
+    assert.match(shrunk.out, /\[nonContentFileDigests\] items the list does not hold[^\n]*\n {2}\+ @example-org\/read-agent: src\/lib\.ts: the content changed: /);
+    assert.match(shrunk.out, /\[nonContentFileLines\] recorded items that are gone[^\n]*\n {2}- @example-org\/read-agent: src\/lib\.ts: 2 lines recorded, now 1\n/);
+    assert.equal(runGate(root, ["--accept-digests", WHY2]).status, 0);
+    assert.deepEqual(listedDigests(root)[READ].reasons, { [READ_JS]: WHY, [LIB_TS]: WHY2 });
+    assert.deepEqual(JSON.parse(readFileSync(join(root, LIST_REL), "utf8"))[LINES][READ].items, [`${READ_JS}: 3`, `${LIB_TS}: 1`]);
+    assert.equal(runGate(root, ["--write-baseline"]).status, 0);
+    assert.deepEqual(listedDigests(root)[READ].reasons, { [READ_JS]: WHY, [LIB_TS]: WHY2 });
+
+    // A gone file is stale, and its reason leaves with it.
+    rmSync(join(packOf(root), "src"), { recursive: true });
+    repin(root, "read-agent", READ);
+    const gone = runGate(root);
+    assert.equal(gone.status, 1, gone.out);
+    assert.match(gone.out, /\[nonContentFileDigests\] recorded items that are gone[^\n]*\n {2}- @example-org\/read-agent: src\/lib\.ts: digest recorded, the file is gone\n/);
+    assert.equal(runGate(root, ["--write-baseline"]).status, 0);
+    assert.deepEqual(listedDigests(root)[READ], digestEntry([[READ_JS, "x\ny\nz\n"]], { [READ_JS]: WHY }));
+  });
+});
+
+test("live base guard: a base list without the digest class seeds it once; then a changed digest needs a new reason in the same change, a file the base does not hold and a removed class fail", () => {
+  const noDigests = (list) => ({ ...list, [DIGESTS]: undefined });
+  withRoot({ packs: sizePacks(), list: noDigests(sizeRecorded()) }, (root) => {
+    writeFile(join(root, "scripts", "audit", "agent-extension-code-gate.mjs"), "// the gate\n");
+    git(root, "init", "-q");
+    const before = commitAll(root, "base with a list of ten classes");
+    // Without the class the list holds no digest: every sized file fails.
+    const unseeded = runGate(root);
+    assert.equal(unseeded.status, 1, unseeded.out);
+    assert.match(unseeded.out, /\[nonContentFileDigests\] items the list does not hold[^\n]*\n {2}\+ @example-org\/read-agent: cinatra\/tools\/read\.mjs: sha256:[0-9a-f]{64}, no recorded digest\n {2}\+ @example-org\/read-agent: src\/lib\.ts: sha256:[0-9a-f]{64}, no recorded digest\n/);
+    assert.equal(runGate(root, ["--write-baseline"]).status, 0);
+    const seed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: before });
+    assert.equal(seed.status, 0, seed.out);
+    assert.match(seed.out, /2 nonContentFileDigests in 1 key\(s\)/);
+    const seeded = commitAll(root, "seed the class");
+
+    // The pin edits a recorded file at the same size; the list records the new digest without a reason: the base guard refuses it.
+    setLines(root, READ_JS, "x\ny\nz\n");
+    writeList(root, sizeRecorded());
+    const bare = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
+    assert.equal(bare.status, 1, bare.out);
+    assert.match(bare.out, /GREW against the base[\s\S]*\[nonContentFileDigests\] @example-org\/read-agent: cinatra\/tools\/read\.mjs: the digest changed \(sha256:[0-9a-f]{64}, the base records sha256:[0-9a-f]{64}\) without a new reason/);
+
+    // Accepted with a reason in the same change (the writer starts from the seeded list): passes.
+    git(root, "checkout", seeded, "--", LIST_REL);
+    assert.equal(runGate(root, ["--accept-digests", WHY]).status, 0);
+    const accepted = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
+    assert.equal(accepted.status, 0, accepted.out);
+    const reasoned = commitAll(root, "accept the digest");
+
+    // The next edit of the file carries the base's reason forward unchanged: no new reason, refused; a new one passes.
+    setLines(root, READ_JS, "p\nq\nr\n");
+    const carried = JSON.parse(readFileSync(join(root, LIST_REL), "utf8"));
+    carried[DIGESTS][READ] = digestEntry([[READ_JS, "p\nq\nr\n"], [LIB_TS, LIB_TEXT]], { [READ_JS]: WHY });
+    writeJson(join(root, LIST_REL), carried);
+    const stale = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: reasoned });
+    assert.equal(stale.status, 1, stale.out);
+    assert.match(stale.out, /GREW against the base[\s\S]*\[nonContentFileDigests\] @example-org\/read-agent: cinatra\/tools\/read\.mjs: the digest changed/);
+    carried[DIGESTS][READ].reasons[READ_JS] = WHY2;
+    writeJson(join(root, LIST_REL), carried);
+    assert.equal(runGate(root, [], { AGENT_EXTENSION_CODE_BASE: reasoned }).status, 0);
+
+    // A file the base does not hold.
+    writeFile(join(packOf(root), "src/more.ts"), "export {};\n");
+    repin(root, "read-agent", READ);
+    const added = { ...carried, ...sizeList({ [READ_JS]: 3, [LIB_TS]: 2, "src/more.ts": 1 }), [DIGESTS]: { [READ]: digestEntry([[READ_JS, "p\nq\nr\n"], [LIB_TS, LIB_TEXT], ["src/more.ts", "export {};\n"]], { [READ_JS]: WHY2 }) } };
+    writeJson(join(root, LIST_REL), added);
+    const grew = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: reasoned });
+    assert.equal(grew.status, 1, grew.out);
+    assert.match(grew.out, /GREW against the base[\s\S]*\[nonContentFileDigests\] @example-org\/read-agent: src\/more\.ts \(the base does not hold it\)/);
+
+    // A removed class fails.
+    rmSync(join(packOf(root), "src/more.ts"));
+    repin(root, "read-agent", READ);
+    writeJson(join(root, LIST_REL), { ...carried, [DIGESTS]: undefined });
+    const removed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: reasoned });
+    assert.equal(removed.status, 1, removed.out);
+    assert.match(removed.out, /\[nonContentFileDigests\] the class is removed/);
   });
 });
 
