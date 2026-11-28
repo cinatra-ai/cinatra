@@ -62,6 +62,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import ts from "typescript";
 import { compareFloorWithBase, readFileAtBase, reportFloorGuard } from "../audit/lib/floor-base-guard.mjs";
+import { BORDER_WORD_LISTS, loadBorderWords } from "../audit/lib/border-words.mjs";
+import { subTokens } from "../audit/vendor-token-core-gate.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = join(__dirname, "..", "..");
@@ -945,6 +947,164 @@ export function scanSinglePackageDeclarationReaders({ file, text, workspaceDirs 
   return out;
 }
 
+/** `registry-word-in-core` (cinatra#4873, stage 2: host background job names). The product's job
+ *  names are the values of ONE exported top-level const of this name (the identifier the registry,
+ *  the dispatcher and the enqueue sites import; a fact of the product, not a file path of today). */
+export const JOB_NAMES_CONST = "BACKGROUND_JOB_NAMES";
+export const REGISTRY_WORD_RULE = "registry-word-in-core";
+
+/** The border words of a value, as whole sub-tokens (the vendor check's tokenizer: kebab-case,
+ *  snake_case and camel case split), sorted. `words` is `{ vendor: string[], domain: string[] }`. */
+export function borderWordsOf(value, words) {
+  const all = new Set(BORDER_WORD_LISTS.flatMap((list) => words?.[list] ?? []));
+  return [...new Set(subTokens(value).filter((t) => all.has(t)))].sort();
+}
+
+/** `registry-word-in-core`, stage 2: a host background job name carries no border word. Read with
+ *  the TypeScript parser. The rule judges DECLARATIONS of the registry: a top-level variable
+ *  statement (`const`, `let` or `var`) that declares the name `BACKGROUND_JOB_NAMES`, when the file
+ *  exports that binding as a value under the same name, either on the statement (`export const …`)
+ *  or by a top-level local `export { BACKGROUND_JOB_NAMES }` (no `from`, not type-only, not renamed;
+ *  also as one name of a longer list). For a `const` with an object literal value (through
+ *  `as const` / `satisfies` / parentheses) each property VALUE that is a string literal or a
+ *  no-substitution template is a job name; it is a finding when one of its sub-tokens is a border
+ *  word of either list. A property of any other form (a computed or referenced value, a shorthand,
+ *  a spread, a method or accessor) is a finding `form not read yet: ...`, and so is a `let` or `var`,
+ *  a `const` whose value is not an object literal, a declaration without a value and a destructuring
+ *  that binds the name: nothing declared passes unread.
+ *  NOT judged, with no finding: every re-export (`export { BACKGROUND_JOB_NAMES } from "…"`,
+ *  `export * from "…"`, `export * as ns from "…"`), every type-only export or import, a renamed
+ *  local export (`export { X as BACKGROUND_JOB_NAMES }`), an import of the name, a top-level binding
+ *  of that name the file does not export, and every use. A re-export hands on the values of a
+ *  declaration, and the declaration is what this rule reads; a re-export declares no job name.
+ *  A file that does not parse fails closed.
+ *  Returns the findings and the number of declarations the file holds. */
+export function scanJobNameDeclarations({ file, text, words }) {
+  if (!text.includes(JOB_NAMES_CONST) || DECLARATION_FILE_RE.test(file)) return { findings: [], declarations: 0 };
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file));
+  const broken = (sf.parseDiagnostics ?? [])[0];
+  if (broken) {
+    throw new Error(
+      `[core-extension-border] ${file} does not parse (${compact(ts.flattenDiagnosticMessageText(broken.messageText, " "))}) — ` +
+        "the job name rule fails closed rather than skipping the file",
+    );
+  }
+  const lineAt = (node) => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+  const findings = [];
+  const counts = new Map();
+  const push = (node, detail, message) =>
+    findings.push(finding(REGISTRY_WORD_RULE, file, lineAt(node), occurrenceDetail(counts, REGISTRY_WORD_RULE, detail), message));
+  const notRead = (node, what) =>
+    push(
+      node,
+      `form not read yet: ${what}`,
+      `the gate cannot read this job name of ${JOB_NAMES_CONST} to a literal, so it cannot judge it; ` +
+        "write each job name as a string literal property value",
+    );
+  const nameOf = (prop) =>
+    prop.name && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name) || ts.isNumericLiteral(prop.name))
+      ? prop.name.text
+      : compact(prop.getText(sf));
+  const declarationNotRead = (node, why) =>
+    push(
+      node,
+      `form not read yet: ${JOB_NAMES_CONST} (${why})`,
+      `the gate reads ${JOB_NAMES_CONST} only as a top-level \`const\` with an object literal value, so it cannot judge ` +
+        "these job names; declare it as `export const " + JOB_NAMES_CONST + " = { ... }`",
+    );
+  let declarations = 0;
+  // Does a top-level local `export { … }` export the binding as a VALUE under its own name? Re-exports
+  // (`from`), type-only exports and renamed exports are not declarations and are not judged.
+  let exportedByList = false;
+  for (const stmt of sf.statements) {
+    if (!ts.isExportDeclaration(stmt) || stmt.moduleSpecifier || stmt.isTypeOnly) continue;
+    if (!stmt.exportClause || !ts.isNamedExports(stmt.exportClause)) continue;
+    for (const el of stmt.exportClause.elements) {
+      if (el.isTypeOnly || el.name.text !== JOB_NAMES_CONST) continue;
+      if (el.propertyName && el.propertyName.text !== JOB_NAMES_CONST) continue;
+      exportedByList = true;
+    }
+  }
+  const bindsName = (name) =>
+    ts.isIdentifier(name)
+      ? name.text === JOB_NAMES_CONST
+      : name.elements.some((el) => !ts.isOmittedExpression(el) && bindsName(el.name));
+  const kindOf = (flags) => {
+    const scoped = flags & ts.NodeFlags.BlockScoped;
+    if (scoped === ts.NodeFlags.Const) return "const";
+    if (scoped === ts.NodeFlags.Let) return "let";
+    return scoped === 0 ? "var" : "using";
+  };
+  for (const stmt of sf.statements) {
+    if (!ts.isVariableStatement(stmt)) continue;
+    const exported = (stmt.modifiers ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+    // A top-level binding of this name that the file does not export is not the registry.
+    if (!exported && !exportedByList) continue;
+    const kind = kindOf(stmt.declarationList.flags);
+    for (const decl of stmt.declarationList.declarations) {
+      if (!bindsName(decl.name)) continue;
+      declarations += 1;
+      if (!ts.isIdentifier(decl.name)) {
+        declarationNotRead(decl, "bound by a destructuring");
+        continue;
+      }
+      if (kind !== "const") {
+        declarationNotRead(decl, `declared with ${kind}`);
+        continue;
+      }
+      if (!decl.initializer) {
+        declarationNotRead(decl, "declared without a value");
+        continue;
+      }
+      const init = unwrap(decl.initializer);
+      if (!init || !ts.isObjectLiteralExpression(init)) {
+        declarationNotRead(decl, "its value is not an object literal");
+        continue;
+      }
+      for (const prop of init.properties) {
+        const value = ts.isPropertyAssignment(prop) ? unwrap(prop.initializer) : null;
+        if (!value || !(ts.isStringLiteral(value) || ts.isNoSubstitutionTemplateLiteral(value))) {
+          notRead(prop, nameOf(prop));
+          continue;
+        }
+        const hit = borderWordsOf(value.text, words);
+        if (!hit.length) continue;
+        push(
+          value,
+          `${value.text} (${hit.join(", ")})`,
+          `a host background job is named with a word an extension owns (${hit.join(", ")}); core names its jobs for the generic work they do`,
+        );
+      }
+    }
+  }
+  return { findings, declarations };
+}
+
+/** The border words the job name rule reads (declared by the pinned packs, joined with the bridge).
+ *  An unreadable word source is a scanner error, never a pass; so is a word source with any problem
+ *  (the loader leaves out the words of a pack whose declaration has a problem, so the list would be
+ *  incomplete). */
+export function readBorderWordsForRegistry(repoRoot) {
+  let loaded;
+  try {
+    loaded = loadBorderWords(repoRoot);
+  } catch (e) {
+    throw new Error(
+      `[core-extension-border] the border words cannot be read (${(e && e.message) || e}) — the ${REGISTRY_WORD_RULE} rule fails closed`,
+    );
+  }
+  const problems = loaded.problems ?? [];
+  if (problems.length) {
+    const more = problems.length > 5 ? `; and ${problems.length - 5} more` : "";
+    throw new Error(
+      `[core-extension-border] the border words are incomplete: ${problems.length} problem(s) in the word sources ` +
+        `(${problems.slice(0, 5).join("; ")}${more}) — the ${REGISTRY_WORD_RULE} rule does not run on an incomplete vocabulary ` +
+        "and fails closed; the vendor check (scripts/audit/vendor-token-core-gate.mjs) reports them in full",
+    );
+  }
+  return loaded.words;
+}
+
 const KIND_KEY_RE = /^(.*?)::(.+?) \((@[^()]+)\)(?: \(occurrence (\d+)\))?$/;
 
 /** A kind finding keeps the detail its ledger entry recorded while every
@@ -1291,6 +1451,7 @@ export const KNOWN_RULES = new Set([
   "pack-slug-in-core",
   "pack-slug-in-core-template-span",
   "single-package-declaration-reader",
+  "registry-word-in-core",
 ]);
 
 /** The ledger's `rules` list (cinatra#4852): the rules it ratchets. When it
@@ -1484,12 +1645,22 @@ export function violationsOf(findings, baselineKeys) {
 
 /** Every crossing in the tree, the ones outside the baseline, and the baseline
  *  entries whose crossing is gone. */
-export function scanRepository({ repoRoot = DEFAULT_REPO_ROOT, baselinePath = DEFAULT_BASELINE, ports = true } = {}) {
+// `registry: false` (it follows `ports`) is only for a fixture tree of another rule that has no SDK
+// package and no extension tree; `borderWords` lets a fixture tree give its words. The real run sets neither.
+export function scanRepository({
+  repoRoot = DEFAULT_REPO_ROOT,
+  baselinePath = DEFAULT_BASELINE,
+  ports = true,
+  registry = ports,
+  borderWords = null,
+} = {}) {
   const baseline = readBaseline(baselinePath);
   const { packs, workspacePackages, workspaceDirs } = loadPackUniverse(repoRoot, baseline.entries);
   const aliases = productPathAliases(repoRoot);
+  const words = registry ? (borderWords ?? readBorderWordsForRegistry(repoRoot)) : null;
   const findings = [];
   let kindTables = 0;
+  let jobNameDeclarations = 0;
 
   for (const root of PRODUCT_ROOTS) {
     for (const abs of walkProductFiles(join(repoRoot, root), [], repoRoot)) {
@@ -1499,6 +1670,11 @@ export function scanRepository({ repoRoot = DEFAULT_REPO_ROOT, baselinePath = DE
       findings.push(...scanScopedToolAdmissions({ file, text, packs }));
       findings.push(...scanPackLeafLiterals({ file, text, packs }));
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
+      if (words) {
+        const jobs = scanJobNameDeclarations({ file, text, words });
+        findings.push(...jobs.findings);
+        jobNameDeclarations += jobs.declarations;
+      }
       const kinds = scanStepScreenKindTables({ file, text, packs });
       findings.push(...kinds.findings);
       kindTables += kinds.tables;
@@ -1511,6 +1687,14 @@ export function scanRepository({ repoRoot = DEFAULT_REPO_ROOT, baselinePath = DE
     throw new Error(
       "[core-extension-border] no step-screen kind table (`const <NAME>KIND_TABLE = { ... }`) in the product code — " +
         "the gate fails closed rather than passing the pack-step-kind-in-core rule unchecked",
+    );
+  }
+
+  // FAIL CLOSED (cinatra#4873): a rule that reads no job name must not pass in silence.
+  if (words && jobNameDeclarations === 0) {
+    throw new Error(
+      `[core-extension-border] no declaration of \`${JOB_NAMES_CONST}\` (a top-level \`const\`, \`let\` or \`var\` that its file exports under that name; a re-export declares nothing) in the product code — ` +
+        `the gate fails closed rather than passing the ${REGISTRY_WORD_RULE} rule unchecked`,
     );
   }
 
