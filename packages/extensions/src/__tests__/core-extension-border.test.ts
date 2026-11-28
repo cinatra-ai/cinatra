@@ -2111,51 +2111,47 @@ describe("core/extension border — registry-word-in-core (job names)", () => {
     expect(jobs(text)).toEqual(["declarations 1", `${RULE} 3 tide-plan-sync (tide)`]);
   });
 
-  it("a renamed export and a re-export of the name are each a form not read yet, with its line", () => {
-    expect(jobs('const NAMES = { A: "quill-a" };\nexport { NAMES as BACKGROUND_JOB_NAMES };\n')).toEqual([
+  it("an exported `let` or `var`, a const with a non-object value or no value, a destructuring: form not read yet, with its line", () => {
+    const notRead = (line: number, why: string) => `${RULE} ${line} form not read yet: BACKGROUND_JOB_NAMES (${why})`;
+    expect(jobs('export let BACKGROUND_JOB_NAMES = { A: "quill-sync" };\n')).toEqual(["declarations 1", notRead(1, "declared with let")]);
+    expect(jobs('export var BACKGROUND_JOB_NAMES = { A: "quill-sync" };\n')).toEqual(["declarations 1", notRead(1, "declared with var")]);
+    expect(jobs('let BACKGROUND_JOB_NAMES = { A: "quill-sync" };\nexport { BACKGROUND_JOB_NAMES };\n')).toEqual([
       "declarations 1",
-      `${RULE} 2 form not read yet: NAMES exported as BACKGROUND_JOB_NAMES`,
+      notRead(1, "declared with let"),
     ]);
-    expect(jobs('export const X = 1;\nexport { X, BACKGROUND_JOB_NAMES } from "./job-names";\n')).toEqual([
+    expect(jobs('export const BACKGROUND_JOB_NAMES = "quill-sync";\n')).toEqual([
       "declarations 1",
-      `${RULE} 2 form not read yet: BACKGROUND_JOB_NAMES re-exported from "./job-names"`,
+      notRead(1, "its value is not an object literal"),
     ]);
-    expect(jobs('import { BACKGROUND_JOB_NAMES } from "./job-names";\nexport { BACKGROUND_JOB_NAMES };\n')).toEqual([
+    expect(jobs("export declare const BACKGROUND_JOB_NAMES: Record<string, string>;\n")).toEqual([
       "declarations 1",
-      `${RULE} 2 form not read yet: BACKGROUND_JOB_NAMES exported but not declared in this file as a top-level const`,
+      notRead(1, "declared without a value"),
+    ]);
+    expect(jobs("export const X = 1;\nexport const { BACKGROUND_JOB_NAMES } = loadNames();\n")).toEqual([
+      "declarations 1",
+      notRead(2, "bound by a destructuring"),
     ]);
   });
 
-  it("a top-level const of that name that is not exported is ignored, and alone it fails the check as before", () => {
-    expect(jobs('const BACKGROUND_JOB_NAMES = { A: "quill-a" };\nexport { OTHER };\nconst OTHER = 1;\n')).toEqual(["declarations 0"]);
-    const root = mkdtempSync(path.join(tmpdir(), "border-job-names-"));
-    try {
-      spawnSync("git", ["init", "-q"], { cwd: root });
-      const put = (f: string, text: string) => {
-        mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
-        writeFileSync(path.join(root, f), text);
-      };
-      const lock = JSON.stringify({ packages: [{ packageName: "@example-org/quill-ledger-connector" }] });
-      put("cinatra-required-extensions.lock.json", lock);
-      put("cinatra-dev-extensions.lock.json", lock);
-      put(
-        "packages/agents/src/synthetic-kind-table.ts",
-        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
-      );
-      put("src/lib/job-names.ts", 'const BACKGROUND_JOB_NAMES = { A: "quill-record-repair" };\nexport const X = 1;\n');
-      const baselinePath = path.join(root, "ledger.json");
-      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
-      let outcome: string;
-      try {
-        (gate as unknown as Jobs).scanRepository({ repoRoot: root, baselinePath, ports: false, registry: true, borderWords: WORDS });
-        outcome = "passed";
-      } catch (err) {
-        outcome = /no exported top-level `const BACKGROUND_JOB_NAMES/.test((err as Error).message) ? "fails closed" : (err as Error).message;
-      }
-      expect(outcome).toBe("fails closed");
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+  it("does not judge a re-export, a type-only export, a renamed local export, an import or a non-exported const", () => {
+    const none = ["declarations 0"];
+    // A re-export hands on the values of a declaration; the declaration is what the rule reads.
+    expect(jobs('export * from "./background-jobs-names";\n')).toEqual(none);
+    expect(jobs('export const X = 1;\nexport { X, BACKGROUND_JOB_NAMES } from "./job-names";\n')).toEqual(none);
+    expect(jobs('export * as BACKGROUND_JOB_NAMES from "./job-names";\n')).toEqual(none);
+    expect(jobs('export * as ns from "./job-names";\nexport const Y = ns.BACKGROUND_JOB_NAMES;\n')).toEqual(none);
+    // Type-only exports declare no value.
+    expect(jobs('export type { BACKGROUND_JOB_NAMES } from "./types";\n')).toEqual(none);
+    expect(jobs('const BACKGROUND_JOB_NAMES = { A: "quill-a" };\nexport { type BACKGROUND_JOB_NAMES };\n')).toEqual(none);
+    expect(jobs('const BACKGROUND_JOB_NAMES = { A: "quill-a" };\nexport type { BACKGROUND_JOB_NAMES };\n')).toEqual(none);
+    expect(jobs('type BACKGROUND_JOB_NAMES = Record<string, string>;\nexport { type BACKGROUND_JOB_NAMES };\n')).toEqual(none);
+    // A renamed local export, and a local const exported under another name.
+    expect(jobs('const NAMES = { A: "quill-a" };\nexport { NAMES as BACKGROUND_JOB_NAMES };\n')).toEqual(none);
+    expect(jobs('const BACKGROUND_JOB_NAMES = { A: "quill-a" };\nexport { BACKGROUND_JOB_NAMES as JOBS };\n')).toEqual(none);
+    // An import passed on, an import used, and a const the file does not export.
+    expect(jobs('import { BACKGROUND_JOB_NAMES } from "./job-names";\nexport { BACKGROUND_JOB_NAMES };\n')).toEqual(none);
+    expect(jobs('import { BACKGROUND_JOB_NAMES } from "./job-names";\nexport const X = BACKGROUND_JOB_NAMES.A;\n')).toEqual(none);
+    expect(jobs('const BACKGROUND_JOB_NAMES = { A: "quill-a" };\nexport { OTHER };\nconst OTHER = 1;\n')).toEqual(none);
   });
 
   describe("the ledger of this rule", () => {
@@ -2230,9 +2226,24 @@ describe("core/extension border — registry-word-in-core (job names)", () => {
       const root = tree({ "src/lib/other.ts": 'export const NAMES = { A: "quill-record-repair" };\n' });
       try {
         const none = run(root, [], { borderWords: WORDS });
-        expect(none.length === 1 && /no exported top-level `const BACKGROUND_JOB_NAMES/.test(none[0]) ? "fails closed" : none).toBe("fails closed");
+        expect(none.length === 1 && /no declaration of `BACKGROUND_JOB_NAMES`/.test(none[0]) ? "fails closed" : none).toBe("fails closed");
         const unreadable = run(root, []);
         expect(unreadable.length === 1 && /the border words cannot be read/.test(unreadable[0]) ? "fails closed" : unreadable).toBe("fails closed");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it("a fixture tree with only re-exports and a non-exported const, and no declaration, fails the check", () => {
+      const root = tree({
+        "src/lib/background-jobs.ts": 'export { BACKGROUND_JOB_NAMES } from "./job-names";\n',
+        "src/lib/all-jobs.ts": 'export * from "./job-names";\nexport * as BACKGROUND_JOB_NAMES from "./job-names";\n',
+        "src/lib/job-types.ts": 'export type { BACKGROUND_JOB_NAMES } from "./job-names";\n',
+        "src/lib/job-names.ts": 'const BACKGROUND_JOB_NAMES = { A: "quill-record-repair" };\nexport const X = 1;\n',
+      });
+      try {
+        const out = run(root, [], { borderWords: WORDS });
+        expect(out.length === 1 && /no declaration of `BACKGROUND_JOB_NAMES`/.test(out[0]) ? "fails closed" : out).toBe("fails closed");
       } finally {
         rmSync(root, { recursive: true, force: true });
       }

@@ -187,14 +187,15 @@ The words are the border words of core's word-reading checks: the words the pinn
 `scripts/audit/lib/border-words.mjs` reads them (`loadBorderWords`). The rule types no word, no pack
 and no job.
 
-Stage 2 reads one position. The product's job names are the values of ONE top-level
-`const BACKGROUND_JOB_NAMES = { ... }` that its file exports under that name, the identifier the
-job registry, the dispatcher and the enqueue sites import; the rule finds the module by that
-declaration, not by a file path. The const is exported either on the declaration
-(`export const BACKGROUND_JOB_NAMES = …`) or by a top-level `export { BACKGROUND_JOB_NAMES }` of
-the same file (also as one name of a longer list). A top-level const of that name that the file
-does not export is not the registry and is ignored. The declaration is read with the TypeScript parser, through `as const`, `satisfies` and parentheses.
-Each property value that is a string literal or a template without a substitution is a job name.
+Stage 2 reads one position: the DECLARATION of the registry, never a re-export. The product's job
+names are the values of `BACKGROUND_JOB_NAMES`, the identifier the job registry, the dispatcher and
+the enqueue sites import; the rule finds the module by its declaration, not by a file path. A
+declaration is a top-level variable statement (`const`, `let` or `var`) that declares the name
+`BACKGROUND_JOB_NAMES`, when its file exports that binding as a value under the same name: by
+`export` on the statement (`export const BACKGROUND_JOB_NAMES = …`) or by a top-level local
+`export { BACKGROUND_JOB_NAMES }` (no `from`, not type-only, not renamed; also as one name of a
+longer list). It is read with the TypeScript parser. For a `const` whose value is an object literal
+(through `as const`, `satisfies` and parentheses), each property value that is a string literal or a template without a substitution is a job name.
 It is split into sub-tokens with the vendor check's tokenizer (`subTokens` in
 `scripts/audit/vendor-token-core-gate.mjs`: kebab-case, snake_case and camel case), and it is a
 finding when a sub-token equals a border word of either list as a whole token (a word inside a
@@ -203,16 +204,30 @@ longer token is not a match). The detail is the value with the words it carries,
 holds the names that stood when the stage landed, each with its reason; the base guard refuses a
 new entry and the gate fails on a stale one, as for every rule.
 
-Nothing passes unread. A property value of any other form (a reference to a constant, a template
-with a substitution, a spread, a shorthand property, a method or an accessor) is a finding
-`form not read yet: <property>`, and so is an initializer that is not an object literal. An export
-of the name that the rule does not read is a finding `form not read yet` with its file and line: a
-renamed export (`export { X as BACKGROUND_JOB_NAMES }`, detail `X exported as
-BACKGROUND_JOB_NAMES`), a re-export from another module (`export { BACKGROUND_JOB_NAMES } from
-"./x"`, detail `BACKGROUND_JOB_NAMES re-exported from "./x"`), and a local
-`export { BACKGROUND_JOB_NAMES }` in a file that declares no top-level const of that name. Such a
-finding counts as a declaration, so the tree does not fail as one without the const. A product
-tree without the declaration fails the check, a declaring file that does not parse fails it with
+Nothing declared passes unread. A property value of any other form (a reference to a constant, a
+template with a substitution, a spread, a shorthand property, a method or an accessor) is a finding
+`form not read yet: <property>`. A declaration of another form is one finding
+`form not read yet: BACKGROUND_JOB_NAMES (<why>)` with its file and line: a `let` or `var`
+(`declared with let`, `declared with var`), a `const` whose value is not an object literal (`its
+value is not an object literal`), a declaration without a value (`declared without a value`) and a
+destructuring that binds the name (`bound by a destructuring`).
+
+Not judged, with no finding: every re-export (`export { BACKGROUND_JOB_NAMES } from "…"`,
+`export * from "…"`, `export * as ns from "…"`), every type-only export or import
+(`export type { … }`, an inline `type` specifier), a renamed local export
+(`export { X as BACKGROUND_JOB_NAMES }`), an import of the name, a top-level binding of that name
+that the file does not export, and every use. A re-export hands on the values of a declaration, and
+the declaration is what this rule reads; a re-export declares no job name. So the pass-through
+re-export in `src/lib/background-jobs.ts` is not read, and the declaration in
+`src/lib/background-jobs-names.ts` is.
+
+Stated limits: a second registry introduced under the name by a renamed export
+(`export { X as BACKGROUND_JOB_NAMES }`), or built in another module and only re-exported under
+that name from a file that does not declare it, is read where it is DECLARED only if it is declared
+under that name; a registry declared under another name is not read.
+
+A product tree without a declaration fails the check (a tree with only re-exports holds none), a
+declaring file that does not parse fails it with
 its name, and border words that cannot be read (no extension tree, a pinned pack missing from it,
 an unreadable bridge or SDK constant) fail it as a scanner error. So does a word source with any
 problem (for example a pack declaration that `borderWordsIssues` refuses): the loader leaves out

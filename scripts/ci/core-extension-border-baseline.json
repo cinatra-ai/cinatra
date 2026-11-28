@@ -1087,11 +1087,6 @@
       "reason": "standing host job named for one CRM connector's vendor (the pointer repair after a CRM write); stays until it is renamed to a generic pointer repair (cinatra#4873)"
     },
     {
-      "rule": "registry-word-in-core",
-      "key": "src/lib/background-jobs.ts::form not read yet: BACKGROUND_JOB_NAMES re-exported from \"@/lib/background-jobs-names\"",
-      "reason": "standing pass-through re-export of the job names (cinatra#304 keeps the public import surface stable); the declaration itself is read in src/lib/background-jobs-names.ts; stays until the rule reads a re-export (cinatra#4873)"
-    },
-    {
       "rule": "skill-legacy-exception",
       "key": "config/skill-packaging-legacy-exceptions.json::embeddedSkills :: @cinatra-ai/media-transcript-agent :: skills/transcribe-media/SKILL.md",
       "reason": "The one embedded skill that shipped before the packaging separation rule. The list is a ratchet for that pre-existing debt and empties as the skill is extracted into its own package."

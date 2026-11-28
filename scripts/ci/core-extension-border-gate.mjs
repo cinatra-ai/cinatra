@@ -961,17 +961,23 @@ export function borderWordsOf(value, words) {
 }
 
 /** `registry-word-in-core`, stage 2: a host background job name carries no border word. Read with
- *  the TypeScript parser: a top-level `const BACKGROUND_JOB_NAMES = { ... }` (through
- *  `as const` / `satisfies` / parentheses) that the file exports under that name, either on the
- *  declaration (`export const …`) or by a top-level `export { BACKGROUND_JOB_NAMES }` (also in a list
- *  of several names). A renamed export (`export { X as BACKGROUND_JOB_NAMES }`), a re-export
- *  (`export { BACKGROUND_JOB_NAMES } from "./x"`) and a local `export { BACKGROUND_JOB_NAMES }` with
- *  no top-level const of that name in the file are findings `form not read yet: ...`; a top-level
- *  const of that name that the file does not export is not the registry and is ignored. Each property VALUE that is a string literal or a
+ *  the TypeScript parser. The rule judges DECLARATIONS of the registry: a top-level variable
+ *  statement (`const`, `let` or `var`) that declares the name `BACKGROUND_JOB_NAMES`, when the file
+ *  exports that binding as a value under the same name, either on the statement (`export const …`)
+ *  or by a top-level local `export { BACKGROUND_JOB_NAMES }` (no `from`, not type-only, not renamed;
+ *  also as one name of a longer list). For a `const` with an object literal value (through
+ *  `as const` / `satisfies` / parentheses) each property VALUE that is a string literal or a
  *  no-substitution template is a job name; it is a finding when one of its sub-tokens is a border
  *  word of either list. A property of any other form (a computed or referenced value, a shorthand,
- *  a spread, a method or accessor) and an initializer that is not an object literal are findings
- *  `form not read yet: ...`: nothing passes unread. A file that does not parse fails closed.
+ *  a spread, a method or accessor) is a finding `form not read yet: ...`, and so is a `let` or `var`,
+ *  a `const` whose value is not an object literal, a declaration without a value and a destructuring
+ *  that binds the name: nothing declared passes unread.
+ *  NOT judged, with no finding: every re-export (`export { BACKGROUND_JOB_NAMES } from "…"`,
+ *  `export * from "…"`, `export * as ns from "…"`), every type-only export or import, a renamed
+ *  local export (`export { X as BACKGROUND_JOB_NAMES }`), an import of the name, a top-level binding
+ *  of that name the file does not export, and every use. A re-export hands on the values of a
+ *  declaration, and the declaration is what this rule reads; a re-export declares no job name.
+ *  A file that does not parse fails closed.
  *  Returns the findings and the number of declarations the file holds. */
 export function scanJobNameDeclarations({ file, text, words }) {
   if (!text.includes(JOB_NAMES_CONST) || DECLARATION_FILE_RE.test(file)) return { findings: [], declarations: 0 };
@@ -999,55 +1005,60 @@ export function scanJobNameDeclarations({ file, text, words }) {
     prop.name && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name) || ts.isNumericLiteral(prop.name))
       ? prop.name.text
       : compact(prop.getText(sf));
-  const exportNotRead = (node, what) =>
+  const declarationNotRead = (node, why) =>
     push(
       node,
-      `form not read yet: ${what}`,
-      `the gate reads ${JOB_NAMES_CONST} only where a file declares it as a top-level const and exports it under that name ` +
-        `(\`export const ${JOB_NAMES_CONST} = …\` or \`export { ${JOB_NAMES_CONST} }\`), so it cannot judge these job names`,
+      `form not read yet: ${JOB_NAMES_CONST} (${why})`,
+      `the gate reads ${JOB_NAMES_CONST} only as a top-level \`const\` with an object literal value, so it cannot judge ` +
+        "these job names; declare it as `export const " + JOB_NAMES_CONST + " = { ... }`",
     );
   let declarations = 0;
-  // The top-level exports that name the const: a local `export { BACKGROUND_JOB_NAMES }` (also in a list)
-  // exports the file's own const; a renamed export and a re-export are not read (findings).
-  const localExports = [];
+  // Does a top-level local `export { … }` export the binding as a VALUE under its own name? Re-exports
+  // (`from`), type-only exports and renamed exports are not declarations and are not judged.
+  let exportedByList = false;
   for (const stmt of sf.statements) {
-    if (!ts.isExportDeclaration(stmt) || !stmt.exportClause) continue;
-    const from = stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier) ? stmt.moduleSpecifier.text : null;
-    if (ts.isNamespaceExport(stmt.exportClause)) {
-      if (stmt.exportClause.name.text === JOB_NAMES_CONST) {
-        declarations += 1;
-        exportNotRead(stmt.exportClause, `${JOB_NAMES_CONST} re-exported from ${JSON.stringify(from ?? compact(stmt.moduleSpecifier?.getText(sf) ?? ""))}`);
-      }
-      continue;
-    }
+    if (!ts.isExportDeclaration(stmt) || stmt.moduleSpecifier || stmt.isTypeOnly) continue;
+    if (!stmt.exportClause || !ts.isNamedExports(stmt.exportClause)) continue;
     for (const el of stmt.exportClause.elements) {
-      if (el.name.text !== JOB_NAMES_CONST) continue;
-      if (stmt.moduleSpecifier) {
-        declarations += 1;
-        exportNotRead(el, `${JOB_NAMES_CONST} re-exported from ${JSON.stringify(from ?? compact(stmt.moduleSpecifier.getText(sf)))}`);
-      } else if (el.propertyName && el.propertyName.text !== JOB_NAMES_CONST) {
-        declarations += 1;
-        exportNotRead(el, `${el.propertyName.text} exported as ${JOB_NAMES_CONST}`);
-      } else {
-        localExports.push(el);
-      }
+      if (el.isTypeOnly || el.name.text !== JOB_NAMES_CONST) continue;
+      if (el.propertyName && el.propertyName.text !== JOB_NAMES_CONST) continue;
+      exportedByList = true;
     }
   }
-  const exportedByList = localExports.length > 0;
-  let localConsts = 0;
+  const bindsName = (name) =>
+    ts.isIdentifier(name)
+      ? name.text === JOB_NAMES_CONST
+      : name.elements.some((el) => !ts.isOmittedExpression(el) && bindsName(el.name));
+  const kindOf = (flags) => {
+    const scoped = flags & ts.NodeFlags.BlockScoped;
+    if (scoped === ts.NodeFlags.Const) return "const";
+    if (scoped === ts.NodeFlags.Let) return "let";
+    return scoped === 0 ? "var" : "using";
+  };
   for (const stmt of sf.statements) {
     if (!ts.isVariableStatement(stmt)) continue;
     const exported = (stmt.modifiers ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
-    if ((stmt.declarationList.flags & ts.NodeFlags.Const) === 0) continue;
+    // A top-level binding of this name that the file does not export is not the registry.
+    if (!exported && !exportedByList) continue;
+    const kind = kindOf(stmt.declarationList.flags);
     for (const decl of stmt.declarationList.declarations) {
-      if (!ts.isIdentifier(decl.name) || decl.name.text !== JOB_NAMES_CONST) continue;
-      localConsts += 1;
-      // A non-exported const of this name that no `export { … }` exports is not the registry.
-      if (!exported && !exportedByList) continue;
+      if (!bindsName(decl.name)) continue;
       declarations += 1;
+      if (!ts.isIdentifier(decl.name)) {
+        declarationNotRead(decl, "bound by a destructuring");
+        continue;
+      }
+      if (kind !== "const") {
+        declarationNotRead(decl, `declared with ${kind}`);
+        continue;
+      }
+      if (!decl.initializer) {
+        declarationNotRead(decl, "declared without a value");
+        continue;
+      }
       const init = unwrap(decl.initializer);
       if (!init || !ts.isObjectLiteralExpression(init)) {
-        notRead(decl, `${JOB_NAMES_CONST} (its value is not an object literal)`);
+        declarationNotRead(decl, "its value is not an object literal");
         continue;
       }
       for (const prop of init.properties) {
@@ -1064,14 +1075,6 @@ export function scanJobNameDeclarations({ file, text, words }) {
           `a host background job is named with a word an extension owns (${hit.join(", ")}); core names its jobs for the generic work they do`,
         );
       }
-    }
-  }
-  // `export { BACKGROUND_JOB_NAMES }` with no top-level non-exported const of that name in this file
-  // (an imported binding passed on, a `let`): not read.
-  if (exportedByList && localConsts === 0) {
-    for (const el of localExports) {
-      declarations += 1;
-      exportNotRead(el, `${JOB_NAMES_CONST} exported but not declared in this file as a top-level const`);
     }
   }
   return { findings, declarations };
@@ -1690,7 +1693,7 @@ export function scanRepository({
   // FAIL CLOSED (cinatra#4873): a rule that reads no job name must not pass in silence.
   if (words && jobNameDeclarations === 0) {
     throw new Error(
-      `[core-extension-border] no exported top-level \`const ${JOB_NAMES_CONST} = { ... }\` in the product code — ` +
+      `[core-extension-border] no declaration of \`${JOB_NAMES_CONST}\` (a top-level \`const\`, \`let\` or \`var\` that its file exports under that name; a re-export declares nothing) in the product code — ` +
         `the gate fails closed rather than passing the ${REGISTRY_WORD_RULE} rule unchecked`,
     );
   }
