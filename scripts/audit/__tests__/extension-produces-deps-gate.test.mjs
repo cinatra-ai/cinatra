@@ -393,7 +393,34 @@ function writeJson(path, value) {
 /** The tool-owner class (cinatra#4874), empty: a fixture baseline that does
  *  not name it gets it, so the produced-artifact tests stay about their own
  *  classes. */
-const EMPTY_TOOL_CLASSES = { undeclaredToolOwnerDeps: {} };
+const EMPTY_TOOL_CLASSES = { undeclaredToolOwnerDeps: {}, "core-domain-primitive-consumed": {} };
+
+/** The bridge word every fixture tree carries (the border words come from the
+ *  pinned packs' `cinatra.borderWords` and the bridge, lib/border-words.mjs). */
+const FIXTURE_BRIDGE_WORD = "gizmo";
+
+/** The border-word source of a fixture tree: the SDK's word rules (copied),
+ *  a lock that pins every fixture pack, and a bridge that names the packs
+ *  without a `cinatra.borderWords` declaration. */
+function writeWordSource(root, extensions) {
+  for (const rel of ["packages/sdk-extensions/src/border-words.ts", "packages/sdk-extensions/src/host-context.ts"]) {
+    mkdirSync(join(root, rel, ".."), { recursive: true });
+    writeFileSync(join(root, rel), readFileSync(join(REPO_ROOT_FOR_TESTS, rel), "utf8"));
+  }
+  const pinned = [];
+  const silent = [];
+  for (const { packageJson } of Object.values(extensions)) {
+    if (typeof packageJson !== "object" || typeof packageJson?.name !== "string") continue;
+    pinned.push({ packageName: packageJson.name });
+    if (packageJson.cinatra?.borderWords === undefined) silent.push(packageJson.name);
+  }
+  writeJson(join(root, "cinatra-required-extensions.lock.json"), { packages: pinned });
+  writeJson(join(root, "scripts", "audit", "border-words-bridge.json"), {
+    vendor: [],
+    domain: [FIXTURE_BRIDGE_WORD],
+    packages: silent,
+  });
+}
 
 /** A minimal repo root: extensions/<vendor>/<name>, the authz inventory
  *  (empty unless given) and the baseline location. */
@@ -411,6 +438,7 @@ function makeFixtureRoot({ extensions, baseline, inventory = { primitives: [] } 
   }
   if (inventory !== null) writeJson(join(root, "src", "lib", "authz", "__generated__", "inventory.json"), inventory);
   mkdirSync(join(root, "scripts", "audit"), { recursive: true });
+  writeWordSource(root, extensions);
   if (baseline) {
     writeJson(join(root, "scripts", "audit", "extension-produces-deps-gate.baseline.json"), {
       ...EMPTY_TOOL_CLASSES,
@@ -1179,6 +1207,7 @@ test("live: the shared floor base guard — the introducing change seeds once, g
   const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   const seeded = {
     undeclaredToolOwnerDeps: { "@cinatra-ai/consumer-agent": { owner_tool: "seeded with the rule" } },
+    "core-domain-primitive-consumed": {},
   };
   const env = (ref) => ({ ...NO_BASE_ENV, EXTENSION_PRODUCES_DEPS_BASE: ref });
   try {
@@ -1246,4 +1275,340 @@ test("the gate decides owners from the inventory and its code names no pack and 
   const toolNames = new Set(inventory.primitives.map((p) => p.primitiveName));
   assert.deepEqual(literals.filter((l) => toolNames.has(l)), []);
   assert.deepEqual(literals.filter((l) => /^@[\w-]+\/[\w-]+$/.test(l)), []);
+});
+
+// ---------------------------------------------------------------------------
+// core-domain-primitive-consumed (cinatra#4876, stage 1): a pack's DECLARED
+// use (cinatra.consumes) of a tool that CORE registers is a finding when the
+// tool's name carries a border word (a word a pinned pack declares in
+// cinatra.borderWords, or a bridge word) as a whole token. Before the class
+// the gate passed each fixture below (exit 0, no class line), so each test
+// fails before by assertion.
+// ---------------------------------------------------------------------------
+
+/** A pack that declares its own border word `acme` (a domain word). */
+const wordOwnerPkg = {
+  name: "@example-org/acme-connector",
+  version: "0.1.0",
+  cinatra: {
+    apiVersion: "cinatra.ai/v1",
+    kind: "connector",
+    dependencies: [],
+    borderWords: { vendor: [], domain: ["acme"] },
+  },
+};
+
+const wordOwnerEdge = {
+  packageName: "@example-org/acme-connector",
+  edgeType: "runtime",
+  versionConstraint: { kind: "semver-range", range: "*" },
+  requirement: "required",
+  kind: "connector",
+};
+
+const wordConsumerPkg = (consumes, deps = []) => ({
+  name: "@example-org/widget-agent",
+  version: "0.1.0",
+  cinatra: { apiVersion: "cinatra.ai/v1", kind: "agent", dependencies: deps, consumes },
+});
+
+/** Core registers a tool named with the declared word, one named with the
+ *  bridge word, one whose token only CONTAINS the word, and a neutral one; the
+ *  word-owning pack registers one named with its own word. */
+const wordInventory = {
+  primitives: [
+    { primitiveName: "acme_widget_send", file: "packages/core-thing/src/mcp/schemas.ts", line: 1, road: "mcp" },
+    { primitiveName: `${FIXTURE_BRIDGE_WORD}_list`, file: "src/app/api/agents/passthrough/route.ts", line: 2, road: "passthrough" },
+    { primitiveName: "acmeco_read", file: "packages/core-thing/src/mcp/schemas.ts", line: 3, road: "mcp" },
+    { primitiveName: "records_update", file: "packages/core-thing/src/mcp/schemas.ts", line: 4, road: "mcp" },
+    { primitiveName: "acme_owner_tool", file: "extensions/example-org/acme-connector/src/mcp/module.ts", line: 5, road: "mcp" },
+  ],
+};
+
+const CDP = "core-domain-primitive-consumed";
+
+test("live: a pack that declares a core tool named with a border word fails as core-domain-primitive-consumed", () => {
+  const root = makeFixtureRoot({
+    extensions: {
+      "widget-agent": {
+        packageJson: wordConsumerPkg([consume("acme_widget_send"), consume(`${FIXTURE_BRIDGE_WORD}_list`), consume("acmeco_read")]),
+      },
+      "acme-connector": { packageJson: wordOwnerPkg },
+    },
+    baseline: NO_PRODUCES_FINDINGS,
+    inventory: wordInventory,
+  });
+  try {
+    const res = runGate(root);
+    assert.equal(res.status, 1, res.out);
+    // A word a pinned pack declares, and a word of the bridge.
+    assert.match(res.out, /\[core-domain-primitive-consumed\] NEW @example-org\/widget-agent :: acme_widget_send — .*registered by core \(packages\/core-thing\/src\/mcp\/schemas\.ts\).*"acme"/);
+    assert.match(res.out, new RegExp(`\\[core-domain-primitive-consumed\\] NEW @example-org/widget-agent :: ${FIXTURE_BRIDGE_WORD}_list — .*"${FIXTURE_BRIDGE_WORD}"`));
+    // The word must be a whole token of the name: `acmeco` is not `acme`.
+    assert.doesNotMatch(res.out, /acmeco_read/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("live: a pack that declares a core tool with a neutral name passes the class", () => {
+  const root = makeFixtureRoot({
+    extensions: {
+      "widget-agent": { packageJson: wordConsumerPkg([consume("records_update")]) },
+      "acme-connector": { packageJson: wordOwnerPkg },
+    },
+    baseline: NO_PRODUCES_FINDINGS,
+    inventory: wordInventory,
+  });
+  try {
+    const res = runGate(root);
+    assert.equal(res.status, 0, res.out);
+    assert.match(res.out, /tool-owner rule: 1 declared tool uses, 0 undeclaredToolOwnerDeps; 0 core-domain-primitive-consumed;/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("live: a pack-owned tool, or a tool with no inventory row, is not judged by core-domain-primitive-consumed", () => {
+  const root = makeFixtureRoot({
+    extensions: {
+      "widget-agent": {
+        packageJson: wordConsumerPkg([consume("acme_owner_tool"), consume("acme_nobody_registers")], [wordOwnerEdge]),
+      },
+      "acme-connector": { packageJson: wordOwnerPkg },
+    },
+    baseline: NO_PRODUCES_FINDINGS,
+    inventory: wordInventory,
+  });
+  try {
+    const res = runGate(root);
+    assert.equal(res.status, 0, res.out);
+    assert.match(res.out, /2 declared tool uses, 0 undeclaredToolOwnerDeps; 0 core-domain-primitive-consumed;/);
+    // The unrecorded one stays visible through the tool-owner rule's line.
+    assert.match(res.out, /owner not recorded: @example-org\/widget-agent :: acme_nobody_registers/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("live: a listed core-domain-primitive-consumed entry is tolerated, a STALE one fails, and --write-baseline records a finding", () => {
+  const listed = { "@example-org/widget-agent": { acme_widget_send: "tolerated: the pack moves the tool, pin bump pending" } };
+  const extensions = {
+    "widget-agent": { packageJson: wordConsumerPkg([consume("acme_widget_send")]) },
+    "acme-connector": { packageJson: wordOwnerPkg },
+  };
+  const ok = makeFixtureRoot({ extensions, baseline: { [CDP]: listed }, inventory: wordInventory });
+  const stale = makeFixtureRoot({
+    extensions: { ...extensions, "widget-agent": { packageJson: wordConsumerPkg([consume("records_update")]) } },
+    baseline: { [CDP]: listed },
+    inventory: wordInventory,
+  });
+  const fresh = makeFixtureRoot({ extensions, baseline: NO_PRODUCES_FINDINGS, inventory: wordInventory });
+  try {
+    const okRun = runGate(ok);
+    assert.equal(okRun.status, 0, okRun.out);
+    assert.match(okRun.out, /; 1 core-domain-primitive-consumed;/);
+    const s = runGate(stale);
+    assert.equal(s.status, 1, s.out);
+    assert.match(s.out, /\[core-domain-primitive-consumed\] STALE @example-org\/widget-agent :: acme_widget_send/);
+    const w = runGate(fresh, ["--write-baseline"]);
+    assert.equal(w.status, 0, w.out);
+    const written = JSON.parse(readFileSync(join(fresh, "scripts", "audit", "extension-produces-deps-gate.baseline.json"), "utf8"));
+    assert.match(written[CDP]["@example-org/widget-agent"].acme_widget_send, /registered by core/);
+    assert.equal(runGate(fresh).status, 0);
+  } finally {
+    for (const root of [ok, stale, fresh]) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("live: an unreadable border-word source is a scanner error, never a pass", () => {
+  const root = makeFixtureRoot({
+    extensions: {
+      "widget-agent": { packageJson: wordConsumerPkg([consume("records_update")]) },
+      "acme-connector": { packageJson: wordOwnerPkg },
+    },
+    baseline: NO_PRODUCES_FINDINGS,
+    inventory: wordInventory,
+  });
+  try {
+    rmSync(join(root, "scripts", "audit", "border-words-bridge.json"));
+    const res = runGate(root);
+    assert.equal(res.status, 2, res.out);
+    assert.match(res.out, /border-words-bridge\.json is missing/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("core-domain-primitive-consumed reads the shared word source and tokenizer and names no word", () => {
+  const ts = require("typescript");
+  const source = readFileSync(GATE_SCRIPT, "utf8");
+  const sf = ts.createSourceFile("gate.mjs", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const literals = [];
+  const visit = (node) => {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) literals.push(node.text);
+    else if (ts.isTemplateExpression(node)) literals.push(node.head.text, ...node.templateSpans.map((s) => s.literal.text));
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  // Reused, not copied: the words of lib/border-words.mjs, the vendor check's tokenizer.
+  assert.ok(literals.includes("./lib/border-words.mjs"), "the gate reads the shared border words");
+  assert.ok(literals.includes("./vendor-token-core-gate.mjs"), "the gate splits names with the vendor check's tokenizer");
+  assert.ok(literals.includes(CDP), "the gate reports the class by its name");
+  const bridge = JSON.parse(readFileSync(join(REPO_ROOT_FOR_TESTS, "scripts/audit/border-words-bridge.json"), "utf8"));
+  const words = new Set([...bridge.vendor, ...bridge.domain]);
+  assert.deepEqual(literals.filter((l) => words.has(l.toLowerCase())), []);
+});
+
+// ---------------------------------------------------------------------------
+// core-domain-primitive-consumed, stage 2 (cinatra#4876): the tools a pack's
+// FLOW names, in `cinatra/oas.json` at a node's `data.tool` and in a node's
+// `metadata.cinatra.tools`, are judged like the declared ones. Before this
+// stage the gate read no flow tool, so each test below fails before by
+// assertion (except the broken-flow one: pass 1 already parsed the flow fail
+// closed).
+// ---------------------------------------------------------------------------
+
+/** A flow with one passthrough step naming `stepTool` in `data.tool` and one
+ *  model step listing `modelTools` in `metadata.cinatra.tools`. */
+const flowNaming = ({ stepTool, modelTools = [] }) => ({
+  component_type: "Flow",
+  nodes: [
+    ...(stepTool
+      ? [{ component_type: "ApiNode", id: "step", url: "{{BASE_URL}}/api/agents/passthrough", data: { tool: stepTool } }]
+      : []),
+    ...(modelTools.length
+      ? [{ component_type: "ApiNode", id: "model", url: "{{BASE_URL}}/api/llm-bridge", metadata: { cinatra: { tools: modelTools } } }]
+      : []),
+  ],
+});
+
+test("live: a flow step that names a core tool with a border word fails as core-domain-primitive-consumed", () => {
+  const root = makeFixtureRoot({
+    extensions: {
+      "widget-agent": {
+        packageJson: wordConsumerPkg([]),
+        oasJson: flowNaming({ stepTool: "acme_widget_send", modelTools: [`${FIXTURE_BRIDGE_WORD}_list`, "records_update"] }),
+      },
+      "acme-connector": { packageJson: wordOwnerPkg },
+    },
+    baseline: NO_PRODUCES_FINDINGS,
+    inventory: wordInventory,
+  });
+  try {
+    const res = runGate(root);
+    assert.equal(res.status, 1, res.out);
+    assert.match(
+      res.out,
+      /\[core-domain-primitive-consumed\] NEW @example-org\/widget-agent :: acme_widget_send — cinatra\/oas\.json data\.tool names .*registered by core.*"acme"/,
+    );
+    assert.match(
+      res.out,
+      new RegExp(`\\[core-domain-primitive-consumed\\] NEW @example-org/widget-agent :: ${FIXTURE_BRIDGE_WORD}_list — cinatra/oas\\.json metadata\\.cinatra\\.tools names `),
+    );
+    assert.doesNotMatch(res.out, /:: records_update/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("live: a core tool named in both the manifest and the flow is ONE core-domain-primitive-consumed finding", () => {
+  const root = makeFixtureRoot({
+    extensions: {
+      "widget-agent": {
+        packageJson: wordConsumerPkg([consume("acme_widget_send")]),
+        oasJson: flowNaming({ stepTool: "acme_widget_send", modelTools: ["acme_widget_send"] }),
+      },
+      "acme-connector": { packageJson: wordOwnerPkg },
+    },
+    baseline: NO_PRODUCES_FINDINGS,
+    inventory: wordInventory,
+  });
+  const listed = makeFixtureRoot({
+    extensions: {
+      "widget-agent": {
+        packageJson: wordConsumerPkg([consume("acme_widget_send")]),
+        oasJson: flowNaming({ stepTool: "acme_widget_send" }),
+      },
+      "acme-connector": { packageJson: wordOwnerPkg },
+    },
+    baseline: { [CDP]: { "@example-org/widget-agent": { acme_widget_send: "tolerated: the tool moves to its pack" } } },
+    inventory: wordInventory,
+  });
+  try {
+    const res = runGate(root);
+    assert.equal(res.status, 1, res.out);
+    const lines = res.out.split("\n").filter((l) => l.includes(`[${CDP}] NEW`));
+    assert.equal(lines.length, 1, res.out);
+    assert.match(
+      lines[0],
+      /package\.json cinatra\.consumes\[0\], cinatra\/oas\.json data\.tool and cinatra\/oas\.json metadata\.cinatra\.tools name the tool "acme_widget_send"/,
+    );
+    // One listed entry covers the tool wherever the pack names it.
+    const ok = runGate(listed);
+    assert.equal(ok.status, 0, ok.out);
+    assert.match(ok.out, /; 1 core-domain-primitive-consumed;.*; 1 flow tool names read/);
+  } finally {
+    for (const r of [root, listed]) rmSync(r, { recursive: true, force: true });
+  }
+});
+
+test("live: a flow that names a core tool with a neutral name passes core-domain-primitive-consumed", () => {
+  const root = makeFixtureRoot({
+    extensions: {
+      "widget-agent": {
+        packageJson: wordConsumerPkg([]),
+        oasJson: flowNaming({ stepTool: "records_update", modelTools: ["acmeco_read"] }),
+      },
+      "acme-connector": { packageJson: wordOwnerPkg },
+    },
+    baseline: NO_PRODUCES_FINDINGS,
+    inventory: wordInventory,
+  });
+  try {
+    const res = runGate(root);
+    assert.equal(res.status, 0, res.out);
+    assert.match(res.out, /0 core-domain-primitive-consumed;.*; 2 flow tool names read/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("live: a pack-owned tool, or a tool with no inventory row, named in a flow is not judged", () => {
+  const root = makeFixtureRoot({
+    extensions: {
+      "widget-agent": {
+        packageJson: wordConsumerPkg([], [wordOwnerEdge]),
+        oasJson: flowNaming({ stepTool: "acme_owner_tool", modelTools: ["acme_nobody_registers"] }),
+      },
+      "acme-connector": { packageJson: wordOwnerPkg },
+    },
+    baseline: NO_PRODUCES_FINDINGS,
+    inventory: wordInventory,
+  });
+  try {
+    const res = runGate(root);
+    assert.equal(res.status, 0, res.out);
+    assert.match(res.out, /0 core-domain-primitive-consumed;.*; 2 flow tool names read/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("live: a flow file that does not parse is a scanner error naming it, never a pass", () => {
+  const root = makeFixtureRoot({
+    extensions: {
+      "widget-agent": { packageJson: wordConsumerPkg([]), oasJson: '{ "nodes": [ { "data": { "tool": ' },
+      "acme-connector": { packageJson: wordOwnerPkg },
+    },
+    baseline: NO_PRODUCES_FINDINGS,
+    inventory: wordInventory,
+  });
+  try {
+    const res = runGate(root);
+    assert.equal(res.status, 2, res.out);
+    assert.match(res.out, /scanner error: .*unreadable JSON at extensions\/example-org\/widget-agent\/cinatra\/oas\.json/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
