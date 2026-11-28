@@ -144,10 +144,13 @@ export function isProductFile(name) {
 }
 
 /** `pack-slug-in-core-json` (cinatra#4531, stage 4): a JSON file of core's own, by name: it ends
- *  `.json` and is not a test, spec or fixture file (the same name exclusions as isProductFile). */
+ *  `.json` and is not a test, spec, story or fixture file (the name exclusions of isProductFile and of
+ *  FIXTURE_OR_TEST_HELPER_MODULE_RE). */
 export function isProductJsonFile(name) {
   if (!name.endsWith(".json")) return false;
-  if (/\.(test|spec)\./.test(name) || /\.fixture\./.test(name)) return false;
+  if (/\.(test|spec)\./.test(name) || /\.fixture\./.test(name) || /\.stories\./.test(name)) return false;
+  // The fixture and test helper names the leaf rules leave out (FIXTURE_OR_TEST_HELPER_MODULE_RE), as JSON.
+  if (/^(?:fixtures|conformance-fixtures|testing)\.json$/.test(name)) return false;
   return true;
 }
 
