@@ -409,10 +409,48 @@ of `perpetual-core`, reports such a name as `sdk-name-with-extension-word`.
   written into a longer word without a case or separator boundary, is not
   found; names reachable only as members of an exported namespace, value or
   type are not read, and the subpath names of the `exports` map are not
-  matched. The declared name of a default export is not read (a consumer
+  matched by this stage (stage 2, below, reads them). The declared name of a default export is not read (a consumer
   names the import itself); neither SDK package has a default export today. When an extension newly declares a word that an SDK name carries,
   also a name already recorded for another word, the record cannot grow: that
   pin advance fails until the SDK name is renamed or the owner decides.
+
+#### Stage 2: the SDK's subpath names (cinatra#4875)
+
+A pack imports an SDK surface by its subpath, so a subpath named for one
+extension's vendor or domain is the same crossing as an exported name. The
+vendor gate also reads the subpath names of the two SDK packages' export maps.
+
+- **What it reads.** The packages `@cinatra-ai/sdk-extensions` and
+  `@cinatra-ai/sdk-ui`. The position read is the keys of the top-level
+  `exports` object in each package's `package.json`. The key `"."` has no
+  name and is skipped. The targets are not read: a form that stage 1 refuses
+  stays refused by stage 1.
+- **The words of a key.** The leading `./` is stripped and the rest is split
+  on `/` into segments. Each segment is split with the word splitter of stage
+  1 (camel case, acronym runs, digits, `_`, `-`). A key is a finding when one
+  word, or a run of consecutive words written together within one segment,
+  equals a border word of either list (whole words, case-insensitive, the
+  matcher of stage 1).
+- **Fail closed.** An unreadable `package.json`, one that names no package,
+  or an `exports` field that is not an object is a scanner error (exit 2)
+  that names the package.
+- **The record.** Each finding is an entry of `sdkSubpaths` in
+  `vendor-token-core-gate.baseline.json`, one per package, subpath and word
+  (`<package> :: <subpath> :: <word>`), each with a reason. It uses the same
+  function as `sdkNames`: a new entry fails, a recorded entry no longer found
+  fails as stale, an entry without a reason fails, the record only shrinks
+  against `VENDOR_TOKEN_BASE`, and the section is never removed. The one-time
+  seed applies only when the base baseline has no `sdkSubpaths` property.
+  Three subpaths of `@cinatra-ai/sdk-extensions` are recorded with a reason:
+  `./blog-contract`, `./email-contract` and `./social-contract`.
+- **Limits.** A word split across a `/` is not joined. The file names of the
+  entry targets are not read. A word hidden by an abbreviation or a
+  misspelling is not found.
+- **Next stage (not read here).** Members of exported namespaces, interfaces,
+  classes, enums and objects; the declared name of a default export; the
+  export forms stage 1 refuses; the host-served design primitives module; the
+  file names of the entry targets. The issue stays open for its further
+  stages.
 
 ## Border words — declared by the extensions (cinatra#4848)
 
@@ -475,6 +513,34 @@ own in its manifest, and the gates read them; neither gate names a word.
   Without a base variable (a local run) the list is enforced as committed and
   only its growth goes unchecked, as for the word lists. An invalid
   declaration fails whether or not the pack is listed.
+- **A pack declares its border words when its pin advances (cinatra#4896).**
+  The bridge empties by ordinary pack changes, not by a rollout. When a
+  pack's pinned commit (`resolvedSha`) in either lock differs from the base,
+  the newly pinned commit must carry a valid `cinatra.borderWords`, and the
+  pack's row must be gone from the bridge's `packages` list. A pack whose pin
+  does not move is not judged and keeps its row. A pack new to a lock counts
+  as advanced; a pack removed from a lock is not judged. With an empty
+  `packages` list the bridge's word lists must be empty. Words leave the
+  bridge by hand, in the pull request in which their last owner declares; the
+  shrink-only rules above keep them from coming back. From cinatra#4896 on, a
+  pull request that advances the pin of a pack that does not declare yet
+  fails until the pack declares. That is intended.
+  - **What it reads.** The two lock files, `cinatra-required-extensions.lock.json`
+    and `cinatra-dev-extensions.lock.json`: each entry's `packageName` and
+    `resolvedSha`, at the base (`git show` of the base reference) and in the
+    head worktree. The `package.json` of each advanced pack in the cloned
+    `extensions/` tree, and only its `cinatra.borderWords` key. The
+    `packages`, `vendor` and `domain` lists of
+    `scripts/audit/border-words-bridge.json` at the head.
+  - **Fail closed.** A base that is set but cannot be read, or a lock that
+    does not parse at the head or the base, is a scanner error (exit 2).
+    Without a base (a local run) the rule does not run, as the bridge's
+    shrink check does not.
+  - **Who reports it.** The application border check only (step "Border
+    floors — base guard"); the vendor gate does not repeat it. The code is
+    `pinAdvanceProblems` in `scripts/audit/lib/border-words.mjs`.
+  - **Limits.** `cinatra.devExtensions` entries pinned only through
+    `package.json` have no commit, so their advances are not seen.
 - **A pin advance that adds a word** can find a module core already holds; the
   word-born admission (a new key whose file is byte-identical at the base,
   above and below) lets that pull request record it on the floor with its
@@ -1196,6 +1262,7 @@ for its floor:
 | `extension-rendering-gate.mjs` | `extension-rendering-gate.baseline.json` | a new extension in the floor | `EXTENSION_RENDERING_GATE_BASE` |
 | `agent-extension-code-gate.mjs` | `agent-extension-code-gate.baseline.json` | an item the base does not hold in any class (as a multiset), or a class removed | `AGENT_EXTENSION_CODE_BASE` |
 | `vendor-token-core-gate.mjs` (`sdk-name-with-extension-word` only) | `sdkNames` in `vendor-token-core-gate.baseline.json` | a new (entry specifier, name, word) entry, whatever changed, or the `sdkNames` section removed; only a base without `sdkNames` is the one-time seed | `VENDOR_TOKEN_BASE` (set by the workflow) |
+| `vendor-token-core-gate.mjs` (`sdk-name-with-extension-word`, subpath names) | `sdkSubpaths` in `vendor-token-core-gate.baseline.json` | a new (package, subpath, word) entry, whatever changed, or the `sdkSubpaths` section removed; only a base without `sdkSubpaths` is the one-time seed | `VENDOR_TOKEN_BASE` (set by the workflow) |
 | `extension-produces-deps-gate.mjs` (tool-owner class only) | `extension-produces-deps-gate.baseline.json` | a new (consumer, tool) entry in a class the base holds; a class absent from the base is the one-time seed | `EXTENSION_PRODUCES_DEPS_BASE` (set by the workflow) |
 
 The rules the helper holds for every gate:
