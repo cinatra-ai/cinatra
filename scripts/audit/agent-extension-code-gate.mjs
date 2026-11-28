@@ -16,7 +16,7 @@
  * Over the pinned extensions (both locks plus `cinatra.devExtensions`) it reads
  * each pack from its PINNED COMMIT (the lock's `resolvedSha`) in its git
  * checkout at `extensions/<scope>/<name>`, never from the working tree or the
- * index, and records, per key, the items of nine classes that may only go
+ * index, and records, per key, the items of ten classes that may only go
  * down (the head's items must be contained in the recorded ones, as a multiset;
  * class 9 records a line count per file and is read by `lineDiffWithList`):
  * `nonContentFiles` (agent packs, by `isAgentPack`: files that are not content
@@ -34,8 +34,41 @@
  * skill or workflow pack, the `.tsx` and `.jsx` files it tracks, see
  * `jsxFileItems`) and `nonContentFileLines` (cinatra#4885: per agent pack, each
  * file of class 1 under `cinatra/` or `src/` with its line count at the pinned
- * commit, which may not grow, see `fileLineItems`).
+ * commit, which may not grow, see `fileLineItems`) and `primitiveCopies`
+ * (cinatra#4532: per agent, skill or workflow pack, the files it tracks under
+ * `src/components/ui/`, see `primitiveCopyItems`).
  * Rules and the list: scripts/audit/extension-coupling-gates.md.
+ *
+ * THE PRIMITIVE-COPY RULE (cinatra#4532, class 10, `primitiveCopies`). An agent,
+ * a skill or a workflow pack (`isRolePack`, decided as for `uiDependencies`,
+ * `rendererComponents` and `jsxFiles`) tracks no file under `src/components/ui/`
+ * at its pinned commit. That folder is where a pack keeps its own copies of the
+ * product's design primitives; the product renders an agent's step with its own
+ * primitives. What the check reads: the file list of the pinned commit of each
+ * such pack, as it lists it for the other classes (`git ls-tree -r` at the
+ * lock's commit), never the working tree. A path is an item when its first
+ * three segments inside the pack are exactly `src`, `components`, `ui` (the
+ * spelling is exact, case included) and something stands below them
+ * (`isPrimitiveCopyPath`), whatever the kind of file and the depth. Left out: a
+ * test file by `isTestFile` (a base name `*.test.<ext>` or `*.spec.<ext>`; no
+ * folder name decides), as in `jsxFiles`. One item per path. Fail closed: a
+ * pinned pack whose file list cannot be read is a scanner error. The list is
+ * shrink-only against the base: the class is in `LATER_CLASSES`, so a base list
+ * without it is seeded once and a removed class fails.
+ * OVERLAP with other classes: a `.tsx` or `.jsx` file there is also an item of
+ * `jsxFiles`; for an agent it is also an item of class 1 (`nonContentFiles`, as
+ * every file of a non-content kind) and, being under `src/`, of class 9
+ * (`nonContentFileLines`). A file of a content kind (`.json`, `.svg`, ...) is an
+ * item of this class only. Not read: the manifest `files` list, `.npmignore`
+ * and npm's exclusions (the check does not decide what a package publishes), the
+ * packs of another kind (connector, artifact) and the contents of any file.
+ * Stated limits: a tracked file that is not published counts too; an entry that
+ * is itself named `src/components/ui` (a link or a gitlink) has nothing below
+ * it in the tree and is not counted; the folder is read at the pack root only.
+ * Next stage, not read here: primitive copies kept under another folder name;
+ * React and UI imports read with the parser; the connector and artifact reach
+ * rules; an artifact display declared outside an artifact package; a setup
+ * surface declared outside a connector.
  *
  * Usage: node scripts/audit/agent-extension-code-gate.mjs [--report | --write-baseline | --seed]
  * Exit codes: 0 = clean, 1 = findings / stale or grown list, 2 = scanner error.
@@ -51,9 +84,9 @@ export const FLOOR_FILE = "scripts/audit/agent-extension-code-gate.baseline.json
 export const GATE_FILE = "scripts/audit/agent-extension-code-gate.mjs";
 export const FLOOR_BASE_VAR = "AGENT_EXTENSION_CODE_BASE";
 export const LOCK_FILES = ["cinatra-dev-extensions.lock.json", "cinatra-required-extensions.lock.json"];
-export const CLASSES = ["nonContentFiles", "toolDeclarations", "extensionToolSteps", "unreadableSteps", "uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines"];
+export const CLASSES = ["nonContentFiles", "toolDeclarations", "extensionToolSteps", "unreadableSteps", "uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines", "primitiveCopies"];
 /** Classes added after the list was seeded: a list without such a class holds none of its items, and a base list without it seeds it (`listGrowth`). */
-export const LATER_CLASSES = new Set(["uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines"]);
+export const LATER_CLASSES = new Set(["uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines", "primitiveCopies"]);
 /** The class whose items are `<file>: <lines>`: compared by number, not as a multiset (`lineDiffWithList`, `listGrowth`). */
 export const LINES_CLASS = "nonContentFileLines";
 export const EXTENSION_TOOL = "extension_tool";
@@ -249,6 +282,22 @@ export function countLines(blob, label = "the file") {
   let n = 0;
   for (const b of blob) if (b === 10) n++;
   return blob.length > 0 && blob[blob.length - 1] !== 10 ? n + 1 : n;
+}
+
+/**
+ * THE PRIMITIVE-COPY RULE (cinatra#4532, class 10): the rule and its scope are
+ * in the header of this file. `isPrimitiveCopyPath` is true when the first
+ * three path segments inside the pack are exactly `PRIMITIVE_SEGMENTS` and
+ * something stands below them; `primitiveCopyItems` takes the pack's
+ * `packFiles` list and returns the sorted paths, test files (`isTestFile`) left out.
+ */
+export const PRIMITIVE_SEGMENTS = Object.freeze(["src", "components", "ui"]);
+export const isPrimitiveCopyPath = (rel) => {
+  const parts = rel.split("/");
+  return parts.length > PRIMITIVE_SEGMENTS.length && PRIMITIVE_SEGMENTS.every((s, i) => parts[i] === s);
+};
+export function primitiveCopyItems(entries) {
+  return entries.map((e) => e.rel).filter((rel) => isPrimitiveCopyPath(rel) && !isTestFile(rel)).sort();
 }
 
 /**
@@ -602,6 +651,8 @@ export function scan(root) {
       if (renderers.length) findings.rendererComponents[name] = { count: renderers.length, items: renderers };
       const screens = jsxFileItems(entries);
       if (screens.length) findings.jsxFiles[name] = { count: screens.length, items: screens };
+      const copies = primitiveCopyItems(entries);
+      if (copies.length) findings.primitiveCopies[name] = { count: copies.length, items: copies };
     }
     // Read for every pinned pack, so a shape the product does not read fails closed in any kind; recorded for a pack that is no agent or artifact.
     const hitl = hitlDeclarationItems(pkg, declaredBy);
@@ -632,6 +683,7 @@ const RULE_TEXT = {
   hitlDeclarations: "a skill, workflow or connector extension declares no HITL field renderer",
   jsxFiles: "an agent, skill or workflow extension tracks no .tsx or .jsx file",
   nonContentFileLines: "a program file of an agent extension under cinatra/ or src/ does not grow: its line count is at most the recorded one; a file with no recorded count is new",
+  primitiveCopies: "an agent, skill or workflow extension tracks no file under src/components/ui/",
 };
 
 const OLD_LAYOUT_NOTE = "a pinned pack holds an old definition file and no cinatra/oas.json; the product reports it and does not load it:";
