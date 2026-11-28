@@ -1746,6 +1746,60 @@ test("live: a listed core-domain-owner-path entry is tolerated, a STALE one fail
   }
 });
 
+test("live: every core mcp row of a tool name is read, also when a neutral passthrough row comes first", () => {
+  const root = makeFixtureRoot({
+    extensions: {
+      "widget-agent": { packageJson: wordConsumerPkg([consume("records_get")]) },
+      "acme-connector": { packageJson: wordOwnerPkg },
+    },
+    baseline: NO_PRODUCES_FINDINGS,
+    inventory: {
+      primitives: [
+        { primitiveName: "records_get", file: "src/lib/extension-scoped-tools.ts", line: 1, road: "passthrough" },
+        { primitiveName: "records_get", file: "src/lib/acme/mcp.ts", line: 2, road: "mcp" },
+      ],
+    },
+  });
+  try {
+    const res = runGate(root);
+    assert.equal(res.status, 1, res.out);
+    assert.match(
+      res.out,
+      /\[core-domain-owner-path\] NEW @example-org\/widget-agent :: records_get — .*registered by core in src\/lib\/acme\/mcp\.ts, and that path carries the border word "acme"/,
+    );
+    assert.doesNotMatch(res.out, /registered by core in src\/lib\/extension-scoped-tools\.ts/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("live: a core row on another road than mcp is not read by core-domain-owner-path", () => {
+  for (const road of ["passthrough", "register_ctx", undefined]) {
+    const row = { primitiveName: "records_get", file: "src/lib/acme/route.ts", line: 1 };
+    const root = makeFixtureRoot({
+      extensions: {
+        "widget-agent": { packageJson: wordConsumerPkg([consume("records_get"), consume("rows_get")]) },
+        "acme-connector": { packageJson: wordOwnerPkg },
+      },
+      baseline: NO_PRODUCES_FINDINGS,
+      inventory: {
+        primitives: [
+          road === undefined ? row : { ...row, road },
+          // A path form this stage does not read, on a road it does not read: no failure.
+          { primitiveName: "rows_get", file: "src/lib/Acme/route.js", line: 2, ...(road === undefined ? {} : { road }) },
+        ],
+      },
+    });
+    try {
+      const res = runGate(root);
+      assert.equal(res.status, 0, `${road}: ${res.out}`);
+      assert.match(res.out, /; 0 core-domain-owner-path;/, String(road));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
 test("live: core-domain-owner-path is seeded once against a base without it, and a removed class fails", () => {
   const extensions = {
     "widget-agent": { packageJson: wordConsumerPkg([consume("records_list")]) },
