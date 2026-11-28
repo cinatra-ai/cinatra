@@ -175,9 +175,72 @@ Not read in this stage (next stages, tracked in the issue): a re-export
 (`export { xPrimitiveMetadata } from "…"`), a namespace import used by member access
 (`import * as m` then `m.xPrimitiveMetadata`), a default import, a dynamic `import()`, `require`,
 and an array re-exported under a name that does not end with `PrimitiveMetadata`. The issue's
-other rule (`registry-word-in-core`: a registry key, a job name or a capability id that carries a
-word derived from the locks, the SDK included) is a later stage. A reader that hides the import on
+other rule (`registry-word-in-core`) reads host background job names from stage 2 on (below); its
+registry keys, primitive names and capability ids, the SDK included, are later stages. A reader that hides the import on
 purpose behind one of these forms is not blocked by this stage.
+
+### `registry-word-in-core` (cinatra#4873, stage 2: host background job names)
+
+A host background job is named for the generic work it does, never with a word an extension owns.
+The words are the border words of core's word-reading checks: the words the pinned packs declare in
+`cinatra.borderWords` (`vendor` and `domain` lists), joined with the bridge file, as
+`scripts/audit/lib/border-words.mjs` reads them (`loadBorderWords`). The rule types no word, no pack
+and no job.
+
+Stage 2 reads one position: the DECLARATION of the registry, never a re-export. The product's job
+names are the values of `BACKGROUND_JOB_NAMES`, the identifier the job registry, the dispatcher and
+the enqueue sites import; the rule finds the module by its declaration, not by a file path. A
+declaration is a top-level variable statement (`const`, `let` or `var`) that declares the name
+`BACKGROUND_JOB_NAMES`, when its file exports that binding as a value under the same name: by
+`export` on the statement (`export const BACKGROUND_JOB_NAMES = …`) or by a top-level local
+`export { BACKGROUND_JOB_NAMES }` (no `from`, not type-only, not renamed; also as one name of a
+longer list). It is read with the TypeScript parser. For a `const` whose value is an object literal
+(through `as const`, `satisfies` and parentheses), each property value that is a string literal or a template without a substitution is a job name.
+It is split into sub-tokens with the vendor check's tokenizer (`subTokens` in
+`scripts/audit/vendor-token-core-gate.mjs`: kebab-case, snake_case and camel case), and it is a
+finding when a sub-token equals a border word of either list as a whole token (a word inside a
+longer token is not a match). The detail is the value with the words it carries,
+`<job-name> (<word>, <word>)`; a repeated value carries its occurrence. One ledger entry per value
+holds the names that stood when the stage landed, each with its reason; the base guard refuses a
+new entry and the gate fails on a stale one, as for every rule.
+
+Nothing declared passes unread. A property value of any other form (a reference to a constant, a
+template with a substitution, a spread, a shorthand property, a method or an accessor) is a finding
+`form not read yet: <property>`. A declaration of another form is one finding
+`form not read yet: BACKGROUND_JOB_NAMES (<why>)` with its file and line: a `let` or `var`
+(`declared with let`, `declared with var`), a `const` whose value is not an object literal (`its
+value is not an object literal`), a declaration without a value (`declared without a value`) and a
+destructuring that binds the name (`bound by a destructuring`).
+
+Not judged, with no finding: every re-export (`export { BACKGROUND_JOB_NAMES } from "…"`,
+`export * from "…"`, `export * as ns from "…"`), every type-only export or import
+(`export type { … }`, an inline `type` specifier), a renamed local export
+(`export { X as BACKGROUND_JOB_NAMES }`), an import of the name, a top-level binding of that name
+that the file does not export, and every use. A re-export hands on the values of a declaration, and
+the declaration is what this rule reads; a re-export declares no job name. So the pass-through
+re-export in `src/lib/background-jobs.ts` is not read, and the declaration in
+`src/lib/background-jobs-names.ts` is.
+
+Stated limits: a second registry introduced under the name by a renamed export
+(`export { X as BACKGROUND_JOB_NAMES }`), or built in another module and only re-exported under
+that name from a file that does not declare it, is read where it is DECLARED only if it is declared
+under that name; a registry declared under another name is not read.
+
+A product tree without a declaration fails the check (a tree with only re-exports holds none), a
+declaring file that does not parse fails it with
+its name, and border words that cannot be read (no extension tree, a pinned pack missing from it,
+an unreadable bridge or SDK constant) fail it as a scanner error. So does a word source with any
+problem (for example a pack declaration that `borderWordsIssues` refuses): the loader leaves out
+the words of such a pack, and the rule does not run on an incomplete vocabulary. The error names the
+first problems (up to five); the vendor check (`scripts/audit/vendor-token-core-gate.mjs`) reports
+them in full. A scanner error is a thrown error of the check: it prints the message and exits 1.
+
+Not read in this stage (next stages, tracked in the issue): a job name declared anywhere else than
+that const (on the day the stage landed the registry `BACKGROUND_JOB_REGISTRY` keys every handler by
+a member of the const, and the canonical loop job ids `*_LOOP_JOB_ID` are separate string consts);
+the primitive names that core registers; capability ids; the SDK (`packages/sdk-extensions/src`),
+including the payload type and the capability id the issue names; and the words of the declaring
+file's path.
 
 ## What the gate does not see
 
