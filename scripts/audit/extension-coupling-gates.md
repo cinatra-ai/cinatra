@@ -37,7 +37,7 @@ EXPLICITLY bounded that way wherever an identity reading would over-claim.
 | `application-border-gate.mjs` | application code (`src/` + `packages/*/src`) written for one artifact type, agent or connector — a claimed object type id spelled in it (class 1), a module named for one domain (class 2), growth of a listed module (class 3) | `file :: type :: id` / `file :: name :: token` counts, and a per-module ceiling | `application-border-gate.baseline.json` — **shrink-only floor**, every entry naming its owner (cinatra#3821; see the dedicated section below) |
 | `connector-artifact-road-gate.mjs` | a road from a module that faces connectors (the connector handler, a capability the application publishes) to a module that creates an artifact (class 6) | `capability id :: creating module` roads, plus the declaration of every published capability | `connector-artifact-road-gate.baseline.json` — **shrink-only floor**, every road naming the item that removes it (cinatra#3821; see the dedicated section below) |
 | `extension-rendering-gate.mjs` | an artifact extension that claims a pinnable artifact-writable type and is not drawn — neither by its own display (a `<package>::detail` entry in the generated display map) nor by a required content-type display that serves every form its manifest declares | claiming extensions | `extension-rendering-gate.baseline.json` — **PINNED EMPTY**, BLOCKING mode since cinatra#3092 (cinatra#3871; see the dedicated section below) |
-| `agent-extension-code-gate.mjs` | in a pack the product treats as an agent (kind `agent`, or a pinned tree with `cinatra/oas.json`), files that are not content (class `nonContentFiles`); in any pinned pack, `cinatra.tools` declarations (`toolDeclarations`), flow steps calling the core tool `extension_tool` (`extensionToolSteps`) and ApiNode steps whose data cannot be read (`unreadableSteps`); in an agent, skill or workflow pack, declared dependencies on a UI package (`uiDependencies`) and `cinatra.fieldRenderers` entries that carry a `component` (`rendererComponents`); in a skill, workflow or connector pack that is no agent, any `cinatra.fieldRenderers` entry (`hitlDeclarations`); in an agent, skill or workflow pack, the `.tsx` and `.jsx` files it tracks (`jsxFiles`), all cinatra#4532 | the recorded items per `package` (per `package :: cinatra/<file>.json` for the steps) | `agent-extension-code-gate.baseline.json` — **shrink-only items** (cinatra#4885; see the dedicated section below) |
+| `agent-extension-code-gate.mjs` | in a pack the product treats as an agent (kind `agent`, or a pinned tree with `cinatra/oas.json`), files that are not content (class `nonContentFiles`); in any pinned pack, `cinatra.tools` declarations (`toolDeclarations`), flow steps calling the core tool `extension_tool` (`extensionToolSteps`) and ApiNode steps whose data cannot be read (`unreadableSteps`); in an agent, skill or workflow pack, declared dependencies on a UI package (`uiDependencies`) and `cinatra.fieldRenderers` entries that carry a `component` (`rendererComponents`); in a skill, workflow or connector pack that is no agent, any `cinatra.fieldRenderers` entry (`hitlDeclarations`); in an agent, skill or workflow pack, the `.tsx` and `.jsx` files it tracks (`jsxFiles`), all cinatra#4532; in an agent, the line count of each file of class 1 under `cinatra/` or `src/`, which may not grow (`nonContentFileLines`, cinatra#4885) | the recorded items per `package` (per `package :: cinatra/<file>.json` for the steps) | `agent-extension-code-gate.baseline.json` — **shrink-only items** (cinatra#4885; see the dedicated section below) |
 
 `discovery-dispatcher-bypass-ban.mjs` guards the runtime-discovery dispatcher
 (its documented `SANCTIONED_READERS` allowlist is "sanctioned, never counted" —
@@ -945,7 +945,7 @@ connector, artifact or skill pack that adds a flow is judged as an agent; its
 program files are recorded like an agent's (the list records them; the
 connector's code is not judged here).
 
-**The eight classes**, each a set of items that may only shrink:
+**The nine classes**, each a set of items that may only shrink (class 9 by number, not as a set):
 
 1. `nonContentFiles` (per pack) — every entry of the pinned commit's tree,
    EXCEPT content by this closed rule (the constant `CONTENT`): a file whose
@@ -1088,6 +1088,51 @@ connector's code is not judged here).
    written in a `.ts` or `.js` file (a renderer built with `createElement`) and
    a screen that no file name shows are not seen. A list may omit the class as it may
    omit class 5 (`LATER_CLASSES`).
+9. `nonContentFileLines` (per pack, cinatra#4885) — a program file of an agent
+   that class 1 records, under `cinatra/` or `src/`, may not grow: the list
+   records each file of class 1 whose path inside the pack starts with
+   `cinatra/` or `src/` (the first path segment, `SIZE_BOUND_DIRS`; no other
+   position) with its LINE COUNT at the pinned commit, as the item
+   `<file>: <lines>`.
+   **What is counted:** the blob of the file, read from the git objects at the
+   pinned commit (`git cat-file blob <sha>:<path>`, never the working tree or
+   the index); one line for each `\n` byte, plus one for a last line that has
+   no `\n`; an empty file has 0 lines and a `\r` is no line end. The class
+   judges only files class 1 judges: the packs the agent rule decides, with
+   its content rule, its `.git` rule and its test-file name rule; it decides
+   none of them again and names no package or file. Every other file of class
+   1 (at the pack root, under `scripts/`, `test/` or `tests/`, a config file,
+   the vendored `extension-kind-gate.mjs`, `.npmrc`) is neither recorded nor
+   judged by this class, so a larger copy of the vendored check script, which
+   every pack takes when its template grows, fails nothing here; class 1
+   still records that such a file exists. **On every run**, for each file
+   under `cinatra/` or `src/` that class 1 finds: more lines than recorded
+   fails and names the
+   file with both counts; a file with no recorded count fails (it is new, and
+   class 1 fails for it as well); fewer lines than recorded, and a recorded
+   file that is gone, are stale, as in every class (shrink with
+   `--write-baseline`, which rewrites the smaller count and refuses a larger
+   one). Against the base list a count may not rise and a file may not be
+   added (a smaller count passes); a base list without the class seeds it once
+   (`LATER_CLASSES`), and a removed class fails. A file under `cinatra/` or
+   `src/` that holds a NUL byte (a binary file), or that is not a regular blob
+   (a link or gitlink, which class 1 counts), has no lines to count: a scanner
+   error that names the file; a binary file or a link at another position is
+   not read by this class. **Overlap:** every file of class 1 under `cinatra/`
+   or `src/` is an item of this class too; a new such file fails in both, and
+   each class is recorded and shrunk on its own. Stated limits: program code
+   outside `cinatra/` and `src/` is not bound by size (class 1 still records
+   that it exists); a count is the only thing read, so a file that changes at
+   the same length is not seen, and a file can be rewritten within its
+   recorded size; the test-file predicate of class 1 decides by base name only,
+   so a file under `src/__tests__/fixtures/` (a `.d.ts` helper, not named
+   `*.test.*` or `*.spec.*`) is under `src/`, is class 1 and is sized; the same
+   rule in the extensions' own manifest check (`extension-kind-gate.mjs`) is
+   not made here. On the day it landed (pins of main at d7b461040): 23 files
+   and 4,307 lines in 10 agent packs: 11 tool modules under `cinatra/tools/`
+   (2,205 lines) and 12 files under `src/` (2,102 lines, 3 of them under
+   `src/__tests__/fixtures/`). A list may omit the class as it may omit class
+   5 (`LATER_CLASSES`).
 
 **The recorded list** (`agent-extension-code-gate.baseline.json`) holds per
 class `key -> { count, items }`. The ITEMS are compared, as a multiset:
@@ -1103,7 +1148,7 @@ it. `count` is the number of items, kept as information (a list whose
 `count` differs from its items is malformed). That writer refuses a missing
 or malformed list and any item the list does not hold; `--seed` writes the
 first list only when none exists. A class added after the list was seeded
-(`LATER_CLASSES`: `uiDependencies`, `rendererComponents`, `hitlDeclarations`, `jsxFiles`) may be absent from a list, which then
+(`LATER_CLASSES`: `uiDependencies`, `rendererComponents`, `hitlDeclarations`, `jsxFiles`, `nonContentFileLines`) may be absent from a list, which then
 holds none of its items; a base list that does not carry such a class seeds
 it once, in the change that adds the class, and a head list that drops it
 after it reached the base fails as a removed class. The list is compared with its copy on the
