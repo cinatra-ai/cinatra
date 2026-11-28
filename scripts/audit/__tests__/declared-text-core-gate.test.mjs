@@ -387,6 +387,8 @@ const SKILL_LIST_ITEM = "Read every note the person picked before you write.";
 const SKILL_WRAPPED = "Never send a digest that the person has not approved first.";
 const SKILL_SENTENCE = "Keep each digest short and plain.";
 const SKILL_CELL = "Lists the notes the digest will carry.";
+/** A table row is read as one line, as written (collapsed) and without inline marks. */
+const SKILL_ROW = `| digest list | ${SKILL_CELL} |`;
 const SKILL_INLINE_PLAIN = "Call digest_send once the person approves the draft.";
 const SKILL_IN_FENCE = "This sentence lives only inside a fenced code block here.";
 const SKILL_IN_REFERENCE = "The reference page explains every digest field in turn.";
@@ -440,6 +442,7 @@ function repoWithSkills() {
     SKILL_LIST_ITEM,
     SKILL_WRAPPED,
     SKILL_SENTENCE,
+    SKILL_ROW,
     SKILL_CELL,
     SKILL_INLINE_PLAIN,
     SKILL_IN_FENCE,
@@ -459,7 +462,7 @@ const EXPECTED_SKILL_MATCHES = Object.fromEntries(
     SKILL_LIST_ITEM,
     SKILL_WRAPPED,
     SKILL_SENTENCE,
-    SKILL_CELL,
+    SKILL_ROW,
     SKILL_INLINE_PLAIN,
     SKILL_IN_REFERENCE,
   ]
@@ -487,7 +490,41 @@ describe("stage 3: the extensions' skills Markdown", () => {
     }
   });
 
-  it("reads every front matter string value and every body line, paragraph, sentence and table cell, never a code fence", async () => {
+  it("does not read a Markdown fixture or test by its base name: *.fixture.md, *.test.md, *.spec.md", async () => {
+    const m = await gate();
+    for (const rel of ["skills/x/references/sample.fixture.md", "skills/x/SKILL.test.md", "skills/x/references/a.spec.md"]) {
+      expect(m.isExtensionSkillPath(rel), rel).toBe(false);
+      expect(m.isExtensionTestOrFixturePath(rel), rel).toBe(true);
+    }
+    expect(m.isExtensionSkillPath("skills/x/references/fixture-notes.md")).toBe(true);
+  });
+
+  it("reads every table row as one line, also without a leading pipe; a cell alone is not a unit", async () => {
+    const m = await gate();
+    const units = m.skillMarkdownTexts("skills/x/references/t.md", `${SKILL_ROW}\n\nOne cell of a row | ${SKILL_CELL}\n`);
+    expect(units.has(SKILL_ROW), "a row with a leading pipe").toBe(true);
+    expect(units.has(`One cell of a row | ${SKILL_CELL}`), "a row without a leading pipe").toBe(true);
+    expect(units.has(SKILL_CELL), "a cell alone").toBe(false);
+  });
+
+  it("finds a code fence after the block marker: a quoted fence is not read, and an unclosed quoted fence is a form not read yet", async () => {
+    const m = await gate();
+    const quoted = m.skillMarkdownTexts("skills/x/references/q.md", `> Quoted text before the code block.\n> \`\`\`\n> ${SKILL_IN_FENCE}\n> \`\`\`\n`);
+    expect(quoted.has(SKILL_IN_FENCE)).toBe(false);
+    expect(quoted.has("Quoted text before the code block.")).toBe(true);
+    const listed = m.skillMarkdownTexts("skills/x/references/l.md", `- \`\`\`\n  ${SKILL_IN_FENCE}\n  \`\`\`\n`);
+    expect(listed.has(SKILL_IN_FENCE)).toBe(false);
+    expect(() => m.skillMarkdownTexts("skills/x/references/u.md", `> \`\`\`\n> ${SKILL_IN_FENCE}\n`)).toThrow(/form not read yet/);
+  });
+
+  it("reads a front matter value as written only, never with inline marks removed", async () => {
+    const m = await gate();
+    const units = m.skillMarkdownTexts("skills/x/SKILL.md", "---\nname: x\ndescription: Send the **weekly** digest to every person today.\n---\n");
+    expect(units.has("Send the **weekly** digest to every person today.")).toBe(true);
+    expect(units.has("Send the weekly digest to every person today.")).toBe(false);
+  });
+
+  it("reads every front matter string value and every body line, paragraph and sentence, never a code fence", async () => {
     const m = await gate();
     expect(m.skillMarkdownTexts, "the gate exports skillMarkdownTexts").toBeTypeOf("function");
     const units = m.skillMarkdownTexts("skills/notes-digest/SKILL.md", SKILL_MD);
@@ -501,14 +538,13 @@ describe("stage 3: the extensions' skills Markdown", () => {
       SKILL_LIST_ITEM,
       SKILL_WRAPPED,
       SKILL_SENTENCE,
-      SKILL_CELL,
+      SKILL_ROW,
       SKILL_INLINE_PLAIN,
     ]) {
       expect(units.has(t), t).toBe(true);
     }
     expect(units.has(SKILL_IN_FENCE)).toBe(false);
-    expect(units.has("Command")).toBe(true);
-    expect([...units].some((u) => /^-+$/.test(u) || u.startsWith("|"))).toBe(false);
+    expect(units.has(SKILL_CELL)).toBe(false);
     const plain = m.skillMarkdownTexts("skills/x/references/y.md", `${SKILL_LIST_ITEM}\n`);
     expect([...plain]).toEqual([SKILL_LIST_ITEM]);
   });
@@ -533,7 +569,7 @@ describe("stage 3: the extensions' skills Markdown", () => {
     const scan = m.scanDeclaredTextCore(repoWithSkills());
     expect(scan.matches).toEqual(EXPECTED_MATCHES);
     expect(scan.skillMatches).toEqual(EXPECTED_SKILL_MATCHES);
-    expect(scan.owners[`src/lib/skill-texts.ts :: ${SKILL_CELL}`]).toEqual(["@example-org/notes-agent"]);
+    expect(scan.owners[`src/lib/skill-texts.ts :: ${SKILL_ROW}`]).toEqual(["@example-org/notes-agent"]);
   });
 
   it("a skills Markdown file in a form not read yet is a scanner error naming the file", async () => {
@@ -559,7 +595,7 @@ describe("stage 3: the extensions' skills Markdown", () => {
     expect(written.codeMatches).toEqual(codeLive);
     expect(written.skillMatches).toEqual(EXPECTED_SKILL_MATCHES);
     expect(m.main(["--repo-root", root], { env: {}, out: quiet })).toBe(0);
-    put(root, "src/lib/more-skill.ts", `export const y = ${JSON.stringify(SKILL_CELL)};\n`);
+    put(root, "src/lib/more-skill.ts", `export const y = ${JSON.stringify(SKILL_ROW)};\n`);
     expect(m.main(["--repo-root", root], { env: {}, out: quiet })).toBe(1);
     expect(m.main(["--repo-root", root, "--write-baseline"], { env: {}, out: quiet })).toBe(1); // never raised
     expect(JSON.parse(readFileSync(floorPath, "utf8")).skillMatches).toEqual(EXPECTED_SKILL_MATCHES);
@@ -568,7 +604,7 @@ describe("stage 3: the extensions' skills Markdown", () => {
   it("the base guard: a base without skillMatches seeds it once; then it only shrinks and is never removed; codeMatches never seeds with it", async () => {
     const m = await gate();
     const tree = treeFiles(fixtureRepo());
-    const skillKey = `src/lib/skill-texts.ts :: ${SKILL_CELL}`;
+    const skillKey = `src/lib/skill-texts.ts :: ${SKILL_ROW}`;
     const codeKey = "packages/notes/src/other.ts :: This sentence lives only in the pack's own source code.";
     const run = (baseFloorText, headFloorText) => {
       const repo = makeFloorRepo({ base: { ...tree, [m.FLOOR_REL]: baseFloorText }, head: { [m.FLOOR_REL]: headFloorText } });

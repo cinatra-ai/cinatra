@@ -36,26 +36,30 @@
 //   EXTENSION SKILLS MARKDOWN (stage 3) — in the same packages, every `.md`
 //     file under the package's top-level `skills/` folder
 //     (`isExtensionSkillPath`: `skills/<skill>/SKILL.md` and its
-//     `references/**/*.md`), not a test or fixture path. Positions read
-//     (`skillMarkdownTexts`):
+//     `references/**/*.md`), not a test or fixture path (the directory
+//     segments above, or a base name `*.test.md`, `*.spec.md`,
+//     `*.fixture.md`). Positions read (`skillMarkdownTexts`):
 //       - FRONT MATTER: a file whose first line is `---` opens front matter,
 //         closed by the next line `---`. It is parsed with the `yaml` package
 //         and must be a key/value mapping; every string value in it, at any
 //         depth (`name`, `description`, the strings under `metadata`), is
-//         read whole and sentence by sentence. Front matter that is never
-//         closed, does not parse, or is not a mapping is "form not read yet"
-//         (a scanner error naming the file). A file without a first line
-//         `---` has no front matter (the `references/` form).
+//         read whole and sentence by sentence, AS WRITTEN only (no inline
+//         mark is removed). Front matter that is never closed, does not
+//         parse, or is not a mapping is "form not read yet" (a scanner error
+//         naming the file). A file without a first line `---` has no front
+//         matter (the `references/` form).
 //       - BODY: every line outside a code fence, after its block marker
-//         (heading `#`, quote `>`, list `-` `*` `+` `1.` `1)`) is removed;
-//         every paragraph (consecutive lines; a heading or a list item starts
-//         a new one) joined with spaces; every sentence of a paragraph (split
-//         after `.`, `!` or `?` and whitespace); every cell of a table row
-//         (a line that starts with `|`; the `|---|` row is skipped). Each
-//         unit is read as written and with its inline marks removed (code
-//         backticks, `**`, a link `[text](url)` read as its text).
-//       - NOT READ: the content of a code fence (``` or ~~~). A code fence
-//         that is never closed is "form not read yet".
+//         (heading `#`, quote `>`, list `-` `*` `+` `1.` `1)`) is removed; a
+//         table row is a line like any other (no cell is split out); every
+//         paragraph (consecutive lines; a heading or a list item starts a
+//         new one) joined with spaces; every sentence of a paragraph (split
+//         after `.`, `!` or `?` and whitespace). Each body unit is read as
+//         written and with its inline marks removed (code backticks, `**`, a
+//         link `[text](url)` read as its text).
+//       - NOT READ: the content of a code fence (``` or ~~~). A fence is
+//         found after the block marker is removed, so a fence inside a quote
+//         or a list item counts. A code fence that is never closed is "form
+//         not read yet".
 //     So the unit of comparison is the line, the paragraph and the sentence,
 //     all three: a core text that equals any one of them matches.
 //
@@ -209,17 +213,25 @@ export const TEST_FIXTURE_DIRS = new Set(["test", "tests", "__tests__", "fixture
 const TEST_FIXTURE_JSON_RE = /\.(?:test|spec|fixture)(?:\.oas)?\.json$/;
 /** Base names of a test code file: the forms the pinned tree has (`*.test.ts`, `*.test.tsx`). */
 const TEST_CODE_RE = /\.test\.tsx?$/;
+/** Base names of a test or fixture Markdown file (stage 3). */
+const TEST_FIXTURE_MD_RE = /\.(?:test|spec|fixture)\.md$/;
 
 /**
  * Is a package-relative path a test or fixture path (extension side only)?
  * True when any directory segment is in TEST_FIXTURE_DIRS, or when the base
  * name is `*.test.json`, `*.spec.json`, `*.fixture.json` (also `*.test.oas.json`,
- * `*.spec.oas.json`, `*.fixture.oas.json`), `*.test.ts` or `*.test.tsx`.
+ * `*.spec.oas.json`, `*.fixture.oas.json`), `*.test.ts`, `*.test.tsx`,
+ * `*.test.md`, `*.spec.md` or `*.fixture.md`.
  */
 export function isExtensionTestOrFixturePath(rel) {
   const segments = rel.split("/");
   const base = segments.pop();
-  return segments.some((s) => TEST_FIXTURE_DIRS.has(s)) || TEST_FIXTURE_JSON_RE.test(base) || TEST_CODE_RE.test(base);
+  return (
+    segments.some((s) => TEST_FIXTURE_DIRS.has(s)) ||
+    TEST_FIXTURE_JSON_RE.test(base) ||
+    TEST_CODE_RE.test(base) ||
+    TEST_FIXTURE_MD_RE.test(base)
+  );
 }
 
 const CODE_FILE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
@@ -267,12 +279,14 @@ export function extensionSkillFiles(packDir) {
   return packageFiles(packDir, isExtensionSkillPath);
 }
 
-/** A line that opens or closes a code fence (``` or ~~~, at most 3 spaces in). */
-const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
+/**
+ * A line that opens or closes a code fence (``` or ~~~), tested AFTER the
+ * block marker is removed, so a fence inside a quote or a list item counts.
+ */
+const FENCE_RE = /^\s*(`{3,}|~{3,})/;
 /** The block marker a body line starts with: heading, quote, list item (with a task box). */
 const BLOCK_MARKER_RE = /^\s*(?:#{1,6}(?:\s+|$)|(?:>\s?)+|(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?)/;
 const NEW_PARAGRAPH_RE = /^\s*(?:#{1,6}(?:\s+|$)|(?:[-*+]|\d{1,9}[.)])\s+)/;
-const TABLE_SEPARATOR_RE = /^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-*:?\s*\|?\s*$/;
 
 /** A text with its inline marks removed: code backticks, `**`, a link `[text](url)` as its text. */
 export function plainInline(text) {
@@ -288,17 +302,18 @@ function skillFormError(rel, what) {
 
 /**
  * The collapsed text units of one skills Markdown file (stage 3): every string
- * value of its front matter, and every line, paragraph, sentence and table
- * cell of its body outside code fences, each as written and with its inline
- * marks removed. Returns a Set. Throws DeclaredTextScanError ("form not read
- * yet") on front matter that is never closed, does not parse or is not a
- * mapping, and on a code fence that is never closed.
+ * value of its front matter, whole and by sentence, as written; and every
+ * line, paragraph and sentence of its body outside code fences (a table row is
+ * a line like any other), each as written and with its inline marks removed.
+ * Returns a Set. Throws DeclaredTextScanError ("form not read yet") on front
+ * matter that is never closed, does not parse or is not a mapping, and on a
+ * code fence that is never closed.
  */
 export function skillMarkdownTexts(rel, source) {
   const lines = String(source).replace(/^﻿/, "").split(/\r?\n/);
   const units = new Set();
-  const addUnits = (raw) => {
-    for (const variant of [raw, plainInline(raw)]) {
+  const addUnits = (raw, { plain = true } = {}) => {
+    for (const variant of plain ? [raw, plainInline(raw)] : [raw]) {
       const text = collapseWhitespace(variant);
       if (!text) continue;
       units.add(text);
@@ -324,7 +339,7 @@ export function skillMarkdownTexts(rel, source) {
       throw skillFormError(rel, `the front matter does not read as YAML (${err?.message ?? err})`);
     }
     if (!value || typeof value !== "object" || Array.isArray(value)) throw skillFormError(rel, "the front matter is not a key/value mapping");
-    for (const s of stringValues(value)) addUnits(s);
+    for (const s of stringValues(value)) addUnits(s, { plain: false });
     i = end + 1;
   }
   let paragraph = [];
@@ -335,9 +350,10 @@ export function skillMarkdownTexts(rel, source) {
   let fence = null;
   for (; i < lines.length; i++) {
     const line = lines[i];
-    const f = line.match(FENCE_RE);
+    const text = line.replace(BLOCK_MARKER_RE, "");
+    const f = text.match(FENCE_RE);
     if (fence !== null) {
-      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && line.slice(line.indexOf(f[1]) + f[1].length).trim() === "") fence = null;
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && text.slice(text.indexOf(f[1]) + f[1].length).trim() === "") fence = null;
       continue;
     }
     if (f) {
@@ -349,13 +365,7 @@ export function skillMarkdownTexts(rel, source) {
       flush();
       continue;
     }
-    if (/^\s*\|/.test(line)) {
-      flush();
-      if (!TABLE_SEPARATOR_RE.test(line)) for (const cell of line.trim().replace(/^\||\|$/g, "").split("|")) addUnits(cell);
-      continue;
-    }
     if (NEW_PARAGRAPH_RE.test(line)) flush();
-    const text = line.replace(BLOCK_MARKER_RE, "");
     addUnits(text);
     paragraph.push(text);
     if (/^\s*#{1,6}(?:\s+|$)/.test(line)) flush();

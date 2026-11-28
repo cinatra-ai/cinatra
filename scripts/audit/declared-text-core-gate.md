@@ -64,19 +64,23 @@ read.
 **Extension skills Markdown (stage 3).** In the same packages, every `.md`
 file under the package's top-level `skills/` folder (`isExtensionSkillPath`:
 `skills/<skill>/SKILL.md` and its `references/**/*.md`), not a test or fixture
-path. The positions read (`skillMarkdownTexts`):
+path (the directory segments above, or a base name `*.test.md`, `*.spec.md`,
+`*.fixture.md`). The positions read (`skillMarkdownTexts`):
 
 - Front matter: a first line `---` opens it, the next line `---` closes it. It
   is parsed with the `yaml` package and must be a key/value mapping. Every
   string value in it, at any depth (`name`, `description`, the strings under
-  `metadata`), is read whole and sentence by sentence. A file without a first
-  line `---` has no front matter (the `references/` form).
+  `metadata`), is read whole and sentence by sentence, as written only (no
+  inline mark is removed). A file without a first line `---` has no front
+  matter (the `references/` form).
 - Body: every line outside a code fence, without its block marker (heading,
-  quote, list item); every paragraph (a heading or a list item starts a new
-  one); every sentence of a paragraph (split after `.`, `!` or `?`); every cell
-  of a table row (the `|---|` row is skipped). Each unit is read as written and
-  with its inline marks removed (code backticks, `**`, a link read as its
-  text). The content of a code fence is not read.
+  quote, list item); a table row is a line like any other (no cell is split
+  out); every paragraph (a heading or a list item starts a new one); every
+  sentence of a paragraph (split after `.`, `!` or `?`). Each body unit is read
+  as written and with its inline marks removed (code backticks, `**`, a link
+  read as its text). The content of a code fence is not read; a fence is found
+  after the block marker is removed, so a fence inside a quote or a list item
+  counts.
 
 The unit of comparison is therefore the line, the paragraph and the sentence:
 a core text that equals any one of them matches. A form not read yet is a
