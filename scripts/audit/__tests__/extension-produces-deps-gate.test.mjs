@@ -393,7 +393,11 @@ function writeJson(path, value) {
 /** The tool-owner class (cinatra#4874), empty: a fixture baseline that does
  *  not name it gets it, so the produced-artifact tests stay about their own
  *  classes. */
-const EMPTY_TOOL_CLASSES = { undeclaredToolOwnerDeps: {}, "core-domain-primitive-consumed": {} };
+const EMPTY_TOOL_CLASSES = {
+  undeclaredToolOwnerDeps: {},
+  "core-domain-primitive-consumed": {},
+  "core-domain-owner-path": {},
+};
 
 /** The bridge word every fixture tree carries (the border words come from the
  *  pinned packs' `cinatra.borderWords` and the bridge, lib/border-words.mjs). */
@@ -1208,6 +1212,7 @@ test("live: the shared floor base guard — the introducing change seeds once, g
   const seeded = {
     undeclaredToolOwnerDeps: { "@cinatra-ai/consumer-agent": { owner_tool: "seeded with the rule" } },
     "core-domain-primitive-consumed": {},
+    "core-domain-owner-path": {},
   };
   const env = (ref) => ({ ...NO_BASE_ENV, EXTENSION_PRODUCES_DEPS_BASE: ref });
   try {
@@ -1608,6 +1613,166 @@ test("live: a flow file that does not parse is a scanner error naming it, never 
     const res = runGate(root);
     assert.equal(res.status, 2, res.out);
     assert.match(res.out, /scanner error: .*unreadable JSON at extensions\/example-org\/widget-agent\/cinatra\/oas\.json/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// core-domain-owner-path, stage 3 (cinatra#4876): for a tool a pack declares
+// or its flow names, registered by core, the words of the registering file's
+// path (the inventory row's `file`) are read; a border word there is a
+// finding of its own class. Before this stage the gate read no path word and
+// had no such class, so each test below fails before by assertion.
+// ---------------------------------------------------------------------------
+
+const COP = "core-domain-owner-path";
+
+/** Core registers neutral-named tools from a path with the declared word, a
+ *  path with the bridge word, a path whose segment only CONTAINS the word, a
+ *  neutral path, and one tool named and placed with the word. */
+const pathInventory = {
+  primitives: [
+    { primitiveName: "records_list", file: "src/lib/acme/mcp/registry.ts", line: 1, road: "mcp" },
+    { primitiveName: "items_read", file: `packages/${FIXTURE_BRIDGE_WORD}-tools/src/mcp/registry.ts`, line: 2, road: "mcp" },
+    { primitiveName: "rows_read", file: "src/lib/acmeco/mcp/registry.ts", line: 3, road: "mcp" },
+    { primitiveName: "records_update", file: "packages/core-thing/src/mcp/schemas.ts", line: 4, road: "mcp" },
+    { primitiveName: "acme_widget_send", file: "src/lib/acme-mcp.ts", line: 5, road: "mcp" },
+  ],
+};
+
+test("live: a core tool registered from a path with a border word fails as core-domain-owner-path, whatever its name", () => {
+  const root = makeFixtureRoot({
+    extensions: {
+      "widget-agent": {
+        packageJson: wordConsumerPkg([consume("records_list"), consume("rows_read")]),
+        oasJson: flowNaming({ stepTool: "items_read", modelTools: ["records_update"] }),
+      },
+      "acme-connector": { packageJson: wordOwnerPkg },
+    },
+    baseline: NO_PRODUCES_FINDINGS,
+    inventory: pathInventory,
+  });
+  try {
+    const res = runGate(root);
+    assert.equal(res.status, 1, res.out);
+    assert.match(
+      res.out,
+      /\[core-domain-owner-path\] NEW @example-org\/widget-agent :: records_list — package\.json cinatra\.consumes\[0\] names the tool "records_list", registered by core in src\/lib\/acme\/mcp\/registry\.ts, and that path carries the border word "acme" \(domain\)/,
+    );
+    assert.match(
+      res.out,
+      new RegExp(`\\[${COP}\\] NEW @example-org/widget-agent :: items_read — cinatra/oas\\.json data\\.tool names .*"${FIXTURE_BRIDGE_WORD}" \\(domain\\)`),
+    );
+    // A whole token only (`acmeco` is not `acme`), and a neutral path passes.
+    assert.doesNotMatch(res.out, /:: rows_read/);
+    assert.doesNotMatch(res.out, /:: records_update/);
+    // The name reading does not see these names.
+    assert.doesNotMatch(res.out, /\[core-domain-primitive-consumed\] NEW/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("live: a tool whose name and path both carry a word is one item of each class", () => {
+  const root = makeFixtureRoot({
+    extensions: {
+      "widget-agent": { packageJson: wordConsumerPkg([consume("acme_widget_send")]) },
+      "acme-connector": { packageJson: wordOwnerPkg },
+    },
+    baseline: NO_PRODUCES_FINDINGS,
+    inventory: pathInventory,
+  });
+  try {
+    const res = runGate(root);
+    assert.equal(res.status, 1, res.out);
+    const lines = res.out.split("\n");
+    assert.equal(lines.filter((l) => l.includes(`[${COP}] NEW @example-org/widget-agent :: acme_widget_send`)).length, 1, res.out);
+    assert.equal(lines.filter((l) => l.includes(`[${CDP}] NEW @example-org/widget-agent :: acme_widget_send`)).length, 1, res.out);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("live: a core owning path in a form not read yet is a hard failure, never a pass", () => {
+  for (const file of ["src/lib/Records/registry.ts", "src/lib/records_tools/registry.ts", "src/lib/records/registry.js", "/src/lib/records.ts"]) {
+    const root = makeFixtureRoot({
+      extensions: {
+        "widget-agent": { packageJson: wordConsumerPkg([consume("records_list")]) },
+        "acme-connector": { packageJson: wordOwnerPkg },
+      },
+      baseline: NO_PRODUCES_FINDINGS,
+      inventory: { primitives: [{ primitiveName: "records_list", file, line: 1, road: "mcp" }] },
+    });
+    try {
+      const res = runGate(root);
+      assert.equal(res.status, 1, `${file}: ${res.out}`);
+      assert.match(res.out, /path form not read yet/, file);
+      const written = runGate(root, ["--write-baseline"]);
+      assert.equal(written.status, 1, `${file}: ${written.out}`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("live: a listed core-domain-owner-path entry is tolerated, a STALE one fails, and --write-baseline records a finding", () => {
+  const listed = { "@example-org/widget-agent": { records_list: "tolerated: the tool moves to its pack, pin bump pending" } };
+  const extensions = {
+    "widget-agent": { packageJson: wordConsumerPkg([consume("records_list")]) },
+    "acme-connector": { packageJson: wordOwnerPkg },
+  };
+  const ok = makeFixtureRoot({ extensions, baseline: { [COP]: listed }, inventory: pathInventory });
+  const stale = makeFixtureRoot({
+    extensions: { ...extensions, "widget-agent": { packageJson: wordConsumerPkg([consume("records_update")]) } },
+    baseline: { [COP]: listed },
+    inventory: pathInventory,
+  });
+  const fresh = makeFixtureRoot({ extensions, baseline: NO_PRODUCES_FINDINGS, inventory: pathInventory });
+  try {
+    const okRun = runGate(ok);
+    assert.equal(okRun.status, 0, okRun.out);
+    assert.match(okRun.out, /; 1 core-domain-owner-path;/);
+    const s = runGate(stale);
+    assert.equal(s.status, 1, s.out);
+    assert.match(s.out, /\[core-domain-owner-path\] STALE @example-org\/widget-agent :: records_list/);
+    const w = runGate(fresh, ["--write-baseline"]);
+    assert.equal(w.status, 0, w.out);
+    const written = JSON.parse(readFileSync(join(fresh, "scripts", "audit", "extension-produces-deps-gate.baseline.json"), "utf8"));
+    assert.match(written[COP]["@example-org/widget-agent"].records_list, /registered by core in src\/lib\/acme\/mcp\/registry\.ts/);
+    assert.equal(runGate(fresh).status, 0);
+  } finally {
+    for (const root of [ok, stale, fresh]) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("live: core-domain-owner-path is seeded once against a base without it, and a removed class fails", () => {
+  const extensions = {
+    "widget-agent": { packageJson: wordConsumerPkg([consume("records_list")]) },
+    "acme-connector": { packageJson: wordOwnerPkg },
+  };
+  const listed = { "@example-org/widget-agent": { records_list: "seeded with the rule" } };
+  const root = makeFixtureRoot({ extensions, baseline: NO_PRODUCES_FINDINGS, inventory: pathInventory });
+  const baselinePath = join(root, "scripts", "audit", "extension-produces-deps-gate.baseline.json");
+  const { [COP]: _omitted, ...withoutClass } = { ...NO_PRODUCES_FINDINGS, ...EMPTY_TOOL_CLASSES };
+  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  const env = (ref) => ({ ...NO_BASE_ENV, EXTENSION_PRODUCES_DEPS_BASE: ref });
+  try {
+    writeJson(baselinePath, withoutClass);
+    git("init", "-q");
+    git("config", "user.email", "t@example.com");
+    git("config", "user.name", "t");
+    git("add", "-A");
+    git("commit", "-qm", "base-without-the-path-class");
+    const baseSha = git("rev-parse", "HEAD").trim();
+    writeJson(baselinePath, { ...withoutClass, [COP]: listed });
+    const seed = runGate(root, [], env(baseSha));
+    assert.equal(seed.status, 0, seed.out);
+    assert.match(seed.out, /core-domain-owner-path seed: 1 entries/);
+    writeJson(baselinePath, withoutClass);
+    const removed = runGate(root, [], env(baseSha));
+    assert.equal(removed.status, 1, removed.out);
+    assert.match(removed.out, /the baseline has no `core-domain-owner-path` map/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -188,11 +188,31 @@
  * names no flow tools. A value at those positions that is not a string (or a
  * list of strings) names no tool: the flow validator (OAS-RUNTIME-015) owns
  * its form.
- * Not read yet (next stages): the words of the owning file's path; the
- * passthrough road's inventory rows as a separate reading; a tool a flow
- * reaches only through a passthrough address (a template or the
- * extension-tool road's inner name); a tool a pack registers only in
- * `register(ctx)` (no inventory row, cinatra#4895).
+ *
+ * OWNING-PATH RULE (cinatra#4876, stage 3). Its own reading and its own
+ * class, `core-domain-owner-path`, listed, checked and base-guarded exactly as
+ * the two classes above (the introducing change seeds it once, empty on main).
+ * For the same tool uses (the declared ones and the flow's, merged by name),
+ * when the inventory attributes the tool to core, the check reads the `file`
+ * of the tool's inventory row (the file that registers it) and splits that
+ * path into words: each `/` segment, the last one without its `.ts`, split by
+ * `subTokens`. A finding when one of those words is a border word as a whole
+ * token, whatever the tool's name: core registers the tool from a place named
+ * after one extension's domain. Only one path form is read, the form every
+ * core row of the inventory has: a repo-relative path of lower-case segments
+ * of letters and digits joined by single `-`, separated by `/`, ending in a
+ * `.ts` file. A core row of a judged tool in any other form (another file
+ * kind, upper case, `_`, `.`, an empty or `..` segment, an absolute path) is
+ * a hard failure "path form not read yet", never a pass. The item is
+ * `consumer :: tool`, as in `core-domain-primitive-consumed`; a tool whose
+ * name and path both carry a word is an item of both classes (two readings).
+ * Stated limits: only the registering file named by the inventory is read,
+ * not the files its handler imports; a path word that is not a whole token
+ * (a word joined to another without `-`) is not seen, as in the name reading.
+ * Not read yet (next stages): the passthrough road's inventory rows as a
+ * separate reading; a tool a flow reaches only through a passthrough address
+ * (a template or the extension-tool road's inner name); a tool a pack
+ * registers only in `register(ctx)` (no inventory row, cinatra#4895).
  *
  * Exit codes: 0 = clean, 1 = findings / baseline growth, 2 = scanner error.
  */
@@ -221,7 +241,9 @@ const BASELINE_NOTE =
   "authz inventory) is another pack that is not in its cinatra.dependencies (or is declared optional/peer for a " +
   "required use). `core-domain-primitive-consumed` (cinatra#4876) = a tool the consumer declares in package.json " +
   "cinatra.consumes, or its flow names (cinatra/oas.json data.tool or metadata.cinatra.tools), that the authz inventory attributes to core and whose name carries a border word (the words " +
-  "of scripts/audit/lib/border-words.mjs) as a whole token. The entries of both tool classes fail on NEW and on STALE and " +
+  "of scripts/audit/lib/border-words.mjs) as a whole token. `core-domain-owner-path` (cinatra#4876, stage 3) = the same " +
+  "tool uses, attributed to core, whose registering file (the inventory row's file) has a path word that is a border word. " +
+  "The entries of the tool classes fail on NEW and on STALE and " +
   "only shrink against the base branch. These are CURRENT tolerated misses; the gate fails on " +
   "NEW/GROWN entries. Regenerate the data with " +
   "`node scripts/audit/extension-produces-deps-gate.mjs --write-baseline` — every data entry should only ever " +
@@ -532,7 +554,7 @@ export function classGrowth(baseBaseline, committedBaseline, key) {
 /** The tool-owner finding classes, in report order. Each is a map
  *  `{ "<consumer>": { "<tool>": "<reason>" } }` in the baseline: every
  *  tolerated entry carries its reason. */
-export const TOOL_CLASSES = ["undeclaredToolOwnerDeps", "core-domain-primitive-consumed"];
+export const TOOL_CLASSES = ["undeclaredToolOwnerDeps", "core-domain-primitive-consumed", "core-domain-owner-path"];
 
 /** The issue that completes the authz inventory; until then a tool without an
  *  inventory row is listed as "owner not recorded" and not judged. */
@@ -744,6 +766,62 @@ export function classifyCoreDomainUse({ use, owners, wordIndex }) {
   };
 }
 
+/** The one owning-path form the owning-path rule reads (stage 3): lower-case
+ *  segments of letters and digits joined by single `-`, separated by `/`,
+ *  ending in a `.ts` file. Every core row of the inventory has this form. */
+const OWNER_PATH_FORM = /^(?:[a-z0-9]+(?:-[a-z0-9]+)*\/)+[a-z0-9]+(?:-[a-z0-9]+)*\.ts$/;
+
+/**
+ * The words of an owning file's path, PURE: each `/` segment (the last one
+ * without its `.ts`) split by `subTokens`, in order, once each. Returns
+ * `{ words }`, or `{ formNotRead: reason }` for a path not in `OWNER_PATH_FORM`.
+ */
+export function ownerPathWords(file) {
+  if (typeof file !== "string" || !OWNER_PATH_FORM.test(file)) {
+    return {
+      formNotRead:
+        `path form not read yet: ${JSON.stringify(file)} is not a repo-relative path of lower-case ` +
+        `letter, digit and single-dash segments ending in a .ts file`,
+    };
+  }
+  const segments = file.slice(0, -".ts".length).split("/");
+  return { words: [...new Set(segments.flatMap((segment) => subTokens(segment)))] };
+}
+
+/**
+ * Classify ONE tool use for `core-domain-owner-path`. PURE. Returns `null`
+ * unless the inventory attributes the tool to core; then `{ formNotRead,
+ * key, reason }` when the owning file's path is not in the read form (a hard
+ * failure), `{ cls, key, reason }` when a word of that path is a border word
+ * of `wordIndex` as a whole token, else `null`. The tool's name is not read
+ * here (`classifyCoreDomainUse` reads it).
+ */
+export function classifyCoreDomainOwnerPath({ use, owners, wordIndex }) {
+  const owner = owners.get(use.primitive);
+  if (!owner || owner.kind !== "core") return null;
+  const path = ownerPathWords(owner.file);
+  if (path.formNotRead) {
+    return {
+      formNotRead: true,
+      key: use.primitive,
+      reason: `the tool "${use.primitive}" is registered by core, and the inventory's ${path.formNotRead}`,
+    };
+  }
+  const hits = path.words.filter((word) => wordIndex.has(word));
+  if (hits.length === 0) return null;
+  const named = hits.map((word) => `"${word}" (${wordIndex.get(word)})`).join(", ");
+  const sources = use.sources ?? [use.source];
+  const where =
+    sources.length === 1 ? `${sources[0]} names` : `${sources.slice(0, -1).join(", ")} and ${sources.at(-1)} name`;
+  return {
+    cls: "core-domain-owner-path",
+    key: use.primitive,
+    reason:
+      `${where} the tool "${use.primitive}", registered by core in ${owner.file}, and that path carries ` +
+      `the border word ${named}: core serves one extension's domain from this file`,
+  };
+}
+
 /** The two flow positions the core-domain rule reads (stage 2). */
 export const FLOW_TOOL_POSITIONS = ["cinatra/oas.json data.tool", "cinatra/oas.json metadata.cinatra.tools"];
 
@@ -928,14 +1006,16 @@ function scanPackTools({ packageJson, oasJson, owners, wordIndex }) {
   const declared = declaredDependencyMap(packageJson);
   const notRecorded = [];
   const flowTools = collectFlowTools(oasJson);
+  const coreDomainUses = mergeCoreDomainUses(uses, flowTools);
   const verdicts = [
     ...uses.map((use) => classifyToolUse({ consumer: name, use, owners, declared })),
-    ...mergeCoreDomainUses(uses, flowTools).map((use) => classifyCoreDomainUse({ use, owners, wordIndex })),
+    ...coreDomainUses.map((use) => classifyCoreDomainUse({ use, owners, wordIndex })),
+    ...coreDomainUses.map((use) => classifyCoreDomainOwnerPath({ use, owners, wordIndex })),
   ];
   for (const verdict of verdicts) {
     if (!verdict) continue;
     if (verdict.notRecorded) notRecorded.push(`${name} :: ${verdict.key} — ${verdict.reason}`);
-    else if (verdict.contradiction) malformed.push(`${name}: ${verdict.reason}`);
+    else if (verdict.contradiction || verdict.formNotRead) malformed.push(`${name}: ${verdict.reason}`);
     else {
       const entries = Object.hasOwn(findings[verdict.cls], name)
         ? findings[verdict.cls][name]
@@ -1092,7 +1172,7 @@ function main() {
   const toolSummary =
     TOOL_CLASSES.map((c) => `${toolTotals[c]} ${c}`).join("; ") +
     `; ${notRecorded.length} declared uses whose owner is not recorded (not judged, ${INVENTORY_COMPLETION_ISSUE})` +
-    `; ${flowToolCount} flow tool names read (${TOOL_CLASSES[1]} only)`;
+    `; ${flowToolCount} flow tool names read (${TOOL_CLASSES.slice(1).join(" and ")} only)`;
   // Printed on every run, so a use the rule cannot judge yet stays visible.
   const printNotRecorded = () => {
     for (const line of notRecorded) console.log(`  owner not recorded: ${line}`);
@@ -1277,12 +1357,13 @@ function main() {
     console.error(
       `[extension-produces-deps] FAIL — the tool lists of ${BASELINE_REL} do not match the scan ` +
         `(a pack's declared use of another pack's tool needs that pack in its cinatra.dependencies; ` +
-        `a core tool named with a border word serves one extension's domain):`,
+        `a core tool named with a border word, or registered from a path with one, serves one extension's domain):`,
     );
     for (const line of toolLines) console.error(`  - ${line}`);
     console.error(
       `\n  Fix a NEW entry in the consuming pack's repository: add the owning pack to \`cinatra.dependencies\`\n` +
-        `  (or stop using its tool), then bump the pin. For core-domain-primitive-consumed, move the tool\n` +
+        `  (or stop using its tool), then bump the pin. For core-domain-primitive-consumed and\n` +
+        `  core-domain-owner-path, move the tool\n` +
         `  into the extension that owns its word (or give core a generic tool). Remove a STALE entry from the list.`,
     );
   }
