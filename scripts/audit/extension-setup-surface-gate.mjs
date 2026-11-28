@@ -2,26 +2,15 @@
 // Extension setup surface gate (cinatra#4532, rule 8).
 //
 // THE RULE. A connector owns its setup surface; no other kind does. The
-// manifest declares a setup surface with two `cinatra` keys:
-//   - `cinatra.uiSurface` ("schema-config" | "bundled-react", UI_SURFACE_KINDS
-//     in packages/sdk-extensions/src/manifest.ts). The product reads it for a
-//     connector only: `classifyUiSurface` and `classifyConnectorUiSurfaceErrors`
-//     in scripts/extensions/generate-extension-manifest.mjs return null / no
-//     error for every other kind, and the runtime install surface
-//     (src/lib/connector-runtime-install-surface.ts) serves the connector
-//     handler.
-//   - `cinatra.configSchema` (the schema-config DATA the host renders the
-//     setup page from: src/lib/extension-schema-config.ts,
-//     src/lib/connector-ui-render.ts). The generator validates it for a
-//     connector only. No contract admits it for another kind (the artifact key
-//     allowlist ARTIFACT_ALLOWED_CINATRA_KEYS does not hold it). Two places
-//     carry it without a kind filter: the generator copies it onto every
-//     record, and src/lib/mcp-server-write-actions.ts scans every record's
-//     configSchema for the external MCP write actions. That is an unfiltered
-//     read of the connector's surface, not a use for another kind: a
-//     configSchema in another kind's pack would reach those places
-//     unvalidated. So it is read here.
-// So a pinned pack whose `cinatra.kind` is not `connector` declares neither key.
+// manifest declares the kind of setup surface with `cinatra.uiSurface`
+// ("schema-config" | "bundled-react", UI_SURFACE_KINDS in
+// packages/sdk-extensions/src/manifest.ts). The product reads it for a
+// connector only: `classifyUiSurface` and `classifyConnectorUiSurfaceErrors`
+// in scripts/extensions/generate-extension-manifest.mjs return null / no
+// error for every other kind, and the runtime install surface
+// (src/lib/connector-runtime-install-surface.ts) serves the connector handler.
+// So a pinned pack whose `cinatra.kind` is not `connector` declares no
+// `cinatra.uiSurface`.
 //
 // WHERE IT RUNS. As the artifact display gate (extension-artifact-display-gate.mjs),
 // this is a gate of its own with its own list; it takes its list helpers from
@@ -40,17 +29,22 @@
 // text.
 //   - The pack: every pinned pack; its kind is the manifest's `cinatra.kind`.
 //     A pack of kind `connector` (spelled exactly) is not read further.
-//   - The positions: `cinatra.uiSurface` and `cinatra.configSchema` of a pack
-//     of another kind. Absent or `null` declares nothing (the product reads
-//     `null` as no declaration; absent is the real form of every such pack
-//     today).
-//   - The items: `cinatra.uiSurface` when its value is "schema-config" or
-//     "bundled-react"; `cinatra.configSchema` when its value is a plain object.
+//   - The position: `cinatra.uiSurface` of a pack of another kind. Absent or
+//     `null` declares nothing (the product reads `null` as no declaration;
+//     absent is the real form of every such pack today).
+//   - The item: `cinatra.uiSurface` when its value is "schema-config" or
+//     "bundled-react".
 //   - Form not read yet (a scanner error, never a pass): any other value in
-//     either position (another string, a number, a boolean, an array; an
-//     object for uiSurface).
+//     that position (another string, a number, a boolean, an array, an
+//     object).
 //
 // NOT READ HERE (stated, with the reason):
+//   - `cinatra.configSchema` (the schema-config DATA of the setup page): the
+//     product reads it for every kind in two places (the generator copies it
+//     onto every record; src/lib/mcp-server-write-actions.ts scans every
+//     record's configSchema), so failing it outside a connector would fail a
+//     form the product accepts. Next stage, after a product-side kind check
+//     in those two places.
 //   - The setup and settings page FILES the generator looks for (`entryFlags`:
 //     `src/setup-page.tsx` and its kin), which make a connector `bundled-react`
 //     without a declared uiSurface: next stage.
@@ -101,7 +95,7 @@ export const LIST_BASE_VAR = "EXTENSION_SETUP_SURFACE_BASE";
 const GATE = "extension-setup-surface";
 const NOTE =
   "Extension setup surface gate (cinatra#4532): per pinned package of a kind other than connector, the setup surface " +
-  "it declares (`cinatra.uiSurface`, `cinatra.configSchema`), a list that may only shrink. Shrink it with " +
+  "kind it declares (`cinatra.uiSurface`), a list that may only shrink. Shrink it with " +
   "`node scripts/audit/extension-setup-surface-gate.mjs --write-baseline` once the declaration leaves the package.";
 
 export { diffWithList, listGrowth, parseList, ScannerError };
@@ -111,34 +105,21 @@ export const CONNECTOR_KIND = "connector";
 /** The declared surface kinds (UI_SURFACE_KINDS in packages/sdk-extensions/src/manifest.ts). */
 export const UI_SURFACE_VALUES = Object.freeze(["schema-config", "bundled-react"]);
 export const UI_SURFACE_ITEM = "cinatra.uiSurface";
-export const CONFIG_SCHEMA_ITEM = "cinatra.configSchema";
-
-const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
 /**
  * The setup surface items of a pack of manifest kind `kind`: `[]` for a
- * connector pack and for absent or `null` keys; `"cinatra.configSchema"` for a
- * plain-object configSchema and `"cinatra.uiSurface"` for a declared surface
- * kind, sorted. Any other form is a scanner error "form not read yet" naming
- * `label`.
+ * connector pack and for an absent or `null` uiSurface;
+ * `["cinatra.uiSurface"]` for a declared surface kind. Any other form is a
+ * scanner error "form not read yet" naming `label`.
  */
 export function setupSurfaceItems(kind, packageJson, label = "package.json") {
   if (kind === CONNECTOR_KIND) return [];
-  const cin = packageJson?.cinatra ?? {};
-  const found = [];
-  const schema = cin.configSchema;
-  if (schema !== undefined && schema !== null) {
-    if (!isPlainObject(schema)) throw new ScannerError(`form not read yet: ${label}: cinatra.configSchema of a pack of kind ${JSON.stringify(kind)} is not an object`);
-    found.push(CONFIG_SCHEMA_ITEM);
+  const surface = packageJson?.cinatra?.uiSurface;
+  if (surface === undefined || surface === null) return [];
+  if (typeof surface !== "string" || !UI_SURFACE_VALUES.includes(surface)) {
+    throw new ScannerError(`form not read yet: ${label}: cinatra.uiSurface of a pack of kind ${JSON.stringify(kind)} is not "schema-config" or "bundled-react"`);
   }
-  const surface = cin.uiSurface;
-  if (surface !== undefined && surface !== null) {
-    if (typeof surface !== "string" || !UI_SURFACE_VALUES.includes(surface)) {
-      throw new ScannerError(`form not read yet: ${label}: cinatra.uiSurface of a pack of kind ${JSON.stringify(kind)} is not "schema-config" or "bundled-react"`);
-    }
-    found.push(UI_SURFACE_ITEM);
-  }
-  return found;
+  return [UI_SURFACE_ITEM];
 }
 
 /** The live items over the pinned packages: `{ items: { <package>: { count, items } }, packCount }`. Throws ScannerError. */
@@ -264,7 +245,7 @@ export function main(argv = process.argv.slice(2), { env = process.env, out = co
   }
   if (!reportFloorGuard(checkListAgainstBase({ repoRoot, env, headList: list }), out)) failed = true;
   if (failed) {
-    out.error(`[${GATE}] Fix: a setup surface belongs to a connector package; move cinatra.uiSurface and cinatra.configSchema into the connector extension that talks to the outside system.`);
+    out.error(`[${GATE}] Fix: a setup surface belongs to a connector package; move cinatra.uiSurface into the connector extension that talks to the outside system.`);
     return 1;
   }
   out.log(`[${GATE}] OK — ${summary}; no new item.`);

@@ -107,33 +107,34 @@ const ODD_CONNECTOR = "@example-org/odd-connector";
 const SCHEMA = { fields: [{ kind: "secret", key: "apiKey", label: "API key" }] };
 
 const surfacePacks = () => ({
-  // Items: both keys in an agent; a bundled-react surface in an artifact.
-  "read-agent": { packageJson: { name: AGENT, cinatra: { kind: "agent", uiSurface: "schema-config", configSchema: SCHEMA } }, files: { "cinatra/oas.json": "{}\n" } },
+  // Items: a schema-config surface in an agent; a bundled-react surface in an artifact.
+  "read-agent": { packageJson: { name: AGENT, cinatra: { kind: "agent", uiSurface: "schema-config" } }, files: { "cinatra/oas.json": "{}\n" } },
   "note-artifact": { packageJson: { name: NOTE_ARTIFACT, cinatra: { kind: "artifact", uiSurface: "bundled-react" } } },
-  // Not items: no key; `null` values, which declare nothing in the product.
-  "pick-skill": { packageJson: { name: SKILL, cinatra: { kind: "skill" } } },
-  "post-workflow": { packageJson: { name: WORKFLOW, cinatra: { kind: "workflow", uiSurface: null, configSchema: null } } },
+  // Not items: no key; a `null` value, which declares nothing in the product; a configSchema, which this stage does not read.
+  "pick-skill": { packageJson: { name: SKILL, cinatra: { kind: "skill", configSchema: SCHEMA } } },
+  "post-workflow": { packageJson: { name: WORKFLOW, cinatra: { kind: "workflow", uiSurface: null } } },
   // A connector pack is not read, not even a value of a form the gate does not read.
   "mail-connector": { packageJson: { name: MAIL_CONNECTOR, cinatra: { kind: "connector", uiSurface: "schema-config", configSchema: SCHEMA } } },
   "odd-connector": { packageJson: { name: ODD_CONNECTOR, cinatra: { kind: "connector", uiSurface: 7, configSchema: "x" } } },
 });
 const SURFACE_ITEMS = () => ({
-  [AGENT]: { count: 2, items: ["cinatra.configSchema", "cinatra.uiSurface"] },
+  [AGENT]: { count: 1, items: ["cinatra.uiSurface"] },
   [NOTE_ARTIFACT]: { count: 1, items: ["cinatra.uiSurface"] },
 });
-const SURFACE_SUMMARY = /3 setupSurfaces in 2 package\(s\) over 6 pinned package\(s\)/;
+const SURFACE_SUMMARY = /2 setupSurfaces in 2 package\(s\) over 6 pinned package\(s\)/;
 
 describe("the rule", () => {
-  it("counts a declared cinatra.uiSurface and a cinatra.configSchema object in a pack of any kind but connector; nothing else", async () => {
+  it("counts a declared cinatra.uiSurface in a pack of any kind but connector; nothing else", async () => {
     const m = await gate();
     expect(m.setupSurfaceItems, "the gate has no setupSurfaceItems").toBeTypeOf("function");
     const items = (kind, cinatra) => m.setupSurfaceItems(kind, { name: "x", cinatra });
     for (const kind of ["agent", "skill", "workflow", "artifact", "something-new"]) {
       for (const uiSurface of ["schema-config", "bundled-react"]) expect(items(kind, { kind, uiSurface }), `${kind} ${uiSurface}`).toEqual(["cinatra.uiSurface"]);
-      for (const configSchema of [SCHEMA, {}]) expect(items(kind, { kind, configSchema }), `${kind} ${JSON.stringify(configSchema)}`).toEqual(["cinatra.configSchema"]);
-      expect(items(kind, { kind, uiSurface: "schema-config", configSchema: SCHEMA }), kind).toEqual(["cinatra.configSchema", "cinatra.uiSurface"]);
+      expect(items(kind, { kind, uiSurface: "schema-config", configSchema: SCHEMA }), kind).toEqual(["cinatra.uiSurface"]);
       expect(items(kind, { kind }), kind).toEqual([]);
-      expect(items(kind, { kind, uiSurface: null, configSchema: null }), kind).toEqual([]);
+      expect(items(kind, { kind, uiSurface: null }), kind).toEqual([]);
+      // configSchema is not read by this stage, in any form.
+      for (const configSchema of [SCHEMA, {}, "x", 1, [], null]) expect(items(kind, { kind, configSchema }), `${kind} ${JSON.stringify(configSchema)}`).toEqual([]);
       // Fields outside the two keys are not read: a stray top-level key, another block's field of the same name.
       expect(items(kind, { kind, views: { uiSurface: "schema-config" }, artifact: { configSchema: SCHEMA } }), kind).toEqual([]);
     }
@@ -151,12 +152,7 @@ describe("the rule", () => {
         /^form not read yet: pack\/package\.json: cinatra\.uiSurface of a pack of kind "agent" is not "schema-config" or "bundled-react"$/,
       );
     }
-    for (const configSchema of ["x", 1, false, [], [SCHEMA]]) {
-      expect(() => m.setupSurfaceItems("skill", { cinatra: { configSchema } }, "pack/package.json"), JSON.stringify(configSchema)).toThrow(
-        /^form not read yet: pack\/package\.json: cinatra\.configSchema of a pack of kind "skill" is not an object$/,
-      );
-    }
-    expect(() => m.setupSurfaceItems("workflow", { cinatra: { configSchema: [] } })).toThrow(m.ScannerError);
+    expect(() => m.setupSurfaceItems("workflow", { cinatra: { uiSurface: [] } })).toThrow(m.ScannerError);
   });
 
   it("names no package of today: no key of the real list appears in the gate's source", async () => {
@@ -183,7 +179,6 @@ describe("the gate over a fixture tree", () => {
         [
           "[extension-setup-surface] FAIL — items the list does not hold (a package of a kind other than connector declares no setup surface):",
           "  + @example-org/note-artifact: cinatra.uiSurface",
-          "  + @example-org/read-agent: cinatra.configSchema",
           "  + @example-org/read-agent: cinatra.uiSurface",
           "",
         ].join("\n"),
@@ -192,7 +187,7 @@ describe("the gate over a fixture tree", () => {
       const report = run(m, root, ["--report"]);
       expect(report.status).toBe(0);
       expect(report.out).toMatch(SURFACE_SUMMARY);
-      expect(report.out).toContain("  @example-org/read-agent: 2\n    cinatra.configSchema\n    cinatra.uiSurface\n");
+      expect(report.out).toContain("  @example-org/read-agent: 1\n    cinatra.uiSurface\n");
 
       writeList(m, root, SURFACE_ITEMS());
       const ok = run(m, root);
@@ -211,7 +206,7 @@ describe("the gate over a fixture tree", () => {
       writeList(m, root, SURFACE_ITEMS());
       expect(run(m, root).status).toBe(0);
       const skill = packDir(root, "pick-skill");
-      const skillSurface = { name: SKILL, cinatra: { kind: "skill", configSchema: SCHEMA } };
+      const skillSurface = { name: SKILL, cinatra: { kind: "skill", uiSurface: "bundled-react" } };
 
       // The pinned commit decides: a later commit counts only once the lock moves to it; the working tree and the index are never read.
       writeJson(join(skill, "package.json"), skillSurface);
@@ -223,11 +218,11 @@ describe("the gate over a fixture tree", () => {
       pin(root, SKILL, lateSha);
       const moved = run(m, root);
       expect(moved.status, moved.out).toBe(1);
-      expect(moved.out).toMatch(/items the list does not hold[^\n]*\n {2}\+ @example-org\/pick-skill: cinatra\.configSchema\n/);
+      expect(moved.out).toMatch(/items the list does not hold[^\n]*\n {2}\+ @example-org\/pick-skill: cinatra\.uiSurface\n/);
       // --write-baseline never adds an item to an existing list.
       const refused = run(m, root, ["--write-baseline"]);
       expect(refused.status, refused.out).toBe(1);
-      expect(refused.out).toMatch(/REFUSING --write-baseline — the list only shrinks:\n {2}\+ @example-org\/pick-skill: cinatra\.configSchema\n/);
+      expect(refused.out).toMatch(/REFUSING --write-baseline — the list only shrinks:\n {2}\+ @example-org\/pick-skill: cinatra\.uiSurface\n/);
 
       // A form not read yet is a scanner error that names the package, never a pass; --report reads it too.
       remanifest(root, "pick-skill", { name: SKILL, cinatra: { kind: "skill", uiSurface: "custom" } });
@@ -238,13 +233,13 @@ describe("the gate over a fixture tree", () => {
 
       // A recorded item that is gone is stale; --write-baseline shrinks the list.
       remanifest(root, "pick-skill", { name: SKILL, cinatra: { kind: "skill" } });
-      remanifest(root, "read-agent", { name: AGENT, cinatra: { kind: "agent", uiSurface: "schema-config" } });
+      remanifest(root, "read-agent", { name: AGENT, cinatra: { kind: "agent", configSchema: SCHEMA } });
       const stale = run(m, root);
       expect(stale.status, stale.out).toBe(1);
-      expect(stale.out).toContain("recorded items that are gone (shrink the list: --write-baseline):\n  - @example-org/read-agent: cinatra.configSchema\n");
+      expect(stale.out).toContain("recorded items that are gone (shrink the list: --write-baseline):\n  - @example-org/read-agent: cinatra.uiSurface\n");
       expect(run(m, root, ["--write-baseline"]).status).toBe(0);
       const shrunk = m.parseList(readFileSync(join(root, m.LIST_REL), "utf8"));
-      expect(Object.keys(shrunk).sort()).toEqual([NOTE_ARTIFACT, AGENT]);
+      expect(Object.keys(shrunk)).toEqual([NOTE_ARTIFACT]);
       expect(run(m, root).status).toBe(0);
     },
     FIXTURE_TIMEOUT,

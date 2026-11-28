@@ -1,4 +1,4 @@
 {
-  "note": "Extension setup surface gate (cinatra#4532): per pinned package of a kind other than connector, the setup surface it declares (`cinatra.uiSurface`, `cinatra.configSchema`), a list that may only shrink. Shrink it with `node scripts/audit/extension-setup-surface-gate.mjs --write-baseline` once the declaration leaves the package.",
+  "note": "Extension setup surface gate (cinatra#4532): per pinned package of a kind other than connector, the setup surface kind it declares (`cinatra.uiSurface`), a list that may only shrink. Shrink it with `node scripts/audit/extension-setup-surface-gate.mjs --write-baseline` once the declaration leaves the package.",
   "items": {}
 }
