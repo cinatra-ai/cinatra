@@ -16,8 +16,9 @@
  * Over the pinned extensions (both locks plus `cinatra.devExtensions`) it reads
  * each pack from its PINNED COMMIT (the lock's `resolvedSha`) in its git
  * checkout at `extensions/<scope>/<name>`, never from the working tree or the
- * index, and records, per key, the items of eight classes that may only go
- * down (the head's items must be contained in the recorded ones, as a multiset):
+ * index, and records, per key, the items of nine classes that may only go
+ * down (the head's items must be contained in the recorded ones, as a multiset;
+ * class 9 records a line count per file and is read by `lineDiffWithList`):
  * `nonContentFiles` (agent packs, by `isAgentPack`: files that are not content
  * by `isContent`, not under a `.git` folder, `isSkippedDir`,
  * and not named `*.test.<ext>` or `*.spec.<ext>`, `isTestFile`),
@@ -31,7 +32,9 @@
  * workflow or connector pack that is not an agent, its `cinatra.fieldRenderers`
  * entries, see `hitlDeclarationItems`) and `jsxFiles` (cinatra#4532: per agent,
  * skill or workflow pack, the `.tsx` and `.jsx` files it tracks, see
- * `jsxFileItems`).
+ * `jsxFileItems`) and `nonContentFileLines` (cinatra#4885: per agent pack, each
+ * file of class 1 under `cinatra/` or `src/` with its line count at the pinned
+ * commit, which may not grow, see `fileLineItems`).
  * Rules and the list: scripts/audit/extension-coupling-gates.md.
  *
  * Usage: node scripts/audit/agent-extension-code-gate.mjs [--report | --write-baseline | --seed]
@@ -48,9 +51,11 @@ export const FLOOR_FILE = "scripts/audit/agent-extension-code-gate.baseline.json
 export const GATE_FILE = "scripts/audit/agent-extension-code-gate.mjs";
 export const FLOOR_BASE_VAR = "AGENT_EXTENSION_CODE_BASE";
 export const LOCK_FILES = ["cinatra-dev-extensions.lock.json", "cinatra-required-extensions.lock.json"];
-export const CLASSES = ["nonContentFiles", "toolDeclarations", "extensionToolSteps", "unreadableSteps", "uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles"];
+export const CLASSES = ["nonContentFiles", "toolDeclarations", "extensionToolSteps", "unreadableSteps", "uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines"];
 /** Classes added after the list was seeded: a list without such a class holds none of its items, and a base list without it seeds it (`listGrowth`). */
-export const LATER_CLASSES = new Set(["uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles"]);
+export const LATER_CLASSES = new Set(["uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines"]);
+/** The class whose items are `<file>: <lines>`: compared by number, not as a multiset (`lineDiffWithList`, `listGrowth`). */
+export const LINES_CLASS = "nonContentFileLines";
 export const EXTENSION_TOOL = "extension_tool";
 
 /**
@@ -209,6 +214,44 @@ export function jsxFileItems(entries) {
 }
 
 /**
+ * THE SIZE RULE (cinatra#4885). A file of class 1 (a program file of an agent
+ * pack, as `nonContentFiles` finds it at the pinned commit) whose path inside
+ * the pack starts with `cinatra/` or `src/` (the first path segment, no other
+ * position: `isSizeBound`) may not grow: the list records, per pack, each such
+ * file with its LINE COUNT, as the item `<file>: <lines>`. Every other class 1
+ * file (at the pack root, under `scripts/`, `test/`, `tests/`, a config file)
+ * is neither recorded nor judged by this class; class 1 still records that it
+ * exists. What is counted: the blob of the file read from the git
+ * objects at the pinned commit; one line per `\n` byte, plus one for a last
+ * line that has no `\n` (an empty blob has 0 lines); a `\r` is no line end.
+ * The count of a file must not exceed the recorded one; a smaller count and a
+ * recorded file that is gone are stale; a file with no recorded count fails (it
+ * is new, and class 1 fails for it as well). A file that is not a regular
+ * blob (a link, a gitlink) or holds a NUL byte (a binary file) has no lines to
+ * count: a scanner error that names it.
+ */
+export const SIZE_BOUND_DIRS = Object.freeze(["cinatra", "src"]);
+/** True when `rel` starts with a folder of `SIZE_BOUND_DIRS`: the first path segment decides. */
+export const isSizeBound = (rel) => {
+  const i = rel.indexOf("/");
+  return i > 0 && SIZE_BOUND_DIRS.includes(rel.slice(0, i));
+};
+const LINE_ITEM_RE = /^(.+): (0|[1-9][0-9]*)$/s;
+export const lineItem = (rel, lines) => `${rel}: ${lines}`;
+/** `{ rel, lines }` of an item `<file>: <lines>`, or `null` when it is none. */
+export function parseLineItem(item) {
+  const m = LINE_ITEM_RE.exec(item);
+  return m ? { rel: m[1], lines: Number(m[2]) } : null;
+}
+/** The number of lines of `blob` (a Buffer); a NUL byte makes it binary, a scanner error that names `label`. */
+export function countLines(blob, label = "the file") {
+  if (blob.includes(0)) throw new ScannerError(`${label} is a binary file (it holds a NUL byte): its lines cannot be counted`);
+  let n = 0;
+  for (const b of blob) if (b === 10) n++;
+  return blob.length > 0 && blob[blob.length - 1] !== 10 ? n + 1 : n;
+}
+
+/**
  * THE CONTENT RULE, closed. A file is content when its extension, exact name
  * or top folder is listed here. Nothing else is content: a file under a
  * `skills/` folder of an agent pack counts like any other file.
@@ -339,13 +382,40 @@ export function missingItems(a, b) {
 const itemsOf = (map, k) => (map && hasOwn(map, k) ? map[k].items : []);
 const keysOf = (...maps) => [...new Set(maps.flatMap((m) => Object.keys(m ?? {})))].sort();
 
+const lineCounts = (map, k) => new Map(itemsOf(map, k).map(parseLineItem).filter(Boolean).map(({ rel, lines }) => [rel, lines]));
+
+/**
+ * The size class, per pack and file: `fresh` is a file with no recorded count
+ * or a larger count than the recorded one; `stale` is a recorded count that is
+ * larger than the file's now, or whose file is gone. Both as `key: file: ...`.
+ */
+export function lineDiffWithList(found, listed) {
+  const out = { fresh: [], stale: [] };
+  for (const k of keysOf(found, listed)) {
+    const [now, was] = [lineCounts(found, k), lineCounts(listed, k)];
+    for (const rel of [...new Set([...now.keys(), ...was.keys()])].sort()) {
+      const [n, m] = [now.get(rel), was.get(rel)];
+      if (n === undefined) out.stale.push(`${k}: ${rel}: ${m} lines recorded, the file is gone`);
+      else if (m === undefined) out.fresh.push(`${k}: ${rel}: ${n} lines, no recorded count`);
+      else if (n > m) out.fresh.push(`${k}: ${rel}: ${n} lines, recorded ${m}`);
+      else if (n < m) out.stale.push(`${k}: ${rel}: ${m} lines recorded, now ${n}`);
+    }
+  }
+  return out;
+}
+
 /**
  * Per class: items found that the list does not hold (`fresh`, whatever the
  * count) and items the list holds that are gone (`stale`), as `key: item`.
+ * The size class compares by number (`lineDiffWithList`).
  */
 export function diffWithList(findings, list) {
   const out = Object.create(null);
   for (const cls of CLASSES) {
+    if (cls === LINES_CLASS) {
+      out[cls] = lineDiffWithList(findings[cls], list[cls]);
+      continue;
+    }
     out[cls] = { fresh: [], stale: [] };
     for (const k of keysOf(findings[cls], list[cls])) {
       const [found, listed] = [itemsOf(findings[cls], k), itemsOf(list[cls], k)];
@@ -356,13 +426,23 @@ export function diffWithList(findings, list) {
   return out;
 }
 
-/** Growth of `head` against `base`: an item the base does not hold (as a multiset), or a removed class. */
+/** Growth of `head` against `base`: an item the base does not hold (as a multiset), or a removed class; in the size class a file the base does not record, or a count above the base's. */
 export function listGrowth(base, head) {
   const lines = [];
   for (const cls of CLASSES) {
     if (base?.[cls] && !head?.[cls]) lines.push(`[${cls}] the class is removed (a class is never removed)`);
     // A class the base list does not carry is introduced by this change: its items are the class's seed.
     if (LATER_CLASSES.has(cls) && base && !base[cls]) continue;
+    if (cls === LINES_CLASS) {
+      for (const k of keysOf(head?.[cls])) {
+        const was = lineCounts(base?.[cls], k);
+        for (const [rel, n] of lineCounts(head[cls], k)) {
+          if (!was.has(rel)) lines.push(`[${cls}] ${k}: ${rel} (the base does not hold it)`);
+          else if (n > was.get(rel)) lines.push(`[${cls}] ${k}: ${rel}: ${n} lines (the base records ${was.get(rel)})`);
+        }
+      }
+      continue;
+    }
     for (const k of keysOf(head?.[cls])) for (const i of missingItems(itemsOf(head[cls], k), itemsOf(base?.[cls], k))) lines.push(`[${cls}] ${k}: ${i} (the base does not hold it)`);
   }
   return lines.sort();
@@ -380,6 +460,10 @@ export function parseList(text) {
     for (const [k, e] of Object.entries(raw[cls])) {
       if (!isPlainObject(e) || !Array.isArray(e.items) || e.items.some((s) => typeof s !== "string") || e.count !== e.items.length) {
         throw new Error(`the entry ${cls}.${k} is not { count, items }`);
+      }
+      if (cls === LINES_CLASS) {
+        const rels = e.items.map((i) => parseLineItem(i)?.rel);
+        if (rels.some((r) => r === undefined) || new Set(rels).size !== rels.length) throw new Error(`the entry ${cls}.${k} holds an item that is not "<file>: <lines>", or names a file twice`);
       }
       out[cls][k] = { count: e.count, items: [...e.items] };
     }
@@ -426,9 +510,9 @@ export function pinnedPacks(root) {
 // Git reads only objects: no GIT_* variable from the caller redirects it, no
 // replace ref swaps an object, no lazy fetch completes a partial clone.
 const GIT_ENV = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))), GIT_NO_LAZY_FETCH: "1" };
-const gitIn = (dir, args, what) =>
+const gitIn = (dir, args, what, encoding = "utf8") =>
   attempt(
-    () => execFileSync("git", ["--no-replace-objects", "-C", dir, ...args], { encoding: "utf8", env: GIT_ENV, maxBuffer: 64 << 20, stdio: ["ignore", "pipe", "pipe"] }),
+    () => execFileSync("git", ["--no-replace-objects", "-C", dir, ...args], { encoding, env: GIT_ENV, maxBuffer: 64 << 20, stdio: ["ignore", "pipe", "pipe"] }),
     (e) => {
       throw new ScannerError(`${what}: ${String(e?.stderr ?? "").trim() || e?.code || e?.message || e}`);
     },
@@ -464,6 +548,22 @@ function readPinnedJson(dir, sha, entry, label) {
   return attempt(() => JSON.parse(text), fail(`${label} at the pinned commit is not JSON`));
 }
 
+/**
+ * The size rule's items for `files` (the class 1 paths of one pack under a
+ * folder of `SIZE_BOUND_DIRS`, sorted):
+ * `<file>: <lines>` per file, read from its blob at the pinned commit, in the
+ * order of `files`. `entries` is the pack's `packFiles` list.
+ */
+export function fileLineItems(dir, sha, entries, files, label) {
+  const byPath = new Map(entries.map((e) => [e.rel, e]));
+  return files.map((rel) => {
+    const entry = byPath.get(rel);
+    const what = `${label}/${rel}`;
+    if (!BLOB_MODES.has(entry.mode)) throw new ScannerError(`${what} is not a regular file (mode ${entry.mode}) at the pinned commit ${sha}: its lines cannot be counted`);
+    return lineItem(rel, countLines(gitIn(dir, ["cat-file", "blob", `${sha}:${rel}`], `cannot read ${what} at the pinned commit ${sha}`, "buffer"), what));
+  });
+}
+
 export function scan(root) {
   if (!existsSync(join(root, "extensions"))) throw new ScannerError("no extensions/ tree: run `node scripts/ci/sync-dev-extensions.mjs --pinned` first");
   const findings = Object.fromEntries(CLASSES.map((c) => [c, Object.create(null)]));
@@ -488,7 +588,11 @@ export function scan(root) {
     if (old.length) oldLayout.push(`${name}: move ${old.join(" and ")} to cinatra/oas.json`);
     if (isAgentPack(kind, entries)) {
       const files = nonContentFiles(entries);
-      if (files.length) findings.nonContentFiles[name] = { count: files.length, items: files };
+      if (files.length) {
+        findings.nonContentFiles[name] = { count: files.length, items: files };
+        const sized = files.filter(isSizeBound);
+        if (sized.length) findings[LINES_CLASS][name] = { count: sized.length, items: fileLineItems(dir, sha, entries, sized, rel) };
+      }
     }
     const declaredBy = `${name} (${rel}/package.json at the pinned commit ${sha})`;
     if (isRolePack(kind, entries)) {
@@ -519,13 +623,15 @@ export function checkListAgainstBase({ repoRoot, headList, env = process.env }) 
 const total = (map) => Object.values(map).reduce((n, e) => n + e.count, 0);
 const totals = (f) => CLASSES.map((c) => `${total(f[c])} ${c} in ${Object.keys(f[c]).length} key(s)`).join(", ");
 const NOTE = "Agent extension code gate (cinatra#4885): per key, the recorded items (a multiset); the head's items must be contained in them, " +
-  "a gone item is stale (shrink with --write-baseline); `count` is information. See scripts/audit/extension-coupling-gates.md.";
+  "a gone item is stale (shrink with --write-baseline); `count` is information. " +
+  "Class nonContentFileLines records `<file>: <lines>` per agent pack for the class 1 files under cinatra/ or src/: a file may not have more lines than recorded, and a smaller count is stale. See scripts/audit/extension-coupling-gates.md.";
 
 const RULE_TEXT = {
   uiDependencies: "an agent, skill or workflow extension depends on no UI package",
   rendererComponents: "an agent, skill or workflow extension declares no field renderer component",
   hitlDeclarations: "a skill, workflow or connector extension declares no HITL field renderer",
   jsxFiles: "an agent, skill or workflow extension tracks no .tsx or .jsx file",
+  nonContentFileLines: "a program file of an agent extension under cinatra/ or src/ does not grow: its line count is at most the recorded one; a file with no recorded count is new",
 };
 
 const OLD_LAYOUT_NOTE = "a pinned pack holds an old definition file and no cinatra/oas.json; the product reports it and does not load it:";

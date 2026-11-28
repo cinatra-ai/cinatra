@@ -110,8 +110,11 @@ const packs = () => ({
 
 const READ = "@example-org/read-agent";
 const FLOW_KEY = `${READ} :: cinatra/oas.json`;
+/** The size class entry of a pack whose files are one line each: `<file>: 1`. */
+const oneLine = (...rels) => ({ count: rels.length, items: rels.map((r) => `${r}: 1`) });
 const recorded = () => ({
   nonContentFiles: { [READ]: { count: 2, items: ["cinatra/tools/read.mjs", "test/helper.mjs"] } },
+  nonContentFileLines: { [READ]: oneLine("cinatra/tools/read.mjs") },
   toolDeclarations: { [READ]: { count: 1, items: ["read"] } },
   extensionToolSteps: { [FLOW_KEY]: { count: 1, items: ["read_text -> read"] } },
   unreadableSteps: {},
@@ -260,7 +263,7 @@ test("a malformed list is refused; parsed maps carry no prototype", () => {
   assert.throws(() => parseList(JSON.stringify({ ...recorded(), toolDeclarations: { [READ]: { count: 2, items: ["read"] } } })), /not \{ count, items \}/);
   const parsed = parseList(JSON.stringify({ ...recorded(), toolDeclarations: { __proto__: { count: 1, items: ["a"] }, constructor: { count: 1, items: ["b"] } } }));
   assert.equal(Object.getPrototypeOf(parsed.toolDeclarations), null);
-  assert.deepEqual(CLASSES, ["nonContentFiles", "toolDeclarations", "extensionToolSteps", "unreadableSteps", "uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles"]);
+  assert.deepEqual(CLASSES, ["nonContentFiles", "toolDeclarations", "extensionToolSteps", "unreadableSteps", "uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines"]);
 });
 
 test("the agent rule mirrors the product's discovery: the paths its two readers test, at a pack root", () => {
@@ -529,27 +532,27 @@ test("live base guard: seeds once, an added item fails (a same-count substitutio
     const pack = packDir(root, "read-agent");
     writeFile(join(pack, "src", "more.ts"), "export {};\n");
     repin(root, "read-agent", READ);
-    writeJson(join(root, LIST_REL), { ...recorded(), nonContentFiles: { [READ]: { count: 3, items: ["cinatra/tools/read.mjs", "src/more.ts", "test/helper.mjs"] } } });
+    writeJson(join(root, LIST_REL), { ...recorded(), nonContentFiles: { [READ]: { count: 3, items: ["cinatra/tools/read.mjs", "src/more.ts", "test/helper.mjs"] } }, nonContentFileLines: { [READ]: oneLine("cinatra/tools/read.mjs", "src/more.ts") } });
     const grew = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
     assert.equal(grew.status, 1);
     assert.match(grew.out, /GREW against the base[\s\S]*\[nonContentFiles\] @example-org\/read-agent: src\/more\.ts \(the base does not hold it\)/);
 
     rmSync(join(pack, "test"), { recursive: true });
     repin(root, "read-agent", READ);
-    writeJson(join(root, LIST_REL), { ...recorded(), nonContentFiles: { [READ]: { count: 2, items: ["cinatra/tools/read.mjs", "src/more.ts"] } } });
+    writeJson(join(root, LIST_REL), { ...recorded(), nonContentFiles: { [READ]: { count: 2, items: ["cinatra/tools/read.mjs", "src/more.ts"] } }, nonContentFileLines: { [READ]: oneLine("cinatra/tools/read.mjs", "src/more.ts") } });
     const swapped = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
     assert.equal(swapped.status, 1, swapped.out);
     assert.match(swapped.out, /GREW against the base[\s\S]*\[nonContentFiles\] @example-org\/read-agent: src\/more\.ts \(the base does not hold it\)/);
 
     rmSync(join(pack, "src"), { recursive: true });
     repin(root, "read-agent", READ);
-    writeJson(join(root, LIST_REL), { ...recorded(), nonContentFiles: { [READ]: { count: 1, items: ["cinatra/tools/read.mjs"] } } });
+    writeJson(join(root, LIST_REL), { ...recorded(), nonContentFiles: { [READ]: { count: 1, items: ["cinatra/tools/read.mjs"] } }, nonContentFileLines: { [READ]: oneLine("cinatra/tools/read.mjs") } });
     const shrank = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
     assert.equal(shrank.status, 0, shrank.out);
 
     rmSync(join(root, LIST_REL));
     const noList = commitAll(root, "list deleted");
-    writeJson(join(root, LIST_REL), { ...recorded(), nonContentFiles: { [READ]: { count: 1, items: ["cinatra/tools/read.mjs"] } } });
+    writeJson(join(root, LIST_REL), { ...recorded(), nonContentFiles: { [READ]: { count: 1, items: ["cinatra/tools/read.mjs"] } }, nonContentFileLines: { [READ]: oneLine("cinatra/tools/read.mjs") } });
     const reseed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: noList });
     assert.equal(reseed.status, 1, reseed.out);
     assert.match(reseed.out, /cannot be compared with the base/);
@@ -763,7 +766,7 @@ test("the renderer rule: an entry counts by its component key, in an array of pl
   // The logic names no package: no key of the list appears in the gate's source.
   const source = readFileSync(GATE_SCRIPT, "utf8");
   for (const key of Object.keys(JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8")).rendererComponents ?? {})) assert.ok(!source.includes(key), key);
-  assert.deepEqual(CLASSES.at(-3), "rendererComponents");
+  assert.deepEqual(CLASSES.at(-4), "rendererComponents");
   assert.ok(gate.LATER_CLASSES.has("rendererComponents"));
 });
 
@@ -919,7 +922,7 @@ test("the HITL rule: a skill, workflow or connector that is no agent declares no
   // The logic names no package: no key of the list appears in the gate's source.
   const source = readFileSync(GATE_SCRIPT, "utf8");
   for (const key of Object.keys(JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8")).hitlDeclarations ?? {})) assert.ok(!source.includes(key), key);
-  assert.deepEqual(CLASSES.at(-2), "hitlDeclarations");
+  assert.deepEqual(CLASSES.at(-3), "hitlDeclarations");
   assert.ok(gate.LATER_CLASSES.has("hitlDeclarations"));
 });
 
@@ -1059,6 +1062,10 @@ const jsxRecorded = () => ({
     [OAS_CONNECTOR]: { count: 1, items: ["src/view.tsx"] },
     [READ]: { count: 5, items: ["cinatra/tools/read.mjs", "src/legacy-view.JSX", "src/review.tsx", "test/helper.mjs", "tests/doubles/stub.tsx"] },
   },
+  nonContentFileLines: {
+    [OAS_CONNECTOR]: oneLine("src/view.tsx"),
+    [READ]: oneLine("cinatra/tools/read.mjs", "src/legacy-view.JSX", "src/review.tsx"),
+  },
   jsxFiles: {
     [KEPT_SKILL]: { count: 1, items: ["tools/preview.tsx"] },
     [OAS_CONNECTOR]: { count: 1, items: ["src/view.tsx"] },
@@ -1096,7 +1103,7 @@ test("the screen-file rule: a .tsx or .jsx file is an item unless the check's ow
   // The logic names no package: no key of the list appears in the gate's source.
   const source = readFileSync(GATE_SCRIPT, "utf8");
   for (const key of Object.keys(JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8")).jsxFiles ?? {})) assert.ok(!source.includes(key), key);
-  assert.deepEqual(CLASSES.at(-1), "jsxFiles");
+  assert.deepEqual(CLASSES.at(-2), "jsxFiles");
   assert.ok(gate.LATER_CLASSES.has("jsxFiles"));
 });
 
@@ -1107,7 +1114,7 @@ test("live: a .tsx or .jsx file that an agent, skill or workflow pack tracks fai
     // Class 1 already reads every non-test file of an agent: a screen of an agent is in both classes.
     assert.match(res.out, /\[nonContentFiles\] items the list does not hold[^\n]*\n(?:  [+-] [^\n]*\n)*  \+ @example-org\/read-agent: src\/review\.tsx\n/);
     const own = res.out.slice(res.out.indexOf("[jsxFiles]"));
-    assert.match(own, /^\[jsxFiles\] items the list does not hold \(an agent, skill or workflow extension tracks no \.tsx or \.jsx file\):\n  \+ @example-org\/kept-skill: tools\/preview\.tsx\n  \+ @example-org\/oas-connector: src\/view\.tsx\n  \+ @example-org\/pick-skill: scripts\/preview\.tsx\n  \+ @example-org\/pick-skill: src\/panel\.tsx\n  \+ @example-org\/post-workflow: lib\/step-view\.jsx\n  \+ @example-org\/post-workflow: tests\/helper\.tsx\n  \+ @example-org\/read-agent: src\/legacy-view\.JSX\n  \+ @example-org\/read-agent: src\/review\.tsx\n  \+ @example-org\/read-agent: tests\/doubles\/stub\.tsx\n\[agent-extension-code\] Fix:/);
+    assert.match(own, /^\[jsxFiles\] items the list does not hold \(an agent, skill or workflow extension tracks no \.tsx or \.jsx file\):\n  \+ @example-org\/kept-skill: tools\/preview\.tsx\n  \+ @example-org\/oas-connector: src\/view\.tsx\n  \+ @example-org\/pick-skill: scripts\/preview\.tsx\n  \+ @example-org\/pick-skill: src\/panel\.tsx\n  \+ @example-org\/post-workflow: lib\/step-view\.jsx\n  \+ @example-org\/post-workflow: tests\/helper\.tsx\n  \+ @example-org\/read-agent: src\/legacy-view\.JSX\n  \+ @example-org\/read-agent: src\/review\.tsx\n  \+ @example-org\/read-agent: tests\/doubles\/stub\.tsx\n\[agent-extension-code\] FAIL — \[nonContentFileLines\]/);
     assert.doesNotMatch(own, /note-artifact|mail-connector|test\.tsx|spec\.jsx|panel-helper/);
     assert.match(runGate(root, ["--report"]).out, JSX_SUMMARY);
   });
@@ -1236,3 +1243,313 @@ test("live base guard: a base list without the jsxFiles class seeds it once; the
     assert.match(removed.out, /\[jsxFiles\] the class is removed/);
   });
 });
+
+// The size rule (cinatra#4885): a program file of an agent pack that class 1
+// records, and that lies under `cinatra/` or `src/` (the first path segment),
+// may not grow. The list records each such file with its line count at the
+// pinned commit (class 9, `nonContentFileLines`, items `<file>: <lines>`). A
+// class 1 file at any other position is not recorded and not judged by it.
+// Read through the module namespace so this file still loads where the gate has
+// no such export.
+const rows = (n) => Array.from({ length: n }, (_, i) => `row ${i + 1}`).join("\n") + "\n";
+const LINES = "nonContentFileLines";
+const READ_JS = "cinatra/tools/read.mjs";
+const LIB_TS = "src/lib.ts";
+const READ_TEXT = rows(3);
+const LIB_TEXT = "a\nb"; // two lines: the last has no newline
+// Class 1 files of the agent that stand outside `cinatra/` and `src/` (and names that only look like those): class 1 records them, this class does not.
+const TOOLING = {
+  "test/helper.mjs": "a\nb",
+  "extension-kind-gate.mjs": rows(20),
+  "vitest.config.ts": rows(5),
+  "scripts/build.mjs": rows(7),
+  "cinatra.mjs": rows(4),
+  "src.mjs": rows(4),
+  "src2/a.ts": rows(4),
+  "scripts/src/deep.mjs": rows(4),
+  "lib/cinatra/y.mjs": rows(4),
+};
+
+const sizePacks = () => {
+  const p = packs();
+  Object.assign(p["read-agent"].files, { [READ_JS]: READ_TEXT, [LIB_TS]: LIB_TEXT, ...TOOLING, "src/big.test.mjs": rows(60), "docs/notes.md": rows(60) });
+  // Another kind's code is not judged by class 1, so it is not sized.
+  p["mail-connector"].files["src/index.ts"] = rows(60);
+  p["pick-skill"] = { packageJson: { name: SKILL, cinatra: { kind: "skill" } }, files: { "SKILL.md": "# pick\n", "scripts/run.mjs": rows(60) } };
+  return p;
+};
+/** A list for `sizePacks`: `bound` is `{ file: lines }` of the sized files, which class 1 records too; the tooling files are class 1 only. */
+const sizeList = (bound, tooling = Object.keys(TOOLING)) => {
+  const files = [...Object.keys(bound), ...tooling].sort();
+  return {
+    ...recorded(),
+    nonContentFiles: { [READ]: { count: files.length, items: files } },
+    [LINES]: { [READ]: { count: Object.keys(bound).length, items: Object.keys(bound).sort().map((r) => `${r}: ${bound[r]}`) } },
+  };
+};
+const sizeRecorded = () => sizeList({ [READ_JS]: 3, [LIB_TS]: 2 });
+const withoutClass = (list) => {
+  const { [LINES]: _dropped, ...rest } = list;
+  return rest;
+};
+const packOf = (root) => packDir(root, "read-agent");
+const setLines = (root, rel, text) => {
+  writeFile(join(packOf(root), rel), text);
+  repin(root, "read-agent", READ);
+};
+
+test("the size rule counts lines the plain way: one per newline, one more for a last line without one; a NUL byte is a binary file; an item is `<file>: <lines>`; only the first path segment cinatra or src is sized", () => {
+  for (const name of ["countLines", "parseLineItem", "lineItem", "lineDiffWithList", "fileLineItems", "isSizeBound"]) assert.equal(typeof gate[name], "function", `the gate has no ${name}`);
+  const count = (text) => gate.countLines(Buffer.from(text, "utf8"), "f");
+  assert.equal(count(""), 0);
+  assert.equal(count("a"), 1);
+  assert.equal(count("a\n"), 1);
+  assert.equal(count("a\nb"), 2);
+  assert.equal(count("a\nb\n"), 2);
+  assert.equal(count("\n"), 1);
+  assert.equal(count("\n\n"), 2);
+  assert.equal(count("a\r\nb\r\n"), 2);
+  assert.equal(count("a\rb\r"), 1);
+  assert.throws(() => gate.countLines(Buffer.from([0x61, 0x0a, 0x00, 0x62]), "x/y.bin"), (e) => e instanceof gate.ScannerError && /^x\/y\.bin is a binary file \(it holds a NUL byte\)/.test(e.message));
+
+  assert.equal(gate.lineItem("src/a.ts", 12), "src/a.ts: 12");
+  assert.deepEqual(gate.parseLineItem("src/a.ts: 12"), { rel: "src/a.ts", lines: 12 });
+  assert.deepEqual(gate.parseLineItem("odd: name.ts: 0"), { rel: "odd: name.ts", lines: 0 });
+  for (const bad of ["src/a.ts", "src/a.ts: ", "src/a.ts: 01", "src/a.ts: -1", "src/a.ts: 1.5", "src/a.ts:3", ": 3", ""]) assert.equal(gate.parseLineItem(bad), null, bad);
+
+  // The position: the first path segment is `cinatra` or `src`, no other position, and the segment is a folder.
+  assert.deepEqual([...gate.SIZE_BOUND_DIRS], ["cinatra", "src"]);
+  for (const rel of ["cinatra/tools/a.mjs", "src/a.ts", "src/deep/b.ts", "cinatra/x"]) assert.equal(gate.isSizeBound(rel), true, rel);
+  for (const rel of ["a.mjs", "cinatra", "src", "cinatra.mjs", "src.mjs", "src2/a.ts", "Src/a.ts", "scripts/src/a.mjs", "lib/cinatra/a.mjs", "tests/a.mjs", "test/a.mjs", "vitest.config.ts", "/src/a.ts", ""]) assert.equal(gate.isSizeBound(rel), false, rel);
+
+  // The class is the last one, later than the list was seeded, and the logic names no package.
+  assert.equal(gate.LINES_CLASS, LINES);
+  assert.deepEqual(CLASSES.at(-1), LINES);
+  assert.ok(gate.LATER_CLASSES.has(LINES));
+  const source = readFileSync(GATE_SCRIPT, "utf8");
+  const listed = JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8"));
+  for (const key of Object.keys(listed[LINES] ?? {})) assert.ok(!source.includes(key), key);
+});
+
+test("the size class compares by number: more lines than recorded, or no record, is fresh; fewer lines, or a gone file, is stale; the base guard allows a smaller count only; a list item must be `<file>: <lines>`", () => {
+  assert.equal(typeof gate.lineDiffWithList, "function", "the gate has no lineDiffWithList");
+  const entry = (...items) => ({ count: items.length, items });
+  const found = { K: entry("a: 5", "b: 3", "c: 2", "e: 9") };
+  const listed = { K: entry("a: 5", "b: 4", "c: 1", "d: 7"), L: entry("x: 1") };
+  assert.deepEqual(gate.lineDiffWithList(found, listed), {
+    fresh: ["K: c: 2 lines, recorded 1", "K: e: 9 lines, no recorded count"],
+    stale: ["K: b: 4 lines recorded, now 3", "K: d: 7 lines recorded, the file is gone", "L: x: 1 lines recorded, the file is gone"],
+  });
+  assert.deepEqual(gate.lineDiffWithList(found, found), { fresh: [], stale: [] });
+  assert.deepEqual(gate.lineDiffWithList(found, undefined).fresh.length, 4);
+  // `diffWithList` reads the class by number, not as a multiset: 5 -> 4 is stale, not a pair of different items.
+  const diff = diffWithList({ ...Object.fromEntries(CLASSES.map((c) => [c, {}])), [LINES]: { K: entry("a: 4") } }, { ...Object.fromEntries(CLASSES.map((c) => [c, {}])), [LINES]: { K: entry("a: 5") } });
+  assert.deepEqual(diff[LINES], { fresh: [], stale: ["K: a: 5 lines recorded, now 4"] });
+
+  // Against the base: a smaller count passes; a larger one, a file the base lacks and a removed class fail; a base without the class is seeded.
+  const base = { [LINES]: { K: entry("a: 5", "b: 3") } };
+  assert.deepEqual(listGrowth(base, { [LINES]: { K: entry("a: 5", "b: 2") } }), []);
+  assert.deepEqual(listGrowth(base, { [LINES]: { K: entry("a: 5") } }), []);
+  assert.deepEqual(listGrowth(base, { [LINES]: { K: entry("a: 6", "b: 3") } }), [`[${LINES}] K: a: 6 lines (the base records 5)`]);
+  assert.deepEqual(listGrowth(base, { [LINES]: { K: entry("a: 5", "b: 3", "c: 1"), L: entry("x: 1") } }), [`[${LINES}] K: c (the base does not hold it)`, `[${LINES}] L: x (the base does not hold it)`]);
+  assert.deepEqual(listGrowth(base, {}), [`[${LINES}] the class is removed (a class is never removed)`]);
+  assert.deepEqual(listGrowth({ nonContentFiles: {} }, { nonContentFiles: {}, [LINES]: { K: entry("a: 99") } }), []);
+
+  const whole = (extra) => JSON.stringify({ ...Object.fromEntries(CLASSES.filter((c) => c !== LINES && !gate.LATER_CLASSES.has(c)).map((c) => [c, {}])), ...extra });
+  assert.deepEqual(parseList(whole({ [LINES]: { K: entry("a: 5") } }))[LINES].K.items, ["a: 5"]);
+  assert.throws(() => parseList(whole({ [LINES]: { K: entry("a") } })), /nonContentFileLines\.K holds an item that is not "<file>: <lines>"/);
+  assert.throws(() => parseList(whole({ [LINES]: { K: entry("a: 5", "a: 4") } })), /nonContentFileLines\.K holds an item that is not "<file>: <lines>", or names a file twice/);
+  assert.throws(() => parseList(whole({ [LINES]: { K: { count: 2, items: ["a: 5"] } } })), /not \{ count, items \}/);
+});
+
+test("live: a recorded program file of an agent under cinatra/ or src/ may not grow; fewer lines is stale until the list is rewritten smaller; a new file has no count; a gone file is stale; the writer refuses a larger count", () => {
+  withRoot({ packs: sizePacks(), list: sizeRecorded() }, (root) => {
+    const ok = runGate(root);
+    assert.equal(ok.status, 0, ok.out);
+    assert.match(ok.out, /2 nonContentFileLines in 1 key\(s\)/);
+    const report = runGate(root, ["--report"]);
+    assert.match(report.out, /\nnonContentFileLines: 2\n {2}@example-org\/read-agent: 2\n {4}cinatra\/tools\/read\.mjs: 3\n {4}src\/lib\.ts: 2\n/);
+
+    // Growth: the file's count and the recorded one are both named, in the size class only (class 1 holds the same files).
+    setLines(root, READ_JS, rows(4));
+    const grown = runGate(root);
+    assert.equal(grown.status, 1, grown.out);
+    assert.match(grown.out, /\[nonContentFileLines\] items the list does not hold \([^\n]*\):\n {2}\+ @example-org\/read-agent: cinatra\/tools\/read\.mjs: 4 lines, recorded 3\n/);
+    assert.doesNotMatch(grown.out, /\[nonContentFiles\]/);
+    // A same-length change is not seen (a stated limit): the count is the only thing read.
+    setLines(root, READ_JS, "x\ny\nz\n");
+    assert.equal(runGate(root).status, 0);
+
+    // The writer refuses a larger count against the list it rewrites; the list is unchanged.
+    setLines(root, READ_JS, rows(5));
+    const before = readFileSync(join(root, LIST_REL), "utf8");
+    const refused = runGate(root, ["--write-baseline"]);
+    assert.equal(refused.status, 1, refused.out);
+    assert.match(refused.out, /REFUSING --write-baseline[^\n]*\n {2}\+ \[nonContentFileLines\] @example-org\/read-agent: cinatra\/tools\/read\.mjs: 5 lines \(the base records 3\)/);
+    assert.equal(readFileSync(join(root, LIST_REL), "utf8"), before);
+
+    // Fewer lines: stale, and the list is rewritten smaller by the writer, then clean.
+    setLines(root, READ_JS, rows(2));
+    const shrunk = runGate(root);
+    assert.equal(shrunk.status, 1, shrunk.out);
+    assert.match(shrunk.out, /\[nonContentFileLines\] recorded items that are gone[^\n]*\n {2}- @example-org\/read-agent: cinatra\/tools\/read\.mjs: 3 lines recorded, now 2\n/);
+    assert.equal(runGate(root, ["--write-baseline"]).status, 0);
+    assert.deepEqual(JSON.parse(readFileSync(join(root, LIST_REL), "utf8"))[LINES][READ].items, [`${READ_JS}: 2`, `${LIB_TS}: 2`]);
+    assert.equal(runGate(root).status, 0);
+
+    // A new file has no recorded count: class 1 fails for it as well.
+    writeFile(join(packOf(root), "src/more.ts"), "export {};\n");
+    repin(root, "read-agent", READ);
+    const added = runGate(root);
+    assert.equal(added.status, 1, added.out);
+    assert.match(added.out, /\[nonContentFiles\] items the list does not hold[^\n]*\n {2}\+ @example-org\/read-agent: src\/more\.ts\n/);
+    assert.match(added.out, /\[nonContentFileLines\] items the list does not hold[^\n]*\n {2}\+ @example-org\/read-agent: src\/more\.ts: 1 lines, no recorded count\n/);
+
+    // A recorded file that is gone is stale in both classes.
+    rmSync(join(packOf(root), "src"), { recursive: true });
+    repin(root, "read-agent", READ);
+    const gone = runGate(root);
+    assert.equal(gone.status, 1, gone.out);
+    assert.match(gone.out, /\[nonContentFiles\] recorded items that are gone[^\n]*\n {2}- @example-org\/read-agent: src\/lib\.ts\n/);
+    assert.match(gone.out, /\[nonContentFileLines\] recorded items that are gone[^\n]*\n {2}- @example-org\/read-agent: src\/lib\.ts: 2 lines recorded, the file is gone\n/);
+  });
+});
+
+test("live: a class 1 file at the pack root, under scripts/, test/, tests/ or a name that only looks like cinatra or src is not sized, however much it grows; a file under cinatra/tools/ and one under src/ that grow are", () => {
+  withRoot({ packs: sizePacks(), list: sizeRecorded() }, (root) => {
+    assert.equal(runGate(root).status, 0);
+    const own = (out) => out.slice(out.indexOf("[nonContentFileLines]"));
+
+    // Every tooling file grows to 500 lines, in one commit: class 1 records the same files, and this class reads none of them.
+    const pack = packOf(root);
+    for (const rel of Object.keys(TOOLING)) writeFile(join(pack, rel), rows(500));
+    repin(root, "read-agent", READ);
+    const tooling = runGate(root);
+    assert.equal(tooling.status, 0, tooling.out);
+    assert.match(tooling.out, /2 nonContentFileLines in 1 key\(s\)/);
+    const report = runGate(root, ["--report"]).out;
+    assert.doesNotMatch(report.slice(report.indexOf("\nnonContentFileLines:")), /extension-kind-gate|vitest|helper|build\.mjs|cinatra\.mjs|src\.mjs|src2|deep\.mjs|y\.mjs/);
+
+    // A tooling file at such a position that is binary or a link is no scanner error of this class: class 1 alone reports the new file.
+    writeFileSync(join(pack, "scripts/blob.dat"), Buffer.from([0x61, 0x00, 0xff]));
+    symlinkSync("build.mjs", join(pack, "scripts/alias.mjs"));
+    repin(root, "read-agent", READ);
+    const odd = runGate(root);
+    assert.equal(odd.status, 1, odd.out);
+    assert.doesNotMatch(odd.out, /scanner error|\[nonContentFileLines\]/);
+    assert.match(odd.out, /\[nonContentFiles\] items the list does not hold[^\n]*\n {2}\+ @example-org\/read-agent: scripts\/alias\.mjs\n {2}\+ @example-org\/read-agent: scripts\/blob\.dat\n/);
+    rmSync(join(pack, "scripts/blob.dat"));
+    rmSync(join(pack, "scripts/alias.mjs"));
+    repin(root, "read-agent", READ);
+    assert.equal(runGate(root).status, 0);
+
+    // The same growth under `cinatra/tools/` and `src/` is reported, and only those two files are.
+    writeFile(join(pack, READ_JS), rows(30));
+    writeFile(join(pack, LIB_TS), rows(40));
+    repin(root, "read-agent", READ);
+    const bound = runGate(root);
+    assert.equal(bound.status, 1, bound.out);
+    assert.match(bound.out, /^\[agent-extension-code\] FAIL — \[nonContentFileLines\] items the list does not hold[^\n]*\n {2}\+ @example-org\/read-agent: cinatra\/tools\/read\.mjs: 30 lines, recorded 3\n {2}\+ @example-org\/read-agent: src\/lib\.ts: 40 lines, recorded 2\n\[agent-extension-code\] Fix:/m);
+    assert.doesNotMatch(own(bound.out), /extension-kind-gate|vitest|helper|build\.mjs|cinatra\.mjs|src\.mjs|src2|deep\.mjs|y\.mjs/);
+  });
+});
+
+test("live: only the files class 1 judges are sized, and only at the pinned commit; a test file, a content file, another kind's code and an uncommitted or unpinned change are not read", () => {
+  withRoot({ packs: sizePacks(), list: sizeRecorded() }, (root) => {
+    // `src/big.test.mjs`, `docs/notes.md`, the connector's and the skill's 60-line files carry no record and fail nothing.
+    assert.equal(runGate(root).status, 0);
+    const out = runGate(root, ["--report"]).out;
+    assert.doesNotMatch(out.slice(out.indexOf("nonContentFileLines:")), /big\.test|notes\.md|mail-connector|pick-skill|index\.ts|run\.mjs/);
+    // Growing a test file, or a content file, or another kind's code changes nothing.
+    for (const [dir, rel] of [["read-agent", "src/big.test.mjs"], ["read-agent", "docs/notes.md"], ["mail-connector", "src/index.ts"], ["pick-skill", "scripts/run.mjs"]]) writeFile(join(packDir(root, dir), rel), rows(200));
+    repin(root, "read-agent", READ);
+    repin(root, "mail-connector", CONNECTOR);
+    repin(root, "pick-skill", SKILL);
+    assert.equal(runGate(root).status, 0);
+
+    // The working tree and the index are not read; a later commit counts only once the lock moves to it.
+    const pack = packOf(root);
+    writeFile(join(pack, READ_JS), rows(9));
+    assert.equal(runGate(root).status, 0);
+    git(pack, "add", "-A");
+    assert.equal(runGate(root).status, 0);
+    const later = commitAll(pack, "later");
+    assert.equal(runGate(root).status, 0);
+    pin(root, READ, later);
+    const moved = runGate(root);
+    assert.equal(moved.status, 1, moved.out);
+    assert.match(moved.out, /\+ @example-org\/read-agent: cinatra\/tools\/read\.mjs: 9 lines, recorded 3\n/);
+  });
+});
+
+test("live: a sized file that is binary or is not a regular file has no lines to count: a scanner error that names it", () => {
+  withRoot({ packs: sizePacks(), list: sizeRecorded() }, (root) => {
+    assert.equal(runGate(root).status, 0);
+    const pack = packOf(root);
+    const bin = join(pack, "cinatra/tools/blob.dat");
+    writeFile(bin, "");
+    writeFileSync(bin, Buffer.from([0x61, 0x0a, 0x00, 0xff]));
+    repin(root, "read-agent", READ);
+    const binary = runGate(root);
+    assert.equal(binary.status, 2, binary.out);
+    assert.match(binary.out, /scanner error: extensions\/example-org\/read-agent\/cinatra\/tools\/blob\.dat is a binary file \(it holds a NUL byte\): its lines cannot be counted/);
+    rmSync(bin);
+    symlinkSync("read.mjs", join(pack, "cinatra/tools/alias.mjs"));
+    repin(root, "read-agent", READ);
+    const link = runGate(root);
+    assert.equal(link.status, 2, link.out);
+    assert.match(link.out, /scanner error: extensions\/example-org\/read-agent\/cinatra\/tools\/alias\.mjs is not a regular file \(mode 120000\) at the pinned commit [0-9a-f]{40}: its lines cannot be counted/);
+    // The pinned tree is read by `--report` too: no pass in silence.
+    assert.equal(runGate(root, ["--report"]).status, 2);
+    rmSync(join(pack, "cinatra/tools/alias.mjs"));
+    repin(root, "read-agent", READ);
+    assert.equal(runGate(root).status, 0);
+  });
+});
+
+test("live base guard: a base list without the size class seeds it once; then a count above the base's, a file the base does not hold and a removed class fail; a smaller count passes", () => {
+  withRoot({ packs: sizePacks(), list: withoutClass(sizeRecorded()) }, (root) => {
+    writeFile(join(root, "scripts", "audit", "agent-extension-code-gate.mjs"), "// the gate\n");
+    git(root, "init", "-q");
+    const before = commitAll(root, "base with a list of eight classes");
+    // Without the class the list holds no count: every sized file fails (it is new to the list); the tooling files are not sized.
+    const unseeded = runGate(root);
+    assert.equal(unseeded.status, 1, unseeded.out);
+    assert.match(unseeded.out, /\[nonContentFileLines\] items the list does not hold[^\n]*\n {2}\+ @example-org\/read-agent: cinatra\/tools\/read\.mjs: 3 lines, no recorded count\n {2}\+ @example-org\/read-agent: src\/lib\.ts: 2 lines, no recorded count\n\[agent-extension-code\] Fix:/);
+    writeJson(join(root, LIST_REL), sizeRecorded());
+    const seed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: before });
+    assert.equal(seed.status, 0, seed.out);
+    assert.match(seed.out, /2 nonContentFileLines in 1 key\(s\)/);
+    const seeded = commitAll(root, "seed the class");
+
+    // Above the base's count: the list records it, the base guard refuses it.
+    setLines(root, READ_JS, rows(4));
+    writeJson(join(root, LIST_REL), sizeList({ [READ_JS]: 4, [LIB_TS]: 2 }));
+    const grew = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
+    assert.equal(grew.status, 1, grew.out);
+    assert.match(grew.out, /GREW against the base[\s\S]*\[nonContentFileLines\] @example-org\/read-agent: cinatra\/tools\/read\.mjs: 4 lines \(the base records 3\)/);
+
+    // A file the base does not hold.
+    setLines(root, READ_JS, READ_TEXT);
+    writeFile(join(packOf(root), "src/more.ts"), "export {};\n");
+    repin(root, "read-agent", READ);
+    writeJson(join(root, LIST_REL), sizeList({ [READ_JS]: 3, [LIB_TS]: 2, "src/more.ts": 1 }));
+    const added = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
+    assert.equal(added.status, 1, added.out);
+    assert.match(added.out, /GREW against the base[\s\S]*\[nonContentFileLines\] @example-org\/read-agent: src\/more\.ts \(the base does not hold it\)/);
+
+    // A smaller count passes, once the list is written smaller.
+    rmSync(join(packOf(root), "src"), { recursive: true });
+    setLines(root, READ_JS, rows(2));
+    writeJson(join(root, LIST_REL), sizeList({ [READ_JS]: 2 }));
+    const shrank = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
+    assert.equal(shrank.status, 0, shrank.out);
+
+    // A removed class fails.
+    writeJson(join(root, LIST_REL), withoutClass(sizeList({ [READ_JS]: 2 })));
+    const removed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
+    assert.equal(removed.status, 1, removed.out);
+    assert.match(removed.out, /\[nonContentFileLines\] the class is removed/);
+  });
+});
+

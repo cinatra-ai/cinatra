@@ -1,5 +1,5 @@
 {
-  "note": "Agent extension code gate (cinatra#4885): per key, the recorded items (a multiset); the head's items must be contained in them, a gone item is stale (shrink with --write-baseline); `count` is information. See scripts/audit/extension-coupling-gates.md.",
+  "note": "Agent extension code gate (cinatra#4885): per key, the recorded items (a multiset); the head's items must be contained in them, a gone item is stale (shrink with --write-baseline); `count` is information. Class nonContentFileLines records `<file>: <lines>` per agent pack for the class 1 files under cinatra/ or src/: a file may not have more lines than recorded, and a smaller count is stale. See scripts/audit/extension-coupling-gates.md.",
   "nonContentFiles": {
     "@cinatra-ai/apollo-prospecting-agent": {
       "count": 2,
@@ -426,6 +426,81 @@
         "src/list-curator-final-list-renderer.tsx",
         "src/list-curator-scrape-schema-renderer.tsx",
         "tests/doubles/design-primitives.tsx"
+      ]
+    }
+  },
+  "nonContentFileLines": {
+    "@cinatra-ai/blog-draft-writer-agent": {
+      "count": 1,
+      "items": [
+        "cinatra/tools/brand-voice-text.mjs: 238"
+      ]
+    },
+    "@cinatra-ai/blog-image-generator-agent": {
+      "count": 1,
+      "items": [
+        "cinatra/tools/brand-voice-text.mjs: 238"
+      ]
+    },
+    "@cinatra-ai/blog-linkedin-publish-agent": {
+      "count": 5,
+      "items": [
+        "src/__tests__/fixtures/design-primitives.d.ts: 109",
+        "src/components/ui/label.tsx: 23",
+        "src/components/ui/textarea.tsx: 18",
+        "src/lib/utils.ts: 68",
+        "src/renderers/draft-review.tsx: 167"
+      ]
+    },
+    "@cinatra-ai/blog-pipeline-agent": {
+      "count": 5,
+      "items": [
+        "cinatra/tools/brand-voice-text.mjs: 238",
+        "cinatra/tools/stored-ideas.mjs: 430",
+        "src/lib/blog/stored-ideas-gate-runner.ts: 268",
+        "src/lib/blog/stored-ideas-gate.ts: 353",
+        "src/renderers/idea-selection.ts: 407"
+      ]
+    },
+    "@cinatra-ai/blog-wordpress-publish-agent": {
+      "count": 1,
+      "items": [
+        "cinatra/tools/approved-post-text.mjs: 278"
+      ]
+    },
+    "@cinatra-ai/drupal-agent": {
+      "count": 2,
+      "items": [
+        "cinatra/tools/review-targets.mjs: 44",
+        "cinatra/tools/settle-outcome.mjs: 167"
+      ]
+    },
+    "@cinatra-ai/email-delivery-agent": {
+      "count": 1,
+      "items": [
+        "cinatra/tools/recipient-records.mjs: 97"
+      ]
+    },
+    "@cinatra-ai/email-drafting-agent": {
+      "count": 1,
+      "items": [
+        "cinatra/tools/saved-drafts.mjs: 189"
+      ]
+    },
+    "@cinatra-ai/email-outreach-agent": {
+      "count": 2,
+      "items": [
+        "cinatra/tools/recipient-records.mjs: 97",
+        "cinatra/tools/saved-drafts.mjs: 189"
+      ]
+    },
+    "@cinatra-ai/list-curator-agent": {
+      "count": 4,
+      "items": [
+        "src/__tests__/fixtures/design-primitives.d.ts: 87",
+        "src/__tests__/fixtures/standalone-typecheck.d.ts: 103",
+        "src/list-curator-final-list-renderer.tsx: 235",
+        "src/list-curator-scrape-schema-renderer.tsx: 264"
       ]
     }
   }
