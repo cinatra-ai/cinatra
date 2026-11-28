@@ -503,5 +503,14 @@
         "src/list-curator-scrape-schema-renderer.tsx: 264"
       ]
     }
+  },
+  "primitiveCopies": {
+    "@cinatra-ai/blog-linkedin-publish-agent": {
+      "count": 2,
+      "items": [
+        "src/components/ui/label.tsx",
+        "src/components/ui/textarea.tsx"
+      ]
+    }
   }
 }

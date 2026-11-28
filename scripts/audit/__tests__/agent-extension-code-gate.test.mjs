@@ -263,7 +263,7 @@ test("a malformed list is refused; parsed maps carry no prototype", () => {
   assert.throws(() => parseList(JSON.stringify({ ...recorded(), toolDeclarations: { [READ]: { count: 2, items: ["read"] } } })), /not \{ count, items \}/);
   const parsed = parseList(JSON.stringify({ ...recorded(), toolDeclarations: { __proto__: { count: 1, items: ["a"] }, constructor: { count: 1, items: ["b"] } } }));
   assert.equal(Object.getPrototypeOf(parsed.toolDeclarations), null);
-  assert.deepEqual(CLASSES, ["nonContentFiles", "toolDeclarations", "extensionToolSteps", "unreadableSteps", "uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines"]);
+  assert.deepEqual(CLASSES, ["nonContentFiles", "toolDeclarations", "extensionToolSteps", "unreadableSteps", "uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines", "primitiveCopies"]);
 });
 
 test("the agent rule mirrors the product's discovery: the paths its two readers test, at a pack root", () => {
@@ -766,7 +766,7 @@ test("the renderer rule: an entry counts by its component key, in an array of pl
   // The logic names no package: no key of the list appears in the gate's source.
   const source = readFileSync(GATE_SCRIPT, "utf8");
   for (const key of Object.keys(JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8")).rendererComponents ?? {})) assert.ok(!source.includes(key), key);
-  assert.deepEqual(CLASSES.at(-4), "rendererComponents");
+  assert.deepEqual(CLASSES.at(-5), "rendererComponents");
   assert.ok(gate.LATER_CLASSES.has("rendererComponents"));
 });
 
@@ -922,7 +922,7 @@ test("the HITL rule: a skill, workflow or connector that is no agent declares no
   // The logic names no package: no key of the list appears in the gate's source.
   const source = readFileSync(GATE_SCRIPT, "utf8");
   for (const key of Object.keys(JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8")).hitlDeclarations ?? {})) assert.ok(!source.includes(key), key);
-  assert.deepEqual(CLASSES.at(-3), "hitlDeclarations");
+  assert.deepEqual(CLASSES.at(-4), "hitlDeclarations");
   assert.ok(gate.LATER_CLASSES.has("hitlDeclarations"));
 });
 
@@ -1103,7 +1103,7 @@ test("the screen-file rule: a .tsx or .jsx file is an item unless the check's ow
   // The logic names no package: no key of the list appears in the gate's source.
   const source = readFileSync(GATE_SCRIPT, "utf8");
   for (const key of Object.keys(JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8")).jsxFiles ?? {})) assert.ok(!source.includes(key), key);
-  assert.deepEqual(CLASSES.at(-2), "jsxFiles");
+  assert.deepEqual(CLASSES.at(-3), "jsxFiles");
   assert.ok(gate.LATER_CLASSES.has("jsxFiles"));
 });
 
@@ -1322,9 +1322,9 @@ test("the size rule counts lines the plain way: one per newline, one more for a 
   for (const rel of ["cinatra/tools/a.mjs", "src/a.ts", "src/deep/b.ts", "cinatra/x"]) assert.equal(gate.isSizeBound(rel), true, rel);
   for (const rel of ["a.mjs", "cinatra", "src", "cinatra.mjs", "src.mjs", "src2/a.ts", "Src/a.ts", "scripts/src/a.mjs", "lib/cinatra/a.mjs", "tests/a.mjs", "test/a.mjs", "vitest.config.ts", "/src/a.ts", ""]) assert.equal(gate.isSizeBound(rel), false, rel);
 
-  // The class is the last one, later than the list was seeded, and the logic names no package.
+  // The class is the last but one, later than the list was seeded, and the logic names no package.
   assert.equal(gate.LINES_CLASS, LINES);
-  assert.deepEqual(CLASSES.at(-1), LINES);
+  assert.deepEqual(CLASSES.at(-2), LINES);
   assert.ok(gate.LATER_CLASSES.has(LINES));
   const source = readFileSync(GATE_SCRIPT, "utf8");
   const listed = JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8"));
@@ -1550,6 +1550,266 @@ test("live base guard: a base list without the size class seeds it once; then a 
     const removed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
     assert.equal(removed.status, 1, removed.out);
     assert.match(removed.out, /\[nonContentFileLines\] the class is removed/);
+  });
+});
+
+// The primitive-copy rule (cinatra#4532, class 10, `primitiveCopies`): an agent,
+// skill or workflow pack (the role packs, decided as the other rules decide)
+// tracks no file under `src/components/ui/` at its pinned commit. The first
+// three path segments inside the pack are exactly `src`, `components`, `ui`; the
+// kind of file and the depth below do not matter. Test files are left out by the
+// check's own `isTestFile` (the base name only), as in `jsxFiles`. What a pack
+// publishes (the manifest `files` list) is not read. Read through the module
+// namespace so this file still loads where the gate has no such export.
+const PRIMITIVES = "primitiveCopies";
+const CARD = "{}\n";
+const UI = "src/components/ui";
+
+const primPacks = () => {
+  const p = packs();
+  Object.assign(p["read-agent"].files, {
+    // Items: any kind of file, any depth below the folder. A `.tsx` is also an item of jsxFiles, and a program file of an agent also of class 1 and class 9.
+    [`${UI}/label.tsx`]: SCREEN,
+    [`${UI}/icons/check.svg`]: "<svg/>\n",
+    [`${UI}/deep/er/tokens.json`]: CARD,
+    // Left out: test files by the check's own predicate.
+    [`${UI}/label.test.tsx`]: SCREEN,
+    [`${UI}/tokens.spec.json`]: CARD,
+    // Not the folder: look-alike names and other positions.
+    "src/components/ui.json": CARD,
+    "src/components/uikit/theme.json": CARD,
+    "src/components/ui-kit/theme.json": CARD,
+    "src/ui/theme.json": CARD,
+    "src/components/theme.json": CARD,
+    "components/ui/theme.json": CARD,
+    "lib/src/components/ui/theme.json": CARD,
+  });
+  // The manifest `files` list leaves the folder out: it does not decide.
+  p["pick-skill"] = {
+    packageJson: { name: SKILL, cinatra: { kind: "skill" }, files: ["SKILL.md"] },
+    files: { "SKILL.md": "# pick\n", [`${UI}/panel.tsx`]: SCREEN, [`${UI}/panel.css`]: "a {}\n", [`${UI}/panel.test.tsx`]: SCREEN },
+  };
+  p["post-workflow"] = { packageJson: { name: WORKFLOW, cinatra: { kind: "workflow" } }, files: { [`${UI}/styles.json`]: CARD, "lib/components/ui/styles.json": CARD } };
+  p["kept-skill"] = { packageJson: { name: KEPT_SKILL, cinatra: { kind: "skill" }, files: ["src/**/*.ts"] }, files: { "src/index.ts": "export {};\n", [`${UI}/x.json`]: CARD } };
+  // Another kind's pack is not read.
+  p["note-artifact"] = { packageJson: { name: NOTE_ARTIFACT, cinatra: { kind: "artifact" } }, files: { [`${UI}/card.json`]: CARD } };
+  p["mail-connector"].files[`${UI}/button.tsx`] = SCREEN;
+  // A connector whose pinned tree holds `cinatra/oas.json` is an agent by the check's own rule.
+  p["oas-connector"] = { packageJson: { name: OAS_CONNECTOR, cinatra: { kind: "connector" } }, files: { "cinatra/oas.json": CARD, [`${UI}/switch.json`]: CARD } };
+  return p;
+};
+const primRecorded = () => ({
+  ...recorded(),
+  // Class 1 reads the program files of an agent: its `.tsx` there is an item of it, and (under src/) of class 9.
+  nonContentFiles: { [READ]: { count: 3, items: ["cinatra/tools/read.mjs", `${UI}/label.tsx`, "test/helper.mjs"] } },
+  nonContentFileLines: { [READ]: oneLine("cinatra/tools/read.mjs", `${UI}/label.tsx`) },
+  jsxFiles: { [READ]: { count: 1, items: [`${UI}/label.tsx`] }, [SKILL]: { count: 1, items: [`${UI}/panel.tsx`] } },
+  [PRIMITIVES]: {
+    [KEPT_SKILL]: { count: 1, items: [`${UI}/x.json`] },
+    [OAS_CONNECTOR]: { count: 1, items: [`${UI}/switch.json`] },
+    [SKILL]: { count: 2, items: [`${UI}/panel.css`, `${UI}/panel.tsx`] },
+    [WORKFLOW]: { count: 1, items: [`${UI}/styles.json`] },
+    [READ]: { count: 3, items: [`${UI}/deep/er/tokens.json`, `${UI}/icons/check.svg`, `${UI}/label.tsx`] },
+  },
+});
+const withoutPrimitives = () => {
+  const { [PRIMITIVES]: _dropped, ...rest } = primRecorded();
+  return rest;
+};
+const PRIM_SUMMARY = /8 primitiveCopies in 5 key\(s\)/;
+
+test("the primitive-copy rule: a path counts when its first three segments are exactly src, components, ui and something stands below, whatever the kind of file and the depth; a test file by the check's own predicate is left out; nothing else decides", () => {
+  assert.equal(typeof gate.primitiveCopyItems, "function", "the gate has no primitiveCopyItems");
+  assert.deepEqual([...gate.PRIMITIVE_SEGMENTS], ["src", "components", "ui"]);
+  const items = (...rels) => gate.primitiveCopyItems(plain(...rels));
+
+  // Any kind of file, any depth below the folder; sorted.
+  assert.deepEqual(items(`${UI}/label.tsx`, `${UI}/a.json`, `${UI}/x/y/z/w.svg`, `${UI}/README`, `${UI}/.keep`, `${UI}/button.d.ts`, `${UI}/a.css`), [`${UI}/.keep`, `${UI}/README`, `${UI}/a.css`, `${UI}/a.json`, `${UI}/button.d.ts`, `${UI}/label.tsx`, `${UI}/x/y/z/w.svg`]);
+
+  // Not the folder: another spelling, another position, the folder name alone, a name that only starts like it.
+  const elsewhere = [
+    "src/components/ui", "src/components/ui.json", "src/components/uikit/a.json", "src/components/ui-kit/a.json", "src/components/Ui/a.json", "src/components/UI/a.json", "src/Components/ui/a.json", "Src/components/ui/a.json",
+    "src/ui/a.json", "src/components/a.json", "components/ui/a.json", "ui/a.json", "a.json", "lib/src/components/ui/a.json", "packages/web/src/components/ui/a.json", "src/lib/components/ui/a.json", "src/components/shared/ui/a.json",
+  ];
+  for (const rel of elsewhere) assert.deepEqual(items(rel), [], rel);
+
+  // Test files: by the check's own predicate, the base name only; a folder never decides.
+  for (const rel of [`${UI}/label.test.tsx`, `${UI}/deep/x.spec.json`, `${UI}/a.test.mjs`]) {
+    assert.equal(isTestFile(rel), true, rel);
+    assert.deepEqual(items(rel), [], rel);
+  }
+  for (const rel of [`${UI}/__tests__/a.tsx`, `${UI}/test/a.json`, `${UI}/a.tests.tsx`, `${UI}/a.test.tsx.bak`, `${UI}/test.tsx`]) {
+    assert.equal(isTestFile(rel), false, rel);
+    assert.deepEqual(items(rel), [rel], rel);
+  }
+
+  // The path alone decides: a link counts like a file. An entry that is itself named src/components/ui has nothing below it in the tree and is not counted (a stated limit).
+  assert.deepEqual(gate.primitiveCopyItems([{ rel: `${UI}/a.tsx`, link: true }, { rel: `${UI}/b.json`, link: false }, { rel: UI, link: true }]), [`${UI}/a.tsx`, `${UI}/b.json`]);
+
+  // The function reads the tree only: no manifest value changes what it returns, and it takes none.
+  assert.equal(gate.primitiveCopyItems.length, 1);
+  assert.deepEqual(gate.primitiveCopyItems(plain(`${UI}/a.json`, "tools/b.json"), { files: ["tools"] }), [`${UI}/a.json`]);
+
+  // The class is the last one, later than the list was seeded; the logic names no package; the real list carries the class.
+  assert.deepEqual(CLASSES.at(-1), PRIMITIVES);
+  assert.ok(gate.LATER_CLASSES.has(PRIMITIVES));
+  const source = readFileSync(GATE_SCRIPT, "utf8");
+  const listed = JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8"));
+  assert.ok(Object.hasOwn(listed, PRIMITIVES), "the real list does not carry the class");
+  for (const key of Object.keys(listed[PRIMITIVES] ?? {})) assert.ok(!source.includes(key), key);
+});
+
+test("live: a file under src/components/ui/ of an agent, skill or workflow pack fails until it is recorded, whatever its kind; a test file, another kind's pack and look-alike paths are not counted; the manifest files list and the working tree play no part; the pinned commit decides", () => {
+  withRoot({ packs: primPacks(), list: recorded() }, (root) => {
+    const res = runGate(root);
+    assert.equal(res.status, 1, res.out);
+    // Overlap: a `.tsx` there is also an item of jsxFiles, and a program file of an agent also of class 1.
+    assert.match(res.out, /\[nonContentFiles\] items the list does not hold[^\n]*\n(?:  [+-] [^\n]*\n)*  \+ @example-org\/read-agent: src\/components\/ui\/label\.tsx\n/);
+    assert.match(res.out, /\[jsxFiles\] items the list does not hold[^\n]*\n(?:  [+-] [^\n]*\n)*  \+ @example-org\/read-agent: src\/components\/ui\/label\.tsx\n/);
+    const own = res.out.slice(res.out.indexOf("[primitiveCopies]"));
+    assert.match(own, /^\[primitiveCopies\] items the list does not hold \(an agent, skill or workflow extension tracks no file under src\/components\/ui\/\):\n  \+ @example-org\/kept-skill: src\/components\/ui\/x\.json\n  \+ @example-org\/oas-connector: src\/components\/ui\/switch\.json\n  \+ @example-org\/pick-skill: src\/components\/ui\/panel\.css\n  \+ @example-org\/pick-skill: src\/components\/ui\/panel\.tsx\n  \+ @example-org\/post-workflow: src\/components\/ui\/styles\.json\n  \+ @example-org\/read-agent: src\/components\/ui\/deep\/er\/tokens\.json\n  \+ @example-org\/read-agent: src\/components\/ui\/icons\/check\.svg\n  \+ @example-org\/read-agent: src\/components\/ui\/label\.tsx\n\[agent-extension-code\] Fix:/);
+    assert.doesNotMatch(own, /note-artifact|mail-connector|label\.test|tokens\.spec|panel\.test|theme\.json|lib\/components|card\.json|button\.tsx/);
+    const report = runGate(root, ["--report"]).out;
+    assert.match(report, PRIM_SUMMARY);
+    assert.match(report, /\nprimitiveCopies: 8\n {2}@example-org\/read-agent: 3\n {4}src\/components\/ui\/deep\/er\/tokens\.json\n/);
+  });
+  withRoot({ packs: primPacks(), list: primRecorded() }, (root) => {
+    const ok = runGate(root);
+    assert.equal(ok.status, 0, ok.out);
+    assert.match(ok.out, PRIM_SUMMARY);
+
+    // Not counted: another kind's pack, a test file of a role pack, look-alike paths.
+    for (const [dir, name, rel] of [
+      ["note-artifact", NOTE_ARTIFACT, `${UI}/more.tsx`],
+      ["mail-connector", CONNECTOR, `${UI}/more.tsx`],
+      ["pick-skill", SKILL, `${UI}/more.spec.tsx`],
+      ["kept-skill", KEPT_SKILL, `${UI}/more.test.json`],
+      ["read-agent", READ, `${UI}/deep/more.test.mjs`],
+      ["post-workflow", WORKFLOW, "src/components/uikit/more.json"],
+      ["kept-skill", KEPT_SKILL, "docs/src/components/ui/more.json"],
+      ["pick-skill", SKILL, "src/components/ui.css"],
+    ]) {
+      writeFile(join(packDir(root, dir), rel), SCREEN);
+      repin(root, dir, name);
+    }
+    const quiet = runGate(root);
+    assert.equal(quiet.status, 0, quiet.out);
+
+    // The manifest does not decide: a file in a folder its `files` list leaves out is counted, and adding the folder to the list changes nothing.
+    const skill = packDir(root, "pick-skill");
+    const pkg = JSON.parse(readFileSync(join(skill, "package.json"), "utf8"));
+    writeJson(join(skill, "package.json"), { ...pkg, files: ["SKILL.md", "src", "!src/components/ui"] });
+    writeFile(join(skill, `${UI}/extra.json`), CARD);
+    repin(root, "pick-skill", SKILL);
+    const tracked = runGate(root);
+    assert.equal(tracked.status, 1, tracked.out);
+    assert.match(tracked.out, /\[primitiveCopies\] items the list does not hold[^\n]*\n  \+ @example-org\/pick-skill: src\/components\/ui\/extra\.json\n/);
+    writeJson(join(skill, "package.json"), { ...pkg, files: ["SKILL.md", "src/components/ui"] });
+    repin(root, "pick-skill", SKILL);
+    assert.match(runGate(root).out, /\+ @example-org\/pick-skill: src\/components\/ui\/extra\.json\n/);
+    rmSync(join(skill, `${UI}/extra.json`));
+    writeJson(join(skill, "package.json"), pkg);
+    repin(root, "pick-skill", SKILL);
+    assert.equal(runGate(root).status, 0);
+
+    // The pinned commit decides: a later commit counts only once the lock moves to it, and the working tree and the index are never read.
+    writeFile(join(skill, `${UI}/late.json`), CARD);
+    assert.equal(runGate(root).status, 0);
+    git(skill, "add", "-A");
+    assert.equal(runGate(root).status, 0);
+    const lateSha = commitAll(skill, "late");
+    assert.equal(runGate(root).status, 0);
+    pin(root, SKILL, lateSha);
+    const moved = runGate(root);
+    assert.equal(moved.status, 1, moved.out);
+    assert.match(moved.out, /\[primitiveCopies\] items the list does not hold[^\n]*\n  \+ @example-org\/pick-skill: src\/components\/ui\/late\.json\n/);
+
+    // A file in a nested folder is one more item; a link counts like a file; a recorded item that is gone is stale.
+    rmSync(join(skill, `${UI}/late.json`));
+    writeFile(join(skill, `${UI}/a/b/c/d.json`), CARD);
+    repin(root, "pick-skill", SKILL);
+    assert.match(runGate(root).out, /\[primitiveCopies\] items the list does not hold[^\n]*\n  \+ @example-org\/pick-skill: src\/components\/ui\/a\/b\/c\/d\.json\n/);
+    rmSync(join(skill, `${UI}/a`), { recursive: true });
+    symlinkSync("panel.css", join(skill, `${UI}/alias.css`));
+    repin(root, "pick-skill", SKILL);
+    const link = runGate(root);
+    assert.equal(link.status, 1, link.out);
+    assert.match(link.out, /\[primitiveCopies\] items the list does not hold[^\n]*\n  \+ @example-org\/pick-skill: src\/components\/ui\/alias\.css\n/);
+    rmSync(join(skill, `${UI}/alias.css`));
+    rmSync(join(skill, `${UI}/panel.css`));
+    repin(root, "pick-skill", SKILL);
+    const stale = runGate(root);
+    assert.equal(stale.status, 1, stale.out);
+    assert.match(stale.out, /\[primitiveCopies\] recorded items that are gone[^\n]*\n  - @example-org\/pick-skill: src\/components\/ui\/panel\.css\n/);
+  });
+});
+
+test("live: a skill pack with a tracked src/components/ui/ file is reported for that file under any manifest files list, and the list is no scanner error; a test file is not reported; a pinned pack whose file list cannot be read is a scanner error", () => {
+  const LISTS = [undefined, null, [], ["SKILL.md"], ["src/**/*.ts"], ["src", "!src/components/ui"], ["./src", "/tools", "{a,b}", "src/[ab]"], "src", 7, { src: true }, ["src", 7]];
+  const listOf = (copies) => ({ nonContentFiles: {}, toolDeclarations: {}, extensionToolSteps: {}, unreadableSteps: {}, [PRIMITIVES]: copies });
+  const skillPacks = (files) => ({
+    "kept-skill": {
+      packageJson: { name: KEPT_SKILL, cinatra: { kind: "skill" }, ...(files === undefined ? {} : { files }) },
+      files: { "SKILL.md": "# kept\n", "src/index.ts": "export {};\n", [`${UI}/x.json`]: CARD, [`${UI}/x.test.json`]: CARD },
+    },
+  });
+  for (const files of LISTS) {
+    withRoot({ packs: skillPacks(files), pinned: [KEPT_SKILL], list: listOf({}) }, (root) => {
+      const res = runGate(root);
+      const what = `${JSON.stringify(files)}\n${res.out}`;
+      // Reported for the one file, as an item the list does not hold; no scanner error, the exit is a finding.
+      assert.equal(res.status, 1, what);
+      assert.doesNotMatch(res.out, /scanner error/, what);
+      assert.match(res.out, /\[primitiveCopies\] items the list does not hold[^\n]*\n  \+ @example-org\/kept-skill: src\/components\/ui\/x\.json\n\[agent-extension-code\] Fix:/, what);
+      assert.doesNotMatch(res.out, /x\.test\.json/, what);
+      // Recorded, it passes: the test file is not an item, so the list holds the one file.
+      writeJson(join(root, LIST_REL), listOf({ [KEPT_SKILL]: { count: 1, items: [`${UI}/x.json`] } }));
+      const ok = runGate(root);
+      assert.equal(ok.status, 0, `${what}\n${ok.out}`);
+      assert.match(ok.out, /1 primitiveCopies in 1 key\(s\)/, what);
+    });
+  }
+  withRoot({ packs: primPacks(), list: primRecorded() }, (root) => {
+    const ok = runGate(root);
+    assert.equal(ok.status, 0, ok.out);
+    assert.match(ok.out, PRIM_SUMMARY);
+    // A pinned role pack whose tree cannot be read is never skipped.
+    const kept = packDir(root, "kept-skill");
+    const tree = git(kept, "rev-parse", "HEAD^{tree}").trim();
+    rmSync(join(kept, ".git", "objects", tree.slice(0, 2), tree.slice(2)));
+    const unreadable = runGate(root);
+    assert.equal(unreadable.status, 2, unreadable.out);
+    assert.match(unreadable.out, /scanner error: git ls-tree of [0-9a-f]{40} failed in extensions\/example-org\/kept-skill: /);
+  });
+});
+
+test("live base guard: a base list without the primitiveCopies class seeds it once; then a file the base does not hold fails, and a removed class fails", () => {
+  withRoot({ packs: primPacks(), list: withoutPrimitives() }, (root) => {
+    writeFile(join(root, "scripts", "audit", "agent-extension-code-gate.mjs"), "// the gate\n");
+    git(root, "init", "-q");
+    const before = commitAll(root, "base with a list of nine classes");
+    writeJson(join(root, LIST_REL), primRecorded());
+    const seed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: before });
+    assert.equal(seed.status, 0, seed.out);
+    assert.match(seed.out, PRIM_SUMMARY);
+    const seeded = commitAll(root, "seed the class");
+
+    const pack = packDir(root, "pick-skill");
+    writeFile(join(pack, `${UI}/more.json`), CARD);
+    repin(root, "pick-skill", SKILL);
+    const grown = primRecorded();
+    grown[PRIMITIVES][SKILL] = { count: 3, items: [`${UI}/more.json`, `${UI}/panel.css`, `${UI}/panel.tsx`] };
+    writeJson(join(root, LIST_REL), grown);
+    const grew = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
+    assert.equal(grew.status, 1, grew.out);
+    assert.match(grew.out, /GREW against the base[\s\S]*\[primitiveCopies\] @example-org\/pick-skill: src\/components\/ui\/more\.json \(the base does not hold it\)/);
+
+    rmSync(join(pack, `${UI}/more.json`));
+    repin(root, "pick-skill", SKILL);
+    writeJson(join(root, LIST_REL), withoutPrimitives());
+    const removed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
+    assert.equal(removed.status, 1, removed.out);
+    assert.match(removed.out, /\[primitiveCopies\] the class is removed/);
   });
 });
 
