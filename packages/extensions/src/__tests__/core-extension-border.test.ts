@@ -2289,3 +2289,130 @@ describe("core/extension border — registry-word-in-core (job names)", () => {
     }, 60_000);
   });
 });
+
+// cinatra#4531, stage 3: `pack-slug-in-core-regex`. The pattern of a regular expression literal is read
+// under its own rule id, so that the base guard seeds the reading once and the entries of stages 1 and 2
+// stay shrink-only. A leaf counts where it stands as a whole name (no letter, digit, `-` or `_` beside
+// it; a backslash before a `-` is removed first). Every case compares the whole list of details; on a
+// tree without the reading a case fails by assertion.
+describe("core/extension border — pack-slug-in-core-regex", () => {
+  const RULE = "pack-slug-in-core-regex";
+  type Leaves = { scanPackLeafLiterals?: (input: { file: string; text: string; packs: Set<string> }) => Finding[] };
+  const REGEX_PACKS = new Set(["@example-org/quill-ledger-connector", "@example-org/tide-planner-agent"]);
+  const regexes = (text: string, file = "src/lib/x.ts"): string[] => {
+    const run = (gate as unknown as Leaves).scanPackLeafLiterals;
+    if (!run) return ["not a function"];
+    try {
+      return run({ file, text, packs: REGEX_PACKS }).filter((f) => f.rule === RULE).map((f) => `${f.line} ${f.detail}`);
+    } catch (e) {
+      return [`threw: ${(e as Error).message}`];
+    }
+  };
+  const QUILL = "quill-ledger-connector (@example-org/quill-ledger-connector)";
+  const TIDE = "tide-planner-agent (@example-org/tide-planner-agent)";
+
+  it("reports a leaf that stands as a whole name in the pattern, an escaped hyphen and a word-boundary escape included", () => {
+    const text = [
+      "const a = /^\\/api\\/quill-ledger-connector\\//;",
+      "const b = /^quill\\-ledger\\-connector$/;",
+      "const c = /\\btide-planner-agent\\b/i;",
+      "const d = /^@example-org\\/quill-ledger-connector(?:@.+)?$/;",
+      "if (/(tide-planner-agent|quill-ledger-connector)/.test(x)) run();",
+    ].join("\n");
+    expect(regexes(text)).toEqual([
+      `1 ${QUILL}`,
+      `2 ${QUILL} (occurrence 2)`,
+      `3 ${TIDE}`,
+      `4 ${QUILL} (occurrence 3)`,
+      `5 ${TIDE} (occurrence 2)`,
+      `5 ${QUILL} (occurrence 4)`,
+    ]);
+  });
+
+  it("does not report a leaf joined to a name character or a name split by regular expression syntax (a stated limit); the bounded leaf beside them is read", () => {
+    const text = [
+      "const a = /xquill-ledger-connector/;",
+      "const b = /quill-ledger-connector-v2/;",
+      "const c = /quill-ledger-connector_x/;",
+      "const d = /9tide-planner-agent/;",
+      "const e = /quill-ledger-(connector|agent)/;",
+      "const f = /quill[-]ledger-connector/;",
+      "const g = /TIDE-PLANNER-AGENT/i;",
+      "const h = /\\\\btide-planner-agent/;",
+      "const i = n / 2 / 3;",
+      "const j = /^\\/quill-ledger-connector\\/(?:quill-ledger-connector-v2)?$/;",
+    ].join("\n");
+    expect(regexes(text)).toEqual([`10 ${QUILL}`]);
+  });
+
+  it("leaves strings and `new RegExp(...)` to stage 1, and reads no declaration or fixture module", () => {
+    const text = 'const a = new RegExp("quill-ledger-connector");\nconst b = /\\/quill-ledger-connector\\//;\n';
+    const run = (gate as unknown as Leaves).scanPackLeafLiterals;
+    const rules = run ? run({ file: "src/lib/x.ts", text, packs: REGEX_PACKS }).map((f) => `${f.line} ${f.rule}`) : ["not a function"];
+    expect(rules).toEqual(["1 pack-slug-in-core", `2 ${RULE}`]);
+    expect(["src/lib/x.ts", "src/lib/x.d.ts", "src/lib/fixtures.ts"].map((f) => regexes(text, f).join("|"))).toEqual([`2 ${QUILL}`, "", ""]);
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = `src/lib/example-module.ts::${QUILL}`;
+    const e = (key: string, rule = RULE) => ({ rule, key, reason: "a standing leaf recorded in a fixture ledger" });
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then shrink-only; stages 1 and 2 never grow", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [e(KEY)], [e(KEY), e(`${KEY} (occurrence 2)`)]);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY} (occurrence 2)`]);
+      expect(growth(withoutRule, [], [e(KEY, "pack-slug-in-core")]).growth).toEqual([`new entry: pack-slug-in-core::${KEY}`]);
+      expect(growth(withoutRule, [], [e(KEY, "pack-slug-in-core-template-span")]).growth).toEqual([
+        `new entry: pack-slug-in-core-template-span::${KEY}`,
+      ]);
+    });
+
+    it("a fixture tree: a regular expression finding outside the ledger is a violation, and an entry whose literal is gone is stale", () => {
+      const root = mkdtempSync(path.join(tmpdir(), "border-regex-"));
+      const put = (f: string, text: string) => {
+        mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+        writeFileSync(path.join(root, f), text);
+      };
+      try {
+        spawnSync("git", ["init", "-q"], { cwd: root });
+        const lock = JSON.stringify({ packages: [{ packageName: "@example-org/quill-ledger-connector" }] });
+        put("cinatra-required-extensions.lock.json", lock);
+        put("cinatra-dev-extensions.lock.json", lock);
+        put(
+          "packages/agents/src/synthetic-kind-table.ts",
+          'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+        );
+        put("src/lib/route.ts", "export const isPack = (p: string) => /^\\/api\\/quill-ledger-connector\\//.test(p);\n");
+        const baselinePath = path.join(root, "ledger.json");
+        const STALE = `src/lib/gone.ts::${QUILL}`;
+        writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [e(STALE)] }));
+        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+        expect(r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`)).toEqual([`src/lib/route.ts:1 ${QUILL}`]);
+        expect(r.stale).toEqual([`${RULE}::${STALE}`]);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it("the real tree: every finding of the rule is recorded, and nothing else is", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      expect(doc.rules).toContain(RULE);
+      expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
+    }, 60_000);
+  });
+});

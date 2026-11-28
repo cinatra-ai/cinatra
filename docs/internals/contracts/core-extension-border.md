@@ -51,7 +51,7 @@ because the namespace is spelled shorter than the package. And a pack the ledger
 names stays in the universe after it leaves a lock, so a recorded crossing cannot be
 silenced by unpinning the pack it names.
 
-### `pack-slug-in-core` and `pack-slug-in-core-template-span` (cinatra#4531)
+### `pack-slug-in-core`, `pack-slug-in-core-template-span` and `pack-slug-in-core-regex` (cinatra#4531)
 
 A pack is also named by its unscoped name, its leaf: `@cinatra-ai/openai-connector` is
 `openai-connector`. Stage 1 of the rule reads the TypeScript and JavaScript source files of the
@@ -75,7 +75,7 @@ import specifier. One string can so be a finding of two rules, each recorded in 
 entry: a scoped pack name is also a `pack-package-name-branch` finding, and a type id whose
 namespace is the full package name is also a `pack-type-id-in-core` finding. Comments, regular
 expressions and escapes are the parser's: a comment and a regular expression literal are not
-string tokens and are not read. A file that does not parse fails the check with its name. The
+string tokens and are not read by stage 1 (stage 3 reads a regular expression literal, below). A file that does not parse fails the check with its name. The
 vocabulary is the leaves of the pack universe above (the two committed locks, plus a pack the
 ledger names); the check names no pack itself. A finding's detail is the leaf with its package,
 `openai-connector (@cinatra-ai/openai-connector)`, and a repeated leaf in one file carries its
@@ -99,9 +99,24 @@ is a finding, `` `${prefix}openai-connector` `` and `` `openai-connector${suffix
 joined to a substitution is a stated limit). The tree held no finding of this position when it
 landed, so the rule is seeded with no entry.
 
+Stage 3 adds one position: the pattern of a regular expression literal (the parser's
+`RegularExpressionLiteral`, the text between the slashes; the flags are not read), in the same
+files with the same exclusions. Its findings are recorded under their own rule id,
+`pack-slug-in-core-regex`, with the same detail and occurrence count, seeded once by the base guard
+as stage 2 was. A backslash directly before a `-` is removed first (`openai\-connector` reads as
+`openai-connector`); nothing else is unescaped. A leaf is a finding at each place where it stands as
+a whole name: the character before it and the character after it (if any) are not a letter, a
+digit, `-` or `_`, where a letter written as a regular expression escape (`\b`, `\s`: one
+backslash before it) is syntax, not a name character. `/^\/api\/openai-connector\//`,
+`/\bopenai-connector\b/` and `/^@cinatra-ai\/openai-connector$/` are findings;
+`/xopenai-connector/` and `/openai-connector-v2/` are not. A `new RegExp("…")` argument is a string
+and stays stage 1's. Stated limit: there is no character-class, alternation, group or case-folding
+reasoning, so a name split by regular expression syntax (`openai-(connector|agent)`,
+`openai[-]connector`) or written in another case under the `i` flag is not found. The tree held no
+finding of this position when it landed, so the rule is seeded with no entry.
+
 Not read in this stage (next stages, tracked in the issue): stylesheets, YAML, JSON, Markdown and
-other run-time text files; JSX element and attribute names; root configuration files; regular
-expression literals; a leaf inside a sentence or joined to other characters (`"use <leaf> now"`,
+other run-time text files; JSX element and attribute names; root configuration files; a leaf inside a sentence or joined to other characters (`"use <leaf> now"`,
 `"<leaf>-v2"`, `"<leaf>.json"`) or to a substitution (`` `${x}<leaf>` ``). Not part of this rule yet: the
 role-suffix stem (`blog-content` of `blog-content-skill`) and a tool or table name under a pack's
 stem.
