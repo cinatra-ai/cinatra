@@ -16,9 +16,10 @@
  * Over the pinned extensions (both locks plus `cinatra.devExtensions`) it reads
  * each pack from its PINNED COMMIT (the lock's `resolvedSha`) in its git
  * checkout at `extensions/<scope>/<name>`, never from the working tree or the
- * index, and records, per key, the items of ten classes that may only go
+ * index, and records, per key, the items of eleven classes that may only go
  * down (the head's items must be contained in the recorded ones, as a multiset;
- * class 9 records a line count per file and is read by `lineDiffWithList`):
+ * class 9 records a line count per file and is read by `lineDiffWithList`,
+ * class 11 a digest per file and is read by `digestDiffWithList`):
  * `nonContentFiles` (agent packs, by `isAgentPack`: files that are not content
  * by `isContent`, not under a `.git` folder, `isSkippedDir`,
  * and not named `*.test.<ext>` or `*.spec.<ext>`, `isTestFile`),
@@ -36,8 +37,51 @@
  * file of class 1 under `cinatra/` or `src/` with its line count at the pinned
  * commit, which may not grow, see `fileLineItems`) and `primitiveCopies`
  * (cinatra#4532: per agent, skill or workflow pack, the files it tracks under
- * `src/components/ui/`, see `primitiveCopyItems`).
+ * `src/components/ui/`, see `primitiveCopyItems`) and `nonContentFileDigests`
+ * (cinatra#4885: per agent pack, each file of class 9 with the SHA-256 digest of
+ * its blob at the pinned commit, see THE DIGEST RULE below).
  * Rules and the list: scripts/audit/extension-coupling-gates.md.
+ *
+ * THE DIGEST RULE (cinatra#4885, class 11, `nonContentFileDigests`). Class 9
+ * bounds the SIZE of a recorded program file of an agent; a file whose content
+ * changes while its line count stays equal (or drops) passes class 9. This class
+ * records, for exactly the files class 9 records (a class 1 file of an agent
+ * pack whose first path segment is `cinatra` or `src`), the item
+ * `<file>: sha256:<hex>`: the SHA-256 (`node:crypto`) of the file's blob read
+ * from the git objects at the pinned commit, the same bytes class 9 counts.
+ * On every run: a file whose digest differs from the recorded one fails and
+ * names the file with both digests; a file with no recorded digest fails (it is
+ * new; class 1 and class 9 fail for it too); a recorded file that is gone is
+ * stale (shrink with --write-baseline). The list of files only shrinks: the
+ * base guard refuses a file the base does not record and a removed class; the
+ * class is in `LATER_CLASSES`, so a base list without it seeds it once.
+ * A CHANGED DIGEST IS ACCEPTED ON PURPOSE, WITH A REASON. The entry of a pack may
+ * carry `reasons`, an object `{ "<file>": "<sentence>" }` (each key a file of
+ * the entry; each value a sentence by `isPermitReason` of the floor base
+ * guard: at least six words of three letters or more, four of them different).
+ * Against the base, a recorded file whose digest differs from the base's must
+ * carry a reason that differs from the base's reason for it, written in the
+ * same change; otherwise the base guard counts it as growth. The writer
+ * `--accept-digests "<reason>"` (a --write-baseline that also accepts changed
+ * digests) writes the new digests of the recorded files that changed and puts
+ * the reason next to each; plain --write-baseline refuses a changed digest.
+ * A reason stays next to its file while the digest is unchanged.
+ * AN ORDINARY PIN ADVANCE. A pin advance that leaves the recorded files as they
+ * were changes no digest: nothing to do. One that edits a recorded file (a fix,
+ * a refactor, a removal of lines on the way out of the list) fails here, once
+ * per changed file, in the pull request that moves the lock; that pull request
+ * runs `node scripts/audit/agent-extension-code-gate.mjs --accept-digests
+ * "<what the pin changes in the file and why>"` and commits the list with the
+ * lock. A smaller line count is lowered by the same write. A larger one is
+ * still refused (class 9). The vendored `extension-kind-gate.mjs` and the other
+ * class 1 files outside `cinatra/` and `src/` are not digested, so the template
+ * update every pack takes changes nothing here.
+ * Stated limits: the digest is of the bytes, so any change (a space, a line
+ * end) is a finding to accept; the reason is a sentence the check cannot judge,
+ * and the reviewer of the list diff reads it; code moved into a file of a
+ * content kind, or a file outside `cinatra/` and `src/`, is not digested.
+ * Next stage, not read here: the same rule in the extensions' own manifest
+ * check (`extension-kind-gate.mjs`).
  *
  * THE PRIMITIVE-COPY RULE (cinatra#4532, class 10, `primitiveCopies`). An agent,
  * a skill or a workflow pack (`isRolePack`, decided as for `uiDependencies`,
@@ -70,25 +114,28 @@
  * rules; an artifact display declared outside an artifact package; a setup
  * surface declared outside a connector.
  *
- * Usage: node scripts/audit/agent-extension-code-gate.mjs [--report | --write-baseline | --seed]
+ * Usage: node scripts/audit/agent-extension-code-gate.mjs [--report | --write-baseline | --accept-digests "<reason>" | --seed]
  * Exit codes: 0 = clean, 1 = findings / stale or grown list, 2 = scanner error.
  */
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { compareFloorWithBase, readFileAtBase, reportFloorGuard } from "./lib/floor-base-guard.mjs";
+import { compareFloorWithBase, isPermitReason, readFileAtBase, reportFloorGuard } from "./lib/floor-base-guard.mjs";
 
 const GATE = "agent-extension-code";
 export const FLOOR_FILE = "scripts/audit/agent-extension-code-gate.baseline.json";
 export const GATE_FILE = "scripts/audit/agent-extension-code-gate.mjs";
 export const FLOOR_BASE_VAR = "AGENT_EXTENSION_CODE_BASE";
 export const LOCK_FILES = ["cinatra-dev-extensions.lock.json", "cinatra-required-extensions.lock.json"];
-export const CLASSES = ["nonContentFiles", "toolDeclarations", "extensionToolSteps", "unreadableSteps", "uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines", "primitiveCopies"];
+export const CLASSES = ["nonContentFiles", "toolDeclarations", "extensionToolSteps", "unreadableSteps", "uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines", "primitiveCopies", "nonContentFileDigests"];
 /** Classes added after the list was seeded: a list without such a class holds none of its items, and a base list without it seeds it (`listGrowth`). */
-export const LATER_CLASSES = new Set(["uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines", "primitiveCopies"]);
+export const LATER_CLASSES = new Set(["uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines", "primitiveCopies", "nonContentFileDigests"]);
 /** The class whose items are `<file>: <lines>`: compared by number, not as a multiset (`lineDiffWithList`, `listGrowth`). */
 export const LINES_CLASS = "nonContentFileLines";
+/** The class whose items are `<file>: sha256:<hex>`, with optional `reasons` per entry: compared per file (`digestDiffWithList`, `listGrowth`). */
+export const DIGEST_CLASS = "nonContentFileDigests";
 export const EXTENSION_TOOL = "extension_tool";
 
 /**
@@ -284,6 +331,16 @@ export function countLines(blob, label = "the file") {
   return blob.length > 0 && blob[blob.length - 1] !== 10 ? n + 1 : n;
 }
 
+/** THE DIGEST RULE (class 11): the rule is in the header of this file. An item is `<file>: sha256:<hex>`. */
+const DIGEST_ITEM_RE = /^(.+): sha256:([0-9a-f]{64})$/s;
+export const digestOf = (blob) => `sha256:${createHash("sha256").update(blob).digest("hex")}`;
+export const digestItem = (rel, blob) => `${rel}: ${digestOf(blob)}`;
+/** `{ rel, digest }` of an item `<file>: sha256:<hex>` (`digest` keeps the `sha256:` prefix), or `null` when it is none. */
+export function parseDigestItem(item) {
+  const m = DIGEST_ITEM_RE.exec(item);
+  return m ? { rel: m[1], digest: `sha256:${m[2]}` } : null;
+}
+
 /**
  * THE PRIMITIVE-COPY RULE (cinatra#4532, class 10): the rule and its scope are
  * in the header of this file. `isPrimitiveCopyPath` is true when the first
@@ -453,16 +510,43 @@ export function lineDiffWithList(found, listed) {
   return out;
 }
 
+const digests = (map, k) => new Map(itemsOf(map, k).map(parseDigestItem).filter(Boolean).map(({ rel, digest }) => [rel, digest]));
+const reasonsOf = (map, k) => (map && hasOwn(map, k) && map[k].reasons ? map[k].reasons : Object.create(null));
+
+/**
+ * The digest class, per pack and file: `fresh` is a file with no recorded
+ * digest or another digest than the recorded one; `stale` is a recorded file
+ * that is gone. Both as `key: file: ...`. The `reasons` play no part here.
+ */
+export function digestDiffWithList(found, listed) {
+  const out = { fresh: [], stale: [] };
+  for (const k of keysOf(found, listed)) {
+    const [now, was] = [digests(found, k), digests(listed, k)];
+    for (const rel of [...new Set([...now.keys(), ...was.keys()])].sort()) {
+      const [n, m] = [now.get(rel), was.get(rel)];
+      if (n === undefined) out.stale.push(`${k}: ${rel}: digest recorded, the file is gone`);
+      else if (m === undefined) out.fresh.push(`${k}: ${rel}: ${n}, no recorded digest`);
+      else if (n !== m) out.fresh.push(`${k}: ${rel}: the content changed: ${n}, recorded ${m}`);
+    }
+  }
+  return out;
+}
+
 /**
  * Per class: items found that the list does not hold (`fresh`, whatever the
  * count) and items the list holds that are gone (`stale`), as `key: item`.
- * The size class compares by number (`lineDiffWithList`).
+ * The size class compares by number (`lineDiffWithList`), the digest class
+ * per file (`digestDiffWithList`).
  */
 export function diffWithList(findings, list) {
   const out = Object.create(null);
   for (const cls of CLASSES) {
     if (cls === LINES_CLASS) {
       out[cls] = lineDiffWithList(findings[cls], list[cls]);
+      continue;
+    }
+    if (cls === DIGEST_CLASS) {
+      out[cls] = digestDiffWithList(findings[cls], list[cls]);
       continue;
     }
     out[cls] = { fresh: [], stale: [] };
@@ -475,13 +559,31 @@ export function diffWithList(findings, list) {
   return out;
 }
 
-/** Growth of `head` against `base`: an item the base does not hold (as a multiset), or a removed class; in the size class a file the base does not record, or a count above the base's. */
+/**
+ * Growth of `head` against `base`: an item the base does not hold (as a
+ * multiset), or a removed class; in the size class a file the base does not
+ * record, or a count above the base's; in the digest class a file the base does
+ * not record, or a digest other than the base's without a new reason (no
+ * reason at the head, or the base's reason for that file unchanged).
+ */
 export function listGrowth(base, head) {
   const lines = [];
   for (const cls of CLASSES) {
     if (base?.[cls] && !head?.[cls]) lines.push(`[${cls}] the class is removed (a class is never removed)`);
     // A class the base list does not carry is introduced by this change: its items are the class's seed.
     if (LATER_CLASSES.has(cls) && base && !base[cls]) continue;
+    if (cls === DIGEST_CLASS) {
+      for (const k of keysOf(head?.[cls])) {
+        const [was, wasWhy, why] = [digests(base?.[cls], k), reasonsOf(base?.[cls], k), reasonsOf(head[cls], k)];
+        for (const [rel, d] of digests(head[cls], k)) {
+          if (!was.has(rel)) lines.push(`[${cls}] ${k}: ${rel} (the base does not hold it)`);
+          else if (d !== was.get(rel) && (!hasOwn(why, rel) || why[rel] === (hasOwn(wasWhy, rel) ? wasWhy[rel] : undefined))) {
+            lines.push(`[${cls}] ${k}: ${rel}: the digest changed (${d}, the base records ${was.get(rel)}) without a new reason (accept it with --accept-digests "<reason>")`);
+          }
+        }
+      }
+      continue;
+    }
     if (cls === LINES_CLASS) {
       for (const k of keysOf(head?.[cls])) {
         const was = lineCounts(base?.[cls], k);
@@ -513,6 +615,21 @@ export function parseList(text) {
       if (cls === LINES_CLASS) {
         const rels = e.items.map((i) => parseLineItem(i)?.rel);
         if (rels.some((r) => r === undefined) || new Set(rels).size !== rels.length) throw new Error(`the entry ${cls}.${k} holds an item that is not "<file>: <lines>", or names a file twice`);
+      }
+      if (cls === DIGEST_CLASS) {
+        const rels = e.items.map((i) => parseDigestItem(i)?.rel);
+        if (rels.some((r) => r === undefined) || new Set(rels).size !== rels.length) throw new Error(`the entry ${cls}.${k} holds an item that is not "<file>: sha256:<hex>", or names a file twice`);
+        if (hasOwn(e, "reasons")) {
+          if (!isPlainObject(e.reasons)) throw new Error(`the entry ${cls}.${k} carries reasons that are not an object`);
+          const reasons = Object.create(null);
+          for (const [rel, why] of Object.entries(e.reasons)) {
+            if (!rels.includes(rel)) throw new Error(`the entry ${cls}.${k} carries a reason for ${JSON.stringify(rel)}, which it does not record`);
+            if (!isPermitReason(why)) throw new Error(`the entry ${cls}.${k} carries a reason for ${JSON.stringify(rel)} that is no sentence (at least six words of three letters or more, four of them different)`);
+            reasons[rel] = why;
+          }
+          out[cls][k] = { count: e.count, items: [...e.items], reasons };
+          continue;
+        }
       }
       out[cls][k] = { count: e.count, items: [...e.items] };
     }
@@ -604,13 +721,22 @@ export function readPinnedJson(dir, sha, entry, label) {
  * order of `files`. `entries` is the pack's `packFiles` list.
  */
 export function fileLineItems(dir, sha, entries, files, label) {
+  return sizedFileItems(dir, sha, entries, files, label).lines;
+}
+
+/** The size rule's items (`lines`) and the digest rule's items (`digests`) for the same `files`, each blob read once. */
+export function sizedFileItems(dir, sha, entries, files, label) {
   const byPath = new Map(entries.map((e) => [e.rel, e]));
-  return files.map((rel) => {
+  const out = { lines: [], digests: [] };
+  for (const rel of files) {
     const entry = byPath.get(rel);
     const what = `${label}/${rel}`;
     if (!BLOB_MODES.has(entry.mode)) throw new ScannerError(`${what} is not a regular file (mode ${entry.mode}) at the pinned commit ${sha}: its lines cannot be counted`);
-    return lineItem(rel, countLines(gitIn(dir, ["cat-file", "blob", `${sha}:${rel}`], `cannot read ${what} at the pinned commit ${sha}`, "buffer"), what));
-  });
+    const blob = gitIn(dir, ["cat-file", "blob", `${sha}:${rel}`], `cannot read ${what} at the pinned commit ${sha}`, "buffer");
+    out.lines.push(lineItem(rel, countLines(blob, what)));
+    out.digests.push(digestItem(rel, blob));
+  }
+  return out;
 }
 
 export function scan(root) {
@@ -640,7 +766,11 @@ export function scan(root) {
       if (files.length) {
         findings.nonContentFiles[name] = { count: files.length, items: files };
         const sized = files.filter(isSizeBound);
-        if (sized.length) findings[LINES_CLASS][name] = { count: sized.length, items: fileLineItems(dir, sha, entries, sized, rel) };
+        if (sized.length) {
+          const { lines, digests: sums } = sizedFileItems(dir, sha, entries, sized, rel);
+          findings[LINES_CLASS][name] = { count: sized.length, items: lines };
+          findings[DIGEST_CLASS][name] = { count: sized.length, items: sums };
+        }
       }
     }
     const declaredBy = `${name} (${rel}/package.json at the pinned commit ${sha})`;
@@ -675,7 +805,8 @@ const total = (map) => Object.values(map).reduce((n, e) => n + e.count, 0);
 const totals = (f) => CLASSES.map((c) => `${total(f[c])} ${c} in ${Object.keys(f[c]).length} key(s)`).join(", ");
 const NOTE = "Agent extension code gate (cinatra#4885): per key, the recorded items (a multiset); the head's items must be contained in them, " +
   "a gone item is stale (shrink with --write-baseline); `count` is information. " +
-  "Class nonContentFileLines records `<file>: <lines>` per agent pack for the class 1 files under cinatra/ or src/: a file may not have more lines than recorded, and a smaller count is stale. See scripts/audit/extension-coupling-gates.md.";
+  "Class nonContentFileLines records `<file>: <lines>` per agent pack for the class 1 files under cinatra/ or src/: a file may not have more lines than recorded, and a smaller count is stale. " +
+  "Class nonContentFileDigests records `<file>: sha256:<hex>` for the same files: a changed digest fails until it is accepted on purpose with --accept-digests \"<reason>\", which records the reason under `reasons`. See scripts/audit/extension-coupling-gates.md and the header of scripts/audit/agent-extension-code-gate.mjs.";
 
 const RULE_TEXT = {
   uiDependencies: "an agent, skill or workflow extension depends on no UI package",
@@ -684,6 +815,7 @@ const RULE_TEXT = {
   jsxFiles: "an agent, skill or workflow extension tracks no .tsx or .jsx file",
   nonContentFileLines: "a program file of an agent extension under cinatra/ or src/ does not grow: its line count is at most the recorded one; a file with no recorded count is new",
   primitiveCopies: "an agent, skill or workflow extension tracks no file under src/components/ui/",
+  nonContentFileDigests: "a recorded program file of an agent extension under cinatra/ or src/ keeps its recorded content; a changed digest is accepted on purpose with --accept-digests \"<reason>\"; a file with no recorded digest is new",
 };
 
 const OLD_LAYOUT_NOTE = "a pinned pack holds an old definition file and no cinatra/oas.json; the product reports it and does not load it:";
@@ -713,13 +845,26 @@ export function main(argv = process.argv.slice(2), { repoRoot = process.cwd(), e
   }
   if (oldLayout.length) return stop(1, `[${GATE}] FAIL — ${OLD_LAYOUT_NOTE}`, ...oldLayout.map((l) => `  ${l}`));
   const seed = argv.includes("--seed");
-  if (seed || argv.includes("--write-baseline")) {
+  const acceptAt = argv.indexOf("--accept-digests");
+  const accept = acceptAt >= 0 ? argv[acceptAt + 1] : undefined;
+  if (seed || acceptAt >= 0 || argv.includes("--write-baseline")) {
+    const mode = seed ? "--seed" : acceptAt >= 0 ? "--accept-digests" : "--write-baseline";
+    if (acceptAt >= 0 && !isPermitReason(accept)) return stop(1, `[${GATE}] REFUSING --accept-digests — give the reason as the next argument: a sentence of at least six words of three letters or more, four of them different, that says what changed in the files and why.`);
     if (seed && present) return stop(1, `[${GATE}] REFUSING --seed — ${FLOOR_FILE} exists; lower it with --write-baseline.`);
-    if (!seed && !list) return stop(1, `[${GATE}] REFUSING --write-baseline — ${FLOOR_FILE} is missing (only --seed writes a first list).`);
-    const grew = list ? listGrowth(list, findings) : [];
-    if (grew.length) return stop(1, `[${GATE}] REFUSING --write-baseline — the list only shrinks:`, ...grew.map((g) => `  + ${g}`));
+    if (!seed && !list) return stop(1, `[${GATE}] REFUSING ${mode} — ${FLOOR_FILE} is missing (only --seed writes a first list).`);
     const out = { note: NOTE };
     for (const cls of CLASSES) out[cls] = Object.fromEntries(Object.keys(findings[cls]).sort().map((k) => [k, findings[cls][k]]));
+    // A reason stays next to an unchanged digest; --accept-digests puts its reason next to each recorded file whose digest changed.
+    for (const [k, e] of Object.entries(out[DIGEST_CLASS])) {
+      const [was, why, reasons] = [digests(list?.[DIGEST_CLASS], k), reasonsOf(list?.[DIGEST_CLASS], k), {}];
+      for (const [rel, d] of digests(out[DIGEST_CLASS], k)) {
+        if (was.get(rel) === d && hasOwn(why, rel)) reasons[rel] = why[rel];
+        else if (was.has(rel) && was.get(rel) !== d && accept !== undefined) reasons[rel] = accept;
+      }
+      if (Object.keys(reasons).length) out[DIGEST_CLASS][k] = { ...e, reasons };
+    }
+    const grew = list ? listGrowth(list, out) : [];
+    if (grew.length) return stop(1, `[${GATE}] REFUSING ${mode} — the list only shrinks:`, ...grew.map((g) => `  + ${g}`));
     writeFileSync(floorPath, JSON.stringify(out, null, 2) + "\n");
     log(`[${GATE}] wrote ${FLOOR_FILE}: ${totals(findings)}.`);
     return 0;
@@ -735,6 +880,7 @@ export function main(argv = process.argv.slice(2), { repoRoot = process.cwd(), e
     for (const p of stale) err(`  - ${p}`);
     failed ||= fresh.length + stale.length > 0;
   }
+  if (diff[DIGEST_CLASS].fresh.some((p) => p.includes(": the content changed: "))) err(`[${GATE}] A recorded file whose content changed (a pin advance that edits it) is accepted on purpose, in the change that moves the lock: node ${GATE_FILE} --accept-digests "<what changed in the file and why>".`);
   if (failed) return stop(1, `[${GATE}] Fix: move the work into a skill extension (kind skill, declared as a dependency), into core's generic machinery or into a connector; a HITL screen is a cinatra.fieldRenderers declaration core draws. See scripts/audit/extension-coupling-gates.md.`);
   log(`[${GATE}] OK — ${packCount} pinned extensions; recorded: ${totals(findings)}.`);
   return 0;
