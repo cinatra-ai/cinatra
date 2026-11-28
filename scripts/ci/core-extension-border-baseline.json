@@ -13,6 +13,7 @@
     "pack-table-literal",
     "pack-type-id-in-core",
     "registry-word-in-core",
+    "registry-word-in-core-capability-id",
     "single-package-declaration-reader",
     "skill-legacy-exception",
     "unbounded-port-member"
@@ -1086,6 +1087,61 @@
       "rule": "registry-word-in-core",
       "key": "src/lib/background-jobs-names.ts::twenty-pointer-repair (twenty)",
       "reason": "standing host job named for one CRM connector's vendor (the pointer repair after a CRM write); stays until it is renamed to a generic pointer repair (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-id",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::@cinatra-ai/host:blog-routing (blog)",
+      "reason": "standing host service id for the routing of one domain (blog); stays until the routing service gets a generic id or moves to the pack that owns the domain (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-id",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::@cinatra-ai/host:drupal-mcp (drupal)",
+      "reason": "standing host service id for one vendor's connection admin (drupal); stays until the service gets a generic id or moves to the connector (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-id",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::@cinatra-ai/host:drupal-widget-auth (drupal)",
+      "reason": "standing host service id for one vendor's widget-auth config (drupal); stays until the service gets a generic id or moves to the connector (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-id",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::@cinatra-ai/host:email-routing (email)",
+      "reason": "standing host service id for the routing of one domain (email); stays until the routing service gets a generic id or moves to the pack that owns the domain (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-id",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::@cinatra-ai/host:github-connection (github)",
+      "reason": "standing host service id for one vendor's connection admin (github); stays until the service gets a generic id or moves to the connector (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-id",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::@cinatra-ai/host:google-oauth (google)",
+      "reason": "standing host service id for one vendor's OAuth (google); stays until the service gets a generic id or moves to the connector (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-id",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::@cinatra-ai/host:linkedin-connection (linkedin)",
+      "reason": "standing host service id for one vendor's connection admin (linkedin); stays until the service gets a generic id or moves to the connector (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-id",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::@cinatra-ai/host:wordpress-content (wordpress)",
+      "reason": "standing host service id for one vendor's content surface (wordpress); stays until the service gets a generic id or moves to the connector (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-id",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::@cinatra-ai/host:wordpress-mcp (wordpress)",
+      "reason": "standing host service id for one vendor's connection admin (wordpress); stays until the service gets a generic id or moves to the connector (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-id",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::@cinatra-ai/host:wordpress-widget-auth (wordpress)",
+      "reason": "standing host service id for one vendor's widget-auth config (wordpress); stays until the service gets a generic id or moves to the connector (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-id",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::@cinatra-ai/host:youtube-connection (youtube)",
+      "reason": "standing host service id for one vendor's OAuth token mint (youtube); stays until the service gets a generic id or moves to the connector (cinatra#4873)"
     },
     {
       "rule": "skill-legacy-exception",

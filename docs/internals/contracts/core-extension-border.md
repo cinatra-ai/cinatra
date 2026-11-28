@@ -254,9 +254,35 @@ them in full. A scanner error is a thrown error of the check: it prints the mess
 Not read in this stage (next stages, tracked in the issue): a job name declared anywhere else than
 that const (on the day the stage landed the registry `BACKGROUND_JOB_REGISTRY` keys every handler by
 a member of the const, and the canonical loop job ids `*_LOOP_JOB_ID` are separate string consts);
-the primitive names that core registers; capability ids; the SDK (`packages/sdk-extensions/src`),
-including the payload type and the capability id the issue names; and the words of the declaring
-file's path.
+the primitive names that core registers; capability ids (stage 3 reads one position of them, below);
+the SDK (`packages/sdk-extensions/src`), including the payload type and the capability id the issue
+names; and the words of the declaring file's path.
+
+### `registry-word-in-core-capability-id` (cinatra#4873, stage 3: host capability ids)
+
+Stage 3 of `registry-word-in-core` reads host capability ids. Its findings are recorded under a rule
+id of their own, `registry-word-in-core-capability-id`, because the base already ratchets
+`registry-word-in-core` and refuses a new entry under it. The ids are seeded once in the pull request
+that adds the rule, and stage 2's entries never grow.
+
+It reads one position: the declaration of `HOST_CONNECTOR_SERVICE_CAPABILITIES`, the one exported
+const object that holds the capability ids the host registers its per-concern services under (the
+identifier the host's service publisher and the resolvers import). The rule finds the module by its
+declaration, not by a file path. The reading is the same as for stage 2: same declaration forms,
+same `form not read yet` findings, same values that are not judged, same tokenizer and border words,
+same detail `<capability-id> (<word>, <word>)`. On the day the stage landed the declaration is in
+the SDK package. The product walk covers every package under `packages/`, and this gate excludes no
+SDK path, so the SDK is read. A product tree without a declaration fails the check, and a word
+source with a problem is a scanner error, as in stage 2.
+
+Not read in this stage (next stages, tracked in the issue): the capability ids declared one per
+exported string const (`export const <NAME>_CAPABILITY = "…"` and `<NAME>_CAPABILITY_ID`), including
+`crm-pointer-writer`, the id the issue names. A name suffix does not set these apart: the same
+suffix also names a constant that is not a registry id. Also not read: local consts in `src/` that
+repeat an id of the const object; ids passed as string-literal arguments to
+`registerCapabilityProvider` / `resolveCapabilityProviders` or `ctx.capabilities.registerProvider`;
+and the keys of the type `CapabilityContractMap`, which come from the constants through `typeof`.
+The stated limits of stage 2 apply to this name too.
 
 ## What the gate does not see
 
