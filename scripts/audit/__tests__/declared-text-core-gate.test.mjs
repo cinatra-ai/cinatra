@@ -377,20 +377,15 @@ describe("stage 2: the extensions' own code", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Stage 3: the extensions' skills Markdown (front matter and body).
+// Stage 3: the front matter of the extensions' skills Markdown.
 // ---------------------------------------------------------------------------
 
 const SKILL_DESC_FIRST = "Use when a person asks for the weekly digest of notes.";
 const SKILL_DESC_SECOND = "It routes the request to the digest flow.";
+const SKILL_DESC = `${SKILL_DESC_FIRST} ${SKILL_DESC_SECOND}`;
+const SKILL_DESC_MARKED = "Send the **weekly** digest to every person today.";
 const SKILL_META = "Watch the digest primitives for any later change.";
-const SKILL_LIST_ITEM = "Read every note the person picked before you write.";
-const SKILL_WRAPPED = "Never send a digest that the person has not approved first.";
-const SKILL_SENTENCE = "Keep each digest short and plain.";
-const SKILL_CELL = "Lists the notes the digest will carry.";
-/** A table row is read as one line, as written (collapsed) and without inline marks. */
-const SKILL_ROW = `| digest list | ${SKILL_CELL} |`;
-const SKILL_INLINE_PLAIN = "Call digest_send once the person approves the draft.";
-const SKILL_IN_FENCE = "This sentence lives only inside a fenced code block here.";
+const SKILL_BODY = "Read every note the person picked before you write.";
 const SKILL_IN_REFERENCE = "The reference page explains every digest field in turn.";
 const SKILL_IN_FIXTURE = "This sentence lives only in a skills fixture of the pack.";
 
@@ -405,24 +400,12 @@ const SKILL_MD = [
   "  cinatra-watches:",
   `    note: ${SKILL_META}`,
   "    packages: [one, two]",
+  "    count: 3",
   "---",
   "",
   "# Notes digest",
   "",
-  `- ${SKILL_LIST_ITEM}`,
-  "",
-  `${SKILL_WRAPPED.split(" ").slice(0, 5).join(" ")}`,
-  `${SKILL_WRAPPED.split(" ").slice(5).join(" ")} ${SKILL_SENTENCE}`,
-  "",
-  "| Command | Use it for |",
-  "|---------|------------|",
-  `| \`digest list\` | ${SKILL_CELL} |`,
-  "",
-  `1. ${SKILL_INLINE_PLAIN.replace("digest_send", "`digest_send`").replace("approves", "**approves**")}`,
-  "",
-  "```text",
-  SKILL_IN_FENCE,
-  "```",
+  `- ${SKILL_BODY}`,
   "",
 ].join("\n");
 
@@ -430,47 +413,25 @@ const SKILL_MD = [
 function repoWithSkills() {
   const root = fixtureRepo();
   const pack = "extensions/example-org/notes-agent";
+  const fixtureMd = `---\ndescription: ${SKILL_IN_FIXTURE}\n---\n`;
   put(root, `${pack}/skills/notes-digest/SKILL.md`, SKILL_MD);
-  put(root, `${pack}/skills/notes-digest/references/fields.md`, `# Fields\n\n${SKILL_IN_REFERENCE}\n\nIt names ${DECLARED_FIELD}\n\n${DECLARED_FIELD}\n`);
-  put(root, `${pack}/skills/notes-digest/fixtures/sample.md`, `${SKILL_IN_FIXTURE}\n`);
-  put(root, `${pack}/docs/guide.md`, `${SKILL_IN_FIXTURE}\n`);
-  const all = [
-    SKILL_DESC_FIRST,
-    SKILL_DESC_SECOND,
-    `${SKILL_DESC_FIRST} ${SKILL_DESC_SECOND}`,
-    SKILL_META,
-    SKILL_LIST_ITEM,
-    SKILL_WRAPPED,
-    SKILL_SENTENCE,
-    SKILL_ROW,
-    SKILL_CELL,
-    SKILL_INLINE_PLAIN,
-    SKILL_IN_FENCE,
-    SKILL_IN_REFERENCE,
-    SKILL_IN_FIXTURE,
-  ];
+  put(root, `${pack}/skills/notes-digest/references/fields.md`, `# Fields\n\n${SKILL_IN_REFERENCE}\n`);
+  put(root, `${pack}/skills/notes-digest/fixtures/sample.md`, fixtureMd);
+  put(root, `${pack}/skills/notes-digest/references/sample.fixture.md`, fixtureMd);
+  put(root, `${pack}/skills/other/SKILL.md`, `---\nname: other\ndescription: ${DECLARED_FIELD}\n---\n`);
+  put(root, `${pack}/docs/guide.md`, fixtureMd);
+  const all = [SKILL_DESC_FIRST, SKILL_DESC_SECOND, SKILL_DESC, SKILL_META, SKILL_BODY, SKILL_IN_REFERENCE, SKILL_IN_FIXTURE];
   put(root, "src/lib/skill-texts.ts", all.map((t, i) => `export const s${i} = ${JSON.stringify(t)};`).join("\n") + "\n");
   return root;
 }
 
-const EXPECTED_SKILL_MATCHES = Object.fromEntries(
-  [
-    SKILL_DESC_FIRST,
-    SKILL_DESC_SECOND,
-    `${SKILL_DESC_FIRST} ${SKILL_DESC_SECOND}`,
-    SKILL_META,
-    SKILL_LIST_ITEM,
-    SKILL_WRAPPED,
-    SKILL_SENTENCE,
-    SKILL_ROW,
-    SKILL_INLINE_PLAIN,
-    SKILL_IN_REFERENCE,
-  ]
-    .sort()
-    .map((t) => [`src/lib/skill-texts.ts :: ${t}`, 1]),
-);
+/** Only whole front matter values match: never one sentence of one, the body, a reference page or a fixture. */
+const EXPECTED_SKILL_MATCHES = {
+  [`src/lib/skill-texts.ts :: ${SKILL_DESC}`]: 1,
+  [`src/lib/skill-texts.ts :: ${SKILL_META}`]: 1,
+};
 
-describe("stage 3: the extensions' skills Markdown", () => {
+describe("stage 3: the front matter of the extensions' skills Markdown", () => {
   it("the skills path rule: .md files under the package's top-level skills/, never tests, fixtures or other folders", async () => {
     const m = await gate();
     expect(m.isExtensionSkillPath, "the gate exports isExtensionSkillPath").toBeTypeOf("function");
@@ -499,77 +460,41 @@ describe("stage 3: the extensions' skills Markdown", () => {
     expect(m.isExtensionSkillPath("skills/x/references/fixture-notes.md")).toBe(true);
   });
 
-  it("reads every table row as one line, also without a leading pipe; a cell alone is not a unit", async () => {
+  it("reads every front matter string value at any depth, whole and as written; never a sentence of one, never the body", async () => {
     const m = await gate();
-    const units = m.skillMarkdownTexts("skills/x/references/t.md", `${SKILL_ROW}\n\nOne cell of a row | ${SKILL_CELL}\n`);
-    expect(units.has(SKILL_ROW), "a row with a leading pipe").toBe(true);
-    expect(units.has(`One cell of a row | ${SKILL_CELL}`), "a row without a leading pipe").toBe(true);
-    expect(units.has(SKILL_CELL), "a cell alone").toBe(false);
+    expect(m.skillFrontMatterTexts, "the gate exports skillFrontMatterTexts").toBeTypeOf("function");
+    const units = m.skillFrontMatterTexts("skills/notes-digest/SKILL.md", SKILL_MD);
+    expect([...units].sort()).toEqual(["notes-digest", SKILL_DESC, SKILL_META, "one", "two"].sort());
+    const marked = m.skillFrontMatterTexts("skills/x/SKILL.md", `---\ndescription: ${SKILL_DESC_MARKED}\n---\n`);
+    expect([...marked]).toEqual([SKILL_DESC_MARKED]);
   });
 
-  it("finds a code fence after the block marker: a quoted fence is not read, and an unclosed quoted fence is a form not read yet", async () => {
+  it("a file without front matter contributes nothing", async () => {
     const m = await gate();
-    const quoted = m.skillMarkdownTexts("skills/x/references/q.md", `> Quoted text before the code block.\n> \`\`\`\n> ${SKILL_IN_FENCE}\n> \`\`\`\n`);
-    expect(quoted.has(SKILL_IN_FENCE)).toBe(false);
-    expect(quoted.has("Quoted text before the code block.")).toBe(true);
-    const listed = m.skillMarkdownTexts("skills/x/references/l.md", `- \`\`\`\n  ${SKILL_IN_FENCE}\n  \`\`\`\n`);
-    expect(listed.has(SKILL_IN_FENCE)).toBe(false);
-    expect(() => m.skillMarkdownTexts("skills/x/references/u.md", `> \`\`\`\n> ${SKILL_IN_FENCE}\n`)).toThrow(/form not read yet/);
+    expect([...m.skillFrontMatterTexts("skills/x/references/y.md", `# Fields\n\n${SKILL_IN_REFERENCE}\n`)]).toEqual([]);
+    expect([...m.skillFrontMatterTexts("skills/x/references/z.md", `${SKILL_BODY}\n---\nname: x\n---\n`)]).toEqual([]);
   });
 
-  it("reads a front matter value as written only, never with inline marks removed", async () => {
-    const m = await gate();
-    const units = m.skillMarkdownTexts("skills/x/SKILL.md", "---\nname: x\ndescription: Send the **weekly** digest to every person today.\n---\n");
-    expect(units.has("Send the **weekly** digest to every person today.")).toBe(true);
-    expect(units.has("Send the weekly digest to every person today.")).toBe(false);
-  });
-
-  it("reads every front matter string value and every body line, paragraph and sentence, never a code fence", async () => {
-    const m = await gate();
-    expect(m.skillMarkdownTexts, "the gate exports skillMarkdownTexts").toBeTypeOf("function");
-    const units = m.skillMarkdownTexts("skills/notes-digest/SKILL.md", SKILL_MD);
-    for (const t of [
-      "notes-digest",
-      `${SKILL_DESC_FIRST} ${SKILL_DESC_SECOND}`,
-      SKILL_DESC_FIRST,
-      SKILL_DESC_SECOND,
-      SKILL_META,
-      "Notes digest",
-      SKILL_LIST_ITEM,
-      SKILL_WRAPPED,
-      SKILL_SENTENCE,
-      SKILL_ROW,
-      SKILL_INLINE_PLAIN,
-    ]) {
-      expect(units.has(t), t).toBe(true);
-    }
-    expect(units.has(SKILL_IN_FENCE)).toBe(false);
-    expect(units.has(SKILL_CELL)).toBe(false);
-    const plain = m.skillMarkdownTexts("skills/x/references/y.md", `${SKILL_LIST_ITEM}\n`);
-    expect([...plain]).toEqual([SKILL_LIST_ITEM]);
-  });
-
-  it("a form not read yet is a scanner error: unclosed or unparsable front matter, front matter that is no mapping, an unclosed fence", async () => {
+  it("a form not read yet is a scanner error: unclosed or unparsable front matter, front matter that is no mapping", async () => {
     const m = await gate();
     const cases = {
       unclosed: "---\nname: x\n\n# Body\n",
       unparsable: "---\nname: [x\n---\nBody text\n",
       list: "---\n- name\n- description\n---\nBody text\n",
       scalar: "---\njust a sentence\n---\nBody text\n",
-      fence: "---\nname: x\n---\n```\nnever closed\n",
     };
     for (const [label, source] of Object.entries(cases)) {
-      expect(() => m.skillMarkdownTexts("skills/x/SKILL.md", source), label).toThrow(m.DeclaredTextScanError);
-      expect(() => m.skillMarkdownTexts("skills/x/SKILL.md", source), label).toThrow(/form not read yet/);
+      expect(() => m.skillFrontMatterTexts("skills/x/SKILL.md", source), label).toThrow(m.DeclaredTextScanError);
+      expect(() => m.skillFrontMatterTexts("skills/x/SKILL.md", source), label).toThrow(/form not read yet/);
     }
   });
 
-  it("records a core text equal to a skills Markdown unit as a skillMatches entry; a JSON-declared text stays a matches entry", async () => {
+  it("records a core text equal to a whole front matter value as a skillMatches entry; a JSON-declared text stays a matches entry", async () => {
     const m = await gate();
     const scan = m.scanDeclaredTextCore(repoWithSkills());
     expect(scan.matches).toEqual(EXPECTED_MATCHES);
     expect(scan.skillMatches).toEqual(EXPECTED_SKILL_MATCHES);
-    expect(scan.owners[`src/lib/skill-texts.ts :: ${SKILL_ROW}`]).toEqual(["@example-org/notes-agent"]);
+    expect(scan.owners[`src/lib/skill-texts.ts :: ${SKILL_DESC}`]).toEqual(["@example-org/notes-agent"]);
   });
 
   it("a skills Markdown file in a form not read yet is a scanner error naming the file", async () => {
@@ -595,7 +520,7 @@ describe("stage 3: the extensions' skills Markdown", () => {
     expect(written.codeMatches).toEqual(codeLive);
     expect(written.skillMatches).toEqual(EXPECTED_SKILL_MATCHES);
     expect(m.main(["--repo-root", root], { env: {}, out: quiet })).toBe(0);
-    put(root, "src/lib/more-skill.ts", `export const y = ${JSON.stringify(SKILL_ROW)};\n`);
+    put(root, "src/lib/more-skill.ts", `export const y = ${JSON.stringify(SKILL_META)};\n`);
     expect(m.main(["--repo-root", root], { env: {}, out: quiet })).toBe(1);
     expect(m.main(["--repo-root", root, "--write-baseline"], { env: {}, out: quiet })).toBe(1); // never raised
     expect(JSON.parse(readFileSync(floorPath, "utf8")).skillMatches).toEqual(EXPECTED_SKILL_MATCHES);
@@ -604,7 +529,7 @@ describe("stage 3: the extensions' skills Markdown", () => {
   it("the base guard: a base without skillMatches seeds it once; then it only shrinks and is never removed; codeMatches never seeds with it", async () => {
     const m = await gate();
     const tree = treeFiles(fixtureRepo());
-    const skillKey = `src/lib/skill-texts.ts :: ${SKILL_ROW}`;
+    const skillKey = `src/lib/skill-texts.ts :: ${SKILL_DESC}`;
     const codeKey = "packages/notes/src/other.ts :: This sentence lives only in the pack's own source code.";
     const run = (baseFloorText, headFloorText) => {
       const repo = makeFloorRepo({ base: { ...tree, [m.FLOOR_REL]: baseFloorText }, head: { [m.FLOOR_REL]: headFloorText } });

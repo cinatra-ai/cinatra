@@ -38,30 +38,16 @@
 //     (`isExtensionSkillPath`: `skills/<skill>/SKILL.md` and its
 //     `references/**/*.md`), not a test or fixture path (the directory
 //     segments above, or a base name `*.test.md`, `*.spec.md`,
-//     `*.fixture.md`). Positions read (`skillMarkdownTexts`):
-//       - FRONT MATTER: a file whose first line is `---` opens front matter,
-//         closed by the next line `---`. It is parsed with the `yaml` package
-//         and must be a key/value mapping; every string value in it, at any
-//         depth (`name`, `description`, the strings under `metadata`), is
-//         read whole and sentence by sentence, AS WRITTEN only (no inline
-//         mark is removed). Front matter that is never closed, does not
-//         parse, or is not a mapping is "form not read yet" (a scanner error
-//         naming the file). A file without a first line `---` has no front
-//         matter (the `references/` form).
-//       - BODY: every line outside a code fence, after its block marker
-//         (heading `#`, quote `>`, list `-` `*` `+` `1.` `1)`) is removed; a
-//         table row is a line like any other (no cell is split out); every
-//         paragraph (consecutive lines; a heading or a list item starts a
-//         new one) joined with spaces; every sentence of a paragraph (split
-//         after `.`, `!` or `?` and whitespace). Each body unit is read as
-//         written and with its inline marks removed (code backticks, `**`, a
-//         link `[text](url)` read as its text).
-//       - NOT READ: the content of a code fence (``` or ~~~). A fence is
-//         found after the block marker is removed, so a fence inside a quote
-//         or a list item counts. A code fence that is never closed is "form
-//         not read yet".
-//     So the unit of comparison is the line, the paragraph and the sentence,
-//     all three: a core text that equals any one of them matches.
+//     `*.fixture.md`). ONLY THE FRONT MATTER is read
+//     (`skillFrontMatterTexts`): a file whose first line is `---` opens front
+//     matter, closed by the next line `---`. It is parsed with the `yaml`
+//     package and must be a key/value mapping; every string value in it, at
+//     any depth (`name`, `description`, the strings under `metadata`), is
+//     compared WHOLE and as written (whitespace collapsed, as on every side).
+//     Front matter that is never closed, does not parse, or is not a mapping
+//     is "form not read yet" (a scanner error naming the file). A file
+//     without a first line `---` has no front matter and contributes nothing
+//     (the `references/` form). The Markdown body is not read.
 //
 // THE COMPARISON. Both sides collapse every run of whitespace to one space and
 // trim. A text counts only with at least 20 characters, at least 4 words, a
@@ -79,8 +65,8 @@
 // key `<file> :: <text>` with its count, in three sections: `matches` (the core
 // text equals a text of the JSON declarations, stage 1), `codeMatches` (the
 // core text equals a literal of the extension code and no JSON declaration,
-// stage 2) and `skillMatches` (the core text equals a unit of the extension
-// skills Markdown and neither of the former, stage 3). Each section only
+// stage 2) and `skillMatches` (the core text equals a front matter value of
+// the extension skills Markdown and neither of the former, stage 3). Each section only
 // shrinks: a new key or a grown count fails; a key whose count fell is STALE
 // and fails until `--write-baseline` ratchets it down; `--write-baseline`
 // never writes a grown floor. DECLARED_TEXT_FLOOR_BASE=<ref> (or the pull
@@ -91,13 +77,12 @@
 // adds it; a head that drops a section after it reached the base fails.
 // `matches` is compared with the base in every case.
 //
-// STATED LIMITS (stage 3). A core text that equals only part of a sentence, or
-// a sentence the Markdown splits with an inline mark the reading does not
-// remove (`*emphasis*`, `_emphasis_`, HTML), is not a match. A sentence split
-// misses an abbreviation (`e.g.`), so such a sentence is still read as part of
-// its line and paragraph. Markdown outside the package's top-level `skills/`
-// folder (README, CHANGELOG, docs/) is not read. Rewording a text on purpose
-// to differ from the extension's is not caught.
+// STATED LIMITS (stage 3). A core text that equals only part of a front matter
+// value (one sentence of a longer description) is not a match. The skills
+// Markdown body (its lines, paragraphs, sentences, table cells) is not read
+// (a next stage), nor is Markdown outside the package's top-level `skills/`
+// folder (README, CHANGELOG, docs/). Rewording a text on purpose to differ
+// from the extension's is not caught.
 //
 // Usage:
 //   node scripts/audit/declared-text-core-gate.mjs                  # check
@@ -132,7 +117,7 @@ const CAPITAL_RE = /\p{Lu}/u;
 const FLOOR_NOTE =
   "declared-text-core-gate (cinatra#4533) — core string literals and JSX texts equal to a user-facing text a " +
   "pinned extension declares (`matches`: its JSON declarations; `codeMatches`: its own code literals; " +
-  "`skillMatches`: its skills Markdown). Each section " +
+  "`skillMatches`: the front matter of its skills Markdown). Each section " +
   "only shrinks: a new or grown entry fails. Lower it with " +
   "`node scripts/audit/declared-text-core-gate.mjs --write-baseline` once the text leaves core.";
 
@@ -279,99 +264,43 @@ export function extensionSkillFiles(packDir) {
   return packageFiles(packDir, isExtensionSkillPath);
 }
 
-/**
- * A line that opens or closes a code fence (``` or ~~~), tested AFTER the
- * block marker is removed, so a fence inside a quote or a list item counts.
- */
-const FENCE_RE = /^\s*(`{3,}|~{3,})/;
-/** The block marker a body line starts with: heading, quote, list item (with a task box). */
-const BLOCK_MARKER_RE = /^\s*(?:#{1,6}(?:\s+|$)|(?:>\s?)+|(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?)/;
-const NEW_PARAGRAPH_RE = /^\s*(?:#{1,6}(?:\s+|$)|(?:[-*+]|\d{1,9}[.)])\s+)/;
-
-/** A text with its inline marks removed: code backticks, `**`, a link `[text](url)` as its text. */
-export function plainInline(text) {
-  return String(text)
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/`+/g, "")
-    .replace(/\*\*/g, "");
-}
-
 function skillFormError(rel, what) {
-  return new DeclaredTextScanError(`${rel}: ${what} — form not read yet (stage 3 reads a closed \`---\` YAML mapping and a Markdown body with closed code fences)`);
+  return new DeclaredTextScanError(`${rel}: ${what} — form not read yet (stage 3 reads front matter between two \`---\` lines that parses as a YAML key/value mapping)`);
 }
 
 /**
- * The collapsed text units of one skills Markdown file (stage 3): every string
- * value of its front matter, whole and by sentence, as written; and every
- * line, paragraph and sentence of its body outside code fences (a table row is
- * a line like any other), each as written and with its inline marks removed.
- * Returns a Set. Throws DeclaredTextScanError ("form not read yet") on front
- * matter that is never closed, does not parse or is not a mapping, and on a
- * code fence that is never closed.
+ * The texts of one skills Markdown file's front matter (stage 3): every string
+ * value at any depth, whole and as written (whitespace collapsed). A file
+ * whose first line is not `---` has no front matter and yields nothing; the
+ * body is never read. Returns a Set. Throws DeclaredTextScanError ("form not
+ * read yet") on front matter that is never closed, does not parse or is not
+ * a mapping.
  */
-export function skillMarkdownTexts(rel, source) {
+export function skillFrontMatterTexts(rel, source) {
   const lines = String(source).replace(/^﻿/, "").split(/\r?\n/);
   const units = new Set();
-  const addUnits = (raw, { plain = true } = {}) => {
-    for (const variant of plain ? [raw, plainInline(raw)] : [raw]) {
-      const text = collapseWhitespace(variant);
-      if (!text) continue;
-      units.add(text);
-      for (const sentence of text.split(/(?<=[.!?])\s+/)) units.add(sentence);
+  if (lines[0].trimEnd() !== "---") return units;
+  let end = -1;
+  for (let j = 1; j < lines.length; j++) {
+    if (lines[j].trimEnd() === "---") {
+      end = j;
+      break;
     }
-  };
-  let i = 0;
-  if (lines[0].trimEnd() === "---") {
-    let end = -1;
-    for (let j = 1; j < lines.length; j++) {
-      if (lines[j].trimEnd() === "---") {
-        end = j;
-        break;
-      }
-    }
-    if (end < 0) throw skillFormError(rel, "front matter opened by `---` is never closed");
-    const doc = parseDocument(lines.slice(1, end).join("\n"));
-    if (doc.errors.length > 0) throw skillFormError(rel, `the front matter does not parse as YAML (${doc.errors[0].message.split("\n")[0]})`);
-    let value;
-    try {
-      value = doc.toJS();
-    } catch (err) {
-      throw skillFormError(rel, `the front matter does not read as YAML (${err?.message ?? err})`);
-    }
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw skillFormError(rel, "the front matter is not a key/value mapping");
-    for (const s of stringValues(value)) addUnits(s, { plain: false });
-    i = end + 1;
   }
-  let paragraph = [];
-  const flush = () => {
-    if (paragraph.length) addUnits(paragraph.join(" "));
-    paragraph = [];
-  };
-  let fence = null;
-  for (; i < lines.length; i++) {
-    const line = lines[i];
-    const text = line.replace(BLOCK_MARKER_RE, "");
-    const f = text.match(FENCE_RE);
-    if (fence !== null) {
-      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && text.slice(text.indexOf(f[1]) + f[1].length).trim() === "") fence = null;
-      continue;
-    }
-    if (f) {
-      flush();
-      fence = f[1];
-      continue;
-    }
-    if (!line.trim()) {
-      flush();
-      continue;
-    }
-    if (NEW_PARAGRAPH_RE.test(line)) flush();
-    addUnits(text);
-    paragraph.push(text);
-    if (/^\s*#{1,6}(?:\s+|$)/.test(line)) flush();
+  if (end < 0) throw skillFormError(rel, "front matter opened by `---` is never closed");
+  const doc = parseDocument(lines.slice(1, end).join("\n"));
+  if (doc.errors.length > 0) throw skillFormError(rel, `the front matter does not parse as YAML (${doc.errors[0].message.split("\n")[0]})`);
+  let value;
+  try {
+    value = doc.toJS();
+  } catch (err) {
+    throw skillFormError(rel, `the front matter does not read as YAML (${err?.message ?? err})`);
   }
-  if (fence !== null) throw skillFormError(rel, "a code fence is never closed");
-  flush();
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw skillFormError(rel, "the front matter is not a key/value mapping");
+  for (const s of stringValues(value)) {
+    const text = collapseWhitespace(s);
+    if (text) units.add(text);
+  }
   return units;
 }
 
@@ -394,7 +323,7 @@ export function readExtensionSkillTexts(packages) {
       }
       let units;
       try {
-        units = skillMarkdownTexts(rel, source);
+        units = skillFrontMatterTexts(rel, source);
       } catch (err) {
         if (!(err instanceof DeclaredTextScanError)) throw err;
         throw new DeclaredTextScanError(`an extension skills Markdown file of ${name}: ${abs.replace(/\\/g, "/")} — ${err.message}`);

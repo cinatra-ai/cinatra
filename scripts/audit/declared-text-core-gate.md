@@ -65,27 +65,16 @@ read.
 file under the package's top-level `skills/` folder (`isExtensionSkillPath`:
 `skills/<skill>/SKILL.md` and its `references/**/*.md`), not a test or fixture
 path (the directory segments above, or a base name `*.test.md`, `*.spec.md`,
-`*.fixture.md`). The positions read (`skillMarkdownTexts`):
+`*.fixture.md`). Only the front matter is read (`skillFrontMatterTexts`): a
+first line `---` opens it, the next line `---` closes it. It is parsed with the
+`yaml` package and must be a key/value mapping. Every string value in it, at
+any depth (`name`, `description`, the strings under `metadata`), is compared
+whole and as written. A file without a first line `---` has no front matter
+and contributes nothing (the `references/` form). The Markdown body is not
+read.
 
-- Front matter: a first line `---` opens it, the next line `---` closes it. It
-  is parsed with the `yaml` package and must be a key/value mapping. Every
-  string value in it, at any depth (`name`, `description`, the strings under
-  `metadata`), is read whole and sentence by sentence, as written only (no
-  inline mark is removed). A file without a first line `---` has no front
-  matter (the `references/` form).
-- Body: every line outside a code fence, without its block marker (heading,
-  quote, list item); a table row is a line like any other (no cell is split
-  out); every paragraph (a heading or a list item starts a new one); every
-  sentence of a paragraph (split after `.`, `!` or `?`). Each body unit is read
-  as written and with its inline marks removed (code backticks, `**`, a link
-  read as its text). The content of a code fence is not read; a fence is found
-  after the block marker is removed, so a fence inside a quote or a list item
-  counts.
-
-The unit of comparison is therefore the line, the paragraph and the sentence:
-a core text that equals any one of them matches. A form not read yet is a
-scanner error naming the file: front matter that is never closed, does not
-parse or is not a mapping, and a code fence that is never closed.
+A form not read yet is a scanner error naming the file: front matter that is
+never closed, does not parse or is not a mapping.
 
 ## The comparison
 
@@ -95,7 +84,7 @@ no template syntax (`{{`, `}}`, `${`, `{%`, `%}`, `<%`, `%>`). A core text
 matches when it is equal to a counted declared text. A core text equal to a
 text of the JSON declarations is a `matches` entry; a core text equal only to a
 literal of the extension code is a `codeMatches` entry; a core text equal only
-to a unit of the skills Markdown is a `skillMatches` entry.
+to a front matter value of the skills Markdown is a `skillMatches` entry.
 
 ## Fail closed
 
@@ -149,13 +138,13 @@ also holds generic texts that both sides spell on their own (for example
 SVG path strings that meet the counting rule, and fragments of error texts
 that the source splits over several literals.
 
-Stage 3 seeds `skillMatches` with 1 key over the 52 skills Markdown files of
-the pinned tree: `src/lib/assistant-runtime/cinatra-assistant-config.ts` spells
-"You are the Cinatra AI assistant.", a sentence of the chat assistant core
-skill.
+Stage 3 seeds `skillMatches` empty: over the 52 skills Markdown files of the
+pinned tree, no core text equals a whole front matter value.
 
 ## Next stage
 
+- The body of the skills Markdown: its lines, paragraphs, sentences and table
+  cells (the unit of comparison and the Markdown forms are not decided).
 - Markdown of an extension outside its top-level `skills/` folder (README,
   CHANGELOG, `docs/`), if a stage needs it.
 - The skills Markdown that core ships itself (`packages/*/skills/*/SKILL.md`)
@@ -171,8 +160,5 @@ skill.
   is not read.
 - A sentence that differs by one character (punctuation, a trailing word) is
   not a match.
-- In the skills Markdown, a core text that equals only part of a sentence, or a
-  sentence split by an inline mark the reading does not remove (`*emphasis*`,
-  `_emphasis_`, HTML), is not a match. A sentence split misses an
-  abbreviation (`e.g.`); such a sentence is still read in its line and
-  paragraph.
+- In the skills Markdown, a core text that equals only part of a front matter
+  value (one sentence of a longer description) is not a match.
