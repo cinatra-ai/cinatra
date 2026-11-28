@@ -1,4 +1,4 @@
-# Declared text core gate (cinatra#4533, stages 1 and 2)
+# Declared text core gate (cinatra#4533, stages 1, 2 and 3)
 
 An extension supplies its own user-facing text, and core renders it. Core code
 must not spell, word for word, a sentence that a pinned extension declares.
@@ -61,6 +61,28 @@ file and no test file with another extension). Declaration files (`.d.ts`,
 `.d.mts`, `.d.cts`) are not read. `node_modules/` and dot directories are not
 read.
 
+**Extension skills Markdown (stage 3).** In the same packages, every `.md`
+file under the package's top-level `skills/` folder (`isExtensionSkillPath`:
+`skills/<skill>/SKILL.md` and its `references/**/*.md`), not a test or fixture
+path. The positions read (`skillMarkdownTexts`):
+
+- Front matter: a first line `---` opens it, the next line `---` closes it. It
+  is parsed with the `yaml` package and must be a key/value mapping. Every
+  string value in it, at any depth (`name`, `description`, the strings under
+  `metadata`), is read whole and sentence by sentence. A file without a first
+  line `---` has no front matter (the `references/` form).
+- Body: every line outside a code fence, without its block marker (heading,
+  quote, list item); every paragraph (a heading or a list item starts a new
+  one); every sentence of a paragraph (split after `.`, `!` or `?`); every cell
+  of a table row (the `|---|` row is skipped). Each unit is read as written and
+  with its inline marks removed (code backticks, `**`, a link read as its
+  text). The content of a code fence is not read.
+
+The unit of comparison is therefore the line, the paragraph and the sentence:
+a core text that equals any one of them matches. A form not read yet is a
+scanner error naming the file: front matter that is never closed, does not
+parse or is not a mapping, and a code fence that is never closed.
+
 ## The comparison
 
 Both sides collapse every run of whitespace to one space and trim. A text
@@ -68,7 +90,8 @@ counts only with at least 20 characters, at least 4 words, a capital letter and
 no template syntax (`{{`, `}}`, `${`, `{%`, `%}`, `<%`, `%>`). A core text
 matches when it is equal to a counted declared text. A core text equal to a
 text of the JSON declarations is a `matches` entry; a core text equal only to a
-literal of the extension code is a `codeMatches` entry.
+literal of the extension code is a `codeMatches` entry; a core text equal only
+to a unit of the skills Markdown is a `skillMatches` entry.
 
 ## Fail closed
 
@@ -80,6 +103,7 @@ Each of these is a scanner error (exit 2), never a pass:
 - two directories that name one pinned package;
 - an unreadable manifest or directory, or a declaration file that does not parse;
 - an extension code file that is unreadable or does not parse (the error names the file);
+- a skills Markdown file that is unreadable or in a form not read yet (the error names the file);
 - a pinned tree that declares no counted text;
 - a core module that does not parse;
 - a missing or unreadable floor file.
@@ -87,8 +111,9 @@ Each of these is a scanner error (exit 2), never a pass:
 ## The floor
 
 `declared-text-core-gate.baseline.json` holds the matches, key
-`<file> :: <text>` with its count, in two sections: `matches` (the JSON
-declarations, stage 1) and `codeMatches` (the extension code, stage 2).
+`<file> :: <text>` with its count, in three sections: `matches` (the JSON
+declarations, stage 1), `codeMatches` (the extension code, stage 2) and
+`skillMatches` (the skills Markdown, stage 3).
 
 - In each section, a new key or a grown count fails.
 - A key whose count fell is stale and fails until `--write-baseline` lowers it.
@@ -103,10 +128,12 @@ declarations, stage 1) and `codeMatches` (the extension code, stage 2).
   reading. When the section is on the base, it only shrinks like `matches`, and
   a head floor that drops it fails ("the section is removed"). `matches` is
   compared with the base in every case, so a stage 1 entry can never be added
-  together with the seed.
+  together with the seed. The `skillMatches` section follows the same rule,
+  and a section already on the base is compared with it when another is
+  seeded.
 - `--write-baseline` writes a section that the floor does not hold yet from the
-  live scan (a floor without `codeMatches`), and ratchets every other section
-  down.
+  live scan (a floor without `codeMatches` or `skillMatches`), and ratchets
+  every other section down.
 
 On `main` when stage 1 was introduced, the floor is empty: no core text equals
 a text in the JSON declarations of the pinned tree. The matches that
@@ -118,9 +145,17 @@ also holds generic texts that both sides spell on their own (for example
 SVG path strings that meet the counting rule, and fragments of error texts
 that the source splits over several literals.
 
+Stage 3 seeds `skillMatches` with 1 key over the 52 skills Markdown files of
+the pinned tree: `src/lib/assistant-runtime/cinatra-assistant-config.ts` spells
+"You are the Cinatra AI assistant.", a sentence of the chat assistant core
+skill.
+
 ## Next stage
 
-- The Markdown under `skills/` of each extension.
+- Markdown of an extension outside its top-level `skills/` folder (README,
+  CHANGELOG, `docs/`), if a stage needs it.
+- The skills Markdown that core ships itself (`packages/*/skills/*/SKILL.md`)
+  as a core-side source.
 - The step "Border floors — base guard" of `gates-pnpm` in
   `.github/workflows/gates.yml` (a workflow change).
 - The admission of an advanced pin: a new match whose core file is unchanged
@@ -132,3 +167,8 @@ that the source splits over several literals.
   is not read.
 - A sentence that differs by one character (punctuation, a trailing word) is
   not a match.
+- In the skills Markdown, a core text that equals only part of a sentence, or a
+  sentence split by an inline mark the reading does not remove (`*emphasis*`,
+  `_emphasis_`, HTML), is not a match. A sentence split misses an
+  abbreviation (`e.g.`); such a sentence is still read in its line and
+  paragraph.
