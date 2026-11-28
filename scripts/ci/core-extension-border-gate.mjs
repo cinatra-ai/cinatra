@@ -961,8 +961,13 @@ export function borderWordsOf(value, words) {
 }
 
 /** `registry-word-in-core`, stage 2: a host background job name carries no border word. Read with
- *  the TypeScript parser: an exported top-level `const BACKGROUND_JOB_NAMES = { ... }` (through
- *  `as const` / `satisfies` / parentheses). Each property VALUE that is a string literal or a
+ *  the TypeScript parser: a top-level `const BACKGROUND_JOB_NAMES = { ... }` (through
+ *  `as const` / `satisfies` / parentheses) that the file exports under that name, either on the
+ *  declaration (`export const …`) or by a top-level `export { BACKGROUND_JOB_NAMES }` (also in a list
+ *  of several names). A renamed export (`export { X as BACKGROUND_JOB_NAMES }`), a re-export
+ *  (`export { BACKGROUND_JOB_NAMES } from "./x"`) and a local `export { BACKGROUND_JOB_NAMES }` with
+ *  no top-level const of that name in the file are findings `form not read yet: ...`; a top-level
+ *  const of that name that the file does not export is not the registry and is ignored. Each property VALUE that is a string literal or a
  *  no-substitution template is a job name; it is a finding when one of its sub-tokens is a border
  *  word of either list. A property of any other form (a computed or referenced value, a shorthand,
  *  a spread, a method or accessor) and an initializer that is not an object literal are findings
@@ -994,13 +999,51 @@ export function scanJobNameDeclarations({ file, text, words }) {
     prop.name && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name) || ts.isNumericLiteral(prop.name))
       ? prop.name.text
       : compact(prop.getText(sf));
+  const exportNotRead = (node, what) =>
+    push(
+      node,
+      `form not read yet: ${what}`,
+      `the gate reads ${JOB_NAMES_CONST} only where a file declares it as a top-level const and exports it under that name ` +
+        `(\`export const ${JOB_NAMES_CONST} = …\` or \`export { ${JOB_NAMES_CONST} }\`), so it cannot judge these job names`,
+    );
   let declarations = 0;
+  // The top-level exports that name the const: a local `export { BACKGROUND_JOB_NAMES }` (also in a list)
+  // exports the file's own const; a renamed export and a re-export are not read (findings).
+  const localExports = [];
+  for (const stmt of sf.statements) {
+    if (!ts.isExportDeclaration(stmt) || !stmt.exportClause) continue;
+    const from = stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier) ? stmt.moduleSpecifier.text : null;
+    if (ts.isNamespaceExport(stmt.exportClause)) {
+      if (stmt.exportClause.name.text === JOB_NAMES_CONST) {
+        declarations += 1;
+        exportNotRead(stmt.exportClause, `${JOB_NAMES_CONST} re-exported from ${JSON.stringify(from ?? compact(stmt.moduleSpecifier?.getText(sf) ?? ""))}`);
+      }
+      continue;
+    }
+    for (const el of stmt.exportClause.elements) {
+      if (el.name.text !== JOB_NAMES_CONST) continue;
+      if (stmt.moduleSpecifier) {
+        declarations += 1;
+        exportNotRead(el, `${JOB_NAMES_CONST} re-exported from ${JSON.stringify(from ?? compact(stmt.moduleSpecifier.getText(sf)))}`);
+      } else if (el.propertyName && el.propertyName.text !== JOB_NAMES_CONST) {
+        declarations += 1;
+        exportNotRead(el, `${el.propertyName.text} exported as ${JOB_NAMES_CONST}`);
+      } else {
+        localExports.push(el);
+      }
+    }
+  }
+  const exportedByList = localExports.length > 0;
+  let localConsts = 0;
   for (const stmt of sf.statements) {
     if (!ts.isVariableStatement(stmt)) continue;
-    if (!(stmt.modifiers ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
+    const exported = (stmt.modifiers ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
     if ((stmt.declarationList.flags & ts.NodeFlags.Const) === 0) continue;
     for (const decl of stmt.declarationList.declarations) {
       if (!ts.isIdentifier(decl.name) || decl.name.text !== JOB_NAMES_CONST) continue;
+      localConsts += 1;
+      // A non-exported const of this name that no `export { … }` exports is not the registry.
+      if (!exported && !exportedByList) continue;
       declarations += 1;
       const init = unwrap(decl.initializer);
       if (!init || !ts.isObjectLiteralExpression(init)) {
@@ -1023,19 +1066,40 @@ export function scanJobNameDeclarations({ file, text, words }) {
       }
     }
   }
+  // `export { BACKGROUND_JOB_NAMES }` with no top-level non-exported const of that name in this file
+  // (an imported binding passed on, a `let`): not read.
+  if (exportedByList && localConsts === 0) {
+    for (const el of localExports) {
+      declarations += 1;
+      exportNotRead(el, `${JOB_NAMES_CONST} exported but not declared in this file as a top-level const`);
+    }
+  }
   return { findings, declarations };
 }
 
 /** The border words the job name rule reads (declared by the pinned packs, joined with the bridge).
- *  An unreadable word source is a scanner error, never a pass. */
+ *  An unreadable word source is a scanner error, never a pass; so is a word source with any problem
+ *  (the loader leaves out the words of a pack whose declaration has a problem, so the list would be
+ *  incomplete). */
 export function readBorderWordsForRegistry(repoRoot) {
+  let loaded;
   try {
-    return loadBorderWords(repoRoot).words;
+    loaded = loadBorderWords(repoRoot);
   } catch (e) {
     throw new Error(
       `[core-extension-border] the border words cannot be read (${(e && e.message) || e}) — the ${REGISTRY_WORD_RULE} rule fails closed`,
     );
   }
+  const problems = loaded.problems ?? [];
+  if (problems.length) {
+    const more = problems.length > 5 ? `; and ${problems.length - 5} more` : "";
+    throw new Error(
+      `[core-extension-border] the border words are incomplete: ${problems.length} problem(s) in the word sources ` +
+        `(${problems.slice(0, 5).join("; ")}${more}) — the ${REGISTRY_WORD_RULE} rule does not run on an incomplete vocabulary ` +
+        "and fails closed; the vendor check (scripts/audit/vendor-token-core-gate.mjs) reports them in full",
+    );
+  }
+  return loaded.words;
 }
 
 const KIND_KEY_RE = /^(.*?)::(.+?) \((@[^()]+)\)(?: \(occurrence (\d+)\))?$/;

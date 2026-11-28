@@ -2088,6 +2088,76 @@ describe("core/extension border — registry-word-in-core (job names)", () => {
     ]);
   });
 
+  it("reads a top-level const exported by a separate `export { BACKGROUND_JOB_NAMES }`", () => {
+    const text = [
+      "const BACKGROUND_JOB_NAMES = {",
+      '  A: "quill-record-repair",',
+      '  B: "generic-sweep",',
+      "} as const;",
+      "export { BACKGROUND_JOB_NAMES };",
+    ].join("\n");
+    expect(jobs(text)).toEqual(["declarations 1", `${RULE} 2 quill-record-repair (quill)`]);
+  });
+
+  it("reads the const when its export is one name of a longer export list", () => {
+    const text = [
+      "const OTHER = 1;",
+      "const BACKGROUND_JOB_NAMES = {",
+      '  A: "tide-plan-sync",',
+      "};",
+      "const THIRD = 2;",
+      "export { OTHER, BACKGROUND_JOB_NAMES, THIRD };",
+    ].join("\n");
+    expect(jobs(text)).toEqual(["declarations 1", `${RULE} 3 tide-plan-sync (tide)`]);
+  });
+
+  it("a renamed export and a re-export of the name are each a form not read yet, with its line", () => {
+    expect(jobs('const NAMES = { A: "quill-a" };\nexport { NAMES as BACKGROUND_JOB_NAMES };\n')).toEqual([
+      "declarations 1",
+      `${RULE} 2 form not read yet: NAMES exported as BACKGROUND_JOB_NAMES`,
+    ]);
+    expect(jobs('export const X = 1;\nexport { X, BACKGROUND_JOB_NAMES } from "./job-names";\n')).toEqual([
+      "declarations 1",
+      `${RULE} 2 form not read yet: BACKGROUND_JOB_NAMES re-exported from "./job-names"`,
+    ]);
+    expect(jobs('import { BACKGROUND_JOB_NAMES } from "./job-names";\nexport { BACKGROUND_JOB_NAMES };\n')).toEqual([
+      "declarations 1",
+      `${RULE} 2 form not read yet: BACKGROUND_JOB_NAMES exported but not declared in this file as a top-level const`,
+    ]);
+  });
+
+  it("a top-level const of that name that is not exported is ignored, and alone it fails the check as before", () => {
+    expect(jobs('const BACKGROUND_JOB_NAMES = { A: "quill-a" };\nexport { OTHER };\nconst OTHER = 1;\n')).toEqual(["declarations 0"]);
+    const root = mkdtempSync(path.join(tmpdir(), "border-job-names-"));
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const put = (f: string, text: string) => {
+        mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+        writeFileSync(path.join(root, f), text);
+      };
+      const lock = JSON.stringify({ packages: [{ packageName: "@example-org/quill-ledger-connector" }] });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      put(
+        "packages/agents/src/synthetic-kind-table.ts",
+        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+      );
+      put("src/lib/job-names.ts", 'const BACKGROUND_JOB_NAMES = { A: "quill-record-repair" };\nexport const X = 1;\n');
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      let outcome: string;
+      try {
+        (gate as unknown as Jobs).scanRepository({ repoRoot: root, baselinePath, ports: false, registry: true, borderWords: WORDS });
+        outcome = "passed";
+      } catch (err) {
+        outcome = /no exported top-level `const BACKGROUND_JOB_NAMES/.test((err as Error).message) ? "fails closed" : (err as Error).message;
+      }
+      expect(outcome).toBe("fails closed");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   describe("the ledger of this rule", () => {
     const KEY = "src/lib/job-names.ts::quill-record-repair (quill)";
     const e = (key: string) => ({ rule: RULE, key, reason: "a standing job name recorded in a fixture ledger" });
@@ -2165,6 +2235,36 @@ describe("core/extension border — registry-word-in-core (job names)", () => {
         expect(unreadable.length === 1 && /the border words cannot be read/.test(unreadable[0]) ? "fails closed" : unreadable).toBe("fails closed");
       } finally {
         rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it("a word source with a problem is a scanner error; the word-carrying job name is not passed in silence", () => {
+      const sdk = ["packages/sdk-extensions/src/border-words.ts", "packages/sdk-extensions/src/host-context.ts"];
+      const pack = (borderWords: unknown) =>
+        JSON.stringify({ name: "@example-org/quill-ledger-connector", cinatra: { kind: "connector", borderWords } });
+      const files = (borderWords: unknown): Record<string, string> => ({
+        ...Object.fromEntries(sdk.map((f) => [f, readFileSync(path.join(REPO_ROOT, f), "utf8")])),
+        "scripts/audit/border-words-bridge.json": JSON.stringify({ vendor: [], domain: [], packages: [] }),
+        "extensions/example-org/quill-ledger-connector/package.json": pack(borderWords),
+        "src/lib/job-names.ts": 'export const BACKGROUND_JOB_NAMES = {\n  A: "quill-record-repair",\n} as const;\n',
+      });
+      // Control: the same tree with a valid declaration reads the word and reports the job name.
+      const good = tree(files({ vendor: ["quill"], domain: [] }));
+      try {
+        expect(run(good, [])).toEqual([`violation src/lib/job-names.ts:2 quill-record-repair (quill)`]);
+      } finally {
+        rmSync(good, { recursive: true, force: true });
+      }
+      // A forbidden `reason` next to a word: the loader leaves the pack's words out and returns a problem.
+      const bad = tree(files({ vendor: ["quill"], domain: [], reason: "a reason no word-declaring pack may give" }));
+      try {
+        const out = run(bad, []);
+        expect(out.length).toBe(1);
+        expect(out[0]).toMatch(/^threw: \[core-extension-border\] the border words are incomplete: 1 problem\(s\)/);
+        expect(out[0]).toContain("@example-org/quill-ledger-connector: cinatra.borderWords.reason is only for a pack that declares no word");
+        expect(out[0]).toContain("vendor-token-core-gate.mjs) reports them in full");
+      } finally {
+        rmSync(bad, { recursive: true, force: true });
       }
     });
 

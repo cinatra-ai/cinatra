@@ -187,10 +187,13 @@ The words are the border words of core's word-reading checks: the words the pinn
 `scripts/audit/lib/border-words.mjs` reads them (`loadBorderWords`). The rule types no word, no pack
 and no job.
 
-Stage 2 reads one position. The product's job names are the values of ONE exported top-level
-`const BACKGROUND_JOB_NAMES = { ... }`, the identifier the job registry, the dispatcher and the
-enqueue sites import; the rule finds the module by that declaration, not by a file path. The
-declaration is read with the TypeScript parser, through `as const`, `satisfies` and parentheses.
+Stage 2 reads one position. The product's job names are the values of ONE top-level
+`const BACKGROUND_JOB_NAMES = { ... }` that its file exports under that name, the identifier the
+job registry, the dispatcher and the enqueue sites import; the rule finds the module by that
+declaration, not by a file path. The const is exported either on the declaration
+(`export const BACKGROUND_JOB_NAMES = …`) or by a top-level `export { BACKGROUND_JOB_NAMES }` of
+the same file (also as one name of a longer list). A top-level const of that name that the file
+does not export is not the registry and is ignored. The declaration is read with the TypeScript parser, through `as const`, `satisfies` and parentheses.
 Each property value that is a string literal or a template without a substitution is a job name.
 It is split into sub-tokens with the vendor check's tokenizer (`subTokens` in
 `scripts/audit/vendor-token-core-gate.mjs`: kebab-case, snake_case and camel case), and it is a
@@ -202,10 +205,20 @@ new entry and the gate fails on a stale one, as for every rule.
 
 Nothing passes unread. A property value of any other form (a reference to a constant, a template
 with a substitution, a spread, a shorthand property, a method or an accessor) is a finding
-`form not read yet: <property>`, and so is an initializer that is not an object literal. A product
+`form not read yet: <property>`, and so is an initializer that is not an object literal. An export
+of the name that the rule does not read is a finding `form not read yet` with its file and line: a
+renamed export (`export { X as BACKGROUND_JOB_NAMES }`, detail `X exported as
+BACKGROUND_JOB_NAMES`), a re-export from another module (`export { BACKGROUND_JOB_NAMES } from
+"./x"`, detail `BACKGROUND_JOB_NAMES re-exported from "./x"`), and a local
+`export { BACKGROUND_JOB_NAMES }` in a file that declares no top-level const of that name. Such a
+finding counts as a declaration, so the tree does not fail as one without the const. A product
 tree without the declaration fails the check, a declaring file that does not parse fails it with
 its name, and border words that cannot be read (no extension tree, a pinned pack missing from it,
-an unreadable bridge or SDK constant) fail it as a scanner error.
+an unreadable bridge or SDK constant) fail it as a scanner error. So does a word source with any
+problem (for example a pack declaration that `borderWordsIssues` refuses): the loader leaves out
+the words of such a pack, and the rule does not run on an incomplete vocabulary. The error names the
+first problems (up to five); the vendor check (`scripts/audit/vendor-token-core-gate.mjs`) reports
+them in full. A scanner error is a thrown error of the check: it prints the message and exits 1.
 
 Not read in this stage (next stages, tracked in the issue): a job name declared anywhere else than
 that const (on the day the stage landed the registry `BACKGROUND_JOB_REGISTRY` keys every handler by
