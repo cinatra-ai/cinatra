@@ -591,7 +591,7 @@ export function packFiles(dir, sha, label) {
 }
 
 /** A regular file of the pinned commit, parsed as JSON. */
-function readPinnedJson(dir, sha, entry, label) {
+export function readPinnedJson(dir, sha, entry, label) {
   if (!entry || !BLOB_MODES.has(entry.mode)) throw new ScannerError(`${label} is ${entry ? `not a regular file (mode ${entry.mode})` : "missing"} at the pinned commit ${sha}`);
   const text = gitIn(dir, ["cat-file", "blob", `${sha}:${entry.rel}`], `cannot read ${label} at the pinned commit ${sha}`);
   return attempt(() => JSON.parse(text), fail(`${label} at the pinned commit is not JSON`));
