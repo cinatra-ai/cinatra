@@ -135,6 +135,40 @@
 // shrink-only against VENDOR_TOKEN_BASE, never removed, seeded once when the
 // base baseline has no `sdkSubpaths` property.
 //
+// THE SDK'S INTERFACE AND CLASS MEMBER NAMES (cinatra#4875, stage 3, class
+// `sdk-member-with-extension-word`). A pack spells the members of a contract
+// it implements or reads, so a member named for one extension's vendor or
+// domain is the same crossing as an exported name. (Stage 3 was to read the
+// declared names of default exports; a reading of 2026-11-28 found none of the
+// 1258 top-level exports of the two SDK packages is a default export, so this
+// stage reads the member names instead.) For every top-level export stage 1
+// reads (same entries, same program, same resolution, the export named
+// `default` and `export =` still not read), every INTERFACE or CLASS
+// declaration of the symbol it resolves to is read, all declarations of a
+// merged interface included; a declaration in a file under node_modules is not
+// (a re-exported third-party type is no core name). Of each declaration only
+// the members written in its body are read, and only the forms the SDK uses:
+// in an interface a property signature or a method signature, in a class a
+// property declaration or a constructor (no name of its own); the member name
+// must be a plain identifier. Every other member form (a call, construct or
+// index signature, a class method, accessor or static block, a constructor
+// parameter property) and every other name form (a string, numeric, computed
+// or `#private` name) is a scanner error "member form not read yet" naming
+// the entry specifier, the export and the member (exit 2). The member name
+// alone is split and matched as a name above (the export's own name is stage
+// 1's). Today's findings are recorded in the baseline's `sdkMembers`
+// (`<specifier> :: <export>.<member> :: <word>`, a reason each), with the same
+// list logic as `sdkNames` (checkRecordedSection): new fails, stale fails, no
+// reason fails, shrink-only against VENDOR_TOKEN_BASE, never removed, seeded
+// once when the base baseline has no `sdkMembers` property.
+// Stated limits of stage 3 (not read; a change has to do something unusual to
+// use them): inherited members (an interface's `extends` base is read only
+// when it is itself an exported interface or class), members of an object
+// type written in a type alias (`export type X = { ... }`), of an enum, of an
+// exported const object or class expression, of a namespace, nested object
+// type members (`a: { zorbId: string }`), parameter names, and type parameter
+// names.
+//
 // Usage:
 //   node scripts/audit/vendor-token-core-gate.mjs                  # --check (default)
 //   node scripts/audit/vendor-token-core-gate.mjs --write-baseline # ratchet the floor down
@@ -563,18 +597,17 @@ const exportsOnlyDefault = (ts, stmt) =>
   stmt.exportClause.elements.every((el) => el.name.text === "default");
 
 /**
- * The SDK's top-level exported names that carry a border word:
- * `{ "<entry specifier> :: <name>": [words] }`, keyed by the exported name a
- * pack imports (a namespace export by its own name, its members not read; the
- * export named `default` and an `export =` contribute no name; an ambient
- * module a non-module target declares is keyed by its module name). The program uses the root tsconfig.json's compiler options.
- * Throws SdkNamesError when the tsconfig, an entry, an `export ... from` module or an
- * exported name does not resolve.
+ * Visit every top-level export a pack can import from the SDK packages:
+ * `visit({ ts, specifier, sym, target })` once per entry specifier and
+ * exported symbol, `sym` the export (its `name` is the name a pack imports)
+ * and `target` the declaration it resolves to (an alias resolved). The export
+ * named `default` and an `export =` are not visited. The program uses the root
+ * tsconfig.json's compiler options. Throws SdkNamesError when the tsconfig, an
+ * entry, an `export ... from` module or an exported name does not resolve.
+ * Shared by stage 1 (the names) and stage 3 (the members).
  */
-export function scanSdkExportNames(repoRoot = REPO_ROOT, words = [], { packages = SDK_PACKAGE_DIRS } = {}) {
+function walkSdkExports(repoRoot, packages, visit) {
   const ts = loadTypeScript();
-  const wordSet = new Set(words);
-  const found = {};
   let options;
   for (const pkgDir of packages) {
     options ??= repoCompilerOptions(ts, repoRoot);
@@ -626,8 +659,7 @@ export function scanSdkExportNames(repoRoot = REPO_ROOT, words = [], { packages 
           if (!target?.declarations?.length) {
             throw new SdkNamesError(`${specifier}: the exported name "${sym.name}" does not resolve`);
           }
-          const hits = nameWordHits(sym.name, wordSet);
-          if (hits.length) found[`${specifier} :: ${sym.name}`] = hits;
+          visit({ ts, specifier, sym, target });
         }
       };
       const sf = program.getSourceFile(entry.file);
@@ -646,6 +678,94 @@ export function scanSdkExportNames(repoRoot = REPO_ROOT, words = [], { packages 
       }
     }
   }
+}
+
+/**
+ * The SDK's top-level exported names that carry a border word:
+ * `{ "<entry specifier> :: <name>": [words] }`, keyed by the exported name a
+ * pack imports (a namespace export by its own name, its members not read; the
+ * export named `default` and an `export =` contribute no name; an ambient
+ * module a non-module target declares is keyed by its module name). The program uses the root tsconfig.json's compiler options.
+ * Throws SdkNamesError when the tsconfig, an entry, an `export ... from` module or an
+ * exported name does not resolve.
+ */
+export function scanSdkExportNames(repoRoot = REPO_ROOT, words = [], { packages = SDK_PACKAGE_DIRS } = {}) {
+  const wordSet = new Set(words);
+  const found = {};
+  walkSdkExports(repoRoot, packages, ({ specifier, sym }) => {
+    const hits = nameWordHits(sym.name, wordSet);
+    if (hits.length) found[`${specifier} :: ${sym.name}`] = hits;
+  });
+  return sortKeys(found);
+}
+
+// ---------------------------------------------------------------------------
+// The SDK's interface and class member names (cinatra#4875, stage 3) — see
+// THE SDK'S INTERFACE AND CLASS MEMBER NAMES above.
+// ---------------------------------------------------------------------------
+
+export const SDK_MEMBER_CLASS = "sdk-member-with-extension-word";
+
+/**
+ * The names of the members declared in the body of one exported interface or
+ * class declaration. Only the member forms the SDK uses are read: in an
+ * interface a property signature or a method signature, in a class a property
+ * declaration or a constructor (it has no name; a constructor parameter
+ * property is not read yet); a member name must be a plain identifier. Any
+ * other member form or name form throws SdkNamesError "member form not read
+ * yet", naming the entry specifier, the export and the member.
+ */
+function declaredMemberNames(ts, decl, specifier, exportName) {
+  const notRead = (member, why) =>
+    new SdkNamesError(`member form not read yet: ${specifier} :: ${exportName} (${member}): ${why}`);
+  const names = [];
+  for (const member of decl.members) {
+    const label = member.name ? member.name.getText() : ts.SyntaxKind[member.kind];
+    if (ts.isConstructorDeclaration(member)) {
+      if (!ts.isClassDeclaration(decl)) throw notRead(label, `a ${ts.SyntaxKind[member.kind]} in an interface`);
+      const prop = member.parameters.find((p) => ts.isParameterPropertyDeclaration(p, member));
+      if (prop) throw notRead(prop.name.getText(), "a constructor parameter property");
+      continue;
+    }
+    const readable = ts.isInterfaceDeclaration(decl)
+      ? ts.isPropertySignature(member) || ts.isMethodSignature(member)
+      : ts.isPropertyDeclaration(member);
+    if (!readable) throw notRead(label, `a ${ts.SyntaxKind[member.kind]}`);
+    // `accessor x = 1` parses as a PropertyDeclaration; it is an accessor, a form not read.
+    if (member.modifiers?.some((m) => m.kind === ts.SyntaxKind.AccessorKeyword)) throw notRead(label, "an auto-accessor");
+    if (!ts.isIdentifier(member.name)) throw notRead(label, `a member name of the form ${ts.SyntaxKind[member.name.kind]}`);
+    names.push(member.name.text);
+  }
+  return names;
+}
+
+/**
+ * The member names of the SDK's exported interfaces and classes that carry a
+ * border word: `{ "<entry specifier> :: <export>.<member>": [words] }`, the
+ * export by the name a pack imports. For every top-level export stage 1 reads
+ * (walkSdkExports), every interface or class declaration of the symbol it
+ * resolves to is read (all declarations of a merged interface), except a
+ * declaration in a file under node_modules (a third-party type re-exported is
+ * no core name). Only the members declared in the body are read
+ * (declaredMemberNames); inherited members are not. The member name alone is
+ * split and matched (nameWordHits); the export's own name is stage 1's.
+ * Throws SdkNamesError on a scanner error of stage 1 or a member form not read.
+ */
+export function scanSdkMemberNames(repoRoot = REPO_ROOT, words = [], { packages = SDK_PACKAGE_DIRS } = {}) {
+  const wordSet = new Set(words);
+  const found = {};
+  walkSdkExports(repoRoot, packages, ({ ts, specifier, sym, target }) => {
+    for (const decl of target.declarations) {
+      if (!ts.isInterfaceDeclaration(decl) && !ts.isClassDeclaration(decl)) continue;
+      if (decl.getSourceFile().fileName.includes("/node_modules/")) continue;
+      for (const member of declaredMemberNames(ts, decl, specifier, sym.name)) {
+        const hits = nameWordHits(member, wordSet);
+        if (!hits.length) continue;
+        const key = `${specifier} :: ${sym.name}.${member}`;
+        found[key] = [...new Set([...(found[key] ?? []), ...hits])].sort();
+      }
+    }
+  });
   return sortKeys(found);
 }
 
@@ -677,9 +797,10 @@ export function readSdkNamesFloor(doc) {
  * an entry without a reason fails; the section only shrinks against
  * VENDOR_TOKEN_BASE, is never removed, and is seeded once, when the base list
  * has no such property. `what` is the finding's sentence, `gone` says what a
- * stale entry means. Returns `{ ok, lines, found, guardLines }`.
+ * stale entry means; `className` names the class in the finding line
+ * (default SDK_NAME_CLASS). Returns `{ ok, lines, found, guardLines }`.
  */
-export function checkRecordedSection(repoRoot, { section, found, what, gone, env = process.env }) {
+export function checkRecordedSection(repoRoot, { section, found, what, gone, env = process.env, className = SDK_NAME_CLASS }) {
   let floor;
   try {
     floor = readSectionFloor(JSON.parse(readFileSync(join(repoRoot, BASELINE_REL), "utf8")), section);
@@ -693,7 +814,7 @@ export function checkRecordedSection(repoRoot, { section, found, what, gone, env
     .filter(([, ws]) => ws.length);
   if (added.length) {
     lines.push(
-      `[vendor-token-core-gate] FAIL — ${added.length} ${SDK_NAME_CLASS}: ${what}:`,
+      `[vendor-token-core-gate] FAIL — ${added.length} ${className}: ${what}:`,
       ...added.map(([k, ws]) => `  + ${k} (${ws.join(", ")})`),
     );
   }
@@ -819,6 +940,27 @@ export function checkSdkSubpaths(repoRoot = REPO_ROOT, { words, env = process.en
   });
 }
 
+/**
+ * Stage 3, class `sdk-member-with-extension-word`: the member names of the
+ * exported interfaces and classes (scanSdkMemberNames) against the
+ * `sdkMembers` section (`<specifier> :: <export>.<member> :: <word>`), with the
+ * same list logic as `sdkNames` (checkRecordedSection). Throws SdkNamesError /
+ * BorderWordsError on a scanner error.
+ */
+export function checkSdkMembers(repoRoot = REPO_ROOT, { words, env = process.env, packages = SDK_PACKAGE_DIRS } = {}) {
+  const found = scanSdkMemberNames(repoRoot, allBorderWords(repoRoot, words), { packages });
+  return checkRecordedSection(repoRoot, {
+    section: "sdkMembers",
+    className: SDK_MEMBER_CLASS,
+    found,
+    env,
+    what:
+      "a member of an SDK interface or class a pack can import is named with a word an extension declares " +
+      "(name the member for what it does, or move the contract into the extension that owns the word; cinatra#4875)",
+    gone: "the member is gone or no longer carries that border word",
+  });
+}
+
 function writeBaselineFile(occurrences) {
   const total = Object.values(occurrences).reduce((a, b) => a + b, 0);
   // The `sdkNames` and `sdkSubpaths` records (cinatra#4875) carry a reason per
@@ -841,6 +983,8 @@ function writeBaselineFile(occurrences) {
         ...(committed.sdkNames !== undefined ? { sdkNames: committed.sdkNames } : {}),
         ...(committed.sdkSubpathsNote !== undefined ? { sdkSubpathsNote: committed.sdkSubpathsNote } : {}),
         ...(committed.sdkSubpaths !== undefined ? { sdkSubpaths: committed.sdkSubpaths } : {}),
+        ...(committed.sdkMembersNote !== undefined ? { sdkMembersNote: committed.sdkMembersNote } : {}),
+        ...(committed.sdkMembers !== undefined ? { sdkMembers: committed.sdkMembers } : {}),
       },
       null,
       2,
@@ -1011,11 +1155,13 @@ function main() {
     process.exit(1);
   }
 
-  // The SDK's exported names and subpath names (cinatra#4875): both word lists.
+  // The SDK's exported names, subpath names and interface/class member names
+  // (cinatra#4875): both word lists.
   let sdk;
   let subpaths;
+  let members;
+  const all = [...words.words.vendor, ...words.words.domain];
   try {
-    const all = [...words.words.vendor, ...words.words.domain];
     sdk = checkSdkNames(REPO_ROOT, { words: all });
     subpaths = checkSdkSubpaths(REPO_ROOT, { words: all });
   } catch (err) {
@@ -1023,14 +1169,22 @@ function main() {
     console.error(`[vendor-token-core-gate] scanner error (${SDK_NAME_CLASS}): ${why}`);
     process.exit(2);
   }
-  if (!sdk.ok || !subpaths.ok) {
-    [...sdk.lines, ...subpaths.lines].forEach((l) => console.error(l));
+  try {
+    members = checkSdkMembers(REPO_ROOT, { words: all });
+  } catch (err) {
+    const why = err instanceof SdkNamesError ? err.message : err?.stack ?? String(err);
+    console.error(`[vendor-token-core-gate] scanner error (${SDK_MEMBER_CLASS}): ${why}`);
+    process.exit(2);
+  }
+  if (!sdk.ok || !subpaths.ok || !members.ok) {
+    [...sdk.lines, ...subpaths.lines, ...members.lines].forEach((l) => console.error(l));
     process.exit(1);
   }
-  [...new Set([...sdk.guardLines, ...subpaths.guardLines])].forEach((l) => console.log(l));
+  [...new Set([...sdk.guardLines, ...subpaths.guardLines, ...members.guardLines])].forEach((l) => console.log(l));
   console.log(
-    `[vendor-token-core-gate] OK — ${Object.keys(sdk.found).length} recorded ${SDK_NAME_CLASS} name(s) and ` +
-      `${Object.keys(subpaths.found).length} recorded subpath name(s) in ${SDK_PACKAGE_DIRS.join(", ")}; 0 new.`,
+    `[vendor-token-core-gate] OK — ${Object.keys(sdk.found).length} recorded ${SDK_NAME_CLASS} name(s), ` +
+      `${Object.keys(subpaths.found).length} recorded subpath name(s) and ` +
+      `${Object.keys(members.found).length} recorded ${SDK_MEMBER_CLASS} name(s) in ${SDK_PACKAGE_DIRS.join(", ")}; 0 new.`,
   );
 
   console.log(
