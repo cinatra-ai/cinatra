@@ -2681,7 +2681,7 @@ describe("core/extension border — pack-slug-in-core-json", () => {
 
   it("names a JSON file of core's own by its name: no test, spec or fixture file", () => {
     const accept = (gate as unknown as { isProductJsonFile?: (n: string) => boolean }).isProductJsonFile;
-    const names = ["package.json", "tsconfig.json", "x.schema.json", "x.test.json", "x.spec.json", "x.fixture.json", "x.stories.json", "fixtures.json", "conformance-fixtures.json", "testing.json", "x.ts"];
+    const names = ["package.json", "tsconfig.json", "x.schema.json", "x.test.json", "x.spec.json", "x.fixture.json", "x.stories.json", "fixtures.json", "conformance-fixtures.json", "testing.json", "vitest.aliases.json", "vite.config.json", "x.ts"];
     expect(accept ? names.filter((n) => accept(n)) : ["not a function"]).toEqual(["package.json", "tsconfig.json", "x.schema.json"]);
   });
 

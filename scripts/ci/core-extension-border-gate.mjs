@@ -134,11 +134,17 @@ export const GENERATED_PATHS = new Set(["src/lib/generated", "src/lib/authz/__ge
  *  suite renders. They are fixtures, out of the scan like every fixture, skipped by exact path. */
 export const FIXTURE_PATHS = new Set(["src/app/design-fixtures"]);
 
+/** The file names no reading takes, whatever the extension: tests, specs, fixtures, stories and
+ *  the test runner's own configuration. One predicate, so a reading added later cannot lack one. */
+export function isTestOrToolingName(name) {
+  if (/\.(test|spec)\./.test(name)) return true;
+  if (/\.fixture\./.test(name) || /\.stories\./.test(name)) return true;
+  return /^vitest\./.test(name) || /^vite\.config\./.test(name);
+}
+
 export function isProductFile(name) {
-  if (/\.(test|spec)\./.test(name)) return false;
-  if (/\.fixture\./.test(name) || /\.stories\./.test(name)) return false;
+  if (isTestOrToolingName(name)) return false;
   if (name.endsWith(".d.ts")) return false;
-  if (/^vitest\./.test(name) || /^vite\.config\./.test(name)) return false;
   const dot = name.lastIndexOf(".");
   return dot >= 0 && SOURCE_EXTENSIONS.has(name.slice(dot));
 }
@@ -148,7 +154,7 @@ export function isProductFile(name) {
  *  FIXTURE_OR_TEST_HELPER_MODULE_RE). */
 export function isProductJsonFile(name) {
   if (!name.endsWith(".json")) return false;
-  if (/\.(test|spec)\./.test(name) || /\.fixture\./.test(name) || /\.stories\./.test(name)) return false;
+  if (isTestOrToolingName(name)) return false;
   // The fixture and test helper names the leaf rules leave out (FIXTURE_OR_TEST_HELPER_MODULE_RE), as JSON.
   if (/^(?:fixtures|conformance-fixtures|testing)\.json$/.test(name)) return false;
   return true;
