@@ -951,6 +951,49 @@ What it cannot see: a tool used but not declared in `cinatra.consumes`
 (cinatra#4894); a tool core registers on behalf of a pack (above); the owner of a tool the inventory has no row for (until
 cinatra#4895); a pack outside both extension locks.
 
+### A core tool named for a domain (cinatra#4876, stages 1 and 2)
+
+The same gate has a second class, `core-domain-primitive-consumed`: a pinned
+pack names no core tool whose name carries a word an extension declares. The
+pack may not name it in its manifest's `cinatra.consumes` and may not name it in
+its flow. The issue stays open for its further stages.
+
+What the check reads, per pinned pack:
+
+- **Manifest:** `package.json` `cinatra.consumes[].primitive`, the entries the
+  tool-owner rule above reads.
+- **Flow:** `cinatra/oas.json`, two JSON positions only, by a plain walk of the
+  parsed file: `data.tool` of any object (a non-empty string), and the
+  non-empty string entries of `metadata.cinatra.tools` (a list) of any object.
+  No other key, no other file of the pack and no code.
+
+For each tool name, the check finds the tool in the authorization inventory
+(`src/lib/authz/__generated__/inventory.json`). It is a finding when the
+inventory attributes the tool to core (a file outside `extensions/`) and the
+name, split by the vendor check's `subTokens`, carries a border word of
+`scripts/audit/lib/border-words.mjs` as a whole token. The item is
+`consumer :: tool`. A tool named in several positions is one item, and its
+reason names each position.
+
+Not judged: a tool that a pack owns; a tool without an inventory row (the
+"owner not recorded" line above); a value at these positions that is not a
+string. A flow file that exists and does not parse is a scanner error, and so
+is an unreadable word source. A pack without `cinatra/oas.json` names no flow
+tools.
+
+The class is listed in `extension-produces-deps-gate.baseline.json` as
+`{ consumer: { tool: reason } }`, and it is checked and compared with the base
+like `undeclaredToolOwnerDeps`: a new or stale entry fails, an entry needs a
+reason, and the list may only shrink. The class is new on main, so the
+introducing change seeds it once. Six pairs on main are recorded, each with a
+reason.
+
+Next stage (not read here): the words of the owning file's path; the
+passthrough road's rows as a separate reading; tools reached only through a
+passthrough address (a template in `data.tool`, the inner name of an
+extension-tool step); tools a pack registers only in `register(ctx)`
+(cinatra#4895).
+
 ## Agent extensions ship no program code (cinatra#4885)
 
 **Limits, first.** The check RECORDS ITEMS; it does not judge what a file does. A
@@ -1011,7 +1054,7 @@ connector, artifact or skill pack that adds a flow is judged as an agent; its
 program files are recorded like an agent's (the list records them; the
 connector's code is not judged here).
 
-**The nine classes**, each a set of items that may only shrink (class 9 by number, not as a set):
+**The ten classes**, each a set of items that may only shrink (class 9 by number, not as a set):
 
 1. `nonContentFiles` (per pack) — every entry of the pinned commit's tree,
    EXCEPT content by this closed rule (the constant `CONTENT`): a file whose
@@ -1199,6 +1242,32 @@ connector's code is not judged here).
    (2,205 lines) and 12 files under `src/` (2,102 lines, 3 of them under
    `src/__tests__/fixtures/`). A list may omit the class as it may omit class
    5 (`LATER_CLASSES`).
+10. `primitiveCopies` (per pack, cinatra#4532) — an agent, a skill or a
+   workflow tracks no file under `src/components/ui/`, the folder where a pack
+   keeps its own copies of the product's design primitives. It is judged for the
+   same packs as class 5. **What is read:** the file list of the pinned commit
+   of each such pack, as the other classes list it (`git ls-tree -r` at the
+   lock's commit); never the working tree. **Position:** a path whose first
+   three segments inside the pack are exactly `src`, `components`, `ui`, with
+   something below them (`isPrimitiveCopyPath`). The spelling is exact, case
+   included. Any file kind and any depth. **Left out:** a test file by
+   `isTestFile` (a base name `*.test.<ext>` or `*.spec.<ext>`); no folder name
+   decides. Item: the path inside the pack, one item per path. A pinned pack
+   whose file list cannot be read is a scanner error. **Overlap:** a `.tsx` or
+   `.jsx` file there is also an item of class 8, and for an agent also of class
+   1 and, under `src/`, of class 9; a file of a content kind (`.json`, `.svg`)
+   is an item of this class only. Each class is recorded and shrunk on its own.
+   Not read: the manifest `files` list, `.npmignore`, the contents of any file,
+   and packs of another kind (connector, artifact). Stated limits: a tracked
+   file that is not published is counted too; only the pack root's
+   `src/components/ui/` is read; an entry that is itself named
+   `src/components/ui` (a link or a gitlink) has nothing below it in the tree
+   and is not counted. Next stage (not read here): primitive copies kept under
+   another folder name; React and UI imports read with the parser; the
+   connector and artifact reach rules; an artifact display declared outside an
+   artifact package; a setup surface declared outside a connector. On the day
+   it landed: 2 items in 1 agent package. A list may omit the class as it may
+   omit class 5 (`LATER_CLASSES`).
 
 **The recorded list** (`agent-extension-code-gate.baseline.json`) holds per
 class `key -> { count, items }`. The ITEMS are compared, as a multiset:
@@ -1214,7 +1283,7 @@ it. `count` is the number of items, kept as information (a list whose
 `count` differs from its items is malformed). That writer refuses a missing
 or malformed list and any item the list does not hold; `--seed` writes the
 first list only when none exists. A class added after the list was seeded
-(`LATER_CLASSES`: `uiDependencies`, `rendererComponents`, `hitlDeclarations`, `jsxFiles`, `nonContentFileLines`) may be absent from a list, which then
+(`LATER_CLASSES`: `uiDependencies`, `rendererComponents`, `hitlDeclarations`, `jsxFiles`, `nonContentFileLines`, `primitiveCopies`) may be absent from a list, which then
 holds none of its items; a base list that does not carry such a class seeds
 it once, in the change that adds the class, and a head list that drops it
 after it reached the base fails as a removed class. The list is compared with its copy on the
@@ -1264,6 +1333,7 @@ for its floor:
 | `vendor-token-core-gate.mjs` (`sdk-name-with-extension-word` only) | `sdkNames` in `vendor-token-core-gate.baseline.json` | a new (entry specifier, name, word) entry, whatever changed, or the `sdkNames` section removed; only a base without `sdkNames` is the one-time seed | `VENDOR_TOKEN_BASE` (set by the workflow) |
 | `vendor-token-core-gate.mjs` (`sdk-name-with-extension-word`, subpath names) | `sdkSubpaths` in `vendor-token-core-gate.baseline.json` | a new (package, subpath, word) entry, whatever changed, or the `sdkSubpaths` section removed; only a base without `sdkSubpaths` is the one-time seed | `VENDOR_TOKEN_BASE` (set by the workflow) |
 | `extension-produces-deps-gate.mjs` (tool-owner class only) | `extension-produces-deps-gate.baseline.json` | a new (consumer, tool) entry in a class the base holds; a class absent from the base is the one-time seed | `EXTENSION_PRODUCES_DEPS_BASE` (set by the workflow) |
+| `extension-produces-deps-gate.mjs` (`core-domain-primitive-consumed` class) | `extension-produces-deps-gate.baseline.json` | a new (consumer, tool) entry in a class the base holds; a class absent from the base is the one-time seed | `EXTENSION_PRODUCES_DEPS_BASE` (set by the workflow) |
 
 The rules the helper holds for every gate:
 
