@@ -164,10 +164,45 @@
 // Stated limits of stage 3 (not read; a change has to do something unusual to
 // use them): inherited members (an interface's `extends` base is read only
 // when it is itself an exported interface or class), members of an object
-// type written in a type alias (`export type X = { ... }`), of an enum, of an
+// type written in a type alias (`export type X = { ... }`; stage 4 below reads
+// a directly literal one), of an enum, of an
 // exported const object or class expression, of a namespace, nested object
 // type members (`a: { zorbId: string }`), parameter names, and type parameter
 // names.
+//
+// THE SDK'S TYPE-ALIAS OBJECT MEMBER NAMES (cinatra#4875, stage 4, class
+// `sdk-type-member-with-extension-word`). A pack spells the members of an
+// object type it implements or reads, whether the SDK writes it as an
+// interface or as `export type X = { ... }`. For every top-level export stage
+// 1 reads (same entries, same program, same resolution), every TYPE ALIAS
+// declaration of the symbol it resolves to is read when its type node is,
+// directly, an object type literal; a declaration under node_modules is not.
+// Of the literal only its own members are read: a property signature or a
+// method signature whose name is a plain identifier, a string literal (read
+// by its text) or a computed name whose expression the type checker gives a
+// string literal type (read by that value: `[EMAIL_SEND_CAPABILITY]: X` is the
+// key `email-send` a pack writes; the real SDK keys its capability map this
+// way); an index signature has no member name and is skipped. Every other
+// member form (a call or construct signature, a get or set accessor
+// signature) and name form (a numeric literal, a computed name of no string
+// literal type) is a scanner error "member form not read yet" naming the entry
+// specifier, the export and the member (exit 2). The member name alone is
+// split and matched as a name above. Today's findings are recorded in the
+// baseline's own section `sdkTypeMembers` (`<specifier> :: <export>.<member>
+// :: <word>`, a reason each), with the same list logic as `sdkNames`
+// (checkRecordedSection): new fails, stale fails, no reason fails, shrink-only
+// against VENDOR_TOKEN_BASE, never removed, seeded once when the base baseline
+// has no `sdkTypeMembers` property.
+// Next stage (not read by stage 4; such an alias passes untouched, it is no
+// error): an alias whose type is not directly an object type literal (a union,
+// an intersection, a mapped, conditional, indexed-access, function, array or
+// tuple type, a type reference with or without type arguments, a
+// parenthesized literal, a keyword type), object type literals nested inside a
+// member's type or inside another type, and the parameter names of an index
+// signature or a method signature.
+// Stated limit: a change that wants to evade this stage can write the same
+// object type in one of the shapes above (for example `{ ... } & {}`); that is
+// deliberate evasion, not an ordinary change, and does not block.
 //
 // Usage:
 //   node scripts/audit/vendor-token-core-gate.mjs                  # --check (default)
@@ -659,7 +694,7 @@ function walkSdkExports(repoRoot, packages, visit) {
           if (!target?.declarations?.length) {
             throw new SdkNamesError(`${specifier}: the exported name "${sym.name}" does not resolve`);
           }
-          visit({ ts, specifier, sym, target });
+          visit({ ts, checker, specifier, sym, target });
         }
       };
       const sf = program.getSourceFile(entry.file);
@@ -759,6 +794,82 @@ export function scanSdkMemberNames(repoRoot = REPO_ROOT, words = [], { packages 
       if (!ts.isInterfaceDeclaration(decl) && !ts.isClassDeclaration(decl)) continue;
       if (decl.getSourceFile().fileName.includes("/node_modules/")) continue;
       for (const member of declaredMemberNames(ts, decl, specifier, sym.name)) {
+        const hits = nameWordHits(member, wordSet);
+        if (!hits.length) continue;
+        const key = `${specifier} :: ${sym.name}.${member}`;
+        found[key] = [...new Set([...(found[key] ?? []), ...hits])].sort();
+      }
+    }
+  });
+  return sortKeys(found);
+}
+
+// ---------------------------------------------------------------------------
+// The SDK's type-alias object member names (cinatra#4875, stage 4) — see
+// THE SDK'S TYPE-ALIAS OBJECT MEMBER NAMES above.
+// ---------------------------------------------------------------------------
+
+export const SDK_TYPE_MEMBER_CLASS = "sdk-type-member-with-extension-word";
+
+/**
+ * The names of the members of one object type literal (the type of an exported
+ * type alias). Read: a property signature or a method signature whose name is
+ * a plain identifier, a string literal (its text), or a computed name whose
+ * expression the type checker gives a string literal type (its value: the key
+ * a pack writes, e.g. a capability id constant); an index signature has no
+ * member name and is skipped (its parameter name is a parameter name, not
+ * read). Any other member form (a call or construct signature, a get or set
+ * accessor signature) or name form (a numeric literal, a computed name that is
+ * no string literal type) throws SdkNamesError "member form not read yet".
+ */
+function typeLiteralMemberNames(ts, checker, literal, specifier, exportName) {
+  const notRead = (member, why) =>
+    new SdkNamesError(`member form not read yet: ${specifier} :: ${exportName} (${member}): ${why}`);
+  const names = [];
+  for (const member of literal.members) {
+    if (ts.isIndexSignatureDeclaration(member)) continue;
+    const label = member.name ? member.name.getText() : ts.SyntaxKind[member.kind];
+    if (!ts.isPropertySignature(member) && !ts.isMethodSignature(member)) throw notRead(label, `a ${ts.SyntaxKind[member.kind]}`);
+    const name = member.name;
+    if (ts.isIdentifier(name) || ts.isStringLiteral(name)) {
+      names.push(name.text);
+      continue;
+    }
+    if (ts.isComputedPropertyName(name)) {
+      const type = checker.getTypeAtLocation(name.expression);
+      if (type.isStringLiteral()) {
+        names.push(type.value);
+        continue;
+      }
+      throw notRead(label, "a computed member name whose type is no string literal");
+    }
+    throw notRead(label, `a member name of the form ${ts.SyntaxKind[name.kind]}`);
+  }
+  return names;
+}
+
+/**
+ * The member names of the SDK's exported type aliases whose type is directly
+ * an object type literal (`export type X = { a: string; b(): void }`) that
+ * carry a border word: `{ "<entry specifier> :: <export>.<member>": [words] }`,
+ * the export by the name a pack imports. For every top-level export stage 1
+ * reads (walkSdkExports), every type alias declaration of the symbol it
+ * resolves to is read when its type node is a TypeLiteral, except a
+ * declaration in a file under node_modules. An alias of any other shape (a
+ * union, an intersection, a mapped, conditional, function, array or tuple
+ * type, a reference with or without type arguments, a parenthesized literal)
+ * is skipped, not refused. Of the literal only its own members are read
+ * (typeLiteralMemberNames; a form not read is "member form not read yet");
+ * object literals nested in a member's type are not read.
+ */
+export function scanSdkTypeMemberNames(repoRoot = REPO_ROOT, words = [], { packages = SDK_PACKAGE_DIRS } = {}) {
+  const wordSet = new Set(words);
+  const found = {};
+  walkSdkExports(repoRoot, packages, ({ ts, checker, specifier, sym, target }) => {
+    for (const decl of target.declarations) {
+      if (!ts.isTypeAliasDeclaration(decl) || !ts.isTypeLiteralNode(decl.type)) continue;
+      if (decl.getSourceFile().fileName.includes("/node_modules/")) continue;
+      for (const member of typeLiteralMemberNames(ts, checker, decl.type, specifier, sym.name)) {
         const hits = nameWordHits(member, wordSet);
         if (!hits.length) continue;
         const key = `${specifier} :: ${sym.name}.${member}`;
@@ -961,6 +1072,28 @@ export function checkSdkMembers(repoRoot = REPO_ROOT, { words, env = process.env
   });
 }
 
+/**
+ * Stage 4, class `sdk-type-member-with-extension-word`: the member names of
+ * the exported type aliases whose type is an object type literal
+ * (scanSdkTypeMemberNames) against the `sdkTypeMembers` section
+ * (`<specifier> :: <export>.<member> :: <word>`), with the same list logic as
+ * `sdkNames` (checkRecordedSection). Throws SdkNamesError / BorderWordsError
+ * on a scanner error.
+ */
+export function checkSdkTypeMembers(repoRoot = REPO_ROOT, { words, env = process.env, packages = SDK_PACKAGE_DIRS } = {}) {
+  const found = scanSdkTypeMemberNames(repoRoot, allBorderWords(repoRoot, words), { packages });
+  return checkRecordedSection(repoRoot, {
+    section: "sdkTypeMembers",
+    className: SDK_TYPE_MEMBER_CLASS,
+    found,
+    env,
+    what:
+      "a member of an SDK object type alias a pack can import is named with a word an extension declares " +
+      "(name the member for what it does, or move the type into the extension that owns the word; cinatra#4875)",
+    gone: "the member is gone or no longer carries that border word",
+  });
+}
+
 function writeBaselineFile(occurrences) {
   const total = Object.values(occurrences).reduce((a, b) => a + b, 0);
   // The `sdkNames` and `sdkSubpaths` records (cinatra#4875) carry a reason per
@@ -985,6 +1118,8 @@ function writeBaselineFile(occurrences) {
         ...(committed.sdkSubpaths !== undefined ? { sdkSubpaths: committed.sdkSubpaths } : {}),
         ...(committed.sdkMembersNote !== undefined ? { sdkMembersNote: committed.sdkMembersNote } : {}),
         ...(committed.sdkMembers !== undefined ? { sdkMembers: committed.sdkMembers } : {}),
+        ...(committed.sdkTypeMembersNote !== undefined ? { sdkTypeMembersNote: committed.sdkTypeMembersNote } : {}),
+        ...(committed.sdkTypeMembers !== undefined ? { sdkTypeMembers: committed.sdkTypeMembers } : {}),
       },
       null,
       2,
@@ -1176,15 +1311,25 @@ function main() {
     console.error(`[vendor-token-core-gate] scanner error (${SDK_MEMBER_CLASS}): ${why}`);
     process.exit(2);
   }
-  if (!sdk.ok || !subpaths.ok || !members.ok) {
-    [...sdk.lines, ...subpaths.lines, ...members.lines].forEach((l) => console.error(l));
+  let typeMembers;
+  try {
+    typeMembers = checkSdkTypeMembers(REPO_ROOT, { words: all });
+  } catch (err) {
+    const why = err instanceof SdkNamesError ? err.message : err?.stack ?? String(err);
+    console.error(`[vendor-token-core-gate] scanner error (${SDK_TYPE_MEMBER_CLASS}): ${why}`);
+    process.exit(2);
+  }
+  const sdkChecks = [sdk, subpaths, members, typeMembers];
+  if (sdkChecks.some((c) => !c.ok)) {
+    sdkChecks.flatMap((c) => c.lines).forEach((l) => console.error(l));
     process.exit(1);
   }
-  [...new Set([...sdk.guardLines, ...subpaths.guardLines, ...members.guardLines])].forEach((l) => console.log(l));
+  [...new Set(sdkChecks.flatMap((c) => c.guardLines))].forEach((l) => console.log(l));
   console.log(
     `[vendor-token-core-gate] OK — ${Object.keys(sdk.found).length} recorded ${SDK_NAME_CLASS} name(s), ` +
-      `${Object.keys(subpaths.found).length} recorded subpath name(s) and ` +
-      `${Object.keys(members.found).length} recorded ${SDK_MEMBER_CLASS} name(s) in ${SDK_PACKAGE_DIRS.join(", ")}; 0 new.`,
+      `${Object.keys(subpaths.found).length} recorded subpath name(s), ` +
+      `${Object.keys(members.found).length} recorded ${SDK_MEMBER_CLASS} name(s) and ` +
+      `${Object.keys(typeMembers.found).length} recorded ${SDK_TYPE_MEMBER_CLASS} name(s) in ${SDK_PACKAGE_DIRS.join(", ")}; 0 new.`,
   );
 
   console.log(
