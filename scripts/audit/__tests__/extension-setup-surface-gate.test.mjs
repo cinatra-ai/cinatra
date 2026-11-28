@@ -254,6 +254,12 @@ describe("the gate over a fixture tree", () => {
       const missing = run(m, root);
       expect(missing.status, missing.out).toBe(2);
       expect(missing.out).toMatch(/SCANNER ERROR — scripts\/audit\/extension-setup-surface-gate\.baseline\.json is missing/);
+      for (const flag of ["--report", "--write-baseline"]) {
+        const r = run(m, root, [flag]);
+        expect(r.status, `${flag}: ${r.out}`).toBe(2);
+        expect(r.out).toMatch(/is missing/);
+      }
+      expect(existsSync(join(root, m.LIST_REL)), "--write-baseline seeded a missing list").toBe(false);
       writeFile(join(root, m.LIST_REL), "{ not json");
       const unreadable = run(m, root);
       expect(unreadable.status, unreadable.out).toBe(2);
