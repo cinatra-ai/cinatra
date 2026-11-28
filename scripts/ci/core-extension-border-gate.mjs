@@ -62,6 +62,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import ts from "typescript";
 import { compareFloorWithBase, readFileAtBase, reportFloorGuard } from "../audit/lib/floor-base-guard.mjs";
+import { BORDER_WORD_LISTS, loadBorderWords } from "../audit/lib/border-words.mjs";
+import { subTokens } from "../audit/vendor-token-core-gate.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = join(__dirname, "..", "..");
@@ -945,6 +947,97 @@ export function scanSinglePackageDeclarationReaders({ file, text, workspaceDirs 
   return out;
 }
 
+/** `registry-word-in-core` (cinatra#4873, stage 2: host background job names). The product's job
+ *  names are the values of ONE exported top-level const of this name (the identifier the registry,
+ *  the dispatcher and the enqueue sites import; a fact of the product, not a file path of today). */
+export const JOB_NAMES_CONST = "BACKGROUND_JOB_NAMES";
+export const REGISTRY_WORD_RULE = "registry-word-in-core";
+
+/** The border words of a value, as whole sub-tokens (the vendor check's tokenizer: kebab-case,
+ *  snake_case and camel case split), sorted. `words` is `{ vendor: string[], domain: string[] }`. */
+export function borderWordsOf(value, words) {
+  const all = new Set(BORDER_WORD_LISTS.flatMap((list) => words?.[list] ?? []));
+  return [...new Set(subTokens(value).filter((t) => all.has(t)))].sort();
+}
+
+/** `registry-word-in-core`, stage 2: a host background job name carries no border word. Read with
+ *  the TypeScript parser: an exported top-level `const BACKGROUND_JOB_NAMES = { ... }` (through
+ *  `as const` / `satisfies` / parentheses). Each property VALUE that is a string literal or a
+ *  no-substitution template is a job name; it is a finding when one of its sub-tokens is a border
+ *  word of either list. A property of any other form (a computed or referenced value, a shorthand,
+ *  a spread, a method or accessor) and an initializer that is not an object literal are findings
+ *  `form not read yet: ...`: nothing passes unread. A file that does not parse fails closed.
+ *  Returns the findings and the number of declarations the file holds. */
+export function scanJobNameDeclarations({ file, text, words }) {
+  if (!text.includes(JOB_NAMES_CONST) || DECLARATION_FILE_RE.test(file)) return { findings: [], declarations: 0 };
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file));
+  const broken = (sf.parseDiagnostics ?? [])[0];
+  if (broken) {
+    throw new Error(
+      `[core-extension-border] ${file} does not parse (${compact(ts.flattenDiagnosticMessageText(broken.messageText, " "))}) — ` +
+        "the job name rule fails closed rather than skipping the file",
+    );
+  }
+  const lineAt = (node) => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+  const findings = [];
+  const counts = new Map();
+  const push = (node, detail, message) =>
+    findings.push(finding(REGISTRY_WORD_RULE, file, lineAt(node), occurrenceDetail(counts, REGISTRY_WORD_RULE, detail), message));
+  const notRead = (node, what) =>
+    push(
+      node,
+      `form not read yet: ${what}`,
+      `the gate cannot read this job name of ${JOB_NAMES_CONST} to a literal, so it cannot judge it; ` +
+        "write each job name as a string literal property value",
+    );
+  const nameOf = (prop) =>
+    prop.name && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name) || ts.isNumericLiteral(prop.name))
+      ? prop.name.text
+      : compact(prop.getText(sf));
+  let declarations = 0;
+  for (const stmt of sf.statements) {
+    if (!ts.isVariableStatement(stmt)) continue;
+    if (!(stmt.modifiers ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
+    if ((stmt.declarationList.flags & ts.NodeFlags.Const) === 0) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      if (!ts.isIdentifier(decl.name) || decl.name.text !== JOB_NAMES_CONST) continue;
+      declarations += 1;
+      const init = unwrap(decl.initializer);
+      if (!init || !ts.isObjectLiteralExpression(init)) {
+        notRead(decl, `${JOB_NAMES_CONST} (its value is not an object literal)`);
+        continue;
+      }
+      for (const prop of init.properties) {
+        const value = ts.isPropertyAssignment(prop) ? unwrap(prop.initializer) : null;
+        if (!value || !(ts.isStringLiteral(value) || ts.isNoSubstitutionTemplateLiteral(value))) {
+          notRead(prop, nameOf(prop));
+          continue;
+        }
+        const hit = borderWordsOf(value.text, words);
+        if (!hit.length) continue;
+        push(
+          value,
+          `${value.text} (${hit.join(", ")})`,
+          `a host background job is named with a word an extension owns (${hit.join(", ")}); core names its jobs for the generic work they do`,
+        );
+      }
+    }
+  }
+  return { findings, declarations };
+}
+
+/** The border words the job name rule reads (declared by the pinned packs, joined with the bridge).
+ *  An unreadable word source is a scanner error, never a pass. */
+export function readBorderWordsForRegistry(repoRoot) {
+  try {
+    return loadBorderWords(repoRoot).words;
+  } catch (e) {
+    throw new Error(
+      `[core-extension-border] the border words cannot be read (${(e && e.message) || e}) — the ${REGISTRY_WORD_RULE} rule fails closed`,
+    );
+  }
+}
+
 const KIND_KEY_RE = /^(.*?)::(.+?) \((@[^()]+)\)(?: \(occurrence (\d+)\))?$/;
 
 /** A kind finding keeps the detail its ledger entry recorded while every
@@ -1291,6 +1384,7 @@ export const KNOWN_RULES = new Set([
   "pack-slug-in-core",
   "pack-slug-in-core-template-span",
   "single-package-declaration-reader",
+  "registry-word-in-core",
 ]);
 
 /** The ledger's `rules` list (cinatra#4852): the rules it ratchets. When it
@@ -1484,12 +1578,22 @@ export function violationsOf(findings, baselineKeys) {
 
 /** Every crossing in the tree, the ones outside the baseline, and the baseline
  *  entries whose crossing is gone. */
-export function scanRepository({ repoRoot = DEFAULT_REPO_ROOT, baselinePath = DEFAULT_BASELINE, ports = true } = {}) {
+// `registry: false` (it follows `ports`) is only for a fixture tree of another rule that has no SDK
+// package and no extension tree; `borderWords` lets a fixture tree give its words. The real run sets neither.
+export function scanRepository({
+  repoRoot = DEFAULT_REPO_ROOT,
+  baselinePath = DEFAULT_BASELINE,
+  ports = true,
+  registry = ports,
+  borderWords = null,
+} = {}) {
   const baseline = readBaseline(baselinePath);
   const { packs, workspacePackages, workspaceDirs } = loadPackUniverse(repoRoot, baseline.entries);
   const aliases = productPathAliases(repoRoot);
+  const words = registry ? (borderWords ?? readBorderWordsForRegistry(repoRoot)) : null;
   const findings = [];
   let kindTables = 0;
+  let jobNameDeclarations = 0;
 
   for (const root of PRODUCT_ROOTS) {
     for (const abs of walkProductFiles(join(repoRoot, root), [], repoRoot)) {
@@ -1499,6 +1603,11 @@ export function scanRepository({ repoRoot = DEFAULT_REPO_ROOT, baselinePath = DE
       findings.push(...scanScopedToolAdmissions({ file, text, packs }));
       findings.push(...scanPackLeafLiterals({ file, text, packs }));
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
+      if (words) {
+        const jobs = scanJobNameDeclarations({ file, text, words });
+        findings.push(...jobs.findings);
+        jobNameDeclarations += jobs.declarations;
+      }
       const kinds = scanStepScreenKindTables({ file, text, packs });
       findings.push(...kinds.findings);
       kindTables += kinds.tables;
@@ -1511,6 +1620,14 @@ export function scanRepository({ repoRoot = DEFAULT_REPO_ROOT, baselinePath = DE
     throw new Error(
       "[core-extension-border] no step-screen kind table (`const <NAME>KIND_TABLE = { ... }`) in the product code — " +
         "the gate fails closed rather than passing the pack-step-kind-in-core rule unchecked",
+    );
+  }
+
+  // FAIL CLOSED (cinatra#4873): a rule that reads no job name must not pass in silence.
+  if (words && jobNameDeclarations === 0) {
+    throw new Error(
+      `[core-extension-border] no exported top-level \`const ${JOB_NAMES_CONST} = { ... }\` in the product code — ` +
+        `the gate fails closed rather than passing the ${REGISTRY_WORD_RULE} rule unchecked`,
     );
   }
 

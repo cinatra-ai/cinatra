@@ -175,9 +175,44 @@ Not read in this stage (next stages, tracked in the issue): a re-export
 (`export { xPrimitiveMetadata } from "…"`), a namespace import used by member access
 (`import * as m` then `m.xPrimitiveMetadata`), a default import, a dynamic `import()`, `require`,
 and an array re-exported under a name that does not end with `PrimitiveMetadata`. The issue's
-other rule (`registry-word-in-core`: a registry key, a job name or a capability id that carries a
-word derived from the locks, the SDK included) is a later stage. A reader that hides the import on
+other rule (`registry-word-in-core`) reads host background job names from stage 2 on (below); its
+registry keys, primitive names and capability ids, the SDK included, are later stages. A reader that hides the import on
 purpose behind one of these forms is not blocked by this stage.
+
+### `registry-word-in-core` (cinatra#4873, stage 2: host background job names)
+
+A host background job is named for the generic work it does, never with a word an extension owns.
+The words are the border words of core's word-reading checks: the words the pinned packs declare in
+`cinatra.borderWords` (`vendor` and `domain` lists), joined with the bridge file, as
+`scripts/audit/lib/border-words.mjs` reads them (`loadBorderWords`). The rule types no word, no pack
+and no job.
+
+Stage 2 reads one position. The product's job names are the values of ONE exported top-level
+`const BACKGROUND_JOB_NAMES = { ... }`, the identifier the job registry, the dispatcher and the
+enqueue sites import; the rule finds the module by that declaration, not by a file path. The
+declaration is read with the TypeScript parser, through `as const`, `satisfies` and parentheses.
+Each property value that is a string literal or a template without a substitution is a job name.
+It is split into sub-tokens with the vendor check's tokenizer (`subTokens` in
+`scripts/audit/vendor-token-core-gate.mjs`: kebab-case, snake_case and camel case), and it is a
+finding when a sub-token equals a border word of either list as a whole token (a word inside a
+longer token is not a match). The detail is the value with the words it carries,
+`<job-name> (<word>, <word>)`; a repeated value carries its occurrence. One ledger entry per value
+holds the names that stood when the stage landed, each with its reason; the base guard refuses a
+new entry and the gate fails on a stale one, as for every rule.
+
+Nothing passes unread. A property value of any other form (a reference to a constant, a template
+with a substitution, a spread, a shorthand property, a method or an accessor) is a finding
+`form not read yet: <property>`, and so is an initializer that is not an object literal. A product
+tree without the declaration fails the check, a declaring file that does not parse fails it with
+its name, and border words that cannot be read (no extension tree, a pinned pack missing from it,
+an unreadable bridge or SDK constant) fail it as a scanner error.
+
+Not read in this stage (next stages, tracked in the issue): a job name declared anywhere else than
+that const (on the day the stage landed the registry `BACKGROUND_JOB_REGISTRY` keys every handler by
+a member of the const, and the canonical loop job ids `*_LOOP_JOB_ID` are separate string consts);
+the primitive names that core registers; capability ids; the SDK (`packages/sdk-extensions/src`),
+including the payload type and the capability id the issue names; and the words of the declaring
+file's path.
 
 ## What the gate does not see
 
