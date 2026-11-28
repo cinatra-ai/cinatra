@@ -153,20 +153,46 @@
  * copy is the introducing change's one-time seed). A consumes entry or an
  * inventory the rule cannot read fails.
  *
- * CORE-DOMAIN RULE (cinatra#4876, stage 1). A pack that DECLARES a use of a
- * host tool that CORE registers (the inventory's file is not under
+ * CORE-DOMAIN RULE (cinatra#4876, stages 1 and 2). A pack that DECLARES a use
+ * of, or whose FLOW names, a host tool that CORE registers (the inventory's file is not under
  * `extensions/`) is a finding when the tool's NAME carries a border word as a
  * whole token: core is serving one domain's work through a tool road. The
  * words are those of the vendor and domain checks (`lib/border-words.mjs`: the
  * words the pinned packs declare in `cinatra.borderWords`, with the temporary
  * bridge), and the name is split by the vendor check's tokenizer (`subTokens`).
- * Read: the same `cinatra.consumes` entries as the tool-owner rule, nothing
- * else (a flow's step tools and the owning file's words are later stages). A
- * tool with no inventory row is the tool-owner rule's "owner not recorded"
- * line, not this class's business; an unreadable word source is a scanner
- * error. One class, `core-domain-primitive-consumed`, a map
- * `{ consumer: { tool: reason } }`, listed, checked and base-guarded exactly
- * as `undeclaredToolOwnerDeps`. No pack, tool or word is named in this file.
+ * A tool with no inventory row is the tool-owner rule's "owner not recorded"
+ * line (for a declared use), not this class's business; an unreadable word
+ * source is a scanner error. One class, `core-domain-primitive-consumed`, a
+ * map `{ consumer: { tool: reason } }`, listed, checked and base-guarded
+ * exactly as `undeclaredToolOwnerDeps`. No pack, tool or word is named in
+ * this file.
+ *
+ * What the core-domain rule reads, per pinned pack (the scope, in stages):
+ *   - stage 1: `package.json` `cinatra.consumes[].primitive` (the entries the
+ *     tool-owner rule reads);
+ *   - stage 2: `cinatra/oas.json` (the pack's flow), only two JSON positions:
+ *     `data.tool` of any object (a string; a passthrough step names the host
+ *     tool it calls there) and `metadata.cinatra.tools` of any object (the
+ *     string entries of a list; a model step lists the tools it may call
+ *     there). A plain JSON walk of the parsed file, no other key, no other
+ *     file of the pack and no code. The product's own readers are not reused:
+ *     `collectPassthroughHostTools` (scripts/ci/pin-advance-host-tools.mjs)
+ *     reads only `data.tool`, on passthrough steps, and its module loads the
+ *     route-graph counter; `readStepToolDeclaration`
+ *     (packages/agents/src/validate-oas-runtime-invariants.ts) is TypeScript
+ *     this plain-node check cannot load. Today every `data.tool` stands on a
+ *     passthrough step and every `metadata.cinatra.tools` on a model step.
+ * The item key is the tool name, so a tool a pack names in several of these
+ * positions is ONE finding; its reason names every position. A flow file that
+ * exists and does not parse is a scanner error naming it; a pack without one
+ * names no flow tools. A value at those positions that is not a string (or a
+ * list of strings) names no tool: the flow validator (OAS-RUNTIME-015) owns
+ * its form.
+ * Not read yet (next stages): the words of the owning file's path; the
+ * passthrough road's inventory rows as a separate reading; a tool a flow
+ * reaches only through a passthrough address (a template or the
+ * extension-tool road's inner name); a tool a pack registers only in
+ * `register(ctx)` (no inventory row, cinatra#4895).
  *
  * Exit codes: 0 = clean, 1 = findings / baseline growth, 2 = scanner error.
  */
@@ -194,7 +220,7 @@ const BASELINE_NOTE =
   "`undeclaredToolOwnerDeps` = a tool the consumer declares in package.json cinatra.consumes whose owner (per the " +
   "authz inventory) is another pack that is not in its cinatra.dependencies (or is declared optional/peer for a " +
   "required use). `core-domain-primitive-consumed` (cinatra#4876) = a tool the consumer declares in package.json " +
-  "cinatra.consumes that the authz inventory attributes to core and whose name carries a border word (the words " +
+  "cinatra.consumes, or its flow names (cinatra/oas.json data.tool or metadata.cinatra.tools), that the authz inventory attributes to core and whose name carries a border word (the words " +
   "of scripts/audit/lib/border-words.mjs) as a whole token. The entries of both tool classes fail on NEW and on STALE and " +
   "only shrink against the base branch. These are CURRENT tolerated misses; the gate fails on " +
   "NEW/GROWN entries. Regenerate the data with " +
@@ -706,13 +732,70 @@ export function classifyCoreDomainUse({ use, owners, wordIndex }) {
   const hits = [...new Set(subTokens(use.primitive))].filter((token) => wordIndex.has(token));
   if (hits.length === 0) return null;
   const named = hits.map((word) => `"${word}" (${wordIndex.get(word)})`).join(", ");
+  const sources = use.sources ?? [use.source];
+  const where =
+    sources.length === 1 ? `${sources[0]} names` : `${sources.slice(0, -1).join(", ")} and ${sources.at(-1)} name`;
   return {
     cls: "core-domain-primitive-consumed",
     key: use.primitive,
     reason:
-      `${use.source} names the tool "${use.primitive}", registered by core (${owner.file}), and its name carries ` +
+      `${where} the tool "${use.primitive}", registered by core (${owner.file}), and its name carries ` +
       `the border word ${named}: core serves one extension's domain through this tool`,
   };
+}
+
+/** The two flow positions the core-domain rule reads (stage 2). */
+export const FLOW_TOOL_POSITIONS = ["cinatra/oas.json data.tool", "cinatra/oas.json metadata.cinatra.tools"];
+
+/**
+ * The tool names a pack's parsed flow (`cinatra/oas.json`) names, PURE: a
+ * plain walk of every object, reading `data.tool` (a non-empty string) and the
+ * non-empty string entries of `metadata.cinatra.tools` (a list), and nothing
+ * else. Returns `[{ primitive, sources }]` in first-seen order, one per name,
+ * `sources` the positions (of `FLOW_TOOL_POSITIONS`) that name it. A flow that
+ * is `null` (no file) names nothing.
+ */
+export function collectFlowTools(oasJson) {
+  const byName = new Map();
+  const add = (name, position) => {
+    if (typeof name !== "string" || name.trim() === "") return;
+    if (!byName.has(name)) byName.set(name, new Set());
+    byName.get(name).add(position);
+  };
+  const walk = (value) => {
+    if (Array.isArray(value)) {
+      for (const v of value) walk(v);
+      return;
+    }
+    if (!isPlainObject(value)) return;
+    if (isPlainObject(value.data) && Object.hasOwn(value.data, "tool")) add(value.data.tool, FLOW_TOOL_POSITIONS[0]);
+    const cinatra = isPlainObject(value.metadata) ? value.metadata.cinatra : undefined;
+    if (isPlainObject(cinatra) && Array.isArray(cinatra.tools)) {
+      for (const name of cinatra.tools) add(name, FLOW_TOOL_POSITIONS[1]);
+    }
+    for (const v of Object.values(value)) walk(v);
+  };
+  walk(oasJson);
+  return [...byName].map(([primitive, positions]) => ({
+    primitive,
+    sources: FLOW_TOOL_POSITIONS.filter((p) => positions.has(p)),
+  }));
+}
+
+/**
+ * The tool uses the core-domain rule judges for one pack: the declared ones
+ * and the flow's, merged by tool name so a tool named in several positions is
+ * one use (`{ primitive, sources }`, manifest position first). PURE.
+ */
+export function mergeCoreDomainUses(declaredUses, flowTools) {
+  const merged = new Map();
+  for (const use of declaredUses) merged.set(use.primitive, { primitive: use.primitive, sources: [use.source] });
+  for (const tool of flowTools) {
+    const prior = merged.get(tool.primitive);
+    if (prior) prior.sources.push(...tool.sources);
+    else merged.set(tool.primitive, { primitive: tool.primitive, sources: [...tool.sources] });
+  }
+  return [...merged.values()];
 }
 
 /** The (consumer, key) pairs of a tool-class map, as `consumer :: key`. */
@@ -834,8 +917,9 @@ function nameMap() {
   return Object.create(null);
 }
 
-/** The tool findings of one pack, from its declared `cinatra.consumes`. */
-function scanPackTools({ packageJson, owners, wordIndex }) {
+/** The tool findings of one pack: the tool-owner rule from its declared
+ *  `cinatra.consumes`; the core-domain rule from those and its flow's tools. */
+function scanPackTools({ packageJson, oasJson, owners, wordIndex }) {
   const name = packageJson.name;
   const { uses, malformed: shapeProblems } = collectConsumedTools(packageJson);
   const malformed = shapeProblems.map((m) => `${name}: ${m}`);
@@ -843,10 +927,11 @@ function scanPackTools({ packageJson, owners, wordIndex }) {
   for (const c of TOOL_CLASSES) findings[c] = nameMap();
   const declared = declaredDependencyMap(packageJson);
   const notRecorded = [];
-  const verdicts = uses.flatMap((use) => [
-    classifyToolUse({ consumer: name, use, owners, declared }),
-    classifyCoreDomainUse({ use, owners, wordIndex }),
-  ]);
+  const flowTools = collectFlowTools(oasJson);
+  const verdicts = [
+    ...uses.map((use) => classifyToolUse({ consumer: name, use, owners, declared })),
+    ...mergeCoreDomainUses(uses, flowTools).map((use) => classifyCoreDomainUse({ use, owners, wordIndex })),
+  ];
   for (const verdict of verdicts) {
     if (!verdict) continue;
     if (verdict.notRecorded) notRecorded.push(`${name} :: ${verdict.key} — ${verdict.reason}`);
@@ -858,7 +943,7 @@ function scanPackTools({ packageJson, owners, wordIndex }) {
       entries[verdict.key] = verdict.reason;
     }
   }
-  return { findings, malformed, notRecorded, useCount: uses.length };
+  return { findings, malformed, notRecorded, useCount: uses.length, flowToolCount: flowTools.length };
 }
 
 function sortToolMap(map) {
@@ -954,16 +1039,30 @@ function scan() {
   const toolFindings = nameMap();
   for (const c of TOOL_CLASSES) toolFindings[c] = nameMap();
   let toolUseCount = 0;
+  let flowToolCount = 0;
   const notRecorded = [];
-  for (const { packageJson } of manifests) {
-    const res = scanPackTools({ packageJson, owners, wordIndex });
+  // The flow was parsed in pass 1 (a file that does not parse threw there, a
+  // scanner error naming it); a pack without one carries `null`.
+  for (const { packageJson, oasJson } of manifests) {
+    const res = scanPackTools({ packageJson, oasJson, owners, wordIndex });
     malformed.push(...res.malformed);
     notRecorded.push(...res.notRecorded);
     toolUseCount += res.useCount;
+    flowToolCount += res.flowToolCount;
     for (const cls of TOOL_CLASSES) Object.assign(toolFindings[cls], res.findings[cls]);
   }
   for (const cls of TOOL_CLASSES) toolFindings[cls] = sortToolMap(toolFindings[cls]);
-  return { findings, reasons, malformed, extensionCount: manifests.length, edgeCount, toolFindings, toolUseCount, notRecorded };
+  return {
+    findings,
+    reasons,
+    malformed,
+    extensionCount: manifests.length,
+    edgeCount,
+    toolFindings,
+    toolUseCount,
+    flowToolCount,
+    notRecorded,
+  };
 }
 
 function reasonFor(reasons, cls, pkg, key) {
@@ -986,12 +1085,14 @@ function main() {
     console.error(`[extension-produces-deps] scanner error: ${err?.stack ?? err}`);
     process.exit(2);
   }
-  const { findings, reasons, malformed, extensionCount, edgeCount, toolFindings, toolUseCount, notRecorded } = result;
+  const { findings, reasons, malformed, extensionCount, edgeCount, toolFindings, toolUseCount, flowToolCount, notRecorded } =
+    result;
   const totals = Object.fromEntries(FINDING_CLASSES.map((c) => [c, countPairs(findings[c])]));
   const toolTotals = Object.fromEntries(TOOL_CLASSES.map((c) => [c, toolPairs(toolFindings[c]).size]));
   const toolSummary =
     TOOL_CLASSES.map((c) => `${toolTotals[c]} ${c}`).join("; ") +
-    `; ${notRecorded.length} declared uses whose owner is not recorded (not judged, ${INVENTORY_COMPLETION_ISSUE})`;
+    `; ${notRecorded.length} declared uses whose owner is not recorded (not judged, ${INVENTORY_COMPLETION_ISSUE})` +
+    `; ${flowToolCount} flow tool names read (${TOOL_CLASSES[1]} only)`;
   // Printed on every run, so a use the rule cannot judge yet stays visible.
   const printNotRecorded = () => {
     for (const line of notRecorded) console.log(`  owner not recorded: ${line}`);
