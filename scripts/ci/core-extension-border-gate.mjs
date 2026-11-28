@@ -751,7 +751,8 @@ export function leafParts(value, leaves) {
 /** `pack-slug-in-core` (cinatra#4531): a string token whose value, or one of its parts, is a pack's
  *  leaf. The file is read with the TypeScript parser: a `StringLiteral` (a JSX attribute value is
  *  one), a `NoSubstitutionTemplateLiteral`, or a `JsxText` trimmed. The literal spans of a template
- *  with a substitution are read under their own rule (PACK_LEAF_TEMPLATE_SPAN_RULE, stage 2). Comments, regular expressions and escapes are the parser's business.
+ *  with a substitution are read under their own rule (PACK_LEAF_TEMPLATE_SPAN_RULE, stage 2), and the
+ *  pattern of a regular expression literal under PACK_LEAF_REGEX_RULE (stage 3). Comments and escapes are the parser's business.
  *  A declaration file (`.d.ts`, `.d.mts`, `.d.cts`) and a fixture or test helper module
  *  (FIXTURE_OR_TEST_HELPER_MODULE_RE) are not read. A file the parser cannot read fails closed. */
 export const DECLARATION_FILE_RE = /\.d\.[cm]?ts$/;
@@ -791,6 +792,43 @@ function isTemplateSpanLiteral(n) {
   return n.kind === ts.SyntaxKind.TemplateHead || n.kind === ts.SyntaxKind.TemplateMiddle || n.kind === ts.SyntaxKind.TemplateTail;
 }
 
+/** `pack-slug-in-core-regex` (cinatra#4531, stage 3): a regular expression literal whose pattern
+ *  names a pack's leaf. Its own rule id, for the same reason as stage 2: the base guard seeds the new
+ *  reading once, and the entries of stages 1 and 2 stay shrink-only. */
+export const PACK_LEAF_REGEX_RULE = "pack-slug-in-core-regex";
+
+/** A character that continues a name: any Unicode letter or digit, `-` or `_`. */
+const NAME_CHAR_RE = /^[\p{L}\p{N}_-]/u;
+
+/** The leaves that a regular expression literal names (cinatra#4531, stage 3). `literal` is the
+ *  token text (`/pattern/flags`); only the pattern is read, the flags are not. A backslash directly
+ *  before a `-` is removed (`foo\-connector` reads as `foo-connector`); nothing else is unescaped.
+ *  A leaf counts at each place where it occurs as a whole name: the character before it and the
+ *  character after it (if any) do not continue a name. A letter written as a regular expression
+ *  escape (`\b`, `\s`, `\w`: one backslash before it) is syntax, not a name character, so
+ *  `/\b<leaf>\b/` is read. Stated limit: no character-class, alternation, group or case-folding
+ *  reasoning, so a name split by regular expression syntax (`foo-(connector|agent)`,
+ *  `foo[-]connector`) or written in another case under the `i` flag is not found. */
+export function regexLiteralLeaves(literal, leaves) {
+  const close = literal.lastIndexOf("/");
+  const pattern = literal.slice(1, close > 0 ? close : literal.length).replace(/\\-/g, "-");
+  const continuesName = (i) => {
+    if (i < 0 || i >= pattern.length) return false;
+    // the whole code point at i (the low half of a pair reaches back one unit)
+    const ch = String.fromCodePoint(pattern.codePointAt(i >= 1 && /[\uDC00-\uDFFF]/.test(pattern[i]) && /[\uD800-\uDBFF]/.test(pattern[i - 1]) ? i - 1 : i));
+    if (!NAME_CHAR_RE.test(ch)) return false;
+    const escapeLetter = /[A-Za-z]/.test(pattern[i]) && pattern[i - 1] === "\\" && pattern[i - 2] !== "\\";
+    return !escapeLetter;
+  };
+  const found = [];
+  for (const leaf of leaves.keys()) {
+    for (let at = pattern.indexOf(leaf); at !== -1; at = pattern.indexOf(leaf, at + 1)) {
+      if (!continuesName(at - 1) && !continuesName(at + leaf.length)) found.push({ at, leaf });
+    }
+  }
+  return found.sort((a, b) => a.at - b.at || a.leaf.localeCompare(b.leaf)).map((f) => f.leaf);
+}
+
 export function scanPackLeafLiterals({ file, text, packs }) {
   if (DECLARATION_FILE_RE.test(file) || FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return [];
   const leaves = packLeafNames(packs);
@@ -812,6 +850,9 @@ export function scanPackLeafLiterals({ file, text, packs }) {
     else if (isTemplateSpanLiteral(n)) {
       rule = PACK_LEAF_TEMPLATE_SPAN_RULE;
       found = templateSpanLeafParts(n.text, n.kind, leaves);
+    } else if (n.kind === ts.SyntaxKind.RegularExpressionLiteral) {
+      rule = PACK_LEAF_REGEX_RULE;
+      found = regexLiteralLeaves(n.text, leaves);
     }
     for (const leaf of found) {
       const owners = leaves.get(leaf);
@@ -1450,6 +1491,7 @@ export const KNOWN_RULES = new Set([
   "unbounded-port-member",
   "pack-slug-in-core",
   "pack-slug-in-core-template-span",
+  "pack-slug-in-core-regex",
   "single-package-declaration-reader",
   "registry-word-in-core",
 ]);
