@@ -1102,6 +1102,7 @@ describe("sdk-member-with-extension-word stage 3 — a member form the rule does
     ["a computed member name", `const k = "zorbId";\nexport interface W { [k]: string }`, "[k]"],
     ["a class method", "export class W { zorbRun() {} }", "zorbRun"],
     ["a class accessor", "export class W { get zorbValue() { return 1; } }", "zorbValue"],
+    ["a class auto-accessor", "export class W { accessor zorbValue = 1 }", "zorbValue"],
     ["a #private class member", "export class W { #zorbSecret = 1 }", "#zorbSecret"],
     ["a constructor parameter property", "export class W { constructor(private zorbId: string) {} }", "zorbId"],
   ]) {

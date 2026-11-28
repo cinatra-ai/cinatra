@@ -731,6 +731,8 @@ function declaredMemberNames(ts, decl, specifier, exportName) {
       ? ts.isPropertySignature(member) || ts.isMethodSignature(member)
       : ts.isPropertyDeclaration(member);
     if (!readable) throw notRead(label, `a ${ts.SyntaxKind[member.kind]}`);
+    // `accessor x = 1` parses as a PropertyDeclaration; it is an accessor, a form not read.
+    if (member.modifiers?.some((m) => m.kind === ts.SyntaxKind.AccessorKeyword)) throw notRead(label, "an auto-accessor");
     if (!ts.isIdentifier(member.name)) throw notRead(label, `a member name of the form ${ts.SyntaxKind[member.name.kind]}`);
     names.push(member.name.text);
   }
