@@ -101,6 +101,8 @@ describe("authz invariant coverage", () => {
     for (const [name, cls] of [
       ...Object.entries(PRIMITIVE_CLASSIFICATIONS),
       ...Object.entries(PASSTHROUGH_CLASSIFICATIONS),
+      // The classification a register_ctx row without a host entry takes at run time.
+      ["(register_ctx synthesized)", EXTENSION_TOOL_CLASSIFICATION] as const,
     ]) {
       const reg = lookupClassification(cls.resourceType as ResourceType, cls.action as Action);
       if (!reg) orphans.push(`${name} → ${cls.resourceType}::${cls.action}`);

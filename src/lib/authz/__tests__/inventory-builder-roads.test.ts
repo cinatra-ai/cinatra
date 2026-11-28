@@ -471,6 +471,18 @@ const REGISTER_REFUSED: Array<{ form: string; files: Record<string, string>; fil
     needle: "const { registerTool }",
   },
   {
+    form: "a shorthand `registerTool` in a destructuring assignment",
+    files: withRegister([REG_OPEN, "  let registerTool: any;", "  ({ registerTool } = ctx.mcp);", '  registerTool({ name: "fixture_x" });', "}"]),
+    file: PACK_REGISTER,
+    needle: "({ registerTool }",
+  },
+  {
+    form: "a renamed `registerTool: x` in a destructuring assignment",
+    files: withRegister([REG_OPEN, "  let reg: any;", "  ({ registerTool: reg } = ctx.mcp);", '  reg({ name: "fixture_x" });', "}"]),
+    file: PACK_REGISTER,
+    needle: "({ registerTool: reg }",
+  },
+  {
     form: 'an element access `ctx.mcp["registerTool"]`',
     files: withRegister([REG_OPEN, '  ctx.mcp["registerTool"]({ name: "fixture_x" });', "}"]),
     file: PACK_REGISTER,
@@ -686,6 +698,19 @@ describe("authz inventory builder: the register road (cinatra#4895)", () => {
   it("records the line of the call", () => {
     const row = rows.find((r) => r.primitiveName === "fixture_register_tool");
     expect(row?.line).toBe(lineOf(FILES[PACK_REGISTER], CTX_REGISTER));
+  });
+
+  it.each([
+    "extensions/@example-org/fixture-pack/tests/register.ts",
+    "extensions/@example-org/fixture-pack/src/register.spec.ts",
+    "extensions/@example-org/fixture-pack/src/register.spec.mjs",
+  ])("does not read a test file (%s)", (rel) => {
+    const dir = writeTree(
+      withRegister(["export function register(ctx: any) {", `  ${CTX_REGISTER}({ name: "fixture_in_test" });`, "}"], rel),
+    );
+    refusedDirs.push(dir);
+    expect(builderFailure(dir)).toBe("");
+    expect(rowsAt(dir).some((r) => r.primitiveName === "fixture_in_test")).toBe(false);
   });
 
   it.each(REGISTER_REFUSED)("refuses $form with its file, its line and the words", ({ files, file, needle }) => {

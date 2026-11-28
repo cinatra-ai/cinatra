@@ -54,12 +54,15 @@
  *     through the host's MCP port (`ctx.mcp.registerTool`). The reading is
  *     NARROW and fail-closed in the same way. It reads every source file
  *     (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.mjs`, `.cjs`) under
- *     `packages/`, `extensions/` and `src/` (test files, `__tests__`,
- *     `node_modules`, `dist`, `.next` and `__generated__` skipped) whose text
- *     names `registerTool`, with the TypeScript parser. Read positions: every
- *     access `.registerTool` or `["registerTool"]` whose receiver is `<x>.mcp`,
- *     `<x>["mcp"]` or `mcp` (through parentheses, `!`, `as`, `<T>` and
- *     `satisfies`), and every destructured `registerTool`. Accepted: only
+ *     `packages/`, `extensions/` and `src/` (`*.test.*` and `*.spec.*` files,
+ *     `__tests__` and `tests` directories, `node_modules`, `dist`, `.next` and
+ *     `__generated__` skipped) whose text names `registerTool`, with the
+ *     TypeScript parser. Read positions: every access `.registerTool` or
+ *     `["registerTool"]` whose receiver is `<x>.mcp`, `<x>["mcp"]` or `mcp`
+ *     (through parentheses, `!`, `as`, `<T>` and `satisfies`), and every
+ *     destructured `registerTool`, in a declaration or a parameter (a binding
+ *     pattern) or in an assignment (`({ registerTool } = ...)`,
+ *     `({ registerTool: x } = ...)`). Accepted: only
  *     `<p>.mcp.registerTool({ name: "<literal>", ... })` as a statement directly
  *     in the body of a top-level `export function register(<p>[: T])` with one
  *     plain parameter that the body does not redeclare; the argument is one
@@ -481,13 +484,13 @@ function scanPassthrough() {
 /** The register road: a tool registered in `register(ctx)` through `ctx.mcp.registerTool`. */
 const REGISTER_ROAD = "register_ctx";
 const REGISTER_SOURCE_RE = /\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/;
-const REGISTER_TEST_RE = /\.test\.[cm]?[jt]sx?$/;
+const REGISTER_TEST_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 
 /** @param {string} dir */
 function* walkSources(dir) {
   for (const entry of readdirSync(dir)) {
     if (entry === "node_modules" || entry === ".next" || entry === "dist" || entry === "__generated__") continue;
-    if (entry === "__tests__" || REGISTER_TEST_RE.test(entry)) continue;
+    if (entry === "__tests__" || entry === "tests" || REGISTER_TEST_RE.test(entry)) continue;
     const full = join(dir, entry);
     let s;
     try {
@@ -525,6 +528,29 @@ function isMcpPort(receiver) {
     (ts.isElementAccessExpression(x) && isLiteralText(x.argumentExpression, "mcp")) ||
     (ts.isIdentifier(x) && x.text === "mcp")
   );
+}
+
+/**
+ * Whether an object literal is an assignment pattern: the left side of `=`
+ * (through parentheses), the initializer of `for (... of/in ...)`, or nested in
+ * such a pattern (an array element, a spread, a property value, a default).
+ * @param {ts.Node} node
+ */
+function isAssignmentTarget(node) {
+  let n = node;
+  for (;;) {
+    const p = n.parent;
+    if (!p) return false;
+    if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.left === n) return true;
+    if ((ts.isForOfStatement(p) || ts.isForInStatement(p)) && p.initializer === n) return true;
+    if (ts.isParenthesizedExpression(p) || ts.isArrayLiteralExpression(p) || ts.isSpreadElement(p) || ts.isSpreadAssignment(p)) {
+      n = p;
+    } else if ((ts.isPropertyAssignment(p) && p.initializer === n) || ts.isShorthandPropertyAssignment(p)) {
+      n = p.parent;
+    } else {
+      return false;
+    }
+  }
 }
 
 /** @param {ts.PropertyName} key the static text of a property key, or null for a computed or private one */
@@ -635,6 +661,12 @@ function scanRegisterCtx() {
           const key = node.propertyName ?? node.name;
           if ((ts.isIdentifier(key) || ts.isStringLiteral(key)) && key.text === "registerTool") {
             refuse(node, "a destructured `registerTool`");
+          }
+        } else if (ts.isObjectLiteralExpression(node) && isAssignmentTarget(node)) {
+          for (const prop of node.properties) {
+            if ((ts.isShorthandPropertyAssignment(prop) || ts.isPropertyAssignment(prop)) && keyText(prop.name) === "registerTool") {
+              refuse(prop, "a destructured `registerTool` in an assignment");
+            }
           }
         }
         ts.forEachChild(node, visit);
