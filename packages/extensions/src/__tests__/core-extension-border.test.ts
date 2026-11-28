@@ -2345,6 +2345,19 @@ describe("core/extension border — pack-slug-in-core-regex", () => {
     expect(regexes(text)).toEqual([`10 ${QUILL}`]);
   });
 
+  it("treats any Unicode letter or digit as a name character on both sides of the leaf, and still reads a leaf bounded by a space or a regular expression escape", () => {
+    const text = [
+      "const a = /équill-ledger-connector/;",
+      "const b = /quill-ledger-connectoré/;",
+      "const c = /Ωquill-ledger-connector/;",
+      "const d = /quill-ledger-connector\u0663/;",
+      "const e = /\u{1D400}quill-ledger-connector/u;",
+      "const f = / quill-ledger-connector /;",
+      "const g = /\\bquill-ledger-connector\\b/;",
+    ].join("\n");
+    expect(regexes(text)).toEqual([`6 ${QUILL}`, `7 ${QUILL} (occurrence 2)`]);
+  });
+
   it("leaves strings and `new RegExp(...)` to stage 1, and reads no declaration or fixture module", () => {
     const text = 'const a = new RegExp("quill-ledger-connector");\nconst b = /\\/quill-ledger-connector\\//;\n';
     const run = (gate as unknown as Leaves).scanPackLeafLiterals;

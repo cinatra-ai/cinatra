@@ -105,11 +105,12 @@ files with the same exclusions. Its findings are recorded under their own rule i
 `pack-slug-in-core-regex`, with the same detail and occurrence count, seeded once by the base guard
 as stage 2 was. A backslash directly before a `-` is removed first (`openai\-connector` reads as
 `openai-connector`); nothing else is unescaped. A leaf is a finding at each place where it stands as
-a whole name: the character before it and the character after it (if any) are not a letter, a
-digit, `-` or `_`, where a letter written as a regular expression escape (`\b`, `\s`: one
-backslash before it) is syntax, not a name character. `/^\/api\/openai-connector\//`,
+a whole name: the character before it and the character after it (if any) are not a name
+character, that is a Unicode letter or digit (any script, so `é`, `Ω` and `٣` count), `-` or `_`,
+where a letter written as a regular expression escape (`\b`, `\s`: one backslash before it) is
+syntax, not a name character. `/^\/api\/openai-connector\//`,
 `/\bopenai-connector\b/` and `/^@cinatra-ai\/openai-connector$/` are findings;
-`/xopenai-connector/` and `/openai-connector-v2/` are not. A `new RegExp("…")` argument is a string
+`/xopenai-connector/`, `/éopenai-connector/` and `/openai-connector-v2/` are not. A `new RegExp("…")` argument is a string
 and stays stage 1's. Stated limit: there is no character-class, alternation, group or case-folding
 reasoning, so a name split by regular expression syntax (`openai-(connector|agent)`,
 `openai[-]connector`) or written in another case under the `i` flag is not found. The tree held no

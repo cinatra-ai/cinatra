@@ -797,8 +797,8 @@ function isTemplateSpanLiteral(n) {
  *  reading once, and the entries of stages 1 and 2 stay shrink-only. */
 export const PACK_LEAF_REGEX_RULE = "pack-slug-in-core-regex";
 
-/** A character that continues a name: a letter, a digit, `-` or `_`. */
-const NAME_CHAR_RE = /[A-Za-z0-9_-]/;
+/** A character that continues a name: any Unicode letter or digit, `-` or `_`. */
+const NAME_CHAR_RE = /^[\p{L}\p{N}_-]/u;
 
 /** The leaves that a regular expression literal names (cinatra#4531, stage 3). `literal` is the
  *  token text (`/pattern/flags`); only the pattern is read, the flags are not. A backslash directly
@@ -813,7 +813,10 @@ export function regexLiteralLeaves(literal, leaves) {
   const close = literal.lastIndexOf("/");
   const pattern = literal.slice(1, close > 0 ? close : literal.length).replace(/\\-/g, "-");
   const continuesName = (i) => {
-    if (i < 0 || i >= pattern.length || !NAME_CHAR_RE.test(pattern[i])) return false;
+    if (i < 0 || i >= pattern.length) return false;
+    // the whole code point at i (the low half of a pair reaches back one unit)
+    const ch = String.fromCodePoint(pattern.codePointAt(i >= 1 && /[\uDC00-\uDFFF]/.test(pattern[i]) && /[\uD800-\uDBFF]/.test(pattern[i - 1]) ? i - 1 : i));
+    if (!NAME_CHAR_RE.test(ch)) return false;
     const escapeLetter = /[A-Za-z]/.test(pattern[i]) && pattern[i - 1] === "\\" && pattern[i - 2] !== "\\";
     return !escapeLetter;
   };
