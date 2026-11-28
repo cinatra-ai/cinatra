@@ -50,9 +50,30 @@
  *     "keeps %s off the allowlist").
  * Stated limit: a set or array changed after its declaration (`.add`, `.push`,
  * `.length`, an alias) is not read.
- * Not covered yet (cinatra#4895): a tool a pack registers only in its
- * `register(ctx)` through `ctx.mcp.registerTool` has no row unless the pack's
- * metadata block lists it.
+ *   - "register_ctx": a tool a pack or module registers in its `register(ctx)`
+ *     through the host's MCP port (`ctx.mcp.registerTool`). The reading is
+ *     NARROW and fail-closed in the same way. It reads every source file
+ *     (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.mjs`, `.cjs`) under
+ *     `packages/`, `extensions/` and `src/` (test files, `__tests__`,
+ *     `node_modules`, `dist`, `.next` and `__generated__` skipped) whose text
+ *     names `registerTool`, with the TypeScript parser. Read positions: every
+ *     access `.registerTool` or `["registerTool"]` whose receiver is `<x>.mcp`,
+ *     `<x>["mcp"]` or `mcp` (through parentheses, `!`, `as`, `<T>` and
+ *     `satisfies`), and every destructured `registerTool`. Accepted: only
+ *     `<p>.mcp.registerTool({ name: "<literal>", ... })` as a statement directly
+ *     in the body of a top-level `export function register(<p>[: T])` with one
+ *     plain parameter that the body does not redeclare; the argument is one
+ *     object literal without a spread or a computed key, with one `name`
+ *     property whose value is a string literal or a template without
+ *     substitution. Every other form at a read position fails the builder with
+ *     its file, its line and the words "form not read yet". The row's file is
+ *     the file of the call (under `extensions/<scope>/<pack>/`, that pack).
+ *     At run time such a tool takes its host classification when the host has
+ *     one, else the boundary's synthesized platform/execute classification
+ *     (src/lib/authz/mcp-boundary.ts); this builder changes neither.
+ * Stated limits of "register_ctx": an alias of the port under another name
+ * (`const m = ctx.mcp; m.registerTool(...)`), a computed property name built
+ * at run time, and a parameter reassigned in the body are not read.
  * A row's `file` is its owner: a path under `extensions/<scope>/<pack>/` is
  * that pack, any other path is core. A passthrough row's file is the module
  * of the set that holds the entry (the route or a spread set), never the
@@ -187,6 +208,12 @@ function scan() {
     const key = `${r.primitiveName}::passthrough::${r.file}`;
     const prev = dedupe.get(key);
     if (!prev || prev.line > r.line) dedupe.set(key, { ...r, road: "passthrough" });
+  }
+  // The register road keeps its own rows in the same way, keyed by its road.
+  for (const r of scanRegisterCtx()) {
+    const key = `${r.primitiveName}::${REGISTER_ROAD}::${r.file}`;
+    const prev = dedupe.get(key);
+    if (!prev || prev.line > r.line) dedupe.set(key, { ...r, road: REGISTER_ROAD });
   }
   const deduped = [...dedupe.values()].map(({ primitiveName, file, line, road }) => ({ primitiveName, file, road, line }));
   deduped.sort(
@@ -449,6 +476,173 @@ function scanPassthrough() {
   if (b.kind !== "const") refuse(b.node, `${ALLOW_LIST_NAME} is imported`);
   const list = constDeclaration(route, ALLOW_LIST_NAME, b.node, options);
   return namesOf(list, false, new Set(), options);
+}
+
+/** The register road: a tool registered in `register(ctx)` through `ctx.mcp.registerTool`. */
+const REGISTER_ROAD = "register_ctx";
+const REGISTER_SOURCE_RE = /\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/;
+const REGISTER_TEST_RE = /\.test\.[cm]?[jt]sx?$/;
+
+/** @param {string} dir */
+function* walkSources(dir) {
+  for (const entry of readdirSync(dir)) {
+    if (entry === "node_modules" || entry === ".next" || entry === "dist" || entry === "__generated__") continue;
+    if (entry === "__tests__" || REGISTER_TEST_RE.test(entry)) continue;
+    const full = join(dir, entry);
+    let s;
+    try {
+      s = statSync(full);
+    } catch {
+      continue;
+    }
+    if (s.isDirectory()) yield* walkSources(full);
+    else if (s.isFile() && REGISTER_SOURCE_RE.test(full)) yield full;
+  }
+}
+
+/** @param {ts.Expression} e the expression under parentheses, `!`, `as`, `<T>` and `satisfies` */
+function unwrap(e) {
+  while (
+    ts.isParenthesizedExpression(e) ||
+    ts.isNonNullExpression(e) ||
+    ts.isAsExpression(e) ||
+    ts.isTypeAssertionExpression(e) ||
+    ts.isSatisfiesExpression(e)
+  ) {
+    e = e.expression;
+  }
+  return e;
+}
+
+/** @param {ts.Expression} e @param {string} text a string literal or a template without substitution equal to `text` */
+const isLiteralText = (e, text) => isLiteral(e) && /** @type {ts.StringLiteral} */ (e).text === text;
+
+/** @param {ts.Expression} receiver whether this is the host's MCP port: `<x>.mcp`, `<x>["mcp"]` or `mcp` */
+function isMcpPort(receiver) {
+  const x = unwrap(receiver);
+  return (
+    (ts.isPropertyAccessExpression(x) && x.name.text === "mcp") ||
+    (ts.isElementAccessExpression(x) && isLiteralText(x.argumentExpression, "mcp")) ||
+    (ts.isIdentifier(x) && x.text === "mcp")
+  );
+}
+
+/** @param {ts.PropertyName} key the static text of a property key, or null for a computed or private one */
+function keyText(key) {
+  if (ts.isIdentifier(key) || ts.isStringLiteral(key) || ts.isNoSubstitutionTemplateLiteral(key) || ts.isNumericLiteral(key)) {
+    return key.text;
+  }
+  return null;
+}
+
+/**
+ * The one accepted form: `<p>.mcp.registerTool({ name: "<literal>", ... })` as
+ * a statement of the body of a top-level `export function register(<p>)`.
+ * @param {ts.PropertyAccessExpression} access the `.registerTool` access
+ * @returns {{primitiveName:string,file:string,line:number}}
+ */
+function readRegistration(access) {
+  const sf = access.getSourceFile();
+  const what = "a registerTool access other than `<ctx>.mcp.registerTool({ name: \"...\" })` in `export function register(ctx)`";
+  const port = access.expression;
+  if (access.questionDotToken || !ts.isPropertyAccessExpression(port) || port.questionDotToken || !ts.isIdentifier(port.expression)) {
+    refuse(access, what);
+  }
+  const p = /** @type {ts.PropertyAccessExpression} */ (port);
+  const receiver = /** @type {ts.Identifier} */ (p.expression);
+  const call = access.parent;
+  if (!ts.isCallExpression(call) || call.expression !== access || call.questionDotToken) refuse(access, what);
+  const c = /** @type {ts.CallExpression} */ (call);
+  const stmt = c.parent;
+  const body = stmt.parent;
+  const fn = body?.parent;
+  if (!ts.isExpressionStatement(stmt) || !body || !ts.isBlock(body) || !fn || !ts.isFunctionDeclaration(fn) || fn.body !== body || fn.parent !== sf) {
+    refuse(c, `${what}: the call is not a statement of a top-level function's body`);
+  }
+  const f = /** @type {ts.FunctionDeclaration} */ (fn);
+  const mods = ts.getModifiers(f) ?? [];
+  if (f.name?.text !== "register" || f.asteriskToken || mods.length !== 1 || mods[0].kind !== ts.SyntaxKind.ExportKeyword) {
+    refuse(f, `${what}: the function is not \`export function register\``);
+  }
+  const param = f.parameters.length === 1 ? f.parameters[0] : undefined;
+  if (!param || !ts.isIdentifier(param.name) || param.dotDotDotToken || param.initializer || param.questionToken) {
+    refuse(f, `${what}: \`register\` has not one plain parameter`);
+  }
+  const pName = /** @type {ts.Identifier} */ (/** @type {ts.ParameterDeclaration} */ (param).name).text;
+  if (receiver.text !== pName) refuse(receiver, `${what}: the receiver is not the parameter of \`register\``);
+  const redeclared = topLevel(/** @type {any} */ (body), pName);
+  if (redeclared.length) refuse(redeclared[0].node, `${what}: the body of \`register\` redeclares ${pName}`);
+  if (c.arguments.length !== 1 || !ts.isObjectLiteralExpression(c.arguments[0])) {
+    refuse(c.arguments[0] ?? c, `${what}: the argument is not one object literal`);
+  }
+  const obj = /** @type {ts.ObjectLiteralExpression} */ (c.arguments[0]);
+  /** @type {ts.ObjectLiteralElementLike[]} */
+  const named = [];
+  for (const prop of obj.properties) {
+    if (ts.isSpreadAssignment(prop)) refuse(prop, `${what}: a spread in the tool object`);
+    const key = /** @type {ts.PropertyName} */ (prop.name);
+    const text = keyText(key);
+    if (text === null) refuse(prop, `${what}: a computed key in the tool object`);
+    if (text === "name") named.push(prop);
+  }
+  if (named.length !== 1) refuse(obj, `${what}: the tool object has ${named.length} \`name\` properties`);
+  const nameProp = named[0];
+  if (!ts.isPropertyAssignment(nameProp) || !isLiteral(nameProp.initializer)) {
+    refuse(nameProp, `${what}: \`name\` is not a string literal`);
+  }
+  const value = /** @type {ts.StringLiteral} */ (/** @type {ts.PropertyAssignment} */ (nameProp).initializer);
+  return {
+    primitiveName: value.text,
+    file: relPath(sf.fileName),
+    line: sf.getLineAndCharacterOfPosition(access.getStart(sf)).line + 1,
+  };
+}
+
+/**
+ * The register road: every `ctx.mcp.registerTool` registration in a source
+ * file of the tree, read by the one accepted form; any other form at a read
+ * position fails the builder.
+ */
+function scanRegisterCtx() {
+  const out = [];
+  for (const root of ROOTS) {
+    const abs = join(ROOT, root);
+    try {
+      statSync(abs);
+    } catch {
+      continue;
+    }
+    for (const file of walkSources(abs)) {
+      let text;
+      try {
+        text = readFileSync(file, "utf8");
+      } catch {
+        continue;
+      }
+      // Every read position names `registerTool` in the text.
+      if (!text.includes("registerTool")) continue;
+      /** @param {ts.Node} node */
+      const visit = (node) => {
+        if (ts.isPropertyAccessExpression(node) && node.name.text === "registerTool" && isMcpPort(node.expression)) {
+          out.push(readRegistration(node));
+        } else if (
+          ts.isElementAccessExpression(node) &&
+          isLiteralText(node.argumentExpression, "registerTool") &&
+          isMcpPort(node.expression)
+        ) {
+          refuse(node, "an element access `[\"registerTool\"]` on the MCP port");
+        } else if (ts.isBindingElement(node)) {
+          const key = node.propertyName ?? node.name;
+          if ((ts.isIdentifier(key) || ts.isStringLiteral(key)) && key.text === "registerTool") {
+            refuse(node, "a destructured `registerTool`");
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(parse(file));
+    }
+  }
+  return out;
 }
 
 function emit() {

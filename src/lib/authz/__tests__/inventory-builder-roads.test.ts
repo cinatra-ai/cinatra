@@ -1,6 +1,7 @@
 /**
  * cinatra#4895: the authz inventory builder records the passthrough road's
- * allow list, not only the MCP registrations. The reading is deliberately
+ * allow list and the tools a pack registers in its `register(ctx)` through
+ * `ctx.mcp.registerTool`, not only the MCP registrations. Each reading is deliberately
  * narrow: it accepts exactly the forms the real route uses and refuses every
  * other form with its file, its line and "form not read yet". Each test runs
  * the builder on a fixture tree through `--root`; each tree carries its own
@@ -19,6 +20,10 @@ const NOT_READ = "form not read yet";
 // Built from parts so the builder scanning this repository does not read the
 // fixture's registration as a tool of its own.
 const SERVER_REGISTER = ["server", "registerTool"].join(".");
+// The register road's call, built the same way.
+const CTX_REGISTER = ["ctx", "mcp", "registerTool"].join(".");
+const PACK_REGISTER = "extensions/@example-org/fixture-pack/src/register.ts";
+const BUILT_REGISTER = "extensions/@example-org/fixture-built/server.mjs";
 
 /** A route module: `head` lines, then `decl` with the `list` lines, then a handler. */
 const route = (list: string[], head: string[] = [], decl = "const ALLOWED_TOOLS = new Set([", close = "]);") =>
@@ -73,6 +78,28 @@ const FILES: Record<string, string> = {
     "",
   ].join("\n"),
   "extensions/@example-org/fixture-pack/src/names.ts": "export const FIXTURE_PACK_NAME = 'fixture_pack_const';\n",
+  // The register road: the shape of the real packs' `register(ctx)`.
+  [PACK_REGISTER]: [
+    "type Ctx = { mcp: { registerTool: (tool: unknown) => void } };",
+    "export function register(ctx: Ctx): void {",
+    "  const unrelated = 1;",
+    `  ${CTX_REGISTER}({`,
+    '    name: "fixture_register_tool",',
+    '    description: "a fixture",',
+    "    handler: async () => unrelated,",
+    "  });",
+    `  ${CTX_REGISTER}({ name: \`fixture_register_template\`, handler: async () => ({}) });`,
+    `  ${CTX_REGISTER}({ name: "fixture_mcp_tool", handler: async () => ({}) });`,
+    "}",
+    "",
+  ].join("\n"),
+  // A built entry, read by the same rules.
+  [BUILT_REGISTER]: [
+    "export function register(ctx) {",
+    `  ${CTX_REGISTER}({ name: 'fixture_register_mjs', handler: async () => ({}) });`,
+    "}",
+    "",
+  ].join("\n"),
   [ROUTE]: route(
     [
       '  "fixture_mcp_tool",',
@@ -356,6 +383,149 @@ const REFUSED: Array<{ form: string; files: Record<string, string>; file: string
   },
 ];
 
+/** A tree with a valid route and one register file `rel` of `lines`. */
+const withRegister = (lines: string[], rel = PACK_REGISTER) => ({
+  [ROUTE]: route(['  "fixture_ok",']),
+  [rel]: [...lines, ""].join("\n"),
+});
+const REG_OPEN = "export function register(ctx: any): void {";
+
+/** Each refused form of the register road: its tree, and the file and the text whose line the failure names. */
+const REGISTER_REFUSED: Array<{ form: string; files: Record<string, string>; file: string; needle: string }> = [
+  {
+    form: "a registration in a helper function",
+    files: withRegister(["function helper(ctx: any) {", `  ${CTX_REGISTER}({ name: "fixture_x" });`, "}"]),
+    file: PACK_REGISTER,
+    needle: "function helper",
+  },
+  {
+    form: "a registration in a helper function of a built entry",
+    files: withRegister(["function helper(ctx) {", `  ${CTX_REGISTER}({ name: "fixture_x" });`, "}"], BUILT_REGISTER),
+    file: BUILT_REGISTER,
+    needle: "function helper",
+  },
+  {
+    form: "a registration nested in a block of register",
+    files: withRegister([REG_OPEN, "  if (ctx) {", `    ${CTX_REGISTER}({ name: "fixture_x" });`, "  }", "}"]),
+    file: PACK_REGISTER,
+    needle: CTX_REGISTER,
+  },
+  {
+    form: "a registration in an arrow function bound to register",
+    files: withRegister(["export const register = (ctx: any) => {", `  ${CTX_REGISTER}({ name: "fixture_x" });`, "};"]),
+    file: PACK_REGISTER,
+    needle: CTX_REGISTER,
+  },
+  {
+    form: "an `export default function register`",
+    files: withRegister(["export default function register(ctx: any) {", `  ${CTX_REGISTER}({ name: "fixture_x" });`, "}"]),
+    file: PACK_REGISTER,
+    needle: "export default function register",
+  },
+  {
+    form: "an `export async function register`",
+    files: withRegister(["export async function register(ctx: any) {", `  ${CTX_REGISTER}({ name: "fixture_x" });`, "}"]),
+    file: PACK_REGISTER,
+    needle: "export async function register",
+  },
+  {
+    form: "a register with two parameters",
+    files: withRegister(["export function register(ctx: any, extra: any) {", `  ${CTX_REGISTER}({ name: "fixture_x" });`, "}"]),
+    file: PACK_REGISTER,
+    needle: "export function register(ctx: any, extra",
+  },
+  {
+    form: "a receiver other than the parameter of register",
+    files: withRegister([REG_OPEN, "  const other = ctx;", '  other.mcp.registerTool({ name: "fixture_x" });', "}"]),
+    file: PACK_REGISTER,
+    needle: "other.mcp.registerTool",
+  },
+  {
+    form: "a body that redeclares the parameter",
+    files: withRegister([REG_OPEN, "  var ctx = { mcp: { registerTool() {} } };", `  ${CTX_REGISTER}({ name: "fixture_x" });`, "}"]),
+    file: PACK_REGISTER,
+    needle: "var ctx",
+  },
+  {
+    form: "an optional access `ctx.mcp?.registerTool`",
+    files: withRegister([REG_OPEN, '  ctx.mcp?.registerTool({ name: "fixture_x" });', "}"]),
+    file: PACK_REGISTER,
+    needle: "ctx.mcp?.registerTool",
+  },
+  {
+    form: "a wrapped port `(ctx.mcp as T).registerTool`",
+    files: withRegister([REG_OPEN, '  (ctx.mcp as any).registerTool({ name: "fixture_x" });', "}"]),
+    file: PACK_REGISTER,
+    needle: "(ctx.mcp as any)",
+  },
+  {
+    form: "a destructured port `mcp.registerTool`",
+    files: withRegister([REG_OPEN, "  const { mcp } = ctx;", '  mcp.registerTool({ name: "fixture_x" });', "}"]),
+    file: PACK_REGISTER,
+    needle: "mcp.registerTool(",
+  },
+  {
+    form: "a destructured `registerTool`",
+    files: withRegister([REG_OPEN, "  const { registerTool } = ctx.mcp;", '  registerTool({ name: "fixture_x" });', "}"]),
+    file: PACK_REGISTER,
+    needle: "const { registerTool }",
+  },
+  {
+    form: 'an element access `ctx.mcp["registerTool"]`',
+    files: withRegister([REG_OPEN, '  ctx.mcp["registerTool"]({ name: "fixture_x" });', "}"]),
+    file: PACK_REGISTER,
+    needle: 'ctx.mcp["registerTool"]',
+  },
+  {
+    form: "a registerTool access that is not called",
+    files: withRegister([REG_OPEN, `  const r = ${CTX_REGISTER};`, '  r({ name: "fixture_x" });', "}"]),
+    file: PACK_REGISTER,
+    needle: "const r = ",
+  },
+  {
+    form: "an argument that is not an object literal",
+    files: withRegister([REG_OPEN, '  const tool = { name: "fixture_x" };', `  ${CTX_REGISTER}(tool);`, "}"]),
+    file: PACK_REGISTER,
+    needle: `${CTX_REGISTER}(tool)`,
+  },
+  {
+    form: "a tool object without `name`",
+    files: withRegister([REG_OPEN, `  ${CTX_REGISTER}({ description: "x" });`, "}"]),
+    file: PACK_REGISTER,
+    needle: CTX_REGISTER,
+  },
+  {
+    form: "a spread in the tool object",
+    files: withRegister([REG_OPEN, '  const base = { name: "fixture_x" };', `  ${CTX_REGISTER}({`, "    ...base,", "  });", "}"]),
+    file: PACK_REGISTER,
+    needle: "...base",
+  },
+  {
+    form: "a computed key in the tool object",
+    files: withRegister([REG_OPEN, `  ${CTX_REGISTER}({`, '    ["name"]: "fixture_x",', "  });", "}"]),
+    file: PACK_REGISTER,
+    needle: '["name"]',
+  },
+  {
+    form: "a shorthand `name`",
+    files: withRegister([REG_OPEN, '  const name = "fixture_x";', `  ${CTX_REGISTER}({`, "    name,", "  });", "}"]),
+    file: PACK_REGISTER,
+    needle: "    name,",
+  },
+  {
+    form: "a `name` bound to a constant",
+    files: withRegister(['const TOOL_NAME = "fixture_x";', REG_OPEN, `  ${CTX_REGISTER}({`, "    name: TOOL_NAME,", "  });", "}"]),
+    file: PACK_REGISTER,
+    needle: "name: TOOL_NAME",
+  },
+  {
+    form: "a `name` template with a substitution",
+    files: withRegister(['const P = "fixture";', REG_OPEN, `  ${CTX_REGISTER}({`, "    name: `${P}_x`,", "  });", "}"]),
+    file: PACK_REGISTER,
+    needle: "name: `",
+  },
+];
+
 type Row = { primitiveName: string; file: string; line: number; road?: string };
 
 function writeTree(files: Record<string, string>, at?: string): string {
@@ -463,8 +633,12 @@ describe("authz inventory builder: the accepted forms (cinatra#4895)", () => {
     expect(rowsOf("fixture_two_owners")).toEqual([AT_ROUTE, { file: "src/lib/fixture-scoped-tools.ts", road: "passthrough" }]);
   });
 
-  it("lists a tool admitted on both roads with a row on each", () => {
-    expect(rowsOf("fixture_mcp_tool")).toEqual([AT_ROUTE, { file: "src/lib/fixture-mcp.ts", road: "mcp" }]);
+  it("lists a tool admitted on several roads with a row on each", () => {
+    expect(rowsOf("fixture_mcp_tool")).toEqual([
+      { file: PACK_REGISTER, road: "register_ctx" },
+      AT_ROUTE,
+      { file: "src/lib/fixture-mcp.ts", road: "mcp" },
+    ]);
   });
 
   it("records the line of the element in the set that holds it", () => {
@@ -486,6 +660,35 @@ describe("authz inventory builder: every other form fails (cinatra#4895)", () =>
   });
 
   it.each(REFUSED)("refuses $form with its file, its line and the words", ({ files, file, needle }) => {
+    const dir = writeTree(files);
+    refusedDirs.push(dir);
+    const failure = builderFailure(dir);
+    expect(failure).toContain(`${file}:${lineOf(files[file], needle)}: `);
+    expect(failure).toContain(NOT_READ);
+  });
+});
+
+describe("authz inventory builder: the register road (cinatra#4895)", () => {
+  const AT_PACK = { file: PACK_REGISTER, road: "register_ctx" };
+
+  it("reads `ctx.mcp.registerTool({ name })` in a pack's `export function register(ctx)`", () => {
+    expect(rowsOf("fixture_register_tool")).toEqual([AT_PACK]);
+  });
+
+  it("reads a `name` template without substitution", () => {
+    expect(rowsOf("fixture_register_template")).toEqual([AT_PACK]);
+  });
+
+  it("reads a built entry (.mjs) by the same rules", () => {
+    expect(rowsOf("fixture_register_mjs")).toEqual([{ file: BUILT_REGISTER, road: "register_ctx" }]);
+  });
+
+  it("records the line of the call", () => {
+    const row = rows.find((r) => r.primitiveName === "fixture_register_tool");
+    expect(row?.line).toBe(lineOf(FILES[PACK_REGISTER], CTX_REGISTER));
+  });
+
+  it.each(REGISTER_REFUSED)("refuses $form with its file, its line and the words", ({ files, file, needle }) => {
     const dir = writeTree(files);
     refusedDirs.push(dir);
     const failure = builderFailure(dir);

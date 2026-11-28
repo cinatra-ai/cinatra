@@ -48,10 +48,18 @@ function ownEntry<T>(map: Record<string, T>, name: string): T | undefined {
   return Object.hasOwn(map, name) ? map[name] : undefined;
 }
 
+// cinatra#4895: a "register_ctx" row is a tool a pack registers in its
+// `register(ctx)` through `ctx.mcp.registerTool`. At run time it takes its host
+// classification when the host map has one, else the classification the MCP
+// boundary synthesizes for an effective extension tool
+// (src/lib/authz/mcp-boundary.ts, `decideMcpBoundary`). The gate reads it the
+// same way, so no host entry is needed (one would change run time).
+const EXTENSION_TOOL_CLASSIFICATION: RowClassification = { resourceType: "platform", action: "execute", status: "enforced" };
+
 function classificationOfRow(p: { primitiveName: string; road?: string }): unknown {
-  return p.road === "passthrough"
-    ? ownEntry(PASSTHROUGH_CLASSIFICATIONS, p.primitiveName)
-    : ownEntry(PRIMITIVE_CLASSIFICATIONS, p.primitiveName);
+  if (p.road === "passthrough") return ownEntry(PASSTHROUGH_CLASSIFICATIONS, p.primitiveName);
+  if (p.road === "register_ctx") return ownEntry(PRIMITIVE_CLASSIFICATIONS, p.primitiveName) ?? EXTENSION_TOOL_CLASSIFICATION;
+  return ownEntry(PRIMITIVE_CLASSIFICATIONS, p.primitiveName);
 }
 
 function loadInventory(): InventoryFile {
@@ -109,7 +117,7 @@ describe("authz invariant coverage", () => {
   it("every inventory row records its road, and a passthrough classification names a passthrough row", () => {
     const inv = loadInventory();
     const roadless = inv.primitives
-      .filter((p) => p.road !== "mcp" && p.road !== "passthrough")
+      .filter((p) => p.road !== "mcp" && p.road !== "passthrough" && p.road !== "register_ctx")
       .map((p) => `${p.primitiveName} (${p.file})`);
     expect(roadless).toEqual([]);
     const passthroughRows = new Set(
