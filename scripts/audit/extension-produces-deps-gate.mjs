@@ -153,12 +153,29 @@
  * copy is the introducing change's one-time seed). A consumes entry or an
  * inventory the rule cannot read fails.
  *
+ * CORE-DOMAIN RULE (cinatra#4876, stage 1). A pack that DECLARES a use of a
+ * host tool that CORE registers (the inventory's file is not under
+ * `extensions/`) is a finding when the tool's NAME carries a border word as a
+ * whole token: core is serving one domain's work through a tool road. The
+ * words are those of the vendor and domain checks (`lib/border-words.mjs`: the
+ * words the pinned packs declare in `cinatra.borderWords`, with the temporary
+ * bridge), and the name is split by the vendor check's tokenizer (`subTokens`).
+ * Read: the same `cinatra.consumes` entries as the tool-owner rule, nothing
+ * else (a flow's step tools and the owning file's words are later stages). A
+ * tool with no inventory row is the tool-owner rule's "owner not recorded"
+ * line, not this class's business; an unreadable word source is a scanner
+ * error. One class, `core-domain-primitive-consumed`, a map
+ * `{ consumer: { tool: reason } }`, listed, checked and base-guarded exactly
+ * as `undeclaredToolOwnerDeps`. No pack, tool or word is named in this file.
+ *
  * Exit codes: 0 = clean, 1 = findings / baseline growth, 2 = scanner error.
  */
 import { readFileSync, writeFileSync, readdirSync, existsSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, relative, sep } from "node:path";
 import { compareFloorWithBase, reportFloorGuard } from "./lib/floor-base-guard.mjs";
+import { BORDER_WORD_LISTS, loadBorderWords } from "./lib/border-words.mjs";
+import { subTokens } from "./vendor-token-core-gate.mjs";
 
 const REPO_ROOT = process.cwd();
 const EXTENSIONS_ROOT = join(REPO_ROOT, "extensions");
@@ -176,7 +193,9 @@ const BASELINE_NOTE =
   "version-controlled record; NOT diffed by the gate. The tool-owner class (cinatra#4874) maps consumer -> tool -> reason: " +
   "`undeclaredToolOwnerDeps` = a tool the consumer declares in package.json cinatra.consumes whose owner (per the " +
   "authz inventory) is another pack that is not in its cinatra.dependencies (or is declared optional/peer for a " +
-  "required use). Its entries fail on NEW and on STALE and " +
+  "required use). `core-domain-primitive-consumed` (cinatra#4876) = a tool the consumer declares in package.json " +
+  "cinatra.consumes that the authz inventory attributes to core and whose name carries a border word (the words " +
+  "of scripts/audit/lib/border-words.mjs) as a whole token. The entries of both tool classes fail on NEW and on STALE and " +
   "only shrink against the base branch. These are CURRENT tolerated misses; the gate fails on " +
   "NEW/GROWN entries. Regenerate the data with " +
   "`node scripts/audit/extension-produces-deps-gate.mjs --write-baseline` — every data entry should only ever " +
@@ -487,7 +506,7 @@ export function classGrowth(baseBaseline, committedBaseline, key) {
 /** The tool-owner finding classes, in report order. Each is a map
  *  `{ "<consumer>": { "<tool>": "<reason>" } }` in the baseline: every
  *  tolerated entry carries its reason. */
-export const TOOL_CLASSES = ["undeclaredToolOwnerDeps"];
+export const TOOL_CLASSES = ["undeclaredToolOwnerDeps", "core-domain-primitive-consumed"];
 
 /** The issue that completes the authz inventory; until then a tool without an
  *  inventory row is listed as "owner not recorded" and not judged. */
@@ -662,6 +681,40 @@ export function classifyToolUse({ consumer, use, owners, declared }) {
   };
 }
 
+/**
+ * The border words as one lookup, word -> its list (`vendor` | `domain`), from
+ * the `words` that `loadBorderWords` returns. PURE. No word is named here.
+ */
+export function borderWordIndex(words) {
+  const index = new Map();
+  for (const list of BORDER_WORD_LISTS) for (const word of words?.[list] ?? []) index.set(word, list);
+  return index;
+}
+
+/**
+ * Classify ONE declared tool use for `core-domain-primitive-consumed`. PURE.
+ * Returns `null` unless the inventory attributes the tool to core and its name,
+ * split by the vendor check's `subTokens`, carries a border word of `wordIndex`
+ * as a whole token; then `{ cls, key, reason }`. A pack-owned tool, a tool the
+ * inventory has no row for and a contradicted row are not this class's
+ * business (`classifyToolUse` handles them). The owning file's words are not
+ * judged in this stage.
+ */
+export function classifyCoreDomainUse({ use, owners, wordIndex }) {
+  const owner = owners.get(use.primitive);
+  if (!owner || owner.kind !== "core") return null;
+  const hits = [...new Set(subTokens(use.primitive))].filter((token) => wordIndex.has(token));
+  if (hits.length === 0) return null;
+  const named = hits.map((word) => `"${word}" (${wordIndex.get(word)})`).join(", ");
+  return {
+    cls: "core-domain-primitive-consumed",
+    key: use.primitive,
+    reason:
+      `${use.source} names the tool "${use.primitive}", registered by core (${owner.file}), and its name carries ` +
+      `the border word ${named}: core serves one extension's domain through this tool`,
+  };
+}
+
 /** The (consumer, key) pairs of a tool-class map, as `consumer :: key`. */
 function toolPairs(map) {
   const pairs = new Set();
@@ -782,7 +835,7 @@ function nameMap() {
 }
 
 /** The tool findings of one pack, from its declared `cinatra.consumes`. */
-function scanPackTools({ packageJson, owners }) {
+function scanPackTools({ packageJson, owners, wordIndex }) {
   const name = packageJson.name;
   const { uses, malformed: shapeProblems } = collectConsumedTools(packageJson);
   const malformed = shapeProblems.map((m) => `${name}: ${m}`);
@@ -790,8 +843,11 @@ function scanPackTools({ packageJson, owners }) {
   for (const c of TOOL_CLASSES) findings[c] = nameMap();
   const declared = declaredDependencyMap(packageJson);
   const notRecorded = [];
-  for (const use of uses) {
-    const verdict = classifyToolUse({ consumer: name, use, owners, declared });
+  const verdicts = uses.flatMap((use) => [
+    classifyToolUse({ consumer: name, use, owners, declared }),
+    classifyCoreDomainUse({ use, owners, wordIndex }),
+  ]);
+  for (const verdict of verdicts) {
     if (!verdict) continue;
     if (verdict.notRecorded) notRecorded.push(`${name} :: ${verdict.key} — ${verdict.reason}`);
     else if (verdict.contradiction) malformed.push(`${name}: ${verdict.reason}`);
@@ -890,12 +946,17 @@ function scan() {
   );
   const { owners, problems } = readInventoryOwners({ inventory, packDirToName });
   malformed.push(...problems);
+  // The border words (cinatra#4876): a word source that cannot be read throws
+  // (a scanner error); a word declaration the shared reader refuses fails.
+  const borderWords = loadBorderWords(REPO_ROOT);
+  for (const problem of borderWords.problems) malformed.push(`border words: ${problem}`);
+  const wordIndex = borderWordIndex(borderWords.words);
   const toolFindings = nameMap();
   for (const c of TOOL_CLASSES) toolFindings[c] = nameMap();
   let toolUseCount = 0;
   const notRecorded = [];
   for (const { packageJson } of manifests) {
-    const res = scanPackTools({ packageJson, owners });
+    const res = scanPackTools({ packageJson, owners, wordIndex });
     malformed.push(...res.malformed);
     notRecorded.push(...res.notRecorded);
     toolUseCount += res.useCount;
@@ -929,7 +990,7 @@ function main() {
   const totals = Object.fromEntries(FINDING_CLASSES.map((c) => [c, countPairs(findings[c])]));
   const toolTotals = Object.fromEntries(TOOL_CLASSES.map((c) => [c, toolPairs(toolFindings[c]).size]));
   const toolSummary =
-    TOOL_CLASSES.map((c) => `${toolTotals[c]} ${c}`).join(", ") +
+    TOOL_CLASSES.map((c) => `${toolTotals[c]} ${c}`).join("; ") +
     `; ${notRecorded.length} declared uses whose owner is not recorded (not judged, ${INVENTORY_COMPLETION_ISSUE})`;
   // Printed on every run, so a use the rule cannot judge yet stays visible.
   const printNotRecorded = () => {
@@ -1113,13 +1174,15 @@ function main() {
   }
   if (toolLines.length > 0) {
     console.error(
-      `[extension-produces-deps] FAIL — the tool-owner list ${BASELINE_REL} does not match the scan ` +
-        `(a pack's declared use of another pack's tool needs that pack in its cinatra.dependencies):`,
+      `[extension-produces-deps] FAIL — the tool lists of ${BASELINE_REL} do not match the scan ` +
+        `(a pack's declared use of another pack's tool needs that pack in its cinatra.dependencies; ` +
+        `a core tool named with a border word serves one extension's domain):`,
     );
     for (const line of toolLines) console.error(`  - ${line}`);
     console.error(
       `\n  Fix a NEW entry in the consuming pack's repository: add the owning pack to \`cinatra.dependencies\`\n` +
-        `  (or stop using its tool), then bump the pin. Remove a STALE entry from the list.`,
+        `  (or stop using its tool), then bump the pin. For core-domain-primitive-consumed, move the tool\n` +
+        `  into the extension that owns its word (or give core a generic tool). Remove a STALE entry from the list.`,
     );
   }
   const toolFail = toolLines.length > 0 || !toolGuardOk;
