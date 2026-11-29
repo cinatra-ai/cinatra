@@ -22,8 +22,10 @@
 //                                   drives the schema-config render decision
 //   artifact.object-type-listed     the object-type registry lists the made-up type
 //   artifact.renderer-resolution    the real effective identity + semantic dispatch pick the made-up renderer
-//   artifact.representation-resolution   expected failure, cinatra#5076
-//   artifact.create-from-template   expected failure, cinatra#5061
+//   artifact.representation-resolution   the product's reconcile pre-step + `resolveRepresentationDispatch`
+//                                   return the made-up renderer for its own MIME type, nothing for a type
+//                                   no renderer declares, and leave a system renderer's type with its owner
+//   artifact.create-from-template   "create from template" accepts the made-up package: it answers `auth-required`
 //   agent.extension-tool            `dispatchExtensionTool` runs the declared module from the install
 //   family.llm-provider-surface / crm-provider / pm-provider / email-send   pass
 //   family.llm-provider-adapter     expected failure, cinatra#4525
@@ -49,7 +51,9 @@
 // WHAT IS STUBBED — only outer edges; every decision on the install and consume
 // road is the production function:
 //   - `@cinatra-ai/extensions/canonical-store` row reads and its row writes
-//     (`readInstalledExtensionsByPackageName`, `readInstalledExtensionById`,
+//     (`readInstalledExtensionsByPackageName`, `readInstalledExtensionsByPackageNames`
+//     (the per-organisation reconcile of the representation viewers),
+//     `readInstalledExtensionById`,
 //     `listInstalledExtensions`, the source, metadata and status writers): the
 //     installed_extension table, held in memory. A writer stores what the real
 //     caller passes it. A row status changes only when the real lifecycle
@@ -142,6 +146,13 @@ const ARTIFACT_MIME = `text/x-${SLUG}`;
 const DECLARED_TOOL = `${SLUG}_tally`;
 const PROVIDER_ID = `${SLUG}-provider`;
 const MEMBER_ORG = "org-made-up";
+// A representation a required SYSTEM renderer owns at the detail slot, taken from
+// the generated build map at run time (never a pinned package name in this file).
+const SYSTEM_OWNED = (() => {
+  const spec = systemRepresentationProviderSpecs().find((s) => s.slot === "detail");
+  if (!spec) throw new Error("the generated build map holds no required renderer with a detail representation");
+  return spec;
+})();
 
 // ---------------------------------------------------------------------------
 // THE ONE EXPECTED-FAILURE LIST. One line per point: "<point id>": "<issue>".
@@ -150,11 +161,9 @@ const MEMBER_ORG = "org-made-up";
 // ---------------------------------------------------------------------------
 // BEGIN EXPECTED-FAILURES
 const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
-  "artifact.create-from-template": "cinatra#5061",
   "family.llm-provider-adapter": "cinatra#4525",
   "family.blog-system": "cinatra#4850",
   "family.social-media-system": "cinatra#4850",
-  "artifact.representation-resolution": "cinatra#5076",
 };
 // END EXPECTED-FAILURES
 
@@ -163,9 +172,6 @@ const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
 const EXPECTED_FAILURE_REASONS: Readonly<Record<string, RegExp>> = {
   // Every pattern matches text the PRODUCT produced (a thrown message, a returned
   // reason, a returned value), never the wording of an assertion in this file.
-  // The template action answers with its own reason code and message: it accepts
-  // only the `@cinatra-ai/` scope.
-  "artifact.create-from-template": /invalid-extension: Not a valid Cinatra artifact extension/,
   // The ctx.capabilities port throws its own guard message: the made-up package
   // is not a first-party host-build extension (src/lib/extension-host-context.ts).
   "family.llm-provider-adapter": /not a first-party host-build extension\) may not register the host-internal system capability/,
@@ -173,9 +179,6 @@ const EXPECTED_FAILURE_REASONS: Readonly<Record<string, RegExp>> = {
   // the returned value (the incumbent's package name and marker).
   "family.blog-system": new RegExp(`returned provider: ${INCUMBENT} marker=incumbent`),
   "family.social-media-system": new RegExp(`returned provider: ${INCUMBENT} marker=incumbent`),
-  // The representation dispatch returns null for the made-up MIME type: the
-  // pattern matches the returned value.
-  "artifact.representation-resolution": /returned viewer package: null\b/,
 };
 
 const THIS_FILE = fileURLToPath(import.meta.url);
@@ -234,6 +237,16 @@ vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => {
   return {
     ...actual,
     readInstalledExtensionsByPackageName: async (packageName: string) => rowsOf(packageName).map(copyRow),
+    // The per-organisation reconcile of the representation viewers reads the rows
+    // of every candidate package at once (the same table, grouped by package name).
+    readInstalledExtensionsByPackageNames: async (packageNames: readonly string[]) => {
+      const out = new Map<string, ReturnType<typeof copyRow>[]>();
+      for (const name of packageNames) {
+        const found = rowsOf(name).map(copyRow);
+        if (found.length > 0) out.set(name, found);
+      }
+      return out;
+    },
     readInstalledExtensionById: async (id: string) => {
       const row = mem.rows.get(id);
       return row ? copyRow(row) : null;
@@ -468,6 +481,10 @@ import {
   classifyLoadablePath,
 } from "@/app/artifacts/[id]/renderer-resolution";
 import { createArtifactFromTemplate } from "@/app/artifacts/library-import-actions";
+import {
+  ensureActivatedRepresentationProviders,
+  systemRepresentationProviderSpecs,
+} from "@/lib/artifacts/system-artifact-renderer-registrar";
 import { rescanArtifactBridgeFromStore } from "@/lib/extension-artifact-bridge-rescan";
 import { dispatchExtensionTool } from "@/lib/extension-tool-dispatch";
 import { resolveRuntimeConnectorUiRecord, resolveRuntimeConnectorCardRecord } from "@/lib/extension-install-resolution";
@@ -701,10 +718,15 @@ function packageFiles(kind: Kind): PackageFiles {
   if (kind === "artifact") {
     const accepts = { file: { mimeTypes: [ARTIFACT_MIME] } };
     const objectTypes = [{ type: ARTIFACT_TYPE, claim: "dedicated" }];
+    // The renderer declares its own MIME type and, as a package that tries to
+    // take over a type a system renderer owns, that type too (read from the
+    // generated build map's required entries at run time, no package named here).
     const ui = {
       abiVersion: ARTIFACT_UI_ABI_VERSION,
       sdkAbiRange: "^2",
-      renderers: { detail: { entry: "./bundle.js", propsApiVersion: 1, representations: [ARTIFACT_MIME] } },
+      renderers: {
+        detail: { entry: "./bundle.js", propsApiVersion: 1, representations: [ARTIFACT_MIME, SYSTEM_OWNED.pattern] },
+      },
     };
     const t = rendererTuple();
     const integrity = `sha512-${createHash("sha512").update(BUNDLE_BYTES).digest("base64")}`;
@@ -1011,15 +1033,25 @@ const POINTS: Record<string, () => Promise<void>> = {
     expect(classifyLoadablePath(res!.generatedKey)).toBe("runtime");
   },
 
-  // The representation viewer for the MIME type the artifact accepts and its
-  // renderer declares is the made-up renderer.
+  // The representation viewer for the MIME type the artifact's renderer declares
+  // is the made-up renderer. The package is installed for the whole workspace, so
+  // the per-organisation reconcile (the pre-step every resolve surface awaits,
+  // `resolveArtifactDisplayMount`) binds it for the organisation; then the
+  // dispatch answers.
   "artifact.representation-resolution": async () => {
+    await ensureActivatedRepresentationProviders(MEMBER_ORG);
     const res = resolveRepresentationDispatch(MEMBER_ORG, ARTIFACT_MIME, "detail");
-    expectObserved(`returned viewer package: ${res ? res.packageName : null}`, `returned viewer package: ${ARTIFACT}`);
-    expect(res!.built).toBe(true);
-    // Keyed on the MIME type: a type no renderer declares does not resolve to the
-    // made-up renderer.
-    expect(resolveRepresentationDispatch(MEMBER_ORG, `text/x-unknown-${SLUG}`, "detail")?.packageName).not.toBe(ARTIFACT);
+    expect(res, "the viewer of the made-up MIME type").toBeTruthy();
+    expect(res!.packageName).toBe(ARTIFACT);
+    expect(res!.slot).toBe("detail");
+    expect(res!.built, "the made-up renderer is loadable").toBe(true);
+    // Keyed on the MIME type: a type no renderer declares resolves to nothing.
+    expect(resolveRepresentationDispatch(MEMBER_ORG, `text/x-unknown-${SLUG}`, "detail")).toBeNull();
+    // The made-up renderer also DECLARES a type a system renderer owns (fixture):
+    // the system renderer keeps it.
+    const system = resolveRepresentationDispatch(MEMBER_ORG, SYSTEM_OWNED.pattern, "detail");
+    expect(system?.packageName, "the owner of a system-owned type").toBe(SYSTEM_OWNED.packageName);
+    expect(system?.packageName).not.toBe(ARTIFACT);
   },
 
   // "Create from template" accepts the made-up artifact package. The action
@@ -1033,7 +1065,8 @@ const POINTS: Record<string, () => Promise<void>> = {
   "artifact.create-from-template": async () => {
     const result = await createArtifactFromTemplate(ARTIFACT);
     const answer = result.ok ? "ok" : `${result.reason}: ${result.message}`;
-    expect(answer, `create from template answered "${answer}"`).toMatch(/^auth-required: /);
+    expect(result.ok, `create from template answered "${answer}"`).toBe(false);
+    expect(result.ok ? null : result.reason, `create from template answered "${answer}"`).toBe("auth-required");
   },
 
   // (e) The agent's declared tool module is dispatched through `extension_tool`,
