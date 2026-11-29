@@ -128,14 +128,18 @@
 // FAIL CLOSED: a pack whose pinned commit is unknown, whose workflow files cannot be listed or
 // read, whose files do not parse as a workflow mapping, or whose caller pins a commit that is not
 // in this repository's history, is a SCANNER ERROR naming the pack: it never passes, and the
-// recorded list never excuses it. A HEAD whose date cannot be read fails the rule.
-// RECORDED LIST: what is not fulfilled today is named ONCE, per repository and missing property,
-// in scripts/ci/extension-conformance-caller-baseline.json, compared with its copy on the base
-// branch (scripts/audit/lib/floor-base-guard.mjs): a missing property that is not recorded fails;
-// a recorded property that is fulfilled, or a recorded pack that is no longer discovered, is STALE
-// and fails (delete the row); a list that gains a repository or a property against the base fails.
+// recorded numbers never excuse it. A HEAD whose date cannot be read fails the rule.
+// RECORDED NUMBERS: core holds no list that names a pack. What is not fulfilled today is recorded
+// as ONE NUMBER per missing property (`no-caller`, `not-enforcing`, `pin-too-old`): how many pinned
+// packs lack it. They are in scripts/ci/extension-conformance-caller-baseline.json. The count over
+// the pinned packs must EQUAL its recorded number: a higher count fails (a new pack without a
+// caller, or a pack that lost one), a lower count fails with the message to lower the number (so the
+// numbers only go down and stay exact). The base guard (scripts/audit/lib/floor-base-guard.mjs)
+// compares the three numbers with the base branch: none may grow. The report that a run prints
+// names the packs per property; the committed data names none.
 // So a caller's pin that becomes older than 30 days as core's HEAD advances fails the next change
-// of core until the pack advances its caller and core advances the pack's pin; the list cannot take it.
+// of core until the pack advances its caller and core advances the pack's pin; the numbers cannot take it.
+// LIMIT: with counts, a pull request that fixes one pack and breaks another in the same change passes.
 // STATED LIMITS (the next stages, not findings of this rule): whether the caller's job is a
 // required check in the pack's repository; a job-level `if:`, `needs`, matrix or `types:`/`paths`
 // filter that stops the job in some runs; whether the pinned commit is on this repository's
@@ -165,7 +169,7 @@ import {
   anonymousFetchArgs,
   compareFloorWithBase,
   FETCH_SWITCH_VAR,
-  newKeys,
+  raisedCounts,
   readFileAtBase,
   redactRemote,
   remoteAddressHoldsUserPart,
@@ -1089,7 +1093,7 @@ export const CONFORMANCE_ENFORCE_INPUT = "enforce";
 /** The default branch of every pack repository. */
 export const CALLER_DEFAULT_BRANCH = "main";
 
-/** The recorded list of what the packs miss today, repo-relative, as the base guard reads it at the base. */
+/** The recorded numbers of what the packs miss today (a count per property, no name), repo-relative, as the base guard reads it at the base. */
 export const CONFORMANCE_CALLER_LIST_FILE = "scripts/ci/extension-conformance-caller-baseline.json";
 
 /** The variable a workflow can name the base reference in; the base guard falls back to GITHUB_BASE_REF. */
@@ -1322,9 +1326,6 @@ export function scanConformanceCallers(packages, { headTime, commitTime }) {
   return { packs: packs.sort(byId), unreadable: unreadable.sort(byId) };
 }
 
-/** The key of one recorded missing property: `<scope>/<directory>: <property>`. */
-export const callerKey = (id, gap) => `${id}: ${gap}`;
-
 const GAP_TEXT = {
   "no-caller":
     `no job calls the conformance workflow: a workflow under .github/workflows/ needs a job that uses ${CONFORMANCE_REUSABLE}@<full 40-character commit> ` +
@@ -1333,15 +1334,25 @@ const GAP_TEXT = {
   "pin-too-old": `its caller pins a commit of core more than ${PIN_MAX_AGE_DAYS} days older than core's HEAD commit`,
 };
 
+/** How many of the judged packs lack each property: `{ "no-caller": n, "not-enforcing": n, "pin-too-old": n }`. */
+export function countCallerGaps(packs) {
+  const totals = Object.fromEntries(CALLER_GAPS.map((g) => [g, 0]));
+  for (const p of packs) for (const g of p.gaps) totals[g] += 1;
+  return totals;
+}
+
+const MAX_NAMED = 8;
+const namedPacks = (ids) => `${ids.slice(0, MAX_NAMED).join(", ")}${ids.length > MAX_NAMED ? `, and ${ids.length - MAX_NAMED} more (the run's report names them all)` : ""}`;
+
 /**
- * The verdict of the rule against the recorded list (keys from parseConformanceCallerList). A
- * missing property that is not recorded is a finding. An unreadable pack is always a finding,
- * recorded or not. A recorded property that is fulfilled, or a recorded pack that is not among
- * the packs, is a STALE finding: the list names only what is missing today.
+ * The verdict of the rule against the recorded numbers (the object of parseConformanceCallerCounts).
+ * Per property, a count over the judged packs higher than its number is a finding, and so is a lower
+ * one (the number must be lowered). An unreadable pack is always a finding, and a number never
+ * excuses it; while a pack is unreadable its gaps are unknown, so a count that looks lower is then not
+ * reported (the unreadable pack already fails the rule).
  */
-export function judgeConformanceCallers({ packages, recorded = [], headTime, commitTime }) {
+export function judgeConformanceCallers({ packages, recorded, headTime, commitTime }) {
   const { packs, unreadable } = scanConformanceCallers(packages, { headTime, commitTime });
-  const known = new Set(recorded);
   const findings = [];
   for (const u of unreadable) {
     findings.push({
@@ -1349,74 +1360,70 @@ export function judgeConformanceCallers({ packages, recorded = [], headTime, com
       slug: u.id,
       message:
         `${u.id}: the workflows of this pack at its pinned commit cannot be read: ${u.reason}. ` +
-        `The rule cannot be judged, an unreadable pack never passes, and the recorded list does not excuse it.`,
+        `The rule cannot be judged, an unreadable pack never passes, and the recorded numbers do not excuse it.`,
     });
   }
-  const current = new Set();
-  for (const p of packs) {
-    for (const gap of p.gaps) current.add(callerKey(p.id, gap));
-    const unrecorded = p.gaps.filter((gap) => !known.has(callerKey(p.id, gap)));
-    if (unrecorded.length === 0) continue;
-    const age = p.ageDays === null ? "" : ` (its pin ${String(p.pin).slice(0, 12)} is ${Math.floor(p.ageDays)} days older than core's HEAD commit)`;
-    findings.push({
-      kind: "caller-gap",
-      slug: p.id,
-      message:
-        `${p.id} (kind ${p.kind ?? "none"}) at its pinned commit ${String(p.sha).slice(0, 12)}: ` +
-        unrecorded.map((gap) => `${gap} — ${GAP_TEXT[gap]}`).join("; ") +
-        `${unrecorded.includes("pin-too-old") ? age : ""} (cinatra#3828). Advance the pack's pin to a commit that has it. ` +
-        `${CONFORMANCE_CALLER_LIST_FILE} records what is missing today and only shrinks.`,
-    });
+  const totals = countCallerGaps(packs);
+  for (const gap of CALLER_GAPS) {
+    const have = totals[gap];
+    const want = recorded?.[gap];
+    if (!Number.isInteger(want)) continue;
+    const lacking = packs.filter((p) => p.gaps.includes(gap)).map((p) => p.id);
+    if (have > want) {
+      findings.push({
+        kind: "caller-gap",
+        slug: gap,
+        message:
+          `${have} pinned pack(s) have the gap ${gap} (${GAP_TEXT[gap]}); ${CONFORMANCE_CALLER_LIST_FILE} records ${want}. ` +
+          `A pack gained it (a new pack without a caller, or a pack that lost one): ${namedPacks(lacking)} (cinatra#3828). ` +
+          `Advance the pack's pin to a commit that has it; the number only goes down.`,
+      });
+    } else if (have < want && unreadable.length === 0) {
+      findings.push({
+        kind: "caller-count-low",
+        slug: gap,
+        message: `${have} pinned pack(s) have the gap ${gap}, but ${CONFORMANCE_CALLER_LIST_FILE} records ${want}. Lower the number "${gap}" to ${have}.`,
+      });
+    }
   }
-  const unread = new Set(unreadable.map((u) => u.id));
-  for (const key of recorded) {
-    const id = key.slice(0, key.lastIndexOf(": "));
-    if (current.has(key) || unread.has(id)) continue;
-    findings.push({
-      kind: "stale-caller-entry",
-      slug: id,
-      message: `"${key}" is recorded in ${CONFORMANCE_CALLER_LIST_FILE}, but the pack no longer misses it, or it is no longer a pinned pack. Delete it from the list.`,
-    });
-  }
-  return { findings, packs, unreadable };
+  return { findings, packs, unreadable, totals };
 }
 
 /**
- * The recorded list's text as its keys (callerKey), sorted; throws when it is not the list. The
- * form: `{ "note": "...", "repositories": { "<scope>/<directory>": ["<property>", ...] } }`, each
- * property one of CALLER_GAPS, at most once, and `no-caller` alone.
+ * The recorded numbers from the file's text, `{ "no-caller": n, "not-enforcing": n, "pin-too-old": n }`;
+ * throws when it is not that. The form: `{ "note": "...", "missing": { "<property>": <count>, ... } }`
+ * with exactly the properties of CALLER_GAPS, each a non-negative integer, and nothing else under
+ * "missing" (no key names a pack).
  */
-export function parseConformanceCallerList(text) {
+export function parseConformanceCallerCounts(text) {
   const doc = JSON.parse(text);
-  if (!isMap(doc) || !isMap(doc.repositories)) throw new Error('it has no "repositories" map');
-  const keys = [];
-  for (const [id, gaps] of Object.entries(doc.repositories)) {
-    if (id === "" || !/^[^/\s]+\/[^/\s]+$/.test(id)) throw new Error(`"${id}" is not of the form <scope>/<directory>`);
-    if (!Array.isArray(gaps) || gaps.length === 0) throw new Error(`"${id}" names no missing property`);
-    if (new Set(gaps).size !== gaps.length) throw new Error(`"${id}" names a property twice`);
-    for (const gap of gaps) if (!CALLER_GAPS.includes(gap)) throw new Error(`"${id}" names the unknown property ${JSON.stringify(gap)}`);
-    if (gaps.includes("no-caller") && gaps.length > 1) throw new Error(`"${id}": no-caller stands alone`);
-    for (const gap of gaps) keys.push(callerKey(id, gap));
+  if (!isMap(doc) || !isMap(doc.missing)) throw new Error('it has no "missing" map');
+  const keys = Object.keys(doc.missing);
+  for (const k of keys) if (!CALLER_GAPS.includes(k)) throw new Error(`"missing" names the unknown property ${JSON.stringify(k)}`);
+  const out = {};
+  for (const gap of CALLER_GAPS) {
+    const n = doc.missing[gap];
+    if (!Number.isInteger(n) || n < 0) throw new Error(`"missing.${gap}" is not a non-negative whole number`);
+    out[gap] = n;
   }
-  return keys.sort();
+  return out;
 }
 
 /**
- * The recorded list in the checkout, compared with its copy on the base branch (floor-base-guard):
- * a new key (a new repository, or a new property of a recorded one) fails. Returns
- * `{ ok, status, lines, recorded }`; an absent or unreadable list in the checkout fails (an absent
- * list is not an empty one). A base that holds neither the list nor this rule is the introducing
- * change, and the list is its seed.
+ * The recorded numbers in the checkout, compared with their copy on the base branch
+ * (floor-base-guard): a raised number fails. Returns `{ ok, status, lines, recorded }`; an absent or
+ * unreadable file in the checkout fails (an absent file is not zeros). A base that holds neither the
+ * file nor this rule is the introducing change, and the numbers are its seed.
  */
 export function checkConformanceCallerList({ repoRoot, env = process.env }) {
   let headList;
   try {
-    headList = parseConformanceCallerList(fs.readFileSync(path.join(repoRoot, CONFORMANCE_CALLER_LIST_FILE), "utf8"));
+    headList = parseConformanceCallerCounts(fs.readFileSync(path.join(repoRoot, CONFORMANCE_CALLER_LIST_FILE), "utf8"));
   } catch (e) {
     return {
       ok: false,
-      recorded: [],
-      lines: [`[extension-suite-gate] FAIL — the recorded list ${CONFORMANCE_CALLER_LIST_FILE} is missing or not readable (${firstLine(e)}); an absent list is not an empty one.`],
+      recorded: null,
+      lines: [`[extension-suite-gate] FAIL — the recorded numbers ${CONFORMANCE_CALLER_LIST_FILE} are missing or not readable (${firstLine(e)}); an absent file is not zeros.`],
     };
   }
   const result = compareFloorWithBase({
@@ -1424,8 +1431,8 @@ export function checkConformanceCallerList({ repoRoot, env = process.env }) {
     envVar: CALLER_BASE_VAR,
     floorPath: CONFORMANCE_CALLER_LIST_FILE,
     headFloor: headList,
-    parse: parseConformanceCallerList,
-    grown: (base, head) => newKeys(base, head),
+    parse: parseConformanceCallerCounts,
+    grown: (base, head) => raisedCounts(base, head),
     repoRoot,
     env,
   });
@@ -1437,7 +1444,7 @@ export function checkConformanceCallerList({ repoRoot, env = process.env }) {
         ok: true,
         status: "introducing",
         recorded: headList,
-        lines: [`[extension-suite-gate] floor base guard: the base "${result.ref}" holds neither ${CONFORMANCE_CALLER_LIST_FILE} nor this rule — the introducing change; its list is the seed.`],
+        lines: [`[extension-suite-gate] floor base guard: the base "${result.ref}" holds neither ${CONFORMANCE_CALLER_LIST_FILE} nor this rule — the introducing change; its numbers are the seed.`],
       };
     }
   }
@@ -1529,14 +1536,14 @@ export function countConformanceCallers({ packs, unreadable }) {
 }
 
 /**
- * The rule as the gate runs it: the recorded list and its base comparison, the workflows of every
+ * The rule as the gate runs it: the recorded numbers and their base comparison, the workflows of every
  * pack at its pin, core's commit dates, the verdict. No packs: nothing is read (the suites' own
  * zero-packages finding fails that run). `packRoot` holds `dir` of each package; `gateRoot` is the
  * checkout of this script (the list, its base, and core's history). `commitTime(sha | "HEAD")`
  * is injectable; by default readCommitTime in `gateRoot`, once per commit.
  */
 export function checkConformanceCallers({ packages, packRoot, gateRoot = GATE_ROOT, env = process.env, read = readWorkflowFilesAtPin, commitTime }) {
-  const empty = { findings: [], lines: [], total: 0, recorded: [], packs: [], unreadable: [], counts: {} };
+  const empty = { findings: [], lines: [], total: 0, recorded: null, totals: null, packs: [], unreadable: [], counts: {} };
   if (packages.length === 0) return empty;
   const memo = new Map();
   const timeOf =
@@ -1572,6 +1579,7 @@ export function checkConformanceCallers({ packages, packRoot, gateRoot = GATE_RO
     recorded: list.recorded,
     packs: verdict.packs,
     unreadable: verdict.unreadable,
+    totals: verdict.totals,
     counts: countConformanceCallers(verdict),
   };
 }
@@ -2225,21 +2233,20 @@ export function fenceWorkflowCommands(text) {
 
 function printConformanceCallers(c) {
   if (c.total === 0) return;
-  const recorded = new Set(c.recorded);
   const judged = c.packs.length;
   const fulfilled = c.packs.filter((p) => p.gaps.length === 0).length;
   console.log(
     `\n[extension-suite-gate] CONFORMANCE CALLERS (cinatra#3828): ${c.total} pinned pack(s), ${fulfilled} fulfilled, ` +
-      `${judged - fulfilled} missing a property, ${c.unreadable.length} unreadable, ${c.recorded.length} recorded propert(ies).`,
+      `${judged - fulfilled} missing a property, ${c.unreadable.length} unreadable.`,
   );
   for (const l of c.lines) console.log(l);
+  console.log(`  per missing property, pinned packs / recorded: ${CALLER_GAPS.map((g) => `${g} ${c.totals[g]} / ${c.recorded?.[g] ?? "unreadable"}`).join(", ")}`);
   const cols = ["packs", "fulfilled", ...CALLER_GAPS, "unreadable"];
   console.log(`  ${"kind".padEnd(14)}${cols.map((h) => h.padStart(14)).join("")}`);
   for (const [kind, row] of Object.entries(c.counts)) console.log(`  ${kind.padEnd(14)}${cols.map((h) => String(row[h]).padStart(14)).join("")}`);
   for (const p of c.packs) {
     if (p.gaps.length === 0) continue;
-    const marks = p.gaps.map((g) => `${g}${recorded.has(callerKey(p.id, g)) ? "" : " (NOT RECORDED)"}`).join(", ");
-    console.log(`  - ${p.id} [${p.kind ?? "no kind"}] @ ${String(p.sha).slice(0, 12)} — ${marks}`);
+    console.log(`  - ${p.id} [${p.kind ?? "no kind"}] @ ${String(p.sha).slice(0, 12)} — ${p.gaps.join(", ")}`);
   }
   for (const u of c.unreadable) console.log(`  - ${u.id} — UNREADABLE: ${u.reason}`);
 }

@@ -2,7 +2,8 @@
 // pack, of whatever kind its manifest declares, has a job that calls the reusable conformance
 // workflow of this repository, with `enforce: true`, at a commit of this repository that is not
 // more than 30 days older than this repository's HEAD commit. What is not fulfilled today is
-// recorded once, per repository and missing property, in a list that only shrinks.
+// recorded as three numbers (how many pinned packs lack each property), which only go down and
+// stay exact. Core holds no list that names a pack.
 //
 // The fixtures use the made-up scope example-org and made-up pack names; the reusable workflow
 // they call is the one the rule is about, so that path is the real one.
@@ -53,15 +54,19 @@ const pack = (slug, kind, files, over = {}) => ({
   ...over,
 });
 
-const judgeIt = (packages, recorded = []) => need("judgeConformanceCallers")({ packages, recorded, headTime: HEAD_TIME, commitTime });
+const ZERO = { "no-caller": 0, "not-enforcing": 0, "pin-too-old": 0 };
+const nums = (o) => ({ ...ZERO, ...o });
+const judgeIt = (packages, recorded = ZERO) => need("judgeConformanceCallers")({ packages, recorded, headTime: HEAD_TIME, commitTime });
 const lines = (r) => r.findings.map((f) => `${f.kind} ${f.slug}`).sort();
 
 describe("the caller rule over packs of every kind", () => {
-  it("fails a pack of each kind without a caller, and of a kind no list names", () => {
+  it("fails packs of each kind without a caller, and of a kind no list names", () => {
     const kinds = ["agent", "skill", "artifact", "connector", "made-up-kind", null];
     const r = judgeIt(kinds.map((k, i) => pack(`widget-${i}`, k, [ciText])));
-    expect(lines(r)).toEqual(kinds.map((_, i) => `caller-gap example-org/widget-${i}`).sort());
-    for (const f of r.findings) expect(f.message).toMatch(/no-caller/);
+    expect(lines(r)).toEqual(["caller-gap no-caller"]);
+    expect(r.findings[0].message).toMatch(/6 pinned pack\(s\) have the gap no-caller/);
+    for (let i = 0; i < kinds.length; i += 1) expect(r.findings[0].message).toContain(`example-org/widget-${i}`);
+    expect(r.packs.every((p) => p.gaps.join() === "no-caller")).toBe(true);
   });
 
   it("passes a pack of each kind with an enforcing caller at a fresh pin", () => {
@@ -73,8 +78,8 @@ describe("the caller rule over packs of every kind", () => {
   it("fails a caller that does not set enforce: true", () => {
     for (const enforce of ["false", null, '"true"', "${{ inputs.x }}"]) {
       const r = judgeIt([pack("sprocket-agent", "agent", [callerText({ enforce })])]);
-      expect(r.findings.map((f) => f.kind), String(enforce)).toEqual(["caller-gap"]);
-      expect(r.findings[0].message).toMatch(/not-enforcing/);
+      expect(lines(r), String(enforce)).toEqual(["caller-gap not-enforcing"]);
+      expect(r.findings[0].message).toContain("example-org/sprocket-agent");
       expect(r.packs[0].gaps).toEqual(["not-enforcing"]);
     }
   });
@@ -82,20 +87,20 @@ describe("the caller rule over packs of every kind", () => {
   it("fails a caller whose pinned commit of core is more than 30 days older than core's HEAD commit", () => {
     const r = judgeIt([pack("lever-skill", "skill", [callerText({ pin: STALE })])]);
     expect(r.packs[0].gaps).toEqual(["pin-too-old"]);
-    expect(r.findings[0].message).toMatch(/pin-too-old/);
-    expect(r.findings[0].message).toMatch(/31 days/);
+    expect(lines(r)).toEqual(["caller-gap pin-too-old"]);
+    expect(Math.floor(r.packs[0].ageDays)).toBe(31);
     // exactly 30 days is still in time
     const edge = "e".repeat(40);
     const at30 = need("judgeConformanceCallers")({
       packages: [pack("lever-skill", "skill", [callerText({ pin: edge })])],
-      recorded: [],
+      recorded: ZERO,
       headTime: HEAD_TIME,
       commitTime: () => ({ ok: true, time: HEAD_TIME - 30 * DAY }),
     });
     expect(at30.findings).toEqual([]);
   });
 
-  it("records both gaps of a caller that neither enforces nor is fresh", () => {
+  it("finds both gaps of a caller that neither enforces nor is fresh", () => {
     const r = judgeIt([pack("crank-artifact", "artifact", [callerText({ pin: STALE, enforce: "false" })])]);
     expect(r.packs[0].gaps).toEqual(["not-enforcing", "pin-too-old"]);
   });
@@ -110,56 +115,72 @@ describe("the caller rule over packs of every kind", () => {
     expect(r.findings).toEqual([]);
   });
 
-  it("fails closed on a pinned commit that is not in core's history: a stated reason, never a pass, never excused", () => {
-    const r = judgeIt([pack("ghost-skill", "skill", [callerText({ pin: UNKNOWN })])], ["example-org/ghost-skill: pin-too-old"]);
+  it("fails closed on a pinned commit that is not in core's history: a stated reason, never a pass, never excused by a number", () => {
+    const r = judgeIt([pack("ghost-skill", "skill", [callerText({ pin: UNKNOWN })])], nums({ "pin-too-old": 1 }));
     expect(r.findings.map((f) => f.kind)).toEqual(["caller-unreadable"]);
     expect(r.findings[0].message).toMatch(/not in core's history/);
+    // the same with numbers that match what a readable pack would show
+    const same = judgeIt([pack("ghost-skill", "skill", [callerText({ pin: UNKNOWN })])], nums({ "no-caller": 1, "not-enforcing": 1, "pin-too-old": 1 }));
+    expect(same.findings.map((f) => f.kind)).toEqual(["caller-unreadable"]);
   });
 
-  it("fails closed on a pack whose workflows cannot be read, recorded or not", () => {
-    const r = judgeIt([pack("lost-agent", "agent", [], { workflowsAtPin: { ok: false, reason: "cannot be listed" } })], ["example-org/lost-agent: no-caller"]);
+  it("fails closed on a pack whose workflows cannot be read, whatever the numbers", () => {
+    const r = judgeIt([pack("lost-agent", "agent", [], { workflowsAtPin: { ok: false, reason: "cannot be listed" } })], nums({ "no-caller": 1 }));
     expect(r.findings.map((f) => f.kind)).toEqual(["caller-unreadable"]);
   });
 });
 
-describe("the caller rule against the recorded list", () => {
-  it("passes a recorded entry", () => {
-    const r = judgeIt(
-      [pack("bolt-agent", "agent", []), pack("nut-artifact", "artifact", [callerText({ pin: STALE, enforce: "false" })])],
-      ["example-org/bolt-agent: no-caller", "example-org/nut-artifact: not-enforcing", "example-org/nut-artifact: pin-too-old"],
-    );
+describe("the caller rule against the recorded numbers", () => {
+  const packs = () => [pack("bolt-agent", "agent", []), pack("nut-artifact", "artifact", [callerText({ pin: STALE, enforce: "false" })])];
+
+  it("passes when each count equals its number", () => {
+    const r = judgeIt(packs(), { "no-caller": 1, "not-enforcing": 1, "pin-too-old": 1 });
     expect(r.findings).toEqual([]);
+    expect(r.totals).toEqual({ "no-caller": 1, "not-enforcing": 1, "pin-too-old": 1 });
   });
 
-  it("fails a gap that is not recorded even when the pack has another recorded gap", () => {
-    const r = judgeIt([pack("nut-artifact", "artifact", [callerText({ pin: STALE, enforce: "false" })])], ["example-org/nut-artifact: not-enforcing"]);
-    expect(lines(r)).toEqual(["caller-gap example-org/nut-artifact"]);
-    expect(r.findings[0].message).toMatch(/pin-too-old/);
+  it("fails a count HIGHER than its number, naming the packs that have the gap", () => {
+    const r = judgeIt(packs(), { "no-caller": 1, "not-enforcing": 0, "pin-too-old": 1 });
+    expect(lines(r)).toEqual(["caller-gap not-enforcing"]);
+    expect(r.findings[0].message).toContain("example-org/nut-artifact");
+    expect(r.findings[0].message).toMatch(/records 0/);
+    // a new pack without a caller
+    const more = judgeIt([...packs(), pack("new-skill", "skill", [ciText])], { "no-caller": 1, "not-enforcing": 1, "pin-too-old": 1 });
+    expect(lines(more)).toEqual(["caller-gap no-caller"]);
+    expect(more.findings[0].message).toContain("example-org/new-skill");
   });
 
-  it("fails a stale entry: a recorded gap that is fulfilled, and a recorded pack that is not pinned", () => {
-    const r = judgeIt([pack("bolt-agent", "agent", [callerText()])], ["example-org/bolt-agent: no-caller", "example-org/gone-skill: no-caller"]);
-    expect(lines(r)).toEqual(["stale-caller-entry example-org/bolt-agent", "stale-caller-entry example-org/gone-skill"]);
+  it("fails a count LOWER than its number, with the message to lower it", () => {
+    const r = judgeIt([pack("bolt-agent", "agent", [callerText()])], { "no-caller": 1, "not-enforcing": 0, "pin-too-old": 0 });
+    expect(lines(r)).toEqual(["caller-count-low no-caller"]);
+    expect(r.findings[0].message).toMatch(/Lower the number "no-caller" to 0/);
+  });
+
+  it("states the limit: one pack fixed and another broken in the same change passes", () => {
+    const r = judgeIt([pack("fixed-agent", "agent", [callerText()]), pack("broken-skill", "skill", [ciText])], { "no-caller": 1, "not-enforcing": 0, "pin-too-old": 0 });
+    expect(r.findings).toEqual([]);
   });
 });
 
-describe("parseConformanceCallerList", () => {
-  it("reads { note, repositories: { id: [gaps] } } as keys and refuses what is not that", () => {
-    const parse = need("parseConformanceCallerList");
-    expect(parse(JSON.stringify({ note: "n", repositories: { "example-org/a-agent": ["no-caller"], "example-org/b-artifact": ["not-enforcing", "pin-too-old"] } }))).toEqual([
-      "example-org/a-agent: no-caller",
-      "example-org/b-artifact: not-enforcing",
-      "example-org/b-artifact: pin-too-old",
-    ]);
+describe("parseConformanceCallerCounts", () => {
+  it("reads { note, missing: { property: count } } as the three numbers and refuses what is not that", () => {
+    const parse = need("parseConformanceCallerCounts");
+    expect(parse(JSON.stringify({ note: "n", missing: { "no-caller": 3, "not-enforcing": 2, "pin-too-old": 0 } }))).toEqual({ "no-caller": 3, "not-enforcing": 2, "pin-too-old": 0 });
+    const ok = { "no-caller": 1, "not-enforcing": 1, "pin-too-old": 1 };
+    const withKey = (k, v) => JSON.stringify({ missing: { ...ok, [k]: v } });
     for (const bad of [
       "[]",
       "{}",
-      '{"repositories":[]}',
-      '{"repositories":{"a/b":[]}}',
-      '{"repositories":{"a/b":["made-up"]}}',
-      '{"repositories":{"a/b":["no-caller","no-caller"]}}',
-      '{"repositories":{"a/b":["no-caller","pin-too-old"]}}',
-      '{"repositories":{"":["no-caller"]}}',
+      '{"missing":[]}',
+      '{"missing":{}}',
+      '{"missing":{"no-caller":1,"not-enforcing":1}}',
+      withKey("example-org/a-agent", 1),
+      withKey("made-up", 1),
+      withKey("no-caller", -1),
+      withKey("no-caller", 1.5),
+      withKey("no-caller", "3"),
+      withKey("no-caller", null),
+      '{"repositories":{"example-org/a-agent":["no-caller"]}}',
       "not json",
     ]) {
       expect(() => parse(bad), bad).toThrow();
@@ -191,9 +212,9 @@ const makeRepo = (files) => {
   git(dir, ["commit", "-q", "-m", "c"]);
   return dir;
 };
-const listText = (map) => `${JSON.stringify({ note: "n", repositories: map })}\n`;
+const listText = (map) => `${JSON.stringify({ note: "n", missing: map })}\n`;
 
-describe("checkConformanceCallerList — the recorded list against the base branch", () => {
+describe("checkConformanceCallerList — the recorded numbers against the base branch", () => {
   const repoWith = ({ base, head, script = "// the gate\n" }) => {
     const files = { [GATE_SRC]: script };
     if (base) files[LIST_FILE] = listText(base);
@@ -206,34 +227,34 @@ describe("checkConformanceCallerList — the recorded list against the base bran
     return dir;
   };
   const check = (dir, env) => need("checkConformanceCallerList")({ repoRoot: dir, env: { EXTENSION_SUITE_GATE_BASE: "HEAD", ...env } });
-  const A = "example-org/a-agent";
-  const B = "example-org/b-artifact";
+  const N = { "no-caller": 5, "not-enforcing": 4, "pin-too-old": 3 };
 
-  it("passes the base's list and a list that shrank", () => {
-    expect(check(repoWith({ base: { [A]: ["no-caller"] }, head: { [A]: ["no-caller"] } })).ok).toBe(true);
-    const r = check(repoWith({ base: { [A]: ["no-caller"], [B]: ["not-enforcing", "pin-too-old"] }, head: { [B]: ["pin-too-old"] } }));
+  it("passes the base's numbers and numbers that went down", () => {
+    expect(check(repoWith({ base: N, head: N })).ok).toBe(true);
+    const r = check(repoWith({ base: N, head: { ...N, "no-caller": 2, "pin-too-old": 0 } }));
     expect(r.ok).toBe(true);
-    expect(r.recorded).toEqual([`${B}: pin-too-old`]);
+    expect(r.recorded).toEqual({ "no-caller": 2, "not-enforcing": 4, "pin-too-old": 0 });
   });
 
-  it("fails a list grown against the base: a new repository, or a new gap of a recorded one", () => {
-    const grewRepo = check(repoWith({ base: { [A]: ["no-caller"] }, head: { [A]: ["no-caller"], [B]: ["pin-too-old"] } }));
-    expect(grewRepo.ok).toBe(false);
-    expect(grewRepo.lines.join("\n")).toMatch(/GREW/);
-    expect(grewRepo.lines.join("\n")).toContain(`${B}: pin-too-old`);
-    const grewGap = check(repoWith({ base: { [B]: ["not-enforcing"] }, head: { [B]: ["not-enforcing", "pin-too-old"] } }));
-    expect(grewGap.ok).toBe(false);
+  it("fails a number grown against the base, each of the three", () => {
+    for (const gap of Object.keys(N)) {
+      const r = check(repoWith({ base: N, head: { ...N, [gap]: N[gap] + 1 } }));
+      expect(r.ok, gap).toBe(false);
+      expect(r.lines.join("\n")).toMatch(/GREW/);
+      expect(r.lines.join("\n")).toContain(`${gap} (${N[gap]} -> ${N[gap] + 1})`);
+    }
   });
 
-  it("treats a base that holds neither the list nor this rule as the introducing change", () => {
-    const r = check(repoWith({ base: null, head: { [A]: ["no-caller"] } }));
+  it("treats a base that holds neither the file nor this rule as the introducing change", () => {
+    const r = check(repoWith({ base: null, head: N }));
     expect(r.ok).toBe(true);
     expect(r.status).toBe("introducing");
   });
 
-  it("fails closed when the base holds this rule but no list, and when the checkout's list is missing", () => {
-    expect(check(repoWith({ base: null, head: { [A]: ["no-caller"] }, script: "export const CONFORMANCE_CALLER_LIST_FILE = 'x';\n" })).ok).toBe(false);
-    expect(check(repoWith({ base: { [A]: ["no-caller"] }, head: null })).ok).toBe(false);
+  it("fails closed when the base holds this rule but no file, when the checkout's file is missing, and when it is the old list shape", () => {
+    expect(check(repoWith({ base: null, head: N, script: "export const CONFORMANCE_CALLER_LIST_FILE = 'x';\n" })).ok).toBe(false);
+    expect(check(repoWith({ base: N, head: null })).ok).toBe(false);
+    expect(check(repoWith({ base: N, head: '{"note":"n","repositories":{"example-org/a-agent":["no-caller"]}}' })).ok).toBe(false);
   });
 });
 
@@ -261,13 +282,15 @@ describe("checkConformanceCallers — the rule as the gate runs it", () => {
   const p = (slug, kind) => ({ id: `example-org/${slug}`, slug, kind, sha: "a".repeat(40), dir: `extensions/example-org/${slug}` });
   const run = (o) => need("checkConformanceCallers")({ env: {}, packRoot: "/root", commitTime: (sha) => (sha === "HEAD" ? { ok: true, time: HEAD_TIME } : commitTime(sha)), ...o });
 
-  it("judges every pack against the list and counts per kind and per missing property", () => {
+  it("judges every pack against the numbers and counts per kind and per missing property", () => {
     const r = run({
       packages: [p("a-agent", "agent"), p("b-skill", "skill"), p("c-artifact", "artifact"), p("d-connector", "connector")],
-      gateRoot: gateRepo({ "example-org/a-agent": ["no-caller"], "example-org/c-artifact": ["not-enforcing", "pin-too-old"] }),
+      gateRoot: gateRepo({ "no-caller": 1, "not-enforcing": 1, "pin-too-old": 1 }),
       read: reads({ "b-skill": files(callerText()), "c-artifact": files(callerText({ pin: STALE, enforce: "false" })), "d-connector": files(callerText({ pin: STALE })) }),
     });
-    expect(r.findings.map((f) => `${f.kind} ${f.slug}`)).toEqual(["caller-gap example-org/d-connector"]);
+    expect(r.findings.map((f) => `${f.kind} ${f.slug}`)).toEqual(["caller-gap pin-too-old"]);
+    expect(r.findings[0].message).toContain("example-org/d-connector");
+    expect(r.totals).toEqual({ "no-caller": 1, "not-enforcing": 1, "pin-too-old": 2 });
     expect(r.counts).toEqual({
       agent: { packs: 1, fulfilled: 0, "no-caller": 1, "not-enforcing": 0, "pin-too-old": 0, unreadable: 0 },
       artifact: { packs: 1, fulfilled: 0, "no-caller": 0, "not-enforcing": 1, "pin-too-old": 1, unreadable: 0 },
@@ -279,35 +302,42 @@ describe("checkConformanceCallers — the rule as the gate runs it", () => {
   it("fails every pack when core's HEAD date cannot be read", () => {
     const r = run({
       packages: [p("a-agent", "agent")],
-      gateRoot: gateRepo({ "example-org/a-agent": ["no-caller"] }),
+      gateRoot: gateRepo({ "no-caller": 1, "not-enforcing": 0, "pin-too-old": 0 }),
       read: reads({}),
       commitTime: () => ({ ok: false, reason: "no history" }),
     });
     expect(r.findings.map((f) => f.kind)).toContain("caller-head-date");
   });
 
-  it("fails on a list grown against the base, besides judging the packs", () => {
-    const dir = gateRepo({ "example-org/a-agent": ["no-caller"] });
-    fs.writeFileSync(path.join(dir, LIST_FILE), listText({ "example-org/a-agent": ["no-caller"], "example-org/b-skill": ["no-caller"] }));
+  it("fails on a number grown against the base, besides judging the packs", () => {
+    const dir = gateRepo({ "no-caller": 1, "not-enforcing": 0, "pin-too-old": 0 });
+    fs.writeFileSync(path.join(dir, LIST_FILE), listText({ "no-caller": 2, "not-enforcing": 0, "pin-too-old": 0 }));
     const r = run({ packages: [p("a-agent", "agent"), p("b-skill", "skill")], gateRoot: dir, env: { EXTENSION_SUITE_GATE_BASE: "HEAD" }, read: reads({}) });
     expect(r.findings.map((f) => f.kind)).toEqual(["caller-list"]);
-    expect(r.findings[0].message).toContain("example-org/b-skill");
+    expect(r.findings[0].message).toContain("no-caller (1 -> 2)");
+  });
+
+  it("fails an unreadable pin even when the numbers match", () => {
+    const r = run({
+      packages: [p("a-agent", "agent")],
+      gateRoot: gateRepo({ "no-caller": 0, "not-enforcing": 0, "pin-too-old": 0 }),
+      read: reads({ "a-agent": files(callerText({ pin: UNKNOWN })) }),
+    });
+    expect(r.findings.map((f) => f.kind)).toEqual(["caller-unreadable"]);
   });
 });
 
-describe("the committed list and the rule's text", () => {
-  it("the committed list parses, is sorted, and the rule's text names no pack of the list", () => {
-    const parse = need("parseConformanceCallerList");
-    const file = path.join(REPO_ROOT, LIST_FILE);
-    const doc = JSON.parse(fs.readFileSync(file, "utf8"));
-    const ids = Object.keys(doc.repositories);
-    expect(ids).toEqual([...ids].sort());
-    expect(parse(fs.readFileSync(file, "utf8")).length).toBeGreaterThan(0);
-    const text = fs.readFileSync(path.join(REPO_ROOT, GATE_SRC), "utf8");
-    const between = (from, to) => text.slice(text.indexOf(from), text.indexOf(to, text.indexOf(from)));
-    const rule = between("// A SIXTH RULE", "// USAGE") + between("// The conformance caller (cinatra#3828", "// IO + CLI");
-    expect(rule.length).toBeGreaterThan(2000);
-    for (const id of ids) expect(rule, `the rule names ${id}`).not.toContain(id.split("/")[1]);
+describe("the committed numbers and the rule's text", () => {
+  it("the committed file holds the three numbers and names no repository or package of the organisation", () => {
+    const parse = need("parseConformanceCallerCounts");
+    const raw = fs.readFileSync(path.join(REPO_ROOT, LIST_FILE), "utf8");
+    const doc = JSON.parse(raw);
+    expect(Object.keys(doc)).toEqual(["note", "missing"]);
+    expect(Object.keys(doc.missing)).toEqual(["no-caller", "not-enforcing", "pin-too-old"]);
+    const counts = parse(raw);
+    for (const n of Object.values(counts)) expect(Number.isInteger(n) && n >= 0).toBe(true);
+    expect(raw).not.toMatch(/cinatra-ai\//);
+    expect(raw).not.toMatch(/[a-z0-9-]+-(agent|skill|artifact|connector)\b/);
     expect(fs.existsSync(path.join(REPO_ROOT, "scripts/ci/connector-conformance-caller-baseline.json"))).toBe(false);
   });
 });
