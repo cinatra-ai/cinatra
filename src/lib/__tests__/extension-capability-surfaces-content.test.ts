@@ -8,6 +8,17 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
+// In-memory stand-in for the instance-level connector-config store (the same
+// store the email purpose routing uses) — holds the configured provider choice.
+const configStore = vi.hoisted(() => new Map<string, unknown>());
+vi.mock("@/lib/database", () => ({
+  readConnectorConfigFromDatabase: (key: string, fallback: unknown) =>
+    configStore.has(key) ? structuredClone(configStore.get(key)) : fallback,
+  writeConnectorConfigToDatabase: (key: string, value: unknown) => {
+    configStore.set(key, structuredClone(value));
+  },
+}));
+
 import {
   registerCapabilityProvider,
   __resetCapabilityRegistry,
@@ -17,6 +28,7 @@ import {
   resolveSocialMediaSystem,
   requireSocialMediaSystem,
 } from "@/lib/social-media-system-provider";
+import { setCapabilityProviderChoice } from "@/lib/capability-provider-choice";
 import {
   resolveEmailSystemFacade,
   requireEmailSystemFacade,
@@ -33,6 +45,7 @@ const BLOG_IMPL = {
 
 beforeEach(() => {
   __resetCapabilityRegistry();
+  configStore.clear();
   vi.clearAllMocks();
 });
 
@@ -96,6 +109,95 @@ describe("social-media-system resolution", () => {
     );
     expect(receipt.providerPostId).toBe("p-1");
     expect(publishPost).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Made-up provider names: the choice must work for a provider of ANY name.
+function blogImpl(tag: string) {
+  return {
+    buildDraftPayload: vi.fn(async () => ({ createPayload: { title: tag } })),
+    materializeBlogImage: vi.fn(async () => ({
+      artifactId: tag,
+      representationRevisionId: "rev",
+    })),
+    getWordPressContentConverter: vi.fn(() => null),
+  };
+}
+function socialImpl(tag: string) {
+  return {
+    publishPost: vi.fn(async () => ({
+      providerId: tag,
+      providerPostId: tag,
+      publishedAt: "2026-11-29T00:00:00Z",
+    })),
+  };
+}
+
+describe("blog-system provider choice", () => {
+  it("with one provider and no choice, that provider is used (unchanged behaviour)", () => {
+    const only = blogImpl("only");
+    registerCapabilityProvider("blog-system", { packageName: "@acme/quill-blog", impl: only });
+    expect(resolveBlogSystem()).toBe(only);
+    expect(requireBlogSystem()).toBe(only);
+  });
+
+  it("with two providers and a configured choice, the chosen one is used", () => {
+    const first = blogImpl("first");
+    const second = blogImpl("second");
+    registerCapabilityProvider("blog-system", { packageName: "@acme/quill-blog", impl: first });
+    registerCapabilityProvider("blog-system", { packageName: "@zeta/inkwell", impl: second });
+    setCapabilityProviderChoice("blog-system", "@zeta/inkwell");
+    expect(resolveBlogSystem()).toBe(second);
+    expect(requireBlogSystem()).toBe(second);
+  });
+
+  it("with two providers and no choice, the call is refused with a reason naming both", () => {
+    registerCapabilityProvider("blog-system", { packageName: "@acme/quill-blog", impl: blogImpl("a") });
+    registerCapabilityProvider("blog-system", { packageName: "@zeta/inkwell", impl: blogImpl("b") });
+    expect(() => resolveBlogSystem()).toThrow(/several[\s\S]*@acme\/quill-blog[\s\S]*@zeta\/inkwell/);
+    expect(() => requireBlogSystem()).toThrow(/none is chosen/);
+  });
+
+  it("a configured choice that is not registered is refused, never replaced by another provider", () => {
+    registerCapabilityProvider("blog-system", { packageName: "@acme/quill-blog", impl: blogImpl("a") });
+    setCapabilityProviderChoice("blog-system", "@gone/removed-blog");
+    expect(() => resolveBlogSystem()).toThrow(/@gone\/removed-blog[\s\S]*not registered[\s\S]*@acme\/quill-blog/);
+  });
+
+  it("clearing the choice restores the single-provider default", () => {
+    const only = blogImpl("only");
+    registerCapabilityProvider("blog-system", { packageName: "@acme/quill-blog", impl: only });
+    setCapabilityProviderChoice("blog-system", "@gone/removed-blog");
+    setCapabilityProviderChoice("blog-system", null);
+    expect(resolveBlogSystem()).toBe(only);
+  });
+});
+
+describe("social-media-system provider choice", () => {
+  it("with one provider and no choice, that provider is used (unchanged behaviour)", () => {
+    const only = socialImpl("only");
+    registerCapabilityProvider("social-media-system", { packageName: "@acme/chirp", impl: only });
+    expect(requireSocialMediaSystem()).toBe(only);
+  });
+
+  it("with two providers and a configured choice, the chosen one is used", async () => {
+    const first = socialImpl("first");
+    const second = socialImpl("second");
+    registerCapabilityProvider("social-media-system", { packageName: "@acme/chirp", impl: first });
+    registerCapabilityProvider("social-media-system", { packageName: "@zeta/murmur", impl: second });
+    setCapabilityProviderChoice("social-media-system", "@zeta/murmur");
+    const receipt = await requireSocialMediaSystem().publishPost(
+      { accountId: "a", destinationType: "member", destinationId: "m", content: "x" },
+      { connectorId: "any", userId: "u" },
+    );
+    expect(receipt.providerPostId).toBe("second");
+    expect(first.publishPost).not.toHaveBeenCalled();
+  });
+
+  it("with two providers and no choice, the call is refused with a reason naming both", () => {
+    registerCapabilityProvider("social-media-system", { packageName: "@acme/chirp", impl: socialImpl("a") });
+    registerCapabilityProvider("social-media-system", { packageName: "@zeta/murmur", impl: socialImpl("b") });
+    expect(() => resolveSocialMediaSystem()).toThrow(/several[\s\S]*@acme\/chirp[\s\S]*@zeta\/murmur/);
   });
 });
 

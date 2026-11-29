@@ -11,7 +11,7 @@ import "server-only";
 
 import type { SocialMediaSystemProvider } from "@cinatra-ai/sdk-extensions";
 import { SOCIAL_MEDIA_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
-import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
+import { chooseCapabilityProvider } from "@/lib/capability-provider-choice";
 
 // Structural guard: a capability impl is `unknown` by contract.
 function isSocialMediaSystemProvider(impl: unknown): impl is SocialMediaSystemProvider {
@@ -19,12 +19,15 @@ function isSocialMediaSystemProvider(impl: unknown): impl is SocialMediaSystemPr
   return typeof (impl as { publishPost?: unknown }).publishPost === "function";
 }
 
-/** The live social-media publish facade, or null when the connector is absent. */
+/** The live social-media publish facade, or null when no provider is
+ *  registered. With several providers the configured choice wins; with several
+ *  and no choice this throws a refusal naming them (capability-provider-choice). */
 export function resolveSocialMediaSystem(): SocialMediaSystemProvider | null {
-  const match = resolveCapabilityProviders(SOCIAL_MEDIA_SYSTEM_CAPABILITY).find((p) =>
-    isSocialMediaSystemProvider(p.impl),
+  return chooseCapabilityProvider(
+    SOCIAL_MEDIA_SYSTEM_CAPABILITY,
+    isSocialMediaSystemProvider,
+    "Social-media system",
   );
-  return match?.impl ?? null;
 }
 
 /** Fail-loud resolution for features that cannot proceed without the facade. */
