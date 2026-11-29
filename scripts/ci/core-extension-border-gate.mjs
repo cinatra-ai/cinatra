@@ -31,9 +31,25 @@
 // and every object key is read after `JSON.parse` (a tsconfig/jsconfig through TypeScript's config
 // reader), never by text match; a file that does not parse is a finding ("form not read yet"). No
 // lockfile stands in these directories: the two extension locks and pnpm-lock.yaml are at the
-// repository root, outside the scan, as is every root configuration file. Stated limits: a JSON file
-// outside src/ and packages/ (imported or not), a number or boolean, and a key written twice in one
+// repository root, outside this stage's scan (stage 5 below reads the root files). Stated limits: a
+// JSON file outside src/ and packages/ (imported or not), a number or boolean, and a key written twice in one
 // object (only the last is read) are not read.
+//
+// ROOT JSON (cinatra#4531, stage 5, rule `pack-slug-in-core-root-json`): core's own `.json` files
+// that are DIRECT children of the repository root, read with the same reading (scanPackLeafJson)
+// and the same name filter (isProductJsonFile). The set read is the directory listing at run time
+// minus the exact file names in ROOT_JSON_EXCLUDED_FILES, so a new root JSON file is read by
+// default. Not read, by exact name: the two extension locks (their job is to name packs; crossing
+// (1)) and design-select.json (the untracked plan scripts/ci/design-select.mjs writes in CI). Not
+// read, by exact JSON Pointer (ROOT_JSON_EXCLUDED_POINTERS): package.json's /cinatra/extensions,
+// /cinatra/systemExtensions and /cinatra/devExtensions (the declared pack lists the locks follow)
+// and tsconfig.json's /compilerOptions/paths (the region scripts/config/generate-build-config.mjs
+// writes from config/build-config.manifest.json; crossing (2)); the rest of both files is read. A
+// root file that does not parse is a finding ("form not read yet"); so is a `.json` file with
+// comments other than a tsconfig/jsconfig. Stated limits: a symlinked root file, a `.jsonc` or
+// `.json5` file, and deliberate evasion (a leaf joined to other characters, a slug built from
+// pieces, a pack named inside an excluded pointer or an excluded file) are not read. Next stage:
+// JSON in other root directories (config/, scripts/, .github/ and the rest).
 //
 // CAPABILITY ID ARGUMENTS (cinatra#4873, stage 4, rule `registry-word-in-core-capability-argument`):
 // the first argument of every call of `registerCapabilityProvider` or `resolveCapabilityProviders`
@@ -916,6 +932,35 @@ export function scanPackLeafLiterals({ file, text, packs }) {
  *  entries of stages 1 to 3 stay shrink-only. */
 export const PACK_LEAF_JSON_RULE = "pack-slug-in-core-json";
 
+/** `pack-slug-in-core-root-json` (cinatra#4531, stage 5): the same reading over core's own `.json`
+ *  files that are direct children of the repository root. Its own rule id, so the base guard seeds
+ *  it once and the entries of stages 1 to 4 stay shrink-only. */
+export const PACK_LEAF_ROOT_JSON_RULE = "pack-slug-in-core-root-json";
+
+/** Root files stage 5 does not read, by EXACT name (no pattern, so no other file shelters here). */
+export const ROOT_JSON_EXCLUDED_FILES = new Map([
+  ["cinatra-required-extensions.lock.json", "the prod extension lock: its job is to name packs (crossing (1), written by update-required-extension-lock)"],
+  ["cinatra-dev-extensions.lock.json", "the dev extension lock: its job is to name packs (crossing (1), written by update-dev-extension-lock)"],
+  ["design-select.json", "the untracked design suite plan scripts/ci/design-select.mjs --out writes in CI (gitignored), not a source file"],
+]);
+
+/** Places inside a root file stage 5 does not read, by EXACT JSON Pointer; the rest of the file is read. */
+export const ROOT_JSON_EXCLUDED_POINTERS = new Map([
+  // The declared pack lists: their job is to name packs; the lock equality gate keeps them equal to the locks.
+  ["package.json", ["/cinatra/extensions", "/cinatra/systemExtensions", "/cinatra/devExtensions"]],
+  // The alias map scripts/config/generate-build-config.mjs writes from config/build-config.manifest.json (crossing (2)).
+  ["tsconfig.json", ["/compilerOptions/paths"]],
+]);
+
+/** The root JSON files stage 5 reads: the directory listing at run time (plain files only), through
+ *  isProductJsonFile, minus ROOT_JSON_EXCLUDED_FILES. A new root JSON file is read by default. */
+export function rootJsonFiles(repoRoot) {
+  return readdirSync(repoRoot, { withFileTypes: true })
+    .filter((e) => e.isFile() && isProductJsonFile(e.name) && !ROOT_JSON_EXCLUDED_FILES.has(e.name))
+    .map((e) => e.name)
+    .sort();
+}
+
 /** A TypeScript or JavaScript project config, which tsc reads with comments and trailing commas. */
 const PROJECT_CONFIG_JSON_RE = /(?:^|\/)[tj]sconfig(?:\.[^/]*)?\.json$/;
 
@@ -933,8 +978,11 @@ function jsonPointer(path) {
  *  the line is 1 (the parse gives no positions; the pointer is the place). A file that does not
  *  parse is a finding of the rule, `form not read yet (...)`, never skipped. Stated limits: numbers,
  *  booleans and null are not read; of a key written twice in one object only the last is read (as
- *  `JSON.parse` keeps it); a leaf joined to other characters inside a value is not a part. */
-export function scanPackLeafJson({ file, text, packs }) {
+ *  `JSON.parse` keeps it); a leaf joined to other characters inside a value is not a part.
+ *  `rule` and `excludedPointers` are for stage 5 (the root files): its findings carry its own rule
+ *  id, and an object member whose JSON Pointer is named exactly is not read (its key nor its value). */
+export function scanPackLeafJson({ file, text, packs, rule = PACK_LEAF_JSON_RULE, excludedPointers = [] }) {
+  const skip = new Set(excludedPointers);
   const leaves = packLeafNames(packs);
   let doc;
   let unread = null;
@@ -953,7 +1001,7 @@ export function scanPackLeafJson({ file, text, packs }) {
   if (unread !== null) {
     return [
       finding(
-        PACK_LEAF_JSON_RULE,
+        rule,
         file,
         1,
         `form not read yet (the file does not parse as JSON: ${unread})`,
@@ -968,10 +1016,10 @@ export function scanPackLeafJson({ file, text, packs }) {
       const owners = leaves.get(leaf);
       out.push(
         finding(
-          PACK_LEAF_JSON_RULE,
+          rule,
           file,
           1,
-          occurrenceDetail(counts, PACK_LEAF_JSON_RULE, `${leaf} (${owners.join(", ")}) at ${jsonPointer(path) || "/"}${isKey ? " (key)" : ""}`),
+          occurrenceDetail(counts, rule, `${leaf} (${owners.join(", ")}) at ${jsonPointer(path) || "/"}${isKey ? " (key)" : ""}`),
           `core names the pack ${owners.join(", ")} by its unscoped name; behaviour follows a declaration, never a pack's name`,
         ),
       );
@@ -982,6 +1030,7 @@ export function scanPackLeafJson({ file, text, packs }) {
     else if (Array.isArray(v)) v.forEach((x, i) => visit(x, [...path, i]));
     else if (v !== null && typeof v === "object") {
       for (const [k, x] of Object.entries(v)) {
+        if (skip.has(jsonPointer([...path, k]))) continue; // an exactly named excluded place (stage 5)
         report(k, [...path, k], true);
         visit(x, [...path, k]);
       }
@@ -1731,6 +1780,7 @@ export const KNOWN_RULES = new Set([
   "pack-slug-in-core-template-span",
   "pack-slug-in-core-regex",
   "pack-slug-in-core-json",
+  "pack-slug-in-core-root-json",
   "single-package-declaration-reader",
   "registry-word-in-core",
   "registry-word-in-core-capability-id",
@@ -1983,6 +2033,18 @@ export function scanRepository({
       const file = relative(repoRoot, abs).split(sep).join("/");
       findings.push(...scanPackLeafJson({ file, text: readFileSync(abs, "utf8"), packs }));
     }
+  }
+  // cinatra#4531, stage 5: core's own JSON files at the repository root, minus the exact exclusions.
+  for (const file of rootJsonFiles(repoRoot)) {
+    findings.push(
+      ...scanPackLeafJson({
+        file,
+        text: readFileSync(join(repoRoot, file), "utf8"),
+        packs,
+        rule: PACK_LEAF_ROOT_JSON_RULE,
+        excludedPointers: ROOT_JSON_EXCLUDED_POINTERS.get(file) ?? [],
+      }),
+    );
   }
   keepRecordedKindDetails(findings, baseline.entries);
   // FAIL CLOSED (cinatra#4852): a tree whose product code holds no step-screen
