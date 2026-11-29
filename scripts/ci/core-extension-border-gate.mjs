@@ -22,7 +22,19 @@
 // pack name in a test fixture is the fixture doing its job, and a pack name in
 // a generated map is crossing (2). The materialized extensions/ tree is never
 // walked: it is a pack's own source, checked out read-only at a committed pin
-// (scripts/ci/sync-dev-extensions.mjs), not host code.
+// (scripts/ci/sync-dev-extensions.mjs), not host code. Only the manifest of each
+// locked package is read there, for the declared type ids below.
+//
+// DECLARED TYPE IDS (cinatra#4531, rule `pack-type-id-in-core`): besides the text reading of type
+// ids under a lock-derived namespace, the rule reads the object type ids the pinned extensions
+// declare in their manifests (`cinatra.artifact.objectTypes[].type`, loadDeclaredTypeIds), so it
+// holds for an extension of any package name and any namespace. A whole string token of core
+// product code (a string literal, a template literal without a substitution, JSX text) whose value
+// equals a declared id is a finding; an id the text reading already reads is left to it, so a place
+// is reported once. A locked package without a readable manifest fails closed. Stated limits: JSON,
+// the literal spans of a template with a substitution and regular expressions are not read for
+// declared ids (main holds no declared id in them today), and an id is matched whole, never as a
+// part of a longer text.
 //
 // JSON (cinatra#4531, stage 4, rule `pack-slug-in-core-json`): core's own `.json` files in the
 // same directories with the same directory exclusions (so the generated inventories under
@@ -110,6 +122,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import ts from "typescript";
 import { compareFloorWithBase, readFileAtBase, reportFloorGuard } from "../audit/lib/floor-base-guard.mjs";
+import { readArtifactClaimIds } from "../audit/extension-produces-deps-gate.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = join(__dirname, "..", "..");
@@ -319,6 +332,8 @@ export function keyOf(f) {
 
 const TABLE_LITERAL_RE = /ext_cinatra_ai_[a-z0-9_]+/g;
 const TYPE_ID_RE = /["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*):([A-Za-z0-9._/-]+)["'`]/g;
+/** TYPE_ID_RE's shape as one whole token value, without the quotes. */
+const TYPE_ID_TOKEN_RE = /^(@cinatra-ai\/[a-z0-9][a-z0-9.-]*):([A-Za-z0-9._/-]+)$/;
 const BRANCH_RE = /[!=]==\s*["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*)["'`]/g;
 const BRANCH_REVERSED_RE = /["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*)["'`]\s*[!=]==/g;
 const BRANCH_CASE_RE = /\bcase\s+["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*)["'`]\s*:/g;
@@ -923,6 +938,38 @@ export function exactStringLiterals({ file, text }) {
     else if (ts.isJsxText(n)) value = n.text.trim();
     if (value) out.push({ value, line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1 });
   });
+  return out;
+}
+
+/** `pack-type-id-in-core`, the declared reading (cinatra#4531): a whole string token (exactStringLiterals:
+ *  a `StringLiteral`, a template literal without a substitution, JSX text trimmed) whose value EQUALS an
+ *  object type id a pinned extension declares in its manifest (`declaredTypeIds`, loadDeclaredTypeIds),
+ *  under any package name and any namespace. An id the text reading of scanTextForCrossings already
+ *  reads (its namespace is a lock-derived pack namespace) is left to that reading, so a place is
+ *  reported once; an id under the host's reserved namespace or a workspace package's namespace is not
+ *  a pack's, as in that reading. Same rule id: the base guard refuses a new entry of the rule. */
+export function scanDeclaredTypeIds({ file, text, declaredTypeIds, packs, workspacePackages }) {
+  if (!declaredTypeIds || declaredTypeIds.size === 0 || !text.includes(":")) return [];
+  const namespaces = packTypeNamespaces(packs, workspacePackages);
+  const out = [];
+  const counts = new Map();
+  for (const { value, line } of exactStringLiterals({ file, text })) {
+    const owners = declaredTypeIds.get(value);
+    if (!owners) continue;
+    const ns = value.slice(0, value.indexOf(":"));
+    if (ns === HOST_RESERVED_PACKAGE || workspacePackages.has(ns)) continue;
+    // The text reading's own test: TYPE_ID_RE's shape on the whole token, under a lock-derived namespace.
+    if (TYPE_ID_TOKEN_RE.test(value) && namespaces.has(ns)) continue;
+    out.push(
+      finding(
+        "pack-type-id-in-core",
+        file,
+        line,
+        occurrenceDetail(counts, "pack-type-id-in-core", value),
+        `core hard-codes a type id declared by ${owners.join(", ")}; the calling extension names its type, never this tree`,
+      ),
+    );
+  }
   return out;
 }
 
@@ -1554,6 +1601,45 @@ export function loadPackUniverse(repoRoot, baselineEntries = []) {
   return { packs, workspacePackages, workspaceDirs };
 }
 
+/** The object type ids the pinned extensions declare (cinatra#4531): every well-formed
+ *  `cinatra.artifact.objectTypes[].type` of the manifest of each package the two locks name, read
+ *  from the materialized tree at `extensions/<scope without @>/<name>/package.json` (the shape the
+ *  pinned sync writes), as Map<type id, declaring package names (sorted)>. Nothing is listed by
+ *  hand and nothing is asked of an extension: the names are the manifests' own. FAIL CLOSED: a lock
+ *  package without a readable manifest, or a tree that yields no declared id, throws, because an
+ *  empty map would turn the declared reading off without saying so. */
+export function loadDeclaredTypeIds(repoRoot) {
+  const names = new Set();
+  for (const lock of ["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"]) {
+    const p = join(repoRoot, lock);
+    if (!existsSync(p)) continue;
+    for (const row of JSON.parse(readFileSync(p, "utf8")).packages ?? []) {
+      if (row?.packageName) names.add(String(row.packageName));
+    }
+  }
+  const ids = new Map();
+  const missing = [];
+  for (const name of [...names].sort()) {
+    let manifest;
+    try {
+      manifest = JSON.parse(readFileSync(join(repoRoot, "extensions", name.replace(/^@/, ""), "package.json"), "utf8"));
+    } catch {
+      missing.push(name);
+      continue;
+    }
+    for (const id of readArtifactClaimIds(manifest)) ids.set(id, [...(ids.get(id) ?? []), name].sort());
+  }
+  if (names.size === 0 || missing.length || ids.size === 0) {
+    throw new Error(
+      `[core-extension-border] cannot read the declared object type ids (${names.size} locked packages, ` +
+        `${missing.length} without a readable manifest under extensions/${missing.length ? `: ${missing.slice(0, 5).join(", ")}` : ""}, ` +
+        `${ids.size} declared ids) — clone the extension tree first (scripts/ci/sync-dev-extensions.mjs --pinned; ` +
+        "CI: the clone-extensions action); the gate fails closed rather than scanning with the declared reading off",
+    );
+  }
+  return ids;
+}
+
 export const KNOWN_RULES = new Set([
   "pack-table-literal",
   "pack-type-id-in-core",
@@ -1781,9 +1867,12 @@ export function scanRepository({
   repoRoot = DEFAULT_REPO_ROOT,
   baselinePath = DEFAULT_BASELINE,
   ports = true,
+  declaredTypeIds = null,
 } = {}) {
   const baseline = readBaseline(baselinePath);
   const { packs, workspacePackages, workspaceDirs } = loadPackUniverse(repoRoot, baseline.entries);
+  // `declaredTypeIds` is passed only for a fixture tree with no materialized extensions; the real run never sets it.
+  const typeIds = declaredTypeIds ?? loadDeclaredTypeIds(repoRoot);
   const aliases = productPathAliases(repoRoot);
   const findings = [];
   let kindTables = 0;
@@ -1793,6 +1882,7 @@ export function scanRepository({
       const file = relative(repoRoot, abs).split(sep).join("/");
       const text = readFileSync(abs, "utf8");
       findings.push(...scanTextForCrossings({ file, text, packs, workspacePackages }));
+      findings.push(...scanDeclaredTypeIds({ file, text, declaredTypeIds: typeIds, packs, workspacePackages }));
       findings.push(...scanScopedToolAdmissions({ file, text, packs }));
       findings.push(...scanPackLeafLiterals({ file, text, packs }));
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
