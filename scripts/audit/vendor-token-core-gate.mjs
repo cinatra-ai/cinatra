@@ -167,7 +167,8 @@
 // type written in a type alias (`export type X = { ... }`; stage 4 below reads
 // a directly literal one), of an enum, of an
 // exported const object or class expression, of a namespace, nested object
-// type members (`a: { zorbId: string }`), parameter names, and type parameter
+// type members (`a: { zorbId: string }`; stage 7 below reads one directly
+// literal level), parameter names, and type parameter
 // names.
 //
 // THE SDK'S TYPE-ALIAS OBJECT MEMBER NAMES (cinatra#4875, stage 4, class
@@ -200,7 +201,8 @@
 // conditional, indexed-access, function, array or
 // tuple type, a type reference with or without type arguments, a
 // parenthesized literal, a keyword type), object type literals nested inside a
-// member's type or inside another type, and the parameter names of an index
+// member's type (stage 7 below reads one directly literal level) or inside
+// another type, and the parameter names of an index
 // signature or a method signature.
 // Stated limit: a change that wants to evade this stage can write the same
 // object type in one of the shapes above (for example `{ ... } & {}`); that is
@@ -277,6 +279,44 @@
 // Stated limit: a change that wants to evade this stage can wrap an operand in
 // parentheses or write it as a named type; that is deliberate evasion, not an
 // ordinary change, and does not block.
+//
+// THE SDK'S NESTED OBJECT MEMBER NAMES (cinatra#4875, stage 7, class
+// `sdk-nested-member-with-extension-word`). A pack spells the members of an
+// options or metadata object the SDK writes inline as a member's type
+// (`export interface A { options: { vendorKey: string } }`, `export type B = {
+// meta: { x: number } }`). For every member stage 3 reads (an exported
+// interface or class) and every member stage 4 reads (an exported alias that
+// is directly an object type literal), same entries, same program, same
+// resolution, same node_modules exclusion, this stage reads the object type
+// literal written DIRECTLY as that member's type, one level only: a property
+// signature (interface, literal) or property declaration (class) whose type
+// node is a TypeLiteral; the member's own `?` and `readonly` modifiers do not
+// change the type node and are read. The outer member is named as its stage
+// names it, through that stage's own reader unchanged (a form it refuses is
+// refused here with the same error). The inner literal is read by stage 4's
+// reader with its defaults (typeLiteralMemberNames: the same member and name
+// forms, the same "member form not read yet" scanner error naming
+// `<export>.<member>` and the inner member, exit 2; a `unique symbol` key is
+// refused here, as in stages 4 and 5). Only the inner member name is split
+// and matched. Today's findings are recorded in the baseline's own section
+// `sdkNestedMembers` (`<specifier> :: <export>.<member>.<inner> :: <word>`, a
+// reason each), with the same list logic as `sdkNames` (checkRecordedSection):
+// new fails, stale fails, no reason fails, shrink-only against
+// VENDOR_TOKEN_BASE, never removed, seeded once when the base baseline has no
+// `sdkNestedMembers` property. On main it reads 37 entry/export/member pairs
+// (14 from stage 3, 23 from stage 4; 24 source members, some reached through
+// two entries) with 100 inner member names; none carries a border word, so the
+// section is seeded empty.
+// Next stage (not read by stage 7; such a type passes untouched, it is no
+// error): a literal one step away from the member's type node (an array of
+// literals `{ ... }[]`, 4 on main; `Array<{ ... }>`, 19; a union containing a
+// literal, 9; a parenthesized, intersection or `readonly` operator type, 0), a
+// method signature's return type literal (11) or parameter literal, a literal
+// inside the inner literal (3), and member literals inside the operand
+// literals of union and intersection aliases (stages 5 and 6 are no source).
+// Stated limit: a change that wants to evade this stage can write the inner
+// object as a named type or in one of the shapes above; that is deliberate
+// evasion, not an ordinary change, and does not block.
 //
 // Usage:
 //   node scripts/audit/vendor-token-core-gate.mjs                  # --check (default)
@@ -1293,6 +1333,98 @@ export function checkSdkIntersectionMembers(repoRoot = REPO_ROOT, { words, env =
   });
 }
 
+// ---------------------------------------------------------------------------
+// The SDK's nested object member names (cinatra#4875, stage 7) — see THE SDK'S
+// NESTED OBJECT MEMBER NAMES above.
+// ---------------------------------------------------------------------------
+
+export const SDK_NESTED_MEMBER_CLASS = "sdk-nested-member-with-extension-word";
+
+/**
+ * The members a stage 3 or stage 4 source declares, each with its name as that
+ * stage reads it: `[{ name, member }]`. The name comes from the stage's own
+ * reader, unchanged (declaredMemberNames for an interface or class,
+ * typeLiteralMemberNames without options for a directly literal alias), so a
+ * form either stage refuses is refused here with the same scanner error. Each
+ * reader gives exactly one name per member it does not skip (a constructor,
+ * an index signature), in source order; the names are paired with those
+ * members.
+ */
+function stageSourceMembers(ts, checker, decl, specifier, exportName) {
+  const literal = ts.isTypeAliasDeclaration(decl);
+  const names = literal
+    ? typeLiteralMemberNames(ts, checker, decl.type, specifier, exportName)
+    : declaredMemberNames(ts, decl, specifier, exportName);
+  const members = (literal ? decl.type.members : decl.members).filter((m) =>
+    literal ? !ts.isIndexSignatureDeclaration(m) : !ts.isConstructorDeclaration(m),
+  );
+  if (names.length !== members.length) {
+    throw new SdkNamesError(`member form not read yet: ${specifier} :: ${exportName}: the members could not be paired with their names`);
+  }
+  return members.map((member, i) => ({ name: names[i], member }));
+}
+
+/**
+ * The member names of the object type literals written DIRECTLY as the type of
+ * a property that stage 3 (an exported interface or class) or stage 4 (an
+ * exported alias that is directly an object type literal) reads, that carry a
+ * border word: `{ "<entry specifier> :: <export>.<member>.<inner>": [words] }`.
+ * One level only: a property whose type node is a TypeLiteral (its own `?` and
+ * `readonly` modifiers do not change the type node). The inner literal is read
+ * by typeLiteralMemberNames with stage 4's defaults; its error names the export
+ * and the member as `<export>.<member>`. A method signature's return or
+ * parameter literal, a literal one step away (an array, a type argument, a
+ * parenthesized, union or intersection type) and a literal inside the inner
+ * literal are not read. Union and intersection operand literals (stages 5, 6)
+ * are no source. A declaration in a file under node_modules is not read.
+ */
+export function scanSdkNestedMemberNames(repoRoot = REPO_ROOT, words = [], { packages = SDK_PACKAGE_DIRS } = {}) {
+  const wordSet = new Set(words);
+  const found = {};
+  walkSdkExports(repoRoot, packages, ({ ts, checker, specifier, sym, target }) => {
+    for (const decl of target.declarations) {
+      const source =
+        ts.isInterfaceDeclaration(decl) ||
+        ts.isClassDeclaration(decl) ||
+        (ts.isTypeAliasDeclaration(decl) && ts.isTypeLiteralNode(decl.type));
+      if (!source) continue;
+      if (decl.getSourceFile().fileName.includes("/node_modules/")) continue;
+      for (const { name, member } of stageSourceMembers(ts, checker, decl, specifier, sym.name)) {
+        if (!ts.isPropertySignature(member) && !ts.isPropertyDeclaration(member)) continue;
+        if (!member.type || !ts.isTypeLiteralNode(member.type)) continue;
+        for (const inner of typeLiteralMemberNames(ts, checker, member.type, specifier, `${sym.name}.${name}`)) {
+          const hits = nameWordHits(inner, wordSet);
+          if (!hits.length) continue;
+          const key = `${specifier} :: ${sym.name}.${name}.${inner}`;
+          found[key] = [...new Set([...(found[key] ?? []), ...hits])].sort();
+        }
+      }
+    }
+  });
+  return sortKeys(found);
+}
+
+/**
+ * Stage 7, class `sdk-nested-member-with-extension-word`: the inner member
+ * names (scanSdkNestedMemberNames) against the `sdkNestedMembers` section
+ * (`<specifier> :: <export>.<member>.<inner> :: <word>`), with the same list
+ * logic as `sdkNames` (checkRecordedSection). Throws SdkNamesError /
+ * BorderWordsError on a scanner error.
+ */
+export function checkSdkNestedMembers(repoRoot = REPO_ROOT, { words, env = process.env, packages = SDK_PACKAGE_DIRS } = {}) {
+  const found = scanSdkNestedMemberNames(repoRoot, allBorderWords(repoRoot, words), { packages });
+  return checkRecordedSection(repoRoot, {
+    section: "sdkNestedMembers",
+    className: SDK_NESTED_MEMBER_CLASS,
+    found,
+    env,
+    what:
+      "a member of an object literal written as the type of an SDK member a pack can import is named with a word an extension declares " +
+      "(name the member for what it does, or move the type into the extension that owns the word; cinatra#4875)",
+    gone: "the inner member is gone or no longer carries that border word",
+  });
+}
+
 function writeBaselineFile(occurrences) {
   const total = Object.values(occurrences).reduce((a, b) => a + b, 0);
   // The `sdkNames` and `sdkSubpaths` records (cinatra#4875) carry a reason per
@@ -1323,6 +1455,8 @@ function writeBaselineFile(occurrences) {
         ...(committed.sdkUnionMembers !== undefined ? { sdkUnionMembers: committed.sdkUnionMembers } : {}),
         ...(committed.sdkIntersectionMembersNote !== undefined ? { sdkIntersectionMembersNote: committed.sdkIntersectionMembersNote } : {}),
         ...(committed.sdkIntersectionMembers !== undefined ? { sdkIntersectionMembers: committed.sdkIntersectionMembers } : {}),
+        ...(committed.sdkNestedMembersNote !== undefined ? { sdkNestedMembersNote: committed.sdkNestedMembersNote } : {}),
+        ...(committed.sdkNestedMembers !== undefined ? { sdkNestedMembers: committed.sdkNestedMembers } : {}),
       },
       null,
       2,
@@ -1538,7 +1672,15 @@ function main() {
     console.error(`[vendor-token-core-gate] scanner error (${SDK_INTERSECTION_MEMBER_CLASS}): ${why}`);
     process.exit(2);
   }
-  const sdkChecks = [sdk, subpaths, members, typeMembers, unionMembers, intersectionMembers];
+  let nestedMembers;
+  try {
+    nestedMembers = checkSdkNestedMembers(REPO_ROOT, { words: all });
+  } catch (err) {
+    const why = err instanceof SdkNamesError ? err.message : err?.stack ?? String(err);
+    console.error(`[vendor-token-core-gate] scanner error (${SDK_NESTED_MEMBER_CLASS}): ${why}`);
+    process.exit(2);
+  }
+  const sdkChecks = [sdk, subpaths, members, typeMembers, unionMembers, intersectionMembers, nestedMembers];
   if (sdkChecks.some((c) => !c.ok)) {
     sdkChecks.flatMap((c) => c.lines).forEach((l) => console.error(l));
     process.exit(1);
@@ -1549,8 +1691,9 @@ function main() {
       `${Object.keys(subpaths.found).length} recorded subpath name(s), ` +
       `${Object.keys(members.found).length} recorded ${SDK_MEMBER_CLASS} name(s), ` +
       `${Object.keys(typeMembers.found).length} recorded ${SDK_TYPE_MEMBER_CLASS} name(s), ` +
-      `${Object.keys(unionMembers.found).length} recorded ${SDK_UNION_MEMBER_CLASS} name(s) and ` +
-      `${Object.keys(intersectionMembers.found).length} recorded ${SDK_INTERSECTION_MEMBER_CLASS} name(s) in ${SDK_PACKAGE_DIRS.join(", ")}; 0 new.`,
+      `${Object.keys(unionMembers.found).length} recorded ${SDK_UNION_MEMBER_CLASS} name(s), ` +
+      `${Object.keys(intersectionMembers.found).length} recorded ${SDK_INTERSECTION_MEMBER_CLASS} name(s) and ` +
+      `${Object.keys(nestedMembers.found).length} recorded ${SDK_NESTED_MEMBER_CLASS} name(s) in ${SDK_PACKAGE_DIRS.join(", ")}; 0 new.`,
   );
 
   console.log(
