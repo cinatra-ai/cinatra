@@ -40,8 +40,10 @@ The loader (`src/lib/runtime-package-loader.ts`, with the classifier in
 A package with no signature is imported only in two cases. The admin supplied
 it, or the operator turned on the bootstrap setting for marketplace
 packages. It then gets the `trusted-bootstrap` tier. This tier imports the
-code but gets no privileged host port and runs no host migration. Privileged
-ports and migrations need `trusted-signed`, or an explicit admin grant.
+code but gets no privileged host port by itself and runs no host migration. A
+privileged port needs `trusted-signed` or an explicit admin grant. A
+migration always needs `trusted-signed`: an unsigned package that declares
+migrations is refused.
 
 Code that meets none of these is not imported. The only exception is a
 non-production subprocess prototype, which is not a security boundary.
