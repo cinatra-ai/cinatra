@@ -99,8 +99,8 @@ const MEMBERS = [
   },
   // ---- gates added alongside the vendor-inversion program (closeout W3) ----
   {
-    // Shrink-only residual floor for vendor-token occurrences outside the
-    // sanctioned surfaces (#975 vendor-inversion cluster / epic #978).
+    // The entry now runs the known domain modules check (cinatra#5060): the
+    // listed vendor and domain modules of core only shrink.
     name: "vendor-token-core gate",
     cmd: "node",
     args: ["scripts/audit/vendor-token-core-gate.mjs"],

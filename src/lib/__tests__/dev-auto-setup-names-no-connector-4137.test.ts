@@ -1,17 +1,13 @@
 // cinatra#4137 — the core development setup names no connector.
 //
 // `src/lib/dev-auto-setup.ts` is the VENDOR-NEUTRAL shell that runs every
-// connector's own `cinatra.devSetup` hook. The border check of core
-// (scripts/audit/vendor-token-core-gate.mjs) reads only file paths and import
-// specifiers, so a core module that imports a connector-named FUNCTION from
-// another core module, or names a connector in its comments and log lines,
-// passed it (cinatra#4113 did both). This guard reads the shell's WHOLE text —
-// code, comments, strings and log lines — against two vocabularies, both read
-// from the repository, never typed here:
-//   (1) the vendor words core must not hold: the words that gate reads
-//       (`vendorWords`: the pinned packs' declared words and its bridge,
-//       cinatra#4848), matched by its own `segmentMatchesToken`;
-//   (2) the name of every connector the two committed extension locks pin:
+// connector's own `cinatra.devSetup` hook. A core module that imports a
+// connector-named FUNCTION from another core module, or names a connector in
+// its comments and log lines, passed the path checks (cinatra#4113 did both).
+// This guard reads the shell's WHOLE text — code, comments, strings and log
+// lines — against a vocabulary read from the repository, never typed here
+// (no word list: cinatra#5060):
+//   the name of every connector the two committed extension locks pin:
 //       its package name, its package leaf (`<name>-connector`) and the first
 //       word of its name. A first word that is the first word of a host
 //       workspace package or of an SDK contract module (`email`, `crm`, `mcp`
@@ -25,18 +21,21 @@ import { readdirSync, readFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import {
-  vendorWords,
-  segmentMatchesToken,
-  subTokens,
-} from "../../../scripts/audit/vendor-token-core-gate.mjs";
+/** Lower-case sub-tokens of a segment, split on non-alphanumerics and camel case. */
+function subTokens(segment: string): string[] {
+  return segment
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
 
 const REPO = path.resolve(__dirname, "../../..");
 const SHELL = "src/lib/dev-auto-setup.ts";
 const LOCKS = ["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"];
 const SDK_SRC = "packages/sdk-extensions/src";
 
-type Vocabulary = { tokens: readonly string[]; words: string[]; literals: string[] };
+type Vocabulary = { words: string[]; literals: string[] };
 type Finding = { line: number; name: string };
 
 /** Every connector the committed locks pin; fails closed on a thin universe. */
@@ -82,7 +81,7 @@ function vocabulary(): Vocabulary {
     const word = firstWordOf(leaf).toLowerCase();
     if (!owned.has(word)) words.add(word);
   }
-  return { tokens: vendorWords(REPO), words: [...words].sort(), literals: [...literals].sort() };
+  return { words: [...words].sort(), literals: [...literals].sort() };
 }
 
 /** Every connector name the text holds, line by line (comments and strings included). */
@@ -93,7 +92,6 @@ function connectorNamesIn(text: string, vocab: Vocabulary): Finding[] {
     const lower = raw.toLowerCase();
     for (const literal of vocab.literals) if (lower.includes(literal)) out.push({ line, name: literal });
     for (const segment of raw.split(/[^A-Za-z0-9]+/).filter(Boolean)) {
-      for (const token of vocab.tokens) if (segmentMatchesToken(segment, token)) out.push({ line, name: token });
       const parts = subTokens(segment);
       for (const word of vocab.words) if (parts.includes(word)) out.push({ line, name: word });
     }
@@ -102,7 +100,7 @@ function connectorNamesIn(text: string, vocab: Vocabulary): Finding[] {
 }
 
 describe("the core development setup names no connector (cinatra#4137)", () => {
-  it("src/lib/dev-auto-setup.ts holds no vendor token and no installed connector's name — in code, comments or log text", () => {
+  it("src/lib/dev-auto-setup.ts holds no installed connector's name — in code, comments or log text", () => {
     const text = readFileSync(path.join(REPO, SHELL), "utf8");
 
     const findings = connectorNamesIn(text, vocabulary());
@@ -110,13 +108,12 @@ describe("the core development setup names no connector (cinatra#4137)", () => {
     expect(findings.map((f) => `${SHELL}:${f.line} names ${f.name}`)).toEqual([]);
   });
 
-  it("the vocabulary is read from the repository: the locks' connectors, the vendor gate's tokens, the host's own words", () => {
+  it("the vocabulary is read from the repository: the locks' connectors and the host's own words", () => {
     const vocab = vocabulary();
 
     expect(installedConnectors()).toContain("@cinatra-ai/twenty-connector");
     expect(vocab.words).toContain("twenty");
     expect(vocab.literals).toContain("@cinatra-ai/twenty-connector");
-    expect(vocab.tokens).toContain("twenty");
     // A host capability word is not a connector's name; the package still is.
     expect(hostOwnedWords().has("email")).toBe(true);
     expect(vocab.words).not.toContain("email");
@@ -136,7 +133,7 @@ describe("the core development setup names no connector (cinatra#4137)", () => {
         `const file = "tests/e2e/${word}-uat/.uat/actor.json";`,
       ];
     };
-    for (const word of [...vocab.words, ...vocab.tokens]) {
+    for (const word of vocab.words) {
       for (const form of forms(word)) {
         expect(connectorNamesIn(clean + form, vocab).map((f) => f.line), `${word}: ${form}`).toEqual(
           expect.arrayContaining([2]),

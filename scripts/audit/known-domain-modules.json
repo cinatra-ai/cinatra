@@ -1,0 +1,320 @@
+{
+  "note": "Known domain modules in core (cinatra#5060): files and folders that hold one extension's domain or vendor code today, by path. Each entry has its ceiling (its line count when listed) and the issue that removes it. The list only shrinks: scripts/audit/known-domain-modules-gate.mjs fails when a listed path grows above its ceiling and when a listed path no longer exists. It reads no word and finds no new module.",
+  "modules": [
+    {
+      "path": "src/lib/blog",
+      "ceiling": 7391,
+      "issue": "cinatra#4522"
+    },
+    {
+      "path": "src/lib/blog-image-materializer.ts",
+      "ceiling": 103,
+      "issue": "cinatra#4522"
+    },
+    {
+      "path": "src/lib/blog-post-artifact-materializer.ts",
+      "ceiling": 159,
+      "issue": "cinatra#4522"
+    },
+    {
+      "path": "src/lib/blog-project-store.ts",
+      "ceiling": 85,
+      "issue": "cinatra#4522"
+    },
+    {
+      "path": "src/lib/blog-system-provider.ts",
+      "ceiling": 53,
+      "issue": "cinatra#4522"
+    },
+    {
+      "path": "src/lib/register-blog-providers.ts",
+      "ceiling": 53,
+      "issue": "cinatra#4522"
+    },
+    {
+      "path": "packages/agents/src/blog-post-repair-producer.ts",
+      "ceiling": 40,
+      "issue": "cinatra#4522"
+    },
+    {
+      "path": "packages/agent-ui-protocol/src/email-sender-field-whitelist.ts",
+      "ceiling": 47,
+      "issue": "cinatra#4521"
+    },
+    {
+      "path": "packages/agents/src/email-outreach-stage-actions.ts",
+      "ceiling": 401,
+      "issue": "cinatra#4521"
+    },
+    {
+      "path": "packages/agents/src/campaign-recipients-review-renderer.tsx",
+      "ceiling": 669,
+      "issue": "cinatra#4504"
+    },
+    {
+      "path": "packages/agents/src/email-drafts-review-renderer.tsx",
+      "ceiling": 500,
+      "issue": "cinatra#4504"
+    },
+    {
+      "path": "src/app/campaigns/actions.ts",
+      "ceiling": 853,
+      "issue": "cinatra#4521"
+    },
+    {
+      "path": "src/app/campaigns/connector-setup-actions.ts",
+      "ceiling": 79,
+      "issue": "cinatra#4521"
+    },
+    {
+      "path": "src/lib/wizard-config-handler-campaign.ts",
+      "ceiling": 4,
+      "issue": "cinatra#4521"
+    },
+    {
+      "path": "src/lib/email-correlation-queries.ts",
+      "ceiling": 182,
+      "issue": "cinatra#4521"
+    },
+    {
+      "path": "src/lib/email-send-providers.ts",
+      "ceiling": 71,
+      "issue": "cinatra#4521"
+    },
+    {
+      "path": "src/lib/email-sender-identities.ts",
+      "ceiling": 94,
+      "issue": "cinatra#4521"
+    },
+    {
+      "path": "src/lib/email-system-persistence.ts",
+      "ceiling": 181,
+      "issue": "cinatra#4521"
+    },
+    {
+      "path": "src/lib/email-system.ts",
+      "ceiling": 333,
+      "issue": "cinatra#4521"
+    },
+    {
+      "path": "src/lib/email-thread-key.ts",
+      "ceiling": 25,
+      "issue": "cinatra#4521"
+    },
+    {
+      "path": "src/lib/email-transport-provider.ts",
+      "ceiling": 45,
+      "issue": "cinatra#4521"
+    },
+    {
+      "path": "src/lib/register-email-providers.ts",
+      "ceiling": 611,
+      "issue": "cinatra#4521"
+    },
+    {
+      "path": "src/lib/trigger-email-send-use-cases.ts",
+      "ceiling": 1264,
+      "issue": "cinatra#4521"
+    },
+    {
+      "path": "src/lib/crm-integration-providers.ts",
+      "ceiling": 89,
+      "issue": "cinatra#4528"
+    },
+    {
+      "path": "src/lib/register-crm-providers.ts",
+      "ceiling": 45,
+      "issue": "cinatra#4528"
+    },
+    {
+      "path": "src/lib/register-crm-request-actor.ts",
+      "ceiling": 36,
+      "issue": "cinatra#4528"
+    },
+    {
+      "path": "src/lib/external-mcp/twenty-execute-tool-proxy.ts",
+      "ceiling": 147,
+      "issue": "cinatra#4528"
+    },
+    {
+      "path": "src/lib/twenty-keygen.mjs",
+      "ceiling": 92,
+      "issue": "cinatra#4528"
+    },
+    {
+      "path": "src/lib/appointment-schedule-add-mcp.ts",
+      "ceiling": 100,
+      "issue": "cinatra#4527"
+    },
+    {
+      "path": "src/lib/appointment-schedule-add.server.ts",
+      "ceiling": 189,
+      "issue": "cinatra#4527"
+    },
+    {
+      "path": "src/lib/appointment-schedules.ts",
+      "ceiling": 80,
+      "issue": "cinatra#4527"
+    },
+    {
+      "path": "src/lib/social-media-system-provider.ts",
+      "ceiling": 40,
+      "issue": "cinatra#4850"
+    },
+    {
+      "path": "packages/mcp-server/src/in-admin-cms-tool-policy.ts",
+      "ceiling": 147,
+      "issue": "cinatra#4515"
+    },
+    {
+      "path": "src/lib/assistant-runtime/cms-assistant-config.ts",
+      "ceiling": 137,
+      "issue": "cinatra#4524"
+    },
+    {
+      "path": "packages/google-oauth-connection",
+      "ceiling": 806,
+      "issue": "cinatra#4526"
+    },
+    {
+      "path": "src/lib/register-google-oauth-provider.ts",
+      "ceiling": 56,
+      "issue": "cinatra#4526"
+    },
+    {
+      "path": "packages/sdk-extensions/src/google-oauth-connection-contract.ts",
+      "ceiling": 92,
+      "issue": "cinatra#4526"
+    },
+    {
+      "path": "src/app/connectors/drupal/page.tsx",
+      "ceiling": 15,
+      "issue": "cinatra#4520"
+    },
+    {
+      "path": "src/app/connectors/resend/page.tsx",
+      "ceiling": 19,
+      "issue": "cinatra#4520"
+    },
+    {
+      "path": "src/app/connectors/wordpress/page.tsx",
+      "ceiling": 18,
+      "issue": "cinatra#4520"
+    },
+    {
+      "path": "src/lib/drupal-mcp-connection.ts",
+      "ceiling": 182,
+      "issue": "cinatra#4520"
+    },
+    {
+      "path": "src/lib/wordpress-mcp-connection.ts",
+      "ceiling": 266,
+      "issue": "cinatra#4520"
+    },
+    {
+      "path": "src/lib/wp-drupal-contract.ts",
+      "ceiling": 222,
+      "issue": "cinatra#4520"
+    },
+    {
+      "path": "src/lib/wp-drupal-auth-init.schema.json",
+      "ceiling": 44,
+      "issue": "cinatra#4520"
+    },
+    {
+      "path": "src/lib/wp-drupal-auth-init.v2.schema.json",
+      "ceiling": 44,
+      "issue": "cinatra#4520"
+    },
+    {
+      "path": "src/lib/wp-drupal-token-exchange-request.v2.schema.json",
+      "ceiling": 30,
+      "issue": "cinatra#4520"
+    },
+    {
+      "path": "src/lib/object-history/freshness/wordpress-adapter.ts",
+      "ceiling": 448,
+      "issue": "cinatra#4520"
+    },
+    {
+      "path": "src/lib/register-host-connector-services.ts",
+      "ceiling": 1782,
+      "issue": "cinatra#4520"
+    },
+    {
+      "path": "src/lib/widget-auth-provider.ts",
+      "ceiling": 338,
+      "issue": "cinatra#4520"
+    },
+    {
+      "path": "src/lib/connector-client-providers.ts",
+      "ceiling": 532,
+      "issue": "cinatra#4520"
+    },
+    {
+      "path": "packages/sdk-extensions/src/host-connector-services-contract.ts",
+      "ceiling": 1742,
+      "issue": "cinatra#4520"
+    },
+    {
+      "path": "src/lib/member-post-draft-writer-provider.ts",
+      "ceiling": 152,
+      "issue": "cinatra#4529"
+    },
+    {
+      "path": "src/app/configuration/apps/apollo/page.tsx",
+      "ceiling": 30,
+      "issue": "cinatra#4519"
+    },
+    {
+      "path": "packages/sdk-extensions/src/appointment-schedules-contract.ts",
+      "ceiling": 37,
+      "issue": "cinatra#4850"
+    },
+    {
+      "path": "packages/sdk-extensions/src/blog-connector-contract.ts",
+      "ceiling": 59,
+      "issue": "cinatra#4850"
+    },
+    {
+      "path": "packages/sdk-extensions/src/blog-connector-provider-contract.ts",
+      "ceiling": 79,
+      "issue": "cinatra#4850"
+    },
+    {
+      "path": "packages/sdk-extensions/src/crm-connector-contract.ts",
+      "ceiling": 112,
+      "issue": "cinatra#4850"
+    },
+    {
+      "path": "packages/sdk-extensions/src/crm-list-reader-contract.ts",
+      "ceiling": 31,
+      "issue": "cinatra#4850"
+    },
+    {
+      "path": "packages/sdk-extensions/src/crm-provider-registry-contract.ts",
+      "ceiling": 108,
+      "issue": "cinatra#4850"
+    },
+    {
+      "path": "packages/sdk-extensions/src/crm-request-actor-contract.ts",
+      "ceiling": 70,
+      "issue": "cinatra#4850"
+    },
+    {
+      "path": "packages/sdk-extensions/src/email-connector-contract.ts",
+      "ceiling": 146,
+      "issue": "cinatra#4850"
+    },
+    {
+      "path": "packages/sdk-extensions/src/email-sender-identities-contract.ts",
+      "ceiling": 42,
+      "issue": "cinatra#4850"
+    },
+    {
+      "path": "packages/sdk-extensions/src/social-media-connector-contract.ts",
+      "ceiling": 57,
+      "issue": "cinatra#4850"
+    }
+  ]
+}

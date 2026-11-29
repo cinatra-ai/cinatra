@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Application border gate — classes 1, 2 and 3 (cinatra#3821).
+// Application border gate — classes 1 and 3 (cinatra#3821).
 //
 // THE RULE. The application offers the same roads to every extension. What an
 // artifact holds is the work of the agent extension whose flow creates it; a
@@ -20,16 +20,11 @@
 //     keyingKindOf and skips exactly a literal G1 classifies as an object type
 //     in a keying position, so the partition is G1's definition and cannot
 //     drift from it; a literal G1 counts is still refused by G1.
-//   CLASS 2 (`names`)  — a module whose path carries, as a whole sub-token of
-//     a directory or file segment (split on non-alphanumerics and camelCase,
-//     the vendor gate's subTokens), a DOMAIN WORD: the union of the
-//     `cinatra.borderWords.domain` words the pinned extensions declare and the
-//     temporary, shrink-only bridge scripts/audit/border-words-bridge.json
-//     (lib/border-words.mjs, cinatra#4848; the gate names no word). The
-//     segments read are those after `src/`; for a package, its directory name
-//     plus those after `packages/<name>/src/`. Key `<file> :: name :: <token>`,
-//     with the number of segments.
-//   CLASS 3 (`ceilings`) — every module on the class 1 or class 2 floor
+//   CLASS 2 (`names`) was a module whose path carried a word of a hand-kept
+//     word list. It was removed (cinatra#5060): an extension may have any
+//     name, so a list of words cannot be the border. The domain modules that
+//     list found stand by path in scripts/audit/known-domain-modules.json.
+//   CLASS 3 (`ceilings`) — every module on the class 1 floor
 //     carries a CEILING: its count of top-level value declarations (the names
 //     of top-level functions, classes and variables, exported or not). A count
 //     above the ceiling is refused; a count below it is a stale entry. A fix
@@ -51,9 +46,7 @@
 //   - documents (`.md`);
 //   - class 1 only: the owner-ruled DATA_CONTRACT_ID_ALLOWLIST ids, reported
 //     apart exactly as the instance-coupling ban reports them (the one place
-//     owner rulings on such ids live — no second exception list);
-//   - class 2 only: SANCTIONED_MODULES, exact paths, each with its reason,
-//     growing only by a reviewed change to this gate.
+//     owner rulings on such ids live — no second exception list).
 //
 // THE FLOOR (application-border-gate.baseline.json) only shrinks, with the
 // mechanics of the sibling gates: a new key or a grown count fails; a key whose
@@ -62,17 +55,10 @@
 // fails closed on a flag-like or unresolvable reference and refuses a committed
 // floor that grew against the base (no constraint when the base holds no
 // floor). ONE growth is admitted, by `--write-baseline` and by the base guard:
-// a new class 1 or class 2 key (and the class 3 ceiling its module then needs)
+// a new class 1 key (and the class 3 ceiling its module then needs)
 // whose file is BYTE-IDENTICAL at the base reference — the code did not
-// change, only the vocabulary did (an extension newly claiming an id, or newly
-// declaring a domain word, the application already spells). The domain list
-// of the bridge only shrinks against APPLICATION_BORDER_BASE, and a word
-// leaves it only when a pinned pack declares it as a domain word. A pinned
-// pack without the declaration fails unless the bridge's `packages` list
-// names it, and that list too only shrinks against APPLICATION_BORDER_BASE
-// (lib/border-words.mjs). A pack whose pin in a lock advanced against
-// APPLICATION_BORDER_BASE must declare at its new commit and leave that list
-// (cinatra#4896, pinAdvanceProblems; this gate alone reports it). Every entry names its `owner`, the extension that will own the
+// change, only the vocabulary did (an extension newly claiming an id the
+// application already spells). Every entry names its `owner`, the extension that will own the
 // code; `--write-baseline` writes a new entry with owner UNASSIGNED and the
 // check fails on any UNASSIGNED or empty owner.
 //
@@ -87,7 +73,6 @@ import { execFileSync } from "node:child_process";
 import { join, dirname, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import tsDefault from "typescript";
-import { subTokens } from "./vendor-token-core-gate.mjs";
 import {
   PERMANENT_EXEMPT_FILES,
   DATA_CONTRACT_ID_ALLOWLIST,
@@ -103,18 +88,6 @@ import {
   loadClaimedTypeVocabulary,
   namespaceOf,
 } from "./lib/claimed-type-vocabulary.mjs";
-import {
-  BorderWordsError,
-  bridgeAtRef,
-  bridgeGrowth,
-  bridgeShrinkProblems,
-  pinAdvanceProblems,
-  fileUnchangedAtRef,
-  loadBorderWords,
-} from "./lib/border-words.mjs";
-
-export { fileUnchangedAtRef };
-
 const ts = tsDefault;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
@@ -122,25 +95,8 @@ const BASELINE_REL = "scripts/audit/application-border-gate.baseline.json";
 const BASELINE_PATH = join(REPO_ROOT, BASELINE_REL);
 const TAG = "[application-border-gate]";
 
-export const SECTIONS = Object.freeze(["types", "names", "ceilings"]);
+export const SECTIONS = Object.freeze(["types", "ceilings"]);
 export const UNASSIGNED_OWNER = "UNASSIGNED";
-
-/**
- * The domain words of class 2 under `repoRoot`: declared ∪ bridge
- * (lib/border-words.mjs). A word is in one list only (vendor or domain), so
- * one path segment is counted by one gate.
- */
-export function domainWords(repoRoot = REPO_ROOT) {
-  return loadBorderWords(repoRoot).words.domain;
-}
-
-/** Class 2 sanctioned modules: exact paths, each with its written reason. */
-export const SANCTIONED_MODULES = new Map([
-  [
-    "src/lib/org-invitation-email.ts",
-    "the platform's own member-invitation mail, written for no artifact type, agent or connector",
-  ],
-]);
 
 const CODE_FILE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const TEST_PATH_RE =
@@ -163,25 +119,6 @@ export function isExemptFile(rel) {
 export function isInScope(rel) {
   if (!CODE_FILE_RE.test(rel)) return false;
   return rel.startsWith("src/") || /^packages\/[^/]+\/src\//.test(rel);
-}
-
-/** The path segments class 2 reads (after `src/`; a package's directory name plus those after its `src/`). */
-export function classTwoSegments(rel) {
-  const pkg = rel.match(/^packages\/([^/]+)\/src\/(.+)$/);
-  if (pkg) return [pkg[1], ...pkg[2].split("/")];
-  if (rel.startsWith("src/")) return rel.slice(4).split("/");
-  return [];
-}
-
-/** Domain tokens in a path, with the number of segments carrying each (whole sub-tokens only). */
-export function domainTokenHits(rel, tokens) {
-  const hits = new Map();
-  const segments = classTwoSegments(rel).map((seg) => new Set(subTokens(seg)));
-  for (const token of tokens) {
-    const n = segments.filter((set) => set.has(token)).length;
-    if (n > 0) hits.set(token, n);
-  }
-  return hits;
 }
 
 function scriptKindOf(rel) {
@@ -213,6 +150,23 @@ export function countTopLevelValueNames(text, rel) {
     }
   }
   return names.size;
+}
+
+/** Is `rel` byte-identical in the worktree and at `ref`? */
+export function fileUnchangedAtRef(repoRoot, ref, rel) {
+  let atRef;
+  try {
+    atRef = execFileSync("git", ["show", `${ref}:${rel}`], {
+      cwd: repoRoot,
+      stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  } catch {
+    return false;
+  }
+  const path = join(repoRoot, rel);
+  if (!existsSync(path)) return false;
+  return Buffer.compare(atRef, readFileSync(path)) === 0;
 }
 
 /** Is `value` a class 1 id: a claimed id, or the id shape under a claimed namespace? */
@@ -283,32 +237,24 @@ export function listScanFiles(repoRoot = REPO_ROOT) {
 }
 
 /**
- * Scan the application for classes 1, 2 and 3. Returns
- * { types: {key: count}, names: {key: count}, ceilings: {file: count}, vocabulary }.
+ * Scan the application for classes 1 and 3. Returns
+ * { types: {key: count}, ceilings: {file: count}, vocabulary }.
  * Options (injectable for tests): `files` (repo-relative), `vocabulary`
  * (default: derived from `repoRoot`'s materialized tree — throws
  * ClaimedTypeVocabularyError when absent), `allowlist`, `allowlistHits`.
  */
 export function scanApplicationBorder(repoRoot = REPO_ROOT, options = {}) {
   const vocabulary = options.vocabulary ?? loadClaimedTypeVocabulary(repoRoot);
-  const words = options.domainWords ?? domainWords(repoRoot);
   const files = options.files ?? listScanFiles(repoRoot);
   const allowlist = options.allowlist ?? DATA_CONTRACT_ID_ALLOWLIST;
   const allowlistHits = options.allowlistHits;
   const types = {};
-  const names = {};
   const ceilings = {};
   for (const rel of [...files].sort()) {
     if (!isInScope(rel) || isExemptFile(rel)) continue;
     // Scan the worktree truth: a file deleted but still in the index is gone.
     if (!existsSync(join(repoRoot, rel))) continue;
     let onFloor = false;
-    if (!SANCTIONED_MODULES.has(rel)) {
-      for (const [token, n] of domainTokenHits(rel, words)) {
-        names[`${rel} :: name :: ${token}`] = n;
-        onFloor = true;
-      }
-    }
     const text = readFileSync(join(repoRoot, rel), "utf8");
     for (const [id, n] of typeIdLiterals(rel, text, vocabulary, { allowlist, allowlistHits })) {
       types[`${rel} :: type :: ${id}`] = n;
@@ -316,7 +262,7 @@ export function scanApplicationBorder(repoRoot = REPO_ROOT, options = {}) {
     }
     if (onFloor) ceilings[rel] = countTopLevelValueNames(text, rel);
   }
-  return { types, names, ceilings, vocabulary };
+  return { types, ceilings, vocabulary };
 }
 
 /** Keys whose CURRENT count exceeds the baseline count, or are entirely new. */
@@ -366,7 +312,7 @@ export function countProblems(doc) {
 }
 
 /**
- * The vocabulary-born admission: a NEW `types` or `names` key (absent from
+ * The vocabulary-born admission: a NEW `types` key (absent from
  * `previousDoc`), or the NEW ceiling its module then needs, whose file is
  * byte-identical at the base. A key already on the previous floor is never
  * admitted to grow.
@@ -390,7 +336,7 @@ export function ownerProblems(doc) {
 
 /**
  * Growth of `committed` against `base`, section by section, minus the one
- * admitted growth: a NEW `types` or `names` key, or the new ceiling its module then needs,
+ * admitted growth: a NEW `types` key, or the new ceiling its module then needs,
  * whose file is byte-identical at the base (`isUnchangedAtBase(file)`) — the
  * vocabulary moved, the code did not. An invalid count on either side fails.
  */
@@ -444,7 +390,7 @@ export function writeBaselineDoc(committedDoc, live, { isUnchangedAtBase }) {
     if (grown.length) {
       const err = new Error(
         `refusing to write a GROWN floor (shrink-only; move the code into the extension that owns it instead; a new ` +
-          `class 1 or class 2 key born of a vocabulary change is admitted only with APPLICATION_BORDER_BASE set to the base branch):\n` +
+          `class 1 key born of a vocabulary change is admitted only with APPLICATION_BORDER_BASE set to the base branch):\n` +
           grown.map((g) => `  + ${g}`).join("\n"),
       );
       err.grown = grown;
@@ -454,8 +400,8 @@ export function writeBaselineDoc(committedDoc, live, { isUnchangedAtBase }) {
   const doc = {
     note:
       "Application border floor (cinatra#3821): application code (src/ and packages/*/src) written for one artifact type, " +
-      "agent or connector. types = a claimed object type id spelled in application code (class 1); names = a module named " +
-      "for one domain (class 2); ceilings = the top-level value declarations of each listed module (class 3). Each entry " +
+      "agent or connector. types = a claimed object type id spelled in application code (class 1); " +
+      "ceilings = the top-level value declarations of each listed module (class 3). Each entry " +
       "names its owner, the extension that will own the code. SHRINK-ONLY: regenerate with " +
       "`node scripts/audit/application-border-gate.mjs --write-baseline` (it refuses growth). See " +
       "scripts/audit/extension-coupling-gates.md.",
@@ -471,17 +417,15 @@ export function writeBaselineDoc(committedDoc, live, { isUnchangedAtBase }) {
   return doc;
 }
 
-function summarize(live, allowlistHits, words) {
+function summarize(live, allowlistHits) {
   const files = (o) => new Set(Object.keys(o).map(fileOfKey)).size;
   const allowlisted = [...allowlistHits.values()].reduce((a, b) => a + b, 0);
   return (
     `class 1: ${Object.keys(live.types).length} type-id entr(ies) in ${files(live.types)} file(s) ` +
     `[data-contract allowlisted (reported apart, not counted): ${allowlisted}]; ` +
-    `class 2: ${Object.keys(live.names).length} name entr(ies) in ${files(live.names)} file(s); ` +
     `class 3: ${Object.keys(live.ceilings).length} ceiling(s); ` +
     `vocabulary: ${live.vocabulary.ids.size} claimed id(s) under ${live.vocabulary.namespaces.size} namespace(s) ` +
-    `from ${live.vocabulary.extensionCount} extension package(s); ` +
-    `domain words: ${words.words.domain.length} (${words.bridge.domain.length} from the bridge) over ${words.packCount} pinned pack(s)`
+    `from ${live.vocabulary.extensionCount} extension package(s)`
   );
 }
 
@@ -497,22 +441,13 @@ function main() {
   }
   const allowlistHits = new Map();
   let live;
-  let words;
   try {
-    words = loadBorderWords(REPO_ROOT);
-    live = scanApplicationBorder(REPO_ROOT, { allowlistHits, domainWords: words.words.domain });
+    live = scanApplicationBorder(REPO_ROOT, { allowlistHits });
   } catch (err) {
-    const why =
-      err instanceof ClaimedTypeVocabularyError || err instanceof BorderWordsError ? err.message : err?.stack ?? String(err);
+    const why = err instanceof ClaimedTypeVocabularyError ? err.message : err?.stack ?? String(err);
     console.error(`${TAG} scanner error: ${why}`);
     process.exit(2);
   }
-  if (words.problems.length) {
-    console.error(`${TAG} FAIL — ${words.problems.length} border-word problem(s) (cinatra#4848):`);
-    words.problems.forEach((p) => console.error(`  ! ${p}`));
-    process.exit(1);
-  }
-  words.warnings.forEach((w) => console.warn(`${TAG} warning: ${w}`));
   const committed = existsSync(BASELINE_PATH) ? JSON.parse(readFileSync(BASELINE_PATH, "utf8")) : null;
   // Byte identity is read at the base reference only: without APPLICATION_BORDER_BASE
   // nothing is admitted (a file committed with a new literal is identical at HEAD).
@@ -528,7 +463,7 @@ function main() {
     }
     writeFileSync(BASELINE_PATH, JSON.stringify(doc, null, 2) + "\n");
     const unassigned = ownerProblems(doc).length;
-    console.log(`${TAG} floor written — ${summarize(live, allowlistHits, words)}; ${unassigned} entr(ies) without an owner.`);
+    console.log(`${TAG} floor written — ${summarize(live, allowlistHits)}; ${unassigned} entr(ies) without an owner.`);
     return;
   }
 
@@ -544,46 +479,6 @@ function main() {
   }
 
   if (baseRef) {
-    let baseBridge;
-    try {
-      baseBridge = bridgeAtRef(REPO_ROOT, baseRef);
-    } catch (err) {
-      console.error(`${TAG} FAIL — ${err.message}`);
-      process.exit(1);
-    }
-    const bridgeGrew = baseBridge ? bridgeGrowth(baseBridge, words.bridge).filter((g) => g.startsWith("domain: ") || g.startsWith("packages: ")) : [];
-    if (bridgeGrew.length) {
-      console.error(`${TAG} FAIL — the border-word bridge GREW vs ${baseRef} (shrink-only: a pack declares its own words, and a newly pinned pack declares; cinatra#4848):`);
-      bridgeGrew.forEach((g) => console.error(`  + ${g}`));
-      process.exit(1);
-    }
-    const bridgeDropped = baseBridge ? bridgeShrinkProblems(baseBridge, words).filter((g) => g.startsWith("domain: ")) : [];
-    if (bridgeDropped.length) {
-      console.error(
-        `${TAG} FAIL — word(s) left the border-word bridge vs ${baseRef} without a pinned pack declaring them in the same list ` +
-          `(a word leaves the bridge only into a cinatra.borderWords declaration; cinatra#4848):`,
-      );
-      bridgeDropped.forEach((g) => console.error(`  - ${g}`));
-      process.exit(1);
-    }
-    // When a pin advances, the pack declares (cinatra#4896, lib/border-words.mjs
-    // pinAdvanceProblems): read here only, the vendor gate does not repeat it.
-    let pinAdvance;
-    try {
-      pinAdvance = pinAdvanceProblems(REPO_ROOT, baseRef, words);
-    } catch (err) {
-      if (!(err instanceof BorderWordsError)) throw err;
-      console.error(`${TAG} scanner error: ${err.message}`);
-      process.exit(2);
-    }
-    if (pinAdvance.problems.length) {
-      console.error(
-        `${TAG} FAIL — ${pinAdvance.problems.length} pin advance problem(s) vs ${baseRef} ` +
-          `(when a pin advances, the pack declares cinatra.borderWords and leaves the bridge; cinatra#4896):`,
-      );
-      pinAdvance.problems.forEach((p) => console.error(`  ! ${p}`));
-      process.exit(1);
-    }
     let baseText = null;
     try {
       baseText = execFileSync("git", ["show", `${baseRef}:${BASELINE_REL}`], {
@@ -642,7 +537,7 @@ function main() {
   }
   if (failed) process.exit(1);
 
-  console.log(`${TAG} OK — ${summarize(live, allowlistHits, words)}; 0 new, 0 stale (shrink-only floor — cinatra#3821; see scripts/audit/extension-coupling-gates.md).`);
+  console.log(`${TAG} OK — ${summarize(live, allowlistHits)}; 0 new, 0 stale (shrink-only floor — cinatra#3821; see scripts/audit/extension-coupling-gates.md).`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

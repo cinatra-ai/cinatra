@@ -218,163 +218,19 @@ check with its name. On the day the rule landed it had no finding, so its ledger
 Not read in this stage (next stages, tracked in the issue): a re-export
 (`export { xPrimitiveMetadata } from "…"`), a namespace import used by member access
 (`import * as m` then `m.xPrimitiveMetadata`), a default import, a dynamic `import()`, `require`,
-and an array re-exported under a name that does not end with `PrimitiveMetadata`. The issue's
-other rule (`registry-word-in-core`) reads host background job names from stage 2 on (below); its
-registry keys, primitive names and capability ids, the SDK included, are later stages. A reader that hides the import on
+and an array re-exported under a name that does not end with `PrimitiveMetadata`. A reader that hides the import on
 purpose behind one of these forms is not blocked by this stage.
 
-### `registry-word-in-core` (cinatra#4873, stage 2: host background job names)
+### Retired word rules (cinatra#5060)
 
-A host background job is named for the generic work it does, never with a word an extension owns.
-The words are the border words of core's word-reading checks: the words the pinned packs declare in
-`cinatra.borderWords` (`vendor` and `domain` lists), joined with the bridge file, as
-`scripts/audit/lib/border-words.mjs` reads them (`loadBorderWords`). The rule types no word, no pack
-and no job.
-
-Stage 2 reads one position: the DECLARATION of the registry, never a re-export. The product's job
-names are the values of `BACKGROUND_JOB_NAMES`, the identifier the job registry, the dispatcher and
-the enqueue sites import; the rule finds the module by its declaration, not by a file path. A
-declaration is a top-level variable statement (`const`, `let` or `var`) that declares the name
-`BACKGROUND_JOB_NAMES`, when its file exports that binding as a value under the same name: by
-`export` on the statement (`export const BACKGROUND_JOB_NAMES = …`) or by a top-level local
-`export { BACKGROUND_JOB_NAMES }` (no `from`, not type-only, not renamed; also as one name of a
-longer list). It is read with the TypeScript parser. For a `const` whose value is an object literal
-(through `as const`, `satisfies` and parentheses), each property value that is a string literal or a template without a substitution is a job name.
-It is split into sub-tokens with the vendor check's tokenizer (`subTokens` in
-`scripts/audit/vendor-token-core-gate.mjs`: kebab-case, snake_case and camel case), and it is a
-finding when a sub-token equals a border word of either list as a whole token (a word inside a
-longer token is not a match). The detail is the value with the words it carries,
-`<job-name> (<word>, <word>)`; a repeated value carries its occurrence. One ledger entry per value
-holds the names that stood when the stage landed, each with its reason; the base guard refuses a
-new entry and the gate fails on a stale one, as for every rule.
-
-Nothing declared passes unread. A property value of any other form (a reference to a constant, a
-template with a substitution, a spread, a shorthand property, a method or an accessor) is a finding
-`form not read yet: <property>`. A declaration of another form is one finding
-`form not read yet: BACKGROUND_JOB_NAMES (<why>)` with its file and line: a `let` or `var`
-(`declared with let`, `declared with var`), a `const` whose value is not an object literal (`its
-value is not an object literal`), a declaration without a value (`declared without a value`) and a
-destructuring that binds the name (`bound by a destructuring`).
-
-Not judged, with no finding: every re-export (`export { BACKGROUND_JOB_NAMES } from "…"`,
-`export * from "…"`, `export * as ns from "…"`), every type-only export or import
-(`export type { … }`, an inline `type` specifier), a renamed local export
-(`export { X as BACKGROUND_JOB_NAMES }`), an import of the name, a top-level binding of that name
-that the file does not export, and every use. A re-export hands on the values of a declaration, and
-the declaration is what this rule reads; a re-export declares no job name. So the pass-through
-re-export in `src/lib/background-jobs.ts` is not read, and the declaration in
-`src/lib/background-jobs-names.ts` is.
-
-Stated limits: a second registry introduced under the name by a renamed export
-(`export { X as BACKGROUND_JOB_NAMES }`), or built in another module and only re-exported under
-that name from a file that does not declare it, is read where it is DECLARED only if it is declared
-under that name; a registry declared under another name is not read.
-
-A product tree without a declaration fails the check (a tree with only re-exports holds none), a
-declaring file that does not parse fails it with
-its name, and border words that cannot be read (no extension tree, a pinned pack missing from it,
-an unreadable bridge or SDK constant) fail it as a scanner error. So does a word source with any
-problem (for example a pack declaration that `borderWordsIssues` refuses): the loader leaves out
-the words of such a pack, and the rule does not run on an incomplete vocabulary. The error names the
-first problems (up to five); the vendor check (`scripts/audit/vendor-token-core-gate.mjs`) reports
-them in full. A scanner error is a thrown error of the check: it prints the message and exits 1.
-
-Not read in this stage (next stages, tracked in the issue): a job name declared anywhere else than
-that const (on the day the stage landed the registry `BACKGROUND_JOB_REGISTRY` keys every handler by
-a member of the const, and the canonical loop job ids `*_LOOP_JOB_ID` are separate string consts);
-the primitive names that core registers; capability ids (stage 3 reads one position of them, below);
-the SDK (`packages/sdk-extensions/src`), including the payload type and the capability id the issue
-names; and the words of the declaring file's path.
-
-### `registry-word-in-core-capability-id` (cinatra#4873, stage 3: host capability ids)
-
-Stage 3 of `registry-word-in-core` reads host capability ids. Its findings are recorded under a rule
-id of their own, `registry-word-in-core-capability-id`, because the base already ratchets
-`registry-word-in-core` and refuses a new entry under it. The ids are seeded once in the pull request
-that adds the rule, and stage 2's entries never grow.
-
-It reads one position: the declaration of `HOST_CONNECTOR_SERVICE_CAPABILITIES`, the one exported
-const object that holds the capability ids the host registers its per-concern services under (the
-identifier the host's service publisher and the resolvers import). The rule finds the module by its
-declaration, not by a file path. The reading is the same as for stage 2: same declaration forms,
-same `form not read yet` findings, same values that are not judged, same tokenizer and border words,
-same detail `<capability-id> (<word>, <word>)`. On the day the stage landed the declaration is in
-the SDK package. The product walk covers every package under `packages/`, and this gate excludes no
-SDK path, so the SDK is read. A product tree without a declaration fails the check, and a word
-source with a problem is a scanner error, as in stage 2.
-
-Not read in this stage (next stages, tracked in the issue): the capability ids declared one per
-exported string const (`export const <NAME>_CAPABILITY = "…"` and `<NAME>_CAPABILITY_ID`), including
-`crm-pointer-writer`, the id the issue names. A name suffix does not set these apart: the same
-suffix also names a constant that is not a registry id. Also not read: local consts in `src/` that
-repeat an id of the const object; ids passed as string-literal arguments to
-`registerCapabilityProvider` / `resolveCapabilityProviders` (stage 4 reads them, below) or
-`ctx.capabilities.registerProvider`;
-and the keys of the type `CapabilityContractMap`, which come from the constants through `typeof`.
-The stated limits of stage 2 apply to this name too.
-
-### `registry-word-in-core-capability-argument` (cinatra#4873, stage 4: capability id arguments)
-
-Stage 4 reads the capability ids written at the call of the host's capability registry. Its findings
-are recorded under a rule id of their own and seeded once in the pull request that adds the rule.
-
-It reads one position: the first argument of every call of `registerCapabilityProvider` or
-`resolveCapabilityProviders` (a bare name, or a property access that ends with one of these names,
-also an optional call) in the product files the gate walks, read with the TypeScript parser. A string
-literal or a no-substitution template (through `as`, `satisfies`, `!` and parentheses) is the id: it
-is a finding `<id> (<word>, <word>)` when one of its sub-tokens is a border word, with the tokenizer
-and the words of stage 2. A name or a property access is a reference: it writes no id at the call and
-is not judged by this rule. Every other form at that position (a template with a substitution, a
-concatenation, a call, a conditional, an element access, a spread, no argument) is a finding
-`form not read yet: <call>`. A declaration file and a fixture or test helper module are not read. A
-product tree with no call of either function fails the check.
-
-Not read in this stage (next stages, tracked in the issue): the per-id exported string consts that the
-references name (including `crm-pointer-writer`); `ctx.capabilities.registerProvider` and
-`resolveProviders` calls; the other arguments of the calls; primitive names; the loop job ids; and the
-SDK payload type. Stated limits: a registry function imported under another name, or called through
-an element access or a wrapper function, is not read.
-
-### `registry-word-in-core-capability-constant` (cinatra#4873, stage 5: per-id capability constants)
-
-Stage 5 reads the per-id string constants that the references of stage 4 name. Its findings are
-recorded under a rule id of their own and seeded once in the pull request that adds the rule.
-
-It reads one position: every top-level `export const <NAME> = <value>` (also one name of
-`export const A = …, B = …`) in the product files the gate walks whose name ends exactly with
-`_CAPABILITY` or `_CAPABILITY_ID`, read with the TypeScript parser. A string literal or a
-no-substitution template (through `as`, `satisfies`, `!` and parentheses) is the id: it is a finding
-`<NAME> = <id> (<word>, <word>)` when one of its sub-tokens is a border word, with the tokenizer and
-the words of stage 2. Every other form on a matching name (another value, a `let` or `var`, no value,
-a destructuring) is a finding `form not read yet: <NAME> (…)`. The const object of stage 3,
-`HOST_CONNECTOR_SERVICE_CAPABILITIES`, does not match the suffix, so no declaration is read by both
-stages. A declaration file and a fixture or test helper module are not read. A product tree with no
-matching exported constant fails the check.
-
-Not read in this stage (next stages, tracked in the issue): a matching constant that its statement does
-not export (also when a later `export { X }` exports it; stage 6 reads it), re-exports and export lists,
-and object members named with the suffix. Stated limits: another name suffix, and an id built from
-pieces under a name without the suffix.
-
-### `registry-word-in-core-capability-local-constant` (cinatra#4873, stage 6: local capability constants)
-
-Stage 6 reads the per-id capability constants that stage 5 leaves out because their statement carries
-no `export` keyword. Its findings are recorded under a rule id of their own and seeded once in the pull
-request that adds the rule.
-
-It reads one position: every top-level (source-file statement level) `const <NAME> = <value>` without
-`export` on its statement (also one name of `const A = …, B = …`) in the same product files, whose name
-ends exactly with `_CAPABILITY` or `_CAPABILITY_ID`, with the value reading of stage 5 unchanged: a
-string literal or a no-substitution template is judged for border words, and every other form on a
-matching name, `let` and `var` included, is a finding `form not read yet: <NAME> (…)`. The `export`
-keyword on the statement decides which stage owns a declaration: a name that a later `export { X }`
-list exports is read here and never by stage 5, so no declaration is read under both rule ids. A
-product tree with no such constant fails the check.
-
-Not read in this stage (next stages, tracked in the issue): a matching constant declared inside a
-function, class, module block or other block; re-exports and export lists themselves; object members
-named with the suffix. Stated limits: another name suffix, an id built from pieces, and a constant
-moved into a function.
+The five `registry-word-in-core*` rules (host job names, host capability ids, capability id
+arguments, exported and local capability constants) matched names against a list of border words.
+They are removed: an extension may have any name, so a list of words cannot be the border. Their
+ledger entries are gone and the rule ids stand in `RETIRED_RULES` of the gate, so a base ledger that
+still ratchets them does not fail; a head ledger cannot name them. The vendor and domain modules
+those words found in core stand by path in `scripts/audit/known-domain-modules.json`, each with a
+line ceiling and the issue that removes it; `scripts/audit/known-domain-modules-gate.mjs` fails when a
+listed path grows or is gone. That list reads no word and finds no new module.
 
 ## What the gate does not see
 

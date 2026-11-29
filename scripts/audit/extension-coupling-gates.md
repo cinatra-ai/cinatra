@@ -33,8 +33,8 @@ EXPLICITLY bounded that way wherever an identity reading would over-claim.
 | `extension-import-ban.mjs` | extensions importing host `@/` modules, other extensions, or non-SDK first-party packages | `extension -> module` edges in 3 dimensions | `extension-import-ban.baseline.json` — **PINNED EMPTY** |
 | `required-extensions-cover-host-imports.mjs` | the prod bootable DECLARATION vs the live code surface | packages | live-derived (no baseline) + the **declaration equality guard** |
 | `identity-coupling-gate.mjs` | IDENTITY surface — auth-route-guard public-route exemptions naming a concrete extension; host `src/` re-declaring an SDK-owned capability id literal | dangerous-class findings | **stateless** (no baseline; every finding is a hard fail) |
-| `vendor-token-core-gate.mjs` | VENDOR tokens in core (`src/` + `packages/`) — vendor-named file/route path segments and import specifiers, independent of any extension package lexeme | `file :: path :: token` / `file :: import :: specifier` occurrences | `vendor-token-core-gate.baseline.json` — **shrink-only residual floor** (cinatra#973, epic cinatra-ai/cinatra#978; see the dedicated section below) |
-| `application-border-gate.mjs` | application code (`src/` + `packages/*/src`) written for one artifact type, agent or connector — a claimed object type id spelled in it (class 1), a module named for one domain (class 2), growth of a listed module (class 3) | `file :: type :: id` / `file :: name :: token` counts, and a per-module ceiling | `application-border-gate.baseline.json` — **shrink-only floor**, every entry naming its owner (cinatra#3821; see the dedicated section below) |
+| `known-domain-modules-gate.mjs` (run by the CI entry `vendor-token-core-gate.mjs`) | known vendor and domain modules of core, listed by path | `path` with a line `ceiling` and the `issue` that removes it | `known-domain-modules.json` — **shrink-only list**: a listed path above its ceiling or gone fails (cinatra#5060; see the dedicated section below) |
+| `application-border-gate.mjs` | application code (`src/` + `packages/*/src`) written for one artifact type, agent or connector — a claimed object type id spelled in it (class 1), growth of a listed module (class 3) | `file :: type :: id` counts, and a per-module ceiling | `application-border-gate.baseline.json` — **shrink-only floor**, every entry naming its owner (cinatra#3821; see the dedicated section below) |
 | `connector-artifact-road-gate.mjs` | a road from a module that faces connectors (the connector handler, a capability the application publishes) to a module that creates an artifact (class 6) | `capability id :: creating module` roads, plus the declaration of every published capability | `connector-artifact-road-gate.baseline.json` — **shrink-only floor**, every road naming the item that removes it (cinatra#3821; see the dedicated section below) |
 | `extension-rendering-gate.mjs` | an artifact extension that claims a pinnable artifact-writable type and is not drawn — neither by its own display (a `<package>::detail` entry in the generated display map) nor by a required content-type display that serves every form its manifest declares | claiming extensions | `extension-rendering-gate.baseline.json` — **PINNED EMPTY**, BLOCKING mode since cinatra#3092 (cinatra#3871; see the dedicated section below) |
 | `agent-extension-code-gate.mjs` | in a pack the product treats as an agent (kind `agent`, or a pinned tree with `cinatra/oas.json`), files that are not content (class `nonContentFiles`); in any pinned pack, `cinatra.tools` declarations (`toolDeclarations`), flow steps calling the core tool `extension_tool` (`extensionToolSteps`) and ApiNode steps whose data cannot be read (`unreadableSteps`); in an agent, skill or workflow pack, declared dependencies on a UI package (`uiDependencies`) and `cinatra.fieldRenderers` entries that carry a `component` (`rendererComponents`); in a skill, workflow or connector pack that is no agent, any `cinatra.fieldRenderers` entry (`hitlDeclarations`); in an agent, skill or workflow pack, the `.tsx` and `.jsx` files it tracks (`jsxFiles`), all cinatra#4532; in an agent, the line count of each file of class 1 under `cinatra/` or `src/`, which may not grow (`nonContentFileLines`, cinatra#4885) | the recorded items per `package` (per `package :: cinatra/<file>.json` for the steps) | `agent-extension-code-gate.baseline.json` — **shrink-only items** (cinatra#4885; see the dedicated section below) |
@@ -245,306 +245,34 @@ since the cinatra#172 flip, so a stripper correction there that reveals
 edges must land WITH those edges' removal in the same PR — the identical
 fix-with-the-reveal policy, with no floor that can rise.)
 
-## Vendor-token core gate — the shrink-only residual floor (cinatra#973, epic cinatra-ai/cinatra#978)
+## Known domain modules — the shrink-only list (cinatra#5060)
 
-The lexeme + identity gates above pin references to extension PACKAGES. What
-none of them saw (PR #969 proved the gap) is core code that names the VENDOR
-directly — a new `src/app/api/webhooks/<vendor>/` route, a new
-`src/lib/<vendor>-api.ts`, a new `from "@/lib/<vendor>-api"` edge — without
-ever spelling an extension package name. Epic cinatra-ai/cinatra#978's
-doctrine ("core owns integration MECHANISM, never vendor CODE") makes that a
-boundary violation in its own right; `vendor-token-core-gate.mjs` enforces it.
+Core once found vendor and domain code by words: the vendor gate read vendor
+words in file paths, import specifiers and the SDK's exported names, class 2
+of the application border gate read domain words in module paths, the border
+gate's `registry-word-in-core*` rules read job names and capability ids, the
+produces gate's `core-domain-*` classes read tool names and registering paths,
+and `declared-text-core-gate.mjs` matched user-facing texts. The words came
+from `cinatra.borderWords` declarations and a hand-kept bridge list. All of
+that is removed (cinatra#5060, epic cinatra#5056): an extension may have any
+name, so a list of words cannot be the border, and a pin advance needs no
+declaration from an extension.
 
-**Scan surfaces** (exactly the three the gap analysis named — arbitrary
-string/JSX/prompt literals are deliberately out of scope; vendor WORDS in UI
-copy are not code coupling):
+What the word lists found that is real vendor or domain code in core stands by
+path in `scripts/audit/known-domain-modules.json`. Each entry has its `path` (a
+file or a folder), its `ceiling` (its line count when listed; a folder counts
+every file below it, `node_modules` excluded) and the `issue` that removes it.
+`scripts/audit/known-domain-modules-gate.mjs` fails when a listed path is above
+its ceiling, when a listed path no longer exists (remove its entry), and when
+an entry is malformed. So the list only shrinks. The check reads no word and
+does not find a new domain module; the structural border checks of epic
+cinatra#5056 do that.
 
-1. **file paths** — filenames AND directory/route segments under `src/` +
-   `packages/` (a vendor-named Next.js route dir counts for every file under it);
-2. **import specifiers** — static import / export-from, side-effect imports,
-   dynamic `import()`, `require()`, after the shared lexical comment stripper.
-
-**Words**: the `vendor` list of the border words (see "Border words — declared
-by the extensions" below); the gate names no word. Words match path /
-specifier sub-tokens exactly (camelCase-split, so `wordpressApi` counts);
-words of five or more characters also match as a segment substring (so a
-squashed `wordpressapi.ts` evasion counts). Explicit NON-members, mirroring
-the epic's non-goals: `nango` (the sanctioned credential-broker MECHANISM —
-the model core code is pointed AT) and the LLM-provider names
-`openai`/`anthropic`/`gemini` (the `packages/llm` provider layer plus its
-`/configuration` + `/setup` surfaces are core-owned model mechanism, not
-connector vendor code; extension-package coupling there is still policed by
-the pinned-empty lexeme gates): no pack declares them as vendor words.
-
-**Sanctioned surfaces excluded from the scan** (the epic #978 categories
-(a)–(e); each is either byte-pinned, pure identity data, or the surface that
-polices/documents the boundary):
-
-| Exclusion | Category | Why |
-| --- | --- | --- |
-| the generator-emitted manifest file list (`PERMANENT_EXEMPT_FILES` — explicit list, never a directory prefix) | (a) | build-generated, byte-pinned by `generate-extension-manifest.mjs --check`; a hand-added extra file under `src/lib/generated/` is still counted |
-| `packages/sdk-extensions/` | (c) | the frozen ABI type-contract surface (e.g. the google-oauth-connection / nango-system wire contracts); pinned by its own gates (`sdk-public-surface-ban`, `sdk-abi-readme-gate`) |
-| `packages/connectors-catalog/` | (b) | the ONE sanctioned hand-maintained slug→packageId identity catalog (see the identity-surface section) |
-| `packages/agents/src/reserved-workspace-slugs.ts` | (b) | reserved-slug identity data, never logic |
-| tests / mocks (`*.test.*`, `*.spec.*`, `__tests__/`, `__mocks__/`, `tests/`) and docs (`*.md`) | (d) | the surfaces that police and document the boundary |
-| sanctioned import specifiers: `next/font/google`, `@google/genai` (exact), `@icons-pack/react-simple-icons/` (prefix) | — | framework font loader; the LLM-provider SDK consumed by core-owned `packages/llm` (the LLM non-goal above); brand LOGOS (presentation identity data). A vendor-named FILE next to these imports still counts |
-
-The dev/required extension locks (`cinatra-*-extensions.lock.json`) and the
-`docker/` fixtures — categories (b)/(e) — live outside the `src/` +
-`packages/` scan roots and need no in-gate carve-out.
-
-**Ratchet mechanics** (the `exdev-rename-gate` /
-`host-peer-value-import-ban` shape, hardened): the committed baseline
-(`vendor-token-core-gate.baseline.json`) enumerates TODAY'S residual vendor
-floor — the epic #978 clusters (the vendor API-client layer and its ~15 core
-import sites including the named defect
-`src/lib/register-host-connector-services.ts`, the vendor-literal
-routes/pages and dead `bundle.js` routes, the blog vendor lifecycles + the
-two vendor HITL renderers, the `wp-drupal-contract` category-(c) residue, the
-`dev-auto-setup.ts` provisioning blocks, the skills-from-GitHub cluster, the
-google-oauth glue, the twenty external-MCP proxy). The floor only shrinks:
-
-- a NEW occurrence (new key, or a grown count on an existing key) fails CI
-  immediately with the doctrine pointer at epic cinatra-ai/cinatra#978;
-- a REMOVED occurrence makes the baseline STALE and fails CI until
-  `--write-baseline` ratchets it down (no silent headroom to re-spend);
-- `--write-baseline` REFUSES growth vs the committed baseline;
-- the `VENDOR_TOKEN_BASE` monotonic guard refuses a committed baseline that
-  grew vs the base branch, failing CLOSED on flag-like/unresolvable refs;
-- one growth is admitted, by `--write-baseline` run with `VENDOR_TOKEN_BASE`
-  set and by the base guard, exactly as class 1 of the application border
-  gate admits one: a NEW key whose file is byte-identical at the base — the
-  code did not change, only the words did (a pinned pack newly declaring a
-  word core already spells). A key already on the floor never grows this way.
-
-As the epic waves (#974–#977, #979) evict each cluster into its owning
-extension, the floor ratchets toward the sanctioned-surface set; the baseline
-file is the authoritative current count.
-
-### The SDK's exported names (cinatra#4875)
-
-The path scan above excludes `packages/sdk-extensions/`, so a port contract
-named for a connector family or a vendor (`CrmConnector`, `BlogConnector`,
-`CrmPointerWriterProvider`) passed every gate. The same gate, in the same step
-of `perpetual-core`, reports such a name as `sdk-name-with-extension-word`.
-
-- **What it reads.** The names a pack can import from the two SDK packages
-  the conformance gate lets a pack depend on (`@cinatra-ai/sdk-extensions` and
-  `@cinatra-ai/sdk-ui`). The scope is deliberately narrow and fails closed. Of
-  each package's `exports` map the rule reads exactly the two entry forms the
-  SDK packages use today:
-  - (A) a string target to a TypeScript source file (`./src/x.ts` or
-    `./src/x.tsx`, not a declaration file) that exists in the package: that
-    file is the entry;
-  - (B) a conditions object whose keys are exactly `types` and then `default`,
-    both string targets to files that exist in the package, `types` a
-    declaration file (`.d.ts`, `.d.mts`, `.d.cts`): the `types` file is the
-    entry (the names a TypeScript consumer gets).
-
-  Any other form fails the check as a scanner error (exit 2), "export form not
-  read yet", naming the package and the subpath: a conditions object at the
-  root of `exports`, any other condition name or order, a fallback array, a
-  null, a subpath pattern or folder subpath, an extensionless target, a
-  JavaScript or declaration-file string target, and a target that names no
-  file inside the package. A form the rule does not read never passes unread.
-- **The names of an entry.** The top-level exported names as the TypeScript
-  type checker gives them for the entry file (`getExportsOfModule`), in a
-  program with the compiler options of the repository's root `tsconfig.json`
-  (`paths` and module resolution included; its root files are the SDK entry
-  files only): named exports, re-exports under their exported name, the names
-  `export *` brings, a namespace export (`export * as ns`, `export namespace`)
-  by its own name only, and type-only exports. The export named `default`
-  contributes no name, whatever its form (`export default` of any expression
-  or declaration, `export { X as default }`, `export { default } from`,
-  `export =`): a consumer of a default export chooses the import name itself
-  (`import Anything from "..."`), so the declared name of a default export is
-  not a name a pack must spell. It is skipped silently and nothing about it is
-  resolved; reading it is a later stage. A named export of another module's
-  default (`export { default as X } from "./x"`) is read by its exported name
-  `X`. A declaration file that is no module is read through the ambient
-  modules it declares (`declare module "x" { ... }`), each under its module
-  name. Members of an exported namespace, interface, class, enum or const
-  object are not read: the port rule of cinatra#4872
-  (`scripts/ci/core-extension-border-gate.mjs`) reads port members.
-- **How a name matches.** The matched text is what a pack writes: the
-  exported name as the consumer imports it (`export { A as B }` by `B`,
-  `export * as ns` by `ns`, a string export name as written), never the name
-  of the declaration it aliases. The same name is matched, recorded and
-  reported. It is split into words
-  on `_`, `-`, camelCase, acronym runs (`CRMConnector` gives `crm`,
-  `connector`) and digits. It is a finding when one word, or a run of
-  consecutive words written together (`WordPress` gives `wordpress`), equals a
-  border word of either list (vendor or domain), case-insensitively. A border
-  word inside a longer word is not found (whole words only).
-- **The words.** Both lists of `scripts/audit/lib/border-words.mjs`; the gate
-  names no pack and no word.
-- **Fail closed.** Besides an export form the rule does not read, an
-  `export ... from` whose module does not resolve and an exported name that
-  does not resolve are scanner errors (exit 2) that name the entry.
-- **The record.** Each finding is an entry of `sdkNames` in
-  `vendor-token-core-gate.baseline.json`, one per entry specifier, name and
-  matched word (`@cinatra-ai/sdk-extensions/blog-contract :: BlogConnector :: blog`),
-  each with a reason (a sentence of six words or more); the record is edited
-  by hand and the floor writer keeps it. A name with a word not recorded for
-  it fails (a new name, or a recorded name that gains a newly declared word),
-  a recorded word the name no longer carries fails as stale (the entry is
-  removed), and an entry without a reason fails. The record only shrinks
-  against `VENDOR_TOKEN_BASE` through the shared floor base guard (below): an
-  entry the base's record does not hold fails, whatever changed or did not
-  change, so a head entry may not hold a word the base's entry for that name
-  does not hold (the word-born admission of the path scan does not apply to
-  this record). The section is never removed, as `agent-extension-code-gate.mjs`
-  fails a removed class: a head baseline without the `sdkNames` property
-  fails ("the section is removed"), also when the section would be empty; an
-  empty section is written as `{}` and stays. The one-time seed applies only
-  when the BASE baseline has no `sdkNames` property (before cinatra#4875);
-  because the head must always carry the property, the seed cannot recur. If
-  cinatra#4850 decides that a family contract stays in the SDK, its entries
-  stay with that reason.
-- **Limits.** For form (B) the names come from the declaration file: names
-  that only the JavaScript file exports at run time are not read (for example
-  a JavaScript file that re-exports from another JavaScript file whose
-  declaration file differs). Every other export form fails until a later stage
-  reads it. A word hidden by an abbreviation or a deliberate misspelling, or
-  written into a longer word without a case or separator boundary, is not
-  found; names reachable only as members of an exported namespace, value or
-  type are not read, and the subpath names of the `exports` map are not
-  matched by this stage (stage 2, below, reads them). The declared name of a default export is not read (a consumer
-  names the import itself); neither SDK package has a default export today. When an extension newly declares a word that an SDK name carries,
-  also a name already recorded for another word, the record cannot grow: that
-  pin advance fails until the SDK name is renamed or the owner decides.
-
-#### Stage 2: the SDK's subpath names (cinatra#4875)
-
-A pack imports an SDK surface by its subpath, so a subpath named for one
-extension's vendor or domain is the same crossing as an exported name. The
-vendor gate also reads the subpath names of the two SDK packages' export maps.
-
-- **What it reads.** The packages `@cinatra-ai/sdk-extensions` and
-  `@cinatra-ai/sdk-ui`. The position read is the keys of the top-level
-  `exports` object in each package's `package.json`. The key `"."` has no
-  name and is skipped. The targets are not read: a form that stage 1 refuses
-  stays refused by stage 1.
-- **The words of a key.** The leading `./` is stripped and the rest is split
-  on `/` into segments. Each segment is split with the word splitter of stage
-  1 (camel case, acronym runs, digits, `_`, `-`). A key is a finding when one
-  word, or a run of consecutive words written together within one segment,
-  equals a border word of either list (whole words, case-insensitive, the
-  matcher of stage 1).
-- **Fail closed.** An unreadable `package.json`, one that names no package,
-  or an `exports` field that is not an object is a scanner error (exit 2)
-  that names the package.
-- **The record.** Each finding is an entry of `sdkSubpaths` in
-  `vendor-token-core-gate.baseline.json`, one per package, subpath and word
-  (`<package> :: <subpath> :: <word>`), each with a reason. It uses the same
-  function as `sdkNames`: a new entry fails, a recorded entry no longer found
-  fails as stale, an entry without a reason fails, the record only shrinks
-  against `VENDOR_TOKEN_BASE`, and the section is never removed. The one-time
-  seed applies only when the base baseline has no `sdkSubpaths` property.
-  Three subpaths of `@cinatra-ai/sdk-extensions` are recorded with a reason:
-  `./blog-contract`, `./email-contract` and `./social-contract`.
-- **Limits.** A word split across a `/` is not joined. The file names of the
-  entry targets are not read. A word hidden by an abbreviation or a
-  misspelling is not found.
-- **Next stage (not read here).** Members of exported namespaces, interfaces,
-  classes, enums and objects; the declared name of a default export; the
-  export forms stage 1 refuses; the host-served design primitives module; the
-  file names of the entry targets. The issue stays open for its further
-  stages.
-
-## Border words — declared by the extensions (cinatra#4848)
-
-The vendor gate and class 2 of the application border gate find a crossing by
-a word. Those words belong to the extensions, so each extension declares its
-own in its manifest, and the gates read them; neither gate names a word.
-
-- **The declaration.** `cinatra.borderWords` =
-  `{ "vendor": [...], "domain": [...] }`, or two empty lists and a `reason`
-  for a pack that owns no word. Each word is one lower-case token of letters
-  and digits (at least two characters), not a kind word (`agent`, `connector`,
-  `artifact`, `skill`, `extension`, `cinatra` and their plurals), not a host
-  port name, not repeated and not in both lists. The SDK contract is
-  `packages/sdk-extensions/src/border-words.ts` (`borderWordsIssues`); the
-  gates read its data (word pattern, kind words, host port names) from that
-  source text and mirror its rules in `scripts/audit/lib/border-words.mjs`,
-  and a test runs both over the same cases.
-- **What the gates read.** The union, over the packs the two locks and
-  `cinatra.devExtensions` pin, of their declared words and the bridge below:
-  the `vendor` list for the vendor gate, the `domain` list for class 2. A word
-  declared a vendor word by one pack and a domain word by another fails.
-  Completeness is by identity: every pinned package must be found under
-  `extensions/` by its manifest `name` (the folder name does not matter). A
-  pinned package not found, two directories naming one pinned package, an
-  absent tree, an unreadable manifest or a malformed bridge is a scanner error
-  (exit 2), never a pass. A directory the locks do not pin is ignored for words
-  and never stands in for a missing one; a symlinked pack directory is not
-  followed, so its package counts as missing. Both CI jobs (`perpetual-core`
-  for the vendor gate, `gates-pnpm` for class 2) run the `clone-extensions`
-  action (`sync-dev-extensions.mjs --pinned`), which materializes every
-  `cinatra.devExtensions` entry, and the two locks are a subset of that set,
-  so both jobs have the whole pinned set on disk and no workflow changes.
-- **The bridge (temporary).** `scripts/audit/border-words-bridge.json` holds
-  the words no pinned pack declares yet: at introduction the 10 vendor and 16
-  domain words the gates held in their code before cinatra#4848, so the
-  findings on `main` did not change (49 vendor occurrences in 37 files; 72
-  class 2 entries in 71 files). It only shrinks: a word both in the bridge
-  and declared by a pinned pack fails (the pull request that advances that
-  pack's pin removes the word), a bridge that grew against the base
-  (`VENDOR_TOKEN_BASE`, `APPLICATION_BORDER_BASE`) fails, and a word that left
-  the bridge against the base fails unless a pinned pack declares it in the
-  SAME list at the head. So a word leaves the bridge only into a declaration,
-  never out of the words the gates read: removing it, moving it to the other
-  list, emptying the bridge, or unpinning the pack that declares it in the
-  same change all fail, naming the word. A deleted bridge is a scanner error,
-  and an unresolvable base fails, as the other base guards do. **The bridge
-  must reach empty; cinatra#4848 tracks it.**
-- **A pack without the declaration** fails unless the bridge's `packages`
-  list names it; a named pack is listed as a warning. The list holds the
-  118 packs that were pinned without the declaration when the bridge came in,
-  and it only shrinks: a list that grew against the base fails, like the word
-  lists. So a newly pinned pack must declare, a renamed pack too (a new name
-  is a new pin), and a pack that declared cannot drop its declaration (it is
-  not in the list and cannot be added). A pack re-pinned to a new commit keeps
-  its name and stays listed. A listed pack that declares (even invalidly) or
-  is no longer pinned fails until the same pull request removes it from the
-  list. The base's grandfathered set is this committed list, read at the base
-  with `git show`, because the packs' manifests are not in git (`extensions/`
-  is cloned at the head's pins); an unreadable or malformed base bridge fails.
-  Without a base variable (a local run) the list is enforced as committed and
-  only its growth goes unchecked, as for the word lists. An invalid
-  declaration fails whether or not the pack is listed.
-- **A pack declares its border words when its pin advances (cinatra#4896).**
-  The bridge empties by ordinary pack changes, not by a rollout. When a
-  pack's pinned commit (`resolvedSha`) in either lock differs from the base,
-  the newly pinned commit must carry a valid `cinatra.borderWords`, and the
-  pack's row must be gone from the bridge's `packages` list. A pack whose pin
-  does not move is not judged and keeps its row. A pack new to a lock counts
-  as advanced; a pack removed from a lock is not judged. With an empty
-  `packages` list the bridge's word lists must be empty. Words leave the
-  bridge by hand, in the pull request in which their last owner declares; the
-  shrink-only rules above keep them from coming back. From cinatra#4896 on, a
-  pull request that advances the pin of a pack that does not declare yet
-  fails until the pack declares. That is intended.
-  - **What it reads.** The two lock files, `cinatra-required-extensions.lock.json`
-    and `cinatra-dev-extensions.lock.json`: each entry's `packageName` and
-    `resolvedSha`, at the base (`git show` of the base reference) and in the
-    head worktree. The `package.json` of each advanced pack in the cloned
-    `extensions/` tree, and only its `cinatra.borderWords` key. The
-    `packages`, `vendor` and `domain` lists of
-    `scripts/audit/border-words-bridge.json` at the head.
-  - **Fail closed.** A base that is set but cannot be read, or a lock that
-    does not parse at the head or the base, is a scanner error (exit 2).
-    Without a base (a local run) the rule does not run, as the bridge's
-    shrink check does not.
-  - **Who reports it.** The application border check only (step "Border
-    floors — base guard"); the vendor gate does not repeat it. The code is
-    `pinAdvanceProblems` in `scripts/audit/lib/border-words.mjs`.
-  - **Limits.** `cinatra.devExtensions` entries pinned only through
-    `package.json` have no commit, so their advances are not seen.
-- **A pin advance that adds a word** can find a module core already holds; the
-  word-born admission (a new key whose file is byte-identical at the base,
-  above and below) lets that pull request record it on the floor with its
-  owner instead of turning `main` red.
+**Enforcement.** CI runs it through the existing entry
+`node scripts/audit/vendor-token-core-gate.mjs` (the "Vendor-token core gate"
+step of `build-image.yml`, and the closeout suite), and its test
+`scripts/audit/__tests__/known-domain-modules-gate.test.mjs` runs the check over
+the real tree in the root suite (`scripts/audit/__tests__/**`).
 
 ## Application border gates — the shrink-only floors (cinatra#3821)
 
@@ -553,7 +281,7 @@ an artifact holds is the work of the agent extension whose flow creates it. A
 connector gives an agent its connection and its tools, and it never creates an
 artifact. An artifact extension declares the type and draws it from its
 content. The application gains no function for one artifact type, one agent or
-one connector. The lexeme, identity and vendor gates above do not see that
+one connector. The lexeme and identity gates above do not see that
 line; these two gates hold it.
 
 ### What they refuse
@@ -567,19 +295,10 @@ with the TypeScript compiler API and refuses a new occurrence of:
    has the id shape `<namespace>:<local>` under a namespace a claim declares, in
    any position — for example as the type of an artifact the application
    itself creates. Key `file :: type :: id`, with its count.
-2. **Class 2 (`names`)** — a module whose path carries a domain word (the
-   `domain` list of the border words, see "Border words — declared by the
-   extensions" below; the gate names no word) as a whole sub-token of a
-   directory or file segment (split on non-alphanumerics and camelCase, as the
-   vendor gate splits). The segments read are those after `src/`; for a
-   package, its directory name plus those after `packages/<name>/src/`. Key
-   `file :: name :: token`, with the number of segments. The words are not
-   derived from the package names of the locks: such words (`client`, `mcp`,
-   `server`, `list`, ...) read mostly generic modules and miss words no
-   package name holds. A word is in one list only, so one path segment is
-   counted by one gate.
-3. **Class 3 (`ceilings`)** — growth of a module already on the class 1 or
-   class 2 floor. Each such module carries a ceiling: its count of top-level
+2. **Class 2 (`names`)** — removed (cinatra#5060). It read domain words in
+   module paths; see "Known domain modules" above.
+3. **Class 3 (`ceilings`)** — growth of a module already on the class 1
+   floor. Each such module carries a ceiling: its count of top-level
    value declarations (the names of top-level functions, classes and
    variables, exported or not). A count above the ceiling is refused; a count
    below it is a stale entry. A new top-level function in
@@ -656,11 +375,10 @@ floor enters this floor, and a literal G1 counts is still refused by G1.
 | tests and specs, `__tests__/`, `__fixtures__/`, `__mocks__/` (the test doubles), `test/` and `tests/`, stories, `.d.ts` declarations | all | the surfaces that police the boundary or declare types only |
 | documents (`*.md`) | all | they document the boundary |
 | the owner-ruled `DATA_CONTRACT_ID_ALLOWLIST` ids | class 1 | the one place owner rulings on such ids live; reported apart exactly as the instance-coupling ban reports them, never a second exception list |
-| `SANCTIONED_MODULES`: `src/lib/org-invitation-email.ts` | class 2 | the platform's own member-invitation mail, written for no type, agent or connector; the set grows only by a reviewed change to the gate |
 
 ### How the floors move
 
-Both floors only shrink, with the mechanics of the vendor gate:
+Both floors only shrink, with the mechanics of the sibling gates:
 
 - a new key or a grown count fails; a key whose count fell is **stale** and
   fails until `--write-baseline` ratchets the floor down;
@@ -669,12 +387,12 @@ Both floors only shrink, with the mechanics of the vendor gate:
   fail closed on a flag-like or unresolvable reference and refuse a committed
   floor that grew against the base (no constraint when the base holds no
   floor);
-- one growth of the class 1 and class 2 floors is admitted, by
+- one growth of the class 1 floor is admitted, by
   `--write-baseline` run with `APPLICATION_BORDER_BASE` set and by the base
-  guard: a new class 1 or class 2 key (and the new ceiling its module then
+  guard: a new class 1 key (and the new ceiling its module then
   needs) whose file is byte-identical at the base reference — the code did not
-  change, only the vocabulary did (an extension newly claiming an id, or newly
-  declaring a domain word, the application already spells); a key already on
+  change, only the vocabulary did (an extension newly claiming an id the
+  application already spells); a key already on
   the floor never grows this way, and a count that is not a non-negative
   integer fails;
 - every entry of the application border floor names its `owner`, the
@@ -683,7 +401,8 @@ Both floors only shrink, with the mechanics of the vendor gate:
   the check fails on an `UNASSIGNED` or empty value.
 
 At introduction the application border floor holds 28 class 1 entries in 8
-files, 85 class 2 entries in 84 files and 89 ceilings; the road floor holds
+files, 85 class 2 entries in 84 files (class 2 is removed since cinatra#5060)
+and 89 ceilings; the road floor holds
 four roads (`@cinatra-ai/host:cms-review` to the CMS snapshot capture and to
 the preview capture store, `@cinatra-ai/host:blog-routing` to the artifact
 creation module, `@cinatra-ai/host:email-routing` to its own registering
@@ -707,7 +426,8 @@ reviewer.
 - a type id assembled at run time or passed in a variable;
 - an id outside the vocabulary, such as one the application registers under
   its own namespace (`@cinatra-ai/objects:cms-content-snapshot`);
-- a module whose path holds no border word;
+- a module written for one domain without a claimed type id (class 2 is
+  removed; known ones stand in `known-domain-modules.json`);
 - growth inside an existing declaration, a nested function, a new branch, an
   interface or a type alias;
 - a road through a package root barrel, a registry or a slot that is not
@@ -950,49 +670,6 @@ are being removed (cinatra#4862 to cinatra#4864).
 What it cannot see: a tool used but not declared in `cinatra.consumes`
 (cinatra#4894); a tool core registers on behalf of a pack (above); the owner of a tool the inventory has no row for (until
 cinatra#4895); a pack outside both extension locks.
-
-### A core tool named for a domain (cinatra#4876, stages 1 and 2)
-
-The same gate has a second class, `core-domain-primitive-consumed`: a pinned
-pack names no core tool whose name carries a word an extension declares. The
-pack may not name it in its manifest's `cinatra.consumes` and may not name it in
-its flow. The issue stays open for its further stages.
-
-What the check reads, per pinned pack:
-
-- **Manifest:** `package.json` `cinatra.consumes[].primitive`, the entries the
-  tool-owner rule above reads.
-- **Flow:** `cinatra/oas.json`, two JSON positions only, by a plain walk of the
-  parsed file: `data.tool` of any object (a non-empty string), and the
-  non-empty string entries of `metadata.cinatra.tools` (a list) of any object.
-  No other key, no other file of the pack and no code.
-
-For each tool name, the check finds the tool in the authorization inventory
-(`src/lib/authz/__generated__/inventory.json`). It is a finding when the
-inventory attributes the tool to core (a file outside `extensions/`) and the
-name, split by the vendor check's `subTokens`, carries a border word of
-`scripts/audit/lib/border-words.mjs` as a whole token. The item is
-`consumer :: tool`. A tool named in several positions is one item, and its
-reason names each position.
-
-Not judged: a tool that a pack owns; a tool without an inventory row (the
-"owner not recorded" line above); a value at these positions that is not a
-string. A flow file that exists and does not parse is a scanner error, and so
-is an unreadable word source. A pack without `cinatra/oas.json` names no flow
-tools.
-
-The class is listed in `extension-produces-deps-gate.baseline.json` as
-`{ consumer: { tool: reason } }`, and it is checked and compared with the base
-like `undeclaredToolOwnerDeps`: a new or stale entry fails, an entry needs a
-reason, and the list may only shrink. The class is new on main, so the
-introducing change seeds it once. Six pairs on main are recorded, each with a
-reason.
-
-Next stage (not read here): the words of the owning file's path; the
-passthrough road's rows as a separate reading; tools reached only through a
-passthrough address (a template in `data.tool`, the inner name of an
-extension-tool step); tools a pack registers only in `register(ctx)`
-(cinatra#4895).
 
 ## Agent extensions ship no program code (cinatra#4885)
 
@@ -1330,10 +1007,7 @@ for its floor:
 | `skill-packaging-gate.mjs` | `embeddedSkills` in `config/skill-packaging-legacy-exceptions.json` | a new name in the list of embedded skills | `SKILL_PACKAGING_BASE` |
 | `extension-rendering-gate.mjs` | `extension-rendering-gate.baseline.json` | a new extension in the floor | `EXTENSION_RENDERING_GATE_BASE` |
 | `agent-extension-code-gate.mjs` | `agent-extension-code-gate.baseline.json` | an item the base does not hold in any class (as a multiset), or a class removed | `AGENT_EXTENSION_CODE_BASE` |
-| `vendor-token-core-gate.mjs` (`sdk-name-with-extension-word` only) | `sdkNames` in `vendor-token-core-gate.baseline.json` | a new (entry specifier, name, word) entry, whatever changed, or the `sdkNames` section removed; only a base without `sdkNames` is the one-time seed | `VENDOR_TOKEN_BASE` (set by the workflow) |
-| `vendor-token-core-gate.mjs` (`sdk-name-with-extension-word`, subpath names) | `sdkSubpaths` in `vendor-token-core-gate.baseline.json` | a new (package, subpath, word) entry, whatever changed, or the `sdkSubpaths` section removed; only a base without `sdkSubpaths` is the one-time seed | `VENDOR_TOKEN_BASE` (set by the workflow) |
 | `extension-produces-deps-gate.mjs` (tool-owner class only) | `extension-produces-deps-gate.baseline.json` | a new (consumer, tool) entry in a class the base holds; a class absent from the base is the one-time seed | `EXTENSION_PRODUCES_DEPS_BASE` (set by the workflow) |
-| `extension-produces-deps-gate.mjs` (`core-domain-primitive-consumed` class) | `extension-produces-deps-gate.baseline.json` | a new (consumer, tool) entry in a class the base holds; a class absent from the base is the one-time seed | `EXTENSION_PRODUCES_DEPS_BASE` (set by the workflow) |
 
 The rules the helper holds for every gate:
 
@@ -1595,7 +1269,7 @@ node scripts/audit/discovery-dispatcher-bypass-ban.mjs
 node scripts/audit/extension-import-ban.mjs --strict-sdk-only
 node scripts/audit/host-peer-value-import-ban.mjs
 node scripts/audit/identity-coupling-gate.mjs                   # identity-surface dangerous-class guard (stateless)
-node scripts/audit/vendor-token-core-gate.mjs                   # vendor-token residual floor (shrink-only, cinatra#973)
+node scripts/audit/vendor-token-core-gate.mjs                   # known domain modules list (shrink-only, cinatra#5060)
 node scripts/audit/required-extensions-cover-host-imports.mjs   # 8 == 8 == 8
 node scripts/extensions/generate-extension-manifest.mjs --check # fail-closed integrity of the exempt generated tree
 
@@ -1604,7 +1278,6 @@ CORE_EXT_INSTANCE_BAN_BASE=origin/main node scripts/audit/core-extension-instanc
 CORE_EXT_BAN_BASE=origin/main node scripts/audit/core-extension-import-ban.mjs
 DISCOVERY_BYPASS_BASE=origin/main node scripts/audit/discovery-dispatcher-bypass-ban.mjs
 IMPORT_BAN_BASE=origin/main node scripts/audit/extension-import-ban.mjs --strict-sdk-only
-VENDOR_TOKEN_BASE=origin/main node scripts/audit/vendor-token-core-gate.mjs
 REQUIRED_EXTENSIONS_COVER_BASE=origin/main node scripts/audit/required-extensions-cover-host-imports.mjs
 
 # the floors compared with the base branch (cinatra#3832; on a pull request's
