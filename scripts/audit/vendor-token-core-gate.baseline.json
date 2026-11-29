@@ -220,5 +220,7 @@
     "@cinatra-ai/sdk-ui/permissions-panel :: SharingCandidate.email :: email": "The member holds an email address, a generic contact attribute, not the email connector family as such."
   },
   "sdkUnionMembersNote": "The member names of the object type literals that are direct operands of an SDK union type alias, that a pack can import, that carry a border word (class sdk-union-member-with-extension-word, stage 5, cinatra#4875): one entry per entry specifier, export, member and matched word (\"<specifier> :: <export>.<member> :: <word>\"), each with its reason; a computed key is recorded by its string value. Edited by hand; a member with a word not recorded for it fails, a recorded word no longer matched is stale and fails, and the record only shrinks against VENDOR_TOKEN_BASE. Seeded empty: no such member carries a border word on main.",
-  "sdkUnionMembers": {}
+  "sdkUnionMembers": {},
+  "sdkIntersectionMembersNote": "The member names of the object type literals that are direct operands of an SDK intersection type alias, that a pack can import, that carry a border word (class sdk-intersection-member-with-extension-word, stage 6, cinatra#4875): one entry per entry specifier, export, member and matched word (\"<specifier> :: <export>.<member> :: <word>\"), each with its reason; a computed key is recorded by its string value. Edited by hand; a member with a word not recorded for it fails, a recorded word no longer matched is stale and fails, and the record only shrinks against VENDOR_TOKEN_BASE. Seeded empty: no such member carries a border word on main.",
+  "sdkIntersectionMembers": {}
 }

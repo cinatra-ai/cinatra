@@ -1587,3 +1587,266 @@ describe("sdk-union-member-with-extension-word stage 5 — the real tree (cinatr
     );
   });
 });
+
+// ---------------------------------------------------------------------------
+// Stage 6 (cinatra#4875, class `sdk-intersection-member-with-extension-word`):
+// the member names of the object type literals that are DIRECT operands of an
+// exported intersection type alias, recorded in the baseline's own section
+// `sdkIntersectionMembers`.
+// ---------------------------------------------------------------------------
+
+const INTERSECTION_MEMBER_REASON = "A fixture intersection member recorded with a reason for the test of this stage.";
+const intersectionMemberFloor = (sdkIntersectionMembers) => ({
+  occurrences: {},
+  sdkNames: {},
+  sdkSubpaths: {},
+  sdkMembers: {},
+  sdkTypeMembers: {},
+  sdkUnionMembers: {},
+  sdkIntersectionMembers,
+});
+const intersectionMemberTree = ({ files, sdkIntersectionMembers = {}, baseline }) =>
+  makeSdkTree({
+    exportsMap: { ".": "./src/index.ts" },
+    files,
+    baseline: baseline ?? intersectionMemberFloor(sdkIntersectionMembers),
+  });
+const scanIntersectionMembers = (root, words = ["zorb", "quill", "zorbnet"]) =>
+  gateFn("scanSdkIntersectionMemberNames")(root, words, { packages: [FIXTURE_SDK] });
+const checkIntersectionMembers = (root, env = {}) =>
+  gateFn("checkSdkIntersectionMembers")(root, { env, packages: [FIXTURE_SDK] });
+
+describe("sdk-intersection-member-with-extension-word stage 6 — the members of an intersection's direct object literal operands are read (cinatra#4875)", () => {
+  it("property and method signatures of each literal operand are read, keyed by the exported name and the member; a name in two operands is one finding", () => {
+    const root = intersectionMemberTree({
+      files: {
+        "src/index.ts": `export * from "./shapes";\nexport type { Inner as Renamed } from "./inner";\n`,
+        "src/shapes.ts": [
+          "type Base = { id: string };",
+          "export type Result = Base & { zorbId: string; sendQuill(): void } & { zorbId?: string; zorbNetHost: string };",
+          "export type Leading<T> =\n  & { quillValue: T }\n  & { neutral: number };",
+          "",
+        ].join("\n"),
+        "src/inner.ts": `type Base2 = { id: string };\nexport type Inner = { quillField: string } & Base2;\n`,
+      },
+    });
+    expect(scanIntersectionMembers(root)).toEqual({
+      "@example-org/sdk-a :: Leading.quillValue": ["quill"],
+      "@example-org/sdk-a :: Renamed.quillField": ["quill"],
+      "@example-org/sdk-a :: Result.sendQuill": ["quill"],
+      "@example-org/sdk-a :: Result.zorbId": ["zorb"],
+      "@example-org/sdk-a :: Result.zorbNetHost": ["zorb", "zorbnet"],
+    });
+  });
+
+  it("a neutral member, a word inside a longer word and the alias's own name are not findings", () => {
+    const root = intersectionMemberTree({
+      files: { "src/index.ts": `export type ZorbResult = { id: string; zorbaDance: string } & { unzorbed(): void };\n` },
+    });
+    expect(scanIntersectionMembers(root)).toEqual({});
+  });
+
+  it("a string literal name is read by its text; a computed name of a string literal type by its value; an index signature is skipped", () => {
+    const root = intersectionMemberTree({
+      files: {
+        "src/index.ts": [
+          `export const ZORB_SEND = "zorb-send";`,
+          `export type Map = { "quill-id": string } & { [ZORB_SEND]: number; [key: string]: unknown };`,
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanIntersectionMembers(root)).toEqual({
+      "@example-org/sdk-a :: Map.quill-id": ["quill"],
+      "@example-org/sdk-a :: Map.zorb-send": ["zorb"],
+    });
+  });
+
+  it("a computed key of a unique symbol type (a phantom brand) has no text name and is skipped by this stage only; stages 4 and 5 keep refusing it", () => {
+    const root = intersectionMemberTree({
+      files: {
+        "src/index.ts": [
+          "declare const ZorbBrand: unique symbol;",
+          "export type ZorbKey = string & { readonly [ZorbBrand]: true; quillTag: string };",
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanIntersectionMembers(root)).toEqual({ "@example-org/sdk-a :: ZorbKey.quillTag": ["quill"] });
+
+    const literal = intersectionMemberTree({
+      files: { "src/index.ts": "declare const ZorbBrand: unique symbol;\nexport type W = { readonly [ZorbBrand]: true };\n" },
+    });
+    expect(() => scanTypeMembers(literal)).toThrow("member form not read yet: @example-org/sdk-a :: W ([ZorbBrand])");
+    expect(scanIntersectionMembers(literal)).toEqual({});
+    const union = intersectionMemberTree({
+      files: { "src/index.ts": "declare const ZorbBrand: unique symbol;\nexport type W = { readonly [ZorbBrand]: true } | null;\n" },
+    });
+    expect(() => scanUnionMembers(union)).toThrow("member form not read yet: @example-org/sdk-a :: W ([ZorbBrand])");
+    expect(scanIntersectionMembers(union)).toEqual({});
+  });
+
+  it("operands that are not object literals are not read and are no error (Next stage)", () => {
+    const root = intersectionMemberTree({
+      files: {
+        "src/index.ts": [
+          "type Hidden = { zorbHidden: string; (): void };",
+          "export type Mixed = { zorbA: string } & Hidden & string & Partial<{ zorbB: string }> & { [K in 'zorbC']: string } & (() => { zorbD: string }) & { zorbE: string }[] & [{ zorbF: string }];",
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanIntersectionMembers(root)).toEqual({ "@example-org/sdk-a :: Mixed.zorbA": ["zorb"] });
+  });
+
+  it("a parenthesized or nested operand and a literal nested in a member's type are not read, even with a refused form inside (Next stage)", () => {
+    const root = intersectionMemberTree({
+      files: {
+        "src/index.ts": [
+          "export type Paren = ({ zorbP: string; (): void }) & { plain: string };",
+          "export type NestedOr = ({ a: string } | { quillQ: string }) & { b: string };",
+          "export type NestedMember = { plain: { zorbDeep: string; (): void } } & { other: string };",
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanIntersectionMembers(root)).toEqual({});
+  });
+
+  it("a directly literal alias stays stage 4's only, a union alias stage 5's only, and an intersection alias is read by stage 6 only", () => {
+    const root = intersectionMemberTree({
+      files: {
+        "src/index.ts": [
+          "export type Alias = { zorbAlias: string };",
+          "export type And = { zorbAnd: string } & { quillAnd: string };",
+          "export type Or = { zorbOr: string } | { id: string };",
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanIntersectionMembers(root, ["zorb", "quill"])).toEqual({
+      "@example-org/sdk-a :: And.quillAnd": ["quill"],
+      "@example-org/sdk-a :: And.zorbAnd": ["zorb"],
+    });
+    expect(scanUnionMembers(root, ["zorb", "quill"])).toEqual({ "@example-org/sdk-a :: Or.zorbOr": ["zorb"] });
+    expect(scanTypeMembers(root, ["zorb", "quill"])).toEqual({ "@example-org/sdk-a :: Alias.zorbAlias": ["zorb"] });
+  });
+
+  it("a new member named with a pack word fails under its own class and section; a recorded one passes; stale and unreasoned entries fail", () => {
+    expect(gateFn("checkSdkIntersectionMembers")).toBeTypeOf("function");
+    expect(gate.SDK_INTERSECTION_MEMBER_CLASS).toBe("sdk-intersection-member-with-extension-word");
+    const files = { "src/index.ts": `type Base = { id: string };\nexport type Result = Base & { zorbId: string };\n` };
+    const fresh = checkIntersectionMembers(intersectionMemberTree({ files }));
+    expect(fresh.ok).toBe(false);
+    expect(fresh.lines.join("\n")).toContain("sdk-intersection-member-with-extension-word");
+    expect(fresh.lines.join("\n")).toContain("+ @example-org/sdk-a :: Result.zorbId (zorb)");
+
+    // Recorded in stage 5's, stage 4's or stage 3's section is not recorded for this class.
+    for (const other of ["sdkUnionMembers", "sdkTypeMembers", "sdkMembers"]) {
+      const wrongSection = checkIntersectionMembers(
+        intersectionMemberTree({
+          files,
+          baseline: { ...intersectionMemberFloor({}), [other]: { "@example-org/sdk-a :: Result.zorbId :: zorb": INTERSECTION_MEMBER_REASON } },
+        }),
+      );
+      expect(wrongSection.ok).toBe(false);
+    }
+
+    const good = checkIntersectionMembers(
+      intersectionMemberTree({ files, sdkIntersectionMembers: { "@example-org/sdk-a :: Result.zorbId :: zorb": INTERSECTION_MEMBER_REASON } }),
+    );
+    expect(good.lines).toEqual([]);
+    expect(good.ok).toBe(true);
+
+    const stale = checkIntersectionMembers(
+      intersectionMemberTree({
+        files,
+        sdkIntersectionMembers: {
+          "@example-org/sdk-a :: Result.zorbId :: zorb": INTERSECTION_MEMBER_REASON,
+          "@example-org/sdk-a :: Result.quillGone :: quill": INTERSECTION_MEMBER_REASON,
+        },
+      }),
+    );
+    expect(stale.ok).toBe(false);
+    expect(stale.lines.join("\n")).toContain('stale "sdkIntersectionMembers"');
+    expect(stale.lines.join("\n")).toContain("- @example-org/sdk-a :: Result.quillGone :: quill");
+
+    const bare = checkIntersectionMembers(
+      intersectionMemberTree({ files, sdkIntersectionMembers: { "@example-org/sdk-a :: Result.zorbId :: zorb": "ok" } }),
+    );
+    expect(bare.ok).toBe(false);
+    expect(bare.lines.join("\n")).toContain("! @example-org/sdk-a :: Result.zorbId :: zorb");
+  });
+});
+
+describe("sdk-intersection-member-with-extension-word stage 6 — a member form the rule does not read inside an operand literal fails as a scanner error (cinatra#4875)", () => {
+  for (const [title, source, member] of [
+    ["a call signature", "export type W = { (a: string): void } & { ok: true };", "CallSignature"],
+    ["a get accessor signature", "export type W = { ok: true } & { get zorbValue(): string };", "zorbValue"],
+    ["a numeric member name", "export type W = { 42: string } & object;", "42"],
+    ["a computed name of no string literal type", "declare const k: string;\nexport type W = { [k]: string } & object;", "[k]"],
+    ["a computed name of a plain (not unique) symbol type", "declare const s: symbol;\nexport type W = { [s]: string } & object;", "[s]"],
+  ]) {
+    it(`${title} is "member form not read yet", naming the export and the member`, () => {
+      const root = intersectionMemberTree({ files: { "src/index.ts": `${source}\n` } });
+      expect(() => scanIntersectionMembers(root)).toThrow(`member form not read yet: @example-org/sdk-a :: W (${member})`);
+    });
+  }
+});
+
+describe("sdk-intersection-member-with-extension-word stage 6 — the record only shrinks against the base (cinatra#4875)", () => {
+  const files = { "src/index.ts": `type Base = { id: string };\nexport type Result = Base & { zorbId: string };\n` };
+  const recorded = intersectionMemberFloor({ "@example-org/sdk-a :: Result.zorbId :: zorb": INTERSECTION_MEMBER_REASON });
+  const baseWithout = { occurrences: {}, sdkNames: {}, sdkSubpaths: {}, sdkMembers: {}, sdkTypeMembers: {}, sdkUnionMembers: {} };
+  const committed = (baseline) => {
+    const root = intersectionMemberTree({ files, baseline });
+    git(root, "init", "-q", "-b", "main");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base");
+    return root;
+  };
+
+  it("a member added to the record in the same change is refused against the base", () => {
+    const root = committed(intersectionMemberFloor({}));
+    writeSubpathFloor(root, recorded);
+    const r = checkIntersectionMembers(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toContain("+ @example-org/sdk-a :: Result.zorbId :: zorb");
+  });
+
+  it("the section is never removed: a head without the sdkIntersectionMembers property fails", () => {
+    const root = committed(intersectionMemberFloor({}));
+    writeSubpathFloor(root, baseWithout);
+    const r = checkIntersectionMembers(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toContain('the "sdkIntersectionMembers" section is removed');
+  });
+
+  it("a base without the sdkIntersectionMembers property is the one-time seed; a recorded entry may then be removed (shrink)", () => {
+    const root = committed(baseWithout);
+    writeSubpathFloor(root, recorded);
+    const seeded = checkIntersectionMembers(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(seeded.lines).toEqual([]);
+    expect(seeded.ok).toBe(true);
+
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "seed");
+    writeFileSync(join(root, FIXTURE_SDK, "src/index.ts"), `type Base = { id: string };\nexport type Result = Base & { id2: string };\n`);
+    writeSubpathFloor(root, intersectionMemberFloor({}));
+    const shrunk = checkIntersectionMembers(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(shrunk.lines).toEqual([]);
+    expect(shrunk.ok).toBe(true);
+  });
+});
+
+describe("sdk-intersection-member-with-extension-word stage 6 — the real tree (cinatra#4875)", () => {
+  it("passes on the real SDK with the record committed (seeded empty) and reads the real intersection aliases", () => {
+    const result = gateFn("checkSdkIntersectionMembers")(REPO_ROOT_4875, { env: {} });
+    expect(result.lines).toEqual([]);
+    expect(result.ok).toBe(true);
+    // The scan reaches the real intersection aliases: with a probe word list it reads their members.
+    expect(Object.keys(gateFn("scanSdkIntersectionMemberNames")(REPO_ROOT_4875, ["integrity"]))).toEqual(
+      expect.arrayContaining(["@cinatra-ai/sdk-extensions/artifact-client-bundle :: ClientBundleSignatureFields.integrity"]),
+    );
+  });
+});
