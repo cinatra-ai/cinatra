@@ -18,8 +18,11 @@ import { dirname } from "node:path";
 
 import { describe, it, expect } from "vitest";
 
-import { scanOasForRuntimeInvariantFindings } from "../validate-oas-runtime-invariants";
-import type { ReviewFinding } from "../validate-agent-json";
+import {
+  scanOasForInstallFindings,
+  scanOasForRuntimeInvariantFindings,
+} from "../validate-oas-runtime-invariants";
+import { validateOasAgentJson, type ReviewFinding } from "../validate-agent-json";
 import { KNOWN_BROKEN_AGENTS } from "./__fixtures__/known-broken-agents";
 import {
   PLATFORM_SUPPLIED_FLOW_INPUTS,
@@ -1807,5 +1810,100 @@ describe("visible_input_setup_omission — visible inputs omitted from setup", (
     const root = flowWithStartMeta({ inputs: [] });
     (root.$referenced_components as Record<string, unknown>).child = child;
     expect(scanOasForRuntimeInvariantFindings(root).filter(f => f.code === "visible_input_setup_omission")).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// OAS-RUNTIME-017 (cinatra#5062) — the only `{{NAME}}` placeholder of the
+// environment form a flow may carry is `{{CINATRA_BASE_URL}}`. The flow
+// service fills that one and refuses any other; the host refuses the flow
+// before it is imported (scanOasForInstallFindings: ZIP import and registry
+// install) and published (validateOasAgentJson and the agent-creation review
+// lane, which run scanOasForRuntimeInvariantFindings). The pinned packs are
+// swept by the "zero blocker findings" test above.
+// ---------------------------------------------------------------------------
+describe("OAS-RUNTIME-017 — a flow carries no environment placeholder but the base URL (cinatra#5062)", () => {
+  function flowWithUrl(url: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      agentspec_version: "26.1.0",
+      component_type: "Flow",
+      id: "example-org-fixture",
+      name: "Fixture",
+      description: "Fixture flow",
+      inputs: [],
+      outputs: [],
+      start_node: { $component_ref: "start" },
+      nodes: [{ $component_ref: "start" }, { $component_ref: "end" }],
+      control_flow_connections: [],
+      data_flow_connections: [],
+      $referenced_components: {
+        start: { component_type: "StartNode", id: "start", name: "start", inputs: [] },
+        end: { component_type: "EndNode", id: "end", name: "end", outputs: [] },
+        call: {
+          component_type: "ApiNode",
+          id: "call",
+          name: "call",
+          url,
+          http_method: "POST",
+          inputs: [],
+          outputs: [],
+        },
+      },
+      ...extra,
+    };
+  }
+  const only017 = (doc: Record<string, unknown>) =>
+    scanOasForRuntimeInvariantFindings(doc).filter((f) => f.code === "OAS-RUNTIME-017");
+
+  it("refuses another placeholder of this form, naming it and the allowed one", () => {
+    const findings = only017(flowWithUrl("{{SOME_SERVICE_SECRET}}/api/x"));
+    expect(findings).toHaveLength(1);
+    expect(findings[0].severity).toBe("blocker");
+    expect(findings[0].message).toContain("{{SOME_SERVICE_SECRET}}");
+    expect(findings[0].message).toContain("{{CINATRA_BASE_URL}}");
+  });
+
+  it("refuses it anywhere in the flow: a prompt, an object key, a nested component", () => {
+    const inPrompt = flowWithUrl("{{CINATRA_BASE_URL}}/api/x", { description: "key {{API_KEY}}" });
+    expect(only017(inPrompt).map((f) => f.message).join("\n")).toContain("{{API_KEY}}");
+    const inKey = flowWithUrl("{{CINATRA_BASE_URL}}/api/x", { metadata: { "{{KEYED_NAME}}": 1 } });
+    expect(only017(inKey).map((f) => f.message).join("\n")).toContain("{{KEYED_NAME}}");
+    const nested = flowWithUrl("{{CINATRA_BASE_URL}}/api/x");
+    (nested.$referenced_components as Record<string, unknown>).sub = flowWithUrl("{{_NESTED_VAR}}/y");
+    expect(only017(nested).map((f) => f.message).join("\n")).toContain("{{_NESTED_VAR}}");
+  });
+
+  it("refuses a placeholder the JSON text only spells with an escape", () => {
+    const doc = JSON.parse('{"component_type":"Flow","name":"{{\\u0053ECRET}}"}') as Record<string, unknown>;
+    expect(only017(doc).map((f) => f.message).join("\n")).toContain("{{SECRET}}");
+  });
+
+  it("reports each refused name once", () => {
+    const doc = flowWithUrl("{{B_VAR}}/{{A_VAR}}/{{B_VAR}}");
+    const findings = only017(doc);
+    expect(findings).toHaveLength(2);
+    expect(findings.filter((f) => f.message.includes("{{B_VAR}}"))).toHaveLength(1);
+  });
+
+  it("accepts the base URL placeholder, with any number of uses", () => {
+    expect(only017(flowWithUrl("{{CINATRA_BASE_URL}}/a/{{CINATRA_BASE_URL}}/b"))).toEqual([]);
+  });
+
+  it("leaves lower-case and spaced Jinja-style inputs alone", () => {
+    for (const url of ["{{ name }}", "{{name}}", "{{ NAME }}", "{{ x | tojson }}", "{{1ABC}}", "${SOME_ENV}"]) {
+      expect(only017(flowWithUrl(`{{CINATRA_BASE_URL}}/${url}`))).toEqual([]);
+    }
+  });
+
+  it("refuses the flow at publish: validateOasAgentJson names the code", () => {
+    const errors = validateOasAgentJson(flowWithUrl("{{SOME_SERVICE_SECRET}}/api/x"));
+    expect(errors.some((e) => e.startsWith("OAS-RUNTIME-017") && e.includes("{{SOME_SERVICE_SECRET}}"))).toBe(true);
+    expect(validateOasAgentJson(flowWithUrl("{{CINATRA_BASE_URL}}/api/x")).filter((e) => e.includes("OAS-RUNTIME-017"))).toEqual([]);
+  });
+
+  it("refuses the flow at import and install: scanOasForInstallFindings", () => {
+    const findings = scanOasForInstallFindings(flowWithUrl("{{SOME_SERVICE_SECRET}}/api/x"), "@example-org/fixture-agent");
+    expect(findings.filter((f) => f.code === "OAS-RUNTIME-017")).toHaveLength(1);
+    expect(scanOasForInstallFindings(flowWithUrl("{{CINATRA_BASE_URL}}/api/x"), "@example-org/fixture-agent").filter((f) => f.code === "OAS-RUNTIME-017")).toEqual([]);
   });
 });
