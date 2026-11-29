@@ -103,7 +103,7 @@ finding. Today:
 | File | Reason | Constant |
 |---|---|---|
 | `src/app/configuration/network/constants.ts` | the product's own registry endpoint | `REMOTE_REGISTRY_URL` |
-| `packages/marketplace-mcp-client/src/http-client.ts` | the product's own marketplace endpoint | `MARKETPLACE_BASE_URL` (returned by a function today, so no call position reads it yet) |
+| the marketplace client's `src/http-client.ts` (full path in the allow file, key `first-party-endpoint-files`) | the product's own marketplace endpoint | `MARKETPLACE_BASE_URL` (returned by a function today, so no call position reads it yet) |
 
 An endpoint file that does not exist fails. Adding a file is a reviewed change.
 
