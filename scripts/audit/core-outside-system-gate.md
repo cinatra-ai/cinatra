@@ -25,9 +25,6 @@ The recorded dependencies today:
 
 | Package | Manifest | Issue |
 |---|---|---|
-| `@anthropic-ai/sdk` | `packages/llm/package.json` | cinatra#4525 |
-| `@google/genai` | `packages/llm/package.json` | cinatra#4525 |
-| `openai` | `packages/llm/package.json` | cinatra#4525 |
 | `@nangohq/node` | `package.json` | cinatra#5067 |
 | `@nangohq/frontend` | `packages/sdk-ui/package.json` | cinatra#5067 |
 | `octokit` | `packages/skills/package.json` | cinatra#5069 |

@@ -241,9 +241,6 @@ const CENTRAL_DEFAULT_ANCHORS = [
 //     TOKENIZER by name; it must not become a mention-wide rule.
 //   packages/org-write-kernel/tests/kernel-core.test.ts — the kernel glob is
 //     src/**-scoped.
-//   packages/llm/src/providers/openai-model-capabilities.ts — a MODEL capability
-//     is a feature list, not a grant of authority; the capability rule is
-//     deliberately src/lib-scoped so this stays out.
 //   packages/metric-usage-api/src/components/token-by-provider-table.tsx — a
 //     BILLING token is not a credential; the '.ts' anchor keeps it out.
 //   src/lib/__tests__/organization-default-team-slug.test.ts — the organization
@@ -255,7 +252,6 @@ const KNOWN_NORMAL = [
   "packages/chat/src/mentions.ts",
   "packages/chat/src/classify-mentions.ts",
   "packages/org-write-kernel/tests/kernel-core.test.ts",
-  "packages/llm/src/providers/openai-model-capabilities.ts",
   "packages/metric-usage-api/src/components/token-by-provider-table.tsx",
   "src/lib/__tests__/organization-default-team-slug.test.ts",
   "src/lib/drizzle-store.ts",

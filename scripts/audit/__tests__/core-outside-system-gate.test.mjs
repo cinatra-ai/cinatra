@@ -172,7 +172,7 @@ describe("the real tree", () => {
       const r = runCheck({ repoRoot: REPO_ROOT, env: process.env });
       expect(r.ok, r.lines.join("\n")).toBe(true);
       expect(r.counts.dependenciesRead).toBeGreaterThan(0);
-      expect(r.counts.dependenciesRecorded).toBe(6);
+      expect(r.counts.dependenciesRecorded).toBe(3);
     },
     120_000,
   );

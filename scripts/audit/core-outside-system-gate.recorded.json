@@ -2,21 +2,6 @@
   "note": "The vendor SDKs on main when the check landed (cinatra#5059), each with its manifest and the issue that removes it. This list only shrinks: a new entry fails against the base branch. When the dependency goes, its entry goes.",
   "dependencies": [
     {
-      "name": "@anthropic-ai/sdk",
-      "manifest": "packages/llm/package.json",
-      "issue": "cinatra#4525"
-    },
-    {
-      "name": "@google/genai",
-      "manifest": "packages/llm/package.json",
-      "issue": "cinatra#4525"
-    },
-    {
-      "name": "openai",
-      "manifest": "packages/llm/package.json",
-      "issue": "cinatra#4525"
-    },
-    {
       "name": "@nangohq/node",
       "manifest": "package.json",
       "issue": "cinatra#5067"
