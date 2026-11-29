@@ -202,9 +202,9 @@
  * split by `subTokens`. A finding when one of those words is a border word as
  * a whole token, whatever the tool's name: core registers the tool from a
  * place named after one extension's domain. One item per tool, naming each
- * such file. A row on any other road (`passthrough`, a road added later such
- * as `register_ctx`, or no road) is not read by this stage and never fails
- * it. Only one path form is read, the form every core row of the inventory
+ * such file. A row on any other road (`passthrough` and `register_ctx`, each
+ * read by its own stage below, or no road) is not read by this stage and
+ * never fails it. Only one path form is read, the form every core row of the inventory
  * has: a repo-relative path of lower-case segments of letters and digits
  * joined by single `-`, separated by `/`, ending in a `.ts` file. A core `mcp`
  * row of a judged tool in any other form (another file kind, upper case, `_`,
@@ -231,19 +231,41 @@
  * yet"). One item per tool, naming each such file. Stage 3 keeps the `mcp`
  * rows: a tool with an `mcp` row and a `passthrough` row has each row judged
  * by its own stage, so a word in both files is an item of both classes. A
- * row on any other road (`mcp` for this stage, a road added later such as
- * `register_ctx`, or no road) is not read by this stage and never fails it.
+ * row on any other road (`mcp`, `register_ctx` (stage 5), or no road) is
+ * not read by this stage and never fails it.
  * The tool's NAME is not read here: `readInventoryOwners` attributes a tool
  * whose only row is a core passthrough row to core, so stages 1 and 2 judge
  * its name already.
- * Stated limits (both path stages): a deliberately disguised path (a word
+ *
+ * REGISTER-CTX-PATH RULE (cinatra#4876, stage 5). The inventory has a third
+ * road, `register_ctx` (cinatra#4895): a tool registered through the host's
+ * MCP port in a top-level `export function register(ctx)` (the one form
+ * `scripts/build-authz-inventory.mjs` accepts; it scans `packages/`,
+ * `extensions/` and `src/`). Such a tool HAS an inventory row: its `file` is
+ * the file of the `registerTool` call. A row under `extensions/<scope>/<pack>/`
+ * is that pack's own registration: `readInventoryOwners` attributes the tool
+ * to the pack like an `mcp` row of the pack (same owner, so a pack tool on
+ * both roads is still one owner; a pack row and a core row of one name are
+ * the existing "more than one owner" contradiction), and no path class reads
+ * it. A row whose `file` is NOT under `extensions/` is core registering a
+ * tool through an extension context: its own class,
+ * `core-domain-register-ctx-path`, listed, checked and base-guarded exactly
+ * as the classes above (the introducing change seeds it once, empty on main:
+ * every `register_ctx` row there is a pack's). For the same tool uses, the
+ * check reads EVERY core inventory row of the tool on the `register_ctx` road
+ * and judges the words of its `file` exactly as stages 3 and 4 do (same
+ * split, same word index, same one read path form; a judged row in another
+ * form, for example a `.tsx` or `.js` file the builder also reads, is a hard
+ * failure "path form not read yet"). One item per tool, naming each such
+ * file. A row on any other road is not read by this stage. The tool's NAME
+ * is not read here: a core `register_ctx` row attributes the tool to core in
+ * `readInventoryOwners`, so stages 1 and 2 judge its name already.
+ * Stated limits (all path stages): a deliberately disguised path (a word
  * spelled inside another token, or a neutral file that only re-exports a
  * domain module) is not seen; the check catches what an ordinary change does.
- * Not read yet (next stages): a tool a flow reaches only through a
- * passthrough address (a template or the extension-tool road's inner name);
- * the files of core rows on roads other than `mcp` and `passthrough` (an open
- * change adds rows on a road `register_ctx` for tools a pack registers in
- * `register(ctx)`, cinatra#4895): such rows are not read by this check.
+ * Not read: a tool registered in a form the inventory builder does not read
+ * (its own stated limits: an alias of the port, a computed name) has no row,
+ * and a declared use of it stays "owner not recorded".
  *
  * Exit codes: 0 = clean, 1 = findings / baseline growth, 2 = scanner error.
  */
@@ -276,6 +298,8 @@ const BASELINE_NOTE =
   "tool uses, attributed to core, whose registering file (the inventory row's file) has a path word that is a border word. " +
   "`core-domain-passthrough-path` (cinatra#4876, stage 4) = the same tool uses, whose core inventory row on the passthrough road " +
   "names a file (the core file that admits the tool to the passthrough road) with a path word that is a border word. " +
+  "`core-domain-register-ctx-path` (cinatra#4876, stage 5) = the same tool uses, whose core inventory row on the register_ctx road " +
+  "names a file (a core file that registers the tool in register(ctx)) with a path word that is a border word. " +
   "The entries of the tool classes fail on NEW and on STALE and " +
   "only shrink against the base branch. These are CURRENT tolerated misses; the gate fails on " +
   "NEW/GROWN entries. Regenerate the data with " +
@@ -592,6 +616,7 @@ export const TOOL_CLASSES = [
   "core-domain-primitive-consumed",
   "core-domain-owner-path",
   "core-domain-passthrough-path",
+  "core-domain-register-ctx-path",
 ];
 
 /** The issue that completes the authz inventory; until then a tool without an
@@ -620,7 +645,8 @@ export const INVENTORY_REL = "src/lib/authz/__generated__/inventory.json";
  *     slashes (`extensions/<scope>/<pack>`), to the pack's package name.
  *
  * A file under `extensions/<scope>/<pack>/` is owned by that pack; any other
- * file is core. Returns `{ owners, problems }`: `owners` maps a primitive to
+ * file is core, whatever the row's road (`mcp`, `passthrough`, `register_ctx`).
+ * Returns `{ owners, problems }`: `owners` maps a primitive to
  * `{ kind: "core" | "pack" | "unknown", pack?, file?, reason? }`; `problems`
  * lists what the reader could not read (a hard failure, never skipped).
  */
@@ -912,7 +938,36 @@ export function classifyCorePassthroughPath({ use, corePassthroughFiles, wordInd
   });
 }
 
-/** The shared path-word reading of stages 3 and 4, over one road's files. */
+/** The one inventory road the register-ctx-path rule reads (stage 5). */
+export const REGISTER_CTX_PATH_ROAD = "register_ctx";
+
+/** The files of every core inventory row on the `register_ctx` road (stage 5):
+ *  a core file that registers a tool in `register(ctx)`. A row under
+ *  `extensions/` is a pack's own registration and is not returned. */
+export function coreRegisterCtxFilesByTool(inventory) {
+  return coreRoadFilesByTool(inventory, REGISTER_CTX_PATH_ROAD);
+}
+
+/**
+ * Classify ONE tool use for `core-domain-register-ctx-path` (stage 5). PURE.
+ * `coreRegisterCtxFiles` is `coreRegisterCtxFilesByTool`'s map. The same
+ * reading as stages 3 and 4, over the core rows of the `register_ctx` road
+ * only: `null` when the tool has no such row or no word;
+ * `{ formNotRead, key, reason }` for a row file not in the read form;
+ * `{ cls, key, reason }` naming each file with a border word. The tool's name
+ * is not read here (stages 1 and 2 read it).
+ */
+export function classifyCoreRegisterCtxPath({ use, coreRegisterCtxFiles, wordIndex }) {
+  return classifyCorePathWords({
+    use,
+    files: coreRegisterCtxFiles.get(use.primitive) ?? [],
+    wordIndex,
+    cls: "core-domain-register-ctx-path",
+    by: "registered by core in register(ctx)",
+  });
+}
+
+/** The shared path-word reading of stages 3, 4 and 5, over one road's files. */
 function classifyCorePathWords({ use, files, wordIndex, cls, by }) {
   const hitFiles = [];
   for (const file of files) {
@@ -1117,7 +1172,7 @@ function nameMap() {
 
 /** The tool findings of one pack: the tool-owner rule from its declared
  *  `cinatra.consumes`; the core-domain rule from those and its flow's tools. */
-function scanPackTools({ packageJson, oasJson, owners, coreMcpFiles, corePassthroughFiles, wordIndex }) {
+function scanPackTools({ packageJson, oasJson, owners, coreMcpFiles, corePassthroughFiles, coreRegisterCtxFiles, wordIndex }) {
   const name = packageJson.name;
   const { uses, malformed: shapeProblems } = collectConsumedTools(packageJson);
   const malformed = shapeProblems.map((m) => `${name}: ${m}`);
@@ -1132,6 +1187,7 @@ function scanPackTools({ packageJson, oasJson, owners, coreMcpFiles, corePassthr
     ...coreDomainUses.map((use) => classifyCoreDomainUse({ use, owners, wordIndex })),
     ...coreDomainUses.map((use) => classifyCoreDomainOwnerPath({ use, coreMcpFiles, wordIndex })),
     ...coreDomainUses.map((use) => classifyCorePassthroughPath({ use, corePassthroughFiles, wordIndex })),
+    ...coreDomainUses.map((use) => classifyCoreRegisterCtxPath({ use, coreRegisterCtxFiles, wordIndex })),
   ];
   for (const verdict of verdicts) {
     if (!verdict) continue;
@@ -1233,6 +1289,7 @@ function scan() {
   const { owners, problems } = readInventoryOwners({ inventory, packDirToName });
   const coreMcpFiles = coreMcpFilesByTool(inventory);
   const corePassthroughFiles = corePassthroughFilesByTool(inventory);
+  const coreRegisterCtxFiles = coreRegisterCtxFilesByTool(inventory);
   malformed.push(...problems);
   // The border words (cinatra#4876): a word source that cannot be read throws
   // (a scanner error); a word declaration the shared reader refuses fails.
@@ -1247,7 +1304,15 @@ function scan() {
   // The flow was parsed in pass 1 (a file that does not parse threw there, a
   // scanner error naming it); a pack without one carries `null`.
   for (const { packageJson, oasJson } of manifests) {
-    const res = scanPackTools({ packageJson, oasJson, owners, coreMcpFiles, corePassthroughFiles, wordIndex });
+    const res = scanPackTools({
+      packageJson,
+      oasJson,
+      owners,
+      coreMcpFiles,
+      corePassthroughFiles,
+      coreRegisterCtxFiles,
+      wordIndex,
+    });
     malformed.push(...res.malformed);
     notRecorded.push(...res.notRecorded);
     toolUseCount += res.useCount;
@@ -1486,7 +1551,7 @@ function main() {
     console.error(
       `\n  Fix a NEW entry in the consuming pack's repository: add the owning pack to \`cinatra.dependencies\`\n` +
         `  (or stop using its tool), then bump the pin. For core-domain-primitive-consumed and\n` +
-        `  core-domain-owner-path and core-domain-passthrough-path, move the tool\n` +
+        `  core-domain-owner-path, core-domain-passthrough-path and core-domain-register-ctx-path, move the tool\n` +
         `  into the extension that owns its word (or give core a generic tool). Remove a STALE entry from the list.`,
     );
   }

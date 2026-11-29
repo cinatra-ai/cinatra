@@ -398,6 +398,7 @@ const EMPTY_TOOL_CLASSES = {
   "core-domain-primitive-consumed": {},
   "core-domain-owner-path": {},
   "core-domain-passthrough-path": {},
+  "core-domain-register-ctx-path": {},
 };
 
 /** The bridge word every fixture tree carries (the border words come from the
@@ -1215,6 +1216,7 @@ test("live: the shared floor base guard — the introducing change seeds once, g
     "core-domain-primitive-consumed": {},
     "core-domain-owner-path": {},
     "core-domain-passthrough-path": {},
+    "core-domain-register-ctx-path": {},
   };
   const env = (ref) => ({ ...NO_BASE_ENV, EXTENSION_PRODUCES_DEPS_BASE: ref });
   try {
@@ -1776,8 +1778,9 @@ test("live: every core mcp row of a tool name is read, also when a neutral passt
 });
 
 test("live: a core row on another road than mcp is not read by core-domain-owner-path", () => {
-  // The passthrough road is read by stage 4 (its own class); see the tests below.
-  for (const road of ["register_ctx", undefined]) {
+  // The passthrough road is read by stage 4 and the register_ctx road by
+  // stage 5 (each its own class); see the tests below.
+  for (const road of ["a_later_road", undefined]) {
     const row = { primitiveName: "records_get", file: "src/lib/acme/route.ts", line: 1 };
     const root = makeFixtureRoot({
       extensions: {
@@ -1992,7 +1995,8 @@ test("live: a core passthrough row in a path form not read yet is a hard failure
 });
 
 test("live: core rows on roads other than passthrough and mcp are not read by core-domain-passthrough-path", () => {
-  for (const road of ["register_ctx", undefined]) {
+  // The register_ctx road is read by stage 5 (its own class); see the tests below.
+  for (const road of ["a_later_road", undefined]) {
     const root = makeFixtureRoot({
       extensions: passthroughExtensions([consume("records_get"), consume("rows_get")]),
       baseline: NO_PRODUCES_FINDINGS,
@@ -2066,5 +2070,186 @@ test("live: core-domain-passthrough-path is seeded once against a base without i
     assert.match(removed.out, /the baseline has no `core-domain-passthrough-path` map/);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// core-domain-register-ctx-path, stage 5 (cinatra#4876): the inventory's
+// `register_ctx` road (cinatra#4895) holds the tools a file registers in
+// `export function register(ctx)`. A row under `extensions/` is the pack's own
+// registration (owner = that pack, no path class reads it); a row of a core
+// file is judged by the words of its file, its own class. Before this stage
+// the gate had no such class and read no register_ctx row's file, so the
+// first three tests below fail before by assertion; the fourth fails before
+// on its class count line only (its owner assertions pin existing behaviour).
+// ---------------------------------------------------------------------------
+
+const CRP = "core-domain-register-ctx-path";
+
+/** Core registers neutral-named tools in register(ctx) from a path with the
+ *  declared word, one with the bridge word, one whose segment only CONTAINS
+ *  the word, and a neutral file. */
+const registerCtxInventory = {
+  primitives: [
+    { primitiveName: "records_list", file: "packages/acme/src/register.ts", line: 1, road: "register_ctx" },
+    { primitiveName: "items_read", file: `src/lib/${FIXTURE_BRIDGE_WORD}/register.ts`, line: 2, road: "register_ctx" },
+    { primitiveName: "rows_read", file: "packages/acmeco-tools/src/register.ts", line: 3, road: "register_ctx" },
+    { primitiveName: "records_update", file: "packages/run-tools/src/register.ts", line: 4, road: "register_ctx" },
+  ],
+};
+
+test("live: a core register_ctx row whose file carries a border word fails as core-domain-register-ctx-path, whatever the name", () => {
+  const root = makeFixtureRoot({
+    extensions: passthroughExtensions(
+      [consume("records_list"), consume("rows_read")],
+      flowNaming({ stepTool: "items_read", modelTools: ["records_update"] }),
+    ),
+    baseline: NO_PRODUCES_FINDINGS,
+    inventory: registerCtxInventory,
+  });
+  try {
+    const res = runGate(root);
+    assert.equal(res.status, 1, res.out);
+    assert.match(
+      res.out,
+      /\[core-domain-register-ctx-path\] NEW @example-org\/widget-agent :: records_list — package\.json cinatra\.consumes\[0\] names the tool "records_list", registered by core in register\(ctx\) in packages\/acme\/src\/register\.ts, and that path carries the border word "acme" \(domain\)/,
+    );
+    assert.match(
+      res.out,
+      new RegExp(`\\[${CRP}\\] NEW @example-org/widget-agent :: items_read — cinatra/oas\\.json data\\.tool names .*"${FIXTURE_BRIDGE_WORD}" \\(domain\\)`),
+    );
+    // A whole token only (`acmeco` is not `acme`), and a neutral path passes.
+    assert.doesNotMatch(res.out, /:: rows_read/);
+    assert.doesNotMatch(res.out, /:: records_update/);
+    // No other class reads these rows: not the name, not the mcp or passthrough paths.
+    assert.doesNotMatch(res.out, /\[core-domain-primitive-consumed\] NEW/);
+    assert.doesNotMatch(res.out, /\[core-domain-owner-path\] NEW/);
+    assert.doesNotMatch(res.out, /\[core-domain-passthrough-path\] NEW/);
+    // Listed with a reason, the run is green and the class counts two.
+    writeJson(join(root, "scripts", "audit", "extension-produces-deps-gate.baseline.json"), {
+      ...NO_PRODUCES_FINDINGS,
+      ...EMPTY_TOOL_CLASSES,
+      [CRP]: { "@example-org/widget-agent": { items_read: "tolerated: moves to its pack", records_list: "tolerated: moves to its pack" } },
+    });
+    const listed = runGate(root);
+    assert.equal(listed.status, 0, listed.out);
+    assert.match(listed.out, /; 0 core-domain-passthrough-path; 2 core-domain-register-ctx-path;/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("live: a core register_ctx row in a path form not read yet is a hard failure, never a pass", () => {
+  for (const file of ["packages/acme-tools/src/register.tsx", "src/lib/register.js", "packages/Tools/src/register.ts", "src/lib/run_tools/register.ts", "/src/register.ts"]) {
+    const root = makeFixtureRoot({
+      extensions: passthroughExtensions([consume("records_list")]),
+      baseline: NO_PRODUCES_FINDINGS,
+      inventory: { primitives: [{ primitiveName: "records_list", file, line: 1, road: "register_ctx" }] },
+    });
+    try {
+      const res = runGate(root);
+      assert.equal(res.status, 1, `${file}: ${res.out}`);
+      assert.match(res.out, /records_list" is registered by core in register\(ctx\), and the inventory's path form not read yet/, file);
+      const written = runGate(root, ["--write-baseline"]);
+      assert.equal(written.status, 1, `${file}: ${written.out}`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("live: core-domain-register-ctx-path is seeded once against a base without it, growth is refused, a shrink passes, a removed class fails", () => {
+  const extensions = passthroughExtensions([consume("records_list")]);
+  const listed = { "@example-org/widget-agent": { records_list: "seeded with the rule" } };
+  const root = makeFixtureRoot({ extensions, baseline: NO_PRODUCES_FINDINGS, inventory: registerCtxInventory });
+  const baselinePath = join(root, "scripts", "audit", "extension-produces-deps-gate.baseline.json");
+  const consumerPath = join(root, "extensions", "example-org", "widget-agent", "package.json");
+  const { [CRP]: _omitted, ...withoutClass } = { ...NO_PRODUCES_FINDINGS, ...EMPTY_TOOL_CLASSES };
+  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  const env = (ref) => ({ ...NO_BASE_ENV, EXTENSION_PRODUCES_DEPS_BASE: ref });
+  try {
+    writeJson(baselinePath, withoutClass);
+    git("init", "-q");
+    git("config", "user.email", "t@example.com");
+    git("config", "user.name", "t");
+    git("add", "-A");
+    git("commit", "-qm", "base-without-the-register-ctx-class");
+    const baseSha = git("rev-parse", "HEAD").trim();
+
+    // (a) the introducing change seeds the class once.
+    writeJson(baselinePath, { ...withoutClass, [CRP]: listed });
+    const seed = runGate(root, [], env(baseSha));
+    assert.equal(seed.status, 0, seed.out);
+    assert.match(seed.out, /core-domain-register-ctx-path seed: 1 entries/);
+    git("add", "-A");
+    git("commit", "-qm", "seeded");
+    const seededSha = git("rev-parse", "HEAD").trim();
+
+    // (b) a NEW listed entry against the seeded base is growth: refused.
+    writeJson(consumerPath, wordConsumerPkg([consume("records_list"), consume("items_read")]));
+    writeJson(baselinePath, {
+      ...withoutClass,
+      [CRP]: { "@example-org/widget-agent": { records_list: "seeded with the rule", items_read: "added later" } },
+    });
+    const grew = runGate(root, [], env(seededSha));
+    assert.equal(grew.status, 1, grew.out);
+    assert.match(grew.out, /GREW against the base/);
+    assert.match(grew.out, /\[core-domain-register-ctx-path\] @example-org\/widget-agent :: items_read/);
+
+    // (c) the pack stops using the tools and the entry goes: a shrink passes.
+    writeJson(consumerPath, wordConsumerPkg([consume("records_update")]));
+    writeJson(baselinePath, { ...withoutClass, [CRP]: {} });
+    const shrink = runGate(root, [], env(seededSha));
+    assert.equal(shrink.status, 0, shrink.out);
+    assert.match(shrink.out, /does not grow against the base/);
+
+    // (d) removing the class (to seed it again later) fails.
+    writeJson(baselinePath, withoutClass);
+    const removed = runGate(root, [], env(seededSha));
+    assert.equal(removed.status, 1, removed.out);
+    assert.match(removed.out, /the baseline has no `core-domain-register-ctx-path` map/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("live: a pack's own register_ctx row is owned by that pack and read by no path class", () => {
+  // The real shape on main: a pack tool with an mcp row and a register_ctx
+  // row, both under the pack's directory, whose path and name carry its word.
+  const inventory = {
+    primitives: [
+      { primitiveName: "acme_send", file: "extensions/example-org/acme-connector/src/mcp/module.ts", line: 1, road: "mcp" },
+      { primitiveName: "acme_send", file: "extensions/example-org/acme-connector/src/register.ts", line: 2, road: "register_ctx" },
+      { primitiveName: "acme_only_ctx", file: "extensions/example-org/acme-connector/src/register.ts", line: 3, road: "register_ctx" },
+    ],
+  };
+  const make = (deps) =>
+    makeFixtureRoot({
+      extensions: {
+        "widget-agent": { packageJson: wordConsumerPkg([consume("acme_send"), consume("acme_only_ctx")], deps) },
+        "acme-connector": { packageJson: wordOwnerPkg },
+      },
+      baseline: NO_PRODUCES_FINDINGS,
+      inventory,
+    });
+  const undeclared = make([]);
+  const declared = make([wordOwnerEdge]);
+  try {
+    // Without the dependency: the tool-owner rule names the pack (not core,
+    // not "owner not recorded"); no core-domain class fires.
+    const res = runGate(undeclared);
+    assert.equal(res.status, 1, res.out);
+    assert.match(res.out, /\[undeclaredToolOwnerDeps\] NEW @example-org\/widget-agent :: acme_only_ctx — .*registered by @example-org\/acme-connector \(extensions\/example-org\/acme-connector\/src\/register\.ts\)/);
+    assert.match(res.out, /\[undeclaredToolOwnerDeps\] NEW @example-org\/widget-agent :: acme_send — .*registered by @example-org\/acme-connector/);
+    assert.doesNotMatch(res.out, /\[core-domain-[a-z-]+\] NEW/);
+    assert.doesNotMatch(res.out, /owner not recorded/);
+    assert.doesNotMatch(res.out, /more than one owner/);
+    // With the dependency declared: green, and every core-domain class counts none.
+    const ok = runGate(declared);
+    assert.equal(ok.status, 0, ok.out);
+    assert.match(ok.out, /0 undeclaredToolOwnerDeps; 0 core-domain-primitive-consumed; 0 core-domain-owner-path; 0 core-domain-passthrough-path; 0 core-domain-register-ctx-path;/);
+  } finally {
+    rmSync(undeclared, { recursive: true, force: true });
+    rmSync(declared, { recursive: true, force: true });
   }
 });
