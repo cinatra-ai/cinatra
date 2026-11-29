@@ -144,6 +144,14 @@ describe("rule: only a connector ships setup page files", () => {
     const hits = roleFindings(pkgOf("agent", {}, { files: ["cinatra"] }), { "src/setup-page.tsx": page });
     expect(hits).toEqual([]);
   });
+  it("a glob `files` entry that publishes the page fails (the published set is npm's own list)", () => {
+    const hits = roleFindings(pkgOf("agent", {}, { files: ["src/**/*.tsx"] }), { "src/setup-page.tsx": page });
+    expect(hits.map((f) => [f.rule, f.file])).toEqual([[ROLE_RULES.setupPageFiles, "src/setup-page.tsx"]]);
+  });
+  it("a negated glob that excludes the page passes", () => {
+    const hits = roleFindings(pkgOf("agent", {}, { files: ["src", "!src/*-page.tsx"] }), { "src/setup-page.tsx": page });
+    expect(hits).toEqual([]);
+  });
   it("a symlink at the exact path is not read by this stage", () => {
     const dir = writeFixture({ "package.json": JSON.stringify(pkgOf("agent")), "src/real.tsx": page });
     symlinkSync(join(dir, "src/real.tsx"), join(dir, "src/setup-page.tsx"));
@@ -166,6 +174,14 @@ describe("rule: only a connector has setup page exports", () => {
     const f = setupPageExportFindings(pkgOf("agent", {}, { exports: { "./settings-page": null, "./setup-page": { import: "./x.js" } } }));
     expect(f.map((x) => x.detail.match(/exports\["[^"]+"\]/)[0])).toEqual(['exports["./settings-page"]', 'exports["./setup-page"]']);
   });
+  it.each([
+    ["an array", ["./a.js"]],
+    ["null", null],
+    ["a string", "./src/index.ts"],
+  ])("exports as %s declares no subpath key and passes for a non-connector", (_l, exportsValue) => {
+    expect(roleFindings(pkgOf("agent", {}, { exports: exportsValue }))).toEqual([]);
+    expect(setupPageExportFindings(pkgOf("skill", {}, { exports: exportsValue }))).toEqual([]);
+  });
   it("a connector passes; absent, a string, an empty object or conditions only declare nothing", () => {
     expect(setupPageExportFindings(pkgOf("connector", {}, { exports: { "./setup-page": "./a.js" } }))).toEqual([]);
     expect(setupPageExportFindings(pkgOf("agent"))).toEqual([]);
@@ -175,8 +191,7 @@ describe("rule: only a connector has setup page exports", () => {
     expect(setupPageExportFindings(pkgOf("agent", {}, { exports: { "./register": "./r.js", "./mcp-module": "./m.js" } }))).toEqual([]);
   });
   it.each([
-    ["an array", ["./a.js"]],
-    ["null", null],
+    ["a number", 1],
     ["mixed subpath and condition keys", { ".": "./a.js", import: "./a.js" }],
     ["a pattern that could match", { "./setup-*": "./x/*.js" }],
     ["a pattern with two stars", { "./*/*": "./x/*.js" }],

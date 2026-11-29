@@ -546,11 +546,13 @@ function exportsPatternMatch(key) {
 export function setupPageExportFindings(pkg) {
   if (kindOf(pkg) === CONNECTOR_KIND) return [];
   const value = pkg?.exports;
-  if (value === undefined || typeof value === "string") return [];
+  // A string, an array or null is no subpath map: it declares neither key (the
+  // product's runtime loader reads such a value as "no subpath map").
+  if (value === undefined || value === null || typeof value === "string" || Array.isArray(value)) return [];
   const notYet = (what) => [
     finding(ROLE_RULES.setupPageExports, "package.json", `package.json \`exports\`${what}, a form not read yet (never a pass) for a package of kind ${kindLabel(pkg)}; only a connector package exports ${CONNECTOR_ONLY_EXPORT_SUBPATHS.join(" or ")}.`),
   ];
-  if (!isPlainObject(value)) return notYet(` is ${value === null ? "a null" : Array.isArray(value) ? "an array" : `a ${typeof value}`}`);
+  if (!isPlainObject(value)) return notYet(` is a ${typeof value}`);
   const keys = Object.keys(value);
   const subpathKeys = keys.filter((k) => k.startsWith("."));
   if (subpathKeys.length === 0) return [];
