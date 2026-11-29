@@ -162,4 +162,43 @@ describe("cinatra#5076 — run-time renderer as representation viewer", () => {
     expect(resolveRepresentationDispatch(ORG, "application/vnd.zz-unclaimed")).toBeNull();
     expect(resolveRepresentationDispatch(ORG, MIME)?.packageName).toBe(PKG);
   });
+
+  describe("two non-system packages claiming ONE exact MIME", () => {
+    // Generations are counted per (org, package), so two newly bound packages both
+    // carry generation 1; the registry then orders by package name (the smaller
+    // wins). There is NO "newest package wins" rule. Run-time and build-bundled
+    // packages take the same bind road, so they get the same outcome.
+    const PKG_A = "@zz-made-up/aardvark-ledger-artifact";
+    const PKG_B = "@zz-made-up/bonobo-ledger-artifact";
+
+    function resolvedPackage(): string | undefined {
+      const res = representationProviderRegistry.resolve(ORG, MIME, "detail");
+      return res?.tier === "extension" ? res.packageName : undefined;
+    }
+
+    it("run-time packages: both at generation 1, the smaller package name wins in either bind order", async () => {
+      await admit([MIME], 1, { packageName: PKG_A });
+      await admit([MIME], 1, { packageName: PKG_B });
+
+      expect(bindActivatedRepresentationProvidersForInstall({ packageName: PKG_B, row: row({ id: "install-b" }) })).toBe(1);
+      expect(bindActivatedRepresentationProvidersForInstall({ packageName: PKG_A, row: row({ id: "install-a" }) })).toBe(1);
+      const gens = representationProviderRegistry._snapshotOrgProviders(ORG).map((d) => d.generation);
+      expect(gens).toEqual([1, 1]);
+      expect(resolvedPackage()).toBe(PKG_A);
+
+      // Reverse bind order (B activated last, A first): same outcome.
+      representationProviderRegistry._clearForTests();
+      _resetActivatedGenerationsForTests();
+      bindActivatedRepresentationProvidersForInstall({ packageName: PKG_A, row: row({ id: "install-a" }) });
+      bindActivatedRepresentationProvidersForInstall({ packageName: PKG_B, row: row({ id: "install-b" }) });
+      expect(resolvedPackage()).toBe(PKG_A);
+    });
+
+    it("the same two packages bound the build-bundled way (registerProvider at generation 1) resolve identically", () => {
+      for (const packageName of [PKG_B, PKG_A]) {
+        representationProviderRegistry.registerProvider(ORG, { packageName, pattern: MIME, slot: "detail", generation: 1 });
+      }
+      expect(resolvedPackage()).toBe(PKG_A);
+    });
+  });
 });

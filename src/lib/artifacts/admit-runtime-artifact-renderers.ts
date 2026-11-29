@@ -43,6 +43,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { parseArtifactUi } from "@cinatra-ai/sdk-extensions/artifact-contract";
 import {
   parseClientBundleTuple,
   type AdmittedClientBundleTuple,
@@ -182,9 +183,14 @@ async function discoverAdmissionManifests(
  * The representation patterns the package's own manifest declares per renderer
  * slot (`cinatra.artifact.ui.renderers.<slot>.representations`), read from the
  * materialized `package.json` (pure JSON, never package code) — cinatra#5076.
- * Absent / malformed ⇒ no declarations (the slot binds no representation
- * provider). Only non-empty strings survive; the binder applies the
- * arbitration narrowings (exact MIME only, no system-base collision).
+ *
+ * The declaration is taken from the VALIDATED `cinatra.artifact.ui` block — the
+ * canonical `parseArtifactUi`, the same verdict the boot path applies. When the
+ * block is invalid (any malformed slot, representation or field), the canonical
+ * rule drops the whole block to generic rendering, so NOTHING binds for it: a
+ * malformed declaration is never partially accepted. Absent / unreadable ⇒ no
+ * declarations. The binder applies the arbitration narrowings (exact MIME only,
+ * no system-base collision).
  */
 async function readDeclaredRepresentations(storeDir: string): Promise<Map<string, string[]>> {
   const bySlot = new Map<string, string[]>();
@@ -194,14 +200,13 @@ async function readDeclaredRepresentations(storeDir: string): Promise<Map<string
   } catch {
     return bySlot;
   }
-  const renderers = (manifest as { cinatra?: { artifact?: { ui?: { renderers?: unknown } } } })
-    ?.cinatra?.artifact?.ui?.renderers;
-  if (!renderers || typeof renderers !== "object") return bySlot;
-  for (const [slot, renderer] of Object.entries(renderers as Record<string, unknown>)) {
-    const reps = (renderer as { representations?: unknown } | null)?.representations;
-    if (!Array.isArray(reps)) continue;
-    const clean = reps.filter((r): r is string => typeof r === "string" && r.length > 0);
-    if (clean.length > 0) bySlot.set(slot, clean);
+  const rawUi = (manifest as { cinatra?: { artifact?: { ui?: unknown } } } | null)?.cinatra?.artifact?.ui;
+  if (rawUi === undefined) return bySlot;
+  const parsed = parseArtifactUi(rawUi);
+  if (!parsed.ok || !parsed.ui.renderers) return bySlot;
+  for (const [slot, renderer] of Object.entries(parsed.ui.renderers)) {
+    const reps = renderer?.representations;
+    if (reps && reps.length > 0) bySlot.set(slot, [...reps]);
   }
   return bySlot;
 }

@@ -16,6 +16,7 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { ARTIFACT_UI_SDK_ABI_RANGE } from "@cinatra-ai/sdk-extensions/artifact-contract";
 import {
   buildClientBundleSignaturePayload,
   type AdmittedClientBundleTuple,
@@ -227,36 +228,65 @@ describe("admitRuntimeArtifactRenderersForStoreDir — the full admission chain"
     expect(outcomes[0]?.reason).toBe("invalid-manifest");
   });
 
+  /** Write a package.json whose `cinatra.artifact.ui` block is `ui`. */
+  function writeUi(ui: unknown): void {
+    writeFileSync(
+      path.join(storeDir, "package.json"),
+      JSON.stringify({ name: PKG, cinatra: { kind: "artifact", artifact: { ui } } }),
+    );
+  }
+  const UI_HEAD = { abiVersion: 1, sdkAbiRange: ARTIFACT_UI_SDK_ABI_RANGE };
+
   it("records the slot's manifest-declared representations on the activation (cinatra#5076)", async () => {
     const t = tuple();
     const integrity = sha512Sri(BUNDLE_BYTES);
     writeManifest({ tuple: t, integrity, signature: signBundle(t, integrity) });
-    writeFileSync(
-      path.join(storeDir, "package.json"),
-      JSON.stringify({
-        name: PKG,
-        cinatra: {
-          kind: "artifact",
-          artifact: {
-            ui: {
-              renderers: {
-                detail: { entry: "./detail.tsx", propsApiVersion: 1, representations: ["application/vnd.zz-made-up+json", 7, ""] },
-                preview: { entry: "./preview.tsx", propsApiVersion: 1, representations: ["application/vnd.zz-other"] },
-              },
-            },
-          },
-        },
-      }),
-    );
+    writeUi({
+      ...UI_HEAD,
+      renderers: {
+        detail: { entry: "./detail.tsx", propsApiVersion: 1, representations: ["application/vnd.zz-made-up+json"] },
+        preview: { entry: "./preview.tsx", propsApiVersion: 1, representations: ["application/vnd.zz-other"] },
+      },
+    });
 
     const outcomes = await admitRuntimeArtifactRenderersForStoreDir({ packageName: PKG, storeDir });
     expect(outcomes[0]?.ok).toBe(true);
-    // Only the ADMITTED slot's declaration is recorded; malformed items are dropped.
+    // Only the ADMITTED slot's declaration is recorded.
     expect(runtimeAssetRegistry.listActiveRepresentationDeclarations()).toEqual([
       { packageName: PKG, slot: "detail", representations: ["application/vnd.zz-made-up+json"] },
     ]);
 
     runtimeAssetRegistry.retireByPackage(PKG);
+    expect(runtimeAssetRegistry.listActiveRepresentationDeclarations()).toEqual([]);
+  });
+
+  it("a malformed declaration binds NOTHING (the canonical parser drops the whole ui block, never partial)", async () => {
+    const t = tuple();
+    const integrity = sha512Sri(BUNDLE_BYTES);
+    writeManifest({ tuple: t, integrity, signature: signBundle(t, integrity) });
+    // `[validMime, 7, ""]` is invalid for parseArtifactUi; so is the sibling slot.
+    writeUi({
+      ...UI_HEAD,
+      renderers: {
+        detail: { entry: "./detail.tsx", propsApiVersion: 1, representations: ["application/vnd.zz-made-up+json", 7, ""] },
+        preview: { entry: "./preview.tsx", propsApiVersion: 1, representations: ["application/vnd.zz-other"] },
+      },
+    });
+
+    const outcomes = await admitRuntimeArtifactRenderersForStoreDir({ packageName: PKG, storeDir });
+    // The bundle itself still admits; only its representation declaration is dropped.
+    expect(outcomes[0]?.ok).toBe(true);
+    expect(runtimeAssetRegistry.listActiveRepresentationDeclarations()).toEqual([]);
+  });
+
+  it("a ui block without the canonical head (abiVersion/sdkAbiRange) binds nothing", async () => {
+    const t = tuple();
+    const integrity = sha512Sri(BUNDLE_BYTES);
+    writeManifest({ tuple: t, integrity, signature: signBundle(t, integrity) });
+    writeUi({
+      renderers: { detail: { entry: "./detail.tsx", propsApiVersion: 1, representations: ["application/vnd.zz-made-up+json"] } },
+    });
+    await admitRuntimeArtifactRenderersForStoreDir({ packageName: PKG, storeDir });
     expect(runtimeAssetRegistry.listActiveRepresentationDeclarations()).toEqual([]);
   });
 

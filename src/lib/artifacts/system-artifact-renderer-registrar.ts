@@ -265,9 +265,9 @@ export function reconcileSystemRepresentationProviders(orgId: string): number {
 //      a whole representation family per org;
 //   4. a pattern that COLLIDES with any system (`required`) entry's declared
 //      representation at the same slot is REFUSED — the registry's resolve ranks
-//      extension-vs-extension by generation, so without this a `guardedOptional`
-//      pack could out-rank and shadow a host system base (e.g. by declaring
-//      `application/pdf`);
+//      extension providers of equal specificity by generation and then package
+//      name, so without this a `guardedOptional` pack could out-rank and shadow a
+//      host system base (e.g. by declaring `application/pdf`);
 //   5. no governing live row ⇒ NO binding (a merely bundled / dev-enrolled pack is
 //      inert);
 //   6. a canonical-store READ FAILURE retires the org's activated providers rather
@@ -278,6 +278,17 @@ export function reconcileSystemRepresentationProviders(orgId: string): number {
 //      capability grant, so absence of proof is refusal. The org-scoped LIVE-row
 //      PICK is the same as that gate's; the no-row default is deliberately the
 //      opposite.)
+//
+// TWO NON-SYSTEM PACKAGES ON ONE EXACT MIME (build-bundled or run-time alike).
+// There is no "newest package wins" rule. Generations are counted per
+// (organisation, package), so two packages that were each bound once both carry
+// generation 1 and the generation never separates them. The registry's `resolve`
+// (`packages/objects/src/artifact-renderer-registry.ts`) then falls through to its
+// last key: the lexicographically SMALLER package name wins. That outcome is
+// deterministic and independent of bind order. A run-time package takes the same
+// `bindSpecs` road as a build-bundled one, so both get exactly this arbitration;
+// a pinned test covers two made-up packages. (The generation only orders the
+// successive epochs of ONE package.)
 //
 // NO CACHE, BY DESIGN. The reconcile reads the canonical store on every call. A
 // TTL memo would leave a stale provider effective after an uninstall for the
