@@ -48,12 +48,15 @@
 //
 // WHAT IS STUBBED — only outer edges; every decision on the install and consume
 // road is the production function:
-//   - `@cinatra-ai/extensions/canonical-store` row reads and the two row writes
+//   - `@cinatra-ai/extensions/canonical-store` row reads and its row writes
 //     (`readInstalledExtensionsByPackageName`, `readInstalledExtensionById`,
-//     `listInstalledExtensions`, `_internalUpdateInstalledExtensionSource`,
-//     `_internalUpdateInstalledExtensionMetadata`): the installed_extension
-//     table, held in memory. The row picking, the lifecycle primitive's checks
-//     and the anchor resolution above it are the real ones.
+//     `listInstalledExtensions`, the source, metadata and status writers): the
+//     installed_extension table, held in memory. A writer stores what the real
+//     caller passes it. A row status changes only when the real lifecycle
+//     primitive (`transitionExtensionLifecycle`) hands the store a new status;
+//     this file sets a status by hand only where it seeds a fixture row. The
+//     row picking, the lifecycle primitive's checks and the anchor resolution
+//     above it are the real ones.
 //   - the host-port grant table: the real store functions run, with the SQL
 //     query function injected (`HostPortGrantDeps.query`) over an in-memory
 //     table — the database driver edge.
@@ -244,6 +247,13 @@ vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => {
     _internalUpdateInstalledExtensionSource: async (id: string, source: Record<string, unknown>) => {
       const row = byId(id);
       row.source = { ...source };
+      return copyRow(row);
+    },
+    // The status writer: it stores the status the real lifecycle primitive
+    // passes. Nothing else in this file calls it.
+    _internalUpdateInstalledExtensionStatus: async (id: string, status: string) => {
+      const row = byId(id);
+      row.status = status;
       return copyRow(row);
     },
     _internalUpdateInstalledExtensionMetadata: async (id: string, patch: Record<string, unknown>) => {
@@ -463,6 +473,7 @@ import { dispatchExtensionTool } from "@/lib/extension-tool-dispatch";
 import { resolveRuntimeConnectorUiRecord, resolveRuntimeConnectorCardRecord } from "@/lib/extension-install-resolution";
 import { chooseConnectorUiRender } from "@/lib/connector-ui-render";
 import type { ActorContext } from "@/lib/authz/actor-context";
+import { transitionExtensionLifecycle } from "@cinatra-ai/extensions/lifecycle-primitive";
 
 // ---------------------------------------------------------------------------
 // The package builders. The shapes follow tests/e2e/extensions-upload/
@@ -875,10 +886,10 @@ const memberActor: ActorContext = {
   orgRole: "member",
   authSource: "ui",
   policyVersion: "v2",
-} as ActorContext;
+};
 
 // The actor an organization admin's session produces.
-const adminActor: ActorContext = { ...memberActor, platformRole: "admin", orgRole: "admin" } as ActorContext;
+const adminActor: ActorContext = { ...memberActor, platformRole: "platform_admin", orgRole: "org_admin" };
 
 type ToolResult = { content?: Array<{ type?: string; text?: string }>; structuredContent?: unknown; isError?: boolean };
 
@@ -1209,12 +1220,15 @@ describe("each extension point reaches its consumer in core, or stands on the ex
 describe("the artifact bridge decides over the install state", () => {
   it("withheld install state: the made-up artifact is not registered; restored: it is", async () => {
     const row = rowsOf(ARTIFACT)[0]!;
-    const savedStatus = row.status;
     const savedOps = mem.ops.filter((o) => o.packageName === ARTIFACT);
     const rescan = () => rescanArtifactBridgeFromStore({ storeRoot, onlyPackage: ARTIFACT });
+    const setLifecycle = (op: "archive" | "activate") =>
+      transitionExtensionLifecycle(row.id, op, { actor: { source: "made-up-extension-border-proof" }, reason: `negative control: ${op}` });
     try {
-      // The canonical row is archived: the write gate refuses.
-      row.status = "archived";
+      // The canonical row is archived through the product's lifecycle primitive
+      // (the status store only stores what the primitive hands it): the write
+      // gate refuses.
+      await setLifecycle("archive");
       objectTypeRegistry.removeByPackage(ARTIFACT);
       let r = await rescan();
       expect(r.registered).not.toContain(ARTIFACT);
@@ -1223,13 +1237,13 @@ describe("the artifact bridge decides over the install state", () => {
 
       // The row is live but its install journal is withheld: the anchor is
       // refused and the live-row probe fails the bridge closed.
-      row.status = savedStatus;
+      await setLifecycle("activate");
       mem.ops = mem.ops.filter((o) => o.packageName !== ARTIFACT);
       r = await rescan();
       expect(r.registered).not.toContain(ARTIFACT);
       expect(objectTypeRegistry.getTypesForPackage(ARTIFACT)).not.toContain(ARTIFACT_TYPE);
     } finally {
-      row.status = savedStatus;
+      if (row.status !== "active") await setLifecycle("activate");
       mem.ops = [...mem.ops.filter((o) => o.packageName !== ARTIFACT), ...savedOps];
     }
     const restored = await rescan();
