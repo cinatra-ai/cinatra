@@ -2929,3 +2929,154 @@ describe("core/extension border — pack-slug-in-core-json", () => {
     }, 60_000);
   });
 });
+
+// cinatra#4531, stage 5: `pack-slug-in-core-root-json`. Core's own `.json` files that are direct
+// children of the repository root are read with stage 4's reading under their own rule id. The set
+// read is the directory listing minus the exact names in ROOT_JSON_EXCLUDED_FILES; package.json's pack
+// lists and tsconfig.json's generated alias map are left out by exact JSON Pointer. On a tree without
+// the reading every case fails by assertion.
+describe("core/extension border — pack-slug-in-core-root-json", () => {
+  const RULE = "pack-slug-in-core-root-json";
+  const SCOPED = "@example-org/quill-ledger-connector";
+  const QUILL = "quill-ledger-connector (@example-org/quill-ledger-connector)";
+  type Root = { ROOT_JSON_EXCLUDED_FILES?: Map<string, string>; ROOT_JSON_EXCLUDED_POINTERS?: Map<string, string[]> };
+  const e = (key: string, rule = RULE) => ({ rule, key, reason: "a standing leaf recorded in a fixture ledger" });
+
+  // A fixture tree with the pack named in a lock, a kind table (the gate fails closed without one)
+  // and the given root files; returns the rule's findings as `file:line detail`, sorted.
+  const rootFindings = (files: Record<string, string>): string[] => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-root-json-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      // Both locks name the pack (a key and a value would be findings if they were read).
+      const lock = JSON.stringify({ packages: [{ packageName: SCOPED, repo: "example-org/quill-ledger-connector" }] });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      put(
+        "packages/agents/src/synthetic-kind-table.ts",
+        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+      );
+      for (const [f, text] of Object.entries(files)) put(f, text);
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      return r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`).sort();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const ref = JSON.stringify({ dependencies: { [SCOPED]: "^1.0.0" }, routes: ["/api/quill-ledger-connector/run"] });
+  const refFindings = (file: string) => [
+    `${file}:1 ${QUILL} at /dependencies/@example-org~1quill-ledger-connector (key)`,
+    `${file}:1 ${QUILL} at /routes/0`,
+  ];
+
+  it("reports a leaf in a root file's value or key, and nothing in a neutral root file", () => {
+    const neutral = JSON.stringify({ extends: ["config:recommended"], labels: ["deps"] });
+    expect(rootFindings({ "components.json": ref, "renovate.json": neutral })).toEqual(refFindings("components.json"));
+  });
+
+  it("does not read the exactly named excluded files, and reads a file whose name only resembles one", () => {
+    const excluded = (gate as unknown as Root).ROOT_JSON_EXCLUDED_FILES;
+    expect(excluded ? [...excluded.keys()].sort() : ["not a map"]).toEqual([
+      "cinatra-dev-extensions.lock.json",
+      "cinatra-required-extensions.lock.json",
+      "design-select.json",
+    ]);
+    // The two locks are written by the fixture itself; they name the pack and are not read.
+    const got = rootFindings({
+      "design-select.json": ref,
+      "old-cinatra-dev-extensions.lock.json": ref,
+    });
+    expect(got).toEqual(refFindings("old-cinatra-dev-extensions.lock.json"));
+  });
+
+  it("does not read package.json's three pack lists nor tsconfig.json's alias map, and reads the rest of both files", () => {
+    const pointers = (gate as unknown as Root).ROOT_JSON_EXCLUDED_POINTERS;
+    expect(pointers ? Object.fromEntries(pointers) : "not a map").toEqual({
+      "package.json": ["/cinatra/extensions", "/cinatra/systemExtensions", "/cinatra/devExtensions"],
+      "tsconfig.json": ["/compilerOptions/paths"],
+    });
+    const pkg = JSON.stringify({
+      name: "host",
+      dependencies: { [SCOPED]: "workspace:*" },
+      cinatra: {
+        extensions: [SCOPED],
+        systemExtensions: [SCOPED],
+        devExtensions: { [SCOPED]: { source: "quill-ledger-connector" } },
+        installProfiles: { base: [SCOPED] },
+      },
+    });
+    const tsconfig =
+      '{\n  // comments, as tsc reads them\n  "compilerOptions": {\n' +
+      '    "paths": { "@example-org/quill-ledger-connector": ["./extensions/quill-ledger-connector/src"] },\n' +
+      '    "types": ["quill-ledger-connector"],\n  },\n}\n';
+    expect(rootFindings({ "package.json": pkg, "tsconfig.json": tsconfig })).toEqual([
+      `package.json:1 ${QUILL} at /cinatra/installProfiles/base/0`,
+      `package.json:1 ${QUILL} at /dependencies/@example-org~1quill-ledger-connector (key)`,
+      `tsconfig.json:1 ${QUILL} at /compilerOptions/types/0`,
+    ]);
+    // The pointers bind one file each: the same places in another root file are read.
+    expect(rootFindings({ "tsconfig.build.json": tsconfig })).toEqual([
+      `tsconfig.build.json:1 ${QUILL} at /compilerOptions/paths/@example-org~1quill-ledger-connector (key)`,
+      `tsconfig.build.json:1 ${QUILL} at /compilerOptions/paths/@example-org~1quill-ledger-connector/0`,
+      `tsconfig.build.json:1 ${QUILL} at /compilerOptions/types/0`,
+    ]);
+  });
+
+  it("reports a root file that does not parse, and a root JSON file with comments that is not a tsconfig/jsconfig", () => {
+    const got = rootFindings({ "knip.json": "{ not json", ".mcp.json": '{\n  // a comment\n  "a": "x"\n}\n' });
+    expect(got.length).toBe(2);
+    expect(got[0]).toMatch(/^\.mcp\.json:1 form not read yet \(the file does not parse as JSON: /);
+    expect(got[1]).toMatch(/^knip\.json:1 form not read yet \(the file does not parse as JSON: /);
+  });
+
+  it("reads a new root file by default and no file in a subdirectory outside src/ and packages/", () => {
+    const got = rootFindings({
+      "brand-new-settings.json": ref,
+      "config/x.json": ref,
+      "scripts/x.json": ref,
+      ".github/x.json": ref,
+      "x.test.json": ref,
+    });
+    expect(got).toEqual(refFindings("brand-new-settings.json"));
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = `package.json::${QUILL} at /a`;
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then shrink-only; stage 4 never grows", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [e(KEY)], [e(KEY), e(`${KEY} (occurrence 2)`)]);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY} (occurrence 2)`]);
+      const other = "pack-slug-in-core-json";
+      expect(growth(withoutRule, [], [e(KEY, other)]).growth).toEqual([`new entry: ${other}::${KEY}`]);
+    });
+
+    it("the real tree: every finding of the rule is recorded, and nothing else is", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      expect(doc.rules).toContain(RULE);
+      expect(found.length).toBeGreaterThan(0);
+      expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
+    }, 60_000);
+  });
+});

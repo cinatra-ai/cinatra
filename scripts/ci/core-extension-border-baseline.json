@@ -8,6 +8,7 @@
     "pack-shaped-core-domain",
     "pack-slug-in-core",
     "pack-slug-in-core-json",
+    "pack-slug-in-core-root-json",
     "pack-slug-in-core-regex",
     "pack-slug-in-core-template-span",
     "pack-step-kind-in-core",
@@ -904,6 +905,66 @@
       "rule": "pack-slug-in-core",
       "key": "src/lib/register-google-oauth-provider.ts::google-oauth-connector (@cinatra-ai/google-oauth-connector)",
       "reason": "The Google OAuth provider registration looks up its descriptor by the connector's unscoped package name. It stood in core when this rule landed (cinatra#4531)."
+    },
+    {
+      "rule": "pack-slug-in-core-root-json",
+      "key": "package.json::audio-artifact (@cinatra-ai/audio-artifact) at /dependencies/@cinatra-ai~1audio-artifact (key)",
+      "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed (cinatra#4531, stage 5)."
+    },
+    {
+      "rule": "pack-slug-in-core-root-json",
+      "key": "package.json::author-agent (@cinatra-ai/author-agent) at /cinatra/vendoredSkillBundles/0/skills/skill-creator/matchWhen/agent_id",
+      "reason": "The vendored skill-creator bundle is bound to one agent pack by its package name (matchWhen.agent_id), so core names the pack that may use a vendored skill. It stood in core when this rule landed (cinatra#4531, stage 5)."
+    },
+    {
+      "rule": "pack-slug-in-core-root-json",
+      "key": "package.json::binary-artifact (@cinatra-ai/binary-artifact) at /dependencies/@cinatra-ai~1binary-artifact (key)",
+      "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed (cinatra#4531, stage 5)."
+    },
+    {
+      "rule": "pack-slug-in-core-root-json",
+      "key": "package.json::dashboard-artifact (@cinatra-ai/dashboard-artifact) at /dependencies/@cinatra-ai~1dashboard-artifact (key)",
+      "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed (cinatra#4531, stage 5)."
+    },
+    {
+      "rule": "pack-slug-in-core-root-json",
+      "key": "package.json::document-artifact (@cinatra-ai/document-artifact) at /dependencies/@cinatra-ai~1document-artifact (key)",
+      "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed (cinatra#4531, stage 5)."
+    },
+    {
+      "rule": "pack-slug-in-core-root-json",
+      "key": "package.json::image-artifact (@cinatra-ai/image-artifact) at /dependencies/@cinatra-ai~1image-artifact (key)",
+      "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed (cinatra#4531, stage 5)."
+    },
+    {
+      "rule": "pack-slug-in-core-root-json",
+      "key": "package.json::json-artifact (@cinatra-ai/json-artifact) at /dependencies/@cinatra-ai~1json-artifact (key)",
+      "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed (cinatra#4531, stage 5)."
+    },
+    {
+      "rule": "pack-slug-in-core-root-json",
+      "key": "package.json::markdown-artifact (@cinatra-ai/markdown-artifact) at /dependencies/@cinatra-ai~1markdown-artifact (key)",
+      "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed (cinatra#4531, stage 5)."
+    },
+    {
+      "rule": "pack-slug-in-core-root-json",
+      "key": "package.json::pdf-artifact (@cinatra-ai/pdf-artifact) at /dependencies/@cinatra-ai~1pdf-artifact (key)",
+      "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed (cinatra#4531, stage 5)."
+    },
+    {
+      "rule": "pack-slug-in-core-root-json",
+      "key": "package.json::text-artifact (@cinatra-ai/text-artifact) at /dependencies/@cinatra-ai~1text-artifact (key)",
+      "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed (cinatra#4531, stage 5)."
+    },
+    {
+      "rule": "pack-slug-in-core-root-json",
+      "key": "package.json::video-artifact (@cinatra-ai/video-artifact) at /dependencies/@cinatra-ai~1video-artifact (key)",
+      "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed (cinatra#4531, stage 5)."
+    },
+    {
+      "rule": "pack-slug-in-core-root-json",
+      "key": "package.json::zip-artifact (@cinatra-ai/zip-artifact) at /dependencies/@cinatra-ai~1zip-artifact (key)",
+      "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed (cinatra#4531, stage 5)."
     },
     {
       "rule": "pack-step-kind-in-core",
