@@ -1162,3 +1162,208 @@ describe("sdk-member-with-extension-word stage 3 — the real tree (cinatra#4875
     );
   });
 });
+
+// ---------------------------------------------------------------------------
+// Stage 4 (cinatra#4875, class `sdk-type-member-with-extension-word`): the
+// member names of an exported type alias whose type is directly an object type
+// literal, recorded in the baseline's own section `sdkTypeMembers`.
+// ---------------------------------------------------------------------------
+
+const TYPE_MEMBER_REASON = "A fixture type member recorded with a reason for the test of this stage.";
+const typeMemberFloor = (sdkTypeMembers) => ({ occurrences: {}, sdkNames: {}, sdkSubpaths: {}, sdkMembers: {}, sdkTypeMembers });
+const typeMemberTree = ({ files, sdkTypeMembers = {}, baseline }) =>
+  makeSdkTree({ exportsMap: { ".": "./src/index.ts" }, files, baseline: baseline ?? typeMemberFloor(sdkTypeMembers) });
+const scanTypeMembers = (root, words = ["zorb", "quill", "zorbnet"]) =>
+  gateFn("scanSdkTypeMemberNames")(root, words, { packages: [FIXTURE_SDK] });
+const checkTypeMembers = (root, env = {}) => gateFn("checkSdkTypeMembers")(root, { env, packages: [FIXTURE_SDK] });
+
+describe("sdk-type-member-with-extension-word stage 4 — the members of an exported object type alias are read (cinatra#4875)", () => {
+  it("property and method signatures of a directly literal alias are read, keyed by the exported name and the member", () => {
+    const root = typeMemberTree({
+      files: {
+        "src/index.ts": `export * from "./shapes";\nexport type { Inner as Renamed } from "./inner";\n`,
+        "src/shapes.ts": [
+          "export type Widget = { zorbId: string; sendQuill(): void; neutral: number; zorbNetHost?: string; readonly quillMode: string };",
+          "export type Generic<T> = { zorbValue: T };",
+          "",
+        ].join("\n"),
+        "src/inner.ts": `export type Inner = { quillField: string };\n`,
+      },
+    });
+    expect(scanTypeMembers(root)).toEqual({
+      "@example-org/sdk-a :: Generic.zorbValue": ["zorb"],
+      "@example-org/sdk-a :: Renamed.quillField": ["quill"],
+      "@example-org/sdk-a :: Widget.quillMode": ["quill"],
+      "@example-org/sdk-a :: Widget.sendQuill": ["quill"],
+      "@example-org/sdk-a :: Widget.zorbId": ["zorb"],
+      "@example-org/sdk-a :: Widget.zorbNetHost": ["zorb", "zorbnet"],
+    });
+  });
+
+  it("a neutral member, a word inside a longer word and the alias's own name are not findings", () => {
+    const root = typeMemberTree({
+      files: { "src/index.ts": `export type ZorbShape = { id: string; zorbaDance: string; unzorbed(): void };\n` },
+    });
+    expect(scanTypeMembers(root)).toEqual({});
+  });
+
+  it("a string literal name is read by its text; a computed name of a string literal type by its value; an index signature is skipped", () => {
+    const root = typeMemberTree({
+      files: {
+        "src/index.ts": [
+          `export const ZORB_SEND = "zorb-send";`,
+          `const NEUTRAL = "plain-key";`,
+          `export type Map = { "quill-id": string; [ZORB_SEND]: number; [NEUTRAL]: number; [key: string]: unknown };`,
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanTypeMembers(root)).toEqual({
+      "@example-org/sdk-a :: Map.quill-id": ["quill"],
+      "@example-org/sdk-a :: Map.zorb-send": ["zorb"],
+    });
+  });
+
+  it("an alias of any other shape is not read and is no error (Next stage)", () => {
+    const root = typeMemberTree({
+      files: {
+        "src/index.ts": [
+          "type Hidden = { zorbHidden: string };",
+          "export type Union = { zorbA: string } | { quillB: string };",
+          "export type Intersection = { zorbC: string } & { quillD: string };",
+          "export type Mapped = { [K in 'zorbE']: string };",
+          "export type Conditional<T> = T extends string ? { zorbF: string } : { quillG: string };",
+          "export type Fn = (zorbArg: { quillH: string }) => { zorbI: string };",
+          "export type Ref = Hidden;",
+          "export type Applied = Partial<{ zorbJ: string }>;",
+          "export type List = { zorbK: string }[];",
+          "export type Pair = [{ zorbL: string }];",
+          "export type Paren = ({ zorbM: string });",
+          "export type Indexed = Hidden['zorbHidden'];",
+          "export type Nested = { plain: { zorbDeep: string }; call(quillArg: string): void };",
+          "export type WithCallSigInside = { plain: { (): void } };",
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanTypeMembers(root)).toEqual({});
+  });
+
+  it("stage 3 is unchanged: its scan still does not read a type alias", () => {
+    const root = typeMemberTree({ files: { "src/index.ts": `export type Alias = { zorbAlias: string };\n` } });
+    expect(gateFn("scanSdkMemberNames")(root, ["zorb"], { packages: [FIXTURE_SDK] })).toEqual({});
+    expect(scanTypeMembers(root, ["zorb"])).toEqual({ "@example-org/sdk-a :: Alias.zorbAlias": ["zorb"] });
+  });
+
+  it("a new member named with a pack word fails under its own class and section; a recorded one passes; stale and unreasoned entries fail", () => {
+    expect(gateFn("checkSdkTypeMembers")).toBeTypeOf("function");
+    expect(gate.SDK_TYPE_MEMBER_CLASS).toBe("sdk-type-member-with-extension-word");
+    const files = { "src/index.ts": `export type Widget = { zorbId: string };\n` };
+    const fresh = checkTypeMembers(typeMemberTree({ files }));
+    expect(fresh.ok).toBe(false);
+    expect(fresh.lines.join("\n")).toContain("sdk-type-member-with-extension-word");
+    expect(fresh.lines.join("\n")).toContain("+ @example-org/sdk-a :: Widget.zorbId (zorb)");
+
+    // Recorded in `sdkMembers` (stage 3's section) is not recorded for this class.
+    const wrongSection = checkTypeMembers(
+      typeMemberTree({ files, baseline: { ...typeMemberFloor({}), sdkMembers: { "@example-org/sdk-a :: Widget.zorbId :: zorb": TYPE_MEMBER_REASON } } }),
+    );
+    expect(wrongSection.ok).toBe(false);
+
+    const good = checkTypeMembers(typeMemberTree({ files, sdkTypeMembers: { "@example-org/sdk-a :: Widget.zorbId :: zorb": TYPE_MEMBER_REASON } }));
+    expect(good.lines).toEqual([]);
+    expect(good.ok).toBe(true);
+
+    const stale = checkTypeMembers(
+      typeMemberTree({
+        files,
+        sdkTypeMembers: {
+          "@example-org/sdk-a :: Widget.zorbId :: zorb": TYPE_MEMBER_REASON,
+          "@example-org/sdk-a :: Widget.quillGone :: quill": TYPE_MEMBER_REASON,
+        },
+      }),
+    );
+    expect(stale.ok).toBe(false);
+    expect(stale.lines.join("\n")).toContain('stale "sdkTypeMembers"');
+    expect(stale.lines.join("\n")).toContain("- @example-org/sdk-a :: Widget.quillGone :: quill");
+
+    const bare = checkTypeMembers(typeMemberTree({ files, sdkTypeMembers: { "@example-org/sdk-a :: Widget.zorbId :: zorb": "ok" } }));
+    expect(bare.ok).toBe(false);
+    expect(bare.lines.join("\n")).toContain("! @example-org/sdk-a :: Widget.zorbId :: zorb");
+  });
+});
+
+describe("sdk-type-member-with-extension-word stage 4 — a member form the rule does not read fails as a scanner error (cinatra#4875)", () => {
+  for (const [title, source, member] of [
+    ["a call signature", "export type W = { (a: string): void };", "CallSignature"],
+    ["a construct signature", "export type W = { new (a: string): object };", "ConstructSignature"],
+    ["a get accessor signature", "export type W = { get zorbValue(): string };", "zorbValue"],
+    ["a set accessor signature", "export type W = { set zorbValue(v: string) };", "zorbValue"],
+    ["a numeric member name", "export type W = { 42: string };", "42"],
+    ["a computed name of no string literal type", "declare const k: string;\nexport type W = { [k]: string };", "[k]"],
+    ["a computed unique symbol name", "declare const s: unique symbol;\nexport type W = { [s]: string };", "[s]"],
+  ]) {
+    it(`${title} is "member form not read yet", naming the export and the member`, () => {
+      const root = typeMemberTree({ files: { "src/index.ts": `${source}\n` } });
+      expect(() => scanTypeMembers(root)).toThrow(`member form not read yet: @example-org/sdk-a :: W (${member})`);
+    });
+  }
+});
+
+describe("sdk-type-member-with-extension-word stage 4 — the record only shrinks against the base (cinatra#4875)", () => {
+  const files = { "src/index.ts": `export type Widget = { zorbId: string };\n` };
+  const recorded = typeMemberFloor({ "@example-org/sdk-a :: Widget.zorbId :: zorb": TYPE_MEMBER_REASON });
+  const committed = (baseline) => {
+    const root = typeMemberTree({ files, baseline });
+    git(root, "init", "-q", "-b", "main");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base");
+    return root;
+  };
+
+  it("a member added to the record in the same change is refused against the base", () => {
+    const root = committed(typeMemberFloor({}));
+    writeSubpathFloor(root, recorded);
+    const r = checkTypeMembers(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toContain("+ @example-org/sdk-a :: Widget.zorbId :: zorb");
+  });
+
+  it("the section is never removed: a head without the sdkTypeMembers property fails", () => {
+    const root = committed(typeMemberFloor({}));
+    writeSubpathFloor(root, { occurrences: {}, sdkNames: {}, sdkSubpaths: {}, sdkMembers: {} });
+    const r = checkTypeMembers(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toContain('the "sdkTypeMembers" section is removed');
+  });
+
+  it("a base without the sdkTypeMembers property is the one-time seed; a recorded entry may then be removed (shrink)", () => {
+    const root = committed({ occurrences: {}, sdkNames: {}, sdkSubpaths: {}, sdkMembers: {} });
+    writeSubpathFloor(root, recorded);
+    const seeded = checkTypeMembers(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(seeded.lines).toEqual([]);
+    expect(seeded.ok).toBe(true);
+
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "seed");
+    writeFileSync(join(root, FIXTURE_SDK, "src/index.ts"), `export type Widget = { id: string };\n`);
+    writeSubpathFloor(root, typeMemberFloor({}));
+    const shrunk = checkTypeMembers(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(shrunk.lines).toEqual([]);
+    expect(shrunk.ok).toBe(true);
+  });
+});
+
+describe("sdk-type-member-with-extension-word stage 4 — the real tree (cinatra#4875)", () => {
+  it("passes on the real SDK with the record committed, and the record holds the capability map keys", () => {
+    const result = gateFn("checkSdkTypeMembers")(REPO_ROOT_4875, { env: {} });
+    expect(result.lines).toEqual([]);
+    expect(result.ok).toBe(true);
+    expect(Object.keys(result.found)).toEqual(
+      expect.arrayContaining([
+        "@cinatra-ai/sdk-extensions :: CapabilityContractMap.email-send",
+        "@cinatra-ai/sdk-extensions :: CrmContact.apolloPersonId",
+      ]),
+    );
+  });
+});
