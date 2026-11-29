@@ -156,7 +156,6 @@ function socialImpl(tag: string) {
 // red-first-pin: with one provider and no choice, that provider is used
 // red-first-pin: a configured provider that is not registered, with one provider registered, uses that provider
 describe("capability provider choice (blog-system, social-media-system)", () => {
-  // red-first-expect: is not a function
   it("with two blog providers and a configured choice, the chosen one is used", () => {
     const first = blogImpl("first");
     const second = blogImpl("second");
@@ -167,7 +166,6 @@ describe("capability provider choice (blog-system, social-media-system)", () => 
     expect(requireBlogSystem()).toBe(second);
   });
 
-  // red-first-expect: is not a function
   it("with two social media providers and a configured choice, the chosen one is used", async () => {
     const first = socialImpl("first");
     const second = socialImpl("second");
@@ -225,7 +223,6 @@ describe("capability provider choice (blog-system, social-media-system)", () => 
     expect(resolveSocialMediaSystem()).toBe(social);
   });
 
-  // red-first-expect: is not a function
   it("with nothing registered the lookup is null, also with a configured choice", () => {
     setCapabilityProviderChoice("blog-system", "@acme/quill-blog");
     setCapabilityProviderChoice("social-media-system", "@acme/chirp");
@@ -234,7 +231,6 @@ describe("capability provider choice (blog-system, social-media-system)", () => 
     expect(() => requireBlogSystem()).toThrow(/Blog system unavailable/);
   });
 
-  // red-first-expect: is not a function
   it("setting one capability's choice keeps another's, even from a stale snapshot", () => {
     const olderSnapshot = new Map(configStore);
     // Another process chooses the social media provider ...

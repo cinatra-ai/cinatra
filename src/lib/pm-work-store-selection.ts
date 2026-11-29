@@ -118,11 +118,11 @@ export function resolvePersistedPmWorkStore(instance: {
 // which registered provider serves a capability such as `blog-system` or
 // `social-media-system` when more than one extension registers one.
 //
-// The rule adds a choice and changes nothing else:
+// The rule: by assignment, else the only eligible provider.
 //   - a CONFIGURED choice that names a registered, eligible provider wins;
-//   - otherwise (no choice, or the chosen provider is not registered) the
-//     result is exactly the behaviour before the choice existed: the first
-//     registered eligible provider, or null when none is registered.
+//   - otherwise the only registered eligible provider is used;
+//   - with several registered and no valid choice the result is null, as
+//     when none is registered. No provider wins by registration order.
 // So no lookup throws for a new reason, and an install with one provider
 // behaves as before.
 //
