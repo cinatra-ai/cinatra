@@ -1,5 +1,5 @@
 {
-  "note": "The vendor SDKs on main when the check landed (cinatra#5059), each with its manifest and the issue that removes it. This list only shrinks: a new entry fails against the base branch. When the dependency goes, its entry goes.",
+  "note": "The vendor SDKs on main when the check landed (cinatra#5059), each with its manifest and the issue that removes it. This list only shrinks: a new entry fails against the base branch. When the dependency goes, its entry goes. fixed-outside-host-in-call: the core network calls with a fixed outside URL on main when the host rule landed, one entry per file and name (the const that holds the URL, else the enclosing function), each with the issue that removes it. The same rules apply.",
   "dependencies": [
     {
       "name": "@anthropic-ai/sdk",
@@ -30,6 +30,23 @@
       "name": "octokit",
       "manifest": "packages/skills/package.json",
       "issue": "cinatra#5069"
+    }
+  ],
+  "fixed-outside-host-in-call": [
+    {
+      "file": "packages/llm/src/tools/anthropic-custom-skills-client.ts",
+      "name": "ANTHROPIC_API_BASE",
+      "issue": "cinatra#4525"
+    },
+    {
+      "file": "packages/metric-cost-api/src/litellm-sync.ts",
+      "name": "LITELLM_PRICES_URL",
+      "issue": "cinatra#5066"
+    },
+    {
+      "file": "src/app/configuration/network/actions.ts",
+      "name": "REMOTE_REGISTRY_URL",
+      "issue": "cinatra#5059"
     }
   ]
 }
