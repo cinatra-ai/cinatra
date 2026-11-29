@@ -358,7 +358,6 @@ export async function publishBlogPostDraftToWordPress(input: {
   causation?: string;
   onProgress?: (message: string, instanceName?: string) => Promise<void> | void;
 }) {
-  const blogSystem = requireBlogSystem();
   const wordpressAdmin = requireWordPressInstanceAdmin();
   // Used ONLY for the featured-image upload leg now (the carve-out below) —
   // the other three legs this client used to serve (createDraft/
@@ -410,7 +409,7 @@ export async function publishBlogPostDraftToWordPress(input: {
   }
 
   await input.onProgress?.("Preparing the WordPress post payload.", instance.name);
-  const builtDraft = await blogSystem.buildDraftPayload(
+  const builtDraft = await requireBlogSystem().buildDraftPayload(
     {
       postTitle: input.postTitle,
       postExcerpt: input.postExcerpt,

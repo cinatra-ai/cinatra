@@ -1028,6 +1028,11 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
       })
       .passthrough(),
     async handle(job, jobId) {
+      // An ambiguous or stale blog-system provider choice (cinatra#4850) fails
+      // the job here, before any outward write (content conversion, image
+      // upload, draft create).
+      const { assertBlogSystemChoice } = await import("@/lib/blog-system-provider");
+      assertBlogSystemChoice();
       const { runWordPressDraftCreationJob } = await import("@/lib/blog");
       await runWordPressDraftCreationJob(
         job.data as { projectId: string; postId: string; wordpressInstanceId: string },

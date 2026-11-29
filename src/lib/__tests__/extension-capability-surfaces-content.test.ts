@@ -27,6 +27,11 @@ vi.mock("@/lib/database", () => ({
   },
 }));
 
+// The WordPress draft job's blog module: stands for every outward write of the
+// publish road (content conversion, featured-image upload, draft create).
+const blogRoad = vi.hoisted(() => ({ runWordPressDraftCreationJob: vi.fn(async () => undefined) }));
+vi.mock("@/lib/blog", () => blogRoad);
+
 import {
   registerCapabilityProvider,
   __resetCapabilityRegistry,
@@ -145,12 +150,10 @@ function socialImpl(tag: string) {
   };
 }
 
-// Three of the cases below cover today's behaviour (a single provider, a choice
-// that is cleared): they pass before this change and with it, so each is
-// declared for the red-first check. The title of the first is used by the blog
-// case and by the social media case.
+// The first case below covers today's behaviour (a single provider): it passes
+// before this change and with it, so it is declared for the red-first check.
+// Its title is used by the blog case and by the social media case.
 // red-first-pin: with one provider and no choice, that provider is used (unchanged behaviour)
-// red-first-pin: clearing the choice restores the single-provider default
 describe("blog-system provider choice", () => {
   it("with one provider and no choice, that provider is used (unchanged behaviour)", () => {
     const only = blogImpl("only");
@@ -159,6 +162,7 @@ describe("blog-system provider choice", () => {
     expect(requireBlogSystem()).toBe(only);
   });
 
+  // red-first-expect: is not a function
   it("with two providers and a configured choice, the chosen one is used", () => {
     const first = blogImpl("first");
     const second = blogImpl("second");
@@ -176,17 +180,20 @@ describe("blog-system provider choice", () => {
     expect(() => requireBlogSystem()).toThrow(/none is chosen/);
   });
 
+  // red-first-expect: is not a function
   it("a configured choice that is not registered is refused, never replaced by another provider", () => {
     registerCapabilityProvider("blog-system", { packageName: "@acme/quill-blog", impl: blogImpl("a") });
     setCapabilityProviderChoice("blog-system", "@gone/removed-blog");
     expect(() => resolveBlogSystem()).toThrow(/@gone\/removed-blog[\s\S]*not registered[\s\S]*@acme\/quill-blog/);
   });
 
+  // red-first-expect: is not a function
   it("a configured choice is refused even when no provider at all is registered", () => {
     setCapabilityProviderChoice("blog-system", "@acme/quill-blog");
     expect(() => resolveBlogSystem()).toThrow(/@acme\/quill-blog[\s\S]*not registered/);
   });
 
+  // red-first-expect: is not a function
   it("setting one capability's choice keeps another's, even from a stale snapshot", () => {
     const olderSnapshot = new Map(configStore);
     // Another process chooses the social media provider ...
@@ -199,6 +206,26 @@ describe("blog-system provider choice", () => {
     expect(getCapabilityProviderChoice("blog-system")).toBe("@acme/quill-blog");
   });
 
+  // cinatra#4850: the WordPress draft job is the one entry of the publish road.
+  // Its first step refuses an ambiguous or stale choice, so nothing of the blog
+  // module (content conversion, featured-image upload, draft create) runs.
+  it("the WordPress draft job refuses an ambiguous choice before any outward write", async () => {
+    registerCapabilityProvider("blog-system", { packageName: "@acme/quill-blog", impl: blogImpl("a") });
+    registerCapabilityProvider("blog-system", { packageName: "@zeta/inkwell", impl: blogImpl("b") });
+    const { BACKGROUND_JOB_REGISTRY } = await import("@/lib/background-jobs-registry");
+    const { BACKGROUND_JOB_NAMES } = await import("@/lib/background-jobs-names");
+    const entry = BACKGROUND_JOB_REGISTRY[BACKGROUND_JOB_NAMES.BLOG_POST_WORDPRESS_DRAFT_CREATION];
+    const job = { data: { projectId: "p", postId: "q", wordpressInstanceId: "w" } };
+    await expect(entry.handle(job as never, "job-1")).rejects.toThrow(/none is chosen/);
+    expect(blogRoad.runWordPressDraftCreationJob).not.toHaveBeenCalled();
+
+    // With a valid choice the same entry reaches the blog module.
+    setCapabilityProviderChoice("blog-system", "@zeta/inkwell");
+    await entry.handle(job as never, "job-2");
+    expect(blogRoad.runWordPressDraftCreationJob).toHaveBeenCalledTimes(1);
+  });
+
+  // red-first-expect: is not a function
   it("clearing the choice restores the single-provider default", () => {
     const only = blogImpl("only");
     registerCapabilityProvider("blog-system", { packageName: "@acme/quill-blog", impl: only });
@@ -215,6 +242,7 @@ describe("social-media-system provider choice", () => {
     expect(requireSocialMediaSystem()).toBe(only);
   });
 
+  // red-first-expect: is not a function
   it("with two providers and a configured choice, the chosen one is used", async () => {
     const first = socialImpl("first");
     const second = socialImpl("second");

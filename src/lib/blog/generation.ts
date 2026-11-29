@@ -36,7 +36,6 @@ import { createInProcessPrimitiveTransport } from "@cinatra-ai/mcp-client";
 // publish step. Absence fails that pipeline step with a descriptive error
 // (existing failure paths).
 import { requireSocialMediaSystem } from "@/lib/social-media-system-provider";
-import { assertBlogSystemChoice } from "@/lib/blog-system-provider";
 // The post body lives in a semantic artifact; resolve via the reader helper
 // when WordPress publishing or LinkedIn publishing flows need the body string.
 import { readBlogPostBodyArtifactBytes } from "@/lib/blog-post-artifact-materializer";
@@ -225,7 +224,6 @@ export async function runWordPressDraftCreationJob(
     // this WordPress instance. If one is found the converter runs and its output
     // (possibly pre-rendered HTML) replaces the raw markdown content before the
     // standard publish pipeline processes it.
-    assertBlogSystemChoice();
     const blogTransport = createInProcessPrimitiveTransport(createBlogContentPrimitiveHandlers());
     const conversionResponse = await blogTransport.invoke({
       primitiveName: "blog_wordpress_content_convert",
