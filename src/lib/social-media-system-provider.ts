@@ -11,7 +11,7 @@ import "server-only";
 
 import type { SocialMediaSystemProvider } from "@cinatra-ai/sdk-extensions";
 import { SOCIAL_MEDIA_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
-import { chooseCapabilityProvider } from "@/lib/capability-provider-choice";
+import { chooseCapabilityProvider } from "@/lib/pm-work-store-selection";
 
 // Structural guard: a capability impl is `unknown` by contract.
 function isSocialMediaSystemProvider(impl: unknown): impl is SocialMediaSystemProvider {
@@ -21,7 +21,7 @@ function isSocialMediaSystemProvider(impl: unknown): impl is SocialMediaSystemPr
 
 /** The live social-media publish facade, or null when no provider is
  *  registered. With several providers the configured choice wins; with several
- *  and no choice this throws a refusal naming them (capability-provider-choice). */
+ *  and no choice this throws a refusal naming them (pm-work-store-selection). */
 export function resolveSocialMediaSystem(): SocialMediaSystemProvider | null {
   return chooseCapabilityProvider(
     SOCIAL_MEDIA_SYSTEM_CAPABILITY,

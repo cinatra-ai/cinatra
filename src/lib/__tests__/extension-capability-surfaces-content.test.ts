@@ -39,7 +39,7 @@ import {
 import {
   getCapabilityProviderChoice,
   setCapabilityProviderChoice,
-} from "../capability-provider-choice";
+} from "../pm-work-store-selection";
 import {
   resolveEmailSystemFacade,
   requireEmailSystemFacade,

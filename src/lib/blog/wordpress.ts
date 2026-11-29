@@ -358,9 +358,6 @@ export async function publishBlogPostDraftToWordPress(input: {
   causation?: string;
   onProgress?: (message: string, instanceName?: string) => Promise<void> | void;
 }) {
-  // Resolve the blog-system provider ONCE, before any outward write: an
-  // ambiguous or stale provider choice (cinatra#4850) is refused here, never
-  // after the featured image was uploaded (orphaned or duplicated media).
   const blogSystem = requireBlogSystem();
   const wordpressAdmin = requireWordPressInstanceAdmin();
   // Used ONLY for the featured-image upload leg now (the carve-out below) —

@@ -15,7 +15,7 @@ import "server-only";
 
 import type { BlogSystemProvider } from "@cinatra-ai/sdk-extensions";
 import { BLOG_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
-import { chooseCapabilityProvider } from "@/lib/capability-provider-choice";
+import { chooseCapabilityProvider } from "@/lib/pm-work-store-selection";
 
 // Structural guard: a capability impl is `unknown` by contract.
 function isBlogSystemProvider(impl: unknown): impl is BlogSystemProvider {
@@ -34,12 +34,22 @@ function isBlogSystemProvider(impl: unknown): impl is BlogSystemProvider {
 
 /** The live blog-system facade, or null when no blog-system provider is
  *  registered. With several providers the configured choice wins; with several
- *  and no choice this throws a refusal naming them (capability-provider-choice). */
+ *  and no choice this throws a refusal naming them (pm-work-store-selection). */
 export function resolveBlogSystem(): BlogSystemProvider | null {
   return chooseCapabilityProvider(BLOG_SYSTEM_CAPABILITY, isBlogSystemProvider, "Blog system");
 }
 
-/** Fail-loud resolution for features that cannot proceed without the facade. */
+/** Refuse an ambiguous or stale blog-system provider choice (cinatra#4850) at
+ *  once. A caller that turns any failure of a later step into a pass-through
+ *  (the WordPress content conversion) calls this first, so that pass-through
+ *  keeps meaning only "no provider registered". */
+export function assertBlogSystemChoice(): void {
+  resolveBlogSystem();
+}
+
+/** Fail-loud resolution for features that cannot proceed without the facade.
+ *  A publish flow calls it ONCE, before its first outward write, so a refused
+ *  choice (cinatra#4850) never leaves an orphaned or duplicated upload. */
 export function requireBlogSystem(): BlogSystemProvider {
   const provider = resolveBlogSystem();
   if (!provider) {
