@@ -3081,6 +3081,132 @@ describe("core/extension border — pack-slug-in-core-root-json", () => {
   });
 });
 
+// cinatra#4531, stage 6: `pack-slug-in-core-config-json`. Core's own `.json` files under the root
+// directory config/, at any depth, are read with stage 4's reading under their own rule id. The set
+// read is the directory walk at run time minus the exact paths in CONFIG_JSON_EXCLUDED_FILES (the build
+// config manifest). On a tree without the reading every case fails by assertion.
+describe("core/extension border — pack-slug-in-core-config-json", () => {
+  const RULE = "pack-slug-in-core-config-json";
+  const SCOPED = "@example-org/quill-ledger-connector";
+  const QUILL = "quill-ledger-connector (@example-org/quill-ledger-connector)";
+  const MANIFEST = "config/build-config.manifest.json";
+  type Config = { CONFIG_JSON_EXCLUDED_FILES?: Map<string, string> };
+  const e = (key: string, rule = RULE) => ({ rule, key, reason: "a standing leaf recorded in a fixture ledger" });
+
+  // A fixture tree with the pack named in a lock, a kind table (the gate fails closed without one)
+  // and the given files; returns the rule's findings as `file:line detail`, sorted.
+  const configFindings = (files: Record<string, string>): string[] => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-config-json-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const lock = JSON.stringify({ packages: [{ packageName: SCOPED }] });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      put(
+        "packages/agents/src/synthetic-kind-table.ts",
+        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+      );
+      for (const [f, text] of Object.entries(files)) put(f, text);
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      return r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`).sort();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const ref = JSON.stringify({ dependencies: { [SCOPED]: "^1.0.0" }, routes: ["/api/quill-ledger-connector/run"] });
+  const refFindings = (file: string) => [
+    `${file}:1 ${QUILL} at /dependencies/@example-org~1quill-ledger-connector (key)`,
+    `${file}:1 ${QUILL} at /routes/0`,
+  ];
+
+  it("reports a leaf in a config file's value or key, and nothing in a neutral config file", () => {
+    const neutral = JSON.stringify({ note: "core's own settings", callers: [{ file: "src/lib/x.ts", calls: 2 }] });
+    expect(configFindings({ "config/ledger.json": ref, "config/neutral.json": neutral })).toEqual(refFindings("config/ledger.json"));
+  });
+
+  it("does not read the build config manifest by its exact path, and reads a file of the same name elsewhere under config/", () => {
+    const excluded = (gate as unknown as Config).CONFIG_JSON_EXCLUDED_FILES;
+    expect(excluded ? [...excluded.keys()] : ["not a map"]).toEqual([MANIFEST]);
+    const manifest = JSON.stringify({
+      "//": [`${SCOPED} is generated into tsconfig.json`],
+      tsconfigPaths: [{ alias: SCOPED, target: "./extensions/example-org/quill-ledger-connector/src/index.ts" }],
+      nextServerExternalPackages: [{ comment: SCOPED }, { package: SCOPED }],
+    });
+    expect(configFindings({ [MANIFEST]: manifest, "config/other/build-config.manifest.json": ref })).toEqual(
+      refFindings("config/other/build-config.manifest.json"),
+    );
+  });
+
+  it("reports a config file that does not parse", () => {
+    const got = configFindings({ "config/broken.json": "{ not json" });
+    expect(got.length).toBe(1);
+    expect(got[0]).toMatch(/^config\/broken\.json:1 form not read yet \(the file does not parse as JSON: /);
+  });
+
+  it("reads a nested config subdirectory and a new config file by default, through the name filter and the directory skips", () => {
+    const got = configFindings({
+      "config/upgrade/deep/matrix.json": ref,
+      "config/brand-new-settings.json": ref,
+      "config/x.test.json": ref,
+      "config/__fixtures__/x.json": ref,
+    });
+    expect(got).toEqual([...refFindings("config/brand-new-settings.json"), ...refFindings("config/upgrade/deep/matrix.json")]);
+  });
+
+  it("reads no other root subdirectory and no root file under this rule, only config/", () => {
+    const got = configFindings({
+      "config/x.json": ref,
+      "scripts/x.json": ref,
+      ".github/x.json": ref,
+      "docker/x.json": ref,
+      "configs/x.json": ref,
+      "components.json": ref,
+    });
+    expect(got).toEqual(refFindings("config/x.json"));
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = `config/ledger.json::${QUILL} at /a`;
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then shrink-only; stage 5 never grows", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [e(KEY)], [e(KEY), e(`${KEY} (occurrence 2)`)]);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY} (occurrence 2)`]);
+      const other = "pack-slug-in-core-root-json";
+      expect(growth(withoutRule, [], [e(KEY, other)]).growth).toEqual([`new entry: ${other}::${KEY}`]);
+    });
+
+    it("the real tree: every finding of the rule is recorded, nothing else is, and the manifest is not read", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      expect(doc.rules).toContain(RULE);
+      expect(found.length).toBe(1);
+      expect(found.every((k) => k.startsWith("config/") && !k.startsWith(`${MANIFEST}::`))).toBe(true);
+      expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
+    }, 60_000);
+  });
+});
+
 // cinatra#4873, stage 5: `registry-word-in-core-capability-constant`. A top-level exported const whose
 // name ends with `_CAPABILITY` or `_CAPABILITY_ID` is read with the parser: a literal value is judged
 // for border words, every other form on a matching name is "form not read yet". On a tree without the
