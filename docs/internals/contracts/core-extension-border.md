@@ -51,7 +51,7 @@ because the namespace is spelled shorter than the package. And a pack the ledger
 names stays in the universe after it leaves a lock, so a recorded crossing cannot be
 silenced by unpinning the pack it names.
 
-### `pack-slug-in-core`, `pack-slug-in-core-template-span` and `pack-slug-in-core-regex` (cinatra#4531)
+### `pack-slug-in-core`, `pack-slug-in-core-template-span`, `pack-slug-in-core-regex` and `pack-slug-in-core-json` (cinatra#4531)
 
 A pack is also named by its unscoped name, its leaf: `@cinatra-ai/openai-connector` is
 `openai-connector`. Stage 1 of the rule reads the TypeScript and JavaScript source files of the
@@ -116,7 +116,22 @@ reasoning, so a name split by regular expression syntax (`openai-(connector|agen
 `openai[-]connector`) or written in another case under the `i` flag is not found. The tree held no
 finding of this position when it landed, so the rule is seeded with no entry.
 
-Not read in this stage (next stages, tracked in the issue): stylesheets, YAML, JSON, Markdown and
+Stage 4 reads core's own JSON files under its own rule id, `pack-slug-in-core-json`: every `.json`
+file in `src/` and `packages/`, with the same directory exclusions (the generated inventories under
+`src/lib/authz/__generated__` and `src/lib/object-history/__generated__` and the design fixture
+tree are not read) and no test, spec or fixture file by name. A file is read with `JSON.parse`; a
+`tsconfig*.json` or `jsconfig*.json` with TypeScript's config reader, which accepts comments and
+trailing commas as tsc does. Every string value and every object key, at any depth, is split and
+judged as stage 1 judges a string. A finding's detail carries the JSON Pointer of the token,
+`openai-connector (@cinatra-ai/openai-connector) at /dependencies/@cinatra-ai~1openai-connector (key)`.
+A file that does not parse is a finding, `form not read yet (...)`, never skipped. No lockfile
+stands in these directories (the extension locks and `pnpm-lock.yaml` are at the repository root).
+Stated limits: a number, a boolean, and the earlier copy of a key written twice in one object are
+not read. The tree held no finding of this position when it landed, so the rule is seeded with no
+entry.
+
+Not read in this stage (next stages, tracked in the issue): stylesheets, YAML, JSON outside `src/`
+and `packages/` (imported or not), Markdown and
 other run-time text files; JSX element and attribute names; root configuration files; a leaf inside a sentence or joined to other characters (`"use <leaf> now"`,
 `"<leaf>-v2"`, `"<leaf>.json"`) or to a substitution (`` `${x}<leaf>` ``). Not part of this rule yet: the
 role-suffix stem (`blog-content` of `blog-content-skill`) and a tool or table name under a pack's
