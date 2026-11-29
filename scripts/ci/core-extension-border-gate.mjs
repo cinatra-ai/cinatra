@@ -893,9 +893,10 @@ export function regexLiteralLeaves(literal, leaves) {
   return found.sort((a, b) => a.at - b.at || a.leaf.localeCompare(b.leaf)).map((f) => f.leaf);
 }
 
-export function scanPackLeafLiterals({ file, text, packs }) {
-  if (DECLARATION_FILE_RE.test(file) || FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return [];
-  const leaves = packLeafNames(packs);
+/** The parsed file a literal rule reads, or null for a file no literal rule reads (a declaration
+ *  file, a fixture or test helper module). A file the parser cannot read fails closed. */
+function parseLiteralRuleFile(file, text) {
+  if (DECLARATION_FILE_RE.test(file) || FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return null;
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file));
   const broken = (sf.parseDiagnostics ?? [])[0];
   if (broken) {
@@ -904,6 +905,31 @@ export function scanPackLeafLiterals({ file, text, packs }) {
         "the leaf rule fails closed rather than skipping the file",
     );
   }
+  return sf;
+}
+
+/** The whole string tokens of one core file (cinatra#4531, tool names): every `StringLiteral` (a JSX
+ *  attribute value and a quoted property name are ones), `NoSubstitutionTemplateLiteral` and
+ *  `JsxText` trimmed, as `{ value, line }`. The same files, parser and exclusions as
+ *  scanPackLeafLiterals. The literal spans of a template with a substitution, regular expressions
+ *  and identifiers are not tokens of this reading. */
+export function exactStringLiterals({ file, text }) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const out = [];
+  walk(sf, (n) => {
+    let value = null;
+    if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) value = n.text;
+    else if (ts.isJsxText(n)) value = n.text.trim();
+    if (value) out.push({ value, line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1 });
+  });
+  return out;
+}
+
+export function scanPackLeafLiterals({ file, text, packs }) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const leaves = packLeafNames(packs);
   const out = [];
   const counts = new Map();
   walk(sf, (n) => {
