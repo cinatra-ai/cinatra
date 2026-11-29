@@ -141,18 +141,21 @@ export async function importArtifactFromUrl(
   return { ok: true, artifactId: result.artifactId };
 }
 
-// Tighter scoped-package regex for artifact extension package names.
-// Malformed names like `@cinatra-ai/-artifact` (empty inner segment) and
-// `@cinatra-ai/foo/bar-artifact` (nested path) are invalid. Match the npm
-// scoped-package shape: one segment of [a-z0-9][a-z0-9-]* between the
-// scope and the -artifact suffix.
-const CINATRA_ARTIFACT_PACKAGE_REGEX =
-  /^@cinatra-ai\/[a-z0-9][a-z0-9-]*-artifact$/;
+// Tighter scoped-package regex for artifact extension package names, of ANY
+// vendor scope (cinatra#5061): the scope is the package's own, never assumed.
+// Malformed names like `@vendor/-artifact` (empty inner segment),
+// `@vendor/foo/bar-artifact` (nested path) and unscoped names are invalid.
+// Match the npm scoped-package shape: a lowercase scope, then one segment of
+// [a-z0-9][a-z0-9-]* before the -artifact suffix. Whether the package is an
+// installed artifact extension is decided below by the access gate and the
+// installed-type resolution, not by this shape check.
+const ARTIFACT_PACKAGE_REGEX =
+  /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9-]*-artifact$/;
 
 export async function createArtifactFromTemplate(
   extension: string,
 ): Promise<LibraryImportResult> {
-  if (!CINATRA_ARTIFACT_PACKAGE_REGEX.test(extension)) {
+  if (!ARTIFACT_PACKAGE_REGEX.test(extension)) {
     return {
       ok: false,
       reason: "invalid-extension",

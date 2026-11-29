@@ -241,8 +241,16 @@ describe("importArtifactFromUrl — wiring through the lib service", () => {
 // createArtifactFromTemplate tests.
 // ---------------------------------------------------------------------------
 
+// These cases pass before cinatra#5061 and with it (a name of another scope
+// without the suffix, or of a malformed shape, was refused before too), so each
+// is declared for the red-first check.
+// red-first-pin: rejects a name of another scope without the -artifact suffix with reason='invalid-extension'
+// red-first-pin: rejects malformed package shape: ledger-sketch-artifact
+// red-first-pin: rejects malformed package shape: @/ledger-sketch-artifact
+// red-first-pin: rejects malformed package shape: @Quillbrook-Labs/ledger-sketch-artifact
+// red-first-pin: rejects malformed package shape: @quillbrook-labs//ledger-sketch-artifact
 describe("createArtifactFromTemplate", () => {
-  it("rejects non-Cinatra-scoped extensions with reason='invalid-extension'", async () => {
+  it("rejects a name of another scope without the -artifact suffix with reason='invalid-extension'", async () => {
     const res = await createArtifactFromTemplate("@other/something");
     expect(res.ok).toBe(false);
     if (res.ok) return;
@@ -264,6 +272,12 @@ describe("createArtifactFromTemplate", () => {
     "@cinatra-ai/foo--artifact",
     "@cinatra-ai/-foo-artifact",
     "@cinatra-ai/foo-artifact-extra",
+    // cinatra#5061: any scope is accepted, but the name must still be a scoped
+    // npm package name.
+    "ledger-sketch-artifact",
+    "@/ledger-sketch-artifact",
+    "@Quillbrook-Labs/ledger-sketch-artifact",
+    "@quillbrook-labs//ledger-sketch-artifact",
   ])("rejects malformed package shape: %s", async (bad) => {
     const res = await createArtifactFromTemplate(bad);
     if (bad === "@cinatra-ai/foo--artifact") {
@@ -310,6 +324,41 @@ describe("createArtifactFromTemplate", () => {
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.artifactId).toBe("art-test-123");
+  });
+
+  it("cinatra#5061: accepts an artifact package of ANOTHER scope and hands it on unchanged", async () => {
+    vi.resetModules();
+    vi.doMock("@/lib/auth-session", () => ({
+      getAuthSession: async () => ({ session: { activeOrganizationId: "org-test" } }),
+      getActorContext: async () => ({
+        principalType: "HumanUser",
+        principalId: "user-test",
+        organizationId: "org-test",
+        authSource: "ui",
+        policyVersion: "v2",
+      }),
+    }));
+    const materialize = vi.fn(async (_input: { extension: string }) => ({
+      ok: true,
+      artifactId: "art-other-scope-1",
+      representationRevisionId: "rep-other-scope-1",
+    }));
+    vi.doMock("@/lib/artifacts/artifact-template", () => ({
+      materializeArtifactFromTemplate: materialize,
+    }));
+    const access = vi.fn(async (_ext: string) => true);
+    vi.doMock("@/lib/artifacts/artifact-extension-access", () => ({
+      canAccessArtifactExtension: access,
+    }));
+    const { createArtifactFromTemplate: liveCreate } = await import(
+      "../library-import-actions"
+    );
+    const res = await liveCreate("@quillbrook-labs/ledger-sketch-artifact");
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.artifactId).toBe("art-other-scope-1");
+    expect(access.mock.calls[0]?.[0]).toBe("@quillbrook-labs/ledger-sketch-artifact");
+    expect(materialize.mock.calls[0]?.[0]?.extension).toBe("@quillbrook-labs/ledger-sketch-artifact");
   });
 
   it("returns access-denied when the actor cannot access the extension", async () => {
