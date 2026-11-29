@@ -58,9 +58,22 @@
 // name or a property access is a reference and is not judged here; any other form at that position
 // is a finding ("form not read yet"). Next stage (not read): the per-id exported string consts
 // (`<NAME>_CAPABILITY`, `<NAME>_CAPABILITY_ID`, including `crm-pointer-writer`) that the references
-// name, `ctx.capabilities.registerProvider` / `resolveProviders` calls, the other arguments, primitive
-// names, the loop job ids and the SDK payload type. Stated limits (deliberate evasion): a registry
-// function imported under another name, or called through an element access or a wrapper, is not read.
+// name (stage 5 reads them, below), `ctx.capabilities.registerProvider` / `resolveProviders` calls, the
+// other arguments, primitive names, the loop job ids and the SDK payload type. Stated limits (deliberate
+// evasion): a registry function imported under another name, or called through an element access or a
+// wrapper, is not read.
+//
+// CAPABILITY CONSTANTS (cinatra#4873, stage 5, rule `registry-word-in-core-capability-constant`): every
+// top-level `export const <NAME> = <value>` (also one name of `export const A = …, B = …`) in the product
+// files above whose NAME matches exactly /_CAPABILITY(_ID)?$/, read with the TypeScript parser. A string
+// literal or a no-substitution template (through `as` / `satisfies` / `!` / parentheses) is the id and is
+// judged for border words. Any other form on a matching name (another value, `let` / `var`, no value, a
+// destructuring) is a finding ("form not read yet"). Stage 3's const object
+// (`HOST_CONNECTOR_SERVICE_CAPABILITIES`) does not match the suffix, so no declaration is read twice.
+// Declaration files and fixture or test helper modules are not read. Next stage (not read): a matching
+// constant that is not exported on its statement (also when a later `export { X }` exports it), a
+// re-export or export list, an object member named with the suffix. Stated limits (deliberate evasion):
+// another name suffix, and a value built from pieces under a name without the suffix.
 //
 // COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
 // preserved). A comment that names a pack to explain a gap states knowledge; it
@@ -1405,6 +1418,100 @@ export function scanCapabilityIdArguments({ file, text, words }) {
   return { findings, calls };
 }
 
+/** `registry-word-in-core`, stage 5 (cinatra#4873): per-id capability constants. The references that
+ *  stage 4 does not judge name, besides the stage 3 const object, one exported string constant per id
+ *  (`CRM_POINTER_WRITER_CAPABILITY`, `CHAT_USER_CONTEXT_CAPABILITY_ID`). This stage reads those
+ *  constants by the exact name suffix. The findings go to a rule id of their own, because the base
+ *  already ratchets the stage 2 to 4 rules and refuses a new entry under them. */
+export const CAPABILITY_CONSTANT_NAME_RE = /_CAPABILITY(_ID)?$/;
+export const REGISTRY_WORD_CAPABILITY_CONSTANT_RULE = "registry-word-in-core-capability-constant";
+
+/** `registry-word-in-core`, stage 5: an exported per-id capability constant carries no border word.
+ *  Read with the TypeScript parser. The rule reads every TOP-LEVEL variable statement with the
+ *  `export` modifier, and in it every declaration whose name matches `_CAPABILITY` or `_CAPABILITY_ID`
+ *  at its end (also one name of `export const A = …, B = …`):
+ *  - a `const` whose value (through `as` / `satisfies` / `!` / parentheses) is a string literal or a
+ *    no-substitution template is the id; it is a finding when one of its sub-tokens is a border word
+ *    of either list (detail `<NAME> = <id> (<word>, …)`);
+ *  - every other form on a matching name (another value form, a `let` or `var`, a declaration without
+ *    a value, a destructuring that binds a matching name) is a finding `form not read yet: <NAME> (…)`:
+ *    a matching name whose value cannot be read does not pass in silence.
+ *  Stage 3 owns the const object `HOST_CONNECTOR_SERVICE_CAPABILITIES`; its name does not match the
+ *  suffix, so no declaration is read by both stages. NOT read, with no finding: a constant the
+ *  statement does not export (also when a later `export { X }` exports it), every re-export or export
+ *  list, an object member, a name with another suffix. A declaration file and a fixture or test helper
+ *  module are not read. A file that does not parse fails closed. Returns the findings and the number
+ *  of matching declarations the file holds. */
+export function scanCapabilityIdConstants({ file, text, words }) {
+  const RULE = REGISTRY_WORD_CAPABILITY_CONSTANT_RULE;
+  const none = { findings: [], constants: 0 };
+  if (DECLARATION_FILE_RE.test(file) || FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return none;
+  if (!/_CAPABILITY/.test(text)) return none;
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file));
+  const broken = (sf.parseDiagnostics ?? [])[0];
+  if (broken) {
+    throw new Error(
+      `[core-extension-border] ${file} does not parse (${compact(ts.flattenDiagnosticMessageText(broken.messageText, " "))}) — ` +
+        "the capability constant rule fails closed rather than skipping the file",
+    );
+  }
+  const findings = [];
+  const counts = new Map();
+  let constants = 0;
+  const push = (node, detail, message) =>
+    findings.push(
+      finding(RULE, file, sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1, occurrenceDetail(counts, RULE, detail), message),
+    );
+  const notRead = (node, name, why) =>
+    push(
+      node,
+      `form not read yet: ${name} (${why})`,
+      `the gate cannot read the capability constant ${name} to a literal, so it cannot judge it; ` +
+        `declare it as \`export const ${name} = "<id>"\``,
+    );
+  const matchingNames = (name) =>
+    ts.isIdentifier(name)
+      ? CAPABILITY_CONSTANT_NAME_RE.test(name.text) ? [name.text] : []
+      : name.elements.flatMap((el) => (ts.isOmittedExpression(el) ? [] : matchingNames(el.name)));
+  for (const stmt of sf.statements) {
+    if (!ts.isVariableStatement(stmt)) continue;
+    if (!(stmt.modifiers ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
+    const scoped = stmt.declarationList.flags & ts.NodeFlags.BlockScoped;
+    const kind = scoped === ts.NodeFlags.Const ? "const" : scoped === ts.NodeFlags.Let ? "let" : scoped === 0 ? "var" : "using";
+    for (const decl of stmt.declarationList.declarations) {
+      const names = matchingNames(decl.name);
+      if (!names.length) continue;
+      constants += names.length;
+      if (!ts.isIdentifier(decl.name)) {
+        for (const n of names) notRead(decl, n, "bound by a destructuring");
+        continue;
+      }
+      const name = names[0];
+      if (kind !== "const") {
+        notRead(decl, name, `declared with ${kind}`);
+        continue;
+      }
+      const value = decl.initializer ? unwrap(decl.initializer) : null;
+      if (!decl.initializer) {
+        notRead(decl, name, "declared without a value");
+        continue;
+      }
+      if (!value || !(ts.isStringLiteral(value) || ts.isNoSubstitutionTemplateLiteral(value))) {
+        notRead(decl, name, `its value is ${compact(decl.initializer.getText(sf))}`);
+        continue;
+      }
+      const hit = borderWordsOf(value.text, words);
+      if (!hit.length) continue;
+      push(
+        value,
+        `${name} = ${value.text} (${hit.join(", ")})`,
+        `a host capability id is named with a word an extension owns (${hit.join(", ")}); core names its capabilities for the generic service they give`,
+      );
+    }
+  }
+  return { findings, constants };
+}
+
 /** The border words the job name rule reads (declared by the pinned packs, joined with the bridge).
  *  An unreadable word source is a scanner error, never a pass; so is a word source with any problem
  *  (the loader leaves out the words of a pack whose declaration has a problem, so the list would be
@@ -1785,6 +1892,7 @@ export const KNOWN_RULES = new Set([
   "registry-word-in-core",
   "registry-word-in-core-capability-id",
   "registry-word-in-core-capability-argument",
+  "registry-word-in-core-capability-constant",
 ]);
 
 /** The ledger's `rules` list (cinatra#4852): the rules it ratchets. When it
@@ -1981,7 +2089,7 @@ export function violationsOf(findings, baselineKeys) {
 // `registry: false` (it follows `ports`) is only for a fixture tree of another rule that has no SDK
 // package and no extension tree; `borderWords` lets a fixture tree give its words. The real run sets neither.
 // `capabilityIds: false` (it follows `ports` too) is likewise only for a fixture tree of another rule,
-// and so is `capabilityArguments: false` (it follows `ports` too).
+// and so is `capabilityArguments: false` (it follows `ports` too), and `capabilityConstants: false`.
 export function scanRepository({
   repoRoot = DEFAULT_REPO_ROOT,
   baselinePath = DEFAULT_BASELINE,
@@ -1989,17 +2097,22 @@ export function scanRepository({
   registry = ports,
   capabilityIds = ports,
   capabilityArguments = ports,
+  capabilityConstants = ports,
   borderWords = null,
 } = {}) {
   const baseline = readBaseline(baselinePath);
   const { packs, workspacePackages, workspaceDirs } = loadPackUniverse(repoRoot, baseline.entries);
   const aliases = productPathAliases(repoRoot);
-  const words = registry || capabilityIds || capabilityArguments ? (borderWords ?? readBorderWordsForRegistry(repoRoot)) : null;
+  const words =
+    registry || capabilityIds || capabilityArguments || capabilityConstants
+      ? (borderWords ?? readBorderWordsForRegistry(repoRoot))
+      : null;
   const findings = [];
   let kindTables = 0;
   let jobNameDeclarations = 0;
   let capabilityIdDeclarations = 0;
   let capabilityIdCalls = 0;
+  let capabilityConstantDeclarations = 0;
 
   for (const root of PRODUCT_ROOTS) {
     for (const abs of walkProductFiles(join(repoRoot, root), [], repoRoot)) {
@@ -2023,6 +2136,11 @@ export function scanRepository({
         const args = scanCapabilityIdArguments({ file, text, words });
         findings.push(...args.findings);
         capabilityIdCalls += args.calls;
+      }
+      if (capabilityConstants) {
+        const consts = scanCapabilityIdConstants({ file, text, words });
+        findings.push(...consts.findings);
+        capabilityConstantDeclarations += consts.constants;
       }
       const kinds = scanStepScreenKindTables({ file, text, packs });
       findings.push(...kinds.findings);
@@ -2075,6 +2193,13 @@ export function scanRepository({
     throw new Error(
       `[core-extension-border] no call of ${[...CAPABILITY_REGISTRY_FUNCTIONS].join(" or ")} in the product code — ` +
         `the gate fails closed rather than passing the ${REGISTRY_WORD_CAPABILITY_ARGUMENT_RULE} rule unchecked`,
+    );
+  }
+  // FAIL CLOSED (cinatra#4873, stage 5): a tree with no exported per-id capability constant reads none.
+  if (capabilityConstants && capabilityConstantDeclarations === 0) {
+    throw new Error(
+      "[core-extension-border] no exported top-level constant named `<NAME>_CAPABILITY` or `<NAME>_CAPABILITY_ID` in the product code — " +
+        `the gate fails closed rather than passing the ${REGISTRY_WORD_CAPABILITY_CONSTANT_RULE} rule unchecked`,
     );
   }
 
