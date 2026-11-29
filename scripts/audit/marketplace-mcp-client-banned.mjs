@@ -181,6 +181,10 @@ export const CURRENT_ALLOWLIST = Object.freeze([
   // the list when that test stops naming the pack, and the entry leaves with the
   // vendored package.
   "scripts/audit/core-pack-pin-gate.baseline.json",
+  // The outside-system check's allow list (#5059) names each allowed dependency
+  // by package name, and the vendored package is one of them. A dependency name in
+  // a data file, not an import; the entry leaves with the vendored package.
+  "scripts/audit/core-outside-system-gate.allow.json",
 ]);
 
 /** Files / directories the scanner skips entirely (perf + accuracy).
