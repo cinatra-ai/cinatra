@@ -280,6 +280,128 @@ describe("checkConformanceCallerList — the recorded numbers against the base b
   });
 });
 
+describe("checkConformanceCallerList — a push is compared with the previous tip of the pushed branch", () => {
+  const N = { "no-caller": 5, "not-enforcing": 4, "pin-too-old": 3 };
+  // Two commits: `before` holds `base`, HEAD holds `head`. Returns the repository and the commit ids.
+  const twoCommits = ({ base, head }) => {
+    const dir = makeRepo({ [GATE_SRC]: "// the gate\n", [LIST_FILE]: listText(base) });
+    const before = git(dir, ["rev-parse", "HEAD"]);
+    fs.writeFileSync(path.join(dir, LIST_FILE), listText(head));
+    git(dir, ["commit", "-q", "--allow-empty", "-am", "head"]);
+    return { dir, before };
+  };
+  const eventFile = (payload) => {
+    const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "ext-conformance-event-")), "event.json");
+    dirs.push(path.dirname(f));
+    fs.writeFileSync(f, typeof payload === "string" ? payload : JSON.stringify(payload));
+    return f;
+  };
+  const push = (dir, payload, extra = {}) =>
+    need("checkConformanceCallerList")({
+      repoRoot: dir,
+      env: { GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: payload === null ? path.join(dir, "no-such-event.json") : eventFile(payload), FLOOR_BASE_FETCH: "0", ...extra },
+    });
+
+  it("fails a push whose head raised a number against `before`", () => {
+    const { dir, before } = twoCommits({ base: N, head: { ...N, "not-enforcing": 5 } });
+    const r = push(dir, { before });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toMatch(/GREW/);
+    expect(r.lines.join("\n")).toContain("not-enforcing (4 -> 5)");
+  });
+
+  it("passes a push that lowered a number", () => {
+    const { dir, before } = twoCommits({ base: N, head: { ...N, "no-caller": 1 } });
+    const r = push(dir, { before });
+    expect(r.ok).toBe(true);
+    expect(r.status).toBe("held");
+  });
+
+  it("fails closed on a push with an unreadable or unparsable event file", () => {
+    const { dir } = twoCommits({ base: N, head: N });
+    for (const payload of [null, "not json", ""]) {
+      const r = push(dir, payload);
+      expect(r.ok, String(payload)).toBe(false);
+      expect(r.lines.join("\n")).toMatch(/event file/);
+    }
+    expect(need("checkConformanceCallerList")({ repoRoot: dir, env: { GITHUB_EVENT_NAME: "push" } }).ok).toBe(false);
+  });
+
+  it("fails closed on a push whose `before` is missing or is not a 40-hex commit id", () => {
+    const { dir, before } = twoCommits({ base: N, head: N });
+    for (const payload of [{}, { before: null }, { before: 7 }, { before: "main" }, { before: before.slice(0, 12) }, { before: `${before}0` }, { before: `-${before.slice(1)}` }]) {
+      const r = push(dir, payload);
+      expect(r.ok, JSON.stringify(payload)).toBe(false);
+      expect(r.lines.join("\n")).toMatch(/"before" of the event file is missing or is not a 40-hex commit id/);
+    }
+  });
+
+  it("fails closed when `before` cannot be resolved, also after the fetch", () => {
+    const { dir } = twoCommits({ base: N, head: N });
+    const unknown = "9c".repeat(20);
+    const off = push(dir, { before: unknown });
+    expect(off.ok).toBe(false);
+    expect(off.lines.join("\n")).toMatch(/not in this checkout/);
+    expect(off.lines.join("\n")).toMatch(/switched off/);
+    let asked = null;
+    const r = need("checkConformanceCallerList")({
+      repoRoot: dir,
+      env: { GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: eventFile({ before: unknown }) },
+      fetch: ({ sha }) => ((asked = sha), { ok: false, reason: "the remote has no such commit" }),
+    });
+    expect(asked).toBe(unknown);
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toMatch(/the remote has no such commit/);
+  });
+
+  it("fetches a `before` that a shallow checkout does not hold, then compares", () => {
+    const { dir, before } = twoCommits({ base: N, head: { ...N, "pin-too-old": 4 } });
+    const clone = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "ext-conformance-clone-")), "w");
+    dirs.push(path.dirname(clone));
+    git(os.tmpdir(), ["clone", "-q", "--depth=1", `file://${dir}`, clone]);
+    expect(() => git(clone, ["rev-parse", "--verify", `${before}^{commit}`])).toThrow();
+    const r = need("checkConformanceCallerList")({
+      repoRoot: clone,
+      env: { GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: eventFile({ before }) },
+      fetch: () => (git(clone, ["fetch", "-q", "--depth=1", "origin", before]), { ok: true }),
+    });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toContain("pin-too-old (3 -> 4)");
+  });
+
+  it("passes with a stated line when `before` is all zeros (a new branch has no previous tip)", () => {
+    const { dir } = twoCommits({ base: N, head: { ...N, "no-caller": 9 } });
+    const r = push(dir, { before: "0".repeat(40) });
+    expect(r.ok).toBe(true);
+    expect(r.lines.join("\n")).toMatch(/no previous tip/);
+    expect(r.lines.join("\n")).toMatch(/not compared with a base/);
+  });
+
+  it("a pull request run still uses the pull request base, not the event file", () => {
+    const { dir, before } = twoCommits({ base: N, head: { ...N, "no-caller": 6 } });
+    git(dir, ["update-ref", "refs/remotes/origin/main", before]);
+    const env = { GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "main", FLOOR_BASE_FETCH: "0", GITHUB_EVENT_PATH: eventFile("not json") };
+    const r = need("checkConformanceCallerList")({ repoRoot: dir, env });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toContain('against the base "origin/main"');
+    expect(r.lines.join("\n")).toContain("no-caller (5 -> 6)");
+    const named = need("checkConformanceCallerList")({ repoRoot: dir, env: { GITHUB_EVENT_NAME: "push", EXTENSION_SUITE_GATE_BASE: before, GITHUB_EVENT_PATH: eventFile("not json") } });
+    expect(named.ok).toBe(false);
+    expect(named.lines.join("\n")).toContain("no-caller (5 -> 6)");
+  });
+
+  it("a local run or a manual dispatch still compares nothing and says so in one line", () => {
+    const { dir } = twoCommits({ base: N, head: { ...N, "no-caller": 9 } });
+    for (const env of [{}, { GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_EVENT_PATH: eventFile("not json") }]) {
+      const r = need("checkConformanceCallerList")({ repoRoot: dir, env });
+      expect(r.ok).toBe(true);
+      expect(r.status).toBe("no-base");
+      expect(r.lines).toHaveLength(1);
+      expect(r.lines[0]).toMatch(/is not compared with a base on this run/);
+    }
+  });
+});
+
 describe("readCommitTime — a commit's date from core's own git history", () => {
   it("reads the committer date of a commit in the history, and refuses one that is not there after the fetch", () => {
     const read = need("readCommitTime");

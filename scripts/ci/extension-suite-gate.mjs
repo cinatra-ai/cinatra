@@ -141,8 +141,16 @@
 // the pinned packs must EQUAL its recorded number: a higher count fails (a new pack without a
 // caller, or a pack that lost one), a lower count fails with the message to lower the number (so the
 // numbers only go down and stay exact). The base guard (scripts/audit/lib/floor-base-guard.mjs)
-// compares the three numbers with the base branch: none may grow. The report that a run prints
-// names the packs per property; the committed data names none.
+// compares the three numbers with the base: none may grow. The base is, in this order: the
+// pull request's base branch (or the revision named in EXTENSION_SUITE_GATE_BASE); on a `push`
+// event, the commit `before` of the event file the platform gives every job (GITHUB_EVENT_PATH),
+// i.e. the previous tip of the pushed branch, which this check fetches itself, one commit deep,
+// when the checkout does not hold it. A push fails CLOSED when the event file cannot be read or
+// parsed, when `before` is missing or is not a 40-hex commit id, or when that commit cannot be
+// resolved. The one pass with a stated line: `before` is all zeros (a new branch has no previous
+// tip). A run that is neither (a local run, a manual dispatch) names no base: it says in one line
+// that nothing was compared. The report that a run prints names the packs per property; the
+// committed data names none.
 // So a caller's pin that becomes older than 30 days as core's HEAD advances fails the next change
 // of core until the pack advances its caller and core advances the pack's pin; the numbers cannot take it.
 // LIMIT: with counts, a pull request that fixes one pack and breaks another in the same change passes.
@@ -1105,6 +1113,10 @@ export const CONFORMANCE_CALLER_LIST_FILE = "scripts/ci/extension-conformance-ca
 /** The variable a workflow can name the base reference in; the base guard falls back to GITHUB_BASE_REF. */
 export const CALLER_BASE_VAR = "EXTENSION_SUITE_GATE_BASE";
 
+/** The platform's variables naming the event of the run and the file that holds its payload. */
+export const EVENT_NAME_VAR = "GITHUB_EVENT_NAME";
+export const EVENT_PATH_VAR = "GITHUB_EVENT_PATH";
+
 /** This script, repo-relative: its copy on the base tells whether the base holds this rule already. */
 export const GATE_FILE = "scripts/ci/extension-suite-gate.mjs";
 
@@ -1457,12 +1469,54 @@ export function parseConformanceCallerCounts(text) {
 }
 
 /**
- * The recorded numbers in the checkout, compared with their copy on the base branch
+ * The base of a `push` run that names none: the `before` commit of the event file (the previous tip
+ * of the pushed branch). `{ kind: "other" }` when a base is named (EXTENSION_SUITE_GATE_BASE, or a
+ * pull request's GITHUB_BASE_REF) or the event is not a push: the shared guard decides as before.
+ * `{ kind: "base", sha }` when `before` is a commit this checkout holds or fetched. `{ kind:
+ * "no-previous-tip", lines }` for an all-zero `before`. `{ kind: "fail", lines }` otherwise.
+ */
+export function resolvePushBase({ repoRoot, env = process.env, fetch = fetchCoreCommit }) {
+  const named = (v) => typeof v === "string" && v !== "";
+  if (named(env[CALLER_BASE_VAR]) || named(env.GITHUB_BASE_REF) || env[EVENT_NAME_VAR] !== "push") return { kind: "other" };
+  const fail = (why) => ({
+    kind: "fail",
+    lines: [`[extension-suite-gate] FAIL — the recorded numbers ${CONFORMANCE_CALLER_LIST_FILE} cannot be compared with the previous tip of the push: ${why}. Failing closed.`],
+  });
+  let before;
+  try {
+    before = JSON.parse(fs.readFileSync(String(env[EVENT_PATH_VAR] ?? ""), "utf8"))?.before;
+  } catch (e) {
+    return fail(`the event file (${EVENT_PATH_VAR}) is not readable or not JSON (${firstLine(e)})`);
+  }
+  if (typeof before !== "string" || !FULL_COMMIT_RE.test(before)) return fail('"before" of the event file is missing or is not a 40-hex commit id');
+  if (/^0{40}$/.test(before)) {
+    return {
+      kind: "no-previous-tip",
+      lines: [`[extension-suite-gate] floor base guard: the push has no previous tip ("before" is all zeros, a new branch) — ${CONFORMANCE_CALLER_LIST_FILE} is not compared with a base on this run.`],
+    };
+  }
+  const sha = before.toLowerCase();
+  const holds = () => {
+    try {
+      gitStrict(repoRoot, ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`]);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (holds()) return { kind: "base", sha };
+  const got = fetch({ repoRoot, sha, env });
+  if (got?.ok && holds()) return { kind: "base", sha };
+  return fail(`the previous tip ${sha.slice(0, 12)} is not in this checkout, ${got?.ok ? "not even after fetching it" : `and ${got?.reason ?? "it was not fetched"}`}`);
+}
+
+/**
+ * The recorded numbers in the checkout, compared with their copy on the base
  * (floor-base-guard): a raised number fails. Returns `{ ok, status, lines, recorded }`; an absent or
  * unreadable file in the checkout fails (an absent file is not zeros). A base that holds neither the
  * file nor this rule is the introducing change, and the numbers are its seed.
  */
-export function checkConformanceCallerList({ repoRoot, env = process.env }) {
+export function checkConformanceCallerList({ repoRoot, env = process.env, fetch = fetchCoreCommit }) {
   let headList;
   try {
     headList = parseConformanceCallerCounts(fs.readFileSync(path.join(repoRoot, CONFORMANCE_CALLER_LIST_FILE), "utf8"));
@@ -1473,6 +1527,9 @@ export function checkConformanceCallerList({ repoRoot, env = process.env }) {
       lines: [`[extension-suite-gate] FAIL — the recorded numbers ${CONFORMANCE_CALLER_LIST_FILE} are missing or not readable (${firstLine(e)}); an absent file is not zeros.`],
     };
   }
+  const push = resolvePushBase({ repoRoot, env, fetch });
+  if (push.kind === "fail") return { ok: false, recorded: headList, status: "unreadable", lines: push.lines };
+  if (push.kind === "no-previous-tip") return { ok: true, recorded: headList, status: "no-base", lines: push.lines };
   const result = compareFloorWithBase({
     gate: "extension-suite-gate",
     envVar: CALLER_BASE_VAR,
@@ -1481,7 +1538,7 @@ export function checkConformanceCallerList({ repoRoot, env = process.env }) {
     parse: parseConformanceCallerCounts,
     grown: (base, head) => raisedCounts(base, head),
     repoRoot,
-    env,
+    env: push.kind === "base" ? { ...env, [CALLER_BASE_VAR]: push.sha } : env,
   });
   if (result.status === "unreadable" && result.ref) {
     const list = readFileAtBase(repoRoot, result.ref, CONFORMANCE_CALLER_LIST_FILE);
