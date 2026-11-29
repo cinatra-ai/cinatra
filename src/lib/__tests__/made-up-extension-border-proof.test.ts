@@ -95,8 +95,8 @@ const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
   "family.llm-provider-adapter": "cinatra#4525",
   "family.blog-system": "cinatra#4850",
   "family.social-media-system": "cinatra#4850",
-  "artifact.representation-resolution": "NEEDS-ISSUE: a run-time installed artifact renderer is never bound as a representation viewer; providers come only from the build-time renderer map",
-  "connector.jobs-worker": "NEEDS-ISSUE: ctx.jobs.registerWorker throws for every extension; the host job dispatcher is a static list",
+  "artifact.representation-resolution": "cinatra#5076",
+  "connector.jobs-worker": "cinatra#5075",
 };
 // END EXPECTED-FAILURES
 
