@@ -1,0 +1,203 @@
+// cinatra#3828, first step: the six kind role rules in the SHARED conformance
+// check (the one every extension repository runs through the reusable
+// workflow). Each rule reads ONE package: its manifest and its published files.
+// Fixture packages carry made-up names on purpose: no rule names an extension.
+import { describe, it, expect } from "vitest";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { runConformanceGate } from "../conformance-gate.mjs";
+import {
+  ROLE_RULES,
+  artifactDisplayFindings,
+  artifactClaimFindings,
+  dashboardContributionFindings,
+  setupSurfaceFindings,
+  setupPageFileFindings,
+  setupPageExportFindings,
+} from "../lib/conformance-rules.mjs";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = resolve(__dirname, "..", "..", "..");
+const KINDS = ["connector", "agent", "artifact", "skill", "workflow"];
+
+function writeFixture(files) {
+  const root = mkdtempSync(join(tmpdir(), "conformance-roles-"));
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = join(root, rel);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, content);
+  }
+  return root;
+}
+
+const pkgOf = (kind, cinatra = {}, extra = {}) => ({
+  name: `@example-org/made-up-${kind}`,
+  version: "0.0.1",
+  license: "Apache-2.0",
+  files: ["src", "cinatra"],
+  ...extra,
+  cinatra: { kind, apiVersion: "cinatra.ai/v1", dependencies: [], ...cinatra },
+});
+
+/** The role-rule findings of the whole shared check over a fixture package. */
+function roleFindings(pkg, files = {}) {
+  const dir = writeFixture({ "package.json": JSON.stringify(pkg, null, 2), "README.md": "# Made up\n", "src/index.ts": "export {};\n", ...files });
+  try {
+    const result = runConformanceGate({ packageDir: dir, sdkRoot: REPO_ROOT });
+    expect(result.infra).toBe(false);
+    return [...result.blocking, ...result.known, ...result.advisory].filter((f) => f.rule.startsWith("roles."));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+describe("rule: only an artifact declares a display (cinatra.artifact.ui)", () => {
+  it.each(KINDS.filter((k) => k !== "artifact"))("a %s that declares cinatra.artifact.ui fails", (kind) => {
+    const hits = roleFindings(pkgOf(kind, { artifact: { ui: { renderers: {} } } }));
+    expect(hits.map((f) => [f.rule, f.file])).toEqual([[ROLE_RULES.artifactDisplay, "package.json"]]);
+  });
+  it("an artifact that declares cinatra.artifact.ui is not a role finding", () => {
+    expect(artifactDisplayFindings(pkgOf("artifact", { artifact: { ui: {} } }))).toEqual([]);
+  });
+  it("absent or null declares nothing", () => {
+    expect(artifactDisplayFindings(pkgOf("agent"))).toEqual([]);
+    expect(artifactDisplayFindings(pkgOf("agent", { artifact: null }))).toEqual([]);
+  });
+  it("a block without ui is the claim rule's item, not this one", () => {
+    expect(artifactDisplayFindings(pkgOf("agent", { artifact: { accepts: {} } }))).toEqual([]);
+  });
+  it("a cinatra.artifact that is not an object never passes", () => {
+    const f = artifactDisplayFindings(pkgOf("skill", { artifact: "x" }));
+    expect(f.map((x) => x.rule)).toEqual([ROLE_RULES.artifactDisplay]);
+    expect(f[0].detail).toMatch(/not an object/);
+  });
+});
+
+describe("rule: only an artifact declares a type claim (cinatra.artifact without ui)", () => {
+  it.each(KINDS.filter((k) => k !== "artifact"))("a %s that declares cinatra.artifact fails", (kind) => {
+    const hits = roleFindings(pkgOf(kind, { artifact: { accepts: { file: { mimeTypes: ["text/plain"] } } } }));
+    expect(hits.map((f) => [f.rule, f.file])).toEqual([[ROLE_RULES.artifactClaim, "package.json"]]);
+  });
+  it("an empty block counts", () => {
+    expect(artifactClaimFindings(pkgOf("connector", { artifact: {} })).map((f) => f.rule)).toEqual([ROLE_RULES.artifactClaim]);
+  });
+  it("an artifact that declares a type claim passes", () => {
+    expect(artifactClaimFindings(pkgOf("artifact", { artifact: { accepts: {} } }))).toEqual([]);
+  });
+  it("a block with ui is the display rule's item, not this one", () => {
+    expect(artifactClaimFindings(pkgOf("agent", { artifact: { ui: {} } }))).toEqual([]);
+  });
+});
+
+describe("rule: only an artifact declares a dashboard contribution", () => {
+  it.each(KINDS.filter((k) => k !== "artifact"))("a %s that declares cinatra.dashboardContribution fails", (kind) => {
+    const hits = roleFindings(pkgOf(kind, { dashboardContribution: { portlets: [] } }));
+    expect(hits.map((f) => [f.rule, f.file])).toEqual([[ROLE_RULES.dashboardContribution, "package.json"]]);
+  });
+  it("an artifact that declares one passes; absent or null declares nothing", () => {
+    expect(dashboardContributionFindings(pkgOf("artifact", { dashboardContribution: {} }))).toEqual([]);
+    expect(dashboardContributionFindings(pkgOf("agent"))).toEqual([]);
+    expect(dashboardContributionFindings(pkgOf("agent", { dashboardContribution: null }))).toEqual([]);
+  });
+  it("a value that is not an object never passes", () => {
+    const f = dashboardContributionFindings(pkgOf("workflow", { dashboardContribution: [] }));
+    expect(f.map((x) => x.rule)).toEqual([ROLE_RULES.dashboardContribution]);
+    expect(f[0].detail).toMatch(/not an object/);
+  });
+});
+
+describe("rule: only a connector declares a setup surface (cinatra.uiSurface)", () => {
+  it.each(KINDS.filter((k) => k !== "connector").flatMap((k) => [[k, "schema-config"], [k, "bundled-react"]]))(
+    "a %s that declares uiSurface %s fails",
+    (kind, surface) => {
+      const hits = roleFindings(pkgOf(kind, { uiSurface: surface }));
+      expect(hits.map((f) => [f.rule, f.file])).toEqual([[ROLE_RULES.setupSurface, "package.json"]]);
+    },
+  );
+  it("a connector that declares a setup surface passes; absent or null declares nothing", () => {
+    expect(setupSurfaceFindings(pkgOf("connector", { uiSurface: "bundled-react" }))).toEqual([]);
+    expect(setupSurfaceFindings(pkgOf("agent"))).toEqual([]);
+    expect(setupSurfaceFindings(pkgOf("agent", { uiSurface: null }))).toEqual([]);
+  });
+  it("another value never passes", () => {
+    const f = setupSurfaceFindings(pkgOf("agent", { uiSurface: "other" }));
+    expect(f.map((x) => x.rule)).toEqual([ROLE_RULES.setupSurface]);
+  });
+});
+
+describe("rule: only a connector ships setup page files", () => {
+  const page = "export default function P() { return null; }\n";
+  it.each(KINDS.filter((k) => k !== "connector"))("a %s that publishes src/setup-page.tsx fails", (kind) => {
+    const hits = roleFindings(pkgOf(kind), { "src/setup-page.tsx": page });
+    expect(hits.map((f) => [f.rule, f.file])).toEqual([[ROLE_RULES.setupPageFiles, "src/setup-page.tsx"]]);
+  });
+  it("each exact path counts, and a directory of that name counts", () => {
+    const f = setupPageFileFindings(pkgOf("agent"), ["src/settings-page.tsx", "src/skills-settings-page.tsx/index.ts", "src/other.tsx"]);
+    expect(f.map((x) => x.file)).toEqual(["src/settings-page.tsx", "src/skills-settings-page.tsx"]);
+  });
+  it("a connector that ships them passes", () => {
+    expect(setupPageFileFindings(pkgOf("connector"), ["src/setup-page.tsx", "src/settings-page.tsx"])).toEqual([]);
+  });
+  it("a page file outside the published files is not read", () => {
+    const hits = roleFindings(pkgOf("agent", {}, { files: ["cinatra"] }), { "src/setup-page.tsx": page });
+    expect(hits).toEqual([]);
+  });
+  it("a symlink at the exact path is not read by this stage", () => {
+    const dir = writeFixture({ "package.json": JSON.stringify(pkgOf("agent")), "src/real.tsx": page });
+    symlinkSync(join(dir, "src/real.tsx"), join(dir, "src/setup-page.tsx"));
+    try {
+      const r = runConformanceGate({ packageDir: dir, sdkRoot: REPO_ROOT });
+      expect(r.blocking.filter((f) => f.rule === ROLE_RULES.setupPageFiles)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("rule: only a connector has setup page exports", () => {
+  it.each(KINDS.filter((k) => k !== "connector"))("a %s that exports ./setup-page fails", (kind) => {
+    const hits = roleFindings(pkgOf(kind, {}, { exports: { ".": "./src/index.ts", "./setup-page": "./src/index.ts" } }));
+    expect(hits.map((f) => [f.rule, f.file])).toEqual([[ROLE_RULES.setupPageExports, "package.json"]]);
+    expect(hits[0].detail).toContain('exports["./setup-page"]');
+  });
+  it("both subpaths count, whatever their value", () => {
+    const f = setupPageExportFindings(pkgOf("agent", {}, { exports: { "./settings-page": null, "./setup-page": { import: "./x.js" } } }));
+    expect(f.map((x) => x.detail.match(/exports\["[^"]+"\]/)[0])).toEqual(['exports["./settings-page"]', 'exports["./setup-page"]']);
+  });
+  it("a connector passes; absent, a string, an empty object or conditions only declare nothing", () => {
+    expect(setupPageExportFindings(pkgOf("connector", {}, { exports: { "./setup-page": "./a.js" } }))).toEqual([]);
+    expect(setupPageExportFindings(pkgOf("agent"))).toEqual([]);
+    expect(setupPageExportFindings(pkgOf("agent", {}, { exports: "./src/index.ts" }))).toEqual([]);
+    expect(setupPageExportFindings(pkgOf("agent", {}, { exports: {} }))).toEqual([]);
+    expect(setupPageExportFindings(pkgOf("agent", {}, { exports: { import: "./a.js", default: "./a.js" } }))).toEqual([]);
+    expect(setupPageExportFindings(pkgOf("agent", {}, { exports: { "./register": "./r.js", "./mcp-module": "./m.js" } }))).toEqual([]);
+  });
+  it.each([
+    ["an array", ["./a.js"]],
+    ["null", null],
+    ["mixed subpath and condition keys", { ".": "./a.js", import: "./a.js" }],
+    ["a pattern that could match", { "./setup-*": "./x/*.js" }],
+    ["a pattern with two stars", { "./*/*": "./x/*.js" }],
+    ["a folder mapping that could match", { "./": "./src/" }],
+  ])("a form not read yet (%s) never passes", (_l, exportsValue) => {
+    const f = setupPageExportFindings(pkgOf("skill", {}, { exports: exportsValue }));
+    expect(f.map((x) => x.rule)).toEqual([ROLE_RULES.setupPageExports]);
+    expect(f[0].detail).toMatch(/form not read yet/);
+  });
+  it("a pattern that cannot match is no item", () => {
+    expect(setupPageExportFindings(pkgOf("agent", {}, { exports: { "./lib/*": "./src/lib/*.js" } }))).toEqual([]);
+  });
+});
+
+describe("the role rules hold for any name", () => {
+  it("the right kind of package passes all six whatever its name", () => {
+    const art = pkgOf("artifact", { artifact: { ui: {}, accepts: {} }, dashboardContribution: {} });
+    art.name = "zz-any-scope-or-none";
+    expect(roleFindings(art)).toEqual([]);
+    const con = pkgOf("connector", { uiSurface: "schema-config" }, { exports: { "./setup-page": "./src/setup-page.tsx" } });
+    con.name = "@another-org/whatever";
+    expect(roleFindings(con, { "src/setup-page.tsx": "export {};\n" })).toEqual([]);
+  });
+});

@@ -2164,6 +2164,59 @@ describe("cinatra#3867 — the import rule admits exactly the host-served primit
   });
 });
 
+describe("cinatra#3828 — the import rule admits exactly the host-served dashboard composition module", () => {
+  const DASHBOARD_MODULE = clientBundle.HOST_DASHBOARD_COMPOSITION_MODULE;
+  const viewImport = (spec) => `import { ReadOnlyComposedDashboard } from "${spec}";\nexport const V = ReadOnlyComposedDashboard;\n`;
+
+  it("derives the module from the SDK's declaration, from the reusable workflow's files alone", () => {
+    const sdkRoot = sdkRootFrom();
+    const rules = loadLiveRules(sdkRoot);
+    rmSync(sdkRoot, { recursive: true, force: true });
+    expect(typeof DASHBOARD_MODULE).toBe("string");
+    expect(rules.hostDashboardCompositionModule).toBe(DASHBOARD_MODULE);
+  });
+
+  it("an artifact that imports the exact specifier passes the import rule (workflow files alone)", () => {
+    const sdkRoot = sdkRootFrom();
+    const pkgDir = writeFixture({ ...cleanConnectorFiles(), "src/detail.tsx": viewImport(DASHBOARD_MODULE) });
+    const result = runConformanceGate({ packageDir: pkgDir, sdkRoot });
+    rmSync(sdkRoot, { recursive: true, force: true });
+    rmSync(pkgDir, { recursive: true, force: true });
+    expect(result.infra).toBe(false);
+    expect(result.blocking.filter((f) => f.rule.startsWith("imports."))).toEqual([]);
+  });
+
+  it("answers infra, never a silent pass, when the SDK declares no dashboard composition module", () => {
+    let removed = false;
+    const sdkRoot = sdkRootFrom((files) => {
+      const key = "packages/sdk-extensions/src/artifact-client-bundle.ts";
+      const without = files[key].replace(/export const HOST_DASHBOARD_COMPOSITION_MODULE\b[^;]*;/, "");
+      removed = without !== files[key];
+      return { ...files, [key]: without };
+    });
+    const pkgDir = writeFixture(cleanConnectorFiles());
+    const result = runConformanceGate({ packageDir: pkgDir, sdkRoot });
+    rmSync(sdkRoot, { recursive: true, force: true });
+    rmSync(pkgDir, { recursive: true, force: true });
+    expect(removed).toBe(true);
+    expect(result.infra).toBe(true);
+    expect(result.message).toContain("HOST_DASHBOARD_COMPOSITION_MODULE");
+  });
+
+  it.each([
+    ["the base package of the module", DASHBOARD_MODULE.split("/").slice(0, 2).join("/")],
+    ["another subpath of that package", `${DASHBOARD_MODULE.split("/").slice(0, 2).join("/")}/internal`],
+    ["a subpath below the module", `${DASHBOARD_MODULE}/extra`],
+    ["a name that begins with the module", `${DASHBOARD_MODULE}-extra`],
+  ])("%s still fails imports.non-sdk-first-party", (_label, spec) => {
+    const pkgDir = writeFixture({ ...cleanConnectorFiles(), "src/detail.tsx": viewImport(spec) });
+    const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+    rmSync(pkgDir, { recursive: true, force: true });
+    const hit = result.blocking.filter((f) => f.rule === "imports.non-sdk-first-party");
+    expect(hit.map((f) => f.file)).toEqual(["src/detail.tsx"]);
+  });
+});
+
 describe("cinatra#3867 — the private-repository rule matches whole repository names only", () => {
   const privateHits = (text) => {
     const pkgDir = writeFixture({ ...cleanConnectorFiles(), "src/notes.md": text });
