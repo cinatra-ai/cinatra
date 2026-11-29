@@ -5,6 +5,7 @@ import {
   invokePrimitive,
   type PrimitiveActorContext,
 } from "@cinatra-ai/mcp-client";
+import { deriveSkillRegistration } from "@cinatra-ai/skills";
 import { createSkillsPrimitiveHandlers } from "@cinatra-ai/skills/mcp-handlers";
 
 const ACTOR: PrimitiveActorContext = { actorType: "human", source: "ui" };
@@ -28,33 +29,43 @@ export async function fetchPersonalSkillsForAgent(agentId: string): Promise<Skil
 }
 
 /**
- * The registered skill id of `<slug>` in the package the step names.
+ * The skill id the catalog knows `<slug>` of the package the step names by.
  *
- * A registered skill id is `<full package name>:<slug>` (see
- * `deriveSkillRegistration`), so a package named by its full scoped name
- * (`@vendor/name`, or `vendor/name`, normalized with a leading `@` the same way
- * the derivation does) is used as it is, of ANY scope (cinatra#5061).
+ * There is ONE derivation of a registered skill id: `deriveSkillRegistration`
+ * in `@cinatra-ai/skills` (the same call registration makes). It decides the id
+ * from the package's manifest name and its directory name, so a few packages
+ * register under another id than their own name; this function calls it and
+ * keeps no rule of its own. Its two inputs come from the step's package
+ * reference: the full scoped package name (`@vendor/name`, or `vendor/name`)
+ * of ANY scope as it is, or a bare scope-less slug, the legacy spelling
+ * written before steps named a scope, which is read as a package of the first
+ * vendor scope ONLY as that fallback. The directory name is the last segment
+ * of the package name (the only directory `deriveSkillRegistration` treats
+ * specially is named exactly so).
  *
- * A bare package slug without a scope is the legacy spelling, written before
- * steps named a scope; it keeps the first-party scope ONLY as that fallback.
+ * `null` when registration refuses the package (a reserved namespace).
  */
-function stepSkillId(slug: string, packageSlug: string): string {
-  if (packageSlug.includes("/")) {
-    const packageName = packageSlug.startsWith("@") ? packageSlug : `@${packageSlug}`;
-    return `${packageName}:${slug}`;
+function stepSkillId(slug: string, packageSlug: string): string | null {
+  const fullName = packageSlug.includes("/") ? packageSlug : `@cinatra-ai/${packageSlug}`;
+  const packageName = fullName.startsWith("@") ? fullName : `@${fullName}`;
+  const pkgDirName = packageName.split("/").pop() ?? packageName;
+  try {
+    return deriveSkillRegistration(packageName, pkgDirName, slug).skillId;
+  } catch {
+    return null;
   }
-  return `@cinatra-ai/${packageSlug}:${slug}`;
 }
 
 /**
  * Fetches a step-specific system skill by slug + optional package.
- * Constructs the registered skill ID (`stepSkillId`) and calls
+ * Looks up the skill id registration derives (`stepSkillId`) and calls
  * skills_installed_get directly — this surfaces system/monorepo skills that
  * skills_installed_list omits due to catalog sync filtering.
  */
 export async function fetchSkillsBySlug(slug: string, packageSlug?: string): Promise<SkillItem[]> {
   if (!packageSlug) return [];
   const skillId = stepSkillId(slug, packageSlug);
+  if (!skillId) return [];
   try {
     const result = await callSkills<Record<string, unknown>>("skills_installed_get", { skillId });
     if (!result?.id) return [];
