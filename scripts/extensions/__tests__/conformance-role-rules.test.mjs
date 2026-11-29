@@ -216,3 +216,98 @@ describe("the role rules hold for any name", () => {
     expect(roleFindings(con, { "src/setup-page.tsx": "export {};\n" })).toEqual([]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// cinatra#3828, second step: an agent declares no host-run code in its manifest.
+// The rule reads package.json only: no file, no import statement.
+// ---------------------------------------------------------------------------
+
+const HOST_RUN_CODE = "roles.host-run-code-declared-in-agent";
+const hostRunHits = (pkg, files) => roleFindings(pkg, files).filter((f) => f.rule === HOST_RUN_CODE);
+const TOOL = { name: "made_up_tool", module: "./cinatra/tools/made-up.mjs" };
+
+describe("rule: an agent declares no host-run code in its manifest", () => {
+  it("an agent with a cinatra.tools entry fails", () => {
+    const hits = hostRunHits(pkgOf("agent", { tools: [TOOL, "not-an-object"] }));
+    expect(hits.map((f) => [f.rule, f.file])).toEqual([[HOST_RUN_CODE, "package.json"], [HOST_RUN_CODE, "package.json"]]);
+    expect(hits[0].detail).toContain('the tool "made_up_tool" (module "./cinatra/tools/made-up.mjs")');
+    expect(hits[1].detail).toContain("cinatra.tools[1]");
+  });
+  it("an agent whose cinatra.tools is an object fails", () => {
+    expect(hostRunHits(pkgOf("agent", { tools: { made_up_tool: TOOL } })).map((f) => f.file)).toEqual(["package.json"]);
+  });
+  // red-first-pin: an agent whose cinatra.tools is absent, null or empty passes
+  it("an agent whose cinatra.tools is absent, null or empty passes", () => {
+    expect(hostRunHits(pkgOf("agent"))).toEqual([]);
+    expect(hostRunHits(pkgOf("agent", { tools: null }))).toEqual([]);
+    expect(hostRunHits(pkgOf("agent", { tools: [] }))).toEqual([]);
+  });
+  it("an agent with a cinatra.serverEntry fails, whatever the value", () => {
+    for (const serverEntry of ["./src/register.ts", "./register", true, 0, {}, []]) {
+      const hits = hostRunHits(pkgOf("agent", { serverEntry }, { files: ["cinatra"] }));
+      expect(hits.map((f) => f.file)).toEqual(["package.json"]);
+      expect(hits[0].detail).toContain("cinatra.serverEntry");
+    }
+  });
+  // red-first-pin: an agent whose cinatra.serverEntry is null or an empty string passes
+  it("an agent whose cinatra.serverEntry is null or an empty string passes", () => {
+    expect(hostRunHits(pkgOf("agent", { serverEntry: null }))).toEqual([]);
+    expect(hostRunHits(pkgOf("agent", { serverEntry: "" }))).toEqual([]);
+  });
+  // red-first-pin: an agent without a tools entry and a server entry passes
+  it("an agent without a tools entry and a server entry passes", () => {
+    expect(hostRunHits(pkgOf("agent", {}, { files: ["cinatra"] }), { "cinatra/oas.json": "{}" })).toEqual([]);
+  });
+  // red-first-pin: an agent is judged by its manifest only: a program file it publishes is not read
+  it("an agent is judged by its manifest only: a program file it publishes is not read", () => {
+    expect(hostRunHits(pkgOf("agent"), { "src/made-up.ts": "export default () => 1;\n", "cinatra/tools/made-up.mjs": "export default () => 1;\n" })).toEqual([]);
+  });
+  it("an agent with a renderer component fails, and one entry without a component is not counted", () => {
+    const renderer = { id: "made-up-agent:review", kind: "made-up", component: { entry: "./src/renderers/review", propsApiVersion: 1 } };
+    const hits = hostRunHits(pkgOf("agent", { fieldRenderers: [renderer, { id: "made-up-agent:plain", kind: "made-up" }] }));
+    expect(hits.map((f) => f.file)).toEqual(["package.json"]);
+    expect(hits[0].detail).toContain('the renderer "made-up-agent:review"');
+  });
+  // red-first-pin: an agent whose cinatra.fieldRenderers has no component entry passes
+  it("an agent whose cinatra.fieldRenderers has no component entry passes", () => {
+    expect(hostRunHits(pkgOf("agent", { fieldRenderers: [{ id: "made-up-agent:plain", kind: "made-up" }] }))).toEqual([]);
+    expect(hostRunHits(pkgOf("agent", { fieldRenderers: [] }))).toEqual([]);
+    expect(hostRunHits(pkgOf("agent", { fieldRenderers: null }))).toEqual([]);
+  });
+  it("an agent whose cinatra.fieldRenderers is not an array fails", () => {
+    expect(hostRunHits(pkgOf("agent", { fieldRenderers: { made_up: {} } })).map((f) => f.file)).toEqual(["package.json"]);
+  });
+  it("an agent with cinatra.views fails", () => {
+    const hits = hostRunHits(pkgOf("agent", { views: { abiVersion: 1, entries: [{ viewType: "made_up", entry: "./src/views/made-up", propsApiVersion: 1 }] } }));
+    expect(hits.map((f) => f.file)).toEqual(["package.json"]);
+    expect(hits[0].detail).toContain("cinatra.views");
+  });
+  // red-first-pin: an agent whose cinatra.views is null passes
+  it("an agent whose cinatra.views is null passes", () => {
+    expect(hostRunHits(pkgOf("agent", { views: null }))).toEqual([]);
+  });
+  // red-first-pin: a connector with a server entry, a tools entry and a view passes: the rule concerns agents only
+  it("a connector with a server entry, a tools entry and a view passes: the rule concerns agents only", () => {
+    const con = pkgOf("connector", { serverEntry: "./register", tools: [TOOL], views: { abiVersion: 1, entries: [] } });
+    expect(hostRunHits(con)).toEqual([]);
+  });
+  // red-first-pin: a skill, an artifact and a workflow with a server entry and a tools entry pass
+  it("a skill, an artifact and a workflow with a server entry and a tools entry pass", () => {
+    for (const kind of ["skill", "artifact", "workflow"]) {
+      expect(hostRunHits(pkgOf(kind, { serverEntry: "./register", tools: [TOOL] }))).toEqual([]);
+    }
+  });
+  // red-first-pin: a package with no kind is not judged by this rule
+  it("a package with no kind is not judged by this rule", () => {
+    const pkg = pkgOf("agent", { serverEntry: "./register", tools: [TOOL] });
+    delete pkg.cinatra.kind;
+    expect(hostRunHits(pkg)).toEqual([]);
+    pkg.cinatra.kind = "Agent";
+    expect(hostRunHits(pkg)).toEqual([]);
+  });
+  it("the rule holds for any name", () => {
+    const pkg = pkgOf("agent", { tools: [TOOL] });
+    pkg.name = "zz-any-name-at-all";
+    expect(hostRunHits(pkg).map((f) => f.file)).toEqual(["package.json"]);
+  });
+});
