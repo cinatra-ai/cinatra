@@ -15,12 +15,14 @@ import {
   ALLOW_REL,
   RECORDED_REL,
   REPO_ROOT,
+  UNREADABLE_PREFIX,
   allowEntryFor,
   hostsInSource,
   hostsInText,
   listCoreSourceFiles,
   runCheck,
   scanDependencies,
+  urlsInText,
 } from "../core-outside-system-gate.mjs";
 import { envWithoutBase } from "./floor-base-fixture.mjs";
 
@@ -79,8 +81,57 @@ describe("reading hosts with the TypeScript parser", () => {
     expect(hostsInText("https://ünï.net/x https://a.ünï.net/")).toEqual(["xn--n-nga1b.net", "a.xn--n-nga1b.net"]);
   });
 
-  it("keeps the lower-cased text host for a candidate the URL parser rejects", () => {
-    expect(hostsInText("https://Odd.Net:99999/x")).toEqual(["odd.net"]);
+  it("RED: the parser, not a character class, decides where the host ends (underscore, trailing dot, escapes)", () => {
+    expect(hostsInText("https://my_host.example/x")).toEqual(["my_host.example"]);
+    expect(hostsInText("https://a1-b_2.example/x https://1_2.example")).toEqual(["a1-b_2.example", "1_2.example"]);
+    // a trailing dot is the same host as without it
+    expect(hostsInText("https://a.net./x https://b.net.")).toEqual(["a.net", "b.net"]);
+    // the parser decodes percent-escapes in the host, so an escaped spelling is the plain host
+    expect(hostsInText("https://a%5fb.net/ https://ex%61mple.net/ https://a%2eb.net/")).toEqual(["a_b.net", "example.net", "a.b.net"]);
+    // other characters the parser accepts in a host are kept, not cut
+    expect(hostsInText("https://a,b.net/x https://a!b.net/x https://*.wild.net/")).toEqual(["a,b.net", "a!b.net", "*.wild.net"]);
+    expect(hostsInText("https://[::1]:8080/x https://127.1/")).toEqual(["[::1]", "127.0.0.1"]);
+  });
+
+  it("the candidate ends at whitespace, a quote, < > a backslash, { } | ^, the next URL, or the end of the text", () => {
+    expect(hostsInText("https://a.net{x} https://b.net|y https://c.net^z https://d.net>e https://e.net\\f")).toEqual([
+      "a.net",
+      "b.net",
+      "c.net",
+      "d.net",
+      "e.net",
+    ]);
+    expect(hostsInText("https://a.net,https://b.net;http://c.net/x?u=https://d.net/y")).toEqual(["a.net", "b.net", "c.net", "d.net"]);
+    expect(urlsInText("https://a.net/p/../q?x=1#h")).toEqual([{ host: "a.net", path: "/q" }]);
+  });
+
+  it("RED: trailing sentence punctuation is cut, a bracket or parenthesis that belongs to the URL is kept", () => {
+    expect(hostsInText("(see https://a.net/x). Also https://b.net/y; and [https://c.net/z]! Or https://d.net?")).toEqual([
+      "a.net",
+      "b.net",
+      "c.net",
+      "d.net",
+    ]);
+    expect(urlsInText("https://en.net/wiki/X_(Y). https://[::1]/")).toEqual([
+      { host: "en.net", path: "/wiki/X_(Y)" },
+      { host: "[::1]", path: "/" },
+    ]);
+    expect(urlsInText("see https://a.net/x.")).toEqual([{ host: "a.net", path: "/x" }]);
+  });
+
+  it("RED: a candidate the parser rejects is its own finding, cut to 80 characters, never skipped or guessed", () => {
+    expect(hostsInText("https://Odd.Net:99999/x")).toEqual([`${UNREADABLE_PREFIX}https://Odd.Net:99999/x`]);
+    expect(hostsInText("https://a%2Fb.net/x")).toEqual([`${UNREADABLE_PREFIX}https://a%2Fb.net/x`]);
+    expect(hostsInText("https://a.net:x/y")).toEqual([`${UNREADABLE_PREFIX}https://a.net:x/y`]);
+    const long = `https://host.net:99999/${"p".repeat(200)}`;
+    expect(hostsInText(long)).toEqual([`${UNREADABLE_PREFIX}${long.slice(0, 80)}`]);
+    expect(hostsInSource("f.ts", 'const u = "https://odd.net:99999/x";')).toEqual([
+      { host: `${UNREADABLE_PREFIX}https://odd.net:99999/x`, path: "", line: 1 },
+    ]);
+  });
+
+  it("does not read a literal that ends after `://`, or holds only prose punctuation after it", () => {
+    expect(hostsInText('s.startsWith("https://") or e.g. https://... or "https://".')).toEqual([]);
   });
 
   it("reads string literals, templates, JSX attributes and JSX text, and not comments or regular expressions", () => {
@@ -99,6 +150,13 @@ describe("reading hosts with the TypeScript parser", () => {
   it("does not read a host that is built at run time or runs into a substitution", () => {
     const text = "const a = `https://${host}/x`; const b = `https://api.${region}.d.net`; const c = `https://e.net${path}`;";
     expect(hostsInSource("f.ts", text)).toEqual([]);
+  });
+
+  it("reads a host that is complete before a port substitution, and not one cut by a substitution", () => {
+    const text = "const a = `http://127.0.0.1:${port}/x`; const b = `https://l.net:${p}`; const c = `https://${h}:443/x`; const d = `https://e.net:80${p}`;";
+    expect(hostsInSource("f.ts", text).map((h) => h.host)).toEqual(["127.0.0.1", "l.net", "e.net"]);
+    // stated limit: a user part whose password is a substitution reads as the host `user`
+    expect(hostsInSource("f.ts", "const a = `https://user:${pw}@h.net/x`;").map((h) => h.host)).toEqual(["user"]);
   });
 
   it("leaves out tests, fixtures, generated trees and declaration files", () => {
@@ -137,6 +195,38 @@ describe("host rule", () => {
     expect(r.ok).toBe(false);
     expect(failText(r)).toContain("core names an outside host that is not on the allow list");
     expect(failText(r)).toContain("api.outside-system.net @ src/a.ts (line 1)");
+  });
+
+  it("RED: a host with an underscore is judged whole: allowed in full it passes, and its prefix alone does not admit it", () => {
+    const full = coreTree({ src: { "src/a.ts": 'export const u = "https://own_svc.net/api";' }, allowHosts: { "own_svc.net": "own" } });
+    const r = check(full);
+    expect(r.ok, failText(r)).toBe(true);
+    expect(r.counts).toMatchObject({ hostsRead: 1, hostsAllowed: 1 });
+    // only the prefix `own` is allowed: the host `own_evil.net` is not
+    const prefixOnly = coreTree({
+      src: { "src/a.ts": 'export const u = "https://own_evil.net/api"; export const v = "https://own/x";' },
+      allowHosts: { own: "own" },
+    });
+    const p = check(prefixOnly);
+    expect(p.ok).toBe(false);
+    expect(failText(p)).toContain("+ own_evil.net @ src/a.ts (line 1)");
+  });
+
+  it("RED: a URL the parser cannot read fails as its own finding, and passes only when its exact text is recorded", () => {
+    const src = { "src/a.ts": 'export const u = "https://odd.net:99999/x";' };
+    const r = check(coreTree({ src }));
+    expect(r.ok).toBe(false);
+    expect(failText(r)).toContain("core holds a URL that the parser cannot read");
+    expect(failText(r)).toContain(`+ ${UNREADABLE_PREFIX}https://odd.net:99999/x @ src/a.ts (line 1)`);
+    // an allow-list key cannot admit it
+    const allowed = check(coreTree({ src, allowHosts: { "odd.net": "own" } }));
+    expect(failText(allowed)).toContain("core holds a URL that the parser cannot read");
+    const recorded = coreTree({
+      src,
+      recordedHosts: [{ host: `${UNREADABLE_PREFIX}https://odd.net:99999/x`, file: "src/a.ts", count: 1, issue: "cinatra#5059" }],
+    });
+    const ok = check(recorded);
+    expect(ok.ok, failText(ok)).toBe(true);
   });
 
   it("a path-prefix key admits only URLs under that path on that host", () => {

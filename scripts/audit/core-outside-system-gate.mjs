@@ -36,12 +36,25 @@
 //   - Positions, read with the TypeScript parser: the text of every string literal (JSX
 //     attribute strings included), every template literal without a substitution, every
 //     literal span of a template with substitutions (head, middle, tail), and JSX text
-//     between tags. In that text every `http://`, `https://`, `ws://` or `wss://` URL is
-//     read (the scheme in any letter case) and parsed with the WHATWG `URL`; its host is
-//     taken as the parser gives it (lower case, an internationalised name in its ASCII
-//     form, user part and port removed, a trailing dot removed) together with its path.
-//     A candidate the parser rejects (a port above 65535) is still read, with its host as
-//     written in the text, lower-cased.
+//     between tags.
+//   - Reading a URL in that text. A regular expression finds only where a URL STARTS: one
+//     of `http://`, `https://`, `ws://`, `wss://` (the scheme in any letter case). The
+//     candidate runs from there to the first whitespace, quote (`"`, `'`, backtick), `<`,
+//     `>`, backslash, `{`, `}`, `|` or `^`, to the next URL start, or to the end of the
+//     literal span; trailing sentence punctuation (`.`, `,`, `;`, `:`, `!`, `?`, and `)` or
+//     `]` that has no opener in the candidate) is cut. Scheme, host and path come ONLY from
+//     the WHATWG `URL` parser: the host is `url.hostname` (lower case, an internationalised
+//     name in its ASCII form, percent-escapes in the host decoded, user part and port
+//     removed, a trailing dot removed) and the path is `url.pathname`. No character class
+//     decides where a host ends.
+//   - A candidate the parser rejects (a port above 65535, `%2F` in the host, a space) is
+//     never skipped and never guessed: it is its own finding, "a URL the parser cannot
+//     read: <the candidate, cut to 80 characters>", and fails unless that exact text is
+//     recorded for its file. A candidate with nothing after `://` (`"https://"` a prefix,
+//     `https://...` in prose, `https://<host>`, `https://{tenant}.x`) names no host and is
+//     not reported. In a template head or middle, a candidate that reaches the end of the
+//     span inside its authority is cut by the substitution and is not read, except a host
+//     that is complete before a port (`http://127.0.0.1:${port}`).
 //   - A URL is allowed when its host is an allow-list key, or when host + path starts with
 //     a path-prefix key (`key` itself or `key/...`, compared in lower case). The path is
 //     the one the `URL` parser returns (`.`, `..` and `%2e` segments resolved), and the
@@ -69,10 +82,15 @@
 // WHAT THE CHECK DOES NOT READ (stated limits, not gaps):
 //   - a host built at run time from variables, configuration or environment values
 //     (`https://${host}/x`), and a host that runs into a substitution
-//     (`https://api.${region}.x`, `https://svc.example${path}`): not read;
+//     (`https://api.${region}.x`, `https://svc.example${path}`): not read. A user part
+//     whose password is a substitution (`https://user:${pw}@host`) is read as the host
+//     `user`;
 //   - a URL without one of the four schemes (`//host/x`, `ftp://`, `mailto:`), a bare host
 //     name without a scheme, and a placeholder that starts the host (`https://<host>`,
 //     `https://{tenant}.x`): no host is taken from it;
+//   - a host the parser normalises to another name (`127.1` is `127.0.0.1`, `0x7f.1`, a
+//     full-width letter, a soft hyphen): the check judges the normalised name, which is
+//     the one `fetch` connects to, so an allow-list key is written in that form;
 //   - comments, regular expression literals, and number or identifier positions;
 //   - files outside `src/` and `packages/<name>/src/` (scripts/, config/, docker/, root
 //     files, `packages/<name>/` outside `src/`), JSON and other data files, and a
@@ -105,13 +123,20 @@ export const GATE_REL = "scripts/audit/core-outside-system-gate.mjs";
 /** The URL schemes whose host is read. */
 export const URL_SCHEMES = ["http", "https", "ws", "wss"];
 
-// scheme://[user[:pass]@]host[:port][/path] — found without regard to case, as
-// `fetch` accepts `HTTPS://`. The host is the run of host characters (letters and
-// digits of any script, so an internationalised label too; or a bracketed IPv6
-// address) after the authority's optional user part; the path runs to the first
-// space, quote, `?` or `#`. The candidate is then parsed with the WHATWG `URL`.
-const URL_RE =
-  /\b(?:https?|wss?):\/\/(?:[^\s/?#@"'`<>]*@)?(?<host>\[[0-9A-Fa-f:.]+\]|[\p{L}\p{N}\p{M}.-]*)(?<port>:[0-9]*)?(?<path>\/[^\s?#"'`<>]*)?/giu;
+// The regex decides only where a URL STARTS: one of the four schemes, in any letter
+// case, then `://`. It decides nothing about the host: no character class says where
+// the host ends. The candidate runs from the start to the first character that cannot
+// be part of a URL in source text (see CANDIDATE_END_RE), the next URL start, or the
+// end of the literal span; the WHATWG `URL` parser then gives scheme, host and path.
+const URL_START_RE = /\b(?:https?|wss?):\/\//giu;
+// whitespace, a quote (`"`, `'`, a backtick), `<`, `>`, a backslash, `{`, `}`, `|`, `^`
+const CANDIDATE_END_RE = /[\s"'`<>\\{}|^]/u;
+// Prose punctuation that ends a sentence, not a URL (`)` and `]` only when unmatched).
+const TRAILING_PROSE = ".,;:!?";
+
+/** The prefix of a finding for a candidate that the URL parser rejects. */
+export const UNREADABLE_PREFIX = "a URL the parser cannot read: ";
+export const isUnreadable = (host) => host.startsWith(UNREADABLE_PREFIX);
 
 const rel = (repoRoot, abs) => relative(repoRoot, abs).split(sep).join("/");
 
@@ -141,31 +166,72 @@ function scriptKindOf(file) {
 }
 
 /**
- * The URLs in one literal text: `{ host, path }[]` (host as the WHATWG `URL`
- * parser gives it: lower case, an internationalised name in its ASCII form,
- * without user part, port and trailing dot; path as written, `""` when there is
- * none). A candidate the parser rejects (for example a port above 65535) keeps
- * its host as written in the text, lower-cased: it is still read, never skipped.
- * `endsAtSubstitution`: the text is followed by a `${` (a template head or
- * middle), so a host that reaches the end of the text is cut by the substitution
- * and is not read.
+ * The candidates in one literal text: `{ candidate, raw, schemeLen, atEnd }[]`
+ * (`raw` is the candidate before the trailing punctuation is cut). A candidate starts
+ * at a scheme and `://` and ends at the first character of CANDIDATE_END_RE, at the next
+ * URL start (a URL holds no other URL start before its query; the next one is read on
+ * its own), or at the end of the text (`atEnd`). Trailing sentence punctuation is cut.
+ */
+export function candidatesInText(text) {
+  const starts = [...text.matchAll(URL_START_RE)].map((m) => ({ index: m.index, len: m[0].length }));
+  const out = [];
+  starts.forEach(({ index, len }, i) => {
+    let end = text.length;
+    const stop = text.slice(index + len).search(CANDIDATE_END_RE);
+    if (stop >= 0) end = index + len + stop;
+    const next = starts[i + 1];
+    if (next && next.index < end) end = next.index;
+    const raw = text.slice(index, end);
+    let candidate = raw;
+    for (;;) {
+      const last = candidate.at(-1);
+      const count = (c) => candidate.split(c).length - 1;
+      if (TRAILING_PROSE.includes(last) || (last === ")" && count(")") > count("(")) || (last === "]" && count("]") > count("["))) {
+        candidate = candidate.slice(0, -1);
+      } else break;
+    }
+    out.push({ candidate, raw, schemeLen: len, atEnd: end === text.length });
+  });
+  return out;
+}
+
+/**
+ * The URLs in one literal text: `{ host, path }[]`. Scheme, host and path come only
+ * from the WHATWG `URL` parser (`url.hostname`, `url.pathname`): the host is lower
+ * case, in its ASCII form, percent-escapes decoded, without user part and port; a
+ * trailing dot is removed (`a.net.` is `a.net`). A candidate the parser rejects is
+ * never skipped and never guessed: it is one finding, `{ host: UNREADABLE_PREFIX +
+ * the candidate cut to 80 characters, path: "" }`.
+ * Not a URL read: a candidate with nothing after `://` (a host built at run time, a
+ * placeholder such as `https://<host>`), and, with `endsAtSubstitution` (the text is
+ * followed by a `${`), a candidate that reaches the end of the text inside its
+ * authority (`https://api.`, `https://e.net`), where the substitution may continue the
+ * host. `https://h.net:` + a substitution (a port) and any text with a `/`, `?` or `#`
+ * after the host are read.
  */
 export function urlsInText(text, { endsAtSubstitution = false } = {}) {
   const out = [];
-  for (const m of text.matchAll(URL_RE)) {
-    const { host: rawHost, port = "", path = "" } = m.groups;
-    if (endsAtSubstitution && port === "" && path === "" && m.index + m[0].length === text.length) continue;
-    if (rawHost === "" || rawHost.startsWith("-") || rawHost.startsWith(".")) continue;
-    let host = rawHost.toLowerCase();
-    try {
-      const url = new URL(m[0]);
-      if (URL_SCHEMES.includes(url.protocol.slice(0, -1)) && url.hostname !== "") host = url.hostname;
-    } catch {
-      // rejected by the URL parser: keep the host as written
+  for (const { candidate, raw, schemeLen, atEnd } of candidatesInText(text)) {
+    const afterScheme = candidate.slice(schemeLen);
+    if (afterScheme === "") continue;
+    const authority = raw.slice(schemeLen);
+    if (endsAtSubstitution && atEnd && !/[/?#]/.test(authority)) {
+      // the authority is cut by the substitution: the host is complete only when the
+      // text ends in a port that is being written (`host:`, `host:80`)
+      const hostPart = authority.slice(authority.lastIndexOf("@") + 1);
+      if (!/^(?:\[[^\]]*\]|[^:]+):[0-9]*$/.test(hostPart)) continue;
     }
-    host = host.replace(/\.+$/, "");
+    let url;
+    try {
+      url = new URL(candidate);
+    } catch {
+      out.push({ host: `${UNREADABLE_PREFIX}${candidate.slice(0, 80)}`, path: "" });
+      continue;
+    }
+    if (!URL_SCHEMES.includes(url.protocol.slice(0, -1))) continue;
+    const host = url.hostname.replace(/\.+$/, "");
     if (host === "") continue;
-    out.push({ host, path });
+    out.push({ host, path: url.pathname });
   }
   return out;
 }
@@ -321,7 +387,7 @@ export function allowEntryFor(allowHosts, host, path) {
 
 /**
  * Judge a scan against the two lists. Returns
- * `{ newHosts, changedHosts, goneHosts, newDeps, goneDeps, unusedHostAllow, unusedDepAllow, counts }`
+ * `{ newHosts, newUnreadable, changedHosts, goneHosts, newDeps, goneDeps, unusedHostAllow, unusedDepAllow, counts }`
  * (string lines).
  */
 export function judge({ hosts, dependencies, allow, recorded }) {
@@ -333,7 +399,7 @@ export function judge({ hosts, dependencies, allow, recorded }) {
   const usedAllow = new Set();
   let allowedHosts = 0;
   for (const h of hosts) {
-    const entry = allowEntryFor(allowHosts, h.host, h.path ?? "");
+    const entry = isUnreadable(h.host) ? null : allowEntryFor(allowHosts, h.host, h.path ?? "");
     if (entry !== null) {
       usedAllow.add(entry);
       allowedHosts += 1;
@@ -346,11 +412,12 @@ export function judge({ hosts, dependencies, allow, recorded }) {
     live.set(k, cur);
   }
   const newHosts = [];
+  const newUnreadable = [];
   const changedHosts = [];
   let recordedHosts = 0;
   for (const [k, { count, lines }] of [...live].sort(([a], [b]) => a.localeCompare(b))) {
     if (!Object.hasOwn(rec.hosts, k)) {
-      newHosts.push(`${k} (line ${lines.join(", ")})`);
+      (isUnreadable(k) ? newUnreadable : newHosts).push(`${k} (line ${lines.join(", ")})`);
       continue;
     }
     recordedHosts += count;
@@ -390,6 +457,7 @@ export function judge({ hosts, dependencies, allow, recorded }) {
 
   return {
     newHosts,
+    newUnreadable,
     changedHosts,
     goneHosts,
     newDeps,
@@ -491,6 +559,12 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
     "core names an outside host that is not on the allow list (talking to an outside system is connector work; " +
       `a host of core's own goes on ${ALLOW_REL} with its reason category)`,
     verdict.newHosts,
+    "+",
+  );
+  fail(
+    "core holds a URL that the parser cannot read (fix the text; or, if it is no URL, record the exact text " +
+      `with its issue in ${RECORDED_REL})`,
+    verdict.newUnreadable,
     "+",
   );
   fail(`a recorded host's count changed (write the new count in ${RECORDED_REL}; it only goes down)`, verdict.changedHosts, "~");

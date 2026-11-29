@@ -43,12 +43,27 @@ once. Each record names the issue that removes it. The record can only shrink.
   - every literal span of a template with substitutions (head, middle and tail);
   - JSX text between tags.
 
-  In that text, the check reads every `http://`, `https://`, `ws://` or `wss://` URL, with
-  the scheme in any letter case (`HTTPS://`). It parses the URL with the WHATWG `URL` and
-  takes the host the parser gives (lower case; an internationalised name in its ASCII
-  form), without the user part, the port and a trailing dot. It also takes the path. A
-  candidate that the parser rejects (for example a port above 65535) is still read: its
-  host is the text host in lower case.
+  A regular expression finds only where a URL starts: `http://`, `https://`, `ws://` or
+  `wss://`, with the scheme in any letter case (`HTTPS://`). No character class decides
+  where the host ends. The candidate runs from the start to the first whitespace, quote
+  (`"`, `'`, backtick), `<`, `>`, backslash, `{`, `}`, `|` or `^`, to the next URL start, or
+  to the end of the literal span. Trailing sentence punctuation (`.`, `,`, `;`, `:`, `!`,
+  `?`, and `)` or `]` that has no opener in the candidate) is cut, as a URL in prose ends
+  there. Scheme, host and path then come only from the WHATWG `URL` parser: the host is
+  `url.hostname` (lower case; an internationalised name in its ASCII form; percent-escapes
+  in the host decoded, so `a%5fb.net` is `a_b.net`), without the user part, the port and a
+  trailing dot. The path is `url.pathname`.
+- **A candidate the parser rejects** (a port above 65535, `%2F` in the host, a space in
+  the authority) is never skipped and never guessed. It is its own finding, "a URL the
+  parser cannot read: <the candidate, cut to 80 characters>", and fails unless that exact
+  text is recorded for its file in `core-outside-system-gate.recorded.json`. The real tree
+  holds no such candidate today.
+- **No host named.** A candidate with nothing after `://` is not reported: `"https://"` as a
+  prefix, `https://...` in prose, `https://<host>` and `https://{tenant}.x` (the placeholder
+  ends the candidate). In a template head or middle, a candidate that reaches the end of
+  the span inside its authority is cut by the substitution and is not read
+  (`https://api.${region}.x`). A host that is complete before a port is read
+  (`http://127.0.0.1:${port}`).
 - **Judgment.**
   - A URL is allowed when its host is an allow-list key. It is also allowed when host plus
     path is a path-prefix key, or starts with that key followed by `/`, so the prefix ends
@@ -97,7 +112,11 @@ request that needs it, and the reviewer sees it there.
 - A host built at run time from variables, configuration or environment values
   (`https://${host}/x`).
 - A host that runs into a substitution (`https://api.${region}.x`,
-  `https://svc.example${path}`).
+  `https://svc.example${path}`). A user part whose password is a substitution
+  (`https://user:${pw}@host`) is read as the host `user`.
+- A host that the parser writes in another form (`127.1` is `127.0.0.1`, `0x7f.1`, a
+  full-width letter, a soft hyphen). The check judges the form the parser gives, which is the
+  one `fetch` connects to, so an allow-list key uses that form.
 - A URL without one of the four schemes (`//host/x`, `ftp://`, `mailto:`), and a bare host
   name without a scheme.
 - A placeholder at the start of the host (`https://<host>`, `https://{tenant}.x`).
