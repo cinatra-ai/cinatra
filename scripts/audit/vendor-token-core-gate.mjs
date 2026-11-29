@@ -370,6 +370,58 @@
 // above; that is deliberate evasion, not an ordinary change, and does not
 // block.
 //
+// THE SDK'S PARAMETER OBJECT MEMBER NAMES (cinatra#4875, stage 9, class
+// `sdk-parameter-member-with-extension-word`). A pack spells the members of
+// the options object it passes to an SDK method (`export interface A {
+// find(opts: { vendorKey: string }): R }`). For every member stage 3 reads (an
+// exported interface or class) and every member stage 4 reads (an exported
+// alias that is directly an object type literal), same entries, same program,
+// same resolution, same node_modules exclusion, this stage reads the call
+// signature the member declares, in exactly two forms: a method signature
+// (interface, literal), and a property signature (interface, literal) or
+// property declaration (class) whose type node is directly a function type
+// `(…) => …` (the member's own `?` and `readonly` do not change the type
+// node). Class methods stay refused by stage 3. Of each signature every
+// PARAMETER whose type node is directly an object type literal is read, the
+// parameter an identifier or a destructuring pattern alike (`{ a }: { a: X }`
+// is the same position; a pattern without a type annotation has no type to
+// read); each declared signature of an overload set is read. The outer member
+// is named by its stage's own reader unchanged (stageSourceMembers, as stage
+// 7). The parameter literal is read by stage 4's reader with its defaults
+// (typeLiteralMemberNames: the same member and name forms, the same "member
+// form not read yet" scanner error naming `<export>.<member>(<parameter>)` and
+// the inner member, exit 2; a destructuring pattern is named `#<position>`; a
+// `unique symbol` key is refused). No opt-in is needed: every parameter
+// literal on main is in a form that reader reads. Only the inner member name
+// is split and matched. The key names the parameter by its 0-based POSITION,
+// not its name, so it stays when a parameter is renamed: today's findings are
+// recorded in the baseline's own section `sdkParameterMembers` (`<specifier>
+// :: <export>.<member>(#<position>).<inner> :: <word>`, a reason each), with
+// the same list logic as `sdkNames` (checkRecordedSection): new fails, stale
+// fails, no reason fails, shrink-only against VENDOR_TOKEN_BASE, never
+// removed, seeded once when the base baseline has no `sdkParameterMembers`
+// property. On main it reads 453 entry/export/member signatures (365 method
+// signatures from 299 source members, 88 function-typed properties from 67)
+// with 471 parameters; 115 entry/export/member/parameter literals (100 source
+// parameters; 113 of method signatures, 2 of function-typed properties; none
+// destructured) with 305 inner member names, of which 12 carry a border word
+// (11 source parameters, one reached through two entries); they are seeded
+// with their reasons.
+// Next stage (not read by stage 9; such a type passes untouched, it is no
+// error): return types in every form (a literal directly, 11 on main;
+// `Promise<{ ... }>`, 47; `Promise<Array<{ ... }>>`, 8; other return types
+// containing a literal, 17), a parameter whose type is an array, a union or
+// a generic containing a literal (4 on main, all generics; 0 arrays, 0
+// unions), a literal inside the parameter literal (10 inner members on main),
+// the parameter names themselves (471 on main), class methods (refused by
+// stage 3), the methods and function-typed properties of union and
+// intersection operand literals (stages 5 and 6 are no source; 1 on main),
+// and call signatures nested in a member's literal or function type.
+// Stated limit: a change that wants to evade this stage can write the
+// parameter type as a named type or in one of the shapes above; that is
+// deliberate evasion, not an ordinary change, and does not block. A parameter
+// moved to another position gives a new key (its old one goes stale).
+//
 // Usage:
 //   node scripts/audit/vendor-token-core-gate.mjs                  # --check (default)
 //   node scripts/audit/vendor-token-core-gate.mjs --write-baseline # ratchet the floor down
@@ -1577,6 +1629,100 @@ export function checkSdkArrayElementMembers(repoRoot = REPO_ROOT, { words, env =
   });
 }
 
+// ---------------------------------------------------------------------------
+// The SDK's parameter object member names (cinatra#4875, stage 9) — see THE
+// SDK'S PARAMETER OBJECT MEMBER NAMES above.
+// ---------------------------------------------------------------------------
+
+export const SDK_PARAMETER_MEMBER_CLASS = "sdk-parameter-member-with-extension-word";
+
+/**
+ * The call signature a stage 3 or stage 4 member declares, or null: a method
+ * signature (interface, literal) is its own signature; a property signature
+ * (interface, literal) or property declaration (class) whose type node is
+ * directly a function type `(…) => …` gives that function type. A class
+ * method is refused by stage 3 before this is reached; every other member or
+ * type gives null.
+ */
+function memberCallSignature(ts, member) {
+  if (ts.isMethodSignature(member)) return member;
+  if ((ts.isPropertySignature(member) || ts.isPropertyDeclaration(member)) && member.type && ts.isFunctionTypeNode(member.type)) {
+    return member.type;
+  }
+  return null;
+}
+
+/**
+ * The member names of the object type literals written DIRECTLY as the type of
+ * a PARAMETER of a call signature that a stage 3 or stage 4 member declares
+ * (memberCallSignature: a method signature, or a property whose type is
+ * directly a function type), that carry a border word:
+ * `{ "<entry specifier> :: <export>.<member>(#<position>).<inner>": [words] }`,
+ * the position 0-based, so the key stays when a parameter is renamed. A
+ * parameter whose type node is a TypeLiteral is read, an identifier or a
+ * destructuring pattern alike (its own `?` does not change the type node);
+ * each declared signature of an overload set is read, a key found in several
+ * is one finding. The outer member is named by its stage's own reader
+ * (stageSourceMembers); the parameter literal is read by typeLiteralMemberNames
+ * with stage 4's defaults, its error naming `<export>.<member>(<parameter>)`
+ * (the parameter by its name, a destructuring pattern by `#<position>`).
+ * Return types, a parameter whose type only contains a literal (an array, a
+ * union, a generic), a literal inside the parameter literal, parameter names
+ * and the members of union and intersection operand literals are not read. A
+ * declaration under node_modules is not read.
+ */
+export function scanSdkParameterMemberNames(repoRoot = REPO_ROOT, words = [], { packages = SDK_PACKAGE_DIRS } = {}) {
+  const wordSet = new Set(words);
+  const found = {};
+  walkSdkExports(repoRoot, packages, ({ ts, checker, specifier, sym, target }) => {
+    for (const decl of target.declarations) {
+      const source =
+        ts.isInterfaceDeclaration(decl) ||
+        ts.isClassDeclaration(decl) ||
+        (ts.isTypeAliasDeclaration(decl) && ts.isTypeLiteralNode(decl.type));
+      if (!source) continue;
+      if (decl.getSourceFile().fileName.includes("/node_modules/")) continue;
+      for (const { name, member } of stageSourceMembers(ts, checker, decl, specifier, sym.name)) {
+        const signature = memberCallSignature(ts, member);
+        if (!signature) continue;
+        signature.parameters.forEach((param, position) => {
+          if (!param.type || !ts.isTypeLiteralNode(param.type)) return;
+          const label = ts.isIdentifier(param.name) ? param.name.text : `#${position}`;
+          for (const inner of typeLiteralMemberNames(ts, checker, param.type, specifier, `${sym.name}.${name}(${label})`)) {
+            const hits = nameWordHits(inner, wordSet);
+            if (!hits.length) continue;
+            const key = `${specifier} :: ${sym.name}.${name}(#${position}).${inner}`;
+            found[key] = [...new Set([...(found[key] ?? []), ...hits])].sort();
+          }
+        });
+      }
+    }
+  });
+  return sortKeys(found);
+}
+
+/**
+ * Stage 9, class `sdk-parameter-member-with-extension-word`: the parameter
+ * literal member names (scanSdkParameterMemberNames) against the
+ * `sdkParameterMembers` section (`<specifier> ::
+ * <export>.<member>(#<position>).<inner> :: <word>`), with the same list logic
+ * as `sdkNames` (checkRecordedSection). Throws SdkNamesError /
+ * BorderWordsError on a scanner error.
+ */
+export function checkSdkParameterMembers(repoRoot = REPO_ROOT, { words, env = process.env, packages = SDK_PACKAGE_DIRS } = {}) {
+  const found = scanSdkParameterMemberNames(repoRoot, allBorderWords(repoRoot, words), { packages });
+  return checkRecordedSection(repoRoot, {
+    section: "sdkParameterMembers",
+    className: SDK_PARAMETER_MEMBER_CLASS,
+    found,
+    env,
+    what:
+      "a member of an object literal written as the parameter type of an SDK method a pack can import is named with a word an extension declares " +
+      "(name the member for what it does, or move the contract into the extension that owns the word; cinatra#4875)",
+    gone: "the parameter member is gone or no longer carries that border word",
+  });
+}
+
 function writeBaselineFile(occurrences) {
   const total = Object.values(occurrences).reduce((a, b) => a + b, 0);
   // The `sdkNames` and `sdkSubpaths` records (cinatra#4875) carry a reason per
@@ -1611,6 +1757,8 @@ function writeBaselineFile(occurrences) {
         ...(committed.sdkNestedMembers !== undefined ? { sdkNestedMembers: committed.sdkNestedMembers } : {}),
         ...(committed.sdkArrayElementMembersNote !== undefined ? { sdkArrayElementMembersNote: committed.sdkArrayElementMembersNote } : {}),
         ...(committed.sdkArrayElementMembers !== undefined ? { sdkArrayElementMembers: committed.sdkArrayElementMembers } : {}),
+        ...(committed.sdkParameterMembersNote !== undefined ? { sdkParameterMembersNote: committed.sdkParameterMembersNote } : {}),
+        ...(committed.sdkParameterMembers !== undefined ? { sdkParameterMembers: committed.sdkParameterMembers } : {}),
       },
       null,
       2,
@@ -1842,7 +1990,25 @@ function main() {
     console.error(`[vendor-token-core-gate] scanner error (${SDK_ARRAY_ELEMENT_MEMBER_CLASS}): ${why}`);
     process.exit(2);
   }
-  const sdkChecks = [sdk, subpaths, members, typeMembers, unionMembers, intersectionMembers, nestedMembers, arrayElementMembers];
+  let parameterMembers;
+  try {
+    parameterMembers = checkSdkParameterMembers(REPO_ROOT, { words: all });
+  } catch (err) {
+    const why = err instanceof SdkNamesError ? err.message : err?.stack ?? String(err);
+    console.error(`[vendor-token-core-gate] scanner error (${SDK_PARAMETER_MEMBER_CLASS}): ${why}`);
+    process.exit(2);
+  }
+  const sdkChecks = [
+    sdk,
+    subpaths,
+    members,
+    typeMembers,
+    unionMembers,
+    intersectionMembers,
+    nestedMembers,
+    arrayElementMembers,
+    parameterMembers,
+  ];
   if (sdkChecks.some((c) => !c.ok)) {
     sdkChecks.flatMap((c) => c.lines).forEach((l) => console.error(l));
     process.exit(1);
@@ -1855,8 +2021,9 @@ function main() {
       `${Object.keys(typeMembers.found).length} recorded ${SDK_TYPE_MEMBER_CLASS} name(s), ` +
       `${Object.keys(unionMembers.found).length} recorded ${SDK_UNION_MEMBER_CLASS} name(s), ` +
       `${Object.keys(intersectionMembers.found).length} recorded ${SDK_INTERSECTION_MEMBER_CLASS} name(s), ` +
-      `${Object.keys(nestedMembers.found).length} recorded ${SDK_NESTED_MEMBER_CLASS} name(s) and ` +
-      `${Object.keys(arrayElementMembers.found).length} recorded ${SDK_ARRAY_ELEMENT_MEMBER_CLASS} name(s) in ${SDK_PACKAGE_DIRS.join(", ")}; 0 new.`,
+      `${Object.keys(nestedMembers.found).length} recorded ${SDK_NESTED_MEMBER_CLASS} name(s), ` +
+      `${Object.keys(arrayElementMembers.found).length} recorded ${SDK_ARRAY_ELEMENT_MEMBER_CLASS} name(s) and ` +
+      `${Object.keys(parameterMembers.found).length} recorded ${SDK_PARAMETER_MEMBER_CLASS} name(s) in ${SDK_PACKAGE_DIRS.join(", ")}; 0 new.`,
   );
 
   console.log(
