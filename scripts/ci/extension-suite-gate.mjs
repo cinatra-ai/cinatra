@@ -85,40 +85,80 @@
 // extension-conformance-gate.yml's own zero-packages guard. A vacuous pass
 // here would recreate the hole silently.
 //
-// A SIXTH RULE, SEPARATE FROM THE FIVE: THE CONNECTOR CONFORMANCE CALLER
-// (cinatra#3828, leg 4 of the border between the application and its extensions).
-// A pinned pack of kind `connector` has, in a workflow file under
-// `.github/workflows/` AT ITS PINNED COMMIT, a job that uses the reusable
-// conformance workflow of this repository,
+// A SIXTH RULE, SEPARATE FROM THE FIVE: THE CONFORMANCE CALLER (cinatra#3828, property 5 of the
+// border between the application and its extensions, cinatra#5056).
+// EVERY discovered pack (each `extensions/<scope>/<directory>` with a `package.json`; in CI these
+// are exactly the pinned packs the clone-back checked out), of whatever kind its manifest declares
+// (the rule holds no list of kinds: a kind added later, or a pack without a kind, is judged the
+// same way), has, in a workflow file under `.github/workflows/` AT ITS PINNED COMMIT, a CALLER: a
+// job that uses the reusable conformance workflow of this repository,
 // `cinatra-ai/cinatra/.github/workflows/extension-conformance-gate-reusable.yml@<ref>`,
-// where `<ref>` is a full 40-character commit and the job's `with.ref` (the
-// input that workflow declares, `on.workflow_call.inputs.ref`) is that same
-// commit; and the workflow runs on `pull_request` and on `push` to the default
-// branch (`main`). What it reads, exactly:
-//   - the pack's `package.json` `cinatra.kind` (a pack is a connector when it is "connector");
+// where `<ref>` is a full 40-character commit and the job's `with.ref` (the input that workflow
+// declares, `on.workflow_call.inputs.ref`) is that same commit, in a workflow that runs on
+// `pull_request` and on `push` to the default branch (`main`), for EVERY pull request and EVERY
+// push: the workflow's `pull_request` trigger has no `paths` and no `paths-ignore` filter and no
+// `types` list that leaves out one of the default types (`opened`, `synchronize`, `reopened`); its
+// `push` trigger has no `paths` and no `paths-ignore` filter. A workflow with such a filter is not a
+// caller (GitHub skips it for other pull requests and pushes): the pack is `no-caller`, and the run's
+// report says which filter. The caller must also:
+//   - set `with.enforce` to the boolean `true` (the YAML value `true`; a string, an expression, an
+//     absent key and `false` are "not-enforcing" — the reusable workflow's own default is not
+//     relied on);
+//   - pin a commit of this repository whose committer date is not more than 30 days older than
+//     the committer date of this repository's HEAD commit (the checkout the gate runs in). The age
+//     is measured against HEAD, never against the clock, so a green result of one commit stays
+//     green on a re-run. The pinned commit's date is read from this repository's own git history
+//     (`git show -s --format=%ct <commit>`); when the checkout does not hold it (a checkout of one
+//     commit), it is fetched once, one commit deep, by its id, anonymously, from the remote
+//     `origin` (the anonymous fetch of scripts/audit/lib/floor-base-guard.mjs; FLOOR_BASE_FETCH=0
+//     switches it off). A pinned commit that is still not in the history is a FAILURE that names
+//     the commit and the reason: the pack is unreadable, never passes, and the list never excuses it.
+// THE MISSING PROPERTIES, one or more per pack: `no-caller` (no job of the form above), or for the
+// best caller of a pack (the one with the fewest missing properties) `not-enforcing` and/or
+// `pin-too-old`. A pack passes when one caller has none.
+// What it reads, exactly:
+//   - the pack's `package.json` `cinatra.kind`, only to count packs per kind in the report;
 //   - the regular files `.github/workflows/*.yml` and `*.yaml` (top level of that folder only) of
 //     the pack's own repository AT THE PINNED COMMIT, read from the git objects, not the working
 //     tree, and parsed with the `yaml` package (never matched as text);
 //   - in each file: `on:` as a string, a list or a map (event names, and for `pull_request` and
-//     `push` the `branches` and `branches-ignore` filters, and for `push` a `tags`-only filter),
-//     and each job's `uses:` and `with:`;
+//     `push` the `branches`, `branches-ignore`, `paths` and `paths-ignore` filters, for
+//     `pull_request` the `types` list, and for `push` a `tags`-only filter), and each job's
+//     `uses:`, `with.ref` and `with.enforce`;
 //   - a branch filter is read by `matchesBranchFilter` of scripts/ci/merge-readiness.mjs (`*`,
 //     `**`, a leading `**/` that may match no directory, `?`, `+`, `[...]` with letters, digits
 //     and ranges `0-9`, `a-z`, `A-Z`, `\`, and `!` in `branches`); a class holding any other
 //     character, a pattern GitHub refuses, an empty entry, or a `!` entry in `branches-ignore`
-//     counts as not covering the branch.
-// FAIL CLOSED: a pinned connector whose pinned commit is unknown, whose workflow files cannot be
-// listed or read, or whose files do not parse as a workflow mapping, is a SCANNER ERROR naming the
-// pack: it never passes, and the recorded list below never excuses it.
-// RECORDED LIST: the connectors that lack such a job today are named in
-// scripts/ci/connector-conformance-caller-baseline.json, compared with its copy on the base
-// branch (scripts/audit/lib/floor-base-guard.mjs): a finding that is not on the list fails, a
-// listed pack that now has the job is reported as stale (a notice: the dev-lock bump that
-// advances a pin must not be blocked by a bookkeeping edit), and the list only shrinks.
-// STATED LIMITS (the next stages, not findings of this rule): other extension kinds (agent,
-// skill, artifact, workflow); whether the pinned commit of the reusable workflow is recent;
-// whether the caller's job is a required check in the pack's repository; a job-level `if:`,
-// `needs`, matrix or `types:`/`paths` filter that stops the job in some runs.
+//     counts as not covering the branch;
+//   - this repository's git history: the committer dates of HEAD and of each pinned commit.
+// FAIL CLOSED: a pack whose pinned commit is unknown, whose workflow files cannot be listed or
+// read, whose files do not parse as a workflow mapping, or whose caller pins a commit that is not
+// in this repository's history, is a SCANNER ERROR naming the pack: it never passes, and the
+// recorded numbers never excuse it. A HEAD whose date cannot be read fails the rule.
+// RECORDED NUMBERS: core holds no list that names a pack. What is not fulfilled today is recorded
+// as ONE NUMBER per missing property (`no-caller`, `not-enforcing`, `pin-too-old`): how many pinned
+// packs lack it. They are in scripts/ci/extension-conformance-caller-baseline.json. The count over
+// the pinned packs must EQUAL its recorded number: a higher count fails (a new pack without a
+// caller, or a pack that lost one), a lower count fails with the message to lower the number (so the
+// numbers only go down and stay exact). The base guard (scripts/audit/lib/floor-base-guard.mjs)
+// compares the three numbers with the base: none may grow. The base is, in this order: the
+// pull request's base branch (or the revision named in EXTENSION_SUITE_GATE_BASE); on a `push`
+// event, the commit `before` of the event file the platform gives every job (GITHUB_EVENT_PATH),
+// i.e. the previous tip of the pushed branch, which this check fetches itself, one commit deep,
+// when the checkout does not hold it. A push fails CLOSED when the event file cannot be read or
+// parsed, when `before` is missing or is not a 40-hex commit id, or when that commit cannot be
+// resolved. The one pass with a stated line: `before` is all zeros (a new branch has no previous
+// tip). A run that is neither (a local run, a manual dispatch) names no base: it says in one line
+// that nothing was compared. The report that a run prints names the packs per property; the
+// committed data names none.
+// So a caller's pin that becomes older than 30 days as core's HEAD advances fails the next change
+// of core until the pack advances its caller and core advances the pack's pin; the numbers cannot take it.
+// LIMIT: with counts, a pull request that fixes one pack and breaks another in the same change passes.
+// STATED LIMITS (the next stages, not findings of this rule): whether the caller's job is a
+// required check in the pack's repository; a job-level `if:`, `needs` or matrix that stops the job in
+// some runs (the trigger-level `paths`, `paths-ignore` and `types` filters ARE read, see above); whether the pinned commit is on this repository's
+// default branch (any commit the remote serves by its id is dated); a workflow file outside the
+// top level of `.github/workflows/`.
 //
 // USAGE
 //   node scripts/ci/extension-suite-gate.mjs            # discover + run + judge
@@ -127,7 +167,7 @@
 //
 // `--list` is a HUMAN-ONLY inspection mode: it runs no suite and exits 0, which
 // is correct for a manifest and would be a bypass in CI. It prints the verdict
-// of the connector caller rule as information, and still exits 0. The workflow invokes
+// of the conformance caller rule as information, and still exits 0. The workflow invokes
 // this script with NO arguments (build-image.yml, `Extension suites — discovery
 // gate`), so the CI path can only be the judging one. Kept as a flag rather
 // than a second entrypoint because that is the shape the rest of scripts/ci
@@ -139,7 +179,15 @@ import process from "node:process";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
-import { compareFloorWithBase, newKeys, readFileAtBase } from "../audit/lib/floor-base-guard.mjs";
+import {
+  anonymousFetchArgs,
+  compareFloorWithBase,
+  FETCH_SWITCH_VAR,
+  raisedCounts,
+  readFileAtBase,
+  redactRemote,
+  remoteAddressHoldsUserPart,
+} from "../audit/lib/floor-base-guard.mjs";
 import { matchesBranchFilter } from "./merge-readiness.mjs";
 
 // ---------------------------------------------------------------------------
@@ -1043,24 +1091,31 @@ export function renderManifest({ packages, results, carveOuts = CARVE_OUTS }) {
 }
 
 // ---------------------------------------------------------------------------
-// The connector conformance caller (cinatra#3828, leg 4). What it reads, and
+// The conformance caller (cinatra#3828, property 5). What it reads, and
 // what it fails closed on, is in the header of this file.
 // ---------------------------------------------------------------------------
 
-/** The reusable workflow of this repository that a connector's job uses: `owner/repo/path`, the part before `@`. */
+/** The reusable workflow of this repository that a pack's caller job uses: `owner/repo/path`, the part before `@`. */
 export const CONFORMANCE_REUSABLE = "cinatra-ai/cinatra/.github/workflows/extension-conformance-gate-reusable.yml";
 
 /** The input of that workflow that names the commit of the checker: `on.workflow_call.inputs.ref` of the workflow file. */
 export const CONFORMANCE_INPUT = "ref";
 
-/** The default branch of every connector repository. */
-export const CONNECTOR_DEFAULT_BRANCH = "main";
+/** The input of that workflow that makes a finding fail the job: `on.workflow_call.inputs.enforce`, a boolean. */
+export const CONFORMANCE_ENFORCE_INPUT = "enforce";
 
-/** The recorded list of the connectors that lack the caller, repo-relative, as the base guard reads it at the base. */
-export const CONNECTOR_CALLER_LIST_FILE = "scripts/ci/connector-conformance-caller-baseline.json";
+/** The default branch of every pack repository. */
+export const CALLER_DEFAULT_BRANCH = "main";
+
+/** The recorded numbers of what the packs miss today (a count per property, no name), repo-relative, as the base guard reads it at the base. */
+export const CONFORMANCE_CALLER_LIST_FILE = "scripts/ci/extension-conformance-caller-baseline.json";
 
 /** The variable a workflow can name the base reference in; the base guard falls back to GITHUB_BASE_REF. */
-export const CONNECTOR_CALLER_BASE_VAR = "EXTENSION_SUITE_GATE_BASE";
+export const CALLER_BASE_VAR = "EXTENSION_SUITE_GATE_BASE";
+
+/** The platform's variables naming the event of the run and the file that holds its payload. */
+export const EVENT_NAME_VAR = "GITHUB_EVENT_NAME";
+export const EVENT_PATH_VAR = "GITHUB_EVENT_PATH";
 
 /** This script, repo-relative: its copy on the base tells whether the base holds this rule already. */
 export const GATE_FILE = "scripts/ci/extension-suite-gate.mjs";
@@ -1085,7 +1140,7 @@ const firstLine = (e) => String(e?.message ?? e).split(/\r?\n/)[0].slice(0, 160)
  * `branches-ignore`, both filters at once, a list that is not strings, or a config
  * that is not a map.
  */
-export function eventRunsOnBranch(event, config, branch = CONNECTOR_DEFAULT_BRANCH) {
+export function eventRunsOnBranch(event, config, branch = CALLER_DEFAULT_BRANCH) {
   if (config === null || config === undefined) return true;
   if (!isMap(config)) return false;
   const has = (k) => Object.prototype.hasOwnProperty.call(config, k);
@@ -1116,11 +1171,45 @@ export function eventsOf(on) {
   return null;
 }
 
-/** Does the workflow's `on:` run on pull requests and on pushes to the default branch? */
+/** The activity types a `pull_request` trigger runs for when it names no `types` list (GitHub's defaults). */
+export const PULL_REQUEST_DEFAULT_TYPES = Object.freeze(["opened", "synchronize", "reopened"]);
+
+/**
+ * The trigger-level filters of `on:` that make a workflow skip some pull requests or pushes, as
+ * readable phrases (`[]` when none): `paths` and `paths-ignore` on `pull_request` and on `push`, and a
+ * `pull_request` `types` list that leaves out one of the default types (opened, synchronize,
+ * reopened). The branch filters are not among them (eventRunsOnBranch reads those). A key that is
+ * present counts, whatever its value; a `types` that is not a string or a list of strings counts too.
+ */
+export function triggerFilters(on) {
+  const events = eventsOf(on);
+  if (events === null) return [];
+  const found = [];
+  for (const event of ["pull_request", "push"]) {
+    const config = events.get(event);
+    if (!isMap(config)) continue;
+    for (const key of ["paths", "paths-ignore"]) {
+      if (Object.prototype.hasOwnProperty.call(config, key)) found.push(`its ${event} trigger has a \`${key}\` filter`);
+    }
+    if (event === "pull_request" && Object.prototype.hasOwnProperty.call(config, "types")) {
+      const raw = config.types;
+      const list = typeof raw === "string" ? [raw] : Array.isArray(raw) && raw.every((x) => typeof x === "string") ? raw : null;
+      const left = list === null ? PULL_REQUEST_DEFAULT_TYPES : PULL_REQUEST_DEFAULT_TYPES.filter((t) => !list.includes(t));
+      if (left.length > 0) found.push(`its pull_request trigger has a \`types\` list that leaves out ${left.join(", ")}`);
+    }
+  }
+  return found;
+}
+
+/**
+ * Does the workflow's `on:` run for EVERY pull request and EVERY push to the default branch? Both
+ * events are named, the branch filters cover main (eventRunsOnBranch), and no trigger-level filter
+ * skips a run (triggerFilters).
+ */
 export function runsOnPullRequestsAndDefaultPushes(on) {
   const events = eventsOf(on);
   if (events === null) return false;
-  return ["pull_request", "push"].every((e) => events.has(e) && eventRunsOnBranch(e, events.get(e)));
+  return ["pull_request", "push"].every((e) => events.has(e) && eventRunsOnBranch(e, events.get(e))) && triggerFilters(on).length === 0;
 }
 
 /**
@@ -1196,28 +1285,64 @@ export function readWorkflowFilesAtPin({ pkgDir, sha, run = gitStrict }) {
   return { ok: true, files: files.sort((a, b) => (a.path < b.path ? -1 : 1)) };
 }
 
+/** The longest a caller's pinned commit of core may lag behind core's HEAD commit, in days (committer dates). */
+export const PIN_MAX_AGE_DAYS = 30;
+
+/** The properties a pack can miss, in the order they are reported. */
+export const CALLER_GAPS = Object.freeze(["no-caller", "not-enforcing", "pin-too-old"]);
+
+/** The pinned commit of core a caller job names (the part after `@`); null for a job that is not a caller. */
+export function callerPin(job) {
+  return callsConformanceGate(job) ? job.uses.slice(job.uses.lastIndexOf("@") + 1).toLowerCase() : null;
+}
+
+/** The ids of every job of a parsed workflow that is a caller, in a workflow that runs when it must. */
+export function conformanceCallerJobs(doc) {
+  if (!isMap(doc) || !isMap(doc.jobs) || !runsOnPullRequestsAndDefaultPushes(doc.on)) return [];
+  return Object.keys(doc.jobs).filter((id) => callsConformanceGate(doc.jobs[id]));
+}
+
 /**
- * The rule over the fleet. Each connector (`kind === "connector"`) carries
- * `workflowsAtPin`, the result of readWorkflowFilesAtPin. Returns
- * `missing: [{ id, sha }]`, the connectors that have no caller job, and
- * `unreadable: [{ id, sha, reason }]`, the connectors whose workflows could not
- * be read or parsed: a file that does not parse as YAML, or whose top level is
- * not a mapping, makes the pack unreadable even when another file holds a
- * caller. Both sorted by id. Other kinds are not read.
+ * The missing properties of ONE caller job: `not-enforcing` unless `with.enforce` is the boolean
+ * true; `pin-too-old` when its pinned commit's committer date is more than PIN_MAX_AGE_DAYS before
+ * `headTime` (seconds). `commitTime(sha)` returns `{ ok: true, time }` or `{ ok: false, reason }`;
+ * an unknown date is `{ error: reason }`, never a pass.
  */
-export function scanConnectorCallers(packages) {
-  const missing = [];
+export function callerGaps(job, { headTime, commitTime }) {
+  const pin = callerPin(job);
+  if (pin === null) return { gaps: ["no-caller"] };
+  const gaps = [];
+  if (!(isMap(job.with) && job.with[CONFORMANCE_ENFORCE_INPUT] === true)) gaps.push("not-enforcing");
+  const at = commitTime(pin);
+  if (!at || at.ok !== true || !Number.isFinite(at.time)) {
+    return { error: at?.reason ?? `the date of the pinned commit ${pin.slice(0, 12)} of core was not read`, pin };
+  }
+  const ageDays = (headTime - at.time) / 86_400;
+  if (ageDays > PIN_MAX_AGE_DAYS) gaps.push("pin-too-old");
+  return { gaps, pin, ageDays };
+}
+
+/**
+ * The rule over the packs. Each pack carries `workflowsAtPin`, the result of readWorkflowFilesAtPin.
+ * Returns `packs: [{ id, kind, sha, gaps, pin, ageDays }]` for every pack that could be judged (gaps
+ * empty when it passes) and `unreadable: [{ id, kind, sha, reason }]`: a pack whose workflows were
+ * not read, a file that does not parse as YAML or whose top level is not a mapping (even when
+ * another file holds a caller), or — when no caller of the pack passes — a caller whose pinned
+ * commit has no known date. Both sorted by id. Every pack is read, whatever its kind.
+ */
+export function scanConformanceCallers(packages, { headTime, commitTime }) {
+  const packs = [];
   const unreadable = [];
   for (const p of packages) {
-    if (p.kind !== "connector") continue;
-    const sha = p.sha ?? null;
+    const base = { id: p.id, kind: p.kind ?? null, sha: p.sha ?? null };
     const read = p.workflowsAtPin;
     if (!read || read.ok !== true) {
-      unreadable.push({ id: p.id, sha, reason: read?.reason ?? "its workflow files were not read" });
+      unreadable.push({ ...base, reason: read?.reason ?? "its workflow files were not read" });
       continue;
     }
     let broken = null;
-    let found = false;
+    const jobs = [];
+    let filtered = null;
     for (const f of read.files) {
       let doc;
       try {
@@ -1230,113 +1355,200 @@ export function scanConnectorCallers(packages) {
         broken = `${f.path} is not a workflow: its top level is not a mapping`;
         break;
       }
-      if (conformanceCallerJob(doc) !== null) found = true;
+      const callers = conformanceCallerJobs(doc);
+      for (const id of callers) jobs.push(doc.jobs[id]);
+      // a job of the form that sits in a workflow a trigger filter keeps from running for every run
+      if (callers.length === 0 && filtered === null && isMap(doc.jobs) && Object.values(doc.jobs).some(callsConformanceGate)) {
+        const why = triggerFilters(doc.on);
+        if (why.length > 0) filtered = `a workflow calls it, but ${why.join(" and ")}, so it is skipped for some pull requests or pushes`;
+      }
     }
-    if (broken !== null) unreadable.push({ id: p.id, sha, reason: broken });
-    else if (!found) missing.push({ id: p.id, sha });
+    if (broken !== null) {
+      unreadable.push({ ...base, reason: broken });
+      continue;
+    }
+    if (jobs.length === 0) {
+      packs.push({ ...base, gaps: ["no-caller"], pin: null, ageDays: null, ...(filtered === null ? {} : { reason: filtered }) });
+      continue;
+    }
+    const judged = jobs.map((j) => callerGaps(j, { headTime, commitTime }));
+    const ok = judged.filter((j) => !j.error);
+    const best = ok.sort((a, b) => a.gaps.length - b.gaps.length || a.gaps.join().localeCompare(b.gaps.join()))[0];
+    const error = judged.find((j) => j.error);
+    if (error && (!best || best.gaps.length > 0)) {
+      unreadable.push({ ...base, reason: error.error });
+      continue;
+    }
+    packs.push({ ...base, gaps: best.gaps, pin: best.pin, ageDays: best.ageDays });
   }
   const byId = (a, b) => (a.id < b.id ? -1 : 1);
-  return { missing: missing.sort(byId), unreadable: unreadable.sort(byId) };
+  return { packs: packs.sort(byId), unreadable: unreadable.sort(byId) };
 }
 
+const GAP_TEXT = {
+  "no-caller":
+    `no job calls the conformance workflow: a workflow under .github/workflows/ needs a job that uses ${CONFORMANCE_REUSABLE}@<full 40-character commit> ` +
+    `with ${CONFORMANCE_INPUT}: <the same commit> and ${CONFORMANCE_ENFORCE_INPUT}: true, and runs on pull_request and on push to ${CALLER_DEFAULT_BRANCH}`,
+  "not-enforcing": `its caller does not set ${CONFORMANCE_ENFORCE_INPUT}: true`,
+  "pin-too-old": `its caller pins a commit of core more than ${PIN_MAX_AGE_DAYS} days older than core's HEAD commit`,
+};
+
+/** How many of the judged packs lack each property: `{ "no-caller": n, "not-enforcing": n, "pin-too-old": n }`. */
+export function countCallerGaps(packs) {
+  const totals = Object.fromEntries(CALLER_GAPS.map((g) => [g, 0]));
+  for (const p of packs) for (const g of p.gaps) totals[g] += 1;
+  return totals;
+}
+
+const MAX_NAMED = 8;
+const namedPacks = (ids) => `${ids.slice(0, MAX_NAMED).join(", ")}${ids.length > MAX_NAMED ? `, and ${ids.length - MAX_NAMED} more (the run's report names them all)` : ""}`;
+
 /**
- * The verdict of the rule against the recorded list (the ids of the connectors
- * that lack the caller today). A connector without the caller that is not
- * recorded is a finding. An unreadable connector is always a finding, recorded
- * or not. A recorded id whose connector now has the caller, or is no longer a
- * pinned connector, is a stale NOTICE: it grants nothing, and failing on it
- * would block the dev-lock bump that advances the pin.
+ * The verdict of the rule against the recorded numbers (the object of parseConformanceCallerCounts).
+ * Per property, a count over the judged packs higher than its number is a finding, and so is a lower
+ * one (the number must be lowered). An unreadable pack is always a finding, and a number never
+ * excuses it; while a pack is unreadable its gaps are unknown, so a count that looks lower is then not
+ * reported (the unreadable pack already fails the rule).
  */
-export function judgeConnectorCallers({ packages, recorded = [] }) {
-  const { missing, unreadable } = scanConnectorCallers(packages);
-  const known = new Set(recorded);
+export function judgeConformanceCallers({ packages, recorded, headTime, commitTime }) {
+  const { packs, unreadable } = scanConformanceCallers(packages, { headTime, commitTime });
   const findings = [];
-  const notices = [];
   for (const u of unreadable) {
     findings.push({
-      kind: "connector-caller-unreadable",
+      kind: "caller-unreadable",
       slug: u.id,
       message:
-        `${u.id}: the workflows of this connector at its pinned commit cannot be read: ${u.reason}. ` +
-        `The rule cannot be judged, an unreadable pack never passes, and the recorded list does not excuse it.`,
+        `${u.id}: the workflows of this pack at its pinned commit cannot be read: ${u.reason}. ` +
+        `The rule cannot be judged, an unreadable pack never passes, and the recorded numbers do not excuse it.`,
     });
   }
-  for (const m of missing) {
-    if (known.has(m.id)) continue;
-    findings.push({
-      kind: "connector-caller-missing",
-      slug: m.id,
-      message:
-        `${m.id}: a connector at its pinned commit ${String(m.sha).slice(0, 12)} has no job that calls the conformance workflow. ` +
-        `A workflow under .github/workflows/ needs a job that uses ${CONFORMANCE_REUSABLE}@<full 40-character commit> ` +
-        `with ${CONFORMANCE_INPUT}: <the same commit>, and runs on pull_request and on push to ${CONNECTOR_DEFAULT_BRANCH} ` +
-        `(cinatra#3828). Advance the pin to a commit of the connector that has it. ` +
-        `${CONNECTOR_CALLER_LIST_FILE} records the connectors that lack it today and only shrinks.`,
-    });
+  const totals = countCallerGaps(packs);
+  for (const gap of CALLER_GAPS) {
+    const have = totals[gap];
+    const want = recorded?.[gap];
+    if (!Number.isInteger(want)) continue;
+    const lacking = packs.filter((p) => p.gaps.includes(gap)).map((p) => p.id);
+    if (have > want) {
+      findings.push({
+        kind: "caller-gap",
+        slug: gap,
+        message:
+          `${have} pinned pack(s) have the gap ${gap} (${GAP_TEXT[gap]}); ${CONFORMANCE_CALLER_LIST_FILE} records ${want}. ` +
+          `A pack gained it (a new pack without a caller, or a pack that lost one): ${namedPacks(lacking)} (cinatra#3828). ` +
+          `Advance the pack's pin to a commit that has it; the number only goes down.`,
+      });
+    } else if (have < want && unreadable.length === 0) {
+      findings.push({
+        kind: "caller-count-low",
+        slug: gap,
+        message: `${have} pinned pack(s) have the gap ${gap}, but ${CONFORMANCE_CALLER_LIST_FILE} records ${want}. Lower the number "${gap}" to ${have}.`,
+      });
+    }
   }
-  const stillMissing = new Set(missing.map((m) => m.id));
-  const unread = new Set(unreadable.map((u) => u.id));
-  for (const id of recorded) {
-    if (stillMissing.has(id) || unread.has(id)) continue;
-    notices.push({
-      kind: "stale-connector-caller-entry",
-      slug: id,
-      message: `"${id}" is recorded in ${CONNECTOR_CALLER_LIST_FILE} as a connector without the conformance caller, but it has the job at its pin, or it is no longer a pinned connector. Delete its row.`,
-    });
-  }
-  return { findings, notices, missing, unreadable };
-}
-
-/** The recorded list's text as its ids; throws when it is not the list. The form: `{ "note": "...", "connectors": ["<scope>/<directory>", ...] }`. */
-export function parseConnectorCallerList(text) {
-  const doc = JSON.parse(text);
-  if (!isMap(doc) || !Array.isArray(doc.connectors)) throw new Error('it has no "connectors" list');
-  const seen = new Set();
-  for (const id of doc.connectors) {
-    if (typeof id !== "string" || id === "") throw new Error("a row is not a non-empty string");
-    if (seen.has(id)) throw new Error(`"${id}" is listed twice`);
-    seen.add(id);
-  }
-  return [...doc.connectors];
+  return { findings, packs, unreadable, totals };
 }
 
 /**
- * The recorded list in the checkout, compared with its copy on the base branch
- * (floor-base-guard): a new row fails. Returns `{ ok, lines, recorded }`; an
- * absent or unreadable list in the checkout fails (an absent list is not an
- * empty one). A base that holds neither the list nor this rule is the
- * introducing change, and the list is its seed.
+ * The recorded numbers from the file's text, `{ "no-caller": n, "not-enforcing": n, "pin-too-old": n }`;
+ * throws when it is not that. The form: `{ "note": "...", "missing": { "<property>": <count>, ... } }`
+ * with exactly the properties of CALLER_GAPS, each a non-negative integer, and nothing else under
+ * "missing" (no key names a pack).
  */
-export function checkConnectorCallerList({ repoRoot, env = process.env }) {
+export function parseConformanceCallerCounts(text) {
+  const doc = JSON.parse(text);
+  if (!isMap(doc) || !isMap(doc.missing)) throw new Error('it has no "missing" map');
+  const keys = Object.keys(doc.missing);
+  for (const k of keys) if (!CALLER_GAPS.includes(k)) throw new Error(`"missing" names the unknown property ${JSON.stringify(k)}`);
+  const out = {};
+  for (const gap of CALLER_GAPS) {
+    const n = doc.missing[gap];
+    if (!Number.isInteger(n) || n < 0) throw new Error(`"missing.${gap}" is not a non-negative whole number`);
+    out[gap] = n;
+  }
+  return out;
+}
+
+/**
+ * The base of a `push` run that names none: the `before` commit of the event file (the previous tip
+ * of the pushed branch). `{ kind: "other" }` when a base is named (EXTENSION_SUITE_GATE_BASE, or a
+ * pull request's GITHUB_BASE_REF) or the event is not a push: the shared guard decides as before.
+ * `{ kind: "base", sha }` when `before` is a commit this checkout holds or fetched. `{ kind:
+ * "no-previous-tip", lines }` for an all-zero `before`. `{ kind: "fail", lines }` otherwise.
+ */
+export function resolvePushBase({ repoRoot, env = process.env, fetch = fetchCoreCommit }) {
+  const named = (v) => typeof v === "string" && v !== "";
+  if (named(env[CALLER_BASE_VAR]) || named(env.GITHUB_BASE_REF) || env[EVENT_NAME_VAR] !== "push") return { kind: "other" };
+  const fail = (why) => ({
+    kind: "fail",
+    lines: [`[extension-suite-gate] FAIL — the recorded numbers ${CONFORMANCE_CALLER_LIST_FILE} cannot be compared with the previous tip of the push: ${why}. Failing closed.`],
+  });
+  let before;
+  try {
+    before = JSON.parse(fs.readFileSync(String(env[EVENT_PATH_VAR] ?? ""), "utf8"))?.before;
+  } catch (e) {
+    return fail(`the event file (${EVENT_PATH_VAR}) is not readable or not JSON (${firstLine(e)})`);
+  }
+  if (typeof before !== "string" || !FULL_COMMIT_RE.test(before)) return fail('"before" of the event file is missing or is not a 40-hex commit id');
+  if (/^0{40}$/.test(before)) {
+    return {
+      kind: "no-previous-tip",
+      lines: [`[extension-suite-gate] floor base guard: the push has no previous tip ("before" is all zeros, a new branch) — ${CONFORMANCE_CALLER_LIST_FILE} is not compared with a base on this run.`],
+    };
+  }
+  const sha = before.toLowerCase();
+  const holds = () => {
+    try {
+      gitStrict(repoRoot, ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`]);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (holds()) return { kind: "base", sha };
+  const got = fetch({ repoRoot, sha, env });
+  if (got?.ok && holds()) return { kind: "base", sha };
+  return fail(`the previous tip ${sha.slice(0, 12)} is not in this checkout, ${got?.ok ? "not even after fetching it" : `and ${got?.reason ?? "it was not fetched"}`}`);
+}
+
+/**
+ * The recorded numbers in the checkout, compared with their copy on the base
+ * (floor-base-guard): a raised number fails. Returns `{ ok, status, lines, recorded }`; an absent or
+ * unreadable file in the checkout fails (an absent file is not zeros). A base that holds neither the
+ * file nor this rule is the introducing change, and the numbers are its seed.
+ */
+export function checkConformanceCallerList({ repoRoot, env = process.env, fetch = fetchCoreCommit }) {
   let headList;
   try {
-    headList = parseConnectorCallerList(fs.readFileSync(path.join(repoRoot, CONNECTOR_CALLER_LIST_FILE), "utf8"));
+    headList = parseConformanceCallerCounts(fs.readFileSync(path.join(repoRoot, CONFORMANCE_CALLER_LIST_FILE), "utf8"));
   } catch (e) {
     return {
       ok: false,
-      recorded: [],
-      lines: [`[extension-suite-gate] FAIL — the recorded list ${CONNECTOR_CALLER_LIST_FILE} is missing or not readable (${firstLine(e)}); an absent list is not an empty one.`],
+      recorded: null,
+      lines: [`[extension-suite-gate] FAIL — the recorded numbers ${CONFORMANCE_CALLER_LIST_FILE} are missing or not readable (${firstLine(e)}); an absent file is not zeros.`],
     };
   }
+  const push = resolvePushBase({ repoRoot, env, fetch });
+  if (push.kind === "fail") return { ok: false, recorded: headList, status: "unreadable", lines: push.lines };
+  if (push.kind === "no-previous-tip") return { ok: true, recorded: headList, status: "no-base", lines: push.lines };
   const result = compareFloorWithBase({
     gate: "extension-suite-gate",
-    envVar: CONNECTOR_CALLER_BASE_VAR,
-    floorPath: CONNECTOR_CALLER_LIST_FILE,
+    envVar: CALLER_BASE_VAR,
+    floorPath: CONFORMANCE_CALLER_LIST_FILE,
     headFloor: headList,
-    parse: parseConnectorCallerList,
-    grown: (base, head) => newKeys(base, head),
+    parse: parseConformanceCallerCounts,
+    grown: (base, head) => raisedCounts(base, head),
     repoRoot,
-    env,
+    env: push.kind === "base" ? { ...env, [CALLER_BASE_VAR]: push.sha } : env,
   });
   if (result.status === "unreadable" && result.ref) {
-    const list = readFileAtBase(repoRoot, result.ref, CONNECTOR_CALLER_LIST_FILE);
+    const list = readFileAtBase(repoRoot, result.ref, CONFORMANCE_CALLER_LIST_FILE);
     const self = readFileAtBase(repoRoot, result.ref, GATE_FILE);
-    if (!list.ok && /is not on the base/.test(list.reason) && self.ok && !self.text.includes("CONNECTOR_CALLER_LIST_FILE")) {
+    if (!list.ok && /is not on the base/.test(list.reason) && self.ok && !self.text.includes("CONFORMANCE_CALLER_LIST_FILE")) {
       return {
         ok: true,
         status: "introducing",
         recorded: headList,
-        lines: [`[extension-suite-gate] floor base guard: the base "${result.ref}" holds neither ${CONNECTOR_CALLER_LIST_FILE} nor this rule — the introducing change; its list is the seed.`],
+        lines: [`[extension-suite-gate] floor base guard: the base "${result.ref}" holds neither ${CONFORMANCE_CALLER_LIST_FILE} nor this rule — the introducing change; its numbers are the seed.`],
       };
     }
   }
@@ -1344,35 +1556,135 @@ export function checkConnectorCallerList({ repoRoot, env = process.env }) {
 }
 
 /**
- * The rule as the gate runs it: the recorded list and its base comparison, the
- * workflows of each connector at its pin, the verdict. A fleet with no
- * connector has nothing to judge and reads nothing. `packRoot` holds `dir` of
- * each package; `gateRoot` is the checkout of this script (the list and its base).
+ * Fetch one commit of core by its id, one commit deep, from the remote `origin`, anonymously (no
+ * credential helper, no askpass, every extra HTTP header reset: anonymousFetchArgs of
+ * floor-base-guard). Two attempts of 30 seconds. FLOOR_BASE_FETCH=0 switches it off.
+ * `{ ok: true }` or `{ ok: false, reason }`; a remote address with a user part is never printed.
  */
-export function checkConnectorCallers({ packages, packRoot, gateRoot = GATE_ROOT, env = process.env, read = readWorkflowFilesAtPin }) {
-  const connectors = packages.filter((p) => p.kind === "connector");
-  if (connectors.length === 0) return { findings: [], notices: [], lines: [], connectors: 0, recorded: [], missing: [], unreadable: [] };
-  const list = checkConnectorCallerList({ repoRoot: gateRoot, env });
-  const withWorkflows = packages.map((p) =>
-    p.kind === "connector" ? { ...p, workflowsAtPin: read({ pkgDir: path.join(packRoot, p.dir), sha: p.sha }) } : p,
-  );
-  const verdict = judgeConnectorCallers({ packages: withWorkflows, recorded: list.recorded });
-  const findings = [...verdict.findings];
-  if (!list.ok) {
-    findings.unshift({
-      kind: "connector-caller-list",
-      slug: CONNECTOR_CALLER_LIST_FILE,
-      message: list.lines.map((l) => l.trim()).join(" "),
+export function fetchCoreCommit({ repoRoot, sha, env = process.env }) {
+  if (env[FETCH_SWITCH_VAR] === "0") return { ok: false, reason: `fetching is switched off (${FETCH_SWITCH_VAR}=0)` };
+  if (!FULL_COMMIT_RE.test(sha)) return { ok: false, reason: `"${sha}" is not a full commit` };
+  let url;
+  try {
+    url = execFileSync("git", ["-C", repoRoot, "config", "--get", "remote.origin.url"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return { ok: false, reason: 'the checkout has no remote "origin"' };
+  }
+  const named = { name: "origin", url };
+  const reasons = [];
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      execFileSync(
+        "git",
+        [...anonymousFetchArgs(repoRoot), "fetch", "--depth=1", "--no-tags", "--no-write-fetch-head", "--quiet", "origin", sha.toLowerCase()],
+        {
+          cwd: repoRoot,
+          env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "" },
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+          timeout: 30_000,
+          killSignal: "SIGKILL",
+        },
+      );
+      return { ok: true };
+    } catch (e) {
+      const said = String(e?.stderr ?? "").trim().split(/\r?\n/).filter(Boolean).pop() ?? (e?.code === "ETIMEDOUT" ? "timed out" : `git exited ${e?.status}`);
+      reasons.push(redactRemote(said, named).slice(0, 200));
+    }
+  }
+  return { ok: false, reason: `fetching it from the remote "origin" failed twice (${reasons.join("; ")})${remoteAddressHoldsUserPart(url) ? "" : `; the remote's address is ${url}`}` };
+}
+
+/**
+ * The committer date (seconds) of a commit of core, from core's own git history in `repoRoot`.
+ * A commit the checkout does not hold is fetched once (`fetch`), then read again. A commit that is
+ * still not there is `{ ok: false, reason }` naming it: a failure, never a pass.
+ */
+export function readCommitTime({ repoRoot, sha, run = gitStrict, fetch = fetchCoreCommit }) {
+  const isHead = sha === "HEAD";
+  if (!isHead && !FULL_COMMIT_RE.test(String(sha))) return { ok: false, reason: `"${sha}" is not a full commit` };
+  const local = () => {
+    try {
+      const t = Number(run(repoRoot, ["show", "-s", "--format=%ct", `${sha}^{commit}`]).trim());
+      return Number.isFinite(t) && t > 0 ? t : null;
+    } catch {
+      return null;
+    }
+  };
+  const named = isHead ? "core's HEAD commit" : `the pinned commit ${sha.slice(0, 12)} of core`;
+  let t = local();
+  if (t !== null) return { ok: true, time: t };
+  if (isHead) return { ok: false, reason: `${named} has no readable committer date` };
+  const got = fetch({ repoRoot, sha });
+  t = got?.ok ? local() : null;
+  if (t !== null) return { ok: true, time: t };
+  return { ok: false, reason: `${named} is not in core's history in this checkout, ${got?.ok ? "not even after fetching it" : `and ${got?.reason ?? "it was not fetched"}`}` };
+}
+
+/** Counts per kind: packs, fulfilled, one count per missing property, unreadable. Kinds as the manifests declare them. */
+export function countConformanceCallers({ packs, unreadable }) {
+  const counts = {};
+  const row = (kind) => (counts[kind ?? "(no kind)"] ??= { packs: 0, fulfilled: 0, ...Object.fromEntries(CALLER_GAPS.map((g) => [g, 0])), unreadable: 0 });
+  for (const p of packs) {
+    const r = row(p.kind);
+    r.packs += 1;
+    if (p.gaps.length === 0) r.fulfilled += 1;
+    for (const g of p.gaps) r[g] += 1;
+  }
+  for (const u of unreadable) {
+    const r = row(u.kind);
+    r.packs += 1;
+    r.unreadable += 1;
+  }
+  return Object.fromEntries(Object.keys(counts).sort().map((k) => [k, counts[k]]));
+}
+
+/**
+ * The rule as the gate runs it: the recorded numbers and their base comparison, the workflows of every
+ * pack at its pin, core's commit dates, the verdict. No packs: nothing is read (the suites' own
+ * zero-packages finding fails that run). `packRoot` holds `dir` of each package; `gateRoot` is the
+ * checkout of this script (the list, its base, and core's history). `commitTime(sha | "HEAD")`
+ * is injectable; by default readCommitTime in `gateRoot`, once per commit.
+ */
+export function checkConformanceCallers({ packages, packRoot, gateRoot = GATE_ROOT, env = process.env, read = readWorkflowFilesAtPin, commitTime }) {
+  const empty = { findings: [], lines: [], total: 0, recorded: null, totals: null, packs: [], unreadable: [], counts: {} };
+  if (packages.length === 0) return empty;
+  const memo = new Map();
+  const timeOf =
+    commitTime ??
+    ((sha) => {
+      if (!memo.has(sha)) memo.set(sha, readCommitTime({ repoRoot: gateRoot, sha, fetch: (o) => fetchCoreCommit({ ...o, env }) }));
+      return memo.get(sha);
+    });
+  const list = checkConformanceCallerList({ repoRoot: gateRoot, env });
+  const head = timeOf("HEAD");
+  const findings = [];
+  if (!list.ok) findings.push({ kind: "caller-list", slug: CONFORMANCE_CALLER_LIST_FILE, message: list.lines.map((l) => l.trim()).join(" ") });
+  if (!head?.ok) {
+    findings.push({
+      kind: "caller-head-date",
+      slug: "HEAD",
+      message: `the committer date of core's HEAD commit cannot be read (${head?.reason ?? "no reason given"}): the age of no caller's pin can be judged, so the rule fails.`,
     });
   }
+  const withWorkflows = packages.map((p) => ({ ...p, workflowsAtPin: read({ pkgDir: path.join(packRoot, p.dir), sha: p.sha }) }));
+  const headTime = head?.ok ? head.time : NaN;
+  const verdict = judgeConformanceCallers({
+    packages: withWorkflows,
+    recorded: list.recorded,
+    headTime,
+    commitTime: (sha) => (head?.ok ? timeOf(sha) : { ok: false, reason: "core's HEAD commit has no readable date" }),
+  });
+  findings.push(...verdict.findings);
   return {
     findings,
-    notices: verdict.notices,
     lines: list.lines,
-    connectors: connectors.length,
+    total: packages.length,
     recorded: list.recorded,
-    missing: verdict.missing,
+    packs: verdict.packs,
     unreadable: verdict.unreadable,
+    totals: verdict.totals,
+    counts: countConformanceCallers(verdict),
   };
 }
 
@@ -1484,7 +1796,7 @@ function discover(repoRoot) {
           },
           ciWorkflow,
         }),
-        // The pack's own declaration of its kind (`cinatra.kind`), for the connector caller rule.
+        // The pack's own declaration of its kind (`cinatra.kind`), counted per kind by the conformance caller rule.
         kind: typeof pkgJson?.cinatra?.kind === "string" ? pkgJson.cinatra.kind : null,
       });
     }
@@ -2023,15 +2335,23 @@ export function fenceWorkflowCommands(text) {
   return String(text).replace(/^(\s*)::/gm, "$1\u2063::");
 }
 
-function printConnectorCallers(c) {
-  if (c.connectors === 0) return;
-  const recorded = new Set(c.recorded);
+function printConformanceCallers(c) {
+  if (c.total === 0) return;
+  const judged = c.packs.length;
+  const fulfilled = c.packs.filter((p) => p.gaps.length === 0).length;
   console.log(
-    `\n[extension-suite-gate] CONNECTOR CONFORMANCE CALLERS (cinatra#3828): ${c.connectors} pinned connector(s), ` +
-      `${c.missing.length} without the caller job at their pin, ${c.unreadable.length} unreadable, ${c.recorded.length} recorded.`,
+    `\n[extension-suite-gate] CONFORMANCE CALLERS (cinatra#3828): ${c.total} pinned pack(s), ${fulfilled} fulfilled, ` +
+      `${judged - fulfilled} missing a property, ${c.unreadable.length} unreadable.`,
   );
   for (const l of c.lines) console.log(l);
-  for (const m of c.missing) console.log(`  - ${m.id} @ ${String(m.sha).slice(0, 12)} — no caller job (${recorded.has(m.id) ? "recorded" : "NOT RECORDED"})`);
+  console.log(`  per missing property, pinned packs / recorded: ${CALLER_GAPS.map((g) => `${g} ${c.totals[g]} / ${c.recorded?.[g] ?? "unreadable"}`).join(", ")}`);
+  const cols = ["packs", "fulfilled", ...CALLER_GAPS, "unreadable"];
+  console.log(`  ${"kind".padEnd(14)}${cols.map((h) => h.padStart(14)).join("")}`);
+  for (const [kind, row] of Object.entries(c.counts)) console.log(`  ${kind.padEnd(14)}${cols.map((h) => String(row[h]).padStart(14)).join("")}`);
+  for (const p of c.packs) {
+    if (p.gaps.length === 0) continue;
+    console.log(`  - ${p.id} [${p.kind ?? "no kind"}] @ ${String(p.sha).slice(0, 12)} — ${p.gaps.join(", ")}${p.reason ? ` (${p.reason})` : ""}`);
+  }
   for (const u of c.unreadable) console.log(`  - ${u.id} — UNREADABLE: ${u.reason}`);
 }
 
@@ -2052,9 +2372,9 @@ async function main() {
       `${packages.filter((p) => p.runner === "none").length} with no test files.`,
   );
 
-  // The connector caller rule reads git objects and one list file, never runs a
-  // suite, so it is judged here, before the suites, and reported with them.
-  const callers = checkConnectorCallers({ packages, packRoot: repoRoot });
+  // The conformance caller rule reads git objects, core's commit dates and one list
+  // file, never runs a suite, so it is judged here, before the suites, and reported with them.
+  const callers = checkConformanceCallers({ packages, packRoot: repoRoot });
 
   let results = new Map();
   if (!listOnly) {
@@ -2093,13 +2413,12 @@ async function main() {
     for (const { carveOut, why } of stale) console.log(`  - ${carveOut.id}: ${why}`);
   }
 
-  printConnectorCallers(callers);
+  printConformanceCallers(callers);
 
   if (listOnly) return;
 
   const { findings, notices } = judge({ packages, results });
   findings.push(...callers.findings);
-  notices.push(...callers.notices);
   const totalTests = [...results.values()].reduce((n, r) => n + (r.numTotalTests ?? 0), 0);
   const totalSecs = [...results.values()].reduce((n, r) => n + r.durationMs, 0) / 1000;
   console.log(
