@@ -934,9 +934,10 @@ export function exactStringLiterals({ file, text }) {
   const out = [];
   walk(sf, (n) => {
     let value = null;
+    const jsxText = ts.isJsxText(n);
     if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) value = n.text;
-    else if (ts.isJsxText(n)) value = n.text.trim();
-    if (value) out.push({ value, line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1 });
+    else if (jsxText) value = n.text.trim();
+    if (value) out.push({ value, jsxText, line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1 });
   });
   return out;
 }
@@ -953,13 +954,14 @@ export function scanDeclaredTypeIds({ file, text, declaredTypeIds, packs, worksp
   const namespaces = packTypeNamespaces(packs, workspacePackages);
   const out = [];
   const counts = new Map();
-  for (const { value, line } of exactStringLiterals({ file, text })) {
+  for (const { value, jsxText, line } of exactStringLiterals({ file, text })) {
     const owners = declaredTypeIds.get(value);
     if (!owners) continue;
     const ns = value.slice(0, value.indexOf(":"));
     if (ns === HOST_RESERVED_PACKAGE || workspacePackages.has(ns)) continue;
     // The text reading's own test: TYPE_ID_RE's shape on the whole token, under a lock-derived namespace.
-    if (TYPE_ID_TOKEN_RE.test(value) && namespaces.has(ns)) continue;
+    // That reading needs a quote on both sides, so it never reads JSX text: JSX text is always read here.
+    if (!jsxText && TYPE_ID_TOKEN_RE.test(value) && namespaces.has(ns)) continue;
     out.push(
       finding(
         "pack-type-id-in-core",

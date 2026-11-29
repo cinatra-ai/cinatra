@@ -579,6 +579,21 @@ describe("core/extension border — pack-type-id-in-core reads the declared type
     }
   });
 
+  it("JSX text equal to a declared id is a finding, also under a namespace the text reading knows", () => {
+    const { root, baselinePath } = fixture(
+      { "@cinatra-ai/zephyr-artifacts": declares("@cinatra-ai/zephyr:card") },
+      { "src/app/panel.tsx": "export function Panel() {\n  return <p>@cinatra-ai/zephyr:card</p>;\n}\n" },
+    );
+    try {
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      expect(r.violations.filter((f) => f.rule === "pack-type-id-in-core").map((f) => `${f.file}:${f.line} ${f.detail}`)).toEqual([
+        "src/app/panel.tsx:2 @cinatra-ai/zephyr:card",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("a locked package without a readable manifest fails closed", () => {
     const { root, baselinePath } = fixture(
       { "@example-org/quill-ledger-artifact": declares("@example-org/quill-ledger:invoice"), "@example-org/absent-connector": null },
