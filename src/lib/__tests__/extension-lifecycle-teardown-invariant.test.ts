@@ -5,18 +5,16 @@ import { describe, it, expect, afterEach, vi } from "vitest";
 // Two structural facts rated as "partial-by-design" are pinned
 // here so they can't silently drift:
 //
-//   (a) `ctx.jobs.registerWorker` is NOT a real port — it FAILS LOUD ("not
-//       supported"). The host runs a STATIC background-job dispatcher
-//       (BACKGROUND_JOB_NAMES), not a dynamic worker registry, so no job-worker
-//       kind can ever be REGISTERED in-process — hence there is nothing of that
-//       kind to TEAR DOWN. (Same is true structurally for skills/agents/
-//       credentials, and for the `ctx.artifacts` PORT: there is no
-//       in-process `register(ctx)` channel for those, so no ctx-driven
-//       deregistration primitive exists. NOTE — artifact RENDERERS are the
-//       exception since cinatra#1629: they register at the BOOT bridge /
-//       activation, not via a `ctx.artifacts` port, and DO have an in-memory
-//       teardown primitive (`invalidateArtifactRenderersForPackage`) wired into
-//       the closure below.)
+//   (a) `ctx.jobs.registerWorker` IS a real port since cinatra#5075: a granted
+//       package registers a worker under its own namespaced job name, and the
+//       teardown closure below retires it (its end-to-end proof, with the
+//       dispatcher, is src/lib/__tests__/extension-job-workers.test.ts).
+//       Skills/agents/credentials and the `ctx.artifacts` PORT still have no
+//       in-process `register(ctx)` channel, so no ctx-driven deregistration
+//       primitive exists for them. NOTE — artifact RENDERERS register at the
+//       BOOT bridge / activation, not via a `ctx.artifacts` port, and DO have an
+//       in-memory teardown primitive (`invalidateArtifactRenderersForPackage`)
+//       wired into the closure below (cinatra#1629).
 //
 //   (b) The per-kind in-memory teardown the host wires into
 //       `setExtensionCapabilityTeardownHook` (src/lib/extensions.ts ~:62-71)
@@ -62,6 +60,7 @@ import {
   registerCapabilityProvider,
   resolveCapabilityProviders,
   invalidateProvidersForPackage,
+  listExtensionJobWorkers,
   __resetCapabilityRegistry,
 } from "@/lib/extension-capabilities-registry";
 import {
@@ -102,15 +101,15 @@ afterEach(() => {
   runtimeAssetRegistry._clearForTests();
 });
 
-describe("per-kind teardown (a) — ctx.jobs.registerWorker is not a supported port", () => {
-  it("a GRANTED jobs port still THROWS 'not supported' on registerWorker (no dynamic worker registry)", () => {
+describe("per-kind teardown (a) — ctx.jobs.registerWorker registers a worker the teardown retires", () => {
+  it("a GRANTED jobs port registers the worker; the teardown closure retires it", () => {
     // Grant `jobs` so we hit the REAL wired `makeJobs` impl, not the grant gate.
     const ctx = createExtensionHostContext(PKG, ["jobs"]);
-    // SDK signature is registerWorker(jobName, handler) — pass both so this stays
-    // type-valid; the call THROWS before ever touching the args.
-    expect(() => ctx.jobs.registerWorker("any-job", async () => {})).toThrow(/not supported/i);
-    // The granted port still exposes the real `enqueue` (it is the supported half).
+    ctx.jobs.registerWorker("any-job", async () => {});
+    expect(listExtensionJobWorkers().some((w) => w.packageName === PKG)).toBe(true);
     expect(typeof ctx.jobs.enqueue).toBe("function");
+    expect(teardownExtensionCapabilities(PKG).removedJobWorkers).toEqual([`ext:${PKG}:any-job`]);
+    expect(listExtensionJobWorkers().some((w) => w.packageName === PKG)).toBe(false);
   });
 
   it("an UNGRANTED jobs port throws the least-privilege NOT GRANTED message instead", () => {
@@ -163,7 +162,7 @@ describe("per-kind teardown (b) — the teardown hook covers EXACTLY the four re
     expect(matcherManifestRegistry.get(PKG)).toBeNull();
   });
 
-  it("the host wires a teardown hook composed of EXACTLY these four primitives — and there is NO in-memory dereg primitive for the structurally-absent kinds (jobs/skills/agents/artifacts/credentials)", async () => {
+  it("the host wires a teardown hook composed of EXACTLY these four primitives — and there is NO in-memory dereg primitive for the structurally-absent kinds (skills/agents/artifacts/credentials)", async () => {
     // Drive the REAL production closure `teardownExtensionCapabilities`
     // (the single source of truth the host wires at src/lib/extensions.ts ~:87 —
     // NOT a local copy): register one of each covered kind, fire the closure, and

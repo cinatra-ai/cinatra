@@ -2811,6 +2811,79 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
   },
 };
 
+// ---------------------------------------------------------------------------
+// Extension job workers (cinatra#5075)
+// ---------------------------------------------------------------------------
+//
+// A job named `ext:<packageName>:<name>` belongs to the extension that
+// registered a worker for it through `ctx.jobs.registerWorker`. The workers live
+// in the host's per-process map under the `Symbol.for` key below, written by
+// `registerExtensionJobWorker` and retired by the capability teardown (both in
+// `src/lib/extension-capabilities-registry.ts`). This module reads that map
+// STRUCTURALLY and imports nothing for it: the registry gains no import edge
+// (route-graph doctrine above). The key and the entry shape are pinned by
+// `src/lib/__tests__/extension-job-workers.test.ts`, which drives the real
+// registration into this dispatcher.
+//
+// An extension job carries no `authority` classification, so the dispatcher
+// opens no system frame for it and the mint seam refuses every mint: an
+// extension worker runs with the enqueuer's actor context (if any) and gains no
+// host system authority.
+
+const EXTENSION_JOB_NAME_PREFIX = "ext:";
+const EXTENSION_JOB_WORKERS_KEY = Symbol.for("@cinatra-ai/host:extension-job-workers/v1");
+
+type ExtensionJobWorkerSlotEntry = {
+  packageName: string;
+  localName: string;
+  handler: (payload: unknown) => Promise<void>;
+};
+
+/**
+ * Thrown when an extension job reaches the dispatcher and no worker of its
+ * package is registered in this process: the extension is not installed, was
+ * retired (uninstall / archive / purge, or a superseded activation that did not
+ * register the worker again), or has not activated yet. The job fails with this
+ * reason; no other package's worker ever runs it.
+ */
+export class ExtensionJobWorkerUnavailableError extends Error {
+  constructor(public readonly jobName: string) {
+    super(
+      `Refusing to dispatch extension job "${jobName}": no worker is registered for it — the extension that ` +
+        `owns it is not active in this process (not installed, retired, or not yet activated). The job is never ` +
+        `run by another package's worker (cinatra#5075).`,
+    );
+    this.name = "ExtensionJobWorkerUnavailableError";
+  }
+}
+
+async function dispatchExtensionJob(job: Job): Promise<void> {
+  const workers = (globalThis as unknown as {
+    [k: symbol]: Map<string, ExtensionJobWorkerSlotEntry> | undefined;
+  })[EXTENSION_JOB_WORKERS_KEY];
+  const entry = workers?.get(job.name);
+  // The map is keyed by the full namespaced name; re-check that the entry's
+  // package owns this namespace, so a corrupted entry can never serve a job of
+  // another package.
+  if (
+    !entry ||
+    typeof entry.handler !== "function" ||
+    job.name !== `${EXTENSION_JOB_NAME_PREFIX}${entry.packageName}:${entry.localName}`
+  ) {
+    throw new ExtensionJobWorkerUnavailableError(job.name);
+  }
+  // The worker gets the payload the extension enqueued; the host's
+  // `__actorContext` stays host-side (the dispatcher already re-established it).
+  const data = job.data as unknown;
+  let payload: unknown = data;
+  if (data && typeof data === "object" && !Array.isArray(data)) {
+    payload = Object.fromEntries(
+      Object.entries(data as Record<string, unknown>).filter(([key]) => key !== "__actorContext"),
+    );
+  }
+  await entry.handler(payload);
+}
+
 /**
  * Validate a job payload against the registered handler's schema and dispatch.
  *
@@ -2830,6 +2903,10 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
  * `background-jobs.ts` around the call to this function (unchanged).
  */
 export async function dispatchRegisteredJob(job: Job, jobId: string): Promise<void> {
+  if (typeof job.name === "string" && job.name.startsWith(EXTENSION_JOB_NAME_PREFIX)) {
+    await dispatchExtensionJob(job);
+    return;
+  }
   const name = job.name as BackgroundJobName;
   const handler = BACKGROUND_JOB_REGISTRY[name];
   if (!handler) {

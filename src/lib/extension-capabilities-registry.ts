@@ -160,6 +160,7 @@ export function __resetCapabilityRegistry(): void {
   servingRecords.clear();
   loadedIdentities.current.clear();
   loadedIdentities.latest.clear();
+  extensionJobWorkers.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -564,4 +565,146 @@ function retireLoadedExtensionIdentitiesForPackage(packageName: string): void {
     }
   }
   for (const version of versions) retireLoadedExtensionIdentity(packageName, version);
+}
+
+// ---------------------------------------------------------------------------
+// Extension job workers (cinatra#5075)
+// ---------------------------------------------------------------------------
+//
+// The host half of the SDK jobs port's `registerWorker(jobName, handler)`. A
+// package that holds the `jobs` grant registers a worker under a job name in its
+// OWN namespace, `ext:<packageName>:<localName>`; the shared BullMQ queue carries
+// that name like any host job, and the host dispatcher
+// (`dispatchRegisteredJob` in `background-jobs-registry.ts`) routes it to the
+// worker registered here. No second job system: the same queue, worker,
+// failure recording and notifications serve both.
+//
+// Co-located in this registry for the same reason the serving record is: the
+// capability teardown (every retire path, and the defensive teardown before a
+// re-activation) already imports this module, and a standalone module would add
+// a net-new route-reachable first-party module to the baselined route graph.
+//
+// The dispatcher does NOT import this module (the job registry gains no import
+// edge, see its route-graph doctrine). It reads the SAME `Symbol.for` map
+// structurally; the key string and the entry shape below are pinned by the
+// end-to-end test `src/lib/__tests__/extension-job-workers.test.ts`.
+//
+// Keyed by the FULL namespaced name, whose namespace is the registering
+// package's host-injected name, so a package can never register, replace or
+// receive another package's job. A re-registration by the SAME package REPLACES
+// (idempotent, like the capability providers above). The teardown retires every
+// worker of a package; a job of a package with no worker then fails at dispatch
+// with a stated reason.
+
+/** Prefix of every extension job name. No host job name starts with it. */
+export const EXTENSION_JOB_NAME_PREFIX = "ext:";
+
+/** A local job name: one plain segment (no `:`), at most 128 characters. */
+const EXTENSION_LOCAL_JOB_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+export type ExtensionJobWorkerEntry = {
+  packageName: string;
+  localName: string;
+  handler: (payload: unknown) => Promise<void>;
+};
+
+const EXTENSION_JOB_WORKERS_KEY = Symbol.for("@cinatra-ai/host:extension-job-workers/v1");
+const _jobWorkersHolder = globalThis as unknown as {
+  [k: symbol]: Map<string, ExtensionJobWorkerEntry> | undefined;
+};
+const extensionJobWorkers: Map<string, ExtensionJobWorkerEntry> =
+  _jobWorkersHolder[EXTENSION_JOB_WORKERS_KEY] ??
+  (_jobWorkersHolder[EXTENSION_JOB_WORKERS_KEY] = new Map<string, ExtensionJobWorkerEntry>());
+
+/** The queue job name of `localName` in `packageName`'s namespace. */
+export function extensionJobName(packageName: string, localName: string): string {
+  return `${EXTENSION_JOB_NAME_PREFIX}${packageName}:${localName}`;
+}
+
+/**
+ * Resolve the job name a package passed to the jobs port to a local name in ITS
+ * OWN namespace. Accepts a plain local name or the fully qualified name in the
+ * package's own namespace; refuses a name in any other namespace and an invalid
+ * local name. Returns `null` for a plain name that is not in the extension
+ * namespace at all only when `allowHostNames` is set (the enqueue half, whose
+ * host-name behaviour is unchanged).
+ */
+export function resolveOwnExtensionJobName(
+  packageName: string,
+  jobName: unknown,
+  opts: { allowHostNames?: boolean } = {},
+): string | null {
+  if (typeof jobName !== "string") {
+    throw new Error(`[ExtensionHostContext] ${packageName}: invalid job name (not a string).`);
+  }
+  if (jobName.startsWith(EXTENSION_JOB_NAME_PREFIX)) {
+    const ownPrefix = extensionJobName(packageName, "");
+    const localName = jobName.startsWith(ownPrefix) ? jobName.slice(ownPrefix.length) : null;
+    if (localName === null || !EXTENSION_LOCAL_JOB_NAME.test(localName)) {
+      throw new Error(
+        `[ExtensionHostContext] ${packageName}: job name "${jobName}" is not in the package's own namespace ` +
+          `"${ownPrefix}<name>" — a package registers and enqueues only its own extension jobs.`,
+      );
+    }
+    return localName;
+  }
+  if (opts.allowHostNames) return null;
+  if (jobName.includes(":")) {
+    throw new Error(
+      `[ExtensionHostContext] ${packageName}: job name "${jobName}" is not in the package's own namespace — ` +
+        `pass a plain name; the host namespaces it as "${extensionJobName(packageName, "<name>")}".`,
+    );
+  }
+  if (!EXTENSION_LOCAL_JOB_NAME.test(jobName)) {
+    throw new Error(
+      `[ExtensionHostContext] ${packageName}: invalid job name "${jobName}" — use 1-128 characters of ` +
+        `letters, digits, ".", "_" or "-", starting with a letter or digit.`,
+    );
+  }
+  return jobName;
+}
+
+/** Register (or replace) `packageName`'s worker for `jobName`; returns the queue job name. */
+export function registerExtensionJobWorker(
+  packageName: string,
+  jobName: unknown,
+  handler: unknown,
+): string {
+  const localName = resolveOwnExtensionJobName(packageName, jobName) as string;
+  if (typeof handler !== "function") {
+    throw new Error(`[ExtensionHostContext] ${packageName}: ctx.jobs.registerWorker needs a handler function.`);
+  }
+  const name = extensionJobName(packageName, localName);
+  extensionJobWorkers.set(name, {
+    packageName,
+    localName,
+    handler: handler as ExtensionJobWorkerEntry["handler"],
+  });
+  return name;
+}
+
+/** Retire every worker `packageName` registered; returns the retired job names. */
+export function retireExtensionJobWorkersForPackage(packageName: string): string[] {
+  const removed: string[] = [];
+  for (const [name, entry] of extensionJobWorkers) {
+    if (entry.packageName === packageName) {
+      extensionJobWorkers.delete(name);
+      removed.push(name);
+    }
+  }
+  return removed;
+}
+
+/** Snapshot of the registered workers (no handlers). */
+export function listExtensionJobWorkers(): { jobName: string; packageName: string; localName: string }[] {
+  return [...extensionJobWorkers].map(([jobName, { packageName, localName }]) => ({
+    jobName,
+    packageName,
+    localName,
+  }));
+}
+
+/** Test helper — clears every registered extension job worker. */
+export function __resetExtensionJobWorkers(): void {
+  extensionJobWorkers.clear();
 }

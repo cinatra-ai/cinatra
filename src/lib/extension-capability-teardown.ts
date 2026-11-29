@@ -38,6 +38,8 @@ import {
   // standalone module would add a net-new route-reachable first-party module to
   // the baselined dev-perf route-graph.
   clearServingRecordForPackage,
+  // cinatra#5075 — the package's ctx.jobs workers, co-located in that registry.
+  retireExtensionJobWorkersForPackage,
 } from "@/lib/extension-capabilities-registry";
 // Version-keyed serving retention for NON-DEFAULT side-by-side versions
 // (cinatra#1392 Gap 1). The SAME four register-channel kinds, retained per
@@ -104,6 +106,7 @@ export function teardownExtensionCapabilities(packageName: string): {
   removedPortletKinds: string[];
   removedVersionKeyedServing: string[];
   removedMatcherManifest: boolean;
+  removedJobWorkers: string[];
 } {
   // Capture the void-delete kinds' presence BEFORE invalidating (those
   // `invalidate*` calls return no count of their own, so probe up front).
@@ -125,6 +128,11 @@ export function teardownExtensionCapabilities(packageName: string): {
   // of the operator control-plane register-channel kinds (same rationale as the
   // signed-activated marker above).
   clearServingRecordForPackage(packageName);
+  // cinatra#5075 — retire the package's ctx.jobs workers: a queued job of this
+  // package then fails at dispatch with a stated reason and is never run by
+  // another package's worker. Not counted toward the guarded generation bump
+  // below: workers are not in the operator control-plane snapshot.
+  const removedJobWorkers = retireExtensionJobWorkersForPackage(packageName);
   invalidateExtensionUiForPackage(packageName);
   // Deregister the package's object types so an archived/uninstalled extension's
   // types stop resolving/listing in the running process without a restart.
@@ -247,5 +255,6 @@ export function teardownExtensionCapabilities(packageName: string): {
     removedPortletKinds,
     removedVersionKeyedServing,
     removedMatcherManifest,
+    removedJobWorkers,
   };
 }

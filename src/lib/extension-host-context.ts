@@ -48,6 +48,8 @@ import { devFixtureProvenanceKey } from "@/lib/extension-fixture-provenance";
 import {
   registerCapabilityProvider,
   resolveCapabilityProviders,
+  registerExtensionJobWorker,
+  resolveOwnExtensionJobName,
   isLoadedExtensionIdentityCurrent,
   isLoadedExtensionIdentityMinted,
   type LoadedExtensionIdentity,
@@ -1090,15 +1092,19 @@ function makeObjects(
 }
 
 // ---------------------------------------------------------------------------
-// jobs — background job enqueue (the BullMQ queue). `registerWorker` is NOT
-// supported: the host dispatcher is a static switch keyed by `BACKGROUND_JOB_NAMES`,
-// not a dynamic registry, and no in-scope extension registers a worker. Fail
-// loud rather than silently no-op.
+// jobs — background job enqueue + extension job workers (the shared BullMQ
+// queue; cinatra#5075). `registerWorker` registers the handler under the job name
+// `ext:<packageName>:<name>` in the package's OWN namespace (the host-injected
+// `packageName`, never a caller-supplied one); the host dispatcher routes a job
+// of that name to it, and the capability teardown retires it. `enqueue` keeps
+// its host-name behaviour and accepts an extension job name only in the
+// package's own namespace.
 // ---------------------------------------------------------------------------
 
 function makeJobs(packageName: string): ExtensionHostContext["jobs"] {
   return {
     enqueue: async (jobName, payload, opts) => {
+      resolveOwnExtensionJobName(packageName, jobName, { allowHostNames: true });
       const { enqueueBackgroundJob } = await import("@/lib/background-jobs");
       const id = await enqueueBackgroundJob(
         jobName as Parameters<typeof enqueueBackgroundJob>[0],
@@ -1107,12 +1113,8 @@ function makeJobs(packageName: string): ExtensionHostContext["jobs"] {
       );
       return { id };
     },
-    registerWorker: () => {
-      throw new Error(
-        `[ExtensionHostContext] ${packageName}: ctx.jobs.registerWorker is not supported — the host ` +
-          `runs a static background-job dispatcher (BACKGROUND_JOB_NAMES). Use ctx.jobs.enqueue against ` +
-          `a host-recognised job name.`,
-      );
+    registerWorker: (jobName, handler) => {
+      registerExtensionJobWorker(packageName, jobName, handler);
     },
   };
 }
@@ -1481,10 +1483,15 @@ export function createExtensionProbeHostContext(
   // does NOT double-fire when the REAL activation re-runs `register` after
   // teardown. READS (settings/secrets/nango/authSession) stay the real impl so a
   // register that reads config to decide what to register still sees real values.
+  // `registerWorker` applies the live port's name checks (a name the real
+  // activation would refuse fails the probe too) but registers nothing live.
   const probeJobs: ExtensionHostContext["jobs"] = {
     enqueue: async () => ({ id: "probe-noop" }),
-    registerWorker: () => {
-      throw new Error(`[probe] ${packageName}: ctx.jobs.registerWorker is not supported`);
+    registerWorker: (jobName, handler) => {
+      resolveOwnExtensionJobName(packageName, jobName);
+      if (typeof handler !== "function") {
+        throw new Error(`[probe] ${packageName}: ctx.jobs.registerWorker needs a handler function.`);
+      }
     },
   };
   const probeNotifications: ExtensionHostContext["notifications"] = {
