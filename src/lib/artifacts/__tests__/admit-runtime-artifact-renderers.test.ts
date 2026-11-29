@@ -226,4 +226,45 @@ describe("admitRuntimeArtifactRenderersForStoreDir — the full admission chain"
     expect(outcomes[0]?.ok).toBe(false);
     expect(outcomes[0]?.reason).toBe("invalid-manifest");
   });
+
+  it("records the slot's manifest-declared representations on the activation (cinatra#5076)", async () => {
+    const t = tuple();
+    const integrity = sha512Sri(BUNDLE_BYTES);
+    writeManifest({ tuple: t, integrity, signature: signBundle(t, integrity) });
+    writeFileSync(
+      path.join(storeDir, "package.json"),
+      JSON.stringify({
+        name: PKG,
+        cinatra: {
+          kind: "artifact",
+          artifact: {
+            ui: {
+              renderers: {
+                detail: { entry: "./detail.tsx", propsApiVersion: 1, representations: ["application/vnd.zz-made-up+json", 7, ""] },
+                preview: { entry: "./preview.tsx", propsApiVersion: 1, representations: ["application/vnd.zz-other"] },
+              },
+            },
+          },
+        },
+      }),
+    );
+
+    const outcomes = await admitRuntimeArtifactRenderersForStoreDir({ packageName: PKG, storeDir });
+    expect(outcomes[0]?.ok).toBe(true);
+    // Only the ADMITTED slot's declaration is recorded; malformed items are dropped.
+    expect(runtimeAssetRegistry.listActiveRepresentationDeclarations()).toEqual([
+      { packageName: PKG, slot: "detail", representations: ["application/vnd.zz-made-up+json"] },
+    ]);
+
+    runtimeAssetRegistry.retireByPackage(PKG);
+    expect(runtimeAssetRegistry.listActiveRepresentationDeclarations()).toEqual([]);
+  });
+
+  it("a package.json without declarations records none", async () => {
+    const t = tuple();
+    const integrity = sha512Sri(BUNDLE_BYTES);
+    writeManifest({ tuple: t, integrity, signature: signBundle(t, integrity) });
+    await admitRuntimeArtifactRenderersForStoreDir({ packageName: PKG, storeDir });
+    expect(runtimeAssetRegistry.listActiveRepresentationDeclarations()).toEqual([]);
+  });
 });

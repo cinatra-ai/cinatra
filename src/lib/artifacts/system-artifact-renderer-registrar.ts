@@ -53,6 +53,7 @@ import {
   type GeneratedArtifactRendererEntry,
 } from "@/lib/generated/artifact-renderers";
 import { PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS } from "@/lib/artifacts/artifact-read";
+import { runtimeAssetRegistry } from "@/lib/artifacts/runtime-renderer-registry";
 
 /**
  * The fixed activation generation the system bases bind under. They are build-
@@ -249,9 +250,13 @@ export function reconcileSystemRepresentationProviders(orgId: string): number {
 //
 // FAIL-CLOSED NARROWINGS (each is a test)
 // ---------------------------------------
-//   1. specs derive ONLY from the host-built `GENERATED_ARTIFACT_RENDERERS` — never
-//      from caller input and never from a package-supplied manifest read at bind
-//      time;
+//   1. specs derive ONLY from the host-built `GENERATED_ARTIFACT_RENDERERS` OR from
+//      the representations an ACTIVE run-time admission recorded for its slot
+//      (`runtimeAssetRegistry`, cinatra#5076: a package installed at run time is
+//      never in the build map, so its own manifest declaration, read at the
+//      verified admission, is the only source) — never from caller input and
+//      never from a manifest read at bind time. A retired or superseded run-time
+//      activation carries its declarations away with it;
 //   2. ONLY `resolution === "guardedOptional"` entries (strict equality, not
 //      `!== "required"`) — `required` entries stay exclusively the system
 //      registrar's, so there is no double-binding and no required-path regression;
@@ -355,14 +360,48 @@ function collidesWithSystemBase(mime: string, slot: ArtifactUiSlot): boolean {
  * the map, is `required`, declares no representations, or declares only refused
  * patterns yields an EMPTY list (and therefore never binds).
  */
+/**
+ * The (package, slot, representations) declarations of NON-SYSTEM renderers
+ * admitted at RUN TIME (cinatra#5076). A package that has any `required` build
+ * entry is excluded outright (the same package-purity guard as the build-map
+ * projection), so a run-time admission can never re-bind or retire a system base.
+ */
+function runtimeRendererDeclarations(): Array<{
+  packageName: string;
+  slot: ArtifactUiSlot;
+  representations: readonly string[];
+}> {
+  const systemPackages = packagesWithRequiredEntries();
+  return runtimeAssetRegistry
+    .listActiveRepresentationDeclarations()
+    .filter((d) => !systemPackages.has(d.packageName));
+}
+
+/** Every renderer declaration the activated binder may project for a package:
+ *  its build-map `guardedOptional` entries plus its active run-time admissions. */
+function activatableDeclarations(): Array<{
+  packageName: string;
+  slot: ArtifactUiSlot;
+  representations: readonly string[];
+}> {
+  return [
+    ...guardedOptionalRendererEntries().map((e) => ({
+      packageName: e.packageName,
+      slot: e.slot,
+      representations: e.representations ?? [],
+    })),
+    ...runtimeRendererDeclarations(),
+  ];
+}
+
 export function activatedRepresentationProviderSpecs(
   packageName: string,
 ): ActivatedRepresentationProviderSpec[] {
   const specs: ActivatedRepresentationProviderSpec[] = [];
   const seen = new Set<string>();
-  for (const entry of guardedOptionalRendererEntries()) {
+  for (const entry of activatableDeclarations()) {
     if (entry.packageName !== packageName) continue;
-    for (const pattern of entry.representations ?? []) {
+    for (const pattern of entry.representations) {
       if (!isExactMimePattern(pattern)) {
         console.warn(
           `[activated-artifact-renderers] refusing non-exact representation "${pattern}" ` +
@@ -388,10 +427,11 @@ export function activatedRepresentationProviderSpecs(
   return specs;
 }
 
-/** Every non-system renderer package the host actually built (the reconcile's
- *  candidate set — nothing outside the build map is ever considered). */
+/** Every non-system renderer package the host actually built, plus every
+ *  non-system package with an ACTIVE run-time admission that declares
+ *  representations (the reconcile's candidate set — cinatra#5076). */
 export function activatableRendererPackages(): string[] {
-  return [...new Set(guardedOptionalRendererEntries().map((e) => e.packageName))].sort();
+  return [...new Set(activatableDeclarations().map((e) => e.packageName))].sort();
 }
 
 // ---------------------------------------------------------------------------
@@ -531,9 +571,28 @@ export function pickGoverningRow(
   );
 }
 
-/** Bind one package's specs for one org at one generation. Returns the count. */
-function bindSpecs(orgId: string, packageName: string, generation: number): number {
+/**
+ * Bind one package's specs for one org under the generation of `token`. Returns
+ * the count.
+ *
+ * SUPERSEDED DECLARATIONS (cinatra#5076): a same-generation bind only adds or
+ * replaces (pattern, slot) rows, so a pattern the package no longer declares
+ * (a superseding run-time admission dropped it, or its activation was retired)
+ * would linger. When the org carries any binding of the package outside the
+ * current spec set, the package's bindings are retired first and a fresh
+ * generation is minted, so the bound set always equals the current declaration.
+ */
+function bindSpecs(orgId: string, packageName: string, token: string): number {
   const specs = activatedRepresentationProviderSpecs(packageName);
+  const wanted = new Set(specs.map((s) => `${s.pattern} ${s.slot}`));
+  const stale = representationProviderRegistry
+    ._snapshotOrgProviders(orgId)
+    .some((d) => d.packageName === packageName && !wanted.has(`${d.pattern} ${d.slot}`));
+  if (stale) {
+    representationProviderRegistry.retireOrgProvider(orgId, packageName);
+    invalidateEpochAllocation(orgId, packageName);
+  }
+  const generation = generationForEpoch(orgId, packageName, token);
   for (const spec of specs) {
     representationProviderRegistry.registerProvider(orgId, {
       packageName: spec.packageName,
@@ -617,8 +676,7 @@ export async function reconcileActivatedRepresentationProviders(
       invalidateEpochAllocation(orgId, packageName);
       continue;
     }
-    const generation = generationForEpoch(orgId, packageName, installEpochToken(governing));
-    if (bindSpecs(orgId, packageName, generation) > 0) bound.push(packageName);
+    if (bindSpecs(orgId, packageName, installEpochToken(governing)) > 0) bound.push(packageName);
   }
   return { bound, retired, degraded: false };
 }
@@ -669,12 +727,7 @@ export function bindActivatedRepresentationProvidersForInstall(input: {
     const orgId = input.row.organizationId;
     if (!orgId) return 0;
     if (!pickGoverningRow([input.row], orgId)) return 0;
-    const generation = generationForEpoch(
-      orgId,
-      input.packageName,
-      installEpochToken(input.row),
-    );
-    return bindSpecs(orgId, input.packageName, generation);
+    return bindSpecs(orgId, input.packageName, installEpochToken(input.row));
   } catch (err) {
     console.warn(
       `[activated-artifact-renderers] install-time bind threw for "${input.packageName}" (non-fatal):`,

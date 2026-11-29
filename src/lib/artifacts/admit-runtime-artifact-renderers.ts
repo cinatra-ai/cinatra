@@ -178,12 +178,41 @@ async function discoverAdmissionManifests(
   return found;
 }
 
+/**
+ * The representation patterns the package's own manifest declares per renderer
+ * slot (`cinatra.artifact.ui.renderers.<slot>.representations`), read from the
+ * materialized `package.json` (pure JSON, never package code) — cinatra#5076.
+ * Absent / malformed ⇒ no declarations (the slot binds no representation
+ * provider). Only non-empty strings survive; the binder applies the
+ * arbitration narrowings (exact MIME only, no system-base collision).
+ */
+async function readDeclaredRepresentations(storeDir: string): Promise<Map<string, string[]>> {
+  const bySlot = new Map<string, string[]>();
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(await readFile(path.join(storeDir, "package.json"), "utf8"));
+  } catch {
+    return bySlot;
+  }
+  const renderers = (manifest as { cinatra?: { artifact?: { ui?: { renderers?: unknown } } } })
+    ?.cinatra?.artifact?.ui?.renderers;
+  if (!renderers || typeof renderers !== "object") return bySlot;
+  for (const [slot, renderer] of Object.entries(renderers as Record<string, unknown>)) {
+    const reps = (renderer as { representations?: unknown } | null)?.representations;
+    if (!Array.isArray(reps)) continue;
+    const clean = reps.filter((r): r is string => typeof r === "string" && r.length > 0);
+    if (clean.length > 0) bySlot.set(slot, clean);
+  }
+  return bySlot;
+}
+
 /** Admit ONE client-bundle slot through the full atomic admission chain. */
 async function admitOneBundle(args: {
   manifestDir: string;
   tuple: AdmittedClientBundleTuple;
   integrity: string;
   signature: string | null;
+  representations?: readonly string[];
 }): Promise<AdmitAndActivateResult> {
   const { manifestDir, tuple, integrity, signature } = args;
   const fields: ClientBundleSignatureFields = { ...tuple, integrity };
@@ -243,6 +272,7 @@ async function admitOneBundle(args: {
     generation: nextAdmissionGeneration(),
     materialize,
     verify,
+    representations: args.representations,
   });
 }
 
@@ -259,6 +289,8 @@ export async function admitRuntimeArtifactRenderersForStoreDir(args: {
 }): Promise<RuntimeRendererAdmissionOutcome[]> {
   const manifests = await discoverAdmissionManifests(args.storeDir);
   const outcomes: RuntimeRendererAdmissionOutcome[] = [];
+  const declaredRepresentations =
+    manifests.length > 0 ? await readDeclaredRepresentations(args.storeDir) : new Map<string, string[]>();
 
   for (const { manifestDir, raw } of manifests) {
     let parsed: ClientBundleAdmissionManifest;
@@ -291,7 +323,13 @@ export async function admitRuntimeArtifactRenderersForStoreDir(args: {
 
     let result: AdmitAndActivateResult;
     try {
-      result = await admitOneBundle({ manifestDir, tuple, integrity, signature });
+      result = await admitOneBundle({
+        manifestDir,
+        tuple,
+        integrity,
+        signature,
+        representations: declaredRepresentations.get(tuple.slot),
+      });
     } catch (err) {
       // A read/materialize throw is contained per slot (fail-closed) — never
       // aborts the rescan.
