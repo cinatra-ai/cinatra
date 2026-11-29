@@ -28,7 +28,7 @@ import {
   resolveSocialMediaSystem,
   requireSocialMediaSystem,
 } from "@/lib/social-media-system-provider";
-import { setCapabilityProviderChoice } from "@/lib/capability-provider-choice";
+import { setCapabilityProviderChoice } from "../capability-provider-choice";
 import {
   resolveEmailSystemFacade,
   requireEmailSystemFacade,
@@ -133,6 +133,12 @@ function socialImpl(tag: string) {
   };
 }
 
+// Three of the cases below cover today's behaviour (a single provider, a choice
+// that is cleared): they pass before this change and with it, so each is
+// declared for the red-first check. The title of the first is used by the blog
+// case and by the social media case.
+// red-first-pin: with one provider and no choice, that provider is used (unchanged behaviour)
+// red-first-pin: clearing the choice restores the single-provider default
 describe("blog-system provider choice", () => {
   it("with one provider and no choice, that provider is used (unchanged behaviour)", () => {
     const only = blogImpl("only");
