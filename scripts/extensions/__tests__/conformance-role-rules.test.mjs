@@ -17,6 +17,12 @@ import {
   setupPageFileFindings,
   setupPageExportFindings,
 } from "../lib/conformance-rules.mjs";
+// The agent role rules (cinatra#3828, second step) are read through the module
+// object, so a test of a rule this file adds fails on its own assertion.
+// red-first-expect: is not a function
+import * as agentRoles from "../lib/conformance-rules.mjs";
+import * as coreCodeGate from "../../audit/agent-extension-code-gate.mjs";
+import * as coreUiImportsGate from "../../audit/agent-extension-ui-imports-gate.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..", "..", "..");
@@ -41,17 +47,20 @@ const pkgOf = (kind, cinatra = {}, extra = {}) => ({
   cinatra: { kind, apiVersion: "cinatra.ai/v1", dependencies: [], ...cinatra },
 });
 
-/** The role-rule findings of the whole shared check over a fixture package. */
-function roleFindings(pkg, files = {}) {
+/** The findings of the given rules of the whole shared check over a fixture package. */
+function findingsOf(rules, pkg, files = {}) {
   const dir = writeFixture({ "package.json": JSON.stringify(pkg, null, 2), "README.md": "# Made up\n", "src/index.ts": "export {};\n", ...files });
   try {
     const result = runConformanceGate({ packageDir: dir, sdkRoot: REPO_ROOT });
     expect(result.infra).toBe(false);
-    return [...result.blocking, ...result.known, ...result.advisory].filter((f) => f.rule.startsWith("roles."));
+    return [...result.blocking, ...result.known, ...result.advisory].filter((f) => rules.includes(f.rule));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+/** The findings of the six kind role rules (the agent role rules are read on their own below). */
+const roleFindings = (pkg, files = {}) => findingsOf(Object.values(ROLE_RULES), pkg, files);
 
 describe("rule: only an artifact declares a display (cinatra.artifact.ui)", () => {
   it.each(KINDS.filter((k) => k !== "artifact"))("a %s that declares cinatra.artifact.ui fails", (kind) => {
@@ -214,5 +223,129 @@ describe("the role rules hold for any name", () => {
     const con = pkgOf("connector", { uiSurface: "schema-config" }, { exports: { "./setup-page": "./src/setup-page.tsx" } });
     con.name = "@another-org/whatever";
     expect(roleFindings(con, { "src/setup-page.tsx": "export {};\n" })).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// cinatra#3828, second step: the two agent role rules.
+// ---------------------------------------------------------------------------
+
+const UI_IMPORT = "roles.ui-import-in-agent-skill-workflow";
+const PROGRAM_CODE = "roles.program-code-in-agent";
+const NO_SCREEN = ["agent", "skill", "workflow"];
+const uiImportHits = (pkg, files) => findingsOf([UI_IMPORT], pkg, files).map((f) => [f.rule, f.file, f.detail.match(/UI package "([^"]+)"/)?.[1]]);
+const programCodeHits = (pkg, files) => findingsOf([PROGRAM_CODE], pkg, files).map((f) => [f.rule, f.file]);
+const importsFrom = (map) => (rel) => map[rel] ?? [];
+
+describe("rule A: an agent, a skill or a workflow imports no UI package", () => {
+  it.each(NO_SCREEN)("a %s that publishes a file importing react fails", (kind) => {
+    const hits = uiImportHits(pkgOf(kind), { "src/view.tsx": 'import { useState } from "react";\nexport const v = useState;\n' });
+    expect(hits).toEqual([[UI_IMPORT, "src/view.tsx", "react"]]);
+  });
+  // red-first-pin: a connector that imports react is not read by this rule
+  // red-first-pin: an artifact that imports react is not read by this rule
+  it.each(["connector", "artifact"])("a %s that imports react is not read by this rule", (kind) => {
+    expect(uiImportHits(pkgOf(kind), { "src/view.tsx": 'import React from "react";\nexport default React;\n' })).toEqual([]);
+  });
+  it("type-only imports, side-effect imports and re-exports count; each file and package once", () => {
+    const hits = uiImportHits(pkgOf("skill"), {
+      "src/a.ts": 'import type { FC } from "react";\nimport type { ReactNode } from "react";\nexport type X = FC;\n',
+      "src/b.mjs": 'import "react-dom/client";\nexport { Button } from "@cinatra-ai/design-primitives";\n',
+    });
+    expect(hits).toEqual([
+      [UI_IMPORT, "src/a.ts", "react"],
+      [UI_IMPORT, "src/b.mjs", "@cinatra-ai/design-primitives"],
+      [UI_IMPORT, "src/b.mjs", "react-dom/client"],
+    ]);
+  });
+  // red-first-pin: an import inside a comment is not read
+  it("an import inside a comment is not read", () => {
+    expect(uiImportHits(pkgOf("workflow"), { "src/a.ts": '// import React from "react";\nexport {};\n' })).toEqual([]);
+  });
+  // red-first-pin: an unpublished file, a test file and a declaration file are not read
+  it("an unpublished file, a test file and a declaration file are not read", () => {
+    const imp = 'import React from "react";\nexport default React;\n';
+    expect(uiImportHits(pkgOf("skill", {}, { files: ["cinatra"] }), { "cinatra/skill.md": "# s\n", "src/view.tsx": imp })).toEqual([]);
+    expect(uiImportHits(pkgOf("skill"), { "src/view.test.tsx": imp, "src/types.d.ts": 'import type { FC } from "react";\nexport type X = FC;\n' })).toEqual([]);
+  });
+  it("a UI package or a subpath of one counts, spelled exactly; other names do not", () => {
+    const yes = ["react", "react/jsx-runtime", "react-dom", "react-dom/client", "@cinatra-ai/sdk-ui", "@cinatra-ai/sdk-ui/field-renderer-props", "@cinatra-ai/design-primitives"];
+    const no = ["react-native", "reactive", "React", "@cinatra-ai/sdk-ui-extra", "@cinatra-ai/sdk-extensions", "./react", "preact"];
+    expect(yes.filter((s) => agentRoles.isUiPackageSpecifier(s))).toEqual(yes);
+    expect(no.filter((s) => agentRoles.isUiPackageSpecifier(s))).toEqual([]);
+  });
+  it("a package of any kind that publishes cinatra/oas.json is an agent", () => {
+    const f = agentRoles.uiImportFindings(pkgOf("connector"), ["cinatra/oas.json", "src/v.tsx"], importsFrom({ "src/v.tsx": ["react"] }));
+    expect(f.map((x) => [x.rule, x.file])).toEqual([[UI_IMPORT, "src/v.tsx"]]);
+    expect(agentRoles.uiImportFindings(pkgOf("connector"), ["src/v.tsx"], importsFrom({ "src/v.tsx": ["react"] }))).toEqual([]);
+  });
+});
+
+describe("rule B: an agent ships no program code", () => {
+  it("an agent that publishes a code file fails, one finding per file", () => {
+    const hits = programCodeHits(pkgOf("agent"), { "cinatra/oas.json": "{}", "cinatra/tools/made-up.mjs": "export default () => 1;\n" });
+    expect(hits).toEqual([[PROGRAM_CODE, "cinatra/tools/made-up.mjs"], [PROGRAM_CODE, "src/index.ts"]]);
+  });
+  // red-first-pin: an agent of content only passes: json, md, svg, LICENSE
+  it("an agent of content only passes: json, md, svg, LICENSE", () => {
+    const hits = programCodeHits(pkgOf("agent", {}, { files: ["cinatra", "logo.svg"] }), {
+      "cinatra/oas.json": "{}", "cinatra/skills/a.md": "# a\n", "logo.svg": "<svg/>", LICENSE: "x\n",
+    });
+    expect(hits).toEqual([]);
+  });
+  // red-first-pin: an unpublished file (a vendored check script) and a published test file are not read
+  it("an unpublished file (a vendored check script) and a published test file are not read", () => {
+    const hits = programCodeHits(pkgOf("agent", {}, { files: ["cinatra"] }), {
+      "cinatra/oas.json": "{}", "extension-kind-gate.mjs": "export {};\n", "cinatra/flow.test.mjs": "export {};\n",
+    });
+    expect(hits).toEqual([]);
+  });
+  it("each cinatra.tools declaration is program code the host runs", () => {
+    const pkg = pkgOf("agent", { tools: [{ name: "made_up_tool", module: "./cinatra/tools/made-up.mjs" }, "not-an-object"] }, { files: ["cinatra"] });
+    const f = findingsOf([PROGRAM_CODE], pkg, { "cinatra/oas.json": "{}", "cinatra/tools/made-up.mjs": "export default () => 1;\n" });
+    expect(f.map((x) => x.file)).toEqual(["cinatra/tools/made-up.mjs", "package.json", "package.json"]);
+    expect(f[1].detail).toContain('the tool "made_up_tool" (module "./cinatra/tools/made-up.mjs")');
+    expect(f[2].detail).toContain("cinatra.tools[1]");
+  });
+  it("a cinatra.tools value that is not an array never passes; absent or null declares nothing", () => {
+    expect(agentRoles.agentProgramCodeFindings(pkgOf("agent", { tools: { made_up: {} } }), []).map((x) => x.file)).toEqual(["package.json"]);
+    expect(agentRoles.agentProgramCodeFindings(pkgOf("agent", { tools: null }), [])).toEqual([]);
+    expect(agentRoles.agentProgramCodeFindings(pkgOf("agent"), ["cinatra/oas.json"])).toEqual([]);
+  });
+  // red-first-pin: a skill with code and tools is not read by this rule
+  // red-first-pin: a workflow with code and tools is not read by this rule
+  // red-first-pin: a connector with code and tools is not read by this rule
+  // red-first-pin: a artifact with code and tools is not read by this rule
+  it.each(["skill", "workflow", "connector", "artifact"])("a %s with code and tools is not read by this rule", (kind) => {
+    const pkg = pkgOf(kind, { tools: [{ name: "made_up_tool", module: "./src/t.mjs" }] });
+    expect(programCodeHits(pkg, { "src/t.mjs": "export default () => 1;\n" })).toEqual([]);
+  });
+  it("a package of any kind that publishes cinatra/oas.json is an agent", () => {
+    expect(agentRoles.agentProgramCodeFindings(pkgOf("skill"), ["cinatra/oas.json", "src/a.ts"]).map((x) => x.file)).toEqual(["src/a.ts"]);
+  });
+  // red-first-pin: an agent of content only passes both rules whatever its name
+  it("an agent of content only passes both rules whatever its name", () => {
+    const pkg = pkgOf("agent", {}, { files: ["cinatra"] });
+    pkg.name = "zz-any-name-at-all";
+    expect(findingsOf([UI_IMPORT, PROGRAM_CODE], pkg, { "cinatra/oas.json": "{}" })).toEqual([]);
+  });
+});
+
+describe("the agent role rules decide as the core-only checks", () => {
+  it("the same UI packages, kinds, definition file and file kinds", () => {
+    expect(agentRoles.UI_PACKAGES).toEqual(coreCodeGate.UI_PACKAGES);
+    expect(agentRoles.NO_SCREEN_KINDS).toEqual(coreCodeGate.ROLE_KINDS);
+    expect([agentRoles.AGENT_DEFINITION_FILE]).toEqual(coreCodeGate.AGENT_DEFINITION_PATHS);
+    expect(String(agentRoles.CODE_FILE_RE)).toBe(String(coreUiImportsGate.CODE_FILE_RE));
+    expect(String(agentRoles.DECLARATION_FILE_RE)).toBe(String(coreUiImportsGate.DECLARATION_FILE_RE));
+    for (const part of ["extensions", "names", "topDirs"]) {
+      expect([...(agentRoles.CONTENT_FILES?.[part] ?? [])].sort()).toEqual([...coreCodeGate.CONTENT[part]].sort());
+    }
+  });
+  it("the same content, test-file and code-file decisions over sample paths", () => {
+    const paths = ["a.json", "A.MD", "x/y.yaml", "LICENSE", "x/LICENSE", ".github/w.mjs", "src/.github/w.mjs", "a.ts", "a.test.ts", "test/a.ts", "a.spec.mjs", "a.d.ts", "a.d.mts", "a.d.css.ts", "Makefile", ".env", "x.SVG", "noext"];
+    expect(paths.map((p) => agentRoles.isContentFile?.(p))).toEqual(paths.map((p) => coreCodeGate.isContent(p)));
+    expect(paths.map((p) => agentRoles.isTestFileName?.(p))).toEqual(paths.map((p) => coreCodeGate.isTestFile(p)));
+    expect(paths.map((p) => agentRoles.isImportReadFile?.(p))).toEqual(paths.map((p) => coreUiImportsGate.isUiImportFile(p)));
   });
 });

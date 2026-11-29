@@ -591,3 +591,131 @@ export function checkKindRoles(pkg, publishedFiles) {
     ...setupPageExportFindings(pkg),
   ];
 }
+
+// ---------------------------------------------------------------------------
+// Agent role rules (cinatra#3828, second step): what an agent, a skill or a
+// workflow package may not ship. Pure functions over ONE package: its parsed
+// package.json, the list of its published regular files (npm's own packlist,
+// as for the kind role rules above) and, for the import rule, a reader that
+// gives the module specifiers of one published file (the shared check's own
+// import reader). The decisions follow the core-only checks over the pinned
+// packs (scripts/audit/agent-extension-ui-imports-gate.mjs and
+// scripts/audit/agent-extension-code-gate.mjs), read here over the PUBLISHED
+// files of one package instead of the tracked tree of a pinned commit: a file
+// that is not published (a vendored check script outside `files`, a test
+// helper) is not read. No rule names an extension; the kind is the manifest's
+// `cinatra.kind`, spelled exactly.
+// ---------------------------------------------------------------------------
+
+export const AGENT_ROLE_RULES = Object.freeze({
+  uiImport: "roles.ui-import-in-agent-skill-workflow",
+  programCode: "roles.program-code-in-agent",
+});
+
+const AGENT_KIND = "agent";
+/** The kinds that are no agent and have no screen of their own either (ROLE_KINDS of the core code gate). */
+export const NO_SCREEN_KINDS = Object.freeze(["skill", "workflow"]);
+/** The one agent definition file the product's discovery reads (AGENT_DEFINITION_PATHS of the core code gate). */
+export const AGENT_DEFINITION_FILE = "cinatra/oas.json";
+/** The UI packages (UI_PACKAGES of the core code gate; a test holds the two equal). */
+export const UI_PACKAGES = Object.freeze(["react", "react-dom", "@cinatra-ai/sdk-ui", "@cinatra-ai/design-primitives"]);
+/** A code file by its base name (CODE_FILE_RE of the core UI imports gate). */
+export const CODE_FILE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
+/** A declaration file by its base name (DECLARATION_FILE_RE of the core UI imports gate). */
+export const DECLARATION_FILE_RE = /\.d\.(?:[^./]+\.)?[mc]?ts$/i;
+/** THE CONTENT RULE, closed (CONTENT of the core code gate; a test holds the two equal). Nothing else is content. */
+export const CONTENT_FILES = Object.freeze({
+  extensions: new Set([".json", ".md", ".txt", ".yaml", ".yml", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".csv"]),
+  names: new Set(["LICENSE", "NOTICE", ".gitignore", ".gitattributes", ".npmignore", ".editorconfig"]),
+  topDirs: new Set([".github"]),
+});
+
+const baseName = (rel) => rel.slice(rel.lastIndexOf("/") + 1);
+const holdsPath = (files, p) => files.some((rel) => rel === p || rel.startsWith(`${p}/`));
+
+/** An agent: manifest kind `agent`, or a package that publishes the agent definition file. */
+export function isAgentPackage(pkg, publishedFiles) {
+  return kindOf(pkg) === AGENT_KIND || holdsPath(publishedFiles, AGENT_DEFINITION_FILE);
+}
+
+/** An agent, a skill or a workflow: the packages without a screen of their own. */
+export function isNoScreenPackage(pkg, publishedFiles) {
+  return NO_SCREEN_KINDS.includes(kindOf(pkg)) || isAgentPackage(pkg, publishedFiles);
+}
+
+/** A test file by its BASE NAME only (`*.test.<ext>`, `*.spec.<ext>`); a folder never decides. */
+export function isTestFileName(rel) {
+  return /\.(?:test|spec)\.[^./]+$/.test(baseName(rel));
+}
+
+/** Content by its extension, exact base name or top folder (CONTENT_FILES). */
+export function isContentFile(rel) {
+  const parts = rel.split("/");
+  if (parts.length >= 2 && CONTENT_FILES.topDirs.has(parts[0])) return true;
+  const name = parts[parts.length - 1];
+  if (CONTENT_FILES.names.has(name)) return true;
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && CONTENT_FILES.extensions.has(name.slice(dot).toLowerCase());
+}
+
+/** A code file the import rule reads: a code kind, no declaration file, no test file. */
+export function isImportReadFile(rel) {
+  const name = baseName(rel);
+  return CODE_FILE_RE.test(name) && !DECLARATION_FILE_RE.test(name) && !isTestFileName(rel);
+}
+
+/** A UI package of UI_PACKAGES, or a subpath of one; the spelling is exact. */
+export function isUiPackageSpecifier(spec) {
+  return typeof spec === "string" && UI_PACKAGES.some((p) => spec === p || spec.startsWith(`${p}/`));
+}
+
+/**
+ * RULE A. An agent, a skill or a workflow package imports no UI package: per
+ * published code file (`isImportReadFile`), each UI specifier
+ * (`isUiPackageSpecifier`) that `importsOf(rel)` gives, once per file.
+ */
+export function uiImportFindings(pkg, publishedFiles, importsOf) {
+  if (!isNoScreenPackage(pkg, publishedFiles)) return [];
+  const out = [];
+  for (const rel of [...publishedFiles].filter(isImportReadFile).sort()) {
+    for (const spec of [...new Set(importsOf(rel).filter(isUiPackageSpecifier))].sort()) {
+      out.push(finding(AGENT_ROLE_RULES.uiImport, rel, `a package of kind ${kindLabel(pkg)} imports the UI package "${spec}"; an agent, a skill or a workflow has no screen of its own (core draws an agent's step from the declaration).`));
+    }
+  }
+  return out;
+}
+
+/** Each `cinatra.tools` declaration as a finding; a value the product does not read is a finding too (never a pass). */
+function toolDeclarationFindings(pkg) {
+  const block = pkg?.cinatra;
+  const tools = isPlainObject(block) && Object.prototype.hasOwnProperty.call(block, "tools") ? block.tools : null;
+  if (tools === null || tools === undefined) return [];
+  if (!Array.isArray(tools)) {
+    return [finding(AGENT_ROLE_RULES.programCode, "package.json", `cinatra.tools of a package of kind ${kindLabel(pkg)} is not an array (a form not read yet, never a pass); an agent declares no tool module.`)];
+  }
+  return tools.map((t, i) => {
+    const what = isPlainObject(t) && typeof t.name === "string"
+      ? `the tool ${JSON.stringify(t.name)}${typeof t.module === "string" ? ` (module ${JSON.stringify(t.module)})` : ""}`
+      : `the entry cinatra.tools[${i}]`;
+    return finding(AGENT_ROLE_RULES.programCode, "package.json", `a package of kind ${kindLabel(pkg)} declares ${what}: a tool module is program code the host runs. An agent ships no program code; a tool belongs in a skill or a connector.`);
+  });
+}
+
+/**
+ * RULE B. An agent ships no program code: each published file that is not
+ * content (`isContentFile`), not a test file by its base name and not under a
+ * `.git` folder; and each `cinatra.tools` declaration.
+ */
+export function agentProgramCodeFindings(pkg, publishedFiles) {
+  if (!isAgentPackage(pkg, publishedFiles)) return [];
+  const files = [...publishedFiles]
+    .filter((rel) => !rel.split("/").slice(0, -1).includes(".git") && !isTestFileName(rel) && !isContentFile(rel))
+    .sort()
+    .map((rel) => finding(AGENT_ROLE_RULES.programCode, rel, `a package of kind ${kindLabel(pkg)} publishes the program file "${rel}"; an agent ships no program code. Scripts go into a skill package the agent depends on; outside calls go into a connector.`));
+  return [...files, ...toolDeclarationFindings(pkg)];
+}
+
+/** Both agent role rules over one package: its manifest, its published files and an import reader. */
+export function checkAgentKindRoles(pkg, publishedFiles, importsOf) {
+  return [...uiImportFindings(pkg, publishedFiles, importsOf), ...agentProgramCodeFindings(pkg, publishedFiles)];
+}

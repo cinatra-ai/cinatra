@@ -56,6 +56,7 @@ import {
   CONNECTOR_ARTIFACT_BORDER_FLOOR,
   CONNECTOR_KNOWN_FINDINGS_FLOOR,
   checkKindRoles,
+  checkAgentKindRoles,
 } from "./lib/conformance-rules.mjs";
 import { stripComments } from "../audit/lib/strip-comments.mjs";
 // The assistant validator the dedicated assistant check and ci-validate-agents use
@@ -2234,6 +2235,18 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false }) {
   // Hygiene additionally covers the always-published root README/LICENSE
   // even when a narrow `files` allowlist would otherwise exclude them.
   const hygieneScope = [...new Set([...inScope, "README.md", "package.json"].filter((f) => existsSync(join(packageDir, f))))];
+  // cinatra#3828: the published regular files the role rules read: npm's own
+  // list (`resolvePacklist`, glob semantics), not the `isInScope` heuristic. If
+  // `npm pack` fails, `checkPacklist` reports that once and the role rules read
+  // the heuristic list instead. Symlinks are not read (as the core checks:
+  // whether the product takes one depends on its target).
+  const published = (resolvePacklist(packageDir).files ?? inScope).filter((rel) => {
+    try {
+      return lstatSync(join(packageDir, rel)).isFile();
+    } catch {
+      return false;
+    }
+  });
 
   const findings = [
     ...checkImports(packageDir, pkg, rules, inScopeSource),
@@ -2243,18 +2256,11 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false }) {
     ...checkHygiene(packageDir, hygieneScope),
     ...checkFsAndEnvBans(pkg, inScopeSource),
     // cinatra#3828: the kind role rules, over this package's manifest and its
-    // published files: npm's own list (`resolvePacklist`, glob semantics), not
-    // the `isInScope` heuristic. If `npm pack` fails, `checkPacklist` reports
-    // that once and the role rules read the heuristic list instead.
-    // Symlinks are not read (as the core checks: whether the product takes
-    // one depends on its target).
-    ...checkKindRoles(pkg, (resolvePacklist(packageDir).files ?? inScope).filter((rel) => {
-      try {
-        return lstatSync(join(packageDir, rel)).isFile();
-      } catch {
-        return false;
-      }
-    })),
+    // published files.
+    ...checkKindRoles(pkg, published),
+    // cinatra#3828, second step: the agent role rules, over the same published
+    // files; the import rule reads each file with this check's import reader.
+    ...checkAgentKindRoles(pkg, published, (rel) => extractImportSpecifiers(stripComments(readFileSync(join(packageDir, rel), "utf8")))),
   ];
   // cinatra#3821 class 5: floored findings are reported as known (strict fails them).
   // A floor entry of this package with no finding is a note here, never a
