@@ -62,10 +62,12 @@ import {
   recordLoadedExtensionIdentity,
   retireLoadedExtensionIdentity,
   type LoadedExtensionIdentity,
-  // cinatra#5075: the job workers of an activation are staged on its ctx and
-  // committed as a set only when the activation succeeded.
+  // cinatra#5075: the job workers of an activation are staged on its ctx, go
+  // live as a set when its register passed, and stay only if it fully succeeded.
   commitExtensionJobWorkerStage,
   discardExtensionJobWorkerStage,
+  markExtensionJobWorkerStageActivating,
+  promoteExtensionJobWorkerStage,
 } from "@/lib/extension-capabilities-registry";
 
 /**
@@ -574,10 +576,12 @@ export async function loadRuntimePackageExtensions(
   }> = [];
   // cinatra#5075: the ctx of each DEFAULT record, by the same record object
   // identity. Its `ctx.jobs.registerWorker` calls are staged on it; the stage is
-  // committed (replacing the package's live worker set) only once that record's
-  // register AND bootstrap passed, and discarded on any failure, so a failed
-  // activation never leaves a worker dispatchable and a superseding version's
-  // dropped names do not survive.
+  // PROMOTED (replacing the package's live worker set, the replaced set kept
+  // aside) when that record's register passed — at the settle hook, before its
+  // bootstrap runs, so a job its bootstrap enqueues reaches the new worker — and
+  // committed once the bootstrap passed too. A register failure discards the
+  // stage (live set untouched); a bootstrap failure discards it, which puts the
+  // kept-aside set back. A superseding version's dropped names do not survive.
   const workerStageContexts = new Map<object, object>();
   // The one retire path of a failed attempt, for a register failure AND a
   // bootstrap failure: compare-and-delete of this attempt's own stamp.
@@ -726,6 +730,7 @@ export async function loadRuntimePackageExtensions(
         { envOverrides: record.envOverrides },
         { installId, version: record.version ?? null, isDefault: true, loadedIdentity, consumesDeclaration },
       );
+      markExtensionJobWorkerStageActivating(defaultCtx);
       workerStageContexts.set(record, defaultCtx);
       return defaultCtx;
     },
@@ -757,6 +762,9 @@ export async function loadRuntimePackageExtensions(
         if (workerStageCtx) discardExtensionJobWorkerStage(workerStageCtx);
       } else {
         if (!stamped) retireLoadedExtensionIdentity(record.packageName, record.version);
+        // cinatra#5075: register passed — the staged workers go live now, before
+        // the bootstrap pass; the bootstrap outcome commits or rolls back below.
+        if (workerStageCtx) promoteExtensionJobWorkerStage(workerStageCtx);
         if (record.isDefault !== false) bootstrapOrder.push({ record, stamped: stamped ?? null, workerStageCtx });
         else if (stamped) promoteLoadedExtensionIdentity(stamped);
       }
@@ -794,6 +802,14 @@ export async function loadRuntimePackageExtensions(
     // cinatra#5075: a worker stage the driver never settled is discarded.
     for (const stageCtx of workerStageContexts.values()) discardExtensionJobWorkerStage(stageCtx);
     workerStageContexts.clear();
+  }).catch((err: unknown) => {
+    // cinatra#5075: a driver throw after some registers passed — their promoted
+    // stages are rolled back (the kept-aside sets put back); the pass failed.
+    for (const { workerStageCtx } of bootstrapOrder) {
+      if (workerStageCtx) discardExtensionJobWorkerStage(workerStageCtx);
+    }
+    bootstrapOrder.length = 0;
+    throw err;
   });
 
   // engineering#534 S1 — publish the SUCCESSFULLY-ACTIVATED `trusted-signed`
@@ -847,8 +863,8 @@ export async function loadRuntimePackageExtensions(
   bootstrapOrder.forEach(({ record, stamped, workerStageCtx }, i) => {
     const outcome = bootstrapResults[i];
     const activated = bootstrapAligned && !!outcome && outcome.status !== "failed";
-    // cinatra#5075: the record's staged job workers go live as one set only now
-    // that its whole activation passed; otherwise the previous set stays.
+    // cinatra#5075: the record's promoted job workers stay live only if its
+    // whole activation passed; otherwise the kept-aside set is put back.
     if (workerStageCtx) {
       if (activated) commitExtensionJobWorkerStage(workerStageCtx);
       else discardExtensionJobWorkerStage(workerStageCtx);

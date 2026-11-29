@@ -2853,6 +2853,8 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
 
 const EXTENSION_JOB_NAME_PREFIX = "ext:";
 const EXTENSION_JOB_WORKERS_KEY = Symbol.for("@cinatra-ai/host:extension-job-workers/v1");
+/** The envelope key the jobs port wraps an extension job's payload under. */
+const EXTENSION_JOB_PAYLOAD_KEY = "extensionJobPayload";
 
 type ExtensionJobWorkerSlotEntry = {
   packageName: string;
@@ -2944,15 +2946,14 @@ async function dispatchExtensionJob(job: Job): Promise<void> {
     throw new ExtensionJobWorkerUnavailableError(job.name);
   }
   await assertExtensionLiveForJobOrganisation(entry.packageName, job);
-  // The worker gets the payload the extension enqueued; the host's
-  // `__actorContext` stays host-side (the dispatcher already re-established it).
-  const data = job.data as unknown;
-  let payload: unknown = data;
-  if (data && typeof data === "object" && !Array.isArray(data)) {
-    payload = Object.fromEntries(
-      Object.entries(data as Record<string, unknown>).filter(([key]) => key !== "__actorContext"),
-    );
-  }
+  // The worker gets exactly the payload the extension enqueued: the jobs port
+  // wrapped it under the envelope key, so any JSON value (string, number, array,
+  // `null`, object) arrives unchanged. The host's `__actorContext` beside it
+  // stays host-side (the dispatcher already re-established it). A job with no
+  // envelope (an `undefined` payload serialises to none) hands `undefined`.
+  const data = job.data as Record<string, unknown> | null | undefined;
+  const payload =
+    data && typeof data === "object" && !Array.isArray(data) ? data[EXTENSION_JOB_PAYLOAD_KEY] : undefined;
   await entry.handler(payload);
 }
 

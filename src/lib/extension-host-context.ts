@@ -49,7 +49,10 @@ import {
   registerCapabilityProvider,
   resolveCapabilityProviders,
   openExtensionJobWorkerStage,
+  isExtensionJobWorkerStageRegistering,
   resolveOwnExtensionJobName,
+  EXTENSION_JOB_PAYLOAD_KEY,
+  extensionJobName,
   isLoadedExtensionIdentityCurrent,
   isLoadedExtensionIdentityMinted,
   type LoadedExtensionIdentity,
@@ -1107,11 +1110,36 @@ function makeObjects(
 // actor before the handler runs, so a package that could pass it could run a
 // job as another organisation or as a made-up admin. The port therefore passes
 // on ONLY the public queue options below, each type-checked, and REFUSES any
-// other key. The actor of the job is always attached by the HOST: the queue's
-// own attribution (the HumanUser of the request or job frame the extension is
-// running in; none outside one), never anything the package supplies. A
-// `jobId` is namespaced to the package so it can never collide with (and so
-// silently suppress) a host job's or another package's id.
+// other key. The actor of the job is always attached by the HOST, never
+// anything the package supplies. A `jobId` is namespaced to the package so it
+// can never collide with (and so silently suppress) a host job's or another
+// package's id.
+//
+// THE ACTOR OF AN EXTENSION JOB (`ext:` name). The host resolves the actor of
+// the frame the extension is running in through `resolveExtensionActorContext`
+// — the same trusted resolution every other port of this ctx uses (the
+// llm/worker/A2A actor frame, then the MCP request context, then the cookie
+// session) — and attaches it as the queue's explicit `actorContext`, for every
+// principal kind it resolves (a human user, a service account, an internal
+// worker, an A2A or MCP model actor). The queue's own automatic attribution
+// yields HumanUser principals only, so without this a job enqueued from a
+// non-human frame would carry no organisation and fail the dispatcher's
+// organisation liveness check. Outside every frame the job carries no actor
+// (`inheritActorContext: false`; the resolution above already read every store
+// the queue's cascade would). A HOST job name enqueued through this port keeps
+// the queue's own attribution unchanged.
+//
+// THE PAYLOAD OF AN EXTENSION JOB is wrapped under `EXTENSION_JOB_PAYLOAD_KEY`
+// of an envelope object, so any JSON value (a string, a number, an array,
+// `null`, an object) survives the queue's actor wrapping (which spreads the job
+// data into an object) and the dispatcher hands the worker exactly the wrapped
+// value. A host job's payload shape is unchanged.
+//
+// NO ENQUEUE OF THE PACKAGE'S OWN EXTENSION JOB DURING ITS REGISTER PHASE: the
+// activation's worker set goes live only when `register(ctx)` has passed, so a
+// job enqueued from inside `register` would reach the previous activation's
+// worker or none. It is refused with a stated reason ("enqueue after
+// activation"); from `bootstrap` on, the new set is live.
 // ---------------------------------------------------------------------------
 
 type ExtensionEnqueueOptions = {
@@ -1210,16 +1238,36 @@ export function sanitizeExtensionEnqueueOptions(
 function makeJobs(
   packageName: string,
   registerStagedWorker: (jobName: unknown, handler: unknown) => string,
+  isRegistering: () => boolean,
 ): ExtensionHostContext["jobs"] {
   return {
     enqueue: async (jobName, payload, opts) => {
-      resolveOwnExtensionJobName(packageName, jobName, { allowHostNames: true });
+      const ownLocalName = resolveOwnExtensionJobName(packageName, jobName, { allowHostNames: true });
       const queueOptions = sanitizeExtensionEnqueueOptions(packageName, opts);
+      // Checked synchronously at the call, before any await: the register phase
+      // is what the call happened in.
+      if (ownLocalName !== null && isRegistering()) {
+        throw new Error(
+          `[ExtensionHostContext] ${packageName}: ctx.jobs.enqueue of the package's own job "${String(jobName)}" ` +
+            `is refused while its register(ctx) runs — enqueue after activation (from bootstrap or later): the ` +
+            `activation's workers are not live yet, so the job would reach the previous activation's worker or none.`,
+        );
+      }
       const { enqueueBackgroundJob } = await import("@/lib/background-jobs");
+      if (ownLocalName === null) {
+        // A host job name: payload and attribution exactly as before.
+        const id = await enqueueBackgroundJob(
+          jobName as Parameters<typeof enqueueBackgroundJob>[0],
+          (payload ?? {}) as Record<string, unknown>,
+          queueOptions,
+        );
+        return { id };
+      }
+      const actor = await resolveExtensionActorContext();
       const id = await enqueueBackgroundJob(
-        jobName as Parameters<typeof enqueueBackgroundJob>[0],
-        (payload ?? {}) as Record<string, unknown>,
-        queueOptions,
+        extensionJobName(packageName, ownLocalName) as Parameters<typeof enqueueBackgroundJob>[0],
+        { [EXTENSION_JOB_PAYLOAD_KEY]: payload },
+        actor ? { ...queueOptions, actorContext: actor } : { ...queueOptions, inheritActorContext: false },
       );
       return { id };
     },
@@ -1457,7 +1505,13 @@ export function createExtensionHostContext(
     authSession: gated("authSession", () => makeAuthSession(packageName)),
     mcp: gated("mcp", () => makeMcp(packageName, identity)),
     objects: gated("objects", () => makeObjects(packageName, identity)),
-    jobs: gated("jobs", () => makeJobs(packageName, (jobName, handler) => registerStagedWorker(jobName, handler))),
+    jobs: gated("jobs", () =>
+      makeJobs(
+        packageName,
+        (jobName, handler) => registerStagedWorker(jobName, handler),
+        () => isExtensionJobWorkerStageRegistering(ctx),
+      ),
+    ),
     notifications: gated("notifications", () => makeNotifications(packageName)),
     ui: gated("ui", () => makeUi(packageName)),
     capabilities: gated("capabilities", () => makeCapabilities(packageName, identity)),

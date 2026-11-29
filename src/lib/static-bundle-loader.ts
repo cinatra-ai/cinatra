@@ -39,6 +39,8 @@ import { recordServingImplementation } from "@/lib/extension-capabilities-regist
 import {
   commitExtensionJobWorkerStage,
   discardExtensionJobWorkerStage,
+  markExtensionJobWorkerStageActivating,
+  promoteExtensionJobWorkerStage,
 } from "@/lib/extension-capabilities-registry";
 
 /**
@@ -235,25 +237,37 @@ function staticActivationOptions() {
 
 /**
  * Run the shared driver with the static options and settle each activation's
- * staged job workers (cinatra#5075): a package whose activation fully passed
- * (a `registered`/`bootstrapped` result and no `failed` one — the
- * `summarizeActivation` rule) gets its staged set committed, replacing its
- * previous live set; any other outcome discards the stage and leaves the
- * previous set untouched. A driver throw discards every stage.
+ * staged job workers (cinatra#5075). A DEFAULT record whose register passed has
+ * its staged set PROMOTED at the driver's `onRegisterSettled` hook, i.e. before
+ * its bootstrap runs (so a job its bootstrap enqueues reaches the new worker);
+ * a record whose register did not pass is discarded there (the live set is
+ * untouched). After the pass, a package whose activation fully passed (a
+ * `registered`/`bootstrapped` result and no `failed` one — the
+ * `summarizeActivation` rule) is committed; any other outcome discards, which
+ * puts the previous live set back. A driver throw discards every stage.
  */
 export async function runStaticActivationSettlingJobWorkers(
   records: readonly LoaderRecord[],
 ): Promise<ActivationResult[]> {
   const base = staticActivationOptions();
   const stageContexts: Array<{ packageName: string; ctx: object }> = [];
+  const stageContextByRecord = new Map<LoaderRecord, object>();
   let results: ActivationResult[];
   try {
     results = await runStaticBundleActivation(records, {
       ...base,
       makeContext: (packageName, grantedPorts, record) => {
         const ctx = base.makeContext(packageName, grantedPorts, record);
+        markExtensionJobWorkerStageActivating(ctx);
         stageContexts.push({ packageName, ctx });
+        stageContextByRecord.set(record, ctx);
         return ctx;
+      },
+      onRegisterSettled: (record, registered) => {
+        const ctx = stageContextByRecord.get(record);
+        if (!ctx) return;
+        if (registered && record.isDefault !== false) promoteExtensionJobWorkerStage(ctx);
+        else discardExtensionJobWorkerStage(ctx);
       },
     });
   } catch (err) {

@@ -19,16 +19,24 @@ import type { Job } from "bullmq";
 vi.mock("server-only", () => ({}));
 
 // The queue: `ctx.jobs.enqueue` reaches `enqueueBackgroundJob` through a dynamic
-// import; the spy records exactly what the port hands the queue.
-const { enqueueSpy, rowsByPackage, serverEntries } = vi.hoisted(() => ({
-  enqueueSpy: vi.fn(async (..._args: unknown[]) => "queued-1"),
-  rowsByPackage: new Map<string, Array<Record<string, unknown>>>(),
-  serverEntries: {} as Record<string, { load: () => Promise<unknown> }>,
-}));
-vi.mock("@/lib/background-jobs", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  enqueueBackgroundJob: enqueueSpy,
-}));
+// import; the spy records exactly what the port hands the queue and then runs
+// the REAL `enqueueBackgroundJob` (its actor attribution and payload wrapping).
+// Only the queue library's transport is stubbed: the BullMQ runtime slot holds a
+// fake whose `queue.add` records the job (see `installFakeQueueRuntime`).
+const { enqueueSpy, realEnqueue, rowsByPackage, serverEntries } = vi.hoisted(() => {
+  const realEnqueue: { fn?: (...args: unknown[]) => Promise<string> } = {};
+  return {
+    realEnqueue,
+    enqueueSpy: vi.fn(async (...args: unknown[]) => realEnqueue.fn!(...args)),
+    rowsByPackage: new Map<string, Array<Record<string, unknown>>>(),
+    serverEntries: {} as Record<string, { load: () => Promise<unknown> }>,
+  };
+});
+vi.mock("@/lib/background-jobs", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  realEnqueue.fn = actual.enqueueBackgroundJob as (...args: unknown[]) => Promise<string>;
+  return { ...actual, enqueueBackgroundJob: enqueueSpy };
+});
 // The canonical install rows the dispatcher reads to decide whether the package
 // is live for the job's organisation.
 vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => ({
@@ -63,11 +71,14 @@ import {
 import { BACKGROUND_JOB_NAMES } from "../background-jobs-names";
 import {
   EXTENSION_JOB_NAME_PREFIX,
+  EXTENSION_JOB_PAYLOAD_KEY,
   extensionJobName,
   listExtensionJobWorkers,
   commitExtensionJobWorkerStage,
   __resetExtensionJobWorkers,
 } from "../extension-capabilities-registry";
+import { withActorContext } from "@cinatra-ai/llm/actor-context";
+import type { ActorContext } from "@/lib/authz/actor-context";
 import { teardownExtensionCapabilities } from "../extension-capability-teardown";
 import { runStaticActivationSettlingJobWorkers } from "../static-bundle-loader";
 
@@ -124,13 +135,49 @@ async function activateThroughLoader(packageName: string, mod: Record<string, un
   ]);
 }
 
+/** What the fake queue transport received, one entry per `queue.add`. */
+const queued: Array<{ name: string; data: unknown; opts: unknown }> = [];
+
+/**
+ * Put a fake BullMQ runtime in the queue's runtime slot: the REAL
+ * `enqueueBackgroundJob` runs unchanged and its `queue.add` lands here, with the
+ * data serialised the way BullMQ stores it (JSON).
+ */
+function installFakeQueueRuntime(): void {
+  const add = vi.fn(async (name: string, data: unknown, opts: unknown) => {
+    queued.push({ name, data: JSON.parse(JSON.stringify(data)) as unknown, opts });
+    return { id: `fake-${queued.length}` };
+  });
+  (globalThis as unknown as { __cinatraBackgroundJobRuntime?: unknown }).__cinatraBackgroundJobRuntime = {
+    version: `${process.pid}-${process.env.CINATRA_RUNTIME_BOOT_TS ?? "boot"}`,
+    queue: { add, getJob: vi.fn(async () => null), close: vi.fn(async () => {}) },
+    worker: { close: vi.fn(async () => {}) },
+    waitUntilReady: Promise.resolve(),
+    workerWaitUntilReady: Promise.resolve(),
+    abortControllers: new Map(),
+    abortPollers: new Map(),
+    skillMatchScheduleRegistered: true,
+    skillMatchDriftSamplerRegistered: true,
+  };
+}
+
+/** The job the fake transport last received, as the worker would pick it up. */
+function lastQueuedJob(): Job {
+  const last = queued[queued.length - 1];
+  if (!last) throw new Error("nothing was queued");
+  return jobOf(last.name, last.data as Record<string, unknown>, `fake-${queued.length}`);
+}
+
 beforeEach(() => {
   // Both made-up packages are installed instance-wide unless a test says otherwise.
   rowsByPackage.set(PKG, [platformRow()]);
   rowsByPackage.set(OTHER_PKG, [platformRow()]);
+  installFakeQueueRuntime();
 });
 
 afterEach(() => {
+  queued.length = 0;
+  delete (globalThis as unknown as { __cinatraBackgroundJobRuntime?: unknown }).__cinatraBackgroundJobRuntime;
   __resetExtensionJobWorkers();
   rowsByPackage.clear();
   for (const key of Object.keys(serverEntries)) delete serverEntries[key];
@@ -210,7 +257,10 @@ describe("the host dispatcher routes an extension job to its package's worker", 
     registerLive(PKG, LOCAL, handler);
     await expect(
       dispatchRegisteredJob(
-        jobOf(extensionJobName(PKG, LOCAL), { accountId: "a-1", __actorContext: { principalType: "HumanUser" } }),
+        jobOf(extensionJobName(PKG, LOCAL), {
+          [EXTENSION_JOB_PAYLOAD_KEY]: { accountId: "a-1" },
+          __actorContext: { principalType: "HumanUser" },
+        }),
         "job-1",
       ),
     ).resolves.toBeUndefined();
@@ -453,5 +503,179 @@ describe("job workers go live as one set per activation, through the real activa
     });
     expect(() => kept!.jobs.registerWorker("late", async () => {})).toThrow(/already settled/);
     expect(listExtensionJobWorkers()).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Second review (cinatra#5075): the workers go live before bootstrap, the
+// host attaches the actor of every trusted frame, and payloads round-trip.
+// ---------------------------------------------------------------------------
+
+type ActivationCtx = {
+  jobs: {
+    registerWorker: (n: string, h: unknown) => void;
+    enqueue: (n: string, p: unknown, o?: Record<string, unknown>) => Promise<{ id: string }>;
+  };
+};
+
+const actorOf = (principalType: ActorContext["principalType"], organizationId: string): ActorContext =>
+  ({
+    principalType,
+    principalId: `${principalType.toLowerCase()}-1`,
+    organizationId,
+    platformRole: "member",
+    orgRole: "member",
+    authSource: principalType === "HumanUser" ? "ui" : "worker",
+    policyVersion: "v2",
+  }) as ActorContext;
+
+describe("an activation's workers go live when register passed, before its bootstrap", () => {
+  it("a job the extension enqueues from its own bootstrap reaches the NEW worker, never the previous activation's", async () => {
+    const oldHandler = vi.fn(async () => {});
+    await activateThroughLoader(PKG, {
+      register: (ctx: ActivationCtx) => {
+        ctx.jobs.registerWorker(LOCAL, oldHandler);
+      },
+    });
+    const newHandler = vi.fn(async () => {});
+    const results = await activateThroughLoader(PKG, {
+      server: {
+        register: (ctx: ActivationCtx) => {
+          ctx.jobs.registerWorker(LOCAL, newHandler);
+        },
+        bootstrap: async (ctx: ActivationCtx) => {
+          await ctx.jobs.enqueue(extensionJobName(PKG, LOCAL), { seed: 1 });
+          // A queue worker that picks the job up before the activation returns.
+          await dispatchRegisteredJob(lastQueuedJob(), "during-bootstrap");
+        },
+      },
+    });
+    expect(results.map((r) => `${r.status}:${r.reason ?? ""}`)).toEqual(["registered:", "bootstrapped:"]);
+    expect(newHandler).toHaveBeenCalledTimes(1);
+    expect(newHandler).toHaveBeenCalledWith({ seed: 1 });
+    expect(oldHandler).not.toHaveBeenCalled();
+    // And after the activation returned, the new set stays live.
+    await dispatchRegisteredJob(lastQueuedJob(), "after-activation");
+    expect(newHandler).toHaveBeenCalledTimes(2);
+  });
+
+  it("a bootstrap failure puts the previous set back as a whole", async () => {
+    const oldHandler = vi.fn(async () => {});
+    await activateThroughLoader(PKG, {
+      register: (ctx: ActivationCtx) => {
+        ctx.jobs.registerWorker(LOCAL, oldHandler);
+      },
+    });
+    let liveDuringBootstrap: string[] = [];
+    const results = await activateThroughLoader(PKG, {
+      server: {
+        register: (ctx: ActivationCtx) => {
+          ctx.jobs.registerWorker(LOCAL, async () => {});
+          ctx.jobs.registerWorker("added", async () => {});
+        },
+        bootstrap: () => {
+          liveDuringBootstrap = listExtensionJobWorkers().map((w) => w.jobName);
+          throw new Error("bootstrap failed");
+        },
+      },
+    });
+    expect(results.some((r) => r.status === "failed" && r.reason === "bootstrap-threw")).toBe(true);
+    expect(liveDuringBootstrap.sort()).toEqual([extensionJobName(PKG, "added"), extensionJobName(PKG, LOCAL)].sort());
+    expect(listExtensionJobWorkers().map((w) => w.jobName)).toEqual([extensionJobName(PKG, LOCAL)]);
+    await expect(dispatchRegisteredJob(jobOf(extensionJobName(PKG, "added")), "job-1")).rejects.toBeInstanceOf(
+      ExtensionJobWorkerUnavailableError,
+    );
+    await dispatchRegisteredJob(jobOf(extensionJobName(PKG, LOCAL)), "job-2");
+    expect(oldHandler).toHaveBeenCalledTimes(1);
+  });
+
+  it("enqueue of the package's own job from inside register is refused (enqueue after activation); nothing is queued", async () => {
+    let outcome: Promise<string> | undefined;
+    let hostNameOutcome: Promise<string> | undefined;
+    const results = await activateThroughLoader(PKG, {
+      register: (ctx: ActivationCtx) => {
+        ctx.jobs.registerWorker(LOCAL, async () => {});
+        outcome = enqueueOutcome(ctx.jobs.enqueue(extensionJobName(PKG, LOCAL), { early: true }));
+        // A host job name keeps its unchanged behaviour.
+        hostNameOutcome = enqueueOutcome(ctx.jobs.enqueue(LOCAL, {}));
+      },
+    });
+    expect(results[0]?.status).toBe("registered");
+    expect(await outcome).toMatch(/enqueue after activation/);
+    expect(await hostNameOutcome).toBe("resolved");
+    expect(queued.map((q) => q.name)).toEqual([LOCAL]);
+  });
+});
+
+describe("ctx.jobs.enqueue of an extension job attaches the actor of the frame the extension runs in", () => {
+  it("a human frame: the job carries that actor and runs for its organisation", async () => {
+    rowsByPackage.set(PKG, [orgRow("org-live")]);
+    const handler = vi.fn(async () => {});
+    registerLive(PKG, LOCAL, handler);
+    const ctx = createExtensionHostContext(PKG, ["jobs"]);
+    const human = actorOf("HumanUser", "org-live");
+    await withActorContext(human, () => ctx.jobs.enqueue(extensionJobName(PKG, LOCAL), { a: 1 }));
+    expect((queued[0]!.data as { __actorContext?: unknown }).__actorContext).toEqual(human);
+    await dispatchRegisteredJob(lastQueuedJob(), "job-1");
+    expect(handler).toHaveBeenCalledWith({ a: 1 });
+  });
+
+  it.each(["ServiceAccount", "InternalWorker", "ExternalA2AAgent"] as const)(
+    "a non-human frame (%s): the job carries that actor and runs for its organisation",
+    async (principalType) => {
+      rowsByPackage.set(PKG, [orgRow("org-live")]);
+      const handler = vi.fn(async () => {});
+      registerLive(PKG, LOCAL, handler);
+      const ctx = createExtensionHostContext(PKG, ["jobs"]);
+      const actor = actorOf(principalType, "org-live");
+      await withActorContext(actor, () => ctx.jobs.enqueue(extensionJobName(PKG, LOCAL), { a: 2 }));
+      expect((queued[0]!.data as { __actorContext?: unknown }).__actorContext).toEqual(actor);
+      await dispatchRegisteredJob(lastQueuedJob(), "job-1");
+      expect(handler).toHaveBeenCalledWith({ a: 2 });
+    },
+  );
+
+  it("no frame: the job carries no actor, and a package-supplied __actorContext in the payload stays payload", async () => {
+    const handler = vi.fn(async () => {});
+    registerLive(PKG, LOCAL, handler);
+    const ctx = createExtensionHostContext(PKG, ["jobs"]);
+    const forged = { principalType: "HumanUser", principalId: "someone-else", organizationId: "org-victim" };
+    await ctx.jobs.enqueue(extensionJobName(PKG, LOCAL), { __actorContext: forged });
+    const data = queued[0]!.data as Record<string, unknown>;
+    expect(data.__actorContext).toBeUndefined();
+    expect(enqueueSpy.mock.calls[0]![2]).toEqual({ inheritActorContext: false });
+    // Installed instance-wide (the platform row): the org-less job runs, and the
+    // worker gets the forged object as plain payload, never as the job's actor.
+    await dispatchRegisteredJob(lastQueuedJob(), "job-1");
+    expect(handler).toHaveBeenCalledWith({ __actorContext: forged });
+  });
+});
+
+describe("an extension job's payload reaches its worker exactly as enqueued", () => {
+  it.each([
+    ["an object", { accountId: "a-1", count: 2 }],
+    ["a string", "just a string"],
+    ["a number", 42],
+    ["an array", [1, "two", { three: 3 }]],
+    ["null", null],
+    ["a nested object", { outer: { inner: { list: [true, false, null], text: "x" } }, empty: {} }],
+  ] as const)("%s round-trips through the real queue wrapping unchanged", async (_label, value) => {
+    const received: unknown[] = [];
+    registerLive(PKG, LOCAL, async (payload) => {
+      received.push(payload);
+    });
+    const ctx = createExtensionHostContext(PKG, ["jobs"]);
+    await withActorContext(actorOf("HumanUser", "org-live"), () =>
+      ctx.jobs.enqueue(extensionJobName(PKG, LOCAL), value),
+    );
+    await dispatchRegisteredJob(lastQueuedJob(), "job-1");
+    expect(received).toHaveLength(1);
+    expect(received[0]).toStrictEqual(value);
+  });
+
+  it("a host job name keeps its payload shape (no envelope)", async () => {
+    const ctx = createExtensionHostContext(PKG, ["jobs"]);
+    await ctx.jobs.enqueue(LOCAL, { accountId: "a-1" });
+    expect(enqueueSpy.mock.calls[0]![1]).toEqual({ accountId: "a-1" });
   });
 });
