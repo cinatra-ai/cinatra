@@ -2375,3 +2375,292 @@ describe("sdk-array-element-member-with-extension-word stage 8 — the real tree
     );
   });
 });
+
+// ---------------------------------------------------------------------------
+// Stage 9 (cinatra#4875): the member names of the object type literal written
+// directly as the type of a parameter of a method signature, or of a property
+// whose type is directly a function type, that stage 3 or stage 4 reads.
+// ---------------------------------------------------------------------------
+
+const PARAMETER_REASON = "A fixture parameter member recorded with a reason for the test of this stage.";
+const parameterFloor = (sdkParameterMembers) => ({
+  ...arrayElementFloor({}),
+  sdkParameterMembers,
+});
+const parameterTree = ({ files, sdkParameterMembers = {}, baseline }) =>
+  makeSdkTree({ exportsMap: { ".": "./src/index.ts" }, files, baseline: baseline ?? parameterFloor(sdkParameterMembers) });
+const scanParameters = (root, words = ["zorb", "quill", "zorbnet"]) =>
+  gateFn("scanSdkParameterMemberNames")(root, words, { packages: [FIXTURE_SDK] });
+const checkParameters = (root, env = {}) => gateFn("checkSdkParameterMembers")(root, { env, packages: [FIXTURE_SDK] });
+
+describe("sdk-parameter-member-with-extension-word stage 9 — the members of a parameter's object literal type are read (cinatra#4875)", () => {
+  it("a parameter literal under an interface method, a type-alias method, an interface, class and alias function-typed property and a destructured parameter is read, keyed by the export, the member, the parameter position and the inner member", () => {
+    const root = parameterTree({
+      files: {
+        "src/index.ts": `export * from "./shapes";\nexport type { Inner as Renamed } from "./inner";\n`,
+        "src/shapes.ts": [
+          "export interface Mailer {",
+          "  plain: string;",
+          "  send(msg: string, opts?: { zorbKey: string; sendQuill(): void }): void;",
+          "  findReply(opts: { recipientZorb: string; 'quoted-key': string }): Promise<void>;",
+          "  readonly onEvent: (event: { zorbNetHost: string }) => void;",
+          "  maybe?: (a: number, { quillMode }: { quillMode: string }) => void;",
+          "}",
+          "export class Holder { handler: (input: { quillEntry: string }) => void = () => {}; }",
+          "export type Alias = { id: string; build(input: string, opts?: { zorbId: number }): void; run: (cfg: { quillRun: string }) => void };",
+          "",
+        ].join("\n"),
+        "src/inner.ts": "export interface Inner { inner(arg: { quillField: string }): void }\n",
+      },
+    });
+    expect(scanParameters(root)).toEqual({
+      "@example-org/sdk-a :: Alias.build(#1).zorbId": ["zorb"],
+      "@example-org/sdk-a :: Alias.run(#0).quillRun": ["quill"],
+      "@example-org/sdk-a :: Holder.handler(#0).quillEntry": ["quill"],
+      "@example-org/sdk-a :: Mailer.findReply(#0).recipientZorb": ["zorb"],
+      "@example-org/sdk-a :: Mailer.maybe(#1).quillMode": ["quill"],
+      "@example-org/sdk-a :: Mailer.onEvent(#0).zorbNetHost": ["zorb", "zorbnet"],
+      "@example-org/sdk-a :: Mailer.send(#1).sendQuill": ["quill"],
+      "@example-org/sdk-a :: Mailer.send(#1).zorbKey": ["zorb"],
+      "@example-org/sdk-a :: Renamed.inner(#0).quillField": ["quill"],
+    });
+  });
+
+  it("each declared signature of an overload set is read; a key found in several is one finding; a renamed parameter keeps its key", () => {
+    const root = parameterTree({
+      files: {
+        "src/index.ts": [
+          "export interface O {",
+          "  get(opts: { zorbA: string }): void;",
+          "  get(renamed: { zorbA: string; quillB: string }): void;",
+          "  get(first: string, second: { zorbC: string }): void;",
+          "}",
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanParameters(root)).toEqual({
+      "@example-org/sdk-a :: O.get(#0).quillB": ["quill"],
+      "@example-org/sdk-a :: O.get(#0).zorbA": ["zorb"],
+      "@example-org/sdk-a :: O.get(#1).zorbC": ["zorb"],
+    });
+  });
+
+  it("a neutral inner name, a word inside a longer word, the parameter's, the method's and the export's own names are not findings", () => {
+    const root = parameterTree({
+      files: {
+        "src/index.ts": [
+          "export interface ZorbService { sendZorb(zorbOpts: { id: string; zorbaDance: string; unzorbed(): void }): void }",
+          "export type QuillAlias = { quillRun: (quillArg: { name: string }) => void };",
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanParameters(root)).toEqual({});
+  });
+
+  it("an inner string literal name is read by its text, a computed name of a string literal type by its value; an inner index signature is skipped", () => {
+    const root = parameterTree({
+      files: {
+        "src/index.ts": [
+          `export const ZORB_SEND = "zorb-send";`,
+          `export interface Caps { set(caps: { "quill-id": string; [ZORB_SEND]: number; [key: string]: unknown }): void }`,
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanParameters(root)).toEqual({
+      "@example-org/sdk-a :: Caps.set(#0).quill-id": ["quill"],
+      "@example-org/sdk-a :: Caps.set(#0).zorb-send": ["zorb"],
+    });
+  });
+
+  it("return types, arrays, unions and generics of literals, parenthesized and nested function types, literals inside the parameter literal, an unannotated pattern and parameter names are not read and are no error (Next stage)", () => {
+    const root = parameterTree({
+      files: {
+        "src/index.ts": [
+          "export interface Away {",
+          "  ret(): { zorbA: string; (): void };",
+          "  retPromise(): Promise<{ zorbB: string; (): void }>;",
+          "  retArray(): Promise<Array<{ zorbC: string; (): void }>>;",
+          "  arr(rows: { zorbD: string; (): void }[]): void;",
+          "  arrGeneric(rows: Array<{ zorbE: string; (): void }>): void;",
+          "  union(opts: { zorbF: string; (): void } | null): void;",
+          "  partial(opts: Partial<{ zorbG: string; (): void }>): void;",
+          "  paren(opts: ({ zorbH: string; (): void })): void;",
+          "  deep(opts: { inner: { zorbI: string; (): void }; rows: { quillI: string; (): void }[] }): void;",
+          "  callback(cb: (event: { zorbJ: string; (): void }) => void): void;",
+          "  zorbParam(zorbName: string): void;",
+          "  unannotated({ zorbN }): void;",
+          "  parenFn: ((opts: { zorbK: string; (): void }) => void);",
+          "  fnUnion: ((opts: { zorbL: string; (): void }) => void) | undefined;",
+          "  fnReturn: () => { zorbM: string; (): void };",
+          "  plainLiteral: { zorbOuter: string };",
+          "}",
+          "export type AwayAlias = { ret(): { quillO: string; (): void }; arr(rows: Array<{ quillP: string; (): void }>): void };",
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanParameters(root)).toEqual({});
+  });
+
+  it("methods and function-typed properties inside union and intersection operand literals (stages 5 and 6) are not a source, even with a refused form inside (Next stage)", () => {
+    const root = parameterTree({
+      files: {
+        "src/index.ts": [
+          "type Base = { id: string };",
+          "export type U = { send(opts: { zorbU: string; (): void }): void } | null;",
+          "export type I = Base & { run: (opts: { quillI: string; (): void }) => void };",
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanParameters(root)).toEqual({});
+  });
+
+  it("class methods stay refused by stage 3's reader; stages 7 and 8 do not read a parameter literal", () => {
+    const klass = parameterTree({ files: { "src/index.ts": "export class K { send(opts: { zorbA: string }): void {} }\n" } });
+    expect(() => scanParameters(klass)).toThrow("member form not read yet: @example-org/sdk-a :: K (send)");
+
+    const root = parameterTree({
+      files: { "src/index.ts": "export interface A { send(opts: { zorbA: string }): void; run: (opts: { zorbB: string }) => void }\n" },
+    });
+    expect(scanNestedMembers(root)).toEqual({});
+    expect(scanArrayElements(root)).toEqual({});
+    expect(scanParameters(root)).toEqual({
+      "@example-org/sdk-a :: A.run(#0).zorbB": ["zorb"],
+      "@example-org/sdk-a :: A.send(#0).zorbA": ["zorb"],
+    });
+  });
+
+  it("a new parameter member named with a pack word fails under its own class and section; a recorded one passes; stale and unreasoned entries fail", () => {
+    expect(gate.SDK_PARAMETER_MEMBER_CLASS).toBe("sdk-parameter-member-with-extension-word");
+    const files = { "src/index.ts": "export interface A { send(opts: { zorbKey: string }): void }\n" };
+    const fresh = checkParameters(parameterTree({ files }));
+    expect(fresh.ok).toBe(false);
+    expect(fresh.lines.join("\n")).toContain("sdk-parameter-member-with-extension-word");
+    expect(fresh.lines.join("\n")).toContain("+ @example-org/sdk-a :: A.send(#0).zorbKey (zorb)");
+
+    // Recorded in the section of an earlier stage is not recorded for this class.
+    for (const other of [
+      "sdkArrayElementMembers",
+      "sdkNestedMembers",
+      "sdkIntersectionMembers",
+      "sdkUnionMembers",
+      "sdkTypeMembers",
+      "sdkMembers",
+    ]) {
+      const wrongSection = checkParameters(
+        parameterTree({
+          files,
+          baseline: { ...parameterFloor({}), [other]: { "@example-org/sdk-a :: A.send(#0).zorbKey :: zorb": PARAMETER_REASON } },
+        }),
+      );
+      expect(wrongSection.ok).toBe(false);
+    }
+
+    const good = checkParameters(
+      parameterTree({ files, sdkParameterMembers: { "@example-org/sdk-a :: A.send(#0).zorbKey :: zorb": PARAMETER_REASON } }),
+    );
+    expect(good.lines).toEqual([]);
+    expect(good.ok).toBe(true);
+
+    const stale = checkParameters(
+      parameterTree({
+        files,
+        sdkParameterMembers: {
+          "@example-org/sdk-a :: A.send(#0).zorbKey :: zorb": PARAMETER_REASON,
+          "@example-org/sdk-a :: A.send(#0).quillGone :: quill": PARAMETER_REASON,
+        },
+      }),
+    );
+    expect(stale.ok).toBe(false);
+    expect(stale.lines.join("\n")).toContain('stale "sdkParameterMembers"');
+    expect(stale.lines.join("\n")).toContain("- @example-org/sdk-a :: A.send(#0).quillGone :: quill");
+
+    const bare = checkParameters(
+      parameterTree({ files, sdkParameterMembers: { "@example-org/sdk-a :: A.send(#0).zorbKey :: zorb": "ok" } }),
+    );
+    expect(bare.ok).toBe(false);
+    expect(bare.lines.join("\n")).toContain("! @example-org/sdk-a :: A.send(#0).zorbKey :: zorb");
+  });
+});
+
+describe("sdk-parameter-member-with-extension-word stage 9 — a parameter member form the rule does not read fails as a scanner error (cinatra#4875)", () => {
+  for (const [title, source, label, member] of [
+    ["a call signature", "export interface W { m(opts: { (a: string): void }): void }", "W.m(opts)", "CallSignature"],
+    ["a get accessor signature", "export type W = { m(opts: { get zorbValue(): string }): void };", "W.m(opts)", "zorbValue"],
+    ["a numeric member name", "export interface W { m: (opts: { 42: string }) => void }", "W.m(opts)", "42"],
+    ["a computed name of no string literal type", "declare const k: string;\nexport interface W { m(opts: { [k]: string }): void }", "W.m(opts)", "[k]"],
+    ["a computed name of a unique symbol type", "declare const b: unique symbol;\nexport type W = { m(opts: { readonly [b]: true }): void };", "W.m(opts)", "[b]"],
+    ["a form inside a destructured parameter", "export interface W { m(a: string, { x }: { x: string; (): void }): void }", "W.m(#1)", "CallSignature"],
+  ]) {
+    it(`${title} is "member form not read yet", naming the export, the method, the parameter and the inner member`, () => {
+      const root = parameterTree({ files: { "src/index.ts": `${source}\n` } });
+      expect(() => scanParameters(root)).toThrow(`member form not read yet: @example-org/sdk-a :: ${label} (${member})`);
+    });
+  }
+});
+
+describe("sdk-parameter-member-with-extension-word stage 9 — the record only shrinks against the base (cinatra#4875)", () => {
+  const files = { "src/index.ts": "export interface A { send(opts: { zorbKey: string }): void }\n" };
+  const recorded = parameterFloor({ "@example-org/sdk-a :: A.send(#0).zorbKey :: zorb": PARAMETER_REASON });
+  const baseWithout = arrayElementFloor({});
+  const committed = (baseline) => {
+    const root = parameterTree({ files, baseline });
+    git(root, "init", "-q", "-b", "main");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base");
+    return root;
+  };
+
+  it("a parameter member added to the record in the same change is refused against the base", () => {
+    const root = committed(parameterFloor({}));
+    writeSubpathFloor(root, recorded);
+    const r = checkParameters(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toContain("+ @example-org/sdk-a :: A.send(#0).zorbKey :: zorb");
+  });
+
+  it("the section is never removed: a head without the sdkParameterMembers property fails", () => {
+    const root = committed(parameterFloor({}));
+    writeSubpathFloor(root, baseWithout);
+    const r = checkParameters(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toContain('the "sdkParameterMembers" section is removed');
+  });
+
+  it("a base without the sdkParameterMembers property is the one-time seed; a recorded entry may then be removed (shrink)", () => {
+    const root = committed(baseWithout);
+    writeSubpathFloor(root, recorded);
+    const seeded = checkParameters(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(seeded.lines).toEqual([]);
+    expect(seeded.ok).toBe(true);
+
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "seed");
+    writeFileSync(join(root, FIXTURE_SDK, "src/index.ts"), "export interface A { send(opts: { id: string }): void }\n");
+    writeSubpathFloor(root, parameterFloor({}));
+    const shrunk = checkParameters(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(shrunk.lines).toEqual([]);
+    expect(shrunk.ok).toBe(true);
+  });
+});
+
+describe("sdk-parameter-member-with-extension-word stage 9 — the real tree (cinatra#4875)", () => {
+  it("passes on the real SDK with the record committed (seeded from main) and records the reviewer's hit", () => {
+    const result = gateFn("checkSdkParameterMembers")(REPO_ROOT_4875, { env: {} });
+    expect(result.lines).toEqual([]);
+    expect(result.ok).toBe(true);
+    expect(Object.keys(result.found)).toEqual(
+      expect.arrayContaining([
+        "@cinatra-ai/sdk-extensions :: EmailConnector.findReply(#0).recipientEmail",
+        "@cinatra-ai/sdk-extensions/email-contract :: EmailConnector.findReply(#0).recipientEmail",
+      ]),
+    );
+    const recorded = JSON.parse(readFileSync(join(REPO_ROOT_4875, "scripts/audit/vendor-token-core-gate.baseline.json"), "utf8"))
+      .sdkParameterMembers;
+    expect(Object.keys(recorded)).toHaveLength(12);
+  });
+});
