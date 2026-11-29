@@ -1,4 +1,4 @@
-// declared-text-core-gate tests (cinatra#4533, stages 1, 2 and 3).
+// declared-text-core-gate tests (cinatra#4533, stages 1 to 4).
 //
 // The gate module is imported inside each test, so a checkout without it fails
 // every case by an assertion rather than failing to load. The fixture trees
@@ -562,6 +562,311 @@ describe("stage 3: the front matter of the extensions' skills Markdown", () => {
     expect(removed.ok).toBe(false);
     expect(removed.growth.join("\n")).toMatch(/skillMatches: the section is removed/);
   });
+});
+
+// ---------------------------------------------------------------------------
+// Stage 4: one unit of the skills Markdown body, the leading sentence of a
+// plain body line.
+// ---------------------------------------------------------------------------
+
+const BODY_LEAD = "You are the notes digest helper for the team.";
+const BODY_LINE = `${BODY_LEAD} You help people send their weekly digest on time.`;
+const BODY_SECOND = "You help people send their weekly digest on time.";
+const BODY_WHOLE = "Send the digest only after the person has approved it.";
+const BODY_NEUTRAL = "This plain line is spelled by no core module at all.";
+const BODY_IN_FENCE = "This sentence sits inside a fenced block of the body.";
+const BODY_IN_TILDE_FENCE = "This sentence sits inside a tilde fence of the body.";
+
+/** A skills Markdown file with each body form once; only the plain lines are read. */
+const BODY_MD = [
+  "---",
+  "name: notes-helper",
+  `description: ${SKILL_META}`,
+  "---",
+  "",
+  BODY_LINE,
+  "",
+  `${BODY_WHOLE}   `,
+  BODY_NEUTRAL,
+  "",
+  `# ${BODY_WHOLE.replace("Send", "Heading")}`,
+  `> Quote: ${BODY_WHOLE}`,
+  `- ${BODY_WHOLE.replace("Send", "List")}`,
+  `| ${BODY_WHOLE.replace("Send", "Table")} |`,
+  `    ${BODY_WHOLE.replace("Send", "Indented")}`,
+  "````",
+  BODY_IN_FENCE,
+  "```",
+  "still inside the four backtick fence",
+  "````",
+  "~~~text",
+  BODY_IN_TILDE_FENCE,
+  "~~~",
+  "",
+].join("\n");
+
+/** The fixture repository plus one skills file with BODY_MD; core spells each body text once. */
+function repoWithBody() {
+  const root = repoWithSkills();
+  const pack = "extensions/example-org/notes-agent";
+  put(root, `${pack}/skills/notes-helper/SKILL.md`, BODY_MD);
+  const all = [
+    BODY_LEAD,
+    BODY_LINE,
+    BODY_SECOND,
+    BODY_WHOLE,
+    BODY_IN_FENCE,
+    BODY_IN_TILDE_FENCE,
+    BODY_WHOLE.replace("Send", "Heading"),
+    `Quote: ${BODY_WHOLE}`,
+    BODY_WHOLE.replace("Send", "List"),
+    BODY_WHOLE.replace("Send", "Table"),
+    BODY_WHOLE.replace("Send", "Indented"),
+  ];
+  put(root, "src/lib/body-texts.ts", all.map((t, i) => `export const b${i} = ${JSON.stringify(t)};`).join("\n") + "\n");
+  return root;
+}
+
+/**
+ * Only the leading sentence of a plain body line matches: never the whole
+ * multi-sentence line, its second sentence, a heading, quote, list item, table
+ * row, indented line or fenced line. The stage 3 fixture's reference page holds
+ * one plain line core spells (SKILL_IN_REFERENCE).
+ */
+const EXPECTED_BODY_MATCHES = {
+  [`src/lib/body-texts.ts :: ${BODY_LEAD}`]: 1,
+  [`src/lib/body-texts.ts :: ${BODY_WHOLE}`]: 1,
+  [`src/lib/skill-texts.ts :: ${SKILL_IN_REFERENCE}`]: 1,
+};
+
+/** Read here, before the block is collected (REAL_TREE_EMPTY is defined further down). */
+const REAL_TREE_EMPTY_STAGE4 = realTreeEmpty();
+
+/** A reasoned section entry with a plain reason. */
+const reasoned = (count, reason = "core still spells it for a stated reason") => ({ count, reason });
+
+describe("stage 4: the leading sentence of a plain body line of the skills Markdown", () => {
+  it("a plain body line: no leading whitespace, no block marker at its start, no inline mark character", async () => {
+    const m = await gate();
+    expect(m.isPlainBodyLine, "the gate exports isPlainBodyLine").toBeTypeOf("function");
+    for (const line of [BODY_NEUTRAL, BODY_LINE, "2026 was the year the digest started.", "Plain line, with commas: and colons."]) {
+      expect(m.isPlainBodyLine(line), line).toBe(true);
+    }
+    const notRead = [
+      "",
+      "   ",
+      `# ${BODY_NEUTRAL}`,
+      `> ${BODY_NEUTRAL}`,
+      `- ${BODY_NEUTRAL}`,
+      `* ${BODY_NEUTRAL}`,
+      `+ ${BODY_NEUTRAL}`,
+      `1. ${BODY_NEUTRAL}`,
+      `12) ${BODY_NEUTRAL}`,
+      `| ${BODY_NEUTRAL} |`,
+      `<div>${BODY_NEUTRAL}</div>`,
+      "`code` starts this line here",
+      "~~~",
+      "===",
+      `  ${BODY_NEUTRAL}`,
+      `\t${BODY_NEUTRAL}`,
+    ];
+    for (const line of notRead) expect(m.isPlainBodyLine(line), JSON.stringify(line)).toBe(false);
+    for (const mark of ["*", "_", "`", "[", "]", "<", "|", "\\"]) {
+      const line = `This plain line holds the mark ${mark} in its middle.`;
+      expect(m.isPlainBodyLine(line), line).toBe(false);
+    }
+  });
+
+  it("the leading sentence: up to the first period a space follows, else the whole text", async () => {
+    const m = await gate();
+    expect(m.leadingSentence(BODY_LINE)).toBe(BODY_LEAD);
+    expect(m.leadingSentence(BODY_WHOLE)).toBe(BODY_WHOLE);
+    expect(m.leadingSentence("Version 2.5 is out now. Read on")).toBe("Version 2.5 is out now.");
+    expect(m.leadingSentence("No period here at all")).toBe("No period here at all");
+  });
+
+  it("reads the leading sentence of each plain line outside top-level fences, after the front matter; nothing else", async () => {
+    const m = await gate();
+    expect(m.skillBodyLineTexts, "the gate exports skillBodyLineTexts").toBeTypeOf("function");
+    const units = m.skillBodyLineTexts("skills/notes-helper/SKILL.md", BODY_MD);
+    expect([...units].sort()).toEqual([BODY_LEAD, BODY_WHOLE, BODY_NEUTRAL].sort());
+    // without front matter the whole file is the body; the front matter lines are never body lines
+    expect([...m.skillBodyLineTexts("skills/x/references/y.md", `# Fields\n\n${SKILL_IN_REFERENCE}\n`)]).toEqual([SKILL_IN_REFERENCE]);
+    expect([...m.skillBodyLineTexts("skills/x/SKILL.md", `---\ndescription: ${BODY_WHOLE}\n---\n`)]).toEqual([]);
+    // a backtick line with a further backtick opens no fence: the next line is read
+    expect([...m.skillBodyLineTexts("skills/x/SKILL.md", "```not a fence```\n" + BODY_NEUTRAL + "\n")]).toEqual([BODY_NEUTRAL]);
+    // a fence nested in a list item or a quote: its lines are never plain lines
+    const nested = ["- Dispatch:", "  ```", `  ${BODY_NEUTRAL}`, "  ```", "> ```", `> ${BODY_NEUTRAL}`, "> ```", BODY_WHOLE, ""].join("\n");
+    expect([...m.skillBodyLineTexts("skills/x/SKILL.md", nested)]).toEqual([BODY_WHOLE]);
+  });
+
+  it("a form not read yet is a scanner error: a top-level fence never closed, front matter never closed", async () => {
+    const m = await gate();
+    for (const source of [`${BODY_NEUTRAL}\n\`\`\`\n${BODY_IN_FENCE}\n`, `~~~~\n${BODY_IN_FENCE}\n~~~\n`, "---\nname: x\n\nBody text\n"]) {
+      expect(() => m.skillBodyLineTexts("skills/x/SKILL.md", source), source).toThrow(m.DeclaredTextScanError);
+      expect(() => m.skillBodyLineTexts("skills/x/SKILL.md", source), source).toThrow(/form not read yet/);
+    }
+    const root = repoWithBody();
+    put(root, "extensions/example-org/notes-agent/skills/open-fence/SKILL.md", `---\nname: x\n---\n\`\`\`\n${BODY_IN_FENCE}\n`);
+    expect(() => m.scanDeclaredTextCore(root)).toThrow(/notes-agent\/skills\/open-fence\/SKILL\.md/);
+  });
+
+  it("records a core text equal to a leading sentence as a skillBodyLineMatches entry; the earlier sections keep their texts", async () => {
+    const m = await gate();
+    const root = repoWithBody();
+    // a text both in the front matter and in the body stays a skillMatches entry
+    put(root, "extensions/example-org/notes-agent/skills/notes-helper/references/meta.md", `${SKILL_META}\n`);
+    const scan = m.scanDeclaredTextCore(root);
+    expect(scan.matches).toEqual(EXPECTED_MATCHES);
+    expect(scan.skillMatches).toEqual(EXPECTED_SKILL_MATCHES);
+    expect(scan.skillBodyLineMatches).toEqual(EXPECTED_BODY_MATCHES);
+    expect(scan.owners[`src/lib/body-texts.ts :: ${BODY_LEAD}`]).toEqual(["@example-org/notes-agent"]);
+  });
+
+  it("the same file selection as stage 3: fixtures, tests and Markdown outside skills/ are not read", async () => {
+    const m = await gate();
+    const root = repoWithBody();
+    const pack = "extensions/example-org/notes-agent";
+    const skipped = "This plain line sits in a skipped Markdown file only.";
+    for (const rel of ["skills/a/fixtures/b.md", "skills/a/references/c.fixture.md", "skills/a/SKILL.test.md", "docs/guide.md", "README.md"]) {
+      put(root, `${pack}/${rel}`, `${skipped}\n`);
+    }
+    put(root, "src/lib/skipped-body.ts", `export const s = ${JSON.stringify(skipped)};\n`);
+    const body = m.readExtensionSkillBodyTexts(m.locatePinnedPackages(root));
+    expect(body.has(skipped)).toBe(false);
+    expect(m.scanDeclaredTextCore(root).skillBodyLineMatches).toEqual(EXPECTED_BODY_MATCHES);
+  });
+
+  it("the trivial-match guard of every stage: a short plain line that equals a core literal is no match", async () => {
+    const m = await gate();
+    const root = repoWithBody();
+    const short = ["Done.", "Send the digest now", "send the weekly digest now", "Send the {{count}} digests now"];
+    put(root, "extensions/example-org/notes-agent/skills/short/SKILL.md", short.join("\n\n") + "\n");
+    put(root, "src/lib/short-body.ts", short.map((t, i) => `export const s${i} = ${JSON.stringify(t)};`).join("\n") + "\n");
+    const body = m.readExtensionSkillBodyTexts(m.locatePinnedPackages(root));
+    for (const t of short) {
+      expect(m.isCountedText(t), t).toBe(false);
+      expect(body.has(t), t).toBe(false);
+    }
+    expect(m.scanDeclaredTextCore(root).skillBodyLineMatches).toEqual(EXPECTED_BODY_MATCHES);
+  });
+
+  it("its own floor section: a new or grown entry fails, a fallen one is stale, an entry without a reason fails", async () => {
+    const m = await gate();
+    expect(m.BODY_SECTION).toBe("skillBodyLineMatches");
+    const quiet = { log() {}, error() {} };
+    const root = repoWithBody();
+    const floorPath = join(root, m.FLOOR_REL);
+    mkdirSync(dirname(floorPath), { recursive: true });
+    const live = m.scanDeclaredTextCore(root);
+    const body = Object.fromEntries(Object.entries(EXPECTED_BODY_MATCHES).map(([k, n]) => [k, reasoned(n)]));
+    const write = (b) => writeFileSync(floorPath, m.floorDocument(EXPECTED_MATCHES, live.codeMatches, EXPECTED_SKILL_MATCHES, b));
+    write(body);
+    expect(m.main(["--repo-root", root], { env: {}, out: quiet })).toBe(0);
+    const [firstKey] = Object.keys(body);
+    const fewer = { ...body };
+    delete fewer[firstKey];
+    write(fewer);
+    expect(m.main(["--repo-root", root], { env: {}, out: quiet })).toBe(1); // new
+    expect(m.checkBothSections(m.parseFloorDocument(readFileSync(floorPath, "utf8")), live).grown).toEqual([
+      `skillBodyLineMatches: ${firstKey} (0 -> 1)`,
+    ]);
+    write({ ...body, [firstKey]: reasoned(2) });
+    expect(m.main(["--repo-root", root], { env: {}, out: quiet })).toBe(1); // stale
+    expect(m.checkBothSections(m.parseFloorDocument(readFileSync(floorPath, "utf8")), live).stale).toEqual([
+      `skillBodyLineMatches: ${firstKey} (2 -> 1)`,
+    ]);
+    write({ ...body, [firstKey]: reasoned(1, "  ") });
+    expect(m.main(["--repo-root", root], { env: {}, out: quiet })).toBe(1); // unreasoned
+    expect(m.checkBothSections(m.parseFloorDocument(readFileSync(floorPath, "utf8")), live).unreasoned).toEqual([firstKey]);
+    const noReason = JSON.parse(m.floorDocument({}, {}, {}, body));
+    delete noReason.skillBodyLineMatches[firstKey].reason;
+    expect(m.unreasonedEntries(m.parseFloorDocument(JSON.stringify(noReason)).skillBodyLineMatches)).toEqual([firstKey]);
+    expect(() => m.parseFloorDocument(JSON.stringify({ matches: {}, skillBodyLineMatches: { [firstKey]: 1 } }))).toThrow(/positive integer count/);
+  });
+
+  it("the writer seeds the section with a reason naming the declaring package, lowers counts and keeps each reason", async () => {
+    const m = await gate();
+    const quiet = { log() {}, error() {} };
+    const root = repoWithBody();
+    const floorPath = join(root, m.FLOOR_REL);
+    mkdirSync(dirname(floorPath), { recursive: true });
+    const live = m.scanDeclaredTextCore(root);
+    writeFileSync(floorPath, m.floorDocument(EXPECTED_MATCHES, live.codeMatches, EXPECTED_SKILL_MATCHES));
+    expect(m.main(["--repo-root", root], { env: {}, out: quiet })).toBe(1); // the body matches are not on the floor
+    expect(m.main(["--repo-root", root, "--write-baseline"], { env: {}, out: quiet })).toBe(0);
+    const written = JSON.parse(readFileSync(floorPath, "utf8"));
+    expect(written.skillMatches).toEqual(EXPECTED_SKILL_MATCHES);
+    expect(Object.keys(written.skillBodyLineMatches).sort()).toEqual(Object.keys(EXPECTED_BODY_MATCHES).sort());
+    for (const v of Object.values(written.skillBodyLineMatches)) expect(v.reason).toMatch(/declared by @example-org\/notes-agent/);
+    const key = `src/lib/body-texts.ts :: ${BODY_LEAD}`;
+    written.skillBodyLineMatches[key].reason = "kept by hand";
+    writeFileSync(floorPath, `${JSON.stringify(written, null, 2)}\n`);
+    rmSync(join(root, "src/lib/body-texts.ts"));
+    put(root, "src/lib/body-texts.ts", `export const b = ${JSON.stringify(BODY_WHOLE)};\n`);
+    expect(m.main(["--repo-root", root], { env: {}, out: quiet })).toBe(1); // stale
+    expect(m.main(["--repo-root", root, "--write-baseline"], { env: {}, out: quiet })).toBe(0);
+    const lowered = JSON.parse(readFileSync(floorPath, "utf8")).skillBodyLineMatches;
+    expect(lowered[key]).toBeUndefined();
+    expect(lowered[`src/lib/body-texts.ts :: ${BODY_WHOLE}`].count).toBe(1);
+    put(root, "src/lib/more-body.ts", `export const y = ${JSON.stringify(BODY_LEAD)};\n`);
+    expect(m.main(["--repo-root", root, "--write-baseline"], { env: {}, out: quiet })).toBe(1); // never raised
+    expect(JSON.parse(readFileSync(floorPath, "utf8")).skillBodyLineMatches).toEqual(lowered);
+  });
+
+  it("the base guard: a base without skillBodyLineMatches seeds it once; then it only shrinks and is never removed", async () => {
+    const m = await gate();
+    const tree = treeFiles(fixtureRepo());
+    const bodyKey = `src/lib/body-texts.ts :: ${BODY_LEAD}`;
+    const skillKey = `src/lib/skill-texts.ts :: ${SKILL_DESC}`;
+    const run = (baseFloorText, headFloorText) => {
+      const repo = makeFloorRepo({ base: { ...tree, [m.FLOOR_REL]: baseFloorText }, head: { [m.FLOOR_REL]: headFloorText } });
+      try {
+        const doc = m.parseFloorDocument(headFloorText);
+        return m.checkFloorAgainstBase({
+          repoRoot: repo.root,
+          env: { ...PULL_REQUEST_RUN, FLOOR_BASE_FETCH: "0" },
+          headFloor: doc.matches,
+          headCodeFloor: doc.codeMatches,
+          headSkillFloor: doc.skillMatches,
+          headBodyFloor: doc.skillBodyLineMatches,
+        });
+      } finally {
+        repo.cleanup();
+      }
+    };
+    const stage3Base = m.floorDocument({}, {}, {});
+    const seeded = run(stage3Base, m.floorDocument({}, {}, {}, { [bodyKey]: reasoned(1) }));
+    expect(seeded.ok, seeded.lines.join("\n")).toBe(true);
+    expect(seeded.lines.join("\n")).toMatch(/no skillBodyLineMatches section — this change seeds it with 1 entr/);
+    const skillGrew = run(stage3Base, m.floorDocument({}, {}, { [skillKey]: 1 }, { [bodyKey]: reasoned(1) }));
+    expect(skillGrew.ok).toBe(false);
+    expect(skillGrew.growth).toEqual([`skillMatches: ${skillKey} (0 -> 1)`]);
+    const bodyGrew = run(m.floorDocument({}, {}, {}, {}), m.floorDocument({}, {}, {}, { [bodyKey]: reasoned(1) }));
+    expect(bodyGrew.ok).toBe(false);
+    expect(bodyGrew.growth).toEqual([`skillBodyLineMatches: ${bodyKey} (0 -> 1)`]);
+    const shrunk = run(m.floorDocument({}, {}, {}, { [bodyKey]: reasoned(2) }), m.floorDocument({}, {}, {}, { [bodyKey]: reasoned(1, "a new reason") }));
+    expect(shrunk.ok, shrunk.lines.join("\n")).toBe(true);
+    const removed = run(m.floorDocument({}, {}, {}, { [bodyKey]: reasoned(1) }), stage3Base);
+    expect(removed.ok).toBe(false);
+    expect(removed.growth.join("\n")).toMatch(/skillBodyLineMatches: the section is removed/);
+  });
+
+  it.skipIf(REAL_TREE_EMPTY_STAGE4 && !process.env.CI)(
+    "the real tree: the one body match is the assistant persona's first sentence, recorded with a reason",
+    async () => {
+      const m = await gate();
+      const key = "src/lib/assistant-runtime/cinatra-assistant-config.ts :: You are the Cinatra AI assistant.";
+      const scan = m.scanDeclaredTextCore(REAL_ROOT);
+      expect(scan.skillBodyLineMatches).toEqual({ [key]: 1 });
+      expect(scan.owners[key]).toEqual(["@cinatra-ai/chat-assistant-core-skill"]);
+      const floor = m.parseFloorDocument(readFileSync(join(REAL_ROOT, m.FLOOR_REL), "utf8"));
+      expect(Object.keys(floor.skillBodyLineMatches)).toEqual([key]);
+      expect(m.unreasonedEntries(floor.skillBodyLineMatches)).toEqual([]);
+      expect(m.checkBothSections(floor, scan)).toEqual({ grown: [], stale: [], unreasoned: [] });
+    },
+    RECORD_TIMEOUT,
+  );
 });
 
 /** Every file under `root` as a { repo-relative path: text } map. */

@@ -1,4 +1,4 @@
-# Declared text core gate (cinatra#4533, stages 1, 2 and 3)
+# Declared text core gate (cinatra#4533, stages 1 to 4)
 
 An extension supplies its own user-facing text, and core renders it. Core code
 must not spell, word for word, a sentence that a pinned extension declares.
@@ -70,11 +70,54 @@ first line `---` opens it, the next line `---` closes it. It is parsed with the
 `yaml` package and must be a key/value mapping. Every string value in it, at
 any depth (`name`, `description`, the strings under `metadata`), is compared
 whole and as written. A file without a first line `---` has no front matter
-and contributes nothing (the `references/` form). The Markdown body is not
-read.
+and contributes nothing (the `references/` form). Of the Markdown body, stage
+4 reads one unit.
+
+**Extension skills Markdown body (stage 4).** The same files as stage 3 (the
+test and fixture skips included). One unit of the body is read
+(`skillBodyLineTexts`): the leading sentence of a plain body line. The body is
+every line after the front matter (the whole file when it has none).
+
+A plain body line (`isPlainBodyLine`) is a line that:
+
+- is outside a top-level fence;
+- is not blank and has no leading whitespace;
+- does not start with a block marker character: `#`, `>`, `-`, `*`, `+`, `|`,
+  `<`, a backtick, `~`, `=`, or digits followed by `.` or `)`;
+- contains none of the inline mark characters `*`, `_`, a backtick, `[`, `]`,
+  `<`, `|`, `\`.
+
+Its whitespace is collapsed, and its leading sentence (`leadingSentence`) is
+the text up to and including the first `.` that a space follows. A line without
+such a `.` is its own leading sentence. That text is compared whole, as a front
+matter value is. No mark is removed and no line is joined to the next.
+
+Why the leading sentence and not the whole line: the one match in the real
+tree is core's literal "You are the Cinatra AI assistant." (the first line of
+`CINATRA_ASSISTANT_PERSONA` in
+`src/lib/assistant-runtime/cinatra-assistant-config.ts`). The skills Markdown
+of `@cinatra-ai/chat-assistant-core-skill` spells it as the first sentence of
+a longer plain line. The whole line equals no core text.
+
+Top-level fences: a line that starts at column 0 with three or more backticks
+or tildes opens a fence (a backtick opener has no further backtick on its
+line). The next line that starts at column 0 with at least as many of the same
+character, and nothing else after them, closes it. The lines between are not
+read. A fence in a quote or a list item needs no handling: its lines start with
+`>`, a list marker or whitespace, so none of them is a plain body line.
+
+Not read (a next stage, never an error): headings, quotes, list items, table
+rows, indented lines, lines with an inline mark, the sentences of a line after
+its first, and a paragraph that wraps over several lines as a unit (each of its
+plain lines is read alone).
+
+Over the 52 skills Markdown files of the pinned tree there are 236 plain body
+lines. The leading sentences of 191 of them pass the counting rule below (161
+distinct texts).
 
 A form not read yet is a scanner error naming the file: front matter that is
-never closed, does not parse or is not a mapping.
+never closed, does not parse or is not a mapping; a top-level fence that is
+never closed (stage 4).
 
 ## The comparison
 
@@ -84,7 +127,11 @@ no template syntax (`{{`, `}}`, `${`, `{%`, `%}`, `<%`, `%>`). A core text
 matches when it is equal to a counted declared text. A core text equal to a
 text of the JSON declarations is a `matches` entry; a core text equal only to a
 literal of the extension code is a `codeMatches` entry; a core text equal only
-to a front matter value of the skills Markdown is a `skillMatches` entry.
+to a front matter value of the skills Markdown is a `skillMatches` entry; a
+core text equal only to the leading sentence of a plain body line is a
+`skillBodyLineMatches` entry. Every stage applies the same counting rule to
+the extension side, so a short plain line (for example "Done.") that equals a
+core literal is no match.
 
 ## Fail closed
 
@@ -104,9 +151,13 @@ Each of these is a scanner error (exit 2), never a pass:
 ## The floor
 
 `declared-text-core-gate.baseline.json` holds the matches, key
-`<file> :: <text>` with its count, in three sections: `matches` (the JSON
-declarations, stage 1), `codeMatches` (the extension code, stage 2) and
-`skillMatches` (the skills Markdown, stage 3).
+`<file> :: <text>` with its count, in four sections: `matches` (the JSON
+declarations, stage 1), `codeMatches` (the extension code, stage 2),
+`skillMatches` (the skills Markdown front matter, stage 3) and
+`skillBodyLineMatches` (the skills Markdown body unit, stage 4). An entry of
+`skillBodyLineMatches` is `{ "count": n, "reason": "..." }`: the reason says
+why core still spells the text. An entry without a reason, or with an empty
+one, fails ("unreasoned").
 
 - In each section, a new key or a grown count fails.
 - A key whose count fell is stale and fails until `--write-baseline` lowers it.
@@ -121,12 +172,14 @@ declarations, stage 1), `codeMatches` (the extension code, stage 2) and
   reading. When the section is on the base, it only shrinks like `matches`, and
   a head floor that drops it fails ("the section is removed"). `matches` is
   compared with the base in every case, so a stage 1 entry can never be added
-  together with the seed. The `skillMatches` section follows the same rule,
-  and a section already on the base is compared with it when another is
-  seeded.
+  together with the seed. The `skillMatches` and `skillBodyLineMatches`
+  sections follow the same rule, and a section already on the base is compared
+  with it when another is seeded. A changed reason is not growth.
 - `--write-baseline` writes a section that the floor does not hold yet from the
-  live scan (a floor without `codeMatches` or `skillMatches`), and ratchets
-  every other section down.
+  live scan (a floor without `codeMatches`, `skillMatches` or
+  `skillBodyLineMatches`), and ratchets every other section down. A seeded
+  `skillBodyLineMatches` entry gets a reason that names the declaring package
+  and asks for the real reason; a lowered entry keeps its reason.
 
 On `main` when stage 1 was introduced, the floor is empty: no core text equals
 a text in the JSON declarations of the pinned tree. The matches that
@@ -141,10 +194,19 @@ that the source splits over several literals.
 Stage 3 seeds `skillMatches` empty: over the 52 skills Markdown files of the
 pinned tree, no core text equals a whole front matter value.
 
+Stage 4 seeds `skillBodyLineMatches` with 1 key:
+`src/lib/assistant-runtime/cinatra-assistant-config.ts :: You are the Cinatra AI assistant.`
+(count 1, declared by `@cinatra-ai/chat-assistant-core-skill`). Core holds it
+as the first line of its fallback persona, used only when the
+`chat-assistant-core` SKILL.md body cannot be resolved.
+
 ## Next stage
 
-- The body of the skills Markdown: its lines, paragraphs, sentences and table
-  cells (the unit of comparison and the Markdown forms are not decided).
+- The rest of the skills Markdown body: the sentences of a plain line after
+  its first, whole multi-sentence lines, wrapped paragraphs as a unit,
+  headings, quotes, list items, table rows and cells, lines with inline marks
+  (with the marks removed), indented lines, and top-level fences indented by
+  one to three spaces.
 - Markdown of an extension outside its top-level `skills/` folder (README,
   CHANGELOG, `docs/`), if a stage needs it.
 - The skills Markdown that core ships itself (`packages/*/skills/*/SKILL.md`)
@@ -162,3 +224,11 @@ pinned tree, no core text equals a whole front matter value.
   not a match.
 - In the skills Markdown, a core text that equals only part of a front matter
   value (one sentence of a longer description) is not a match.
+- In the skills Markdown body, only the leading sentence of a plain line is
+  read. A line reworded, or given an inline mark or a block marker on purpose,
+  escapes the unit; this is not caught.
+- A top-level fence indented by one to three spaces is not known as a fence:
+  its lines at column 0 would be read as plain lines.
+- A top-level fence still open at the end of a file is valid Markdown (it runs
+  to the end), but the gate refuses it as a form not read yet; the pinned tree
+  has none.

@@ -1,5 +1,5 @@
 {
-  "note": "declared-text-core-gate (cinatra#4533) — core string literals and JSX texts equal to a user-facing text a pinned extension declares (`matches`: its JSON declarations; `codeMatches`: its own code literals; `skillMatches`: the front matter of its skills Markdown). Each section only shrinks: a new or grown entry fails. Lower it with `node scripts/audit/declared-text-core-gate.mjs --write-baseline` once the text leaves core.",
+  "note": "declared-text-core-gate (cinatra#4533) — core string literals and JSX texts equal to a user-facing text a pinned extension declares (`matches`: its JSON declarations; `codeMatches`: its own code literals; `skillMatches`: the front matter of its skills Markdown; `skillBodyLineMatches`: the leading sentence of a plain body line of its skills Markdown, each entry with the reason core still spells it). Each section only shrinks: a new or grown entry fails. Lower it with `node scripts/audit/declared-text-core-gate.mjs --write-baseline` once the text leaves core.",
   "matches": {},
   "codeMatches": {
     "packages/agent-ui-protocol/src/renderable-views/chart.ts :: Each series.data length must equal x length": 1,
@@ -49,5 +49,11 @@
     "src/lib/register-host-connector-services.ts :: Enter the WordPress site domain before connecting with Nango.": 1,
     "src/lib/twenty-keygen.mjs :: buildGenerateApiKeyArgs: keyName is required": 1
   },
-  "skillMatches": {}
+  "skillMatches": {},
+  "skillBodyLineMatches": {
+    "src/lib/assistant-runtime/cinatra-assistant-config.ts :: You are the Cinatra AI assistant.": {
+      "count": 1,
+      "reason": "The first line of CINATRA_ASSISTANT_PERSONA, core's fallback persona used only when the chat-assistant-core SKILL.md body (whose first plain line begins with this sentence) cannot be resolved from the catalog or from disk. It leaves core when the assistant takes its persona from the skill alone."
+    }
+  }
 }

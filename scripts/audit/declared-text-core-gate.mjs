@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Declared text core gate — stages 1, 2 and 3 (cinatra#4533).
+// Declared text core gate — stages 1 to 4 (cinatra#4533).
 //
 // THE RULE. An extension supplies its own user-facing text and core renders
 // it. Core code must not spell, word for word, a sentence that a pinned
@@ -47,7 +47,37 @@
 //     Front matter that is never closed, does not parse, or is not a mapping
 //     is "form not read yet" (a scanner error naming the file). A file
 //     without a first line `---` has no front matter and contributes nothing
-//     (the `references/` form). The Markdown body is not read.
+//     (the `references/` form). The Markdown body is read by stage 4 only.
+//   EXTENSION SKILLS MARKDOWN BODY (stage 4) — the same files as stage 3
+//     (`extensionSkillFiles`, the test and fixture skips included). ONE unit of
+//     the body is read (`skillBodyLineTexts`): THE LEADING SENTENCE OF A PLAIN
+//     BODY LINE. The body is every line after the front matter (the whole file
+//     when it has none). A plain body line (`isPlainBodyLine`) is a line that
+//     (a) is outside a top-level fence, (b) is not blank and has no leading
+//     whitespace, (c) does not start with a block marker character (`#`, `>`,
+//     `-`, `*`, `+`, `|`, `<`, a backtick, `~`, `=`, or digits followed by `.`
+//     or `)`), and (d) contains none of the inline mark characters `*`, `_`, a
+//     backtick, `[`, `]`, `<`, `|`, `\`. Its whitespace is collapsed (as on
+//     every side) and its leading sentence (`leadingSentence`) is the text up to
+//     and including the first `.` that a space follows; a line without such a
+//     `.` is its own leading sentence. That text is compared WHOLE with core's
+//     texts, as a front matter value is; no mark is removed, no line is joined
+//     to the next. (Why the leading sentence and not the whole line: the one
+//     match in the real tree is core's literal "You are the Cinatra AI
+//     assistant.", which the skills Markdown spells as the first sentence of a
+//     longer plain line; the whole line equals no core text.)
+//     TOP-LEVEL FENCES: a line that starts at column 0 with three or more
+//     backticks or tildes (a backtick opener with no further backtick on the
+//     line) opens a fence; the next line that starts at column 0 with at least
+//     as many of the same character and nothing else after them closes it. The
+//     lines between are not read. A fence still open at the end of the file is
+//     "form not read yet" (a scanner error naming the file). A fence nested in
+//     a quote or a list item needs no handling: its lines start with `>`, a
+//     list marker or whitespace, so none of them is a plain body line.
+//     NOT READ (a next stage, never an error): headings, quotes, list items,
+//     table rows, indented lines, lines with an inline mark, the sentences of a
+//     line after its first, and a paragraph that wraps over several lines as a
+//     unit (each of its plain lines is read alone).
 //
 // THE COMPARISON. Both sides collapse every run of whitespace to one space and
 // trim. A text counts only with at least 20 characters, at least 4 words, a
@@ -59,7 +89,8 @@
 // two directories naming one pinned package, an unreadable manifest or
 // directory, a declaration file that does not parse, a pinned tree that
 // declares no counted text, a core module that does not parse, a skills
-// Markdown file in a form not read yet (see above).
+// Markdown file in a form not read yet (see above; stage 4: a top-level fence
+// never closed).
 //
 // THE FLOOR (declared-text-core-gate.baseline.json) holds today's matches,
 // key `<file> :: <text>` with its count, in three sections: `matches` (the core
@@ -76,12 +107,26 @@
 // gate does not read that source) seeds that section once, in the change that
 // adds it; a head that drops a section after it reached the base fails.
 // `matches` is compared with the base in every case.
+// The fourth section, `skillBodyLineMatches` (stage 4: the core text equals the
+// leading sentence of a plain body line of the skills Markdown and none of the
+// former), holds `{ count, reason }` per key: every entry names in `reason` why
+// core still spells the text. An entry with an empty reason fails
+// ("unreasoned"). Counts follow the rules above (new or grown fails, fallen is
+// stale, the writer only lowers and keeps each reason, seeded once against a
+// base without the section, never removed); a changed reason is no growth.
+//
+// STATED LIMITS (stage 4). The body unit is exact: a sentence that is not the
+// first of its line, a line with an inline mark or a block marker, and text in
+// a wrapped paragraph that core holds joined are not read. Adding a mark or
+// rewording a line on purpose to escape the unit is not caught. A top-level
+// fence indented by one to three spaces is not known as a fence (its lines at
+// column 0 would be read as plain lines). An unclosed fence at the end of a file
+// (valid Markdown, read to the end) is refused as a form not read yet.
 //
 // STATED LIMITS (stage 3). A core text that equals only part of a front matter
-// value (one sentence of a longer description) is not a match. The skills
-// Markdown body (its lines, paragraphs, sentences, table cells) is not read
-// (a next stage), nor is Markdown outside the package's top-level `skills/`
-// folder (README, CHANGELOG, docs/). Rewording a text on purpose to differ
+// value (one sentence of a longer description) is not a match. Of the skills
+// Markdown body only the stage 4 unit is read, and no Markdown is read
+// outside the package's top-level `skills/` folder (README, CHANGELOG, docs/). Rewording a text on purpose to differ
 // from the extension's is not caught.
 //
 // Usage:
@@ -117,7 +162,8 @@ const CAPITAL_RE = /\p{Lu}/u;
 const FLOOR_NOTE =
   "declared-text-core-gate (cinatra#4533) — core string literals and JSX texts equal to a user-facing text a " +
   "pinned extension declares (`matches`: its JSON declarations; `codeMatches`: its own code literals; " +
-  "`skillMatches`: the front matter of its skills Markdown). Each section " +
+  "`skillMatches`: the front matter of its skills Markdown; `skillBodyLineMatches`: the leading sentence of a " +
+  "plain body line of its skills Markdown, each entry with the reason core still spells it). Each section " +
   "only shrinks: a new or grown entry fails. Lower it with " +
   "`node scripts/audit/declared-text-core-gate.mjs --write-baseline` once the text leaves core.";
 
@@ -339,6 +385,105 @@ export function readExtensionSkillTexts(packages) {
   return new Map([...owners.entries()].map(([t, s]) => [t, [...s].sort()]));
 }
 
+/** A block marker at the start of a line (stage 4): `# > - * + | < ` ~ =`, or digits followed by `.` or `)`. */
+const BLOCK_MARKER_RE = /^(?:[#>\-*+|<`~=]|\d+[.)])/;
+/** An inline mark character anywhere in a line (stage 4): `* _ ` [ ] < | \`. */
+const INLINE_MARK_RE = /[*_`[\]<|\\]/;
+/** A top-level fence line (stage 4): three or more backticks or tildes at column 0. */
+const TOP_FENCE_RE = /^(`{3,}|~{3,})/;
+
+/**
+ * Is a body line (outside a top-level fence) a plain body line (stage 4)? Not
+ * blank, no leading whitespace, no block marker at its start, no inline mark
+ * character anywhere.
+ */
+export function isPlainBodyLine(line) {
+  return line.trim() !== "" && !/^\s/.test(line) && !BLOCK_MARKER_RE.test(line) && !INLINE_MARK_RE.test(line);
+}
+
+/** A collapsed text's leading sentence: up to and including the first `.` that a space follows; else the whole text. */
+export function leadingSentence(text) {
+  const k = text.indexOf(". ");
+  return k < 0 ? text : text.slice(0, k + 1);
+}
+
+function skillBodyFormError(rel, what) {
+  return new DeclaredTextScanError(`${rel}: ${what} — form not read yet (stage 4 reads the body outside top-level fences, each closed)`);
+}
+
+/**
+ * The texts of one skills Markdown file's body (stage 4): the leading
+ * sentence of each plain body line outside top-level fences, whitespace
+ * collapsed. Returns a Set. Throws DeclaredTextScanError ("form not read yet")
+ * on front matter that is never closed or a top-level fence that is never
+ * closed.
+ */
+export function skillBodyLineTexts(rel, source) {
+  const lines = String(source).replace(/^﻿/, "").split(/\r?\n/);
+  const units = new Set();
+  let start = 0;
+  if (lines[0].trimEnd() === "---") {
+    const end = lines.findIndex((l, j) => j > 0 && l.trimEnd() === "---");
+    if (end < 0) throw skillBodyFormError(rel, "front matter opened by `---` is never closed");
+    start = end + 1;
+  }
+  let fence = null;
+  let fenceLine = 0;
+  for (let i = start; i < lines.length; i++) {
+    const line = lines[i];
+    const f = TOP_FENCE_RE.exec(line);
+    if (fence !== null) {
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && line.slice(f[1].length).trim() === "") fence = null;
+      continue;
+    }
+    if (f && !(f[1][0] === "`" && line.slice(f[1].length).includes("`"))) {
+      fence = f[1];
+      fenceLine = i + 1;
+      continue;
+    }
+    if (!isPlainBodyLine(line)) continue;
+    const text = leadingSentence(collapseWhitespace(line));
+    if (text) units.add(text);
+  }
+  if (fence !== null) throw skillBodyFormError(rel, `the top-level fence opened on line ${fenceLine} is never closed`);
+  return units;
+}
+
+/**
+ * The counted texts of the given packages' skills Markdown body (stage 4).
+ * Returns Map<collapsed text, sorted package names>. Throws
+ * DeclaredTextScanError naming a file that is unreadable or in a form not read
+ * yet.
+ */
+export function readExtensionSkillBodyTexts(packages) {
+  const owners = new Map();
+  for (const { name, dir } of packages) {
+    for (const rel of extensionSkillFiles(dir)) {
+      const abs = join(dir, rel);
+      let source;
+      try {
+        source = readFileSync(abs, "utf8");
+      } catch {
+        throw new DeclaredTextScanError(`an extension skills Markdown file is unreadable: ${abs}`);
+      }
+      let units;
+      try {
+        units = skillBodyLineTexts(rel, source);
+      } catch (err) {
+        if (!(err instanceof DeclaredTextScanError)) throw err;
+        throw new DeclaredTextScanError(`an extension skills Markdown file of ${name}: ${abs.replace(/\\/g, "/")} — ${err.message}`);
+      }
+      for (const text of units) {
+        if (!isCountedText(text)) continue;
+        const set = owners.get(text) ?? new Set();
+        set.add(name);
+        owners.set(text, set);
+      }
+    }
+  }
+  return new Map([...owners.entries()].map(([t, s]) => [t, [...s].sort()]));
+}
+
 /** The files of one package whose package-relative path `keep` accepts, sorted; no node_modules, no dot directory. */
 function packageFiles(packDir, keep) {
   const out = [];
@@ -465,20 +610,24 @@ export function readExtensionCodeTexts(packages) {
 /**
  * Scan core against the declared texts. Options (injectable for tests):
  * `files` (repo-relative), `extensionsRoot`, `declared`, `codeTexts`,
- * `skillTexts` (an injected `declared` without `codeTexts` or `skillTexts`
- * reads no extension code or skills Markdown).
+ * `skillTexts`, `skillBodyTexts` (an injected `declared` without `codeTexts`,
+ * `skillTexts` or `skillBodyTexts` reads no extension code or skills Markdown).
  * A core text equal to a JSON-declared text is a `matches` entry; one equal
  * only to an extension code literal is a `codeMatches` entry; one equal only
- * to a skills Markdown unit is a `skillMatches` entry.
- * Returns { matches, codeMatches, skillMatches: {key: count}, owners: {key:
- * package names}, packageCount, declaredCount, codeTextCount, skillTextCount }.
+ * to a skills Markdown front matter value is a `skillMatches` entry; one equal
+ * only to a skills Markdown body unit (stage 4) is a `skillBodyLineMatches`
+ * entry.
+ * Returns { matches, codeMatches, skillMatches, skillBodyLineMatches: {key:
+ * count}, owners: {key: package names}, packageCount, declaredCount,
+ * codeTextCount, skillTextCount, skillBodyTextCount }.
  */
 export function scanDeclaredTextCore(repoRoot = REPO_ROOT, options = {}) {
   let declared = options.declared;
   let codeTexts = options.codeTexts ?? (declared ? new Map() : null);
   let skillTexts = options.skillTexts ?? (declared ? new Map() : null);
+  let skillBodyTexts = options.skillBodyTexts ?? (declared ? new Map() : null);
   let packageCount = null;
-  if (!declared || !codeTexts || !skillTexts) {
+  if (!declared || !codeTexts || !skillTexts || !skillBodyTexts) {
     const packages = locatePinnedPackages(repoRoot, options.extensionsRoot);
     packageCount = packages.length;
     if (!declared) {
@@ -489,11 +638,13 @@ export function scanDeclaredTextCore(repoRoot = REPO_ROOT, options = {}) {
     }
     if (!codeTexts) codeTexts = readExtensionCodeTexts(packages);
     if (!skillTexts) skillTexts = readExtensionSkillTexts(packages);
+    if (!skillBodyTexts) skillBodyTexts = readExtensionSkillBodyTexts(packages);
   }
   const files = options.files ?? listScanFiles(repoRoot);
   const matches = {};
   const codeMatches = {};
   const skillMatches = {};
+  const skillBodyLineMatches = {};
   const owners = {};
   for (const rel of [...files].sort()) {
     if (!isInScope(rel) || isExemptFile(rel)) continue;
@@ -510,6 +661,9 @@ export function scanDeclaredTextCore(repoRoot = REPO_ROOT, options = {}) {
       } else if (skillTexts.has(text)) {
         skillMatches[key] = n;
         owners[key] = skillTexts.get(text);
+      } else if (skillBodyTexts.has(text)) {
+        skillBodyLineMatches[key] = n;
+        owners[key] = skillBodyTexts.get(text);
       }
     }
   }
@@ -517,11 +671,13 @@ export function scanDeclaredTextCore(repoRoot = REPO_ROOT, options = {}) {
     matches: sortKeys(matches),
     codeMatches: sortKeys(codeMatches),
     skillMatches: sortKeys(skillMatches),
+    skillBodyLineMatches: sortKeys(skillBodyLineMatches),
     owners,
     packageCount,
     declaredCount: declared.size,
     codeTextCount: codeTexts.size,
     skillTextCount: skillTexts.size,
+    skillBodyTextCount: skillBodyTexts.size,
   };
 }
 
@@ -557,7 +713,38 @@ export function parseFloorDocument(text) {
   for (const section of LATER_SECTIONS) {
     out[section] = Object.prototype.hasOwnProperty.call(doc, section) ? checkSection(doc, section) : null;
   }
+  out[BODY_SECTION] = Object.prototype.hasOwnProperty.call(doc, BODY_SECTION) ? checkReasonedSection(doc, BODY_SECTION) : null;
   return out;
+}
+
+/** A reasoned section: `{ key: { count: positive integer, reason: string } }`. Throws on any other shape. */
+function checkReasonedSection(doc, section) {
+  const value = doc[section];
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`the floor has no \`${section}\` object`);
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (!v || typeof v !== "object" || Array.isArray(v) || !Number.isInteger(v.count) || v.count < 1) {
+      throw new Error(`the ${section} entry "${k}" has no positive integer count`);
+    }
+    if (Object.prototype.hasOwnProperty.call(v, "reason") && typeof v.reason !== "string") {
+      throw new Error(`the ${section} entry "${k}" has a reason that is not a text`);
+    }
+    out[k] = { count: v.count, reason: typeof v.reason === "string" ? v.reason : "" };
+  }
+  return out;
+}
+
+/** The counts of a reasoned section: `{ key: count }`. */
+export function reasonedCounts(section) {
+  return Object.fromEntries(Object.entries(section ?? {}).map(([k, v]) => [k, v.count]));
+}
+
+/** The keys of a reasoned section whose reason is empty, sorted. */
+export function unreasonedEntries(section) {
+  return Object.entries(section ?? {})
+    .filter(([, v]) => v.reason.trim() === "")
+    .map(([k]) => k)
+    .sort();
 }
 
 /** The floor section of the stage 2 source (extension code literals). */
@@ -566,6 +753,12 @@ export const CODE_SECTION = "codeMatches";
 export const SKILL_SECTION = "skillMatches";
 /** The sections a base floor may lack and a head then seeds once, in stage order. */
 export const LATER_SECTIONS = [CODE_SECTION, SKILL_SECTION];
+/**
+ * The floor section of the stage 4 source (the leading sentence of a plain body
+ * line of the skills Markdown). Its entries are `{ count, reason }`; it seeds
+ * once like LATER_SECTIONS and is kept apart from them for its shape.
+ */
+export const BODY_SECTION = "skillBodyLineMatches";
 
 /** Compare live matches with the floor: { grown: [lines], stale: [lines] }. */
 export function checkFloor(floor, live) {
@@ -589,14 +782,44 @@ export function ratchetFloor(floor, live) {
   return sortKeys(out);
 }
 
+/** ratchetFloor for a reasoned section: each count lowered to the live one, never raised; each reason kept. */
+export function ratchetReasonedFloor(floor, live) {
+  const out = {};
+  for (const [k, v] of Object.entries(floor)) {
+    const now = Object.prototype.hasOwnProperty.call(live, k) ? live[k] : 0;
+    const count = Math.min(v.count, now);
+    if (count > 0) out[k] = { count, reason: v.reason };
+  }
+  return sortKeys(out);
+}
+
+/**
+ * The reasoned section `--write-baseline` seeds from live counts when the
+ * floor has none: each entry's reason names its declaring packages, to be
+ * replaced by why core still spells the text.
+ */
+export function seedReasonedSection(live, owners = {}) {
+  const out = {};
+  for (const [k, count] of Object.entries(live)) {
+    out[k] = { count, reason: `recorded by --write-baseline (declared by ${(owners[k] ?? []).join(", ") || "an extension"}); replace with why core still spells it` };
+  }
+  return sortKeys(out);
+}
+
 /**
  * The floor file's text; a later section passed as undefined is left out
  * (`floorDocument(m)` is a stage 1 floor, `floorDocument(m, c)` a stage 2 one).
+ * `skillBodyLineMatches` is a reasoned section (`{ key: { count, reason } }`).
  */
-export function floorDocument(matches, codeMatches, skillMatches) {
+export function floorDocument(matches, codeMatches, skillMatches, skillBodyLineMatches) {
   const doc = { note: FLOOR_NOTE, matches: sortKeys(matches) };
   if (codeMatches !== undefined) doc[CODE_SECTION] = sortKeys(codeMatches);
   if (skillMatches !== undefined) doc[SKILL_SECTION] = sortKeys(skillMatches);
+  if (skillBodyLineMatches !== undefined) {
+    doc[BODY_SECTION] = Object.fromEntries(
+      Object.entries(sortKeys(skillBodyLineMatches)).map(([k, v]) => [k, { count: v.count, reason: v.reason }]),
+    );
+  }
   return `${JSON.stringify(doc, null, 2)}\n`;
 }
 
@@ -619,6 +842,12 @@ export function floorGrowth(base, head) {
     }
     for (const g of raisedCounts(b, h)) lines.push(`${section}: ${g}`);
   }
+  const bb = base[BODY_SECTION] ?? null;
+  const hb = head[BODY_SECTION] ?? null;
+  if (bb !== null) {
+    if (hb === null) lines.push(`${BODY_SECTION}: the section is removed (it is on the base; a section is never removed)`);
+    else for (const g of raisedCounts(reasonedCounts(bb), reasonedCounts(hb))) lines.push(`${BODY_SECTION}: ${g}`);
+  }
   return lines;
 }
 
@@ -626,11 +855,23 @@ export function floorGrowth(base, head) {
  * The committed floor against the base (lib/floor-base-guard.mjs). A base that
  * holds neither the floor nor this script is the introducing change and passes.
  * `headFloor` is the head's `matches`; `headCodeFloor` its `codeMatches`,
- * `headSkillFloor` its `skillMatches` (undefined or null: the head has no such
- * section).
+ * `headSkillFloor` its `skillMatches`, `headBodyFloor` its reasoned
+ * `skillBodyLineMatches` (undefined or null: the head has no such section).
  */
-export function checkFloorAgainstBase({ repoRoot = REPO_ROOT, env = process.env, headFloor, headCodeFloor = null, headSkillFloor = null }) {
-  const head = { matches: headFloor, [CODE_SECTION]: headCodeFloor ?? null, [SKILL_SECTION]: headSkillFloor ?? null };
+export function checkFloorAgainstBase({
+  repoRoot = REPO_ROOT,
+  env = process.env,
+  headFloor,
+  headCodeFloor = null,
+  headSkillFloor = null,
+  headBodyFloor = null,
+}) {
+  const head = {
+    matches: headFloor,
+    [CODE_SECTION]: headCodeFloor ?? null,
+    [SKILL_SECTION]: headSkillFloor ?? null,
+    [BODY_SECTION]: headBodyFloor ?? null,
+  };
   const result = compareFloorWithBase({
     gate: GATE,
     envVar: FLOOR_BASE_VAR,
@@ -641,7 +882,7 @@ export function checkFloorAgainstBase({ repoRoot = REPO_ROOT, env = process.env,
     repoRoot,
     env,
   });
-  for (const section of LATER_SECTIONS) {
+  for (const section of [...LATER_SECTIONS, BODY_SECTION]) {
     if (result.ok && result.baseFloor && (result.baseFloor[section] ?? null) === null && head[section] !== null) {
       result.lines.push(
         `[${GATE}] floor base guard: the base floor has no ${section} section — this change seeds it with ` +
@@ -667,27 +908,30 @@ export function checkFloorAgainstBase({ repoRoot = REPO_ROOT, env = process.env,
  * floor, and the committed floor against the base (on a pull request's run the
  * base is origin/<GITHUB_BASE_REF>; a base that cannot be read fails closed;
  * no pull request and no base named passes the guard). Throws on a scanner
- * error or an unreadable floor. Returns `{ grown, stale, guard }`.
+ * error or an unreadable floor. Returns `{ grown, stale, unreasoned, guard }`.
  */
 export function checkRecord({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   const floor = parseFloorDocument(readFileSync(join(repoRoot, FLOOR_REL), "utf8"));
   const scan = scanDeclaredTextCore(repoRoot);
-  const { grown, stale } = checkBothSections(floor, scan);
+  const { grown, stale, unreasoned } = checkBothSections(floor, scan);
   const guard = checkFloorAgainstBase({
     repoRoot,
     env,
     headFloor: floor.matches,
     headCodeFloor: floor[CODE_SECTION],
     headSkillFloor: floor[SKILL_SECTION],
+    headBodyFloor: floor[BODY_SECTION],
   });
-  return { grown, stale, guard };
+  return { grown, stale, unreasoned, guard };
 }
 
 /**
  * Every section against the live scan: `matches` unprefixed, the lines of a
- * later section prefixed with its name (`codeMatches: `, `skillMatches: `). A
- * floor without a later section holds none of its entries. Returns
- * `{ grown, stale }`. (The name stays from stage 2, when there were two.)
+ * later section prefixed with its name (`codeMatches: `, `skillMatches: `,
+ * `skillBodyLineMatches: `). A floor without a later section holds none of its
+ * entries. Returns `{ grown, stale, unreasoned }`; `unreasoned` lists the
+ * `skillBodyLineMatches` keys with an empty reason. (The name stays from stage
+ * 2, when there were two.)
  */
 export function checkBothSections(floor, scan) {
   const first = checkFloor(floor.matches, scan.matches);
@@ -698,10 +942,13 @@ export function checkBothSections(floor, scan) {
     grown.push(...r.grown.map((l) => `${section}: ${l}`));
     stale.push(...r.stale.map((l) => `${section}: ${l}`));
   }
-  return { grown, stale };
+  const body = checkFloor(reasonedCounts(floor[BODY_SECTION]), scan[BODY_SECTION] ?? {});
+  grown.push(...body.grown.map((l) => `${BODY_SECTION}: ${l}`));
+  stale.push(...body.stale.map((l) => `${BODY_SECTION}: ${l}`));
+  return { grown, stale, unreasoned: unreasonedEntries(floor[BODY_SECTION]) };
 }
 
-const SECTION_PREFIX_RE = new RegExp(`^(?:${LATER_SECTIONS.join("|")}): `);
+const SECTION_PREFIX_RE = new RegExp(`^(?:${[...LATER_SECTIONS, BODY_SECTION].join("|")}): `);
 
 /** The owners of a grown or stale line's key. */
 function ownersOf(scan, line) {
@@ -744,13 +991,17 @@ export function main(argv = process.argv.slice(2), { env = process.env, out = co
     for (const section of LATER_SECTIONS) {
       later[section] = floor?.[section] ? ratchetFloor(floor[section], scan[section]) : scan[section];
     }
-    writeFileSync(floorPath, floorDocument(next, later[CODE_SECTION], later[SKILL_SECTION]));
+    later[BODY_SECTION] = floor?.[BODY_SECTION]
+      ? ratchetReasonedFloor(floor[BODY_SECTION], scan[BODY_SECTION])
+      : seedReasonedSection(scan[BODY_SECTION], scan.owners);
+    writeFileSync(floorPath, floorDocument(next, later[CODE_SECTION], later[SKILL_SECTION], later[BODY_SECTION]));
     const held = { matches: floor?.matches };
     for (const section of LATER_SECTIONS) held[section] = floor?.[section] ?? scan[section];
+    held[BODY_SECTION] = floor?.[BODY_SECTION] ?? later[BODY_SECTION];
     const refused = floor === null ? [] : checkBothSections(held, scan).grown;
     out.log(
       `[${GATE}] wrote ${FLOOR_REL} (${Object.keys(next).length} + ` +
-        LATER_SECTIONS.map((section) => `${Object.keys(later[section]).length} ${section}`).join(" + ") +
+        [...LATER_SECTIONS, BODY_SECTION].map((section) => `${Object.keys(later[section]).length} ${section}`).join(" + ") +
         " entries).",
     );
     if (refused.length) {
@@ -765,7 +1016,7 @@ export function main(argv = process.argv.slice(2), { env = process.env, out = co
     return 2;
   }
   let failed = false;
-  const { grown, stale } = checkBothSections(floor, scan);
+  const { grown, stale, unreasoned } = checkBothSections(floor, scan);
   if (grown.length) {
     failed = true;
     out.error(`[${GATE}] FAIL — core spells a text an extension declares (the extension supplies its own text):`);
@@ -776,21 +1027,31 @@ export function main(argv = process.argv.slice(2), { env = process.env, out = co
     out.error(`[${GATE}] FAIL — stale floor entries; lower the floor with --write-baseline:`);
     for (const s of stale) out.error(`  - ${s}`);
   }
+  if (unreasoned.length) {
+    failed = true;
+    out.error(`[${GATE}] FAIL — ${BODY_SECTION} entries without a reason; write why core still spells each text:`);
+    for (const k of unreasoned) out.error(`  ? ${k}`);
+  }
   const guard = checkFloorAgainstBase({
     repoRoot,
     env,
     headFloor: floor.matches,
     headCodeFloor: floor[CODE_SECTION],
     headSkillFloor: floor[SKILL_SECTION],
+    headBodyFloor: floor[BODY_SECTION],
   });
   if (!reportFloorGuard(guard, out)) failed = true;
   if (failed) return 1;
-  const total = Object.keys(scan.matches).length + Object.keys(scan.codeMatches).length + Object.keys(scan.skillMatches).length;
+  const bodyCount = Object.keys(scan[BODY_SECTION]).length;
+  const total =
+    Object.keys(scan.matches).length + Object.keys(scan.codeMatches).length + Object.keys(scan.skillMatches).length + bodyCount;
   out.log(
     `[${GATE}] OK — ${total} recorded match(es) (${Object.keys(scan.matches).length} declaration, ` +
-      `${Object.keys(scan.codeMatches).length} extension code, ${Object.keys(scan.skillMatches).length} skills Markdown) ` +
+      `${Object.keys(scan.codeMatches).length} extension code, ${Object.keys(scan.skillMatches).length} skills Markdown front matter, ` +
+      `${bodyCount} skills Markdown body line) ` +
       `over ${scan.packageCount} pinned package(s), ${scan.declaredCount} counted declared text(s), ` +
-      `${scan.codeTextCount} counted extension code text(s), ${scan.skillTextCount} counted skills Markdown text(s); no new or grown match.`,
+      `${scan.codeTextCount} counted extension code text(s), ${scan.skillTextCount} counted skills Markdown text(s), ` +
+      `${scan.skillBodyTextCount} counted skills Markdown body text(s); no new or grown match.`,
   );
   return 0;
 }
