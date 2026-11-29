@@ -460,7 +460,7 @@ import {
 import { createArtifactFromTemplate } from "@/app/artifacts/library-import-actions";
 import { rescanArtifactBridgeFromStore } from "@/lib/extension-artifact-bridge-rescan";
 import { dispatchExtensionTool } from "@/lib/extension-tool-dispatch";
-import { resolveRuntimeConnectorUiRecord } from "@/lib/extension-install-resolution";
+import { resolveRuntimeConnectorUiRecord, resolveRuntimeConnectorCardRecord } from "@/lib/extension-install-resolution";
 import { chooseConnectorUiRender } from "@/lib/connector-ui-render";
 import type { ActorContext } from "@/lib/authz/actor-context";
 
@@ -470,6 +470,17 @@ import type { ActorContext } from "@/lib/authz/actor-context";
 // nothing is derived from a first-party pack.
 // ---------------------------------------------------------------------------
 const signingKeys = generateExtensionSigningKeyPair();
+
+const ALL_CAPABILITIES = [
+  LLM_TOOLBOX_CAPABILITY,
+  CRM_PROVIDER_CAPABILITY,
+  PM_PROVIDER_CAPABILITY,
+  EMAIL_SEND_CAPABILITY,
+  BLOG_SYSTEM_CAPABILITY,
+  SOCIAL_MEDIA_SYSTEM_CAPABILITY,
+  LLM_PROVIDER_SURFACE_CAPABILITY,
+  LLM_PROVIDER_ADAPTER_CAPABILITY,
+];
 
 const CONNECTOR_PORTS = ["mcp", "capabilities", "ui"];
 
@@ -809,6 +820,13 @@ beforeAll(async () => {
     ...incumbent,
     impl: { marker: "incumbent", publishPost: async () => ({}) },
   });
+  registerCapabilityProvider(LLM_TOOLBOX_CAPABILITY, {
+    ...incumbent,
+    impl: {
+      toolboxId: `first-${SLUG}-toolbox`,
+      build: async () => [{ type: "mcp", serverLabel: `first-${SLUG}`, serverUrl: `https://first-${SLUG}.invalid/mcp` }],
+    },
+  });
   registerCapabilityProvider(CRM_PROVIDER_CAPABILITY, { ...incumbent, impl: { providerId: `first-${SLUG}`, marker: "incumbent" } });
   registerCapabilityProvider(PM_PROVIDER_CAPABILITY, {
     ...incumbent,
@@ -859,6 +877,9 @@ const memberActor: ActorContext = {
   policyVersion: "v2",
 } as ActorContext;
 
+// The actor an organization admin's session produces.
+const adminActor: ActorContext = { ...memberActor, platformRole: "admin", orgRole: "admin" } as ActorContext;
+
 type ToolResult = { content?: Array<{ type?: string; text?: string }>; structuredContent?: unknown; isError?: boolean };
 
 // The MCP server the real build produces (built once: it registers every
@@ -890,6 +911,24 @@ function returnedProvider(capability: string, impl: unknown): string {
   return `returned provider: ${owner} marker=${(impl as { marker?: string } | null)?.marker}`;
 }
 
+// A selectable family: the made-up SECOND provider resolves by its own id AND the
+// incumbent registered before it still resolves by its own id; asking for one
+// never returns the other, and an id nobody registered answers nothing.
+function expectEachResolvesToItself<T extends object>(
+  lookup: (providerId: string) => T | null,
+  idOf: (provider: T) => string,
+  family: string,
+): void {
+  const madeUp = lookup(PROVIDER_ID);
+  const incumbent = lookup(`first-${SLUG}`);
+  expectObserved(`${family} for "${PROVIDER_ID}": ${(madeUp as { marker?: string } | null)?.marker}`, `${family} for "${PROVIDER_ID}": made-up`);
+  expectObserved(`${family} for "first-${SLUG}": ${(incumbent as { marker?: string } | null)?.marker}`, `${family} for "first-${SLUG}": incumbent`);
+  expect(idOf(madeUp!), `${family}: the made-up lookup returns the made-up provider`).toBe(PROVIDER_ID);
+  expect(idOf(incumbent!), `${family}: the incumbent lookup returns the incumbent`).toBe(`first-${SLUG}`);
+  expect(madeUp, `${family}: asking for one never returns the other`).not.toBe(incumbent);
+  expect(lookup(`unknown-${SLUG}`), `${family}: an unregistered id answers nothing`).toBeNull();
+}
+
 const POINTS: Record<string, () => Promise<void>> = {
   // (a) The tool a `ctx.mcp.registerTool` registers is served by the real MCP
   // server build (`registerAllCapabilities`: the discovery plan, the replay, the
@@ -909,6 +948,12 @@ const POINTS: Record<string, () => Promise<void>> = {
   "connector.capability-consumer": async () => {
     const tools = await buildToolboxProviderTools(`${SLUG}-toolbox`, "openai");
     expect(tools).toEqual([{ type: "mcp", serverLabel: SLUG, serverUrl: `https://${SLUG}.invalid/mcp` }]);
+    // The consumer keys on the requested id: the incumbent's toolbox (registered
+    // first) still answers its own id, and an unknown id answers nothing.
+    expect(await buildToolboxProviderTools(`first-${SLUG}-toolbox`, "openai")).toEqual([
+      { type: "mcp", serverLabel: `first-${SLUG}`, serverUrl: `https://first-${SLUG}.invalid/mcp` },
+    ]);
+    expect(await buildToolboxProviderTools(`unknown-${SLUG}-toolbox`, "openai")).toBeNull();
   },
 
   // A `ctx.ui.registerAction` action is resolved by id through the function the
@@ -918,6 +963,10 @@ const POINTS: Record<string, () => Promise<void>> = {
     const action = resolveExtensionUiAction(CONNECTOR, ACTION);
     expect(action, "the action route's resolver resolves the made-up action").toBeTruthy();
     await expect(action!.handler({ n: 1 })).resolves.toEqual({ pong: { n: 1 } });
+    // The resolution keys on package AND action id: neither an unknown action of
+    // the made-up package nor its action under another package resolves.
+    expect(resolveExtensionUiAction(CONNECTOR, `unknown-${ACTION}`)).toBeFalsy();
+    expect(resolveExtensionUiAction(OVERREACH, ACTION)).toBeFalsy();
   },
 
   // (f) The connector's schema-config setup surface resolved from its manifest
@@ -957,16 +1006,23 @@ const POINTS: Record<string, () => Promise<void>> = {
     const res = resolveRepresentationDispatch(MEMBER_ORG, ARTIFACT_MIME, "detail");
     expectObserved(`returned viewer package: ${res ? res.packageName : null}`, `returned viewer package: ${ARTIFACT}`);
     expect(res!.built).toBe(true);
+    // Keyed on the MIME type: a type no renderer declares does not resolve to the
+    // made-up renderer.
+    expect(resolveRepresentationDispatch(MEMBER_ORG, `text/x-unknown-${SLUG}`, "detail")?.packageName).not.toBe(ARTIFACT);
   },
 
-  // "Create from template" accepts the made-up artifact package. This harness
-  // has no signed-in session, so an ACCEPTED package goes past the package gate
-  // and stops at the session gate ("auth-required"); every other answer fails
-  // the point.
+  // "Create from template" accepts the made-up artifact package. The action
+  // checks the package NAME first (src/app/artifacts/library-import-actions.ts:
+  // the name pattern answers "invalid-extension"), then the SESSION. This
+  // harness has no signed-in session (`getAuthSession` answers null), so a
+  // package the name check ACCEPTED can only stop at the session check, and the
+  // one answer that proves it is "auth-required". "ok" is impossible without a
+  // session and fails the point (an authentication bypass must not pass), as
+  // does every other answer.
   "artifact.create-from-template": async () => {
     const result = await createArtifactFromTemplate(ARTIFACT);
     const answer = result.ok ? "ok" : `${result.reason}: ${result.message}`;
-    expect(answer, `create from template answered "${answer}"`).toMatch(/^(ok|auth-required: )/);
+    expect(answer, `create from template answered "${answer}"`).toMatch(/^auth-required: /);
   },
 
   // (e) The agent's declared tool module is dispatched through `extension_tool`,
@@ -981,12 +1037,24 @@ const POINTS: Record<string, () => Promise<void>> = {
       ports: {} as never,
     });
     expect(result).toEqual({ tally: 3, by: "vellith" });
+    // The dispatch keys on the declared name: an undeclared name is refused and
+    // runs no module.
+    await expect(
+      dispatchExtensionTool({
+        packageName: AGENT,
+        packageVersion: VERSION,
+        orgId: null,
+        cinatra: packageFiles("agent").manifest.cinatra as Record<string, unknown>,
+        request: { name: `undeclared_${SLUG}`, input: { items: ["a"] } },
+        ports: {} as never,
+      }),
+    ).rejects.toThrow();
   },
 
   // (g) The family contracts: the made-up SECOND provider registers and a
   // generic consumer chooses it.
   "family.llm-provider-surface": async () => {
-    expect((getLlmProviderSurface(PROVIDER_ID) as { marker?: string } | null)?.marker).toBe("made-up");
+    expectEachResolvesToItself((id) => getLlmProviderSurface(id), (p) => p.providerId, "LLM surface");
   },
   // The made-up incumbent adapter is registered first (control test below); the
   // made-up connector's adapter must arrive as the SECOND one, and the generic
@@ -1004,13 +1072,13 @@ const POINTS: Record<string, () => Promise<void>> = {
     expect((getLlmProviderAdapterSurface(`first-${SLUG}`) as { marker?: string } | null)?.marker).toBe("incumbent");
   },
   "family.crm-provider": async () => {
-    expect((lookupCrmProvider(PROVIDER_ID) as { marker?: string } | null)?.marker).toBe("made-up");
+    expectEachResolvesToItself((id) => lookupCrmProvider(id), (p) => p.providerId, "CRM");
   },
   "family.pm-provider": async () => {
-    expect((lookupPmProvider(PROVIDER_ID) as { marker?: string } | null)?.marker).toBe("made-up");
+    expectEachResolvesToItself((id) => lookupPmProvider(id), (p) => p.providerId, "PM");
   },
   "family.email-send": async () => {
-    expect((findEmailSendProvider(PROVIDER_ID) as { marker?: string } | null)?.marker).toBe("made-up");
+    expectEachResolvesToItself((id) => findEmailSendProvider(id), (p) => p.definition.connectorId, "email send");
   },
   "family.blog-system": async () => {
     expectObserved(returnedProvider(BLOG_SYSTEM_CAPABILITY, resolveBlogSystem()), `returned provider: ${CONNECTOR} marker=made-up`);
@@ -1061,6 +1129,33 @@ describe("the real pre-finalize probe refuses a package it must refuse", () => {
     expect(listExtensionMcpTools().map((t) => t.name)).not.toContain(OVERREACH_TOOL);
     expect(await servedTool(OVERREACH_TOOL)).toBeUndefined();
     expect(resolveExtensionUiAction(OVERREACH, OVERREACH_ACTION)).toBeFalsy();
+  });
+
+  // The refused fixture declares: requested port `mcp` (grant: checked above), a
+  // `register` that registers one MCP tool and one UI action (checked above), a
+  // schema-config setup surface with its config schema, and a `cinatra/config.json`
+  // access declaration. The last two are checked here, and every capability
+  // provider the registry holds is read for the package (it declares none).
+  it("the refused connector's setup surface, card and access declaration are not reachable either", async () => {
+    // Control: the accepted connector's record resolves for both actors, so a
+    // null for the refused one is the refusal and not a harness fault.
+    expect(await resolveRuntimeConnectorUiRecord(CONNECTOR, memberActor), "control: member").toBeTruthy();
+    expect(await resolveRuntimeConnectorUiRecord(CONNECTOR, adminActor), "control: admin").toBeTruthy();
+    expect(await resolveRuntimeConnectorUiRecord(OVERREACH, memberActor), "member sees no setup surface").toBeNull();
+    expect(await resolveRuntimeConnectorUiRecord(OVERREACH, adminActor), "admin sees no setup surface").toBeNull();
+    expect(await resolveRuntimeConnectorCardRecord(OVERREACH, memberActor), "member sees no card").toBeNull();
+    expect(await resolveRuntimeConnectorCardRecord(OVERREACH, adminActor), "admin sees no card").toBeNull();
+    // The access declaration of `cinatra/config.json` is cached on the row only at
+    // finalize: the accepted connector's row holds it, the refused one's does not.
+    expect(rowsOf(CONNECTOR)[0]?.accessDeclaration, "control: accepted row holds its declaration").toBeTruthy();
+    expect(rowsOf(OVERREACH)[0]?.accessDeclaration ?? null).toBeNull();
+    // No capability provider of any family is registered for the refused package.
+    for (const capability of ALL_CAPABILITIES) {
+      expect(
+        resolveCapabilityProviders(capability).filter((p) => p.packageName === OVERREACH),
+        `capability ${capability}`,
+      ).toEqual([]);
+    }
   });
 });
 
