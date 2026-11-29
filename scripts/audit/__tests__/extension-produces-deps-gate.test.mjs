@@ -1,9 +1,5 @@
 // Produced-artifact dependency gate (cinatra#2537) — unit tests.
 // Zero-dep (node:test) to match the gate (a .mjs gate can't import .ts deps).
-// The renamed live register_ctx case passes before cinatra#5060 and with it (the
-// change drops only its core-domain assertions), so it is declared for the
-// red-first check.
-// red-first-pin: live: a pack's own register_ctx row is owned by that pack
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
