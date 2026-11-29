@@ -71,9 +71,22 @@
 // destructuring) is a finding ("form not read yet"). Stage 3's const object
 // (`HOST_CONNECTOR_SERVICE_CAPABILITIES`) does not match the suffix, so no declaration is read twice.
 // Declaration files and fixture or test helper modules are not read. Next stage (not read): a matching
-// constant that is not exported on its statement (also when a later `export { X }` exports it), a
-// re-export or export list, an object member named with the suffix. Stated limits (deliberate evasion):
-// another name suffix, and a value built from pieces under a name without the suffix.
+// constant that is not exported on its statement (also when a later `export { X }` exports it; stage 6
+// reads it, below), a re-export or export list, an object member named with the suffix. Stated limits
+// (deliberate evasion): another name suffix, and a value built from pieces under a name without the suffix.
+//
+// LOCAL CAPABILITY CONSTANTS (cinatra#4873, stage 6, rule `registry-word-in-core-capability-local-constant`):
+// every top-level (source-file statement level) `const <NAME> = <value>` WITHOUT the `export` keyword on
+// its statement (also one name of `const A = …, B = …`) in the same product files, whose NAME matches
+// exactly /_CAPABILITY(_ID)?$/, read with the TypeScript parser and the value reading of stage 5 unchanged
+// (a string literal or a no-substitution template, through `as` / `satisfies` / `!` / parentheses, is
+// judged for border words; any other form on a matching name, `let` / `var` included, is "form not read
+// yet"). OWNERSHIP: the `export` keyword on the statement decides. Stage 5 reads every statement that
+// carries it; stage 6 reads every other top-level statement, also when a later `export { X }` list exports
+// the name, so no declaration is read under both rule ids. Next stage (not read): a matching constant
+// declared inside a function, class, module block or other block; a re-export or export list itself; an
+// object member named with the suffix. Stated limits (deliberate evasion): another name suffix, a value
+// built from pieces, and a constant moved into a function.
 //
 // COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
 // preserved). A comment that names a pack to explain a gap states knowledge; it
@@ -1438,12 +1451,38 @@ export const REGISTRY_WORD_CAPABILITY_CONSTANT_RULE = "registry-word-in-core-cap
  *    a matching name whose value cannot be read does not pass in silence.
  *  Stage 3 owns the const object `HOST_CONNECTOR_SERVICE_CAPABILITIES`; its name does not match the
  *  suffix, so no declaration is read by both stages. NOT read, with no finding: a constant the
- *  statement does not export (also when a later `export { X }` exports it), every re-export or export
+ *  statement does not export (also when a later `export { X }` exports it; stage 6 reads it), every re-export or export
  *  list, an object member, a name with another suffix. A declaration file and a fixture or test helper
  *  module are not read. A file that does not parse fails closed. Returns the findings and the number
  *  of matching declarations the file holds. */
 export function scanCapabilityIdConstants({ file, text, words }) {
-  const RULE = REGISTRY_WORD_CAPABILITY_CONSTANT_RULE;
+  return readCapabilityConstantStatements({ file, text, words, exported: true });
+}
+
+/** `registry-word-in-core`, stage 6 (cinatra#4873): the per-id capability constants that are not
+ *  exported on their own statement. Its findings go to a rule id of its own, because the base already
+ *  ratchets the stage 2 to 5 rules and refuses a new entry under them. */
+export const REGISTRY_WORD_CAPABILITY_LOCAL_CONSTANT_RULE = "registry-word-in-core-capability-local-constant";
+
+/** `registry-word-in-core`, stage 6: a per-id capability constant declared at the top level of its file
+ *  WITHOUT the `export` keyword on its statement carries no border word. The same reading as stage 5
+ *  (same name pattern, same value forms, same findings and details), over every top-level variable
+ *  statement that stage 5 does not read. The `export` keyword on the statement decides the owner: a
+ *  name exported later through an `export { X }` list is read here, never by stage 5, so no
+ *  declaration is read under both rule ids. NOT read, with no finding: a constant declared inside a
+ *  function, class, module block or other block, every re-export or export list itself, an object
+ *  member, a name with another suffix. A declaration file and a fixture or test helper module are not
+ *  read. A file that does not parse fails closed. Returns the findings and the number of matching
+ *  declarations the file holds. */
+export function scanCapabilityIdLocalConstants({ file, text, words }) {
+  return readCapabilityConstantStatements({ file, text, words, exported: false });
+}
+
+/** The reading of stages 5 and 6: the top-level variable statements that carry the `export` keyword
+ *  (`exported: true`, stage 5) or that do not (`exported: false`, stage 6). */
+function readCapabilityConstantStatements({ file, text, words, exported }) {
+  const RULE = exported ? REGISTRY_WORD_CAPABILITY_CONSTANT_RULE : REGISTRY_WORD_CAPABILITY_LOCAL_CONSTANT_RULE;
+  const keyword = exported ? "export const" : "const";
   const none = { findings: [], constants: 0 };
   if (DECLARATION_FILE_RE.test(file) || FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return none;
   if (!/_CAPABILITY/.test(text)) return none;
@@ -1467,7 +1506,7 @@ export function scanCapabilityIdConstants({ file, text, words }) {
       node,
       `form not read yet: ${name} (${why})`,
       `the gate cannot read the capability constant ${name} to a literal, so it cannot judge it; ` +
-        `declare it as \`export const ${name} = "<id>"\``,
+        `declare it as \`${keyword} ${name} = "<id>"\``,
     );
   const matchingNames = (name) =>
     ts.isIdentifier(name)
@@ -1475,7 +1514,7 @@ export function scanCapabilityIdConstants({ file, text, words }) {
       : name.elements.flatMap((el) => (ts.isOmittedExpression(el) ? [] : matchingNames(el.name)));
   for (const stmt of sf.statements) {
     if (!ts.isVariableStatement(stmt)) continue;
-    if (!(stmt.modifiers ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
+    if ((stmt.modifiers ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword) !== exported) continue;
     const scoped = stmt.declarationList.flags & ts.NodeFlags.BlockScoped;
     const kind = scoped === ts.NodeFlags.Const ? "const" : scoped === ts.NodeFlags.Let ? "let" : scoped === 0 ? "var" : "using";
     for (const decl of stmt.declarationList.declarations) {
@@ -1893,6 +1932,7 @@ export const KNOWN_RULES = new Set([
   "registry-word-in-core-capability-id",
   "registry-word-in-core-capability-argument",
   "registry-word-in-core-capability-constant",
+  "registry-word-in-core-capability-local-constant",
 ]);
 
 /** The ledger's `rules` list (cinatra#4852): the rules it ratchets. When it
@@ -2089,7 +2129,8 @@ export function violationsOf(findings, baselineKeys) {
 // `registry: false` (it follows `ports`) is only for a fixture tree of another rule that has no SDK
 // package and no extension tree; `borderWords` lets a fixture tree give its words. The real run sets neither.
 // `capabilityIds: false` (it follows `ports` too) is likewise only for a fixture tree of another rule,
-// and so is `capabilityArguments: false` (it follows `ports` too), and `capabilityConstants: false`.
+// and so is `capabilityArguments: false` (it follows `ports` too), and `capabilityConstants: false`,
+// and `capabilityLocalConstants: false`.
 export function scanRepository({
   repoRoot = DEFAULT_REPO_ROOT,
   baselinePath = DEFAULT_BASELINE,
@@ -2098,13 +2139,14 @@ export function scanRepository({
   capabilityIds = ports,
   capabilityArguments = ports,
   capabilityConstants = ports,
+  capabilityLocalConstants = ports,
   borderWords = null,
 } = {}) {
   const baseline = readBaseline(baselinePath);
   const { packs, workspacePackages, workspaceDirs } = loadPackUniverse(repoRoot, baseline.entries);
   const aliases = productPathAliases(repoRoot);
   const words =
-    registry || capabilityIds || capabilityArguments || capabilityConstants
+    registry || capabilityIds || capabilityArguments || capabilityConstants || capabilityLocalConstants
       ? (borderWords ?? readBorderWordsForRegistry(repoRoot))
       : null;
   const findings = [];
@@ -2113,6 +2155,7 @@ export function scanRepository({
   let capabilityIdDeclarations = 0;
   let capabilityIdCalls = 0;
   let capabilityConstantDeclarations = 0;
+  let capabilityLocalConstantDeclarations = 0;
 
   for (const root of PRODUCT_ROOTS) {
     for (const abs of walkProductFiles(join(repoRoot, root), [], repoRoot)) {
@@ -2141,6 +2184,11 @@ export function scanRepository({
         const consts = scanCapabilityIdConstants({ file, text, words });
         findings.push(...consts.findings);
         capabilityConstantDeclarations += consts.constants;
+      }
+      if (capabilityLocalConstants) {
+        const locals = scanCapabilityIdLocalConstants({ file, text, words });
+        findings.push(...locals.findings);
+        capabilityLocalConstantDeclarations += locals.constants;
       }
       const kinds = scanStepScreenKindTables({ file, text, packs });
       findings.push(...kinds.findings);
@@ -2200,6 +2248,13 @@ export function scanRepository({
     throw new Error(
       "[core-extension-border] no exported top-level constant named `<NAME>_CAPABILITY` or `<NAME>_CAPABILITY_ID` in the product code — " +
         `the gate fails closed rather than passing the ${REGISTRY_WORD_CAPABILITY_CONSTANT_RULE} rule unchecked`,
+    );
+  }
+  // FAIL CLOSED (cinatra#4873, stage 6): likewise for the constants not exported on their statement.
+  if (capabilityLocalConstants && capabilityLocalConstantDeclarations === 0) {
+    throw new Error(
+      "[core-extension-border] no top-level constant named `<NAME>_CAPABILITY` or `<NAME>_CAPABILITY_ID` without `export` on its statement in the product code — " +
+        `the gate fails closed rather than passing the ${REGISTRY_WORD_CAPABILITY_LOCAL_CONSTANT_RULE} rule unchecked`,
     );
   }
 

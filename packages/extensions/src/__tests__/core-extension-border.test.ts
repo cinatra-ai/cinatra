@@ -3288,3 +3288,225 @@ describe("core/extension border — registry-word-in-core (capability constants)
     }, 60_000);
   });
 });
+
+// cinatra#4873, stage 6: `registry-word-in-core-capability-local-constant`. A top-level const WITHOUT the
+// `export` keyword on its statement, whose name ends with `_CAPABILITY` or `_CAPABILITY_ID`, is read with
+// stage 5's reading. The `export` keyword decides the owner: stage 5 reads the exported statements, stage 6
+// every other top-level statement (also a name a later `export { X }` list exports). On a tree without the
+// reading every case fails by assertion.
+describe("core/extension border — registry-word-in-core (local capability constants)", () => {
+  const RULE = "registry-word-in-core-capability-local-constant";
+  const STAGE5 = "registry-word-in-core-capability-constant";
+  type Scan = (input: { file: string; text: string; words: { vendor: string[]; domain: string[] } }) => {
+    findings: Finding[];
+    constants: number;
+  };
+  type Locals = {
+    scanCapabilityIdLocalConstants?: Scan;
+    scanCapabilityIdConstants?: Scan;
+    scanRepository: (input: Record<string, unknown>) => { violations: Finding[]; stale: string[]; findings: Finding[] };
+  };
+  const WORDS = { vendor: ["quill"], domain: ["tide"] };
+  const read = (name: "scanCapabilityIdLocalConstants" | "scanCapabilityIdConstants", text: string, file: string): string[] => {
+    const run = (gate as unknown as Locals)[name];
+    if (!run) return ["not a function"];
+    try {
+      const r = run({ file, text, words: WORDS });
+      return [`constants ${r.constants}`, ...r.findings.map((f) => `${f.rule} ${f.line} ${f.detail}`)];
+    } catch (e) {
+      return [`threw: ${(e as Error).message}`];
+    }
+  };
+  const locals = (text: string, file = "src/lib/example-providers.ts") => read("scanCapabilityIdLocalConstants", text, file);
+
+  it("reports a literal value with a border word of either list; a neutral value passes", () => {
+    const text = [
+      'const QUILL_CONNECTION_CAPABILITY = "@example-org/host:quill-connection";',
+      'const GENERIC_PREFILL_CAPABILITY = "skill.prefill-generation";',
+      'const TIDE_ROUTING_CAPABILITY_ID = "tide-routing";',
+    ].join("\n");
+    expect(locals(text)).toEqual([
+      "constants 3",
+      `${RULE} 1 QUILL_CONNECTION_CAPABILITY = @example-org/host:quill-connection (quill)`,
+      `${RULE} 3 TIDE_ROUTING_CAPABILITY_ID = tide-routing (tide)`,
+    ]);
+  });
+
+  it("reads each accepted value form of stage 5, and every name of one statement", () => {
+    const text = [
+      "const TEMPLATE_CAPABILITY = `quill-template`;",
+      'const AS_CONST_CAPABILITY = "quill-as" as const;',
+      'const SATISFIES_CAPABILITY_ID = "tide-satisfies" satisfies string;',
+      'const PARENS_CAPABILITY = ("quill-parens");',
+      'const BANG_CAPABILITY = ("quill-bang" as string)!;',
+      'const FIRST_CAPABILITY = "quill-first", SECOND_CAPABILITY_ID = "tide-second", OTHER_NAME = "quill-other";',
+    ].join("\n");
+    expect(locals(text)).toEqual([
+      "constants 7",
+      `${RULE} 1 TEMPLATE_CAPABILITY = quill-template (quill)`,
+      `${RULE} 2 AS_CONST_CAPABILITY = quill-as (quill)`,
+      `${RULE} 3 SATISFIES_CAPABILITY_ID = tide-satisfies (tide)`,
+      `${RULE} 4 PARENS_CAPABILITY = quill-parens (quill)`,
+      `${RULE} 5 BANG_CAPABILITY = quill-bang (quill)`,
+      `${RULE} 6 FIRST_CAPABILITY = quill-first (quill)`,
+      `${RULE} 6 SECOND_CAPABILITY_ID = tide-second (tide)`,
+    ]);
+  });
+
+  it("fails every other form on a matching name as form not read yet, let and var included", () => {
+    const text = [
+      "const SUBST_CAPABILITY = `${PREFIX}quill`;",
+      'const JOINED_CAPABILITY_ID = "quill-" + suffix;',
+      "const REF_CAPABILITY = OTHER_ID;",
+      'let LET_CAPABILITY = "generic";',
+      'var VAR_CAPABILITY_ID = "generic";',
+      "const { DESTRUCTURED_CAPABILITY } = ids;",
+      "declare const AMBIENT_CAPABILITY_ID: string;",
+    ].join("\n");
+    expect(locals(text)).toEqual([
+      "constants 7",
+      `${RULE} 1 form not read yet: SUBST_CAPABILITY (its value is \`\${PREFIX}quill\`)`,
+      `${RULE} 2 form not read yet: JOINED_CAPABILITY_ID (its value is "quill-" + suffix)`,
+      `${RULE} 3 form not read yet: REF_CAPABILITY (its value is OTHER_ID)`,
+      `${RULE} 4 form not read yet: LET_CAPABILITY (declared with let)`,
+      `${RULE} 5 form not read yet: VAR_CAPABILITY_ID (declared with var)`,
+      `${RULE} 6 form not read yet: DESTRUCTURED_CAPABILITY (bound by a destructuring)`,
+      `${RULE} 7 form not read yet: AMBIENT_CAPABILITY_ID (declared without a value)`,
+    ]);
+  });
+
+  it("reads no constant inside a function, class or block, no other suffix, no object member and no export list", () => {
+    const text = [
+      'function f() { const INNER_CAPABILITY = "quill-inner"; return INNER_CAPABILITY; }',
+      'class C { m() { const METHOD_CAPABILITY = "quill-method"; return METHOD_CAPABILITY; } }',
+      '{ const BLOCK_CAPABILITY = "quill-block"; }',
+      'const QUILL_CAPABILITIES = "quill-plural";',
+      'const QUILL_CAPABILITY_KEY = "quill-key";',
+      'const IDS = { QUILL_CAPABILITY: "quill-member" };',
+      'export { REEXPORTED_CAPABILITY } from "./other-providers";',
+    ].join("\n");
+    expect(locals(text)).toEqual(["constants 0"]);
+  });
+
+  it("leaves an exported statement to stage 5 only: no declaration is read under both rule ids", () => {
+    const text = 'export const QUILL_EXPORTED_CAPABILITY = "quill-exported";\n';
+    expect(locals(text)).toEqual(["constants 0"]);
+    expect(read("scanCapabilityIdConstants", text, "src/lib/example-providers.ts")).toEqual([
+      "constants 1",
+      `${STAGE5} 1 QUILL_EXPORTED_CAPABILITY = quill-exported (quill)`,
+    ]);
+  });
+
+  it("reads a top-level const that a later export list exports, and stage 5 does not", () => {
+    const text = ['const QUILL_LISTED_CAPABILITY = "quill-listed";', "export { QUILL_LISTED_CAPABILITY };"].join("\n");
+    expect(locals(text)).toEqual(["constants 1", `${RULE} 1 QUILL_LISTED_CAPABILITY = quill-listed (quill)`]);
+    expect(read("scanCapabilityIdConstants", text, "src/lib/example-providers.ts")).toEqual(["constants 0"]);
+  });
+
+  it("reads no declaration file and no fixture module", () => {
+    expect(locals('declare const QUILL_CAPABILITY: "quill-x";\n', "src/lib/example.d.ts")).toEqual(["constants 0"]);
+    expect(locals('const QUILL_CAPABILITY = "quill-x";\n', "src/lib/fixtures.ts")).toEqual(["constants 0"]);
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = "src/lib/example-providers.ts::QUILL_CONNECTION_CAPABILITY = @example-org/host:quill-connection (quill)";
+    const e = (rule: string, key: string) => ({ rule, key, reason: "a standing local capability constant recorded in a fixture ledger" });
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then shrink-only; stage 5's rule stays closed", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(RULE, KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [e(RULE, KEY)], [e(RULE, KEY), e(RULE, `${KEY} (occurrence 2)`)]);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY} (occurrence 2)`]);
+      const stage5 = growth(withoutRule, [], [e(STAGE5, KEY)]);
+      expect(stage5.growth).toEqual([`new entry: ${STAGE5}::${KEY}`]);
+    });
+
+    const tree = (files: Record<string, string>) => {
+      const root = mkdtempSync(path.join(tmpdir(), "border-capability-locals-"));
+      const put = (f: string, text: string) => {
+        mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+        writeFileSync(path.join(root, f), text);
+      };
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const lock = JSON.stringify({ packages: [{ packageName: "@example-org/quill-ledger-connector" }] });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      put(
+        "packages/agents/src/synthetic-kind-table.ts",
+        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+      );
+      for (const [f, text] of Object.entries(files)) put(f, text);
+      return root;
+    };
+    const run = (root: string, ledger: unknown[]): string[] => {
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: ledger }));
+      try {
+        const r = (gate as unknown as Locals).scanRepository({
+          repoRoot: root,
+          baselinePath,
+          ports: false,
+          registry: false,
+          capabilityIds: false,
+          capabilityArguments: false,
+          capabilityConstants: false,
+          capabilityLocalConstants: true,
+          borderWords: WORDS,
+        });
+        return [
+          ...r.violations.filter((f) => f.rule === RULE).map((f) => `violation ${f.file}:${f.line} ${f.detail}`),
+          ...r.stale.map((s) => `stale ${s}`),
+        ];
+      } catch (err) {
+        return [`threw: ${(err as Error).message}`];
+      }
+    };
+
+    it("a fixture tree: a constant outside the ledger is a violation, and an entry whose constant is gone is stale", () => {
+      const root = tree({
+        "src/lib/example-providers.ts": 'const QUILL_CONNECTION_CAPABILITY = "@example-org/host:quill-connection";\n',
+      });
+      try {
+        const STALE = "src/lib/example-providers.ts::TIDE_GONE_CAPABILITY = tide-gone (tide)";
+        expect(run(root, [e(RULE, STALE)])).toEqual([
+          "violation src/lib/example-providers.ts:1 QUILL_CONNECTION_CAPABILITY = @example-org/host:quill-connection (quill)",
+          `stale ${RULE}::${STALE}`,
+        ]);
+        expect(run(root, [e(RULE, KEY)])).toEqual([]);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it("a fixture tree with no top-level capability constant outside an export statement fails the check", () => {
+      const root = tree({ "src/lib/other.ts": 'export const QUILL_CONNECTION_CAPABILITY = "quill-connection";\n' });
+      try {
+        const out = run(root, []);
+        expect(out.length === 1 && /without `export` on its statement/.test(out[0]) ? "fails closed" : out).toBe("fails closed");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it("the real tree: every finding of the rule is recorded and nothing else is", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      expect(doc.rules).toContain(RULE);
+      expect(found).toContain("src/lib/connector-client-providers.ts::WORDPRESS_MCP_CAPABILITY = @cinatra-ai/host:wordpress-mcp (wordpress)");
+      expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
+    }, 60_000);
+  });
+});
