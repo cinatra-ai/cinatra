@@ -1850,3 +1850,260 @@ describe("sdk-intersection-member-with-extension-word stage 6 — the real tree 
     );
   });
 });
+
+// ---------------------------------------------------------------------------
+// Stage 7 (cinatra#4875): the member names of an object type literal written
+// directly as the type of a member that stage 3 or stage 4 reads, one level.
+// ---------------------------------------------------------------------------
+
+const NESTED_MEMBER_REASON = "A fixture nested member recorded with a reason for the test of this stage.";
+const nestedMemberFloor = (sdkNestedMembers) => ({
+  occurrences: {},
+  sdkNames: {},
+  sdkSubpaths: {},
+  sdkMembers: {},
+  sdkTypeMembers: {},
+  sdkUnionMembers: {},
+  sdkIntersectionMembers: {},
+  sdkNestedMembers,
+});
+const nestedMemberTree = ({ files, sdkNestedMembers = {}, baseline }) =>
+  makeSdkTree({ exportsMap: { ".": "./src/index.ts" }, files, baseline: baseline ?? nestedMemberFloor(sdkNestedMembers) });
+const scanNestedMembers = (root, words = ["zorb", "quill", "zorbnet"]) =>
+  gateFn("scanSdkNestedMemberNames")(root, words, { packages: [FIXTURE_SDK] });
+const checkNestedMembers = (root, env = {}) => gateFn("checkSdkNestedMembers")(root, { env, packages: [FIXTURE_SDK] });
+
+describe("sdk-nested-member-with-extension-word stage 7 — the members of an object literal written directly as a member's type are read (cinatra#4875)", () => {
+  it("an inner literal under an interface property, a class property and a type-alias property is read, keyed by the export, the member and the inner member", () => {
+    const root = nestedMemberTree({
+      files: {
+        "src/index.ts": `export * from "./shapes";\nexport type { Inner as Renamed } from "./inner";\n`,
+        "src/shapes.ts": [
+          "export interface Options { plain: string; options: { zorbKey: string; sendQuill(): void }; readonly meta?: { zorbNetHost: string } }",
+          'export class Holder { config: { quillMode: string } = { quillMode: "a" }; }',
+          "export type Alias = { id: string; settings: { zorbId: number }; 'quoted-key': { quillValue: string } };",
+          "",
+        ].join("\n"),
+        "src/inner.ts": "export interface Inner { inner: { quillField: string } }\n",
+      },
+    });
+    expect(scanNestedMembers(root)).toEqual({
+      "@example-org/sdk-a :: Alias.quoted-key.quillValue": ["quill"],
+      "@example-org/sdk-a :: Alias.settings.zorbId": ["zorb"],
+      "@example-org/sdk-a :: Holder.config.quillMode": ["quill"],
+      "@example-org/sdk-a :: Options.meta.zorbNetHost": ["zorb", "zorbnet"],
+      "@example-org/sdk-a :: Options.options.sendQuill": ["quill"],
+      "@example-org/sdk-a :: Options.options.zorbKey": ["zorb"],
+      "@example-org/sdk-a :: Renamed.inner.quillField": ["quill"],
+    });
+  });
+
+  it("a neutral inner name, a word inside a longer word, and the outer member's and the export's own names are not findings", () => {
+    const root = nestedMemberTree({
+      files: {
+        "src/index.ts": [
+          "export interface ZorbOptions { zorbConfig: { id: string; zorbaDance: string; unzorbed(): void } }",
+          "export type QuillAlias = { quillMeta: { name: string } };",
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanNestedMembers(root)).toEqual({});
+  });
+
+  it("an inner string literal name is read by its text, a computed name of a string literal type by its value; an inner index signature is skipped", () => {
+    const root = nestedMemberTree({
+      files: {
+        "src/index.ts": [
+          `export const ZORB_SEND = "zorb-send";`,
+          `export interface Caps { caps: { "quill-id": string; [ZORB_SEND]: number; [key: string]: unknown } }`,
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanNestedMembers(root)).toEqual({
+      "@example-org/sdk-a :: Caps.caps.quill-id": ["quill"],
+      "@example-org/sdk-a :: Caps.caps.zorb-send": ["zorb"],
+    });
+  });
+
+  it("the literal one step away, a method's return or parameter literal and a literal inside the inner literal are not read and are no error (Next stage)", () => {
+    const root = nestedMemberTree({
+      files: {
+        "src/index.ts": [
+          "export interface Away {",
+          "  list: { zorbA: string }[];",
+          "  generic: Array<{ zorbB: string }>;",
+          "  wrapped: Readonly<{ zorbC: string; (): void }>;",
+          "  paren: ({ zorbD: string; (): void });",
+          "  maybe: { zorbE: string; (): void } | null;",
+          "  both: { zorbF: string } & { quillF: string };",
+          "  frozen: readonly { zorbG: string }[];",
+          "  get(): { zorbH: string; (): void };",
+          "  put(arg: { zorbI: string }): void;",
+          "  deep: { level: { zorbDeep: string; (): void } };",
+          "}",
+          "export type AwayAlias = { list: { zorbJ: string }[]; deep: { level: { quillDeep: string } } };",
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanNestedMembers(root)).toEqual({});
+  });
+
+  it("member literals inside union and intersection operand literals (stages 5 and 6) are not a source, even with a refused form inside (Next stage)", () => {
+    const root = nestedMemberTree({
+      files: {
+        "src/index.ts": [
+          "type Base = { id: string };",
+          "export type U = { opts: { zorbU: string; (): void } } | null;",
+          "export type I = Base & { opts: { quillI: string; (): void } };",
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanNestedMembers(root)).toEqual({});
+  });
+
+  it("stages 3 to 6 are unchanged: their scans still do not read a member's inner literal", () => {
+    const root = nestedMemberTree({
+      files: {
+        "src/index.ts": [
+          "export interface A { options: { zorbA: string } }",
+          "export type B = { meta: { zorbB: string } };",
+          "export type U = { meta: { zorbU: string } } | null;",
+          "export type I = { meta: { zorbI: string } } & object;",
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanMembers(root)).toEqual({});
+    expect(scanTypeMembers(root)).toEqual({});
+    expect(scanUnionMembers(root)).toEqual({});
+    expect(scanIntersectionMembers(root)).toEqual({});
+    expect(scanNestedMembers(root)).toEqual({
+      "@example-org/sdk-a :: A.options.zorbA": ["zorb"],
+      "@example-org/sdk-a :: B.meta.zorbB": ["zorb"],
+    });
+  });
+
+  it("a new inner member named with a pack word fails under its own class and section; a recorded one passes; stale and unreasoned entries fail", () => {
+    expect(gate.SDK_NESTED_MEMBER_CLASS).toBe("sdk-nested-member-with-extension-word");
+    const files = { "src/index.ts": "export interface A { options: { zorbKey: string } }\n" };
+    const fresh = checkNestedMembers(nestedMemberTree({ files }));
+    expect(fresh.ok).toBe(false);
+    expect(fresh.lines.join("\n")).toContain("sdk-nested-member-with-extension-word");
+    expect(fresh.lines.join("\n")).toContain("+ @example-org/sdk-a :: A.options.zorbKey (zorb)");
+
+    // Recorded in the section of an earlier stage is not recorded for this class.
+    for (const other of ["sdkIntersectionMembers", "sdkUnionMembers", "sdkTypeMembers", "sdkMembers"]) {
+      const wrongSection = checkNestedMembers(
+        nestedMemberTree({
+          files,
+          baseline: { ...nestedMemberFloor({}), [other]: { "@example-org/sdk-a :: A.options.zorbKey :: zorb": NESTED_MEMBER_REASON } },
+        }),
+      );
+      expect(wrongSection.ok).toBe(false);
+    }
+
+    const good = checkNestedMembers(
+      nestedMemberTree({ files, sdkNestedMembers: { "@example-org/sdk-a :: A.options.zorbKey :: zorb": NESTED_MEMBER_REASON } }),
+    );
+    expect(good.lines).toEqual([]);
+    expect(good.ok).toBe(true);
+
+    const stale = checkNestedMembers(
+      nestedMemberTree({
+        files,
+        sdkNestedMembers: {
+          "@example-org/sdk-a :: A.options.zorbKey :: zorb": NESTED_MEMBER_REASON,
+          "@example-org/sdk-a :: A.options.quillGone :: quill": NESTED_MEMBER_REASON,
+        },
+      }),
+    );
+    expect(stale.ok).toBe(false);
+    expect(stale.lines.join("\n")).toContain('stale "sdkNestedMembers"');
+    expect(stale.lines.join("\n")).toContain("- @example-org/sdk-a :: A.options.quillGone :: quill");
+
+    const bare = checkNestedMembers(
+      nestedMemberTree({ files, sdkNestedMembers: { "@example-org/sdk-a :: A.options.zorbKey :: zorb": "ok" } }),
+    );
+    expect(bare.ok).toBe(false);
+    expect(bare.lines.join("\n")).toContain("! @example-org/sdk-a :: A.options.zorbKey :: zorb");
+  });
+});
+
+describe("sdk-nested-member-with-extension-word stage 7 — an inner member form the rule does not read fails as a scanner error (cinatra#4875)", () => {
+  for (const [title, source, member] of [
+    ["a call signature", "export interface W { opts: { (a: string): void } }", "CallSignature"],
+    ["a get accessor signature", "export type W = { opts: { get zorbValue(): string } };", "zorbValue"],
+    ["a numeric member name", "export interface W { opts: { 42: string } }", "42"],
+    ["a computed name of no string literal type", "declare const k: string;\nexport interface W { opts: { [k]: string } }", "[k]"],
+    ["a computed name of a unique symbol type", "declare const b: unique symbol;\nexport type W = { opts: { readonly [b]: true } };", "[b]"],
+  ]) {
+    it(`${title} is "member form not read yet", naming the export, the member and the inner member`, () => {
+      const root = nestedMemberTree({ files: { "src/index.ts": `${source}\n` } });
+      expect(() => scanNestedMembers(root)).toThrow(`member form not read yet: @example-org/sdk-a :: W.opts (${member})`);
+    });
+  }
+});
+
+describe("sdk-nested-member-with-extension-word stage 7 — the record only shrinks against the base (cinatra#4875)", () => {
+  const files = { "src/index.ts": "export interface A { options: { zorbKey: string } }\n" };
+  const recorded = nestedMemberFloor({ "@example-org/sdk-a :: A.options.zorbKey :: zorb": NESTED_MEMBER_REASON });
+  const baseWithout = { occurrences: {}, sdkNames: {}, sdkSubpaths: {}, sdkMembers: {}, sdkTypeMembers: {}, sdkUnionMembers: {}, sdkIntersectionMembers: {} };
+  const committed = (baseline) => {
+    const root = nestedMemberTree({ files, baseline });
+    git(root, "init", "-q", "-b", "main");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base");
+    return root;
+  };
+
+  it("an inner member added to the record in the same change is refused against the base", () => {
+    const root = committed(nestedMemberFloor({}));
+    writeSubpathFloor(root, recorded);
+    const r = checkNestedMembers(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toContain("+ @example-org/sdk-a :: A.options.zorbKey :: zorb");
+  });
+
+  it("the section is never removed: a head without the sdkNestedMembers property fails", () => {
+    const root = committed(nestedMemberFloor({}));
+    writeSubpathFloor(root, baseWithout);
+    const r = checkNestedMembers(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toContain('the "sdkNestedMembers" section is removed');
+  });
+
+  it("a base without the sdkNestedMembers property is the one-time seed; a recorded entry may then be removed (shrink)", () => {
+    const root = committed(baseWithout);
+    writeSubpathFloor(root, recorded);
+    const seeded = checkNestedMembers(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(seeded.lines).toEqual([]);
+    expect(seeded.ok).toBe(true);
+
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "seed");
+    writeFileSync(join(root, FIXTURE_SDK, "src/index.ts"), "export interface A { options: { id: string } }\n");
+    writeSubpathFloor(root, nestedMemberFloor({}));
+    const shrunk = checkNestedMembers(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(shrunk.lines).toEqual([]);
+    expect(shrunk.ok).toBe(true);
+  });
+});
+
+describe("sdk-nested-member-with-extension-word stage 7 — the real tree (cinatra#4875)", () => {
+  it("passes on the real SDK with the record committed (seeded empty) and reads inner literals under interface and type-alias members", () => {
+    const result = gateFn("checkSdkNestedMembers")(REPO_ROOT_4875, { env: {} });
+    expect(result.lines).toEqual([]);
+    expect(result.ok).toBe(true);
+    // The scan reaches the real inner literals: with probe words it reads their members.
+    expect(Object.keys(gateFn("scanSdkNestedMemberNames")(REPO_ROOT_4875, ["object", "connector"]))).toEqual(
+      expect.arrayContaining([
+        "@cinatra-ai/sdk-extensions :: ArtifactRendererProps.artifact.objectType",
+        "@cinatra-ai/sdk-extensions :: ExtensionToolboxBuildContext.connectorInstancePin.connectorKey",
+      ]),
+    );
+  });
+});
