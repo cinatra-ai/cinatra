@@ -10,8 +10,7 @@
  *      enforced primitive OR a documented future enforcement.
  *   4. No CarveOut is stale — every entry's `primitiveName` has an mcp row in
  *      the generated inventory (the bypass is real, not a leftover note; a
- *      passthrough row is no MCP primitive, and a name only the register_ctx
- *      road holds fails by its own reason).
+ *      passthrough row is no MCP primitive).
  *   5. The generated inventory is up-to-date with the source tree (running
  *      the builder in `--check` mode produces no diff).
  *
@@ -61,38 +60,6 @@ function classificationOfRow(p: { primitiveName: string; road?: string }): unkno
   if (p.road === "passthrough") return ownEntry(PASSTHROUGH_CLASSIFICATIONS, p.primitiveName);
   if (p.road === "register_ctx") return ownEntry(PRIMITIVE_CLASSIFICATIONS, p.primitiveName) ?? EXTENSION_TOOL_CLASSIFICATION;
   return ownEntry(PRIMITIVE_CLASSIFICATIONS, p.primitiveName);
-}
-
-// cinatra#4895: a carve-out must name a host MCP primitive, a row on the mcp
-// road. A name that only the register_ctx road holds is a tool a pack registers,
-// and a carve-out can never rightly apply to it:
-//   - on the delegated perimeters the MCP boundary synthesizes no
-//     classification for an extension tool, so the call is refused as
-//     `unclassified_primitive` before `findCarveOut` is read
-//     (mcp-boundary.ts, `decideMcpBoundary`: the `!req.delegatedRestricted`
-//     guard on the synthesis, then the `!classification` refusal, both before
-//     the carve-out lookup); `delegated_widget_token` is never selected at run
-//     time at all (carve-out.ts, the BoundaryPerimeter comment);
-//   - on `mcp_handler_dispatch` the lookup would be reached, and the carve-out
-//     would admit ANY caller (it returns before the platform-admin and
-//     membership checks) for whichever pack registers that name. That is the
-//     unlock by name the synthesis rule forbids ("an extension cannot unlock a
-//     host tool by registering its name"), and a core list naming a pack's tool.
-// So such a carve-out fails here, by its own reason rather than as "stale".
-type CarveOutFindings = { stale: string[]; packOnly: string[] };
-function carveOutFindings(
-  carveOuts: readonly { primitiveName: string; boundary: string }[],
-  primitives: { primitiveName: string; road?: string }[],
-): CarveOutFindings {
-  const mcp = new Set(primitives.filter((p) => p.road === "mcp").map((p) => p.primitiveName));
-  const registerCtx = new Set(primitives.filter((p) => p.road === "register_ctx").map((p) => p.primitiveName));
-  const out: CarveOutFindings = { stale: [], packOnly: [] };
-  for (const c of carveOuts) {
-    if (mcp.has(c.primitiveName)) continue;
-    const entry = `${c.primitiveName} (boundary=${c.boundary})`;
-    (registerCtx.has(c.primitiveName) ? out.packOnly : out.stale).push(entry);
-  }
-  return out;
 }
 
 function loadInventory(): InventoryFile {
@@ -180,40 +147,16 @@ describe("authz invariant coverage", () => {
   it("every CarveOut targets a real primitive (no stale entries)", () => {
     const inv = loadInventory();
     // A carve-out bypasses the MCP boundary, so it must name an MCP primitive:
-    // a row on the mcp road (cinatra#4895), not a passthrough row and not a
-    // tool only a pack registers (see `carveOutFindings`).
-    const { stale, packOnly } = carveOutFindings(CARVE_OUTS, inv.primitives);
-    if (packOnly.length > 0) {
-      throw new Error(
-        `CarveOut entries name a tool only a pack registers (register_ctx road); a carve-out names a host MCP primitive:\n` +
-          packOnly.map((e) => `  - ${e}`).join("\n"),
-      );
-    }
+    // a row on the mcp road (cinatra#4895), not a passthrough row.
+    const known = new Set(inv.primitives.filter((p) => p.road === "mcp").map((p) => p.primitiveName));
+    const stale = CARVE_OUTS.filter((c) => !known.has(c.primitiveName));
     if (stale.length > 0) {
       throw new Error(
         `Stale CarveOut entries — primitive not found in inventory (carve-out removed without removing the entry):\n` +
-          stale.map((e) => `  - ${e}`).join("\n"),
+          stale.map((c) => `  - ${c.primitiveName} (boundary=${c.boundary})`).join("\n"),
       );
     }
-    expect({ stale, packOnly }).toEqual({ stale: [], packOnly: [] });
-  });
-
-  it("a carve-out counts only an mcp row; a register_ctx-only or passthrough-only name does not", () => {
-    // Pins the road rule of the check above on fixed rows (cinatra#4895).
-    const rows = [
-      { primitiveName: "host_tool", road: "mcp" },
-      { primitiveName: "pack_tool", road: "register_ctx" },
-      { primitiveName: "both_tool", road: "mcp" },
-      { primitiveName: "both_tool", road: "register_ctx" },
-      { primitiveName: "route_tool", road: "passthrough" },
-    ];
-    const carve = (primitiveName: string) => ({ primitiveName, boundary: "mcp_handler_dispatch" });
-    expect(
-      carveOutFindings(["host_tool", "pack_tool", "both_tool", "route_tool", "gone_tool"].map(carve), rows),
-    ).toEqual({
-      stale: ["route_tool (boundary=mcp_handler_dispatch)", "gone_tool (boundary=mcp_handler_dispatch)"],
-      packOnly: ["pack_tool (boundary=mcp_handler_dispatch)"],
-    });
+    expect(stale).toEqual([]);
   });
 
   it("every CarveOut's (resourceType, action) exists in the registry", () => {
