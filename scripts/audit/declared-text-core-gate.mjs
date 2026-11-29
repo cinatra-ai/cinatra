@@ -57,7 +57,10 @@
 //     whitespace, (c) does not start with a block marker character (`#`, `>`,
 //     `-`, `*`, `+`, `|`, `<`, a backtick, `~`, `=`, or digits followed by `.`
 //     or `)`), and (d) contains none of the inline mark characters `*`, `_`, a
-//     backtick, `[`, `]`, `<`, `|`, `\`. Its whitespace is collapsed (as on
+//     backtick, `[`, `]`, `<`, `|`, `\`, and (e) is not directly above a Setext
+//     underline (the next line: up to three leading spaces, then only `=` or
+//     only `-` characters, optional trailing whitespace; any such next line
+//     counts, so the line is a heading's text). Its whitespace is collapsed (as on
 //     every side) and its leading sentence (`leadingSentence`) is the text up to
 //     and including the first `.` that a space follows; a line without such a
 //     `.` is its own leading sentence. That text is compared WHOLE with core's
@@ -77,7 +80,8 @@
 //     NOT READ (a next stage, never an error): headings, quotes, list items,
 //     table rows, indented lines, lines with an inline mark, the sentences of a
 //     line after its first, and a paragraph that wraps over several lines as a
-//     unit (each of its plain lines is read alone).
+//     unit (each of its plain lines is read alone). A line separated from a
+//     following `---` by a blank line is read (that `---` is a thematic break).
 //
 // THE COMPARISON. Both sides collapse every run of whitespace to one space and
 // trim. A text counts only with at least 20 characters, at least 4 words, a
@@ -120,7 +124,9 @@
 // a wrapped paragraph that core holds joined are not read. Adding a mark or
 // rewording a line on purpose to escape the unit is not caught. A top-level
 // fence indented by one to three spaces is not known as a fence (its lines at
-// column 0 would be read as plain lines). An unclosed fence at the end of a file
+// column 0 would be read as plain lines). In a Setext heading whose text spans
+// several lines, only the line directly above the underline is known as heading
+// text; the lines before it would be read. An unclosed fence at the end of a file
 // (valid Markdown, read to the end) is refused as a form not read yet.
 //
 // STATED LIMITS (stage 3). A core text that equals only part of a front matter
@@ -391,6 +397,8 @@ const BLOCK_MARKER_RE = /^(?:[#>\-*+|<`~=]|\d+[.)])/;
 const INLINE_MARK_RE = /[*_`[\]<|\\]/;
 /** A top-level fence line (stage 4): three or more backticks or tildes at column 0. */
 const TOP_FENCE_RE = /^(`{3,}|~{3,})/;
+/** A Setext underline (stage 4): up to three leading spaces, then only `=` or only `-` characters, optional trailing whitespace. */
+const SETEXT_UNDERLINE_RE = /^ {0,3}(?:=+|-+)\s*$/;
 
 /**
  * Is a body line (outside a top-level fence) a plain body line (stage 4)? Not
@@ -442,6 +450,8 @@ export function skillBodyLineTexts(rel, source) {
       continue;
     }
     if (!isPlainBodyLine(line)) continue;
+    // A line directly above a Setext underline is a heading's text, not a plain body line.
+    if (i + 1 < lines.length && SETEXT_UNDERLINE_RE.test(lines[i + 1])) continue;
     const text = leadingSentence(collapseWhitespace(line));
     if (text) units.add(text);
   }

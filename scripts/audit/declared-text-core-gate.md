@@ -85,7 +85,12 @@ A plain body line (`isPlainBodyLine`) is a line that:
 - does not start with a block marker character: `#`, `>`, `-`, `*`, `+`, `|`,
   `<`, a backtick, `~`, `=`, or digits followed by `.` or `)`;
 - contains none of the inline mark characters `*`, `_`, a backtick, `[`, `]`,
-  `<`, `|`, `\`.
+  `<`, `|`, `\`;
+- is not directly above a Setext underline: the next line, with up to three
+  leading spaces and optional trailing whitespace, is only `=` characters or
+  only `-` characters. Any such next line counts, so the line is a heading's
+  text. A line with a blank line between it and a following `---` is still
+  read (that `---` is a thematic break).
 
 Its whitespace is collapsed, and its leading sentence (`leadingSentence`) is
 the text up to and including the first `.` that a space follows. A line without
@@ -205,8 +210,8 @@ as the first line of its fallback persona, used only when the
 - The rest of the skills Markdown body: the sentences of a plain line after
   its first, whole multi-sentence lines, wrapped paragraphs as a unit,
   headings, quotes, list items, table rows and cells, lines with inline marks
-  (with the marks removed), indented lines, and top-level fences indented by
-  one to three spaces.
+  (with the marks removed), indented lines, top-level fences indented by
+  one to three spaces, and Setext headings whose text spans several lines.
 - Markdown of an extension outside its top-level `skills/` folder (README,
   CHANGELOG, `docs/`), if a stage needs it.
 - The skills Markdown that core ships itself (`packages/*/skills/*/SKILL.md`)
@@ -229,6 +234,9 @@ as the first line of its fallback persona, used only when the
   escapes the unit; this is not caught.
 - A top-level fence indented by one to three spaces is not known as a fence:
   its lines at column 0 would be read as plain lines.
+- In a Setext heading whose text spans several lines, only the line directly
+  above the underline is known as heading text; the lines before it would be
+  read.
 - A top-level fence still open at the end of a file is valid Markdown (it runs
   to the end), but the gate refuses it as a form not read yet; the pinned tree
   has none.

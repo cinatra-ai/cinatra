@@ -711,6 +711,29 @@ describe("stage 4: the leading sentence of a plain body line of the skills Markd
     expect(() => m.scanDeclaredTextCore(root)).toThrow(/notes-agent\/skills\/open-fence\/SKILL\.md/);
   });
 
+  it("a Setext heading's text is not read: a line directly above `===`, `---` or an indented underline gives no match", async () => {
+    const m = await gate();
+    const heading = "This heading line names the weekly digest of notes.";
+    for (const underline of ["===", "---", "   ==", "-", "=====   "]) {
+      const source = `${heading}\n${underline}\n`;
+      expect([...m.skillBodyLineTexts("skills/x/SKILL.md", source)], JSON.stringify(underline)).toEqual([]);
+    }
+    // a blank line between the line and `---`: a thematic break, the line is read
+    expect([...m.skillBodyLineTexts("skills/x/SKILL.md", `${heading}\n\n---\n`)]).toEqual([heading]);
+    // four leading spaces make no underline
+    expect([...m.skillBodyLineTexts("skills/x/SKILL.md", `${heading}\n    ===\n`)]).toEqual([heading]);
+    const root = repoWithBody();
+    const pack = "extensions/example-org/notes-agent";
+    put(root, `${pack}/skills/setext/SKILL.md`, `${heading}\n===\n\n${heading.replace("names", "calls")}\n---\n\n${heading.replace("names", "shows")}\n   ==\n`);
+    put(root, `${pack}/skills/setext/references/break.md`, `${heading.replace("names", "keeps")}\n\n---\n`);
+    const spelled = ["names", "calls", "shows", "keeps"].map((w) => heading.replace("names", w));
+    put(root, "src/lib/setext-texts.ts", spelled.map((t, i) => `export const h${i} = ${JSON.stringify(t)};`).join("\n") + "\n");
+    expect(m.scanDeclaredTextCore(root).skillBodyLineMatches).toEqual({
+      ...EXPECTED_BODY_MATCHES,
+      [`src/lib/setext-texts.ts :: ${spelled[3]}`]: 1,
+    });
+  });
+
   it("records a core text equal to a leading sentence as a skillBodyLineMatches entry; the earlier sections keep their texts", async () => {
     const m = await gate();
     const root = repoWithBody();
