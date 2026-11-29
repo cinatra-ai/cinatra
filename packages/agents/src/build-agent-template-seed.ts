@@ -235,9 +235,10 @@ export async function buildAgentTemplateInstallSeed(input: {
   if (oasBytes === undefined) {
     throw new Error(`Cannot verify start inputs for ${input.packageName}: ${oasPath} could not be read`);
   }
-  const oasDoc = JSON.parse(oasBytes.toString("utf8")) as OasDoc & Record<string, unknown>;
+  const oasText = oasBytes.toString("utf8");
+  const oasDoc = JSON.parse(oasText) as OasDoc & Record<string, unknown>;
   // Refuse before registry installation or bundled seeding can write a row.
-  const inputFindings = scanOasForInstallFindings(oasDoc, input.packageName);
+  const inputFindings = scanOasForInstallFindings(oasDoc, input.packageName, oasText);
   if (inputFindings.length > 0) {
     throw new Error(`Cannot install ${input.packageName}: ${inputFindings.map(finding => finding.message).join("\n")}`);
   }

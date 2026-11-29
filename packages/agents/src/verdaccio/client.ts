@@ -38,6 +38,7 @@ const pacote = createRedactingPacote(pacoteImpl);
 import { buildRegistryAuthArgs } from "./cli-flags";
 import { buildAgentPackageFiles, type BuildAgentPackageInput } from "./package-files";
 import { compileOasAgentJson } from "../oas-compiler";
+import { scanOasTextForDisallowedEnvPlaceholders } from "../validate-oas-runtime-invariants";
 import {
   ARTIFACT_PRODUCES_ENFORCEMENT,
   evaluateProducesMaterializationContract,
@@ -429,12 +430,32 @@ export async function isVersionPublished(config: VerdaccioConfig, packageName: s
   }
 }
 
+/**
+ * cinatra#5062: the flow service fills `{{CINATRA_BASE_URL}}` and refuses any
+ * other `{{UPPER_CASE}}` placeholder, so a flow that carries one would publish
+ * and then be refused at install. Both publish forms (a source directory, and
+ * a stored template turned into a flow) call this on the flow text they ship,
+ * before any tarball or registry write.
+ */
+function assertFlowHasNoDisallowedEnvPlaceholders(flowText: string, label: string): void {
+  const findings = scanOasTextForDisallowedEnvPlaceholders(flowText);
+  if (findings.length === 0) return;
+  throw new Error(
+    `${label}: refusing to publish a flow the flow service would refuse (cinatra#5062): ` +
+      findings.map((f) => `${f.code} ${f.message}`).join(" "),
+  );
+}
+
 export async function publishAgentPackage(
   input: PublishAgentPackageInput,
   config?: VerdaccioConfig,
 ): Promise<PublishAgentPackageResult> {
   const resolvedConfig = ensureConfig(config, "publishAgentPackage");
   const packageFiles = buildAgentPackageFiles(input, resolvedConfig);
+  assertFlowHasNoDisallowedEnvPlaceholders(
+    packageFiles.files["cinatra/oas.json"] ?? "",
+    `publishAgentPackage ${packageFiles.packageName}@${packageFiles.packageVersion}`,
+  );
 
   if (await isVersionPublished(resolvedConfig, packageFiles.packageName, packageFiles.packageVersion)) {
     return {
@@ -607,6 +628,7 @@ export async function publishAgentPackageFromGitDir(
         `(${packageName}@${packageVersion}, cinatra#4264)`,
     );
   }
+  assertFlowHasNoDisallowedEnvPlaceholders(raw, `publishAgentPackageFromGitDir ${packageName}@${packageVersion}`);
   let gitAgentJson: Record<string, unknown>;
   try {
     gitAgentJson = JSON.parse(raw) as Record<string, unknown>;

@@ -21,6 +21,7 @@ import { describe, it, expect } from "vitest";
 import {
   scanOasForInstallFindings,
   scanOasForRuntimeInvariantFindings,
+  scanOasTextForDisallowedEnvPlaceholders,
 } from "../validate-oas-runtime-invariants";
 import { validateOasAgentJson, type ReviewFinding } from "../validate-agent-json";
 import { KNOWN_BROKEN_AGENTS } from "./__fixtures__/known-broken-agents";
@@ -1893,6 +1894,49 @@ describe("OAS-RUNTIME-017 — a flow carries no environment placeholder but the 
     for (const url of ["{{ name }}", "{{name}}", "{{ NAME }}", "{{ x | tojson }}", "{{1ABC}}", "${SOME_ENV}"]) {
       expect(only017(flowWithUrl(`{{CINATRA_BASE_URL}}/${url}`))).toEqual([]);
     }
+  });
+
+  it("lists at most ten refused names and the count of the rest", () => {
+    const url = Array.from({ length: 25 }, (_, i) => `{{NAME_${String(i).padStart(2, "0")}}}`).join("/");
+    const messages = only017(flowWithUrl(url)).map((f) => f.message);
+    const named = messages.filter((m) => /\{\{NAME_\d\d\}\}/.test(m));
+    expect(named).toHaveLength(10);
+    expect(messages.join("\n")).toContain("15 more");
+    expect(messages.join("\n")).not.toContain("{{NAME_10}}");
+  });
+
+  describe("the raw text the flow service reads (cinatra#5062)", () => {
+    // `\u0055` is "U": the raw text does not carry the placeholder literally,
+    // so the flow service would not fill it, yet the parsed string carries it.
+    const escapedAllowed = '{"component_type":"Flow","name":"{{CINATRA_BASE_\\u0055RL}}/x"}';
+    const escapedOther = '{"component_type":"Flow","name":"{{SOME_\\u0053ECRET}}"}';
+
+    it("refuses an escaped spelling of the allowed name, with the reason", () => {
+      const findings = scanOasTextForDisallowedEnvPlaceholders(escapedAllowed);
+      expect(findings).toHaveLength(1);
+      expect(findings[0].code).toBe("OAS-RUNTIME-017");
+      expect(findings[0].message).toContain("{{CINATRA_BASE_URL}}");
+      expect(findings[0].message).toContain("escape");
+    });
+
+    it("refuses an escaped spelling of any other name, with the reason", () => {
+      const findings = scanOasTextForDisallowedEnvPlaceholders(escapedOther);
+      expect(findings).toHaveLength(1);
+      expect(findings[0].message).toContain("{{SOME_SECRET}}");
+      expect(findings[0].message).toContain("escape");
+    });
+
+    it("refuses a literal other name in the raw text, and accepts a literal base URL", () => {
+      expect(scanOasTextForDisallowedEnvPlaceholders('{"name":"{{OTHER_VAR}}"}')).toHaveLength(1);
+      expect(scanOasTextForDisallowedEnvPlaceholders('{"name":"{{CINATRA_BASE_URL}}/a/{{CINATRA_BASE_URL}}"}')).toEqual([]);
+      expect(scanOasTextForDisallowedEnvPlaceholders("not json")).toEqual([]);
+    });
+
+    it("the install entry refuses the escaped spelling when it is given the raw text", () => {
+      const doc = JSON.parse(escapedAllowed) as Record<string, unknown>;
+      const withRaw = scanOasForInstallFindings(doc, "@example-org/fixture-agent", escapedAllowed);
+      expect(withRaw.filter((f) => f.code === "OAS-RUNTIME-017")).toHaveLength(1);
+    });
   });
 
   it("refuses the flow at publish: validateOasAgentJson names the code", () => {

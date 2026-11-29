@@ -58,7 +58,7 @@ vi.mock("../scan-package-siblings", async (importOriginal) => {
   };
 });
 
-import { publishAgentPackageFromGitDir } from "../verdaccio/client";
+import { publishAgentPackage, publishAgentPackageFromGitDir } from "../verdaccio/client";
 
 const PACKAGE_NAME = "@cinatra-fixtures/lifecycle-agent";
 const PACKAGE_VERSION = "0.2.0";
@@ -413,5 +413,105 @@ describe("publishAgentPackageFromGitDir carries cinatra.lifecycle (cinatra#4264 
     const agentDir = await writeAgentDir({ lifecycle });
     await expect(publishAgentPackageFromGitDir({ agentDir }, CONFIG)).rejects.toThrow(/cinatra\.lifecycle/);
     expect(puts).toHaveLength(0);
+  });
+});
+
+// cinatra#5062: the flow service fills `{{CINATRA_BASE_URL}}` and refuses any
+// other `{{UPPER_CASE}}` placeholder, so a flow that carries one must not be
+// published: the published version would be refused at install. Both publish
+// forms (a source directory, and a stored template turned into a flow) are
+// refused before the tarball is built and before the registry write.
+describe("the publish roads refuse a flow with an environment placeholder (cinatra#5062)", () => {
+  const FLOW_WITH_PLACEHOLDER = `${JSON.stringify(
+    { component_type: "Flow", name: "Placeholder agent", description: "{{UNSUPPORTED_NAME}}" },
+    null,
+    2,
+  )}\n`;
+  const FLOW_ESCAPED = '{"component_type":"Flow","name":"{{CINATRA_BASE_\\u0055RL}}/x"}\n';
+
+  it("refuses a source directory whose flow carries another placeholder", async () => {
+    const agentDir = await writeAgentDir({}, "cinatra/oas.json", Buffer.from(FLOW_WITH_PLACEHOLDER, "utf8"));
+    await expect(publishAgentPackageFromGitDir({ agentDir }, CONFIG)).rejects.toThrow(
+      /OAS-RUNTIME-017[\s\S]*\{\{UNSUPPORTED_NAME\}\}/,
+    );
+    expect(tarCreate).not.toHaveBeenCalled();
+    expect(puts).toHaveLength(0);
+  });
+
+  it("refuses a source directory whose flow spells a placeholder with an escape", async () => {
+    const agentDir = await writeAgentDir({}, "cinatra/oas.json", Buffer.from(FLOW_ESCAPED, "utf8"));
+    await expect(publishAgentPackageFromGitDir({ agentDir }, CONFIG)).rejects.toThrow(/OAS-RUNTIME-017[\s\S]*escape/);
+    expect(tarCreate).not.toHaveBeenCalled();
+    expect(puts).toHaveLength(0);
+  });
+
+  it("still publishes a source directory whose flow carries the base URL placeholder", async () => {
+    const flow = `${JSON.stringify({ component_type: "Flow", name: "Ok", url: "{{CINATRA_BASE_URL}}/api/x" })}\n`;
+    const agentDir = await writeAgentDir({}, "cinatra/oas.json", Buffer.from(flow, "utf8"));
+    const result = await publishAgentPackageFromGitDir({ agentDir }, CONFIG);
+    expect(result.published).toBe(true);
+  });
+
+  const template = {
+    id: "tpl-5062",
+    orgId: "org-1",
+    name: "Template Agent",
+    description: "A stored template",
+    sourceNl: "n/a",
+    taskSpec: "Call {{UNSUPPORTED_NAME}} now",
+    type: "leaf" as const,
+    status: "draft" as const,
+    packageName: "@cinatra-fixtures/template-agent",
+    packageVersion: null,
+    inputSchema: {},
+    outputSchema: null,
+    approvalPolicy: { steps: [] },
+    hitlScreens: [],
+    compiledPlan: [],
+    executionProvider: "wayflow" as const,
+    triggerMode: "manual" as const,
+    gatedSteps: [],
+    ownerLevel: "organization" as const,
+    ownerId: "org-1",
+    agentDependencies: null,
+    origin: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+  const version = {
+    id: "ver-5062",
+    templateId: "tpl-5062",
+    versionNumber: 1,
+    contentHash: "abcdef0123456789",
+    snapshot: {} as Record<string, unknown>,
+    createdAt: new Date(),
+  };
+  const templateInput = (taskSpec: string) =>
+    ({
+      template: { ...template, taskSpec } as never,
+      version: version as never,
+      semver: "0.1.0",
+      title: "Template Agent",
+      description: "Test description",
+      changelog: null,
+      riskLevel: "low" as const,
+      toolAccess: [],
+      hasApprovalGates: false,
+      packageName: "@cinatra-fixtures/template-agent",
+      publishedAt: new Date("2026-05-11T00:00:00Z"),
+    }) satisfies Parameters<typeof publishAgentPackage>[0];
+
+  it("refuses a stored template whose taskSpec carries another placeholder", async () => {
+    await expect(publishAgentPackage(templateInput("Call {{UNSUPPORTED_NAME}} now"), CONFIG)).rejects.toThrow(
+      /OAS-RUNTIME-017[\s\S]*\{\{UNSUPPORTED_NAME\}\}/,
+    );
+    expect(tarCreate).not.toHaveBeenCalled();
+    expect(puts).toHaveLength(0);
+  });
+
+  it("still publishes a stored template whose taskSpec carries the base URL placeholder", async () => {
+    const result = await publishAgentPackage(templateInput("Call {{CINATRA_BASE_URL}}/api now"), CONFIG);
+    expect(result.published).toBe(true);
+    expect(puts).toHaveLength(1);
   });
 });
