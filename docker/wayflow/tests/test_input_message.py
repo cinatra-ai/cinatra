@@ -77,7 +77,11 @@ def test_substitute_placeholders_json_escapes_special_chars(monkeypatch) -> None
 # ---------------------------------------------------------------------------
 
 _SECRET_VALUE = "s3cr3t-value-that-must-never-be-read-5062"
-_REPO_ROOT = Path(__file__).resolve().parents[3]
+# The repository root when this file runs from a checkout (docker/wayflow/tests/).
+# Inside the runtime image the tests sit under /app/tests, which has no such
+# ancestor: there is no extensions tree then, and the pinned-pack tests skip.
+_PARENTS = Path(__file__).resolve().parents
+_REPO_ROOT = _PARENTS[3] if len(_PARENTS) > 3 else _PARENTS[-1]
 
 
 def _refusal(text: str) -> ValueError:
