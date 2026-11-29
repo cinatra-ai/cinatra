@@ -9,7 +9,8 @@
  *
  * Each row records its road (cinatra#4895):
  *   - "mcp": a tool on the MCP server — a literal `server.registerTool(name`
- *     or a `*TOOL_META*` block key.
+ *     or a `*TOOL_META*` block key, in `.ts`/`.tsx` files (test files and
+ *     directories skipped as on the register road).
  *   - "passthrough": a name the deterministic passthrough route's allow list
  *     holds. The reading is deliberately NARROW and fail-closed: it accepts
  *     exactly the forms the route uses and refuses every other form with its
@@ -122,8 +123,8 @@ const PASSTHROUGH_ROUTE = "src/app/api/agents/passthrough/route.ts";
 function* walk(dir) {
   for (const entry of readdirSync(dir)) {
     if (entry === "node_modules" || entry === ".next" || entry === "dist" || entry === "__generated__") continue;
-    // Test files register fixture tools; they are not registration roads.
-    if (entry === "__tests__" || /\.test\.tsx?$/.test(entry)) continue;
+    // Test files register fixture tools; they are not registration roads (the register road's filter).
+    if (entry === "__tests__" || entry === "tests" || REGISTER_TEST_RE.test(entry)) continue;
     const full = join(dir, entry);
     let s;
     try {
