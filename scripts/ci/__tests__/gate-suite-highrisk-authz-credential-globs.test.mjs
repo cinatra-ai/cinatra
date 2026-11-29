@@ -311,6 +311,12 @@ describe("gate-suite highRiskPaths authz/credential/session coverage (2026-08 wi
     }
   });
 
+  it("cinatra#5109: the model-fact file of a single provider is gone from core and from the benign list", () => {
+    const file = "packages/llm/src/providers/openai-model-capabilities.ts";
+    expect(fs.existsSync(path.join(REPO_ROOT, file))).toBe(false);
+    expect(KNOWN_NORMAL).not.toContain(file);
+  });
+
   it("keeps every widened glob present in highRiskPaths", () => {
     for (const g of WIDENED_GLOBS) {
       expect(globs).toContain(g);
