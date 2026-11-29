@@ -7,6 +7,7 @@
     "pack-package-name-branch",
     "pack-shaped-core-domain",
     "pack-slug-in-core",
+    "pack-slug-in-core-config-json",
     "pack-slug-in-core-json",
     "pack-slug-in-core-root-json",
     "pack-slug-in-core-regex",
@@ -902,6 +903,11 @@
       "rule": "pack-slug-in-core",
       "key": "src/lib/register-google-oauth-provider.ts::google-oauth-connector (@cinatra-ai/google-oauth-connector)",
       "reason": "The Google OAuth provider registration looks up its descriptor by the connector's unscoped package name. It stood in core when this rule landed (cinatra#4531)."
+    },
+    {
+      "rule": "pack-slug-in-core-config-json",
+      "key": "config/skill-packaging-legacy-exceptions.json::media-transcript-agent (@cinatra-ai/media-transcript-agent) at /embeddedSkills/0",
+      "reason": "The skill-packaging ratchet names the one embedded skill a non-skill pack still ships, by its package name; the same debt the skill-legacy-exception entry records, and it leaves when the skill is extracted into its own package. It stood in core when this rule landed (cinatra#4531, stage 6)."
     },
     {
       "rule": "pack-slug-in-core-root-json",

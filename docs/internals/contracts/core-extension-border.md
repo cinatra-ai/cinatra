@@ -51,7 +51,7 @@ because the namespace is spelled shorter than the package. And a pack the ledger
 names stays in the universe after it leaves a lock, so a recorded crossing cannot be
 silenced by unpinning the pack it names.
 
-### `pack-slug-in-core`, `pack-slug-in-core-template-span`, `pack-slug-in-core-regex`, `pack-slug-in-core-json` and `pack-slug-in-core-root-json` (cinatra#4531)
+### `pack-slug-in-core`, `pack-slug-in-core-template-span`, `pack-slug-in-core-regex`, `pack-slug-in-core-json`, `pack-slug-in-core-root-json` and `pack-slug-in-core-config-json` (cinatra#4531)
 
 A pack is also named by its unscoped name, its leaf: `@cinatra-ai/openai-connector` is
 `openai-connector`. Stage 1 of the rule reads the TypeScript and JavaScript source files of the
@@ -143,8 +143,18 @@ comments, other than a tsconfig/jsconfig, does not parse and is a finding. It la
 entries in `package.json`: eleven root dependency edges on artifact packs and the vendored
 skill-creator bundle's `matchWhen.agent_id`.
 
-Not read in this stage (next stages, tracked in the issue): stylesheets, YAML, JSON in root
-directories other than `src/` and `packages/` (`config/`, `scripts/`, `.github/` and the rest),
+Stage 6 reads core's own JSON files under the root directory `config/`, at any depth, under its own
+rule id, `pack-slug-in-core-config-json`, with stage 4's reading, name filter and directory walk.
+The set read is the walk at run time minus exact repo-relative paths, so a new JSON file under
+`config/` is read by default, and so is a file of an excluded base name in another directory. Not
+read, by exact path: `config/build-config.manifest.json`, the hand-kept input of
+`scripts/config/generate-build-config.mjs`: its lists name packs for the generator (crossing (2)) and
+its comment and annotation fields may name packs; reading it is a next stage. It landed with one
+entry: the embedded skill that `config/skill-packaging-legacy-exceptions.json` names by its pack.
+
+Not read in this stage (next stages, tracked in the issue): stylesheets, YAML,
+`config/build-config.manifest.json`, JSON in root directories other than `src/`, `packages/` and
+`config/` (`scripts/`, `migrations/`, `tests/`, `public/`, `.github/`, `docker/`),
 Markdown and other run-time text files; JSX element and attribute names; a leaf inside a sentence or joined to other characters (`"use <leaf> now"`,
 `"<leaf>-v2"`, `"<leaf>.json"`) or to a substitution (`` `${x}<leaf>` ``). Not part of this rule yet: the
 role-suffix stem (`blog-content` of `blog-content-skill`) and a tool or table name under a pack's
