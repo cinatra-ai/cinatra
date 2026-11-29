@@ -1,11 +1,14 @@
-# Core depends on no vendor SDK
+# Core talks to no outside system itself
 
 Check: `scripts/audit/core-outside-system-gate.mjs` (cinatra#5059, part of cinatra#5056).
 
-The host rule (core names no outside host) is not part of this check yet. It stays open on
-cinatra#5059 and comes back in another form. The script and file names stay for that reason.
+Two rules:
 
-## Rule
+- the dependency rule: core depends on no vendor SDK;
+- the host rule (`fixed-outside-host-in-call`, stage 1): core writes no fixed outside URL
+  into a network call.
+
+## The dependency rule
 
 Talking to an outside system is connector work. Core may depend only on the packages that
 its committed allow list holds. Everything else fails. The check uses no list of vendors or
@@ -18,8 +21,8 @@ its manifest and the issue that removes it. The record can only shrink.
 
 | File | Holds |
 |---|---|
-| `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. |
-| `core-outside-system-gate.recorded.json` | `dependencies`: `{ name, manifest, issue }`. |
+| `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files`: a file mapped to its reason (the host rule). |
+| `core-outside-system-gate.recorded.json` | `dependencies`: `{ name, manifest, issue }`. `fixed-outside-host-in-call`: `{ file, name, issue }`. |
 
 The recorded dependencies today:
 
@@ -32,7 +35,7 @@ The recorded dependencies today:
 | `@nangohq/frontend` | `packages/sdk-ui/package.json` | cinatra#5067 |
 | `octokit` | `packages/skills/package.json` | cinatra#5069 |
 
-## What the check reads
+## What the dependency rule reads
 
 - **Files.** The root `package.json` and every `packages/<name>/package.json`.
 - **Positions.** The keys of `dependencies`. A workspace package is named by its package name
@@ -46,9 +49,86 @@ The recorded dependencies today:
     named, a recorded entry without name, manifest or issue, an entry recorded twice, an
     entry that is both recorded and allowed) fails.
 
-### Base guard
+## The host rule: `fixed-outside-host-in-call` (stage 1)
 
-The recorded list only shrinks against the base branch. A new recorded dependency fails.
+Talking to an outside system is connector work, so a network call in core takes no fixed
+outside URL. The check names no host and holds no list of vendors or words. A URL is
+outside when it is an absolute `http://` or `https://` URL whose host
+
+- contains a dot (a host without a dot is a service name of the deployment and passes), and
+- is not loopback (`localhost`, `127.0.0.0/8`, `[::1]`, `0.0.0.0`) and not a literal private
+  IPv4 address (`10/8`, `172.16/12`, `192.168/16`, `169.254/16`).
+
+### What the host rule reads
+
+The check parses each file with the TypeScript parser (the `typescript` package); it does
+not match the source text with regular expressions.
+
+- **Files.** `.ts`, `.tsx`, `.mts`, `.js` and `.mjs` under `src/**` and `packages/*/src/**`.
+  Not read: test files, `__tests__`, `__mocks__`, `__fixtures__`, `__stubs__`, `test(s)`,
+  `mock(s)` and `fixture(s)` folders, declarations, `src/lib/generated/**`, and a file whose
+  first statement is the `"use client"` directive (browser code).
+- **Call positions.**
+  - the first argument of `fetch`, or of a same-file alias `const x = fetch` /
+    `const x = a ?? fetch`;
+  - the first argument of `https.request`, `https.get`, `http.request`, `http.get`;
+  - the argument of the `new URL(...)` that is the direct argument of
+    `new StreamableHTTPClientTransport(...)`;
+  - one wrapper hop: a function declared in core that passes its first parameter straight
+    into one of the calls above (for example `fetchWithTimeout`). Its call sites are call
+    positions too, matched by the declared or imported name.
+- **URL forms.**
+  - a string literal;
+  - a template whose head (the text before the first substitution) holds the scheme and
+    the whole host;
+  - a template that starts with a substitution of a name that resolves to one of these
+    forms;
+  - a name bound to a `const` in the same file;
+  - a name imported (by a relative or `@/` path) from another core file where it is an
+    exported `const` with a string literal (one hop);
+  - the default of a parameter or of a destructured field, when the call uses that name;
+    also a constructor parameter property read as `this.x`.
+- **Judgment.** One recorded entry per file and name: the name of the const that holds the
+  URL, else the name of the enclosing function. A finding without an entry fails. An entry
+  without a finding fails (remove it).
+
+### The product's own services: exempt by file
+
+The instance's own marketplace and registry are part of the product, not an outside vendor
+system. The check does not list their hosts: a host list in core would be exactly the
+per-vendor data the border rules exclude. It exempts them by place instead. A URL held by a
+const declared in a file of `first-party-endpoint-files` (on the allow list) is not a
+finding. Today:
+
+| File | Reason | Constant |
+|---|---|---|
+| `src/app/configuration/network/constants.ts` | the product's own registry endpoint | `REMOTE_REGISTRY_URL` |
+| the marketplace client's `src/http-client.ts` (full path in the allow file, key `first-party-endpoint-files`) | the product's own marketplace endpoint | `MARKETPLACE_BASE_URL` (returned by a function today, so no call position reads it yet) |
+
+An endpoint file that does not exist fails. Adding a file is a reviewed change.
+
+### The recorded findings today
+
+| File | Name | Issue |
+|---|---|---|
+| `packages/llm/src/tools/anthropic-custom-skills-client.ts` | `ANTHROPIC_API_BASE` (five calls) | cinatra#4525 |
+| `packages/metric-cost-api/src/litellm-sync.ts` | `LITELLM_PRICES_URL` | cinatra#5066 |
+| `src/app/configuration/network/actions.ts` | `REMOTE_REGISTRY_URL` (a copy of the registry endpoint outside its endpoint file) | cinatra#5059 |
+
+### Next stage / stated limits of the host rule
+
+- a URL returned by a function;
+- a URL in a config object, or an environment default, read elsewhere;
+- a host an SDK defaults to (the dependency rule's job);
+- child-process arguments;
+- browser code (`"use client"` files);
+- calls through a wrapper more than one hop away, or through other client libraries;
+- a const re-exported, or imported by a package name;
+- deliberate evasion.
+
+## Base guard
+
+Both recorded lists only shrink against the base branch. A new recorded entry fails.
 
 The guard is `scripts/audit/lib/floor-base-guard.mjs`, the same guard as the other floors.
 It finds the base in this order:
@@ -64,11 +144,14 @@ Special cases:
   the check, and nothing is compared.
 - If the base holds the script but not the list, or the list cannot be read, the check fails
   closed.
+- If the base's recorded list has no `fixed-outside-host-in-call` key, this is the change
+  that introduces the host rule, and those entries are not compared. The key is required on
+  the head, so once on main it cannot be dropped.
 
-The allow list is not guarded against the base. A dependency of core's own is added in the
-pull request that needs it, and the reviewer sees it there.
+The allow list is not guarded against the base. A dependency of core's own, or an endpoint
+file, is added in the pull request that needs it, and the reviewer sees it there.
 
-## What the check does not read (stated limits)
+## What the dependency rule does not read (stated limits)
 
 - Dev, peer and optional dependencies, and every other manifest field. No core manifest lists
   a vendor SDK under `peerDependencies` or `optionalDependencies` today. Reading those fields
@@ -78,7 +161,6 @@ pull request that needs it, and the reviewer sees it there.
 - What a dependency pulls in transitively (the lockfile).
 - Manifests other than the root and `packages/<name>/package.json`. The extension packages
   under `extensions/` are held by the extension gates.
-- The host rule (see the top).
 - Deliberate evasion.
 
 ## Running it
@@ -86,7 +168,7 @@ pull request that needs it, and the reviewer sees it there.
 ```sh
 node scripts/audit/core-outside-system-gate.mjs            # the check over this tree
 node scripts/audit/core-outside-system-gate.mjs --root DIR # the check over another tree
-node scripts/audit/core-outside-system-gate.mjs --census   # every dependency per manifest
+node scripts/audit/core-outside-system-gate.mjs --census   # every dependency per manifest, and every host finding
 ```
 
 Tests:
