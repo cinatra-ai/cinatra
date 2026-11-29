@@ -23,6 +23,7 @@ const spies = vi.hoisted(() => ({
   updateDraftMeta: vi.fn(),
   readLatestPublishedWordPressPost: vi.fn(),
   buildDraftPayload: vi.fn(),
+  requireBlogSystem: vi.fn(),
   readBlogImageArtifactBytes: vi.fn(),
   invokeConnectorInstanceTool: vi.fn<
     (input: Record<string, unknown>, deps: unknown) => Promise<unknown>
@@ -54,9 +55,7 @@ vi.mock("@/lib/connector-client-providers", () => ({
 }));
 
 vi.mock("@/lib/blog-system-provider", () => ({
-  requireBlogSystem: () => ({
-    buildDraftPayload: (...args: unknown[]) => spies.buildDraftPayload(...args),
-  }),
+  requireBlogSystem: () => spies.requireBlogSystem(),
 }));
 
 vi.mock("@/lib/blog-image-materializer", () => ({
@@ -100,6 +99,9 @@ function toolNamesCalled(): string[] {
 beforeEach(() => {
   vi.clearAllMocks();
   spies.readInstanceById.mockReturnValue(INSTANCE);
+  spies.requireBlogSystem.mockImplementation(() => ({
+    buildDraftPayload: (...args: unknown[]) => spies.buildDraftPayload(...args),
+  }));
   spies.resolveTrustedWriteActor.mockResolvedValue(TRUSTED_ACTOR);
   spies.buildDraftPayload.mockResolvedValue({
     createPayload: {
@@ -446,5 +448,30 @@ describe("publishBlogPostDraftToWordPress — invoker re-point (cinatra#2022)", 
 
     expect(spies.invokeConnectorInstanceTool).not.toHaveBeenCalled();
     expect(spies.uploadMedia).not.toHaveBeenCalled();
+  });
+
+  it("refuses an ambiguous blog-system provider choice BEFORE the featured-image upload (cinatra#4850)", async () => {
+    spies.requireBlogSystem.mockImplementation(() => {
+      throw new Error(
+        'Blog system: several providers are registered for capability "blog-system" (@a/x, @b/y) and none is chosen.',
+      );
+    });
+    spies.readBlogImageArtifactBytes.mockResolvedValue({ imageBase64: "aGk=", imageMimeType: "image/png" });
+    spies.uploadMedia.mockResolvedValue({ mediaId: 99, sourceUrl: "https://acme.example.com/media/99.png" });
+    spies.invokeConnectorInstanceTool.mockResolvedValue({ success: true, data: [] });
+
+    await expect(
+      publishBlogPostDraftToWordPress({
+        wordpressInstanceId: "wp-instance-1",
+        companyUrl: "https://acme.example.com",
+        postTitle: "Hello world",
+        postExcerpt: "An excerpt",
+        blogPostContent: "<p>Body</p>",
+        imageArtifactId: "img-1",
+        imageRepresentationRevisionId: "rev-1",
+      }),
+    ).rejects.toThrow(/none is chosen/);
+    expect(spies.uploadMedia).not.toHaveBeenCalled();
+    expect(toolNamesCalled()).not.toContain("ewpa/create-post");
   });
 });

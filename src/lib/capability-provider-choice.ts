@@ -17,46 +17,48 @@ import "server-only";
 // core names no provider.
 //
 // The choice is instance-level and lives in the same connector-config store as
-// the email purpose routing (`email_routing`), under one key that maps a
-// capability id to the chosen package name.
+// the email purpose routing (`email_routing`), under ONE KEY PER CAPABILITY
+// (`capability_provider_choice:<capability id>`) holding the chosen package
+// name. Connector-config reads are cached per process, so a shared map written
+// back from a (possibly stale) snapshot could drop another capability's choice;
+// with one key per capability a write never touches another capability.
 
-import { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
+import {
+  deleteConnectorConfig,
+  readConnectorConfigFromDatabase,
+  writeConnectorConfigToDatabase,
+} from "@/lib/database";
 import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import { selectPmWorkStoreProvider } from "@/lib/pm-work-store-selection";
 
-const CAPABILITY_PROVIDER_CHOICE_KEY = "capability_provider_choice";
-type CapabilityProviderChoices = Record<string, string>;
+const CAPABILITY_PROVIDER_CHOICE_KEY_PREFIX = "capability_provider_choice:";
 
-function readChoices(): CapabilityProviderChoices {
-  return readConnectorConfigFromDatabase<CapabilityProviderChoices>(
-    CAPABILITY_PROVIDER_CHOICE_KEY,
-    {},
-  );
+function choiceKey(capability: string): string {
+  return `${CAPABILITY_PROVIDER_CHOICE_KEY_PREFIX}${capability}`;
 }
 
 /** The configured provider (package name) for a capability, or null. */
 export function getCapabilityProviderChoice(capability: string): string | null {
-  const chosen = readChoices()[capability];
+  const chosen = readConnectorConfigFromDatabase<unknown>(choiceKey(capability), null);
   return typeof chosen === "string" && chosen.trim().length > 0 ? chosen.trim() : null;
 }
 
 /** Set (or clear, with null/blank) the configured provider for a capability. */
 export function setCapabilityProviderChoice(capability: string, packageName: string | null): void {
-  const next: CapabilityProviderChoices = { ...readChoices() };
   const value = packageName?.trim();
   if (value) {
-    next[capability] = value;
+    writeConnectorConfigToDatabase(choiceKey(capability), value);
   } else {
-    delete next[capability];
+    deleteConnectorConfig(choiceKey(capability));
   }
-  writeConnectorConfigToDatabase(CAPABILITY_PROVIDER_CHOICE_KEY, next);
 }
 
 /**
  * Choose the provider impl for a capability. Returns null only when no
- * eligible provider is registered (the caller's degraded path). Throws a
- * refusal that names the providers when the choice is ambiguous or the
- * configured provider is not registered.
+ * eligible provider is registered AND none is configured (the caller's
+ * degraded path). Throws a refusal that names the providers when the choice is
+ * ambiguous or the configured provider is not registered (also when no
+ * provider at all is registered).
  */
 export function chooseCapabilityProvider<T>(
   capability: string,
@@ -67,9 +69,9 @@ export function chooseCapabilityProvider<T>(
   for (const provider of resolveCapabilityProviders(capability)) {
     if (isEligible(provider.impl)) eligible.set(provider.packageName, provider.impl);
   }
-  if (eligible.size === 0) return null;
-
   const configured = getCapabilityProviderChoice(capability);
+  if (eligible.size === 0 && configured === null) return null;
+
   const selection = selectPmWorkStoreProvider({
     configuredProviderId: configured,
     connectedProviderIds: [...eligible.keys()],
@@ -78,7 +80,7 @@ export function chooseCapabilityProvider<T>(
     return eligible.get(selection.providerId) ?? null;
   }
 
-  const registered = selection.connectedProviderIds.join(", ");
+  const registered = selection.connectedProviderIds.join(", ") || "none";
   if (selection.reason === "configured_not_connected") {
     throw new Error(
       `${familyLabel}: the chosen provider "${configured}" for capability "${capability}" ` +

@@ -10,12 +10,20 @@ vi.mock("server-only", () => ({}));
 
 // In-memory stand-in for the instance-level connector-config store (the same
 // store the email purpose routing uses) — holds the configured provider choice.
+// `staleReads.snapshot`, when set, is what this process's (cached) reads see,
+// while writes go to the store: the per-process read cache of the real store.
 const configStore = vi.hoisted(() => new Map<string, unknown>());
+const staleReads = vi.hoisted(() => ({ snapshot: null as Map<string, unknown> | null }));
 vi.mock("@/lib/database", () => ({
-  readConnectorConfigFromDatabase: (key: string, fallback: unknown) =>
-    configStore.has(key) ? structuredClone(configStore.get(key)) : fallback,
+  readConnectorConfigFromDatabase: (key: string, fallback: unknown) => {
+    const view = staleReads.snapshot ?? configStore;
+    return view.has(key) ? structuredClone(view.get(key)) : fallback;
+  },
   writeConnectorConfigToDatabase: (key: string, value: unknown) => {
     configStore.set(key, structuredClone(value));
+  },
+  deleteConnectorConfig: (key: string) => {
+    configStore.delete(key);
   },
 }));
 
@@ -28,7 +36,10 @@ import {
   resolveSocialMediaSystem,
   requireSocialMediaSystem,
 } from "@/lib/social-media-system-provider";
-import { setCapabilityProviderChoice } from "../capability-provider-choice";
+import {
+  getCapabilityProviderChoice,
+  setCapabilityProviderChoice,
+} from "../capability-provider-choice";
 import {
   resolveEmailSystemFacade,
   requireEmailSystemFacade,
@@ -46,6 +57,7 @@ const BLOG_IMPL = {
 beforeEach(() => {
   __resetCapabilityRegistry();
   configStore.clear();
+  staleReads.snapshot = null;
   vi.clearAllMocks();
 });
 
@@ -168,6 +180,23 @@ describe("blog-system provider choice", () => {
     registerCapabilityProvider("blog-system", { packageName: "@acme/quill-blog", impl: blogImpl("a") });
     setCapabilityProviderChoice("blog-system", "@gone/removed-blog");
     expect(() => resolveBlogSystem()).toThrow(/@gone\/removed-blog[\s\S]*not registered[\s\S]*@acme\/quill-blog/);
+  });
+
+  it("a configured choice is refused even when no provider at all is registered", () => {
+    setCapabilityProviderChoice("blog-system", "@acme/quill-blog");
+    expect(() => resolveBlogSystem()).toThrow(/@acme\/quill-blog[\s\S]*not registered/);
+  });
+
+  it("setting one capability's choice keeps another's, even from a stale snapshot", () => {
+    const olderSnapshot = new Map(configStore);
+    // Another process chooses the social media provider ...
+    setCapabilityProviderChoice("social-media-system", "@zeta/murmur");
+    // ... while this process still reads its older cached snapshot.
+    staleReads.snapshot = olderSnapshot;
+    setCapabilityProviderChoice("blog-system", "@acme/quill-blog");
+    staleReads.snapshot = null;
+    expect(getCapabilityProviderChoice("social-media-system")).toBe("@zeta/murmur");
+    expect(getCapabilityProviderChoice("blog-system")).toBe("@acme/quill-blog");
   });
 
   it("clearing the choice restores the single-provider default", () => {
