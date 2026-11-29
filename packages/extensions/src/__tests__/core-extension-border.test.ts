@@ -2619,6 +2619,179 @@ describe("core/extension border — registry-word-in-core (capability ids)", () 
   });
 });
 
+// cinatra#4873, stage 4: `registry-word-in-core-capability-argument`. The first argument of a call of
+// the host's capability registry functions is read with the parser: a literal id is judged for border
+// words, a reference is not judged, every other form is "form not read yet". On a tree without the
+// reading every case fails by assertion.
+describe("core/extension border — registry-word-in-core (capability id arguments)", () => {
+  const RULE = "registry-word-in-core-capability-argument";
+  type Args = {
+    scanCapabilityIdArguments?: (input: { file: string; text: string; words: { vendor: string[]; domain: string[] } }) => {
+      findings: Finding[];
+      calls: number;
+    };
+    scanRepository: (input: Record<string, unknown>) => { violations: Finding[]; stale: string[]; findings: Finding[] };
+  };
+  const WORDS = { vendor: ["quill"], domain: ["tide"] };
+  const args = (text: string, file = "src/lib/register-example-providers.ts"): string[] => {
+    const run = (gate as unknown as Args).scanCapabilityIdArguments;
+    if (!run) return ["not a function"];
+    try {
+      const r = run({ file, text, words: WORDS });
+      return [`calls ${r.calls}`, ...r.findings.map((f) => `${f.rule} ${f.line} ${f.detail}`)];
+    } catch (e) {
+      return [`threw: ${(e as Error).message}`];
+    }
+  };
+
+  it("reports a literal id with a border word of either list, at both functions and every callee form it reads", () => {
+    const text = [
+      'registerCapabilityProvider("quill-connector", { packageName: "x", impl: {} });',
+      "resolveCapabilityProviders(`@example-org/host:tide_routing`);",
+      'registry.resolveCapabilityProviders("tideQuillGate" as const);',
+      'maybe?.registerCapabilityProvider("quilled-config", provider);',
+      'resolveCapabilityProviders("generic-presence");',
+      'resolveCapabilityProviders("quill-connector");',
+    ].join("\n");
+    expect(args(text)).toEqual([
+      "calls 6",
+      `${RULE} 1 quill-connector (quill)`,
+      `${RULE} 2 @example-org/host:tide_routing (tide)`,
+      `${RULE} 3 tideQuillGate (quill, tide)`,
+      `${RULE} 6 quill-connector (quill) (occurrence 2)`,
+    ]);
+  });
+
+  it("does not judge a reference; fails every other form at the first argument with its line", () => {
+    const text = [
+      "resolveCapabilityProviders(QUILL_CAPABILITY);",
+      "registerCapabilityProvider(HOST_CONNECTOR_SERVICE_CAPABILITIES.quillRouting, provider);",
+      "resolveCapabilityProviders(`${PREFIX}quill`);",
+      'resolveCapabilityProviders("quill-" + suffix);',
+      'resolveCapabilityProviders(IDS["quill"]);',
+      "resolveCapabilityProviders(...ids);",
+      "resolveCapabilityProviders();",
+    ].join("\n");
+    expect(args(text)).toEqual([
+      "calls 7",
+      `${RULE} 3 form not read yet: resolveCapabilityProviders(\`\${PREFIX}quill\`)`,
+      `${RULE} 4 form not read yet: resolveCapabilityProviders("quill-" + suffix)`,
+      `${RULE} 5 form not read yet: resolveCapabilityProviders(IDS["quill"])`,
+      `${RULE} 6 form not read yet: resolveCapabilityProviders(...ids)`,
+      `${RULE} 7 form not read yet: resolveCapabilityProviders()`,
+    ]);
+  });
+
+  it("reads no other function, no other argument, no declaration file and no fixture module", () => {
+    expect(args('registerProvider("quill-x", p);\nresolveProviders("quill-x");\n')).toEqual(["calls 0"]);
+    expect(args('registerCapabilityProvider(ID, { packageName: "quill-x" });\n')).toEqual(["calls 1"]);
+    expect(args('declare function f(): void;\nresolveCapabilityProviders("quill-x");\n', "src/lib/example.d.ts")).toEqual(["calls 0"]);
+    expect(args('resolveCapabilityProviders("quill-x");\n', "src/lib/fixtures.ts")).toEqual(["calls 0"]);
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = "src/lib/register-example-providers.ts::quill-connector (quill)";
+    const e = (rule: string, key: string) => ({ rule, key, reason: "a standing capability id argument recorded in a fixture ledger" });
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then shrink-only; stage 3's rule stays closed", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(RULE, KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [e(RULE, KEY)], [e(RULE, KEY), e(RULE, `${KEY} (occurrence 2)`)]);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY} (occurrence 2)`]);
+      const stage3 = growth(withoutRule, [], [e("registry-word-in-core-capability-id", KEY)]);
+      expect(stage3.growth).toEqual([`new entry: registry-word-in-core-capability-id::${KEY}`]);
+    });
+
+    const tree = (files: Record<string, string>) => {
+      const root = mkdtempSync(path.join(tmpdir(), "border-capability-args-"));
+      const put = (f: string, text: string) => {
+        mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+        writeFileSync(path.join(root, f), text);
+      };
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const lock = JSON.stringify({ packages: [{ packageName: "@example-org/quill-ledger-connector" }] });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      put(
+        "packages/agents/src/synthetic-kind-table.ts",
+        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+      );
+      for (const [f, text] of Object.entries(files)) put(f, text);
+      return root;
+    };
+    const run = (root: string, ledger: unknown[]): string[] => {
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: ledger }));
+      try {
+        const r = (gate as unknown as Args).scanRepository({
+          repoRoot: root,
+          baselinePath,
+          ports: false,
+          registry: false,
+          capabilityIds: false,
+          capabilityArguments: true,
+          borderWords: WORDS,
+        });
+        return [
+          ...r.violations.filter((f) => f.rule === RULE).map((f) => `violation ${f.file}:${f.line} ${f.detail}`),
+          ...r.stale.map((s) => `stale ${s}`),
+        ];
+      } catch (err) {
+        return [`threw: ${(err as Error).message}`];
+      }
+    };
+
+    it("a fixture tree: a literal id outside the ledger is a violation, and an entry whose id is gone is stale", () => {
+      const root = tree({
+        "src/lib/register-example-providers.ts": 'registerCapabilityProvider("quill-connector", provider);\n',
+      });
+      try {
+        const STALE = "src/lib/register-example-providers.ts::tide-gone (tide)";
+        expect(run(root, [e(RULE, STALE)])).toEqual([
+          "violation src/lib/register-example-providers.ts:1 quill-connector (quill)",
+          `stale ${RULE}::${STALE}`,
+        ]);
+        expect(run(root, [e(RULE, KEY)])).toEqual([]);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it("a fixture tree with no call of the registry functions fails the check", () => {
+      const root = tree({ "src/lib/other.ts": 'registerProvider("quill-connector", provider);\n' });
+      try {
+        const out = run(root, []);
+        expect(out.length === 1 && /no call of registerCapabilityProvider or resolveCapabilityProviders/.test(out[0]) ? "fails closed" : out).toBe(
+          "fails closed",
+        );
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it("the real tree: every finding of the rule is recorded and nothing else is", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      expect(doc.rules).toContain(RULE);
+      expect(found.length).toBeGreaterThan(0);
+      expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
+    }, 60_000);
+  });
+});
+
 // cinatra#4531, stage 4: `pack-slug-in-core-json`. Core's own `.json` files in src/ and packages/ are
 // read with `JSON.parse` (a tsconfig through TypeScript's config reader); every string value and every
 // object key is judged as stage 1 judges a string. A file that does not parse is a finding ("form not

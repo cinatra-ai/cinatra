@@ -35,6 +35,17 @@
 // outside src/ and packages/ (imported or not), a number or boolean, and a key written twice in one
 // object (only the last is read) are not read.
 //
+// CAPABILITY ID ARGUMENTS (cinatra#4873, stage 4, rule `registry-word-in-core-capability-argument`):
+// the first argument of every call of `registerCapabilityProvider` or `resolveCapabilityProviders`
+// (a bare name or a property access ending with it) in the product files above, read with the
+// TypeScript parser. A string literal or a no-substitution template is judged for border words; a
+// name or a property access is a reference and is not judged here; any other form at that position
+// is a finding ("form not read yet"). Next stage (not read): the per-id exported string consts
+// (`<NAME>_CAPABILITY`, `<NAME>_CAPABILITY_ID`, including `crm-pointer-writer`) that the references
+// name, `ctx.capabilities.registerProvider` / `resolveProviders` calls, the other arguments, primitive
+// names, the loop job ids and the SDK payload type. Stated limits (deliberate evasion): a registry
+// function imported under another name, or called through an element access or a wrapper, is not read.
+//
 // COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
 // preserved). A comment that names a pack to explain a gap states knowledge; it
 // does not encode it.
@@ -1267,6 +1278,84 @@ function scanRegistryConstDeclarations({ file, text, words, registry }) {
   return { findings, declarations };
 }
 
+/** `registry-word-in-core`, stage 4 (cinatra#4873): capability ids passed as arguments. The host's
+ *  capability registry takes the id as the FIRST argument of these two functions (the names its
+ *  registering and resolving modules call; a fact of the product, not a file path of today). The
+ *  findings go to a rule id of their own, because the base already ratchets the stage 2 and stage 3
+ *  rules and refuses a new entry under them. */
+export const CAPABILITY_REGISTRY_FUNCTIONS = new Set(["registerCapabilityProvider", "resolveCapabilityProviders"]);
+export const REGISTRY_WORD_CAPABILITY_ARGUMENT_RULE = "registry-word-in-core-capability-argument";
+
+/** `registry-word-in-core`, stage 4: a capability id written at the call carries no border word.
+ *  Read with the TypeScript parser. The rule reads every call (also an optional call) whose callee is
+ *  the bare name `registerCapabilityProvider` or `resolveCapabilityProviders`, or a property access
+ *  that ends with one of these names (`registry.resolveCapabilityProviders(…)`), and judges its FIRST
+ *  argument, through `as` / `satisfies` / `!` / parentheses:
+ *  - a string literal or a no-substitution template is the id; it is a finding when one of its
+ *    sub-tokens is a border word of either list (detail `<id> (<word>, …)`);
+ *  - a name or a property access (`CHAT_USER_CONTEXT_CAPABILITY_ID`,
+ *    `HOST_CONNECTOR_SERVICE_CAPABILITIES.emailRouting`, a parameter) is a reference: it writes no id
+ *    at the call, and this rule does not judge it (stage 3 reads the const object; a per-id const is
+ *    a next stage);
+ *  - every other form (a template with a substitution, a concatenation, a call, a conditional, an
+ *    element access, a spread, no argument) is a finding `form not read yet: <argument>`.
+ *  A declaration file and a fixture or test helper module are not read. A file that does not parse
+ *  fails closed. Returns the findings and the number of calls the file holds. */
+export function scanCapabilityIdArguments({ file, text, words }) {
+  const RULE = REGISTRY_WORD_CAPABILITY_ARGUMENT_RULE;
+  const none = { findings: [], calls: 0 };
+  if (DECLARATION_FILE_RE.test(file) || FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return none;
+  if (![...CAPABILITY_REGISTRY_FUNCTIONS].some((n) => text.includes(n))) return none;
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file));
+  const broken = (sf.parseDiagnostics ?? [])[0];
+  if (broken) {
+    throw new Error(
+      `[core-extension-border] ${file} does not parse (${compact(ts.flattenDiagnosticMessageText(broken.messageText, " "))}) — ` +
+        "the capability id argument rule fails closed rather than skipping the file",
+    );
+  }
+  const findings = [];
+  const counts = new Map();
+  let calls = 0;
+  const push = (node, detail, message) =>
+    findings.push(
+      finding(RULE, file, sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1, occurrenceDetail(counts, RULE, detail), message),
+    );
+  const calleeName = (callee) => {
+    const c = unwrap(callee);
+    if (c && ts.isIdentifier(c)) return c.text;
+    if (c && ts.isPropertyAccessExpression(c) && ts.isIdentifier(c.name)) return c.name.text;
+    return null;
+  };
+  walk(sf, (node) => {
+    if (!ts.isCallExpression(node)) return;
+    const name = calleeName(node.expression);
+    if (!name || !CAPABILITY_REGISTRY_FUNCTIONS.has(name)) return;
+    calls += 1;
+    const raw = node.arguments[0];
+    const arg = raw && !ts.isSpreadElement(raw) ? unwrap(raw) : null;
+    if (arg && (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg))) {
+      const hit = borderWordsOf(arg.text, words);
+      if (hit.length) {
+        push(
+          arg,
+          `${arg.text} (${hit.join(", ")})`,
+          `a capability id passed to ${name} is named with a word an extension owns (${hit.join(", ")}); core names its capabilities for the generic service they give`,
+        );
+      }
+      return;
+    }
+    if (arg && (ts.isIdentifier(arg) || ts.isPropertyAccessExpression(arg))) return;
+    push(
+      raw ?? node,
+      `form not read yet: ${name}(${raw ? compact(raw.getText(sf)) : ""})`,
+      `the gate cannot read the capability id passed to ${name} to a literal or a reference, so it cannot judge it; ` +
+        "pass the id as a string literal or as a named constant",
+    );
+  });
+  return { findings, calls };
+}
+
 /** The border words the job name rule reads (declared by the pinned packs, joined with the bridge).
  *  An unreadable word source is a scanner error, never a pass; so is a word source with any problem
  *  (the loader leaves out the words of a pack whose declaration has a problem, so the list would be
@@ -1645,6 +1734,7 @@ export const KNOWN_RULES = new Set([
   "single-package-declaration-reader",
   "registry-word-in-core",
   "registry-word-in-core-capability-id",
+  "registry-word-in-core-capability-argument",
 ]);
 
 /** The ledger's `rules` list (cinatra#4852): the rules it ratchets. When it
@@ -1840,23 +1930,26 @@ export function violationsOf(findings, baselineKeys) {
  *  entries whose crossing is gone. */
 // `registry: false` (it follows `ports`) is only for a fixture tree of another rule that has no SDK
 // package and no extension tree; `borderWords` lets a fixture tree give its words. The real run sets neither.
-// `capabilityIds: false` (it follows `ports` too) is likewise only for a fixture tree of another rule.
+// `capabilityIds: false` (it follows `ports` too) is likewise only for a fixture tree of another rule,
+// and so is `capabilityArguments: false` (it follows `ports` too).
 export function scanRepository({
   repoRoot = DEFAULT_REPO_ROOT,
   baselinePath = DEFAULT_BASELINE,
   ports = true,
   registry = ports,
   capabilityIds = ports,
+  capabilityArguments = ports,
   borderWords = null,
 } = {}) {
   const baseline = readBaseline(baselinePath);
   const { packs, workspacePackages, workspaceDirs } = loadPackUniverse(repoRoot, baseline.entries);
   const aliases = productPathAliases(repoRoot);
-  const words = registry || capabilityIds ? (borderWords ?? readBorderWordsForRegistry(repoRoot)) : null;
+  const words = registry || capabilityIds || capabilityArguments ? (borderWords ?? readBorderWordsForRegistry(repoRoot)) : null;
   const findings = [];
   let kindTables = 0;
   let jobNameDeclarations = 0;
   let capabilityIdDeclarations = 0;
+  let capabilityIdCalls = 0;
 
   for (const root of PRODUCT_ROOTS) {
     for (const abs of walkProductFiles(join(repoRoot, root), [], repoRoot)) {
@@ -1875,6 +1968,11 @@ export function scanRepository({
         const ids = scanCapabilityIdDeclarations({ file, text, words });
         findings.push(...ids.findings);
         capabilityIdDeclarations += ids.declarations;
+      }
+      if (capabilityArguments) {
+        const args = scanCapabilityIdArguments({ file, text, words });
+        findings.push(...args.findings);
+        capabilityIdCalls += args.calls;
       }
       const kinds = scanStepScreenKindTables({ file, text, packs });
       findings.push(...kinds.findings);
@@ -1908,6 +2006,13 @@ export function scanRepository({
     throw new Error(
       `[core-extension-border] no declaration of \`${CAPABILITY_IDS_CONST}\` (a top-level \`const\`, \`let\` or \`var\` that its file exports under that name; a re-export declares nothing) in the product code — ` +
         `the gate fails closed rather than passing the ${REGISTRY_WORD_CAPABILITY_RULE} rule unchecked`,
+    );
+  }
+  // FAIL CLOSED (cinatra#4873, stage 4): a tree with no call of the registry functions reads no argument.
+  if (capabilityArguments && capabilityIdCalls === 0) {
+    throw new Error(
+      `[core-extension-border] no call of ${[...CAPABILITY_REGISTRY_FUNCTIONS].join(" or ")} in the product code — ` +
+        `the gate fails closed rather than passing the ${REGISTRY_WORD_CAPABILITY_ARGUMENT_RULE} rule unchecked`,
     );
   }
 
