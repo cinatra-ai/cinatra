@@ -195,7 +195,8 @@
 // has no `sdkTypeMembers` property.
 // Next stage (not read by stage 4; such an alias passes untouched, it is no
 // error): an alias whose type is not directly an object type literal (a union,
-// stage 5 below reads its direct literal operands; an intersection, a mapped,
+// stage 5 below reads its direct literal operands; an intersection, stage 6
+// below reads its direct literal operands; a mapped,
 // conditional, indexed-access, function, array or
 // tuple type, a type reference with or without type arguments, a
 // parenthesized literal, a keyword type), object type literals nested inside a
@@ -230,8 +231,49 @@
 // reference, a keyword or literal type, a parenthesized literal, a nested
 // intersection such as `({ a: X } & B)`, a mapped, function, array or tuple
 // type), an alias whose type is an intersection with object literal operands
-// (8 on main), object type literals nested inside a member's type (23 aliases
-// on main), and a parenthesized alias type (0 on main).
+// (8 on main; stage 6 below reads them), object type literals nested inside a
+// member's type (23 aliases on main), and a parenthesized alias type (0 on
+// main).
+// Stated limit: a change that wants to evade this stage can wrap an operand in
+// parentheses or write it as a named type; that is deliberate evasion, not an
+// ordinary change, and does not block.
+//
+// THE SDK'S INTERSECTION-ALIAS OBJECT MEMBER NAMES (cinatra#4875, stage 6,
+// class `sdk-intersection-member-with-extension-word`). The SDK extends a
+// named type with extra members as an intersection (`export type X = Base & {
+// extra: string }`); a pack spells those members. The exact twin of stage 5
+// with the union replaced by the intersection, read by the same function
+// (scanSdkAliasOperandMemberNames): for every top-level export stage 1 reads
+// (same entries, same program, same resolution), every TYPE ALIAS declaration
+// of the symbol it resolves to is read when its type node is, directly, an
+// intersection type; a declaration under node_modules is not. Of the
+// intersection only its DIRECT operands that are object type literals are
+// read, each with stage 4's member reading (typeLiteralMemberNames: the same
+// member and name forms, the same "member form not read yet" scanner error,
+// exit 2) with ONE difference: a computed key of a `unique symbol` type is
+// skipped here, not refused. That key is the phantom brand of `string & {
+// readonly [Brand]: true }` (the real SDK brands ConnectorVendorKey this way);
+// it has no text a pack writes as a member name, and refusing it would fail
+// main. Stages 4 and 5 keep refusing it. A plain `symbol` key is still refused.
+// A member name found in several operands is one finding. An
+// alias that is directly an object type literal is stage 4's, one that is
+// directly a union is stage 5's; neither is read here. Today's findings are
+// recorded in the baseline's own section `sdkIntersectionMembers`
+// (`<specifier> :: <export>.<member> :: <word>`, a reason each), with the same
+// list logic as `sdkNames` (checkRecordedSection): new fails, stale fails, no
+// reason fails, shrink-only against VENDOR_TOKEN_BASE, never removed, seeded
+// once when the base baseline has no `sdkIntersectionMembers` property. On
+// main it reads 9 exported intersection aliases with a direct object literal
+// operand (10 entry/export pairs, one alias reached through two entries) and
+// 44 entry/export/member names, plus the one brand key above (skipped); none
+// carries a
+// border word, so the section is seeded empty.
+// Next stage (not read by stage 6; such an operand or alias passes untouched,
+// it is no error): intersection operands that are not object type literals (a
+// type reference with or without type arguments, a keyword type, a
+// parenthesized literal, a nested union such as `({ a: X } | B)`, a mapped,
+// function, array or tuple type), object type literals nested inside a
+// member's type, and a parenthesized alias type.
 // Stated limit: a change that wants to evade this stage can wrap an operand in
 // parentheses or write it as a named type; that is deliberate evasion, not an
 // ordinary change, and does not block.
@@ -850,11 +892,13 @@ export const SDK_TYPE_MEMBER_CLASS = "sdk-type-member-with-extension-word";
  * expression the type checker gives a string literal type (its value: the key
  * a pack writes, e.g. a capability id constant); an index signature has no
  * member name and is skipped (its parameter name is a parameter name, not
- * read). Any other member form (a call or construct signature, a get or set
+ * read); with `skipUniqueSymbolKeys` (stage 6 only) a computed name of a
+ * `unique symbol` type (a phantom brand, no text a pack writes) is skipped too.
+ * Any other member form (a call or construct signature, a get or set
  * accessor signature) or name form (a numeric literal, a computed name that is
  * no string literal type) throws SdkNamesError "member form not read yet".
  */
-function typeLiteralMemberNames(ts, checker, literal, specifier, exportName) {
+function typeLiteralMemberNames(ts, checker, literal, specifier, exportName, { skipUniqueSymbolKeys = false } = {}) {
   const notRead = (member, why) =>
     new SdkNamesError(`member form not read yet: ${specifier} :: ${exportName} (${member}): ${why}`);
   const names = [];
@@ -873,6 +917,11 @@ function typeLiteralMemberNames(ts, checker, literal, specifier, exportName) {
         names.push(type.value);
         continue;
       }
+      // Stage 6 only (skipUniqueSymbolKeys): a key of a `unique symbol` type,
+      // the phantom brand of `string & { readonly [Brand]: true }`, has no text
+      // a pack writes as a member name and is skipped. Stages 4 and 5 keep
+      // refusing it.
+      if (skipUniqueSymbolKeys && type.flags & ts.TypeFlags.UniqueESSymbol) continue;
       throw notRead(label, "a computed member name whose type is no string literal");
     }
     throw notRead(label, `a member name of the form ${ts.SyntaxKind[name.kind]}`);
@@ -931,15 +980,50 @@ export const SDK_UNION_MEMBER_CLASS = "sdk-union-member-with-extension-word";
  * that is directly a literal is stage 4's and is not read here.
  */
 export function scanSdkUnionMemberNames(repoRoot = REPO_ROOT, words = [], { packages = SDK_PACKAGE_DIRS } = {}) {
+  return scanSdkAliasOperandMemberNames(repoRoot, words, { packages, isAliasType: (ts, node) => ts.isUnionTypeNode(node) });
+}
+
+// ---------------------------------------------------------------------------
+// The SDK's intersection-alias object member names (cinatra#4875, stage 6) —
+// see THE SDK'S INTERSECTION-ALIAS OBJECT MEMBER NAMES above.
+// ---------------------------------------------------------------------------
+
+export const SDK_INTERSECTION_MEMBER_CLASS = "sdk-intersection-member-with-extension-word";
+
+/**
+ * The member names of the SDK's exported type aliases whose type is directly
+ * an intersection (`export type X = Base & { extra: string }`) that carry a
+ * border word, read from the intersection's DIRECT object type literal
+ * operands only, in the same form as scanSdkUnionMemberNames. An alias that is
+ * directly a literal is stage 4's, one that is directly a union is stage 5's;
+ * neither is read here.
+ */
+export function scanSdkIntersectionMemberNames(repoRoot = REPO_ROOT, words = [], { packages = SDK_PACKAGE_DIRS } = {}) {
+  return scanSdkAliasOperandMemberNames(repoRoot, words, {
+    packages,
+    isAliasType: (ts, node) => ts.isIntersectionTypeNode(node),
+    skipUniqueSymbolKeys: true,
+  });
+}
+
+/**
+ * Stages 5 and 6 share this reading: of every exported type alias whose type
+ * node is directly of the shape `isAliasType` accepts (a union, an
+ * intersection), the DIRECT operands that are object type literals, each read
+ * by typeLiteralMemberNames unchanged; every other operand is skipped, not
+ * refused. A declaration in a file under node_modules is not read.
+ * `skipUniqueSymbolKeys` is passed on to typeLiteralMemberNames (stage 6 only).
+ */
+function scanSdkAliasOperandMemberNames(repoRoot, words, { packages, isAliasType, skipUniqueSymbolKeys = false }) {
   const wordSet = new Set(words);
   const found = {};
   walkSdkExports(repoRoot, packages, ({ ts, checker, specifier, sym, target }) => {
     for (const decl of target.declarations) {
-      if (!ts.isTypeAliasDeclaration(decl) || !ts.isUnionTypeNode(decl.type)) continue;
+      if (!ts.isTypeAliasDeclaration(decl) || !isAliasType(ts, decl.type)) continue;
       if (decl.getSourceFile().fileName.includes("/node_modules/")) continue;
       for (const operand of decl.type.types) {
         if (!ts.isTypeLiteralNode(operand)) continue;
-        for (const member of typeLiteralMemberNames(ts, checker, operand, specifier, sym.name)) {
+        for (const member of typeLiteralMemberNames(ts, checker, operand, specifier, sym.name, { skipUniqueSymbolKeys })) {
           const hits = nameWordHits(member, wordSet);
           if (!hits.length) continue;
           const key = `${specifier} :: ${sym.name}.${member}`;
@@ -1187,6 +1271,28 @@ export function checkSdkUnionMembers(repoRoot = REPO_ROOT, { words, env = proces
   });
 }
 
+/**
+ * Stage 6, class `sdk-intersection-member-with-extension-word`: the member
+ * names of the direct object literal operands of the exported intersection
+ * type aliases (scanSdkIntersectionMemberNames) against the
+ * `sdkIntersectionMembers` section (`<specifier> :: <export>.<member> ::
+ * <word>`), with the same list logic as `sdkNames` (checkRecordedSection).
+ * Throws SdkNamesError / BorderWordsError on a scanner error.
+ */
+export function checkSdkIntersectionMembers(repoRoot = REPO_ROOT, { words, env = process.env, packages = SDK_PACKAGE_DIRS } = {}) {
+  const found = scanSdkIntersectionMemberNames(repoRoot, allBorderWords(repoRoot, words), { packages });
+  return checkRecordedSection(repoRoot, {
+    section: "sdkIntersectionMembers",
+    className: SDK_INTERSECTION_MEMBER_CLASS,
+    found,
+    env,
+    what:
+      "a member of an object literal in an SDK intersection type alias a pack can import is named with a word an extension declares " +
+      "(name the member for what it does, or move the type into the extension that owns the word; cinatra#4875)",
+    gone: "the member is gone or no longer carries that border word",
+  });
+}
+
 function writeBaselineFile(occurrences) {
   const total = Object.values(occurrences).reduce((a, b) => a + b, 0);
   // The `sdkNames` and `sdkSubpaths` records (cinatra#4875) carry a reason per
@@ -1215,6 +1321,8 @@ function writeBaselineFile(occurrences) {
         ...(committed.sdkTypeMembers !== undefined ? { sdkTypeMembers: committed.sdkTypeMembers } : {}),
         ...(committed.sdkUnionMembersNote !== undefined ? { sdkUnionMembersNote: committed.sdkUnionMembersNote } : {}),
         ...(committed.sdkUnionMembers !== undefined ? { sdkUnionMembers: committed.sdkUnionMembers } : {}),
+        ...(committed.sdkIntersectionMembersNote !== undefined ? { sdkIntersectionMembersNote: committed.sdkIntersectionMembersNote } : {}),
+        ...(committed.sdkIntersectionMembers !== undefined ? { sdkIntersectionMembers: committed.sdkIntersectionMembers } : {}),
       },
       null,
       2,
@@ -1422,7 +1530,15 @@ function main() {
     console.error(`[vendor-token-core-gate] scanner error (${SDK_UNION_MEMBER_CLASS}): ${why}`);
     process.exit(2);
   }
-  const sdkChecks = [sdk, subpaths, members, typeMembers, unionMembers];
+  let intersectionMembers;
+  try {
+    intersectionMembers = checkSdkIntersectionMembers(REPO_ROOT, { words: all });
+  } catch (err) {
+    const why = err instanceof SdkNamesError ? err.message : err?.stack ?? String(err);
+    console.error(`[vendor-token-core-gate] scanner error (${SDK_INTERSECTION_MEMBER_CLASS}): ${why}`);
+    process.exit(2);
+  }
+  const sdkChecks = [sdk, subpaths, members, typeMembers, unionMembers, intersectionMembers];
   if (sdkChecks.some((c) => !c.ok)) {
     sdkChecks.flatMap((c) => c.lines).forEach((l) => console.error(l));
     process.exit(1);
@@ -1432,8 +1548,9 @@ function main() {
     `[vendor-token-core-gate] OK — ${Object.keys(sdk.found).length} recorded ${SDK_NAME_CLASS} name(s), ` +
       `${Object.keys(subpaths.found).length} recorded subpath name(s), ` +
       `${Object.keys(members.found).length} recorded ${SDK_MEMBER_CLASS} name(s), ` +
-      `${Object.keys(typeMembers.found).length} recorded ${SDK_TYPE_MEMBER_CLASS} name(s) and ` +
-      `${Object.keys(unionMembers.found).length} recorded ${SDK_UNION_MEMBER_CLASS} name(s) in ${SDK_PACKAGE_DIRS.join(", ")}; 0 new.`,
+      `${Object.keys(typeMembers.found).length} recorded ${SDK_TYPE_MEMBER_CLASS} name(s), ` +
+      `${Object.keys(unionMembers.found).length} recorded ${SDK_UNION_MEMBER_CLASS} name(s) and ` +
+      `${Object.keys(intersectionMembers.found).length} recorded ${SDK_INTERSECTION_MEMBER_CLASS} name(s) in ${SDK_PACKAGE_DIRS.join(", ")}; 0 new.`,
   );
 
   console.log(
