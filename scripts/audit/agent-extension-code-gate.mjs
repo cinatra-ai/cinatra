@@ -16,10 +16,10 @@
  * Over the pinned extensions (both locks plus `cinatra.devExtensions`) it reads
  * each pack from its PINNED COMMIT (the lock's `resolvedSha`) in its git
  * checkout at `extensions/<scope>/<name>`, never from the working tree or the
- * index, and records, per key, the items of eleven classes that may only go
+ * index, and records, per key, the items of twelve classes that may only go
  * down (the head's items must be contained in the recorded ones, as a multiset;
  * class 9 records a line count per file and is read by `lineDiffWithList`,
- * class 11 a digest per file and is read by `digestDiffWithList`):
+ * classes 11 and 12 a digest per file and are read by `digestDiffWithList`):
  * `nonContentFiles` (agent packs, by `isAgentPack`: files that are not content
  * by `isContent`, not under a `.git` folder, `isSkippedDir`,
  * and not named `*.test.<ext>` or `*.spec.<ext>`, `isTestFile`),
@@ -39,7 +39,10 @@
  * (cinatra#4532: per agent, skill or workflow pack, the files it tracks under
  * `src/components/ui/`, see `primitiveCopyItems`) and `nonContentFileDigests`
  * (cinatra#4885: per agent pack, each file of class 9 with the SHA-256 digest of
- * its blob at the pinned commit, see THE DIGEST RULE below).
+ * its blob at the pinned commit, see THE DIGEST RULE below) and
+ * `nonContentOtherFileDigests` (cinatra#4885, class 12: per agent pack, the
+ * same digest for the other class 1 files, see THE OTHER-FILE DIGEST RULE
+ * below).
  * Rules and the list: scripts/audit/extension-coupling-gates.md.
  *
  * THE DIGEST RULE (cinatra#4885, class 11, `nonContentFileDigests`). Class 9
@@ -74,14 +77,49 @@
  * "<what the pin changes in the file and why>"` and commits the list with the
  * lock. A smaller line count is lowered by the same write. A larger one is
  * still refused (class 9). The vendored `extension-kind-gate.mjs` and the other
- * class 1 files outside `cinatra/` and `src/` are not digested, so the template
- * update every pack takes changes nothing here.
+ * class 1 files outside `cinatra/` and `src/` are not digested by this class, so
+ * the template update every pack takes changes nothing here (class 12 digests
+ * those other files, the vendored script aside).
  * Stated limits: the digest is of the bytes, so any change (a space, a line
  * end) is a finding to accept; the reason is a sentence the check cannot judge,
  * and the reviewer of the list diff reads it; code moved into a file of a
- * content kind, or a file outside `cinatra/` and `src/`, is not digested.
+ * content kind is not digested.
  * Next stage, not read here: the same rule in the extensions' own manifest
  * check (`extension-kind-gate.mjs`).
+ *
+ * THE OTHER-FILE DIGEST RULE (cinatra#4885, class 12,
+ * `nonContentOtherFileDigests`). Class 11 digests only the class 1 files under
+ * `cinatra/` and `src/`; the other program files of an agent (a test runner, a
+ * config script, a helper at the pack root) could change unseen. This class
+ * records, per agent pack, each class 1 file that `isSizeBound` leaves out
+ * (its first path segment is not `cinatra` or `src`), with the item
+ * `<file>: sha256:<hex>` of its blob at the pinned commit (`otherFileDigestItems`:
+ * a link's blob is its target text, a gitlink's content is the commit id the
+ * tree records, a binary blob is digested like any other). Two files are left
+ * out (`isOtherDigested`): the vendored check script, by its exact path
+ * `extension-kind-gate.mjs` at the pack root (the template update every pack
+ * takes stays green, as for class 11; a copy at any other path is digested);
+ * and npm's configuration file, any file whose base name is `.npmrc` (no
+ * program code, read by npm only, and a file of the kind that may hold a
+ * registry credential, which the check does not read). Both stay class 1
+ * items. Everything else is THE DIGEST RULE above, by the same code: the item
+ * form, the per-file comparison (`digestDiffWithList`), `reasons` with
+ * `isPermitReason`, the base guard (a file the base does not record grows, a
+ * changed digest needs a new reason in the same change, a removed class
+ * fails), and the writer: one `--accept-digests "<reason>"` run accepts the
+ * changed files of both classes; plain --write-baseline refuses them. The
+ * class is in `LATER_CLASSES`: a base list without it seeds it once; then it
+ * only shrinks. It is a class of its own, and not a wider class 11, because
+ * the base guard counts a file class 11's base list does not record as growth,
+ * so a wider class 11 could not take its first entries. An ordinary pin advance
+ * that edits such a file fails here once per changed file and is accepted in
+ * the pull request that moves the lock, as for class 11.
+ * Stated limits: as for class 11; code moved into a file of a content kind, or
+ * into a file named `.npmrc`, or into the vendored `extension-kind-gate.mjs` at
+ * the pack root, is not digested; the line count of these files is not
+ * bounded.
+ * Next stage, not read here: a line count for these files (class 9 sizes only
+ * `cinatra/` and `src/`).
  *
  * THE PRIMITIVE-COPY RULE (cinatra#4532, class 10, `primitiveCopies`). An agent,
  * a skill or a workflow pack (`isRolePack`, decided as for `uiDependencies`,
@@ -129,13 +167,18 @@ export const FLOOR_FILE = "scripts/audit/agent-extension-code-gate.baseline.json
 export const GATE_FILE = "scripts/audit/agent-extension-code-gate.mjs";
 export const FLOOR_BASE_VAR = "AGENT_EXTENSION_CODE_BASE";
 export const LOCK_FILES = ["cinatra-dev-extensions.lock.json", "cinatra-required-extensions.lock.json"];
-export const CLASSES = ["nonContentFiles", "toolDeclarations", "extensionToolSteps", "unreadableSteps", "uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines", "primitiveCopies", "nonContentFileDigests"];
+export const CLASSES = ["nonContentFiles", "toolDeclarations", "extensionToolSteps", "unreadableSteps", "uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines", "primitiveCopies", "nonContentFileDigests", "nonContentOtherFileDigests"];
 /** Classes added after the list was seeded: a list without such a class holds none of its items, and a base list without it seeds it (`listGrowth`). */
-export const LATER_CLASSES = new Set(["uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines", "primitiveCopies", "nonContentFileDigests"]);
+export const LATER_CLASSES = new Set(["uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines", "primitiveCopies", "nonContentFileDigests", "nonContentOtherFileDigests"]);
 /** The class whose items are `<file>: <lines>`: compared by number, not as a multiset (`lineDiffWithList`, `listGrowth`). */
 export const LINES_CLASS = "nonContentFileLines";
 /** The class whose items are `<file>: sha256:<hex>`, with optional `reasons` per entry: compared per file (`digestDiffWithList`, `listGrowth`). */
 export const DIGEST_CLASS = "nonContentFileDigests";
+/** Class 12: the same item form, `reasons` and comparison as `DIGEST_CLASS`, for the class 1 files of an agent that class 11 does not digest (`isOtherDigested`). */
+export const OTHER_DIGEST_CLASS = "nonContentOtherFileDigests";
+/** The classes read by the digest rule: one comparison, one `reasons` mechanism, one `--accept-digests` writer for both. */
+export const DIGEST_CLASSES = Object.freeze([DIGEST_CLASS, OTHER_DIGEST_CLASS]);
+const isDigestClass = (cls) => DIGEST_CLASSES.includes(cls);
 export const EXTENSION_TOOL = "extension_tool";
 
 /**
@@ -342,6 +385,17 @@ export function parseDigestItem(item) {
 }
 
 /**
+ * THE OTHER-FILE DIGEST RULE (class 12): the rule is in the header of this file.
+ * `isOtherDigested` is true for a class 1 path that class 9 and class 11 do not
+ * read (`isSizeBound` false), except the vendored check script at the pack root
+ * (the exact path `TEMPLATE_CHECK_FILE`) and npm's configuration file (any file
+ * whose base name is `NPM_CONFIG_NAME`).
+ */
+export const TEMPLATE_CHECK_FILE = "extension-kind-gate.mjs";
+export const NPM_CONFIG_NAME = ".npmrc";
+export const isOtherDigested = (rel) => !isSizeBound(rel) && rel !== TEMPLATE_CHECK_FILE && rel.slice(rel.lastIndexOf("/") + 1) !== NPM_CONFIG_NAME;
+
+/**
  * THE PRIMITIVE-COPY RULE (cinatra#4532, class 10): the rule and its scope are
  * in the header of this file. `isPrimitiveCopyPath` is true when the first
  * three path segments inside the pack are exactly `PRIMITIVE_SEGMENTS` and
@@ -545,7 +599,7 @@ export function diffWithList(findings, list) {
       out[cls] = lineDiffWithList(findings[cls], list[cls]);
       continue;
     }
-    if (cls === DIGEST_CLASS) {
+    if (isDigestClass(cls)) {
       out[cls] = digestDiffWithList(findings[cls], list[cls]);
       continue;
     }
@@ -572,7 +626,7 @@ export function listGrowth(base, head) {
     if (base?.[cls] && !head?.[cls]) lines.push(`[${cls}] the class is removed (a class is never removed)`);
     // A class the base list does not carry is introduced by this change: its items are the class's seed.
     if (LATER_CLASSES.has(cls) && base && !base[cls]) continue;
-    if (cls === DIGEST_CLASS) {
+    if (isDigestClass(cls)) {
       for (const k of keysOf(head?.[cls])) {
         const [was, wasWhy, why] = [digests(base?.[cls], k), reasonsOf(base?.[cls], k), reasonsOf(head[cls], k)];
         for (const [rel, d] of digests(head[cls], k)) {
@@ -616,7 +670,7 @@ export function parseList(text) {
         const rels = e.items.map((i) => parseLineItem(i)?.rel);
         if (rels.some((r) => r === undefined) || new Set(rels).size !== rels.length) throw new Error(`the entry ${cls}.${k} holds an item that is not "<file>: <lines>", or names a file twice`);
       }
-      if (cls === DIGEST_CLASS) {
+      if (isDigestClass(cls)) {
         const rels = e.items.map((i) => parseDigestItem(i)?.rel);
         if (rels.some((r) => r === undefined) || new Set(rels).size !== rels.length) throw new Error(`the entry ${cls}.${k} holds an item that is not "<file>: sha256:<hex>", or names a file twice`);
         if (hasOwn(e, "reasons")) {
@@ -732,11 +786,33 @@ export function sizedFileItems(dir, sha, entries, files, label) {
     const entry = byPath.get(rel);
     const what = `${label}/${rel}`;
     if (!BLOB_MODES.has(entry.mode)) throw new ScannerError(`${what} is not a regular file (mode ${entry.mode}) at the pinned commit ${sha}: its lines cannot be counted`);
-    const blob = gitIn(dir, ["cat-file", "blob", `${sha}:${rel}`], `cannot read ${what} at the pinned commit ${sha}`, "buffer");
+    const blob = pinnedBlob(dir, sha, rel, what);
     out.lines.push(lineItem(rel, countLines(blob, what)));
     out.digests.push(digestItem(rel, blob));
   }
   return out;
+}
+
+const pinnedBlob = (dir, sha, rel, what) => gitIn(dir, ["cat-file", "blob", `${sha}:${rel}`], `cannot read ${what} at the pinned commit ${sha}`, "buffer");
+const LINK_MODE = "120000";
+const GITLINK_MODE = "160000";
+
+/**
+ * Class 12's items for `files` (class 1 paths of one pack, by `isOtherDigested`,
+ * sorted): `<file>: sha256:<hex>` in the order of `files`, the same item form as
+ * class 11. The digest is of the blob at the pinned commit; for a link (mode
+ * 120000) that blob is the link's target text; for a gitlink (mode 160000) it is
+ * the commit id the tree records. A binary blob is digested like any other.
+ */
+export function otherFileDigestItems(dir, sha, entries, files, label) {
+  const byPath = new Map(entries.map((e) => [e.rel, e]));
+  return files.map((rel) => {
+    const { mode } = byPath.get(rel);
+    const what = `${label}/${rel}`;
+    if (mode === GITLINK_MODE) return digestItem(rel, Buffer.from(gitIn(dir, ["rev-parse", `${sha}:${rel}`], `cannot read the gitlink ${what} at the pinned commit ${sha}`).trim()));
+    if (!BLOB_MODES.has(mode) && mode !== LINK_MODE) throw new ScannerError(`${what} has the tree mode ${mode} at the pinned commit ${sha}: its content cannot be digested`);
+    return digestItem(rel, pinnedBlob(dir, sha, rel, what));
+  });
 }
 
 export function scan(root) {
@@ -771,6 +847,8 @@ export function scan(root) {
           findings[LINES_CLASS][name] = { count: sized.length, items: lines };
           findings[DIGEST_CLASS][name] = { count: sized.length, items: sums };
         }
+        const other = files.filter(isOtherDigested);
+        if (other.length) findings[OTHER_DIGEST_CLASS][name] = { count: other.length, items: otherFileDigestItems(dir, sha, entries, other, rel) };
       }
     }
     const declaredBy = `${name} (${rel}/package.json at the pinned commit ${sha})`;
@@ -806,7 +884,8 @@ const totals = (f) => CLASSES.map((c) => `${total(f[c])} ${c} in ${Object.keys(f
 const NOTE = "Agent extension code gate (cinatra#4885): per key, the recorded items (a multiset); the head's items must be contained in them, " +
   "a gone item is stale (shrink with --write-baseline); `count` is information. " +
   "Class nonContentFileLines records `<file>: <lines>` per agent pack for the class 1 files under cinatra/ or src/: a file may not have more lines than recorded, and a smaller count is stale. " +
-  "Class nonContentFileDigests records `<file>: sha256:<hex>` for the same files: a changed digest fails until it is accepted on purpose with --accept-digests \"<reason>\", which records the reason under `reasons`. See scripts/audit/extension-coupling-gates.md and the header of scripts/audit/agent-extension-code-gate.mjs.";
+  "Class nonContentFileDigests records `<file>: sha256:<hex>` for the same files: a changed digest fails until it is accepted on purpose with --accept-digests \"<reason>\", which records the reason under `reasons`. " +
+  "Class nonContentOtherFileDigests records the same item, with the same `reasons` and the same --accept-digests step, for the other class 1 files of an agent pack (outside cinatra/ and src/; the vendored extension-kind-gate.mjs at the pack root and any .npmrc aside). See scripts/audit/extension-coupling-gates.md and the header of scripts/audit/agent-extension-code-gate.mjs.";
 
 const RULE_TEXT = {
   uiDependencies: "an agent, skill or workflow extension depends on no UI package",
@@ -816,6 +895,7 @@ const RULE_TEXT = {
   nonContentFileLines: "a program file of an agent extension under cinatra/ or src/ does not grow: its line count is at most the recorded one; a file with no recorded count is new",
   primitiveCopies: "an agent, skill or workflow extension tracks no file under src/components/ui/",
   nonContentFileDigests: "a recorded program file of an agent extension under cinatra/ or src/ keeps its recorded content; a changed digest is accepted on purpose with --accept-digests \"<reason>\"; a file with no recorded digest is new",
+  nonContentOtherFileDigests: "a recorded program file of an agent extension outside cinatra/ and src/ (the vendored extension-kind-gate.mjs and .npmrc aside) keeps its recorded content; a changed digest is accepted on purpose with --accept-digests \"<reason>\"; a file with no recorded digest is new",
 };
 
 const OLD_LAYOUT_NOTE = "a pinned pack holds an old definition file and no cinatra/oas.json; the product reports it and does not load it:";
@@ -855,13 +935,15 @@ export function main(argv = process.argv.slice(2), { repoRoot = process.cwd(), e
     const out = { note: NOTE };
     for (const cls of CLASSES) out[cls] = Object.fromEntries(Object.keys(findings[cls]).sort().map((k) => [k, findings[cls][k]]));
     // A reason stays next to an unchanged digest; --accept-digests puts its reason next to each recorded file whose digest changed.
-    for (const [k, e] of Object.entries(out[DIGEST_CLASS])) {
-      const [was, why, reasons] = [digests(list?.[DIGEST_CLASS], k), reasonsOf(list?.[DIGEST_CLASS], k), {}];
-      for (const [rel, d] of digests(out[DIGEST_CLASS], k)) {
-        if (was.get(rel) === d && hasOwn(why, rel)) reasons[rel] = why[rel];
-        else if (was.has(rel) && was.get(rel) !== d && accept !== undefined) reasons[rel] = accept;
+    for (const cls of DIGEST_CLASSES) {
+      for (const [k, e] of Object.entries(out[cls])) {
+        const [was, why, reasons] = [digests(list?.[cls], k), reasonsOf(list?.[cls], k), {}];
+        for (const [rel, d] of digests(out[cls], k)) {
+          if (was.get(rel) === d && hasOwn(why, rel)) reasons[rel] = why[rel];
+          else if (was.has(rel) && was.get(rel) !== d && accept !== undefined) reasons[rel] = accept;
+        }
+        if (Object.keys(reasons).length) out[cls][k] = { ...e, reasons };
       }
-      if (Object.keys(reasons).length) out[DIGEST_CLASS][k] = { ...e, reasons };
     }
     const grew = list ? listGrowth(list, out) : [];
     if (grew.length) return stop(1, `[${GATE}] REFUSING ${mode} — the list only shrinks:`, ...grew.map((g) => `  + ${g}`));
@@ -880,7 +962,7 @@ export function main(argv = process.argv.slice(2), { repoRoot = process.cwd(), e
     for (const p of stale) err(`  - ${p}`);
     failed ||= fresh.length + stale.length > 0;
   }
-  if (diff[DIGEST_CLASS].fresh.some((p) => p.includes(": the content changed: "))) err(`[${GATE}] A recorded file whose content changed (a pin advance that edits it) is accepted on purpose, in the change that moves the lock: node ${GATE_FILE} --accept-digests "<what changed in the file and why>".`);
+  if (DIGEST_CLASSES.some((cls) => diff[cls].fresh.some((p) => p.includes(": the content changed: ")))) err(`[${GATE}] A recorded file whose content changed (a pin advance that edits it) is accepted on purpose, in the change that moves the lock: node ${GATE_FILE} --accept-digests "<what changed in the file and why>".`);
   if (failed) return stop(1, `[${GATE}] Fix: move the work into a skill extension (kind skill, declared as a dependency), into core's generic machinery or into a connector; a HITL screen is a cinatra.fieldRenderers declaration core draws. See scripts/audit/extension-coupling-gates.md.`);
   log(`[${GATE}] OK — ${packCount} pinned extensions; recorded: ${totals(findings)}.`);
   return 0;

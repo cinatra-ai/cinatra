@@ -1,5 +1,5 @@
 {
-  "note": "Agent extension code gate (cinatra#4885): per key, the recorded items (a multiset); the head's items must be contained in them, a gone item is stale (shrink with --write-baseline); `count` is information. Class nonContentFileLines records `<file>: <lines>` per agent pack for the class 1 files under cinatra/ or src/: a file may not have more lines than recorded, and a smaller count is stale. Class nonContentFileDigests records `<file>: sha256:<hex>` for the same files: a changed digest fails until it is accepted on purpose with --accept-digests \"<reason>\", which records the reason under `reasons`. See scripts/audit/extension-coupling-gates.md and the header of scripts/audit/agent-extension-code-gate.mjs.",
+  "note": "Agent extension code gate (cinatra#4885): per key, the recorded items (a multiset); the head's items must be contained in them, a gone item is stale (shrink with --write-baseline); `count` is information. Class nonContentFileLines records `<file>: <lines>` per agent pack for the class 1 files under cinatra/ or src/: a file may not have more lines than recorded, and a smaller count is stale. Class nonContentFileDigests records `<file>: sha256:<hex>` for the same files: a changed digest fails until it is accepted on purpose with --accept-digests \"<reason>\", which records the reason under `reasons`. Class nonContentOtherFileDigests records the same item, with the same `reasons` and the same --accept-digests step, for the other class 1 files of an agent pack (outside cinatra/ and src/; the vendored extension-kind-gate.mjs at the pack root and any .npmrc aside). See scripts/audit/extension-coupling-gates.md and the header of scripts/audit/agent-extension-code-gate.mjs.",
   "nonContentFiles": {
     "@cinatra-ai/apollo-prospecting-agent": {
       "count": 2,
@@ -585,6 +585,48 @@
         "src/__tests__/fixtures/standalone-typecheck.d.ts: sha256:3f2eeb3ae227ce8d41b4eff68cc795a438acb4567b663c5475de1180a79aebea",
         "src/list-curator-final-list-renderer.tsx: sha256:b565704a60b70399473fc2dce431f982f4f4a960468017545425bc4de6ee7265",
         "src/list-curator-scrape-schema-renderer.tsx: sha256:817c0e663ecece80cbfbb72171c56fc4f1c613aa567d105611f5a3fd54a0149e"
+      ]
+    }
+  },
+  "nonContentOtherFileDigests": {
+    "@cinatra-ai/blog-linkedin-publish-agent": {
+      "count": 2,
+      "items": [
+        "test/__tests__/contract-readers.mjs: sha256:7090e30058dbecc9b44ad013ff2812fcb3f130a13cd7b825c6f16bbab3101b14",
+        "vitest.config.ts: sha256:31eb3377f677c6c352b19170c3307498557cb506564f1ff5a1140c4a45a7fe04"
+      ]
+    },
+    "@cinatra-ai/blog-pipeline-agent": {
+      "count": 1,
+      "items": [
+        "renderer-binding-gate.mjs: sha256:9837113d72004d935abadfd4b0c167991b2e202126e3a5f7700e8061d61303b7"
+      ]
+    },
+    "@cinatra-ai/blog-wordpress-publish-agent": {
+      "count": 2,
+      "items": [
+        "test/__tests__/oas-contract.mjs: sha256:d65c11a2eaf284703a9a2cef9701f799c79955889344482efd7c96ba471692ce",
+        "vitest.config.ts: sha256:ce52b71efcce46d28f0f2159d54989338ff4a07410c006c2f5b970dc5de7a832"
+      ]
+    },
+    "@cinatra-ai/drupal-agent": {
+      "count": 1,
+      "items": [
+        "tests/run.mjs: sha256:c722e9cd4644ff89bb92becbca82766aa0eab8a87698593551247b1e33d02f59"
+      ]
+    },
+    "@cinatra-ai/email-outreach-agent": {
+      "count": 2,
+      "items": [
+        "scripts/embedded-copies.mjs: sha256:fa9ee5545dee32edb39382ea83bed06eccd41cb3c7f978bc9630d7e1afb33556",
+        "tests/run.mjs: sha256:f18d3afc014889795e6694e1d5ecf70c94ff742be51be1b407204530e417fff4"
+      ]
+    },
+    "@cinatra-ai/list-curator-agent": {
+      "count": 2,
+      "items": [
+        "tests/doubles/design-primitives.tsx: sha256:cf5e227f451350d26ca0b6963cad2da95a386cdffb54c63bc83d3287b1f2e8cb",
+        "vitest.config.ts: sha256:5a1cf6c77f86905646db181b643b75ed40957ee493e300022e37e0066ac903e3"
       ]
     }
   }

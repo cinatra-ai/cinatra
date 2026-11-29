@@ -99,14 +99,14 @@ function makeRoot({ packs, pinned, list }) {
 // `undefined` keeps the class out of the written list).
 const DIGESTS = "nonContentFileDigests";
 const sha256 = (blob) => `sha256:${createHash("sha256").update(blob).digest("hex")}`;
-function pinnedDigests(root, sized) {
+function pinnedDigests(root, sized, relOf = (item) => item.slice(0, item.lastIndexOf(": "))) {
   const shas = new Map(LOCKS.flatMap((f) => JSON.parse(readFileSync(join(root, f), "utf8")).packages.map((p) => [p.packageName, p.resolvedSha])));
   const out = {};
   for (const [name, e] of Object.entries(sized)) {
     const dir = packDir(root, name.slice(name.indexOf("/") + 1));
     const items = [];
     for (const item of e.items) {
-      const rel = item.slice(0, item.lastIndexOf(": "));
+      const rel = relOf(item);
       let blob;
       try {
         blob = execFileSync("git", ["cat-file", "blob", `${shas.get(name)}:${rel}`], { cwd: dir, stdio: ["ignore", "pipe", "ignore"] });
@@ -119,9 +119,26 @@ function pinnedDigests(root, sized) {
   }
   return out;
 }
+// The other-file digest class (cinatra#4885, class 12) records the same digest
+// for the class 1 files outside `cinatra/` and `src/`, the vendored
+// `extension-kind-gate.mjs` at the pack root and any `.npmrc` aside. A fixture
+// list that records class 1 and does not name class 12 gets the digests of what
+// its pins hold for those files (the rule is written out here, not imported).
+const OTHER = "nonContentOtherFileDigests";
+const isOtherFile = (rel) => !/^(?:cinatra|src)\/./.test(rel) && rel !== "extension-kind-gate.mjs" && rel.slice(rel.lastIndexOf("/") + 1) !== ".npmrc";
+function otherFiles(files) {
+  const out = {};
+  for (const [name, e] of Object.entries(files ?? {})) {
+    const items = e.items.filter(isOtherFile);
+    if (items.length) out[name] = { count: items.length, items };
+  }
+  return out;
+}
 function writeList(root, list) {
   const sized = list.nonContentFileLines;
-  writeJson(join(root, LIST_REL), sized && !Object.hasOwn(list, DIGESTS) ? { ...list, [DIGESTS]: pinnedDigests(root, sized) } : list);
+  let out = sized && !Object.hasOwn(list, DIGESTS) ? { ...list, [DIGESTS]: pinnedDigests(root, sized) } : list;
+  if (list.nonContentFiles && !Object.hasOwn(list, OTHER)) out = { ...out, [OTHER]: pinnedDigests(root, otherFiles(list.nonContentFiles), (rel) => rel) };
+  writeJson(join(root, LIST_REL), out);
 }
 
 const packs = () => ({
@@ -296,7 +313,7 @@ test("a malformed list is refused; parsed maps carry no prototype", () => {
   assert.throws(() => parseList(JSON.stringify({ ...recorded(), toolDeclarations: { [READ]: { count: 2, items: ["read"] } } })), /not \{ count, items \}/);
   const parsed = parseList(JSON.stringify({ ...recorded(), toolDeclarations: { __proto__: { count: 1, items: ["a"] }, constructor: { count: 1, items: ["b"] } } }));
   assert.equal(Object.getPrototypeOf(parsed.toolDeclarations), null);
-  assert.deepEqual(CLASSES, ["nonContentFiles", "toolDeclarations", "extensionToolSteps", "unreadableSteps", "uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines", "primitiveCopies", "nonContentFileDigests"]);
+  assert.deepEqual(CLASSES, ["nonContentFiles", "toolDeclarations", "extensionToolSteps", "unreadableSteps", "uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines", "primitiveCopies", "nonContentFileDigests", "nonContentOtherFileDigests"]);
 });
 
 test("the agent rule mirrors the product's discovery: the paths its two readers test, at a pack root", () => {
@@ -799,7 +816,7 @@ test("the renderer rule: an entry counts by its component key, in an array of pl
   // The logic names no package: no key of the list appears in the gate's source.
   const source = readFileSync(GATE_SCRIPT, "utf8");
   for (const key of Object.keys(JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8")).rendererComponents ?? {})) assert.ok(!source.includes(key), key);
-  assert.deepEqual(CLASSES.at(-6), "rendererComponents");
+  assert.deepEqual(CLASSES.at(-7), "rendererComponents");
   assert.ok(gate.LATER_CLASSES.has("rendererComponents"));
 });
 
@@ -955,7 +972,7 @@ test("the HITL rule: a skill, workflow or connector that is no agent declares no
   // The logic names no package: no key of the list appears in the gate's source.
   const source = readFileSync(GATE_SCRIPT, "utf8");
   for (const key of Object.keys(JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8")).hitlDeclarations ?? {})) assert.ok(!source.includes(key), key);
-  assert.deepEqual(CLASSES.at(-5), "hitlDeclarations");
+  assert.deepEqual(CLASSES.at(-6), "hitlDeclarations");
   assert.ok(gate.LATER_CLASSES.has("hitlDeclarations"));
 });
 
@@ -1136,7 +1153,7 @@ test("the screen-file rule: a .tsx or .jsx file is an item unless the check's ow
   // The logic names no package: no key of the list appears in the gate's source.
   const source = readFileSync(GATE_SCRIPT, "utf8");
   for (const key of Object.keys(JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8")).jsxFiles ?? {})) assert.ok(!source.includes(key), key);
-  assert.deepEqual(CLASSES.at(-4), "jsxFiles");
+  assert.deepEqual(CLASSES.at(-5), "jsxFiles");
   assert.ok(gate.LATER_CLASSES.has("jsxFiles"));
 });
 
@@ -1357,7 +1374,7 @@ test("the size rule counts lines the plain way: one per newline, one more for a 
 
   // The class is the third from last, later than the list was seeded, and the logic names no package.
   assert.equal(gate.LINES_CLASS, LINES);
-  assert.deepEqual(CLASSES.at(-3), LINES);
+  assert.deepEqual(CLASSES.at(-4), LINES);
   assert.ok(gate.LATER_CLASSES.has(LINES));
   const source = readFileSync(GATE_SCRIPT, "utf8");
   const listed = JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8"));
@@ -1462,11 +1479,14 @@ test("live: a class 1 file at the pack root, under scripts/, test/, tests/ or a 
     const pack = packOf(root);
     for (const rel of Object.keys(TOOLING)) writeFile(join(pack, rel), rows(500));
     repin(root, "read-agent", READ);
+    // Class 12 digests these files (not their size): the fixture list takes their new digests, so only the size reading is judged here.
+    writeList(root, sizeRecorded());
     const tooling = runGate(root);
     assert.equal(tooling.status, 0, tooling.out);
     assert.match(tooling.out, /2 nonContentFileLines in 1 key\(s\)/);
     const report = runGate(root, ["--report"]).out;
-    assert.doesNotMatch(report.slice(report.indexOf("\nnonContentFileLines:")), /extension-kind-gate|vitest|helper|build\.mjs|cinatra\.mjs|src\.mjs|src2|deep\.mjs|y\.mjs/);
+    // Up to class 12, which digests these files on purpose.
+    assert.doesNotMatch(report.slice(report.indexOf("\nnonContentFileLines:"), report.indexOf("\nnonContentOtherFileDigests:")), /extension-kind-gate|vitest|helper|build\.mjs|cinatra\.mjs|src\.mjs|src2|deep\.mjs|y\.mjs/);
 
     // A tooling file at such a position that is binary or a link is no scanner error of this class: class 1 alone reports the new file.
     writeFileSync(join(pack, "scripts/blob.dat"), Buffer.from([0x61, 0x00, 0xff]));
@@ -1689,7 +1709,7 @@ test("the primitive-copy rule: a path counts when its first three segments are e
   assert.deepEqual(gate.primitiveCopyItems(plain(`${UI}/a.json`, "tools/b.json"), { files: ["tools"] }), [`${UI}/a.json`]);
 
   // The class is the last but one, later than the list was seeded; the logic names no package; the real list carries the class.
-  assert.deepEqual(CLASSES.at(-2), PRIMITIVES);
+  assert.deepEqual(CLASSES.at(-3), PRIMITIVES);
   assert.ok(gate.LATER_CLASSES.has(PRIMITIVES));
   const source = readFileSync(GATE_SCRIPT, "utf8");
   const listed = JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8"));
@@ -1874,7 +1894,7 @@ test("the digest rule: an item is `<file>: sha256:<hex>` of the blob's bytes; th
   assert.deepEqual(gate.parseDigestItem(`odd: name.ts: sha256:${hex}`), { rel: "odd: name.ts", digest: `sha256:${hex}` });
   for (const bad of ["src/a.ts", `src/a.ts: ${hex}`, `src/a.ts: sha256:${hex.slice(1)}`, `src/a.ts: sha256:${"A".repeat(64)}`, `src/a.ts: sha1:${hex}`, `: sha256:${hex}`, "src/a.ts: 3"]) assert.equal(gate.parseDigestItem(bad), null, bad);
 
-  assert.deepEqual(CLASSES.at(-1), DIGESTS);
+  assert.deepEqual(CLASSES.at(-2), DIGESTS);
   assert.ok(gate.LATER_CLASSES.has(DIGESTS));
   const source = readFileSync(GATE_SCRIPT, "utf8");
   const listed = JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8"));
@@ -2051,6 +2071,163 @@ test("live base guard: a base list without the digest class seeds it once; then 
     const removed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: reasoned });
     assert.equal(removed.status, 1, removed.out);
     assert.match(removed.out, /\[nonContentFileDigests\] the class is removed/);
+  });
+});
+
+// The other-file digest rule (cinatra#4885, class 12, `nonContentOtherFileDigests`):
+// the class 1 files of an agent outside `cinatra/` and `src/` get the digest of
+// class 11, with its `reasons` and its `--accept-digests` step; the vendored
+// `extension-kind-gate.mjs` at the pack root and any `.npmrc` are left out.
+const OTHER_EXTRA = { ".npmrc": "fund=false\n", "tools/extension-kind-gate.mjs": rows(6) };
+const otherPacks = () => {
+  const p = sizePacks();
+  Object.assign(p["read-agent"].files, OTHER_EXTRA);
+  return p;
+};
+const otherRecorded = () => sizeList({ [READ_JS]: 3, [LIB_TS]: 2 }, [...Object.keys(TOOLING), ...Object.keys(OTHER_EXTRA)]);
+const OTHER_FILES = ["cinatra.mjs", "lib/cinatra/y.mjs", "scripts/build.mjs", "scripts/src/deep.mjs", "src.mjs", "src2/a.ts", "test/helper.mjs", "tools/extension-kind-gate.mjs", "vitest.config.ts"];
+const listedOther = (root) => JSON.parse(readFileSync(join(root, LIST_REL), "utf8"))[OTHER];
+const WHY_OTHER = "the pin rewrites the vitest config to run the reader tests";
+
+test("the other-file digest rule: a class 1 path outside cinatra/ and src/ is digested, the root extension-kind-gate.mjs and any .npmrc aside; the class is the last one, later than the list was seeded, and shares the digest classes", () => {
+  assert.equal(typeof gate.isOtherDigested, "function", "the gate has no isOtherDigested");
+  assert.equal(typeof gate.otherFileDigestItems, "function", "the gate has no otherFileDigestItems");
+  assert.equal(gate.OTHER_DIGEST_CLASS, OTHER);
+  assert.deepEqual(CLASSES.at(-1), OTHER);
+  assert.ok(gate.LATER_CLASSES.has(OTHER));
+  assert.deepEqual([...gate.DIGEST_CLASSES], [DIGESTS, OTHER]);
+  for (const rel of ["vitest.config.ts", "test/__tests__/contract-readers.mjs", "tests/run.mjs", "renderer-binding-gate.mjs", "scripts/extension-kind-gate.mjs", "cinatra.mjs", "src2/a.ts", "lib/cinatra/y.mjs", "tests/doubles/design-primitives.tsx", ".npmrc.mjs"]) assert.equal(gate.isOtherDigested(rel), true, rel);
+  for (const rel of ["extension-kind-gate.mjs", ".npmrc", "sub/.npmrc", "cinatra/tools/read.mjs", "src/lib.ts", "src/components/ui/x.tsx"]) assert.equal(gate.isOtherDigested(rel), false, rel);
+  // No file is recorded by both digest classes: class 11 takes exactly the sized files, class 12 none of them.
+  for (const rel of ["cinatra/tools/read.mjs", "src/lib.ts", "vitest.config.ts", "extension-kind-gate.mjs"]) assert.ok(!(gate.isSizeBound(rel) && gate.isOtherDigested(rel)), rel);
+});
+
+test("the real list: class 12 records exactly the class 1 files class 9 and class 11 leave out, the root extension-kind-gate.mjs and .npmrc aside; no file is in both digest classes; the logic names no package", () => {
+  const listed = JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8"));
+  assert.ok(Object.hasOwn(listed, OTHER), "the real list does not carry the class");
+  const source = readFileSync(GATE_SCRIPT, "utf8");
+  const relsOf = (entry) => (entry ? entry.items.map((i) => gate.parseDigestItem(i).rel).sort() : []);
+  const expected = {};
+  for (const [key, e] of Object.entries(listed.nonContentFiles)) {
+    const rels = e.items.filter(isOtherFile);
+    if (rels.length) expected[key] = rels.sort();
+  }
+  assert.deepEqual(Object.fromEntries(Object.keys(listed[OTHER]).sort().map((k) => [k, relsOf(listed[OTHER][k])])), expected);
+  let total = 0;
+  for (const key of Object.keys(listed[OTHER])) {
+    const other = relsOf(listed[OTHER][key]);
+    total += other.length;
+    for (const rel of relsOf(listed[DIGESTS][key])) assert.ok(!other.includes(rel), `${key}: ${rel} is in both digest classes`);
+    assert.ok(!other.includes("extension-kind-gate.mjs"), key);
+    assert.equal(listed[OTHER][key].count, other.length, key);
+    assert.ok(!source.includes(key), key);
+  }
+  assert.ok(total > 0, "the real list records no file in class 12");
+});
+
+test("live: a class 1 file outside cinatra/ and src/ gets a digest; a changed digest fails, plain --write-baseline refuses it, --accept-digests records it with its reason; the root extension-kind-gate.mjs and .npmrc are not read; class 11 is untouched", () => {
+  withRoot({ packs: otherPacks(), list: otherRecorded() }, (root) => {
+    const ok = runGate(root);
+    assert.equal(ok.status, 0, ok.out);
+    assert.match(ok.out, new RegExp(`2 nonContentFileDigests in 1 key\\(s\\), ${OTHER_FILES.length} nonContentOtherFileDigests in 1 key\\(s\\)`));
+    const report = runGate(root, ["--report"]).out;
+    const section = report.slice(report.indexOf(`\n${OTHER}:`));
+    assert.ok(section.startsWith(`\n${OTHER}: ${OTHER_FILES.length}\n  ${READ}: ${OTHER_FILES.length}\n`), section);
+    for (const rel of OTHER_FILES) assert.match(section, new RegExp(`\\n {4}${rel.replace(/[.]/g, "\\.")}: sha256:[0-9a-f]{64}\\n`), rel);
+    assert.doesNotMatch(section, /\n {4}extension-kind-gate\.mjs|\.npmrc|cinatra\/tools\/read\.mjs|src\/lib\.ts/);
+    const vitest = `vitest.config.ts: ${sha256(Buffer.from(rows(5)))}`;
+    assert.ok(listedOther(root)[READ].items.includes(vitest));
+    const class11 = JSON.stringify(JSON.parse(readFileSync(join(root, LIST_REL), "utf8"))[DIGESTS]);
+
+    // The vendored script at the pack root and the npm configuration change: nothing to do.
+    writeFile(join(packOf(root), "extension-kind-gate.mjs"), rows(20).replace("row 1", "ROW 1"));
+    writeFile(join(packOf(root), ".npmrc"), "fund=true\n");
+    repin(root, "read-agent", READ);
+    assert.equal(runGate(root).status, 0);
+
+    // An ordinary pin advance edits vitest.config.ts at the same line count: only class 12 fails, and names the step.
+    setLines(root, "vitest.config.ts", rows(5).replace("row 2", "ROW 2"));
+    const changed = runGate(root);
+    assert.equal(changed.status, 1, changed.out);
+    assert.match(changed.out, new RegExp(`\\[nonContentOtherFileDigests\\] items the list does not hold \\(a recorded program file of an agent extension outside cinatra/ and src/[^\\n]*\\):\\n {2}\\+ ${READ}: vitest\\.config\\.ts: the content changed: ${sha256(Buffer.from(rows(5).replace("row 2", "ROW 2")))}, recorded ${sha256(Buffer.from(rows(5)))}\\n`));
+    assert.match(changed.out, /--accept-digests "<what changed in the file and why>"/);
+    assert.doesNotMatch(changed.out, /\[nonContentFileDigests\]|\[nonContentFileLines\]|\[nonContentFiles\]/);
+
+    // Plain --write-baseline refuses it; --accept-digests records the new digest and the reason next to that file only.
+    const before = readFileSync(join(root, LIST_REL), "utf8");
+    const refused = runGate(root, ["--write-baseline"]);
+    assert.equal(refused.status, 1, refused.out);
+    assert.match(refused.out, /REFUSING --write-baseline — the list only shrinks:\n {2}\+ \[nonContentOtherFileDigests\] @example-org\/read-agent: vitest\.config\.ts: the digest changed \(sha256:[0-9a-f]{64}, the base records sha256:[0-9a-f]{64}\) without a new reason/);
+    assert.equal(readFileSync(join(root, LIST_REL), "utf8"), before);
+    const accepted = runGate(root, ["--accept-digests", WHY_OTHER]);
+    assert.equal(accepted.status, 0, accepted.out);
+    assert.deepEqual(listedOther(root)[READ].reasons, { "vitest.config.ts": WHY_OTHER });
+    assert.equal(JSON.stringify(JSON.parse(readFileSync(join(root, LIST_REL), "utf8"))[DIGESTS]), class11);
+    assert.equal(runGate(root).status, 0);
+
+    // A link is digested by its target text and a binary file by its bytes: no scanner error; class 1 and class 12 name the new files.
+    symlinkSync("build.mjs", join(packOf(root), "scripts/alias.mjs"));
+    writeFileSync(join(packOf(root), "scripts/blob.dat"), Buffer.from([0x61, 0x00, 0xff]));
+    repin(root, "read-agent", READ);
+    const odd = runGate(root);
+    assert.equal(odd.status, 1, odd.out);
+    assert.doesNotMatch(odd.out, /scanner error/);
+    assert.match(odd.out, new RegExp(`\\[nonContentOtherFileDigests\\] items the list does not hold[^\\n]*\\n {2}\\+ ${READ}: scripts/alias\\.mjs: ${sha256(Buffer.from("build.mjs"))}, no recorded digest\\n {2}\\+ ${READ}: scripts/blob\\.dat: ${sha256(Buffer.from([0x61, 0x00, 0xff]))}, no recorded digest\\n`));
+  });
+});
+
+test("live base guard: a base list without class 12 seeds it once; an ordinary pin advance that edits such a file passes with the documented --accept-digests step only; a file the base does not hold and a removed class fail", () => {
+  withRoot({ packs: otherPacks(), list: { ...otherRecorded(), [OTHER]: undefined } }, (root) => {
+    writeFile(join(root, "scripts", "audit", "agent-extension-code-gate.mjs"), "// the gate\n");
+    git(root, "init", "-q");
+    const before = commitAll(root, "base with a list of eleven classes");
+    // Without the class the list holds no other-file digest: every such file fails.
+    const unseeded = runGate(root);
+    assert.equal(unseeded.status, 1, unseeded.out);
+    assert.match(unseeded.out, /\[nonContentOtherFileDigests\] items the list does not hold[^\n]*\n {2}\+ @example-org\/read-agent: cinatra\.mjs: sha256:[0-9a-f]{64}, no recorded digest\n/);
+    const class11 = JSON.stringify(JSON.parse(readFileSync(join(root, LIST_REL), "utf8"))[DIGESTS]);
+    assert.equal(runGate(root, ["--write-baseline"]).status, 0);
+    assert.equal(JSON.stringify(JSON.parse(readFileSync(join(root, LIST_REL), "utf8"))[DIGESTS]), class11);
+    const seed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: before });
+    assert.equal(seed.status, 0, seed.out);
+    assert.deepEqual(listedOther(root)[READ].items.map((i) => gate.parseDigestItem(i).rel), OTHER_FILES);
+    const seeded = commitAll(root, "seed the class");
+
+    // The pin advance edits tests-like code at the same size; a list that records the new digest without a reason grows.
+    setLines(root, "test/helper.mjs", "c\nd");
+    writeList(root, otherRecorded());
+    const bare = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
+    assert.equal(bare.status, 1, bare.out);
+    assert.match(bare.out, /GREW against the base[\s\S]*\[nonContentOtherFileDigests\] @example-org\/read-agent: test\/helper\.mjs: the digest changed \(sha256:[0-9a-f]{64}, the base records sha256:[0-9a-f]{64}\) without a new reason/);
+
+    // The documented step, run on the base's list: the change passes against the base.
+    git(root, "checkout", seeded, "--", LIST_REL);
+    assert.equal(runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded }).status, 1);
+    assert.equal(runGate(root, ["--accept-digests", "the pin advance rewrites the test helper body"]).status, 0);
+    const advanced = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
+    assert.equal(advanced.status, 0, advanced.out);
+    const accepted = commitAll(root, "advance the pin");
+
+    // A file the base does not hold grows (class 1 grows for it too).
+    writeFile(join(packOf(root), "tests/run.mjs"), "export {};\n");
+    repin(root, "read-agent", READ);
+    const list = JSON.parse(readFileSync(join(root, LIST_REL), "utf8"));
+    list.nonContentFiles[READ] = { count: list.nonContentFiles[READ].count + 1, items: [...list.nonContentFiles[READ].items, "tests/run.mjs"].sort() };
+    const items = [...list[OTHER][READ].items, `tests/run.mjs: ${sha256(Buffer.from("export {};\n"))}`].sort();
+    list[OTHER][READ] = { ...list[OTHER][READ], count: items.length, items };
+    writeJson(join(root, LIST_REL), list);
+    const grew = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: accepted });
+    assert.equal(grew.status, 1, grew.out);
+    assert.match(grew.out, /GREW against the base[\s\S]*\[nonContentOtherFileDigests\] @example-org\/read-agent: tests\/run\.mjs \(the base does not hold it\)/);
+
+    // A removed class fails.
+    rmSync(join(packOf(root), "tests"), { recursive: true });
+    repin(root, "read-agent", READ);
+    git(root, "checkout", accepted, "--", LIST_REL);
+    writeJson(join(root, LIST_REL), { ...JSON.parse(readFileSync(join(root, LIST_REL), "utf8")), [OTHER]: undefined });
+    const removed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: accepted });
+    assert.equal(removed.status, 1, removed.out);
+    assert.match(removed.out, /\[nonContentOtherFileDigests\] the class is removed/);
   });
 });
 
