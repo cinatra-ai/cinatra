@@ -158,15 +158,21 @@ const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
 // The failure each listed point must show today (its stated reason). Another
 // failure is a harness fault, not the listed one, and fails the run.
 const EXPECTED_FAILURE_REASONS: Readonly<Record<string, RegExp>> = {
-  // The template action accepts only the `@cinatra-ai/` scope.
-  "artifact.create-from-template": /answered "invalid-extension: Not a valid Cinatra artifact extension/,
-  // The ctx.capabilities port refuses a second adapter provider.
-  "family.llm-provider-adapter": /refused the made-up adapter registration/,
-  // The singleton consumers keep the first provider.
-  "family.blog-system": /expected 'incumbent' to be 'made-up'/,
-  "family.social-media-system": /expected 'incumbent' to be 'made-up'/,
-  // No representation viewer resolves for the made-up MIME type.
-  "artifact.representation-resolution": /the representation dispatch resolves a viewer/,
+  // Every pattern matches text the PRODUCT produced (a thrown message, a returned
+  // reason, a returned value), never the wording of an assertion in this file.
+  // The template action answers with its own reason code and message: it accepts
+  // only the `@cinatra-ai/` scope.
+  "artifact.create-from-template": /invalid-extension: Not a valid Cinatra artifact extension/,
+  // The ctx.capabilities port throws its own guard message: the made-up package
+  // is not a first-party host-build extension (src/lib/extension-host-context.ts).
+  "family.llm-provider-adapter": /not a first-party host-build extension\) may not register the host-internal system capability/,
+  // The singleton consumers return the incumbent provider: the pattern matches
+  // the returned value (the incumbent's package name and marker).
+  "family.blog-system": new RegExp(`returned provider: ${INCUMBENT} marker=incumbent`),
+  "family.social-media-system": new RegExp(`returned provider: ${INCUMBENT} marker=incumbent`),
+  // The representation dispatch returns null for the made-up MIME type: the
+  // pattern matches the returned value.
+  "artifact.representation-resolution": /returned viewer package: null\b/,
 };
 
 const THIS_FILE = fileURLToPath(import.meta.url);
@@ -871,6 +877,19 @@ async function servedTool(name: string) {
   return (runtime as { _registeredTools: Record<string, { handler: (...a: unknown[]) => unknown }> })._registeredTools[name];
 }
 
+// Fails with the OBSERVED product value in full (a plain assertion message would
+// be cut short), then the wanted one.
+function expectObserved(observed: string, wanted: string): void {
+  if (observed !== wanted) throw new Error(`${observed} (wanted: ${wanted})`);
+}
+
+// The value a singleton lookup returned: the package that owns the returned
+// implementation and its marker.
+function returnedProvider(capability: string, impl: unknown): string {
+  const owner = resolveCapabilityProviders(capability).find((p) => p.impl === impl)?.packageName ?? null;
+  return `returned provider: ${owner} marker=${(impl as { marker?: string } | null)?.marker}`;
+}
+
 const POINTS: Record<string, () => Promise<void>> = {
   // (a) The tool a `ctx.mcp.registerTool` registers is served by the real MCP
   // server build (`registerAllCapabilities`: the discovery plan, the replay, the
@@ -936,8 +955,7 @@ const POINTS: Record<string, () => Promise<void>> = {
   // renderer declares is the made-up renderer.
   "artifact.representation-resolution": async () => {
     const res = resolveRepresentationDispatch(MEMBER_ORG, ARTIFACT_MIME, "detail");
-    expect(res, "the representation dispatch resolves a viewer for the made-up MIME type").toBeTruthy();
-    expect(res!.packageName).toBe(ARTIFACT);
+    expectObserved(`returned viewer package: ${res ? res.packageName : null}`, `returned viewer package: ${ARTIFACT}`);
     expect(res!.built).toBe(true);
   },
 
@@ -974,10 +992,10 @@ const POINTS: Record<string, () => Promise<void>> = {
   // made-up connector's adapter must arrive as the SECOND one, and the generic
   // consumer must resolve each provider to its own adapter.
   "family.llm-provider-adapter": async () => {
-    expect(
-      globalThis.__vellithEvents?.adapterRefused,
-      "the ctx.capabilities port refused the made-up adapter registration",
-    ).toBeUndefined();
+    // The port's own message reaches the failure verbatim, so any other
+    // exception fails with its own text and is not taken for the listed reason.
+    const refused = globalThis.__vellithEvents?.adapterRefused;
+    if (refused !== undefined) throw new Error(refused);
     const owners = resolveCapabilityProviders(LLM_PROVIDER_ADAPTER_CAPABILITY)
       .map((p) => p.packageName)
       .filter((n) => n === INCUMBENT || n === CONNECTOR);
@@ -995,10 +1013,13 @@ const POINTS: Record<string, () => Promise<void>> = {
     expect((findEmailSendProvider(PROVIDER_ID) as { marker?: string } | null)?.marker).toBe("made-up");
   },
   "family.blog-system": async () => {
-    expect((resolveBlogSystem() as { marker?: string } | null)?.marker).toBe("made-up");
+    expectObserved(returnedProvider(BLOG_SYSTEM_CAPABILITY, resolveBlogSystem()), `returned provider: ${CONNECTOR} marker=made-up`);
   },
   "family.social-media-system": async () => {
-    expect((resolveSocialMediaSystem() as { marker?: string } | null)?.marker).toBe("made-up");
+    expectObserved(
+      returnedProvider(SOCIAL_MEDIA_SYSTEM_CAPABILITY, resolveSocialMediaSystem()),
+      `returned provider: ${CONNECTOR} marker=made-up`,
+    );
   },
 };
 
