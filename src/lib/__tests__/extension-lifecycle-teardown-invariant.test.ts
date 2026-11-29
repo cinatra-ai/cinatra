@@ -101,6 +101,9 @@ afterEach(() => {
   runtimeAssetRegistry._clearForTests();
 });
 
+// red-first-expect: ctx.jobs.registerWorker is not supported
+// red-first-pin: an UNGRANTED jobs port throws the least-privilege NOT GRANTED message instead
+// red-first-pin: the host wires a teardown hook composed of EXACTLY these four primitives — and there is NO in-memory dereg primitive for the structurally-absent kinds (skills/agents/artifacts/credentials)
 describe("per-kind teardown (a) — ctx.jobs.registerWorker registers a worker the teardown retires", () => {
   it("a GRANTED jobs port registers the worker; the teardown closure retires it", () => {
     // Grant `jobs` so we hit the REAL wired `makeJobs` impl, not the grant gate.

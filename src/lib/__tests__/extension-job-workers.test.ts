@@ -7,6 +7,12 @@ import type { Job } from "bullmq";
 // name to that worker, and the capability teardown (every retire path and a
 // superseded activation) retires it. The package names here are made up on
 // purpose: core knows none of them, so the road must hold for ANY extension.
+//
+// Before the change every case here fails: the port throws "not supported", or
+// an export this change adds (extensionJobName, listExtensionJobWorkers,
+// __resetExtensionJobWorkers) is not a function.
+// red-first-expect: ctx.jobs.registerWorker is not supported
+// red-first-expect: is not a function
 
 vi.mock("server-only", () => ({}));
 // Same narrowing the teardown invariant test applies: the teardown module pulls
@@ -21,19 +27,19 @@ vi.mock("@cinatra-ai/objects", async () => {
 import {
   createExtensionHostContext,
   createExtensionProbeHostContext,
-} from "@/lib/extension-host-context";
+} from "../extension-host-context";
 import {
   dispatchRegisteredJob,
   ExtensionJobWorkerUnavailableError,
-} from "@/lib/background-jobs-registry";
-import { BACKGROUND_JOB_NAMES } from "@/lib/background-jobs-names";
+} from "../background-jobs-registry";
+import { BACKGROUND_JOB_NAMES } from "../background-jobs-names";
 import {
   EXTENSION_JOB_NAME_PREFIX,
   extensionJobName,
   listExtensionJobWorkers,
   __resetExtensionJobWorkers,
-} from "@/lib/extension-capabilities-registry";
-import { teardownExtensionCapabilities } from "@/lib/extension-capability-teardown";
+} from "../extension-capabilities-registry";
+import { teardownExtensionCapabilities } from "../extension-capability-teardown";
 
 const PKG = "@made-up-vendor/ledger-sync-connector";
 const OTHER_PKG = "made-up-other-connector";
