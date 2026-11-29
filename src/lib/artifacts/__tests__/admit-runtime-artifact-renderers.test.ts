@@ -9,6 +9,7 @@
  * Uses a REAL Ed25519 keypair + the REAL signer payload + a REAL on-disk store
  * fixture — the security-critical verification runs for real, not mocked.
  */
+// red-first-expect: listActiveRepresentationDeclarations is not a function
 import { createHash, generateKeyPairSync, sign as cryptoSign } from "node:crypto";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
