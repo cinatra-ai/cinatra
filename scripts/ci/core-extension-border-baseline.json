@@ -18,6 +18,7 @@
     "registry-word-in-core-capability-argument",
     "registry-word-in-core-capability-constant",
     "registry-word-in-core-capability-id",
+    "registry-word-in-core-capability-local-constant",
     "single-package-declaration-reader",
     "skill-legacy-exception",
     "unbounded-port-member"
@@ -1281,6 +1282,36 @@
       "rule": "registry-word-in-core-capability-id",
       "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::@cinatra-ai/host:youtube-connection (youtube)",
       "reason": "standing host service id for one vendor's OAuth token mint (youtube); stays until the service gets a generic id or moves to the connector (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-local-constant",
+      "key": "src/lib/connector-client-providers.ts::DRUPAL_MCP_CAPABILITY = @cinatra-ai/host:drupal-mcp (drupal)",
+      "reason": "standing local copy of the host service id the drupal connector registers its connection admin under, resolved here for host consumers (drupal); stays until the service gets a generic id or its consumers move to the connector (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-local-constant",
+      "key": "src/lib/connector-client-providers.ts::GITHUB_CONNECTION_CAPABILITY = @cinatra-ai/host:github-connection (github)",
+      "reason": "standing local copy of the host service id the github connector registers its connection admin under, resolved here for host consumers (github); stays until the service gets a generic id or its consumers move to the connector (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-local-constant",
+      "key": "src/lib/connector-client-providers.ts::LINKEDIN_CONNECTION_CAPABILITY = @cinatra-ai/host:linkedin-connection (linkedin)",
+      "reason": "standing local copy of the host service id the linkedin connector registers its connection admin under, resolved here for host consumers (linkedin); stays until the service gets a generic id or its consumers move to the connector (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-local-constant",
+      "key": "src/lib/connector-client-providers.ts::WORDPRESS_CONTENT_CAPABILITY = @cinatra-ai/host:wordpress-content (wordpress)",
+      "reason": "standing local copy of the host service id the wordpress connector registers its content surface under, resolved here for host consumers (wordpress); stays until the service gets a generic id or its consumers move to the connector (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-local-constant",
+      "key": "src/lib/connector-client-providers.ts::WORDPRESS_MCP_CAPABILITY = @cinatra-ai/host:wordpress-mcp (wordpress)",
+      "reason": "standing local copy of the host service id the wordpress connector registers its connection admin under, resolved here for host consumers (wordpress); stays until the service gets a generic id or its consumers move to the connector (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-local-constant",
+      "key": "src/lib/connector-client-providers.ts::YOUTUBE_CONNECTION_CAPABILITY = @cinatra-ai/host:youtube-connection (youtube)",
+      "reason": "standing local copy of the host service id the youtube connector registers its OAuth token mint under, resolved here for host consumers (youtube); stays until the service gets a generic id or its consumers move to the connector (cinatra#4873)"
     },
     {
       "rule": "skill-legacy-exception",

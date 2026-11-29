@@ -352,9 +352,29 @@ stages. A declaration file and a fixture or test helper module are not read. A p
 matching exported constant fails the check.
 
 Not read in this stage (next stages, tracked in the issue): a matching constant that its statement does
-not export (also when a later `export { X }` exports it), re-exports and export lists, and object
-members named with the suffix. Stated limits: another name suffix, and an id built from pieces under a
-name without the suffix.
+not export (also when a later `export { X }` exports it; stage 6 reads it), re-exports and export lists,
+and object members named with the suffix. Stated limits: another name suffix, and an id built from
+pieces under a name without the suffix.
+
+### `registry-word-in-core-capability-local-constant` (cinatra#4873, stage 6: local capability constants)
+
+Stage 6 reads the per-id capability constants that stage 5 leaves out because their statement carries
+no `export` keyword. Its findings are recorded under a rule id of their own and seeded once in the pull
+request that adds the rule.
+
+It reads one position: every top-level (source-file statement level) `const <NAME> = <value>` without
+`export` on its statement (also one name of `const A = …, B = …`) in the same product files, whose name
+ends exactly with `_CAPABILITY` or `_CAPABILITY_ID`, with the value reading of stage 5 unchanged: a
+string literal or a no-substitution template is judged for border words, and every other form on a
+matching name, `let` and `var` included, is a finding `form not read yet: <NAME> (…)`. The `export`
+keyword on the statement decides which stage owns a declaration: a name that a later `export { X }`
+list exports is read here and never by stage 5, so no declaration is read under both rule ids. A
+product tree with no such constant fails the check.
+
+Not read in this stage (next stages, tracked in the issue): a matching constant declared inside a
+function, class, module block or other block; re-exports and export lists themselves; object members
+named with the suffix. Stated limits: another name suffix, an id built from pieces, and a constant
+moved into a function.
 
 ## What the gate does not see
 
