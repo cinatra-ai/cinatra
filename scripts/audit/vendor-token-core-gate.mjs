@@ -309,7 +309,8 @@
 // section is seeded empty.
 // Next stage (not read by stage 7; such a type passes untouched, it is no
 // error): a literal one step away from the member's type node (an array of
-// literals `{ ... }[]`, 4 on main; `Array<{ ... }>`, 19; a union containing a
+// literals `{ ... }[]`, 4 on main; `Array<{ ... }>`, 19; stage 8 below reads
+// both; a union containing a
 // literal, 9; a parenthesized, intersection or `readonly` operator type, 0), a
 // method signature's return type literal (11) or parameter literal, a literal
 // inside the inner literal (3), and member literals inside the operand
@@ -317,6 +318,57 @@
 // Stated limit: a change that wants to evade this stage can write the inner
 // object as a named type or in one of the shapes above; that is deliberate
 // evasion, not an ordinary change, and does not block.
+//
+// THE SDK'S ARRAY ELEMENT OBJECT MEMBER NAMES (cinatra#4875, stage 8, class
+// `sdk-array-element-member-with-extension-word`). A pack spells the members
+// of the list items the SDK writes inline as a member's type (`export
+// interface A { items: { vendorKey: string }[] }`, `export type B = { rows:
+// Array<{ x: number }> }`). For every member stage 3 reads (an exported
+// interface or class) and every member stage 4 reads (an exported alias that is
+// directly an object type literal), same entries, same program, same
+// resolution, same node_modules exclusion, this stage reads the ELEMENT literal
+// of an array written DIRECTLY as that member's type, in exactly these forms:
+// a property signature (interface, literal) or property declaration (class)
+// whose type node is (a) an ArrayType whose element type is an object type
+// literal (`{ ... }[]`), (b) the `readonly` type operator directly around such
+// an ArrayType (`readonly { ... }[]`), or (c) a type reference whose name is the
+// plain identifier `Array` or `ReadonlyArray` with exactly one type argument
+// that is an object type literal (`Array<{ ... }>`). The member's own `?` and
+// `readonly` modifiers do not change the type node and are read. The outer
+// member is named as its stage names it, through that stage's own reader
+// unchanged (stageSourceMembers, as stage 7). The element literal is read by
+// stage 4's reader with its defaults (typeLiteralMemberNames: the same member
+// and name forms, the same "member form not read yet" scanner error naming
+// `<export>.<member>[]` and the inner member, exit 2; a `unique symbol` key is
+// refused, as in stages 4, 5 and 7). Only the inner member name is split and
+// matched. A literal written directly as the member's type is stage 7's and
+// is not read here. Today's findings are recorded in the baseline's own
+// section `sdkArrayElementMembers` (`<specifier> :: <export>.<member>[].<inner>
+// :: <word>`, a reason each), with the same list logic as `sdkNames`
+// (checkRecordedSection): new fails, stale fails, no reason fails, shrink-only
+// against VENDOR_TOKEN_BASE, never removed, seeded once when the base baseline
+// has no `sdkArrayElementMembers` property. On main it reads 23
+// entry/export/member pairs (13 source members, some reached through two
+// entries: 2 members of form (a) giving 4 pairs, 11 of form (c) with `Array`
+// giving 19 pairs, none with `ReadonlyArray`, none of form (b)) with 53 inner
+// member names; none carries a border word, so the section is seeded empty.
+// Next stage (not read by stage 8; such a type passes untouched, it is no
+// error): a union containing a literal or an array of literals (9 unions with
+// a literal on main), a nested array (`{ ... }[][]`, `Array<Array<{ ... }>>`),
+// a tuple, a parenthesized element (`({ ... })[]`), `Promise<{ ... }>`,
+// `Readonly<{ ... }>` and every other generic, a method signature's return
+// type or parameter literal, a literal inside the element literal (for example
+// an array member of the element, 1 on main), and element literals of members
+// of the operand literals of union and intersection aliases (stages 5 and 6
+// are no source).
+// Stated limits: `Array` and `ReadonlyArray` are matched by the identifier
+// text of the type reference only: a qualified name (`globalThis.Array`) and
+// an alias under another name (`type List<T> = Array<T>`, a renamed import)
+// are not read, and a locally declared or imported type named `Array` is read
+// as if it were the global one (a deliberate disguise). A change that wants to evade this stage can write
+// the element as a named type, under such a name or in one of the shapes
+// above; that is deliberate evasion, not an ordinary change, and does not
+// block.
 //
 // Usage:
 //   node scripts/audit/vendor-token-core-gate.mjs                  # --check (default)
@@ -1425,6 +1477,106 @@ export function checkSdkNestedMembers(repoRoot = REPO_ROOT, { words, env = proce
   });
 }
 
+// ---------------------------------------------------------------------------
+// The SDK's array element object member names (cinatra#4875, stage 8) — see
+// THE SDK'S ARRAY ELEMENT OBJECT MEMBER NAMES above.
+// ---------------------------------------------------------------------------
+
+export const SDK_ARRAY_ELEMENT_MEMBER_CLASS = "sdk-array-element-member-with-extension-word";
+
+/** The two global array type names stage 8 reads as a plain identifier type reference. */
+const ARRAY_TYPE_NAMES = new Set(["Array", "ReadonlyArray"]);
+
+/**
+ * The object type literal that is the element of a member's type node, or
+ * null. Read, and nothing else: an ArrayType whose element type is a
+ * TypeLiteral (`{ ... }[]`); the `readonly` type operator directly around such
+ * an ArrayType (`readonly { ... }[]`); a type reference whose name is the plain
+ * identifier `Array` or `ReadonlyArray` with exactly one type argument that is
+ * a TypeLiteral (`Array<{ ... }>`). A qualified name, another generic, a
+ * nested array, a tuple, a union or a parenthesized type gives null.
+ */
+function arrayElementLiteral(ts, typeNode) {
+  let node = typeNode;
+  if (node && ts.isTypeOperatorNode(node) && node.operator === ts.SyntaxKind.ReadonlyKeyword && ts.isArrayTypeNode(node.type)) {
+    node = node.type;
+  }
+  if (!node) return null;
+  if (ts.isArrayTypeNode(node)) return ts.isTypeLiteralNode(node.elementType) ? node.elementType : null;
+  if (
+    node === typeNode &&
+    ts.isTypeReferenceNode(node) &&
+    ts.isIdentifier(node.typeName) &&
+    ARRAY_TYPE_NAMES.has(node.typeName.text) &&
+    node.typeArguments?.length === 1 &&
+    ts.isTypeLiteralNode(node.typeArguments[0])
+  ) {
+    return node.typeArguments[0];
+  }
+  return null;
+}
+
+/**
+ * The member names of the object type literal that is the ELEMENT of an array
+ * written directly as the type of a property that stage 3 (an exported
+ * interface or class) or stage 4 (an exported alias that is directly an object
+ * type literal) reads, that carry a border word:
+ * `{ "<entry specifier> :: <export>.<member>[].<inner>": [words] }`. The forms
+ * read are arrayElementLiteral's (`{ ... }[]`, `readonly { ... }[]`,
+ * `Array<{ ... }>`, `ReadonlyArray<{ ... }>`). The outer member is named by its
+ * stage's own reader (stageSourceMembers); the element literal is read by
+ * typeLiteralMemberNames with stage 4's defaults, its error naming
+ * `<export>.<member>[]`. A literal written directly as the member's type is
+ * stage 7's and is not read here. A declaration under node_modules is not read.
+ */
+export function scanSdkArrayElementMemberNames(repoRoot = REPO_ROOT, words = [], { packages = SDK_PACKAGE_DIRS } = {}) {
+  const wordSet = new Set(words);
+  const found = {};
+  walkSdkExports(repoRoot, packages, ({ ts, checker, specifier, sym, target }) => {
+    for (const decl of target.declarations) {
+      const source =
+        ts.isInterfaceDeclaration(decl) ||
+        ts.isClassDeclaration(decl) ||
+        (ts.isTypeAliasDeclaration(decl) && ts.isTypeLiteralNode(decl.type));
+      if (!source) continue;
+      if (decl.getSourceFile().fileName.includes("/node_modules/")) continue;
+      for (const { name, member } of stageSourceMembers(ts, checker, decl, specifier, sym.name)) {
+        if (!ts.isPropertySignature(member) && !ts.isPropertyDeclaration(member)) continue;
+        const element = arrayElementLiteral(ts, member.type);
+        if (!element) continue;
+        for (const inner of typeLiteralMemberNames(ts, checker, element, specifier, `${sym.name}.${name}[]`)) {
+          const hits = nameWordHits(inner, wordSet);
+          if (!hits.length) continue;
+          const key = `${specifier} :: ${sym.name}.${name}[].${inner}`;
+          found[key] = [...new Set([...(found[key] ?? []), ...hits])].sort();
+        }
+      }
+    }
+  });
+  return sortKeys(found);
+}
+
+/**
+ * Stage 8, class `sdk-array-element-member-with-extension-word`: the element
+ * member names (scanSdkArrayElementMemberNames) against the
+ * `sdkArrayElementMembers` section (`<specifier> :: <export>.<member>[].<inner>
+ * :: <word>`), with the same list logic as `sdkNames` (checkRecordedSection).
+ * Throws SdkNamesError / BorderWordsError on a scanner error.
+ */
+export function checkSdkArrayElementMembers(repoRoot = REPO_ROOT, { words, env = process.env, packages = SDK_PACKAGE_DIRS } = {}) {
+  const found = scanSdkArrayElementMemberNames(repoRoot, allBorderWords(repoRoot, words), { packages });
+  return checkRecordedSection(repoRoot, {
+    section: "sdkArrayElementMembers",
+    className: SDK_ARRAY_ELEMENT_MEMBER_CLASS,
+    found,
+    env,
+    what:
+      "a member of an object literal written as the array element type of an SDK member a pack can import is named with a word an extension declares " +
+      "(name the member for what it does, or move the type into the extension that owns the word; cinatra#4875)",
+    gone: "the element member is gone or no longer carries that border word",
+  });
+}
+
 function writeBaselineFile(occurrences) {
   const total = Object.values(occurrences).reduce((a, b) => a + b, 0);
   // The `sdkNames` and `sdkSubpaths` records (cinatra#4875) carry a reason per
@@ -1457,6 +1609,8 @@ function writeBaselineFile(occurrences) {
         ...(committed.sdkIntersectionMembers !== undefined ? { sdkIntersectionMembers: committed.sdkIntersectionMembers } : {}),
         ...(committed.sdkNestedMembersNote !== undefined ? { sdkNestedMembersNote: committed.sdkNestedMembersNote } : {}),
         ...(committed.sdkNestedMembers !== undefined ? { sdkNestedMembers: committed.sdkNestedMembers } : {}),
+        ...(committed.sdkArrayElementMembersNote !== undefined ? { sdkArrayElementMembersNote: committed.sdkArrayElementMembersNote } : {}),
+        ...(committed.sdkArrayElementMembers !== undefined ? { sdkArrayElementMembers: committed.sdkArrayElementMembers } : {}),
       },
       null,
       2,
@@ -1680,7 +1834,15 @@ function main() {
     console.error(`[vendor-token-core-gate] scanner error (${SDK_NESTED_MEMBER_CLASS}): ${why}`);
     process.exit(2);
   }
-  const sdkChecks = [sdk, subpaths, members, typeMembers, unionMembers, intersectionMembers, nestedMembers];
+  let arrayElementMembers;
+  try {
+    arrayElementMembers = checkSdkArrayElementMembers(REPO_ROOT, { words: all });
+  } catch (err) {
+    const why = err instanceof SdkNamesError ? err.message : err?.stack ?? String(err);
+    console.error(`[vendor-token-core-gate] scanner error (${SDK_ARRAY_ELEMENT_MEMBER_CLASS}): ${why}`);
+    process.exit(2);
+  }
+  const sdkChecks = [sdk, subpaths, members, typeMembers, unionMembers, intersectionMembers, nestedMembers, arrayElementMembers];
   if (sdkChecks.some((c) => !c.ok)) {
     sdkChecks.flatMap((c) => c.lines).forEach((l) => console.error(l));
     process.exit(1);
@@ -1692,8 +1854,9 @@ function main() {
       `${Object.keys(members.found).length} recorded ${SDK_MEMBER_CLASS} name(s), ` +
       `${Object.keys(typeMembers.found).length} recorded ${SDK_TYPE_MEMBER_CLASS} name(s), ` +
       `${Object.keys(unionMembers.found).length} recorded ${SDK_UNION_MEMBER_CLASS} name(s), ` +
-      `${Object.keys(intersectionMembers.found).length} recorded ${SDK_INTERSECTION_MEMBER_CLASS} name(s) and ` +
-      `${Object.keys(nestedMembers.found).length} recorded ${SDK_NESTED_MEMBER_CLASS} name(s) in ${SDK_PACKAGE_DIRS.join(", ")}; 0 new.`,
+      `${Object.keys(intersectionMembers.found).length} recorded ${SDK_INTERSECTION_MEMBER_CLASS} name(s), ` +
+      `${Object.keys(nestedMembers.found).length} recorded ${SDK_NESTED_MEMBER_CLASS} name(s) and ` +
+      `${Object.keys(arrayElementMembers.found).length} recorded ${SDK_ARRAY_ELEMENT_MEMBER_CLASS} name(s) in ${SDK_PACKAGE_DIRS.join(", ")}; 0 new.`,
   );
 
   console.log(
