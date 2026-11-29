@@ -12,6 +12,7 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -156,6 +157,10 @@ describe("the rule", () => {
       expect(m.setupPageFileItems(kind, entries("src/skills-settings-page.tsx", "package.json", "src/setup-page.tsx")), kind).toEqual(["src/setup-page.tsx", "src/skills-settings-page.tsx"]);
       // A directory of that name counts: the generator's existsSync takes it.
       expect(m.setupPageFileItems(kind, entries("src/setup-page.tsx/index.tsx")), kind).toEqual(["src/setup-page.tsx"]);
+      // An executable regular file counts; a symlink or a gitlink at the exact path is not read by this stage.
+      expect(m.setupPageFileItems(kind, [{ rel: "src/setup-page.tsx", mode: "100755", link: false }]), kind).toEqual(["src/setup-page.tsx"]);
+      expect(m.setupPageFileItems(kind, [{ rel: "src/setup-page.tsx", mode: "120000", link: true }]), kind).toEqual([]);
+      expect(m.setupPageFileItems(kind, [{ rel: "src/settings-page.tsx", mode: "160000", link: true }]), kind).toEqual([]);
       // No such file, or a similar name in another place: not read.
       expect(m.setupPageFileItems(kind, entries("package.json", "src/index.ts")), kind).toEqual([]);
       expect(
@@ -187,6 +192,45 @@ describe("the rule", () => {
   });
 });
 
+const PAGE_FLAGS = Object.freeze(["hasSetupPage", "hasSettingsPage", "hasSkillsSettingsPage"]);
+
+/**
+ * Parses `source` with the TypeScript parser and reads the body of
+ * `classifyUiSurface` only: `{ ok: true }` when its connector guard
+ * (`if (rec.kind !== "connector") return null;`) ends before the first
+ * mention of any page flag (an identifier or a string literal naming it) in
+ * that body; else `{ ok: false, reason }`.
+ */
+function classifierGuardsFirst(source) {
+  const ts = createRequire(import.meta.url)("typescript");
+  const sf = ts.createSourceFile("generator.mjs", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  let fn = null;
+  const find = (node) => {
+    if (fn) return;
+    if (ts.isFunctionDeclaration(node) && node.name?.text === "classifyUiSurface") fn = node;
+    else ts.forEachChild(node, find);
+  };
+  find(sf);
+  if (!fn?.body) return { ok: false, reason: "no classifyUiSurface body" };
+  const isGuard = (st) =>
+    ts.isIfStatement(st) &&
+    st.expression.getText(sf).replace(/\s+/g, " ") === 'rec.kind !== "connector"' &&
+    ((ts.isReturnStatement(st.thenStatement) && st.thenStatement.expression?.kind === ts.SyntaxKind.NullKeyword) ||
+      (ts.isBlock(st.thenStatement) && st.thenStatement.statements.length === 1 && ts.isReturnStatement(st.thenStatement.statements[0]) && st.thenStatement.statements[0].expression?.kind === ts.SyntaxKind.NullKeyword));
+  const guard = fn.body.statements.find(isGuard);
+  if (!guard) return { ok: false, reason: "no connector guard in classifyUiSurface" };
+  let firstRead = null;
+  const scan = (node) => {
+    if ((ts.isIdentifier(node) || ts.isStringLiteral(node)) && PAGE_FLAGS.includes(node.text)) {
+      if (firstRead === null || node.getStart(sf) < firstRead) firstRead = node.getStart(sf);
+    }
+    ts.forEachChild(node, scan);
+  };
+  scan(fn.body);
+  if (firstRead !== null && firstRead < guard.getEnd()) return { ok: false, reason: "a page flag is read before the connector guard" };
+  return { ok: true };
+}
+
 describe("the paths against the generator", () => {
   /** The `entryFlags` function of the generator's source, as text. */
   function entryFlagsBody(m) {
@@ -214,11 +258,23 @@ describe("the paths against the generator", () => {
     for (const flag of ["hasSetupPage", "hasSettingsPage", "hasSkillsSettingsPage"]) {
       expect(source.includes(`.filter((r) => r.kind === "connector" && r.${flag})`), `the loader map of ${flag} no longer filters to connectors`).toBe(true);
     }
-    // The classifier returns null for every other kind before it reads a flag.
-    const cls = source.slice(source.indexOf("export function classifyUiSurface("));
-    const guard = cls.indexOf('if (rec.kind !== "connector") return null;');
-    expect(guard, "classifyUiSurface no longer returns null for another kind").toBeGreaterThan(0);
-    expect(guard).toBeLessThan(cls.indexOf("flags.hasSetupPage"));
+    // The classifier returns null for every other kind before it reads any page flag.
+    expect(classifierGuardsFirst(source)).toEqual({ ok: true });
+  });
+
+  it("the classifier reading is bounded to classifyUiSurface and fails when any page flag is read before the connector guard", async () => {
+    const m = await gate();
+    const { source } = entryFlagsBody(m);
+    const guardLine = 'if (rec.kind !== "connector") return null;';
+    expect(source.includes(guardLine)).toBe(true);
+    // In-memory copies of the source, never written to disk.
+    for (const read of ['if (flags.hasSettingsPage) return "bundled-react";', 'if (flags.hasSkillsSettingsPage) return "bundled-react";', 'if (flags["hasSetupPage"]) return "bundled-react";', "const { hasSettingsPage } = flags;"]) {
+      const mutated = source.replace(guardLine, `${read}\n  ${guardLine}`);
+      expect(classifierGuardsFirst(mutated).ok, read).toBe(false);
+    }
+    // A missing guard fails; a read of a page flag outside the classifier does not matter.
+    expect(classifierGuardsFirst(source.replace(guardLine, "")).ok).toBe(false);
+    expect(classifierGuardsFirst(`function before(flags) { return flags.hasSettingsPage; }\n${source}`)).toEqual({ ok: true });
   });
 });
 
@@ -256,7 +312,7 @@ describe("the gate over a fixture tree", () => {
   );
 
   it(
-    "reads the pinned commit only; a link at the path counts; a gone item is stale; the list only shrinks and keeps its reasons",
+    "reads the pinned commit only; a symlink at the path is not read; a gone item is stale; the list only shrinks and keeps its reasons",
     async () => {
       const m = await gate();
       expect(m.main, "the gate has no main").toBeTypeOf("function");
@@ -281,18 +337,20 @@ describe("the gate over a fixture tree", () => {
       expect(refused.status, refused.out).toBe(1);
       expect(refused.out).toMatch(/REFUSING --write-baseline — the list only shrinks:\n {2}\+ @example-org\/post-workflow: src\/settings-page\.tsx\n/);
 
-      // A link at the path is an entry at that path: it counts.
+      // A symlink at the exact path, dangling or not, is not read by this stage: no item, no error.
       rmSync(join(workflow, "src/settings-page.tsx"));
       mkdirSync(join(workflow, "src"), { recursive: true });
-      symlinkSync("../page.tsx", join(workflow, "src/setup-page.tsx"));
+      writeFile(join(workflow, "page.tsx"), PAGE);
+      symlinkSync("../no-such-page.tsx", join(workflow, "src/setup-page.tsx"));
+      symlinkSync("../page.tsx", join(workflow, "src/settings-page.tsx"));
       repin(root, "post-workflow", WORKFLOW);
       const linked = run(m, root);
-      expect(linked.status, linked.out).toBe(1);
-      expect(linked.out).toContain("  + @example-org/post-workflow: src/setup-page.tsx\n");
-      expect(linked.out).not.toContain("post-workflow: src/settings-page.tsx");
+      expect(linked.status, linked.out).toBe(0);
+      expect(linked.out).not.toMatch(/post-workflow|SCANNER ERROR/);
 
       // A recorded item that is gone is stale; --write-baseline shrinks the list and keeps the remaining entries' reasons.
       rmSync(join(workflow, "src/setup-page.tsx"));
+      rmSync(join(workflow, "src/settings-page.tsx"));
       repin(root, "post-workflow", WORKFLOW);
       rmSync(join(packDir(root, "read-agent"), "src/setup-page.tsx"));
       repin(root, "read-agent", AGENT);

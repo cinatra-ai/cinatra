@@ -35,9 +35,14 @@
 //   - The position: the pack's tree at the pinned commit, at the EXACT paths
 //     of SETUP_PAGE_FILES (the generator's own list; a test fails when the
 //     generator's source no longer names each of them).
-//   - The item: `<path>` when the tree has an entry at that path (a file, a
-//     link or a gitlink) or a directory of that name: the generator tests
-//     presence with `existsSync`, which takes each of them.
+//   - The item: `<path>` when the tree has a regular file (a blob, git mode
+//     100644 or 100755) at that exact path, or a directory of that name (an
+//     entry under `<path>/`): the generator tests presence with `existsSync`,
+//     which is true for both.
+//   - Not read by this stage (no item, no error): a symlink (git mode 120000)
+//     or a gitlink (160000) at that exact path. `existsSync` follows a link,
+//     so whether the product takes it depends on the link's target; resolving
+//     a target inside a pinned tree is a later stage.
 //
 // NOT READ HERE (stated, with the reason):
 //   - Other file names or places (`src/pages/<x>-settings-page.tsx`, a test
@@ -48,6 +53,8 @@
 //     package.json (EXTENSION_PACKAGE_EXPORT_CONTRACTS in
 //     packages/sdk-extensions/src/register.ts): the loader maps name them only
 //     for a connector with the file; next stage.
+//   - A symlink or a gitlink at one of the exact paths (see above): next
+//     stage, with the resolution of a link target inside the pinned tree.
 //   - `cinatra.uiSurface`: rule 8 (extension-setup-surface-gate.mjs).
 //   - `cinatra.configSchema`: read by the product for every kind; next stage
 //     of rule 8.
@@ -130,16 +137,21 @@ export function parseList(text) {
   return out;
 }
 
+/** The git modes of a regular file (blob) in a tree listing. */
+export const REGULAR_FILE_MODES = Object.freeze(["100644", "100755"]);
+
 /**
  * The setup page file items of a pack of manifest kind `kind` whose pinned
- * tree lists `entries` (`packFiles`' `{ rel }`): `[]` for a connector pack;
- * else each path of SETUP_PAGE_FILES that the tree has as an entry or as a
- * directory, in the list's order.
+ * tree lists `entries` (`packFiles`' `{ rel, mode }`): `[]` for a connector
+ * pack; else each path of SETUP_PAGE_FILES that the tree has as a regular
+ * file at that exact path or as a directory of that name, in the list's
+ * order. A symlink or a gitlink at the exact path is not read by this stage.
  */
 export function setupPageFileItems(kind, entries) {
   if (kind === CONNECTOR_KIND) return [];
-  const rels = entries.map((e) => e.rel);
-  return SETUP_PAGE_FILES.filter((path) => rels.some((rel) => rel === path || rel.startsWith(`${path}/`)));
+  return SETUP_PAGE_FILES.filter((path) =>
+    entries.some((e) => (e.rel === path && REGULAR_FILE_MODES.includes(e.mode)) || e.rel.startsWith(`${path}/`)),
+  );
 }
 
 /** The live items over the pinned packages: `{ items: { <package>: { count, items } }, packCount }`. Throws ScannerError. */
