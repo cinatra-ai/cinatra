@@ -69,6 +69,20 @@ describe("reading hosts with the TypeScript parser", () => {
     expect(hostsInText("https://<host>/x https://{tenant}.f.net")).toEqual([]);
   });
 
+  it("RED: reads a URL with a mixed-case scheme (fetch accepts it)", () => {
+    expect(hostsInText('x HTTPS://Mixed.Net/a Wss://Two.net/ hTTp://Three.net')).toEqual(["mixed.net", "two.net", "three.net"]);
+    expect(hostsInSource("f.ts", 'const u = "HTTPS://Outside.Net/v1";').map((h) => h.host)).toEqual(["outside.net"]);
+  });
+
+  it("RED: reads a host whose label is not ASCII, in the form the URL parser gives", () => {
+    expect(hostsInText("https://bücher.example/x")).toEqual(["xn--bcher-kva.example"]);
+    expect(hostsInText("https://ünï.net/x https://a.ünï.net/")).toEqual(["xn--n-nga1b.net", "a.xn--n-nga1b.net"]);
+  });
+
+  it("keeps the lower-cased text host for a candidate the URL parser rejects", () => {
+    expect(hostsInText("https://Odd.Net:99999/x")).toEqual(["odd.net"]);
+  });
+
   it("reads string literals, templates, JSX attributes and JSX text, and not comments or regular expressions", () => {
     const text = [
       'const a = "https://a.net/1";',
@@ -130,6 +144,14 @@ describe("host rule", () => {
     expect(allowEntryFor({ "code.net/our-org": "own" }, "code.net", "/our-org")).toBe("code.net/our-org");
     expect(allowEntryFor({ "code.net/our-org": "own" }, "code.net", "/our-organisation")).toBe(null);
     expect(allowEntryFor({ "code.net/our-org": "own" }, "code.net", "/owner/repo")).toBe(null);
+    // RED: the path the URL parser returns is compared, so `..` and `%2e%2e` cannot leave the prefix
+    expect(allowEntryFor({ "code.net/our-org": "own" }, "code.net", "/our-org/../outside")).toBe(null);
+    expect(allowEntryFor({ "code.net/our-org": "own" }, "code.net", "/our-org/%2e%2e/outside")).toBe(null);
+    expect(allowEntryFor({ "code.net/our-org": "own" }, "code.net", "/our-org/./repo")).toBe("code.net/our-org");
+    expect(allowEntryFor({ "code.net/our-org": "own" }, "code.net", "/other/../our-org/repo")).toBe("code.net/our-org");
+    // a prefix ends at a path-segment border: a longer segment that starts with it does not match
+    expect(allowEntryFor({ "code.net/our-org": "own" }, "code.net", "/our-org-evil/x")).toBe(null);
+    expect(allowEntryFor({ "code.net/our-org": "own" }, "code.net", "/our-org.evil")).toBe(null);
     const root = coreTree({
       src: { "src/a.ts": 'const a = "https://code.net/our-org/x"; const b = "https://code.net/owner/repo";' },
       allowHosts: { "code.net/our-org": "own" },

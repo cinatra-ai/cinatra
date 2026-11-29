@@ -43,13 +43,18 @@ once. Each record names the issue that removes it. The record can only shrink.
   - every literal span of a template with substitutions (head, middle and tail);
   - JSX text between tags.
 
-  In that text, the check reads every `http://`, `https://`, `ws://` or `wss://` URL. It
-  takes the host and the path. The host is put in lower case, and the user part, the port
-  and a trailing dot are removed.
+  In that text, the check reads every `http://`, `https://`, `ws://` or `wss://` URL, with
+  the scheme in any letter case (`HTTPS://`). It parses the URL with the WHATWG `URL` and
+  takes the host the parser gives (lower case; an internationalised name in its ASCII
+  form), without the user part, the port and a trailing dot. It also takes the path. A
+  candidate that the parser rejects (for example a port above 65535) is still read: its
+  host is the text host in lower case.
 - **Judgment.**
   - A URL is allowed when its host is an allow-list key. It is also allowed when host plus
-    path is a path-prefix key, or starts with that key followed by `/`. The comparison is in
-    lower case.
+    path is a path-prefix key, or starts with that key followed by `/`, so the prefix ends
+    at a path-segment border. The comparison is in lower case, on the path that the `URL`
+    parser returns: `.`, `..` and `%2e` segments are resolved first, so
+    `code.example/our-org/../other` is outside the prefix `code.example/our-org`.
   - A host that is not allowed and not recorded for its file fails.
   - A recorded host fails when its count in that file differs from the record. If the count
     went down, write the lower count. If the host is gone, remove its entry.

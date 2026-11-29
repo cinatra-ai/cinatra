@@ -37,10 +37,15 @@
 //     attribute strings included), every template literal without a substitution, every
 //     literal span of a template with substitutions (head, middle, tail), and JSX text
 //     between tags. In that text every `http://`, `https://`, `ws://` or `wss://` URL is
-//     read and its host taken (lower case, user part and port removed, a trailing dot
-//     removed) together with its path.
+//     read (the scheme in any letter case) and parsed with the WHATWG `URL`; its host is
+//     taken as the parser gives it (lower case, an internationalised name in its ASCII
+//     form, user part and port removed, a trailing dot removed) together with its path.
+//     A candidate the parser rejects (a port above 65535) is still read, with its host as
+//     written in the text, lower-cased.
 //   - A URL is allowed when its host is an allow-list key, or when host + path starts with
-//     a path-prefix key (`key` itself or `key/...`, compared in lower case).
+//     a path-prefix key (`key` itself or `key/...`, compared in lower case). The path is
+//     the one the `URL` parser returns (`.`, `..` and `%2e` segments resolved), and the
+//     prefix ends at a path-segment border (`/our-org-x` is not under `our-org`).
 //   - A host that is neither allowed nor recorded for that file fails. A recorded host whose
 //     count in its file differs from the record fails (a lower count is written down; a
 //     recorded entry that is gone is removed). An allow-list key that no URL uses fails.
@@ -100,11 +105,13 @@ export const GATE_REL = "scripts/audit/core-outside-system-gate.mjs";
 /** The URL schemes whose host is read. */
 export const URL_SCHEMES = ["http", "https", "ws", "wss"];
 
-// scheme://[user[:pass]@]host[:port][/path] — the host is the run of host
-// characters (or a bracketed IPv6 address) after the authority's optional user
-// part; the path runs to the first space, quote, `?` or `#`.
+// scheme://[user[:pass]@]host[:port][/path] — found without regard to case, as
+// `fetch` accepts `HTTPS://`. The host is the run of host characters (letters and
+// digits of any script, so an internationalised label too; or a bracketed IPv6
+// address) after the authority's optional user part; the path runs to the first
+// space, quote, `?` or `#`. The candidate is then parsed with the WHATWG `URL`.
 const URL_RE =
-  /\b(?:https?|wss?):\/\/(?:[^\s/?#@"'`<>]*@)?(?<host>\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]*)(?<port>:[0-9]*)?(?<path>\/[^\s?#"'`<>]*)?/g;
+  /\b(?:https?|wss?):\/\/(?:[^\s/?#@"'`<>]*@)?(?<host>\[[0-9A-Fa-f:.]+\]|[\p{L}\p{N}\p{M}.-]*)(?<port>:[0-9]*)?(?<path>\/[^\s?#"'`<>]*)?/giu;
 
 const rel = (repoRoot, abs) => relative(repoRoot, abs).split(sep).join("/");
 
@@ -134,8 +141,11 @@ function scriptKindOf(file) {
 }
 
 /**
- * The URLs in one literal text: `{ host, path }[]` (host lower case without user
- * part, port and trailing dot; path as written, `""` when there is none).
+ * The URLs in one literal text: `{ host, path }[]` (host as the WHATWG `URL`
+ * parser gives it: lower case, an internationalised name in its ASCII form,
+ * without user part, port and trailing dot; path as written, `""` when there is
+ * none). A candidate the parser rejects (for example a port above 65535) keeps
+ * its host as written in the text, lower-cased: it is still read, never skipped.
  * `endsAtSubstitution`: the text is followed by a `${` (a template head or
  * middle), so a host that reaches the end of the text is cut by the substitution
  * and is not read.
@@ -145,8 +155,16 @@ export function urlsInText(text, { endsAtSubstitution = false } = {}) {
   for (const m of text.matchAll(URL_RE)) {
     const { host: rawHost, port = "", path = "" } = m.groups;
     if (endsAtSubstitution && port === "" && path === "" && m.index + m[0].length === text.length) continue;
-    const host = rawHost.toLowerCase().replace(/\.+$/, "");
-    if (host === "" || host.startsWith("-") || host.startsWith(".")) continue;
+    if (rawHost === "" || rawHost.startsWith("-") || rawHost.startsWith(".")) continue;
+    let host = rawHost.toLowerCase();
+    try {
+      const url = new URL(m[0]);
+      if (URL_SCHEMES.includes(url.protocol.slice(0, -1)) && url.hostname !== "") host = url.hostname;
+    } catch {
+      // rejected by the URL parser: keep the host as written
+    }
+    host = host.replace(/\.+$/, "");
+    if (host === "") continue;
     out.push({ host, path });
   }
   return out;
@@ -281,11 +299,19 @@ export function dataProblems(allow, recorded) {
  * The allow-list key that admits one URL, or null. A key is a host
  * (`registry.example`) or a host with a path prefix (`code.example/our-org`):
  * a path key admits only a URL on that host whose path is the prefix or starts
- * with the prefix and a `/` (compared in lower case).
+ * with the prefix and a `/` (compared in lower case). The path compared is the
+ * one the `URL` parser returns (`.`, `..` and `%2e` segments resolved, as `fetch`
+ * resolves them), so `/our-org/../x` is outside the prefix `our-org`.
  */
 export function allowEntryFor(allowHosts, host, path) {
   if (Object.hasOwn(allowHosts, host)) return host;
-  const full = `${host}${path}`.toLowerCase();
+  let normalised = path;
+  try {
+    normalised = new URL(`http://h.invalid${path}`).pathname;
+  } catch {
+    // keep the path as written
+  }
+  const full = `${host}${normalised}`.toLowerCase();
   for (const key of Object.keys(allowHosts)) {
     if (!key.includes("/")) continue;
     if (full === key || full.startsWith(`${key}/`)) return key;
