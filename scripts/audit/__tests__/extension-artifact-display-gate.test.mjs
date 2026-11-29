@@ -150,10 +150,15 @@ describe("the rule", () => {
         /^form not read yet: pack\/package\.json: cinatra\.artifact of a pack of kind "connector" is not an object$/,
       );
     }
-    for (const artifact of [{}, { accepts: {} }, { objectTypes: [] }, { UI: UI }]) {
-      expect(() => m.artifactDisplayItems("agent", { cinatra: { artifact } }, "pack/package.json"), JSON.stringify(artifact)).toThrow(/^form not read yet: pack\/package\.json: cinatra\.artifact of a pack of kind "agent" declares no ui/);
-    }
     expect(() => m.artifactDisplayItems("skill", { cinatra: { artifact: [] } })).toThrow(m.ScannerError);
+  });
+
+  it("leaves a plain-object cinatra.artifact without ui to rule 10 (the artifact claim gate): no item, no scanner error", async () => {
+    const m = await gate();
+    expect(m.artifactDisplayItems, "the gate has no artifactDisplayItems").toBeTypeOf("function");
+    for (const artifact of [{}, { accepts: {} }, { objectTypes: [] }, { UI: UI }]) {
+      expect(m.artifactDisplayItems("agent", { cinatra: { artifact } }, "pack/package.json"), JSON.stringify(artifact)).toEqual([]);
+    }
   });
 
   it("names no package of today: no key of the real list appears in the gate's source", async () => {
@@ -226,10 +231,14 @@ describe("the gate over a fixture tree", () => {
       expect(refused.out).toMatch(/REFUSING --write-baseline — the list only shrinks:\n {2}\+ @example-org\/pick-skill: cinatra\.artifact\.ui\n/);
 
       // A form not read yet is a scanner error that names the package, never a pass; --report reads it too.
+      // A block without ui is rule 10's item (extension-artifact-claim-gate.mjs), not this gate's: no item, no error.
       remanifest(root, "pick-skill", { name: SKILL, cinatra: { kind: "skill", artifact: { objectTypes: [] } } });
+      const claim = run(m, root);
+      expect(claim.status, claim.out).toBe(0);
+      remanifest(root, "pick-skill", { name: SKILL, cinatra: { kind: "skill", artifact: ["not", "an", "object"] } });
       const notRead = run(m, root);
       expect(notRead.status, notRead.out).toBe(2);
-      expect(notRead.out).toMatch(/SCANNER ERROR — form not read yet: extensions\/example-org\/pick-skill\/package\.json at the pinned commit [0-9a-f]{40}: cinatra\.artifact of a pack of kind "skill" declares no ui/);
+      expect(notRead.out).toMatch(/SCANNER ERROR — form not read yet: extensions\/example-org\/pick-skill\/package\.json at the pinned commit [0-9a-f]{40}: cinatra\.artifact of a pack of kind "skill" is not an object/);
       expect(run(m, root, ["--report"]).status).toBe(2);
 
       // A recorded item that is gone is stale; --write-baseline shrinks the list.

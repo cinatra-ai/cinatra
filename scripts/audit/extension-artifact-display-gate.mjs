@@ -34,10 +34,11 @@
 //   - The item: `cinatra.artifact.ui`, when that block is a plain object that
 //     carries the key `ui`, whatever its value (a malformed block is no good
 //     declaration either, so it counts).
+//   - Not this rule's item: a plain object WITHOUT `ui`. That is an artifact
+//     type claim outside an artifact package, rule 10's item `cinatra.artifact`
+//     (extension-artifact-claim-gate.mjs), counted there and not here.
 //   - Form not read yet (a scanner error, never a pass): a `cinatra.artifact`
-//     of another kind's pack that is not a plain object, or a plain object
-//     without `ui` (an artifact type claim outside an artifact package is not
-//     judged by this stage, and is not let through in silence).
+//     of another kind's pack that is not a plain object.
 //
 // NOT READ HERE (stated, with the reason):
 //   - `cinatra.views`: a top-level CROSS-KIND field by its contract
@@ -109,18 +110,18 @@ const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArr
 
 /**
  * The artifact display items of a pack of manifest kind `kind`: `[]` for an
- * artifact pack and for an absent or `null` `cinatra.artifact`;
- * `["cinatra.artifact.ui"]` for a plain-object block that carries `ui`. Any
- * other form is a scanner error "form not read yet" naming `label`.
+ * artifact pack, for an absent or `null` `cinatra.artifact`, and for a
+ * plain-object block without `ui` (rule 10's item, extension-artifact-claim-gate.mjs);
+ * `["cinatra.artifact.ui"]` for a plain-object block that carries `ui`. A
+ * block that is not a plain object is a scanner error "form not read yet"
+ * naming `label`.
  */
 export function artifactDisplayItems(kind, packageJson, label = "package.json") {
   if (kind === ARTIFACT_KIND) return [];
   const block = packageJson?.cinatra?.artifact;
   if (block === undefined || block === null) return [];
   if (!isPlainObject(block)) throw new ScannerError(`form not read yet: ${label}: cinatra.artifact of a pack of kind ${JSON.stringify(kind)} is not an object`);
-  if (!Object.prototype.hasOwnProperty.call(block, "ui")) {
-    throw new ScannerError(`form not read yet: ${label}: cinatra.artifact of a pack of kind ${JSON.stringify(kind)} declares no ui (an artifact claim outside an artifact package is not read by this stage)`);
-  }
+  if (!Object.prototype.hasOwnProperty.call(block, "ui")) return [];
   return [DISPLAY_ITEM];
 }
 
