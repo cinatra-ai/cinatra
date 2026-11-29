@@ -51,7 +51,7 @@ because the namespace is spelled shorter than the package. And a pack the ledger
 names stays in the universe after it leaves a lock, so a recorded crossing cannot be
 silenced by unpinning the pack it names.
 
-### `pack-slug-in-core`, `pack-slug-in-core-template-span`, `pack-slug-in-core-regex` and `pack-slug-in-core-json` (cinatra#4531)
+### `pack-slug-in-core`, `pack-slug-in-core-template-span`, `pack-slug-in-core-regex`, `pack-slug-in-core-json` and `pack-slug-in-core-root-json` (cinatra#4531)
 
 A pack is also named by its unscoped name, its leaf: `@cinatra-ai/openai-connector` is
 `openai-connector`. Stage 1 of the rule reads the TypeScript and JavaScript source files of the
@@ -130,9 +130,22 @@ Stated limits: a number, a boolean, and the earlier copy of a key written twice 
 not read. The tree held no finding of this position when it landed, so the rule is seeded with no
 entry.
 
-Not read in this stage (next stages, tracked in the issue): stylesheets, YAML, JSON outside `src/`
-and `packages/` (imported or not), Markdown and
-other run-time text files; JSX element and attribute names; root configuration files; a leaf inside a sentence or joined to other characters (`"use <leaf> now"`,
+Stage 5 reads core's own JSON files at the repository root under its own rule id,
+`pack-slug-in-core-root-json`, with stage 4's reading and name filter: every `.json` file that is a
+direct child of the root, from the directory listing at run time, so a new root JSON file is read by
+default. Not read, by exact file name: `cinatra-required-extensions.lock.json` and
+`cinatra-dev-extensions.lock.json` (their job is to name packs) and `design-select.json` (the
+untracked plan the design selection job writes). Not read, by exact JSON Pointer: `package.json`'s
+`/cinatra/extensions`, `/cinatra/systemExtensions` and `/cinatra/devExtensions` (the declared pack
+lists) and `tsconfig.json`'s `/compilerOptions/paths` (written by
+`scripts/config/generate-build-config.mjs`); the rest of both files is read. A root `.json` file with
+comments, other than a tsconfig/jsconfig, does not parse and is a finding. It landed with twelve
+entries in `package.json`: eleven root dependency edges on artifact packs and the vendored
+skill-creator bundle's `matchWhen.agent_id`.
+
+Not read in this stage (next stages, tracked in the issue): stylesheets, YAML, JSON in root
+directories other than `src/` and `packages/` (`config/`, `scripts/`, `.github/` and the rest),
+Markdown and other run-time text files; JSX element and attribute names; a leaf inside a sentence or joined to other characters (`"use <leaf> now"`,
 `"<leaf>-v2"`, `"<leaf>.json"`) or to a substitution (`` `${x}<leaf>` ``). Not part of this rule yet: the
 role-suffix stem (`blog-content` of `blog-content-skill`) and a tool or table name under a pack's
 stem.
