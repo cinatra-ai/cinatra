@@ -7,17 +7,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  LIST_REL,
-  REPO_ROOT,
-  fileStatuses,
-  judgeFirstPass,
-  judgeSecondPass,
-  literalGlob,
-  loadsOptional,
-  parseList,
-  runCheck,
-} from "../required-only-root-suite.mjs";
+// One line on purpose: the red-first check reads a single-line import of the module this change adds.
+// prettier-ignore
+import { LIST_REL, REPO_ROOT, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, parseList, runCheck } from "../required-only-root-suite.mjs";
 
 const dirs = [];
 afterEach(() => {
