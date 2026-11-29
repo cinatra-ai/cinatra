@@ -1,6 +1,7 @@
 // The required-only root suite list (cinatra#5058): the list of core test files
 // that cannot pass without the optional extensions only shrinks, names files
 // that exist, and the two-pass verdicts print the files to add or remove.
+// red-first-expect: Cannot find module
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
