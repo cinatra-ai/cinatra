@@ -7,7 +7,7 @@
 // The cases below are not hypotheticals — each one is a shape observed on the
 // materialized tree at the pins this gate landed against, named in the test
 // title so a future reader can tell a real regression from a fixture edit.
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -2197,7 +2197,7 @@ const REPO_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);
 const REUSABLE = "cinatra-ai/cinatra/.github/workflows/extension-conformance-gate-reusable.yml";
-const LIST_FILE = "scripts/ci/connector-conformance-caller-baseline.json";
+const LIST_FILE = "scripts/ci/extension-conformance-caller-baseline.json";
 
 // A function of the gate by name: a gate that lacks it fails the assertion, not the call.
 const need = (name) => {
@@ -2211,7 +2211,7 @@ const workflowText = ({ on = ON_BOTH, uses = `${REUSABLE}@${SHA_A}`, withText = 
 
 const job = (uses, withObj) => ({ uses, ...(withObj === undefined ? {} : { with: withObj }) });
 
-describe("connector caller — the constants name the real reusable workflow and its real input", () => {
+describe("conformance caller — the constants name the real reusable workflow and its real input", () => {
   it("names the reusable workflow file of this repository, and the input it declares", () => {
     expect(typeof gate.CONFORMANCE_REUSABLE, "CONFORMANCE_REUSABLE is exported").toBe("string");
     expect(typeof gate.CONFORMANCE_INPUT, "CONFORMANCE_INPUT is exported").toBe("string");
@@ -2223,9 +2223,12 @@ describe("connector caller — the constants name the real reusable workflow and
     expect(inputs[gate.CONFORMANCE_INPUT].required).toBe(true);
   });
 
-  it("names main as the default branch and a list file that exists", () => {
-    expect(gate.CONNECTOR_DEFAULT_BRANCH).toBe("main");
-    expect(gate.CONNECTOR_CALLER_LIST_FILE).toBe(LIST_FILE);
+  it("names main as the default branch, the enforce input, and a list file that exists", () => {
+    expect(gate.CALLER_DEFAULT_BRANCH).toBe("main");
+    expect(gate.CONFORMANCE_CALLER_LIST_FILE).toBe(LIST_FILE);
+    const [, , ...file] = gate.CONFORMANCE_REUSABLE.split("/");
+    const inputs = parseYaml(fs.readFileSync(path.join(REPO_ROOT, file.join("/")), "utf8")).on.workflow_call.inputs;
+    expect(inputs[gate.CONFORMANCE_ENFORCE_INPUT].type).toBe("boolean");
     expect(fs.existsSync(path.join(REPO_ROOT, LIST_FILE))).toBe(true);
   });
 });
@@ -2552,327 +2555,5 @@ describe("readWorkflowFilesAtPin — the workflow files of a pack at its pinned 
   });
 });
 
-describe("scanConnectorCallers — the rule over the fleet", () => {
-  const pack = (slug, files, over = {}) => ({
-    id: `example-org/${slug}`,
-    slug,
-    kind: "connector",
-    sha: SHA_A,
-    workflowsAtPin: { ok: true, files: files.map(([p, text]) => ({ path: `.github/workflows/${p}`, text })) },
-    ...over,
-  });
-  const scan = (packages) => need("scanConnectorCallers")(packages);
-
-  it("takes a connector with the caller job as having it", () => {
-    const r = scan([pack("one-connector", [["gate.yml", workflowText()]])]);
-    expect(r).toEqual({ missing: [], unreadable: [] });
-  });
-
-  it("reports a connector with no workflow, or none that calls, as missing with its pin", () => {
-    const r = scan([
-      pack("none-connector", []),
-      pack("ci-only-connector", [["ci.yml", "name: ci\non: [push]\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n"]]),
-      pack("push-only-connector", [["gate.yml", workflowText({ on: "on: push\n" })]]),
-    ]);
-    expect(r.unreadable).toEqual([]);
-    expect(r.missing).toEqual([
-      { id: "example-org/ci-only-connector", sha: SHA_A },
-      { id: "example-org/none-connector", sha: SHA_A },
-      { id: "example-org/push-only-connector", sha: SHA_A },
-    ]);
-  });
-
-  it("finds the caller in any file of the folder", () => {
-    const r = scan([pack("two-connector", [["a.yml", "name: a\non: [push]\njobs: {}\n"], ["z.yaml", workflowText()]])]);
-    expect(r).toEqual({ missing: [], unreadable: [] });
-  });
-
-  it("does not read a pack of another kind", () => {
-    const r = scan(["agent", "skill", "artifact", "workflow", null].map((kind, i) => pack(`other-${i}`, [], { kind })));
-    expect(r).toEqual({ missing: [], unreadable: [] });
-  });
-
-  it("makes a connector whose workflows were not read unreadable, with the reason", () => {
-    const r = scan([
-      pack("a-connector", [], { workflowsAtPin: { ok: false, reason: "its workflow folder cannot be listed" } }),
-      pack("b-connector", [], { workflowsAtPin: undefined }),
-      pack("c-connector", [], { sha: null, workflowsAtPin: { ok: false, reason: "the pinned commit is unknown" } }),
-    ]);
-    expect(r.missing).toEqual([]);
-    expect(r.unreadable.map((u) => [u.id, u.reason])).toEqual([
-      ["example-org/a-connector", "its workflow folder cannot be listed"],
-      ["example-org/b-connector", "its workflow files were not read"],
-      ["example-org/c-connector", "the pinned commit is unknown"],
-    ]);
-  });
-
-  it("makes a connector unreadable when a file does not parse, is not a mapping, or repeats a key", () => {
-    const r = scan([
-      pack("bad-connector", [["x.yml", "jobs: [unclosed\n"]]),
-      pack("list-connector", [["x.yml", "- a\n- b\n"]]),
-      pack("empty-connector", [["x.yml", "# nothing\n"]]),
-      pack("dup-connector", [["x.yml", "on: push\non: pull_request\n"]]),
-    ]);
-    expect(r.missing).toEqual([]);
-    expect(r.unreadable.map((u) => u.id)).toEqual(["example-org/bad-connector", "example-org/dup-connector", "example-org/empty-connector", "example-org/list-connector"]);
-    expect(r.unreadable.find((u) => u.id.endsWith("bad-connector")).reason).toMatch(/^\.github\/workflows\/x\.yml does not parse as YAML/);
-    expect(r.unreadable.find((u) => u.id.endsWith("list-connector")).reason).toMatch(/top level is not a mapping/);
-  });
-
-  it("makes a connector unreadable when one file is broken even though another holds the caller", () => {
-    const r = scan([pack("mixed-connector", [["a.yml", workflowText()], ["b.yml", "jobs: [unclosed\n"]])]);
-    expect(r.missing).toEqual([]);
-    expect(r.unreadable.map((u) => u.id)).toEqual(["example-org/mixed-connector"]);
-  });
-});
-
-describe("judgeConnectorCallers — the rule against the recorded list", () => {
-  const withCaller = { ok: true, files: [{ path: ".github/workflows/gate.yml", text: workflowText() }] };
-  const without = { ok: true, files: [] };
-  const c = (slug, workflowsAtPin) => ({ id: `example-org/${slug}`, slug, kind: "connector", sha: SHA_B, workflowsAtPin });
-  const judgeIt = (packages, recorded) => need("judgeConnectorCallers")({ packages, recorded });
-
-  it("fails a connector without the caller that is not recorded, naming it, its pin and what it needs", () => {
-    const r = judgeIt([c("new-connector", without)], []);
-    expect(r.findings).toHaveLength(1);
-    expect(r.findings[0].kind).toBe("connector-caller-missing");
-    expect(r.findings[0].slug).toBe("example-org/new-connector");
-    expect(r.findings[0].message).toContain("example-org/new-connector");
-    expect(r.findings[0].message).toContain("bbbbbbbbbbbb");
-    expect(r.findings[0].message).toContain(`${REUSABLE}@<full 40-character commit>`);
-    expect(r.findings[0].message).toContain("ref:");
-    expect(r.notices).toEqual([]);
-  });
-
-  it("lets a recorded connector without the caller pass", () => {
-    const r = judgeIt([c("old-connector", without)], ["example-org/old-connector"]);
-    expect(r.findings).toEqual([]);
-    expect(r.notices).toEqual([]);
-  });
-
-  it("reports a recorded connector that now has the caller as stale, and does not fail on it", () => {
-    const r = judgeIt([c("fixed-connector", withCaller)], ["example-org/fixed-connector"]);
-    expect(r.findings).toEqual([]);
-    expect(r.notices).toHaveLength(1);
-    expect(r.notices[0].kind).toBe("stale-connector-caller-entry");
-    expect(r.notices[0].message).toContain("example-org/fixed-connector");
-  });
-
-  it("reports a recorded id that is no longer a pinned connector as stale", () => {
-    const r = judgeIt([c("other-connector", withCaller)], ["example-org/gone-connector"]);
-    expect(r.findings).toEqual([]);
-    expect(r.notices.map((n) => n.slug)).toEqual(["example-org/gone-connector"]);
-  });
-
-  it("fails an unreadable connector even when it is recorded, and does not call its row stale", () => {
-    const r = judgeIt([c("bad-connector", { ok: false, reason: "boom" })], ["example-org/bad-connector"]);
-    expect(r.findings).toHaveLength(1);
-    expect(r.findings[0].kind).toBe("connector-caller-unreadable");
-    expect(r.findings[0].message).toContain("example-org/bad-connector");
-    expect(r.findings[0].message).toContain("boom");
-    expect(r.notices).toEqual([]);
-  });
-
-  it("judges each connector alone, in any order", () => {
-    const fleet = [c("a-connector", withCaller), c("b-connector", without), c("c-connector", without), c("d-connector", { ok: false, reason: "x" })];
-    const r = judgeIt(fleet, ["example-org/b-connector"]);
-    expect(r.findings.map((f) => `${f.kind} ${f.slug}`).sort()).toEqual([
-      "connector-caller-missing example-org/c-connector",
-      "connector-caller-unreadable example-org/d-connector",
-    ]);
-    const again = judgeIt([...fleet].reverse(), ["example-org/b-connector"]);
-    expect(again.findings.map((f) => `${f.kind} ${f.slug}`).sort()).toEqual(r.findings.map((f) => `${f.kind} ${f.slug}`).sort());
-  });
-});
-
-describe("parseConnectorCallerList and the recorded list", () => {
-  it("reads the form { note, connectors: [ids] } and refuses what is not that", () => {
-    const parse = need("parseConnectorCallerList");
-    expect(parse(JSON.stringify({ note: "n", connectors: ["example-org/a-connector", "example-org/b-connector"] }))).toEqual(["example-org/a-connector", "example-org/b-connector"]);
-    expect(parse(JSON.stringify({ connectors: [] }))).toEqual([]);
-    for (const bad of ["[]", "null", "{}", '{"connectors":"x"}', '{"connectors":[1]}', '{"connectors":[""]}', '{"connectors":["a/b","a/b"]}', "not json"]) {
-      expect(() => parse(bad), bad).toThrow();
-    }
-  });
-
-  it("the committed list parses, is sorted, holds ids of the form scope/directory, and no pack is named by the gate's logic", () => {
-    const parse = need("parseConnectorCallerList");
-    const file = path.join(REPO_ROOT, LIST_FILE);
-    expect(fs.existsSync(file), `${LIST_FILE} exists`).toBe(true);
-    const ids = parse(fs.readFileSync(file, "utf8"));
-    expect(ids).toEqual([...ids].sort());
-    // The rule's own text: its paragraph in the header and its section. (The carve-out ledger of the
-    // suites names packs of today, and is not the rule.)
-    const text = fs.readFileSync(fileURLToPath(new URL("../extension-suite-gate.mjs", import.meta.url)), "utf8");
-    const between = (from, to) => text.slice(text.indexOf(from), text.indexOf(to, text.indexOf(from)));
-    const rule = between("// A SIXTH RULE", "// USAGE") + between("// The connector conformance caller (cinatra#3828", "// IO + CLI");
-    expect(rule.length).toBeGreaterThan(2000);
-    for (const id of ids) {
-      expect(id).toMatch(/^[^/]+\/[^/]+$/);
-      expect(rule, `the rule names ${id}`).not.toContain(id.split("/")[1]);
-    }
-  });
-});
-
-describe("checkConnectorCallerList — the recorded list against the base branch", () => {
-  const GATE_SRC = "scripts/ci/extension-suite-gate.mjs";
-  const listText = (ids) => `${JSON.stringify({ note: "n", connectors: ids })}\n`;
-  // The base is the committed state; the head is the working tree of the same repository.
-  const repoWith = ({ base, head, script = "// the gate\n" }) => {
-    const files = { [GATE_SRC]: script };
-    if (base) files[LIST_FILE] = listText(base);
-    const { dir } = makeRepo(files);
-    if (head === null) fs.rmSync(path.join(dir, LIST_FILE), { force: true });
-    else if (head) {
-      fs.mkdirSync(path.dirname(path.join(dir, LIST_FILE)), { recursive: true });
-      fs.writeFileSync(path.join(dir, LIST_FILE), typeof head === "string" ? head : listText(head));
-    }
-    return dir;
-  };
-  const check = (dir, env) => need("checkConnectorCallerList")({ repoRoot: dir, env: { EXTENSION_SUITE_GATE_BASE: "HEAD", ...env } });
-  const A = "example-org/a-connector";
-  const B = "example-org/b-connector";
-  const C = "example-org/c-connector";
-
-  it("passes a list that is the base's, and one that shrank", () => {
-    expect(check(repoWith({ base: [A, B], head: [A, B] })).ok).toBe(true);
-    const r = check(repoWith({ base: [A, B], head: [A] }));
-    expect(r.ok).toBe(true);
-    expect(r.recorded).toEqual([A]);
-  });
-
-  it("fails a list with a row the base does not have, naming the row", () => {
-    const r = check(repoWith({ base: [A], head: [A, C] }));
-    expect(r.ok).toBe(false);
-    expect(r.lines.join("\n")).toContain(C);
-    expect(r.lines.join("\n")).toMatch(/GREW/);
-  });
-
-  it("fails a list that swaps a row for another", () => {
-    expect(check(repoWith({ base: [A, B], head: [A, C] })).ok).toBe(false);
-  });
-
-  it("treats a base with neither the list nor the rule as the introducing change", () => {
-    const r = check(repoWith({ base: null, head: [A, B] }));
-    expect(r.ok).toBe(true);
-    expect(r.status).toBe("introducing");
-    expect(r.recorded).toEqual([A, B]);
-  });
-
-  it("fails closed when the base holds this rule but no list", () => {
-    const r = check(repoWith({ base: null, head: [A], script: "export const CONNECTOR_CALLER_LIST_FILE = 'x';\n" }));
-    expect(r.ok).toBe(false);
-  });
-
-  it("fails when the list in the checkout is missing or not a list, whatever the base holds", () => {
-    expect(check(repoWith({ base: [A], head: null })).ok).toBe(false);
-    expect(check(repoWith({ base: [A], head: "not json" })).ok).toBe(false);
-    expect(check(repoWith({ base: [A], head: '{"connectors":["a/b","a/b"]}' })).ok).toBe(false);
-    const missing = check(repoWith({ base: null, head: null }));
-    expect(missing.ok).toBe(false);
-    expect(missing.lines.join("\n")).toMatch(/missing or not readable/);
-  });
-
-  it("fails closed when the base named does not resolve, and says so", () => {
-    const r = check(repoWith({ base: [A], head: [A] }), { EXTENSION_SUITE_GATE_BASE: "no-such-ref" });
-    expect(r.ok).toBe(false);
-    expect(r.lines.join("\n")).toMatch(/did not resolve/);
-  });
-
-  it("passes without a comparison when no pull request and no base is named", () => {
-    const r = need("checkConnectorCallerList")({ repoRoot: repoWith({ base: [A], head: [A, B, C] }), env: {} });
-    expect(r.ok).toBe(true);
-    expect(r.lines.join("\n")).toMatch(/not compared with a base/);
-  });
-});
-
-describe("checkConnectorCallers — the rule as the gate runs it", () => {
-  const GATE_SRC = "scripts/ci/extension-suite-gate.mjs";
-  const gateRepo = (ids) => makeRepo({ [GATE_SRC]: "// the gate\n", [LIST_FILE]: `${JSON.stringify({ note: "n", connectors: ids })}\n` }).dir;
-  const conn = (slug) => ({ id: `example-org/${slug}`, slug, kind: "connector", sha: SHA_A, dir: `extensions/example-org/${slug}` });
-  const reads = (map) => ({ pkgDir, sha }) => {
-    expect(sha).toBe(SHA_A);
-    return map[path.basename(pkgDir)] ?? { ok: true, files: [] };
-  };
-  const run = (o) => need("checkConnectorCallers")({ env: {}, ...o });
-  const caller = { ok: true, files: [{ path: ".github/workflows/gate.yml", text: workflowText() }] };
-
-  it("reads nothing, not even the list, when the fleet holds no connector", () => {
-    const r = run({
-      packages: [{ id: "example-org/x-agent", slug: "x-agent", kind: "agent", sha: SHA_A, dir: "extensions/example-org/x-agent" }],
-      packRoot: "/nowhere",
-      gateRoot: "/nowhere",
-      read: () => {
-        throw new Error("must not read");
-      },
-    });
-    expect(r.findings).toEqual([]);
-    expect(r.connectors).toBe(0);
-  });
-
-  it("reads each connector at its pin under the pack root and judges it against the list", () => {
-    const r = run({
-      packages: [conn("a-connector"), conn("b-connector"), conn("c-connector")],
-      packRoot: "/root",
-      gateRoot: gateRepo(["example-org/a-connector"]),
-      read: reads({ "a-connector": { ok: true, files: [] }, "b-connector": caller, "c-connector": { ok: true, files: [] } }),
-    });
-    expect(r.connectors).toBe(3);
-    expect(r.missing.map((m) => m.id)).toEqual(["example-org/a-connector", "example-org/c-connector"]);
-    expect(r.findings.map((f) => f.slug)).toEqual(["example-org/c-connector"]);
-    expect(r.notices).toEqual([]);
-  });
-
-  it("fails on a list that grew against the base, besides judging the fleet", () => {
-    const dir = gateRepo(["example-org/a-connector"]);
-    fs.writeFileSync(path.join(dir, LIST_FILE), `${JSON.stringify({ note: "n", connectors: ["example-org/a-connector", "example-org/c-connector"] })}\n`);
-    const r = run({
-      packages: [conn("a-connector"), conn("c-connector")],
-      packRoot: "/root",
-      gateRoot: dir,
-      env: { EXTENSION_SUITE_GATE_BASE: "HEAD" },
-      read: reads({}),
-    });
-    expect(r.findings.map((f) => f.kind)).toEqual(["connector-caller-list"]);
-    expect(r.findings[0].message).toContain("example-org/c-connector");
-  });
-
-  it("fails when the list is missing, and still reports the fleet", () => {
-    const dir = makeRepo({ [GATE_SRC]: "// the gate\n" }).dir;
-    const r = run({ packages: [conn("a-connector")], packRoot: "/root", gateRoot: dir, read: reads({}) });
-    expect(r.findings.map((f) => f.kind).sort()).toEqual(["connector-caller-list", "connector-caller-missing"]);
-  });
-});
-
-describe("main — the connector caller rule in the gate process", () => {
-  // A pack that is no repository of its own: its pinned commit is unknown, so its workflows cannot be read.
-  const fixture = () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ext-suite-callers-main-"));
-    callerDirs.push(root);
-    const dir = path.join(root, "extensions", "example-org", "widget-connector");
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "@example-org/widget-connector", version: "0.0.0", cinatra: { kind: "connector" } }));
-    return root;
-  };
-  const gateProcess = (root, ...args) =>
-    spawnSync(process.execPath, [fileURLToPath(new URL("../extension-suite-gate.mjs", import.meta.url)), ...args], {
-      cwd: root,
-      encoding: "utf8",
-      env: { ...process.env, EXTENSION_SUITE_JOBS: "1", GITHUB_BASE_REF: "", GITHUB_EVENT_NAME: "push", EXTENSION_SUITE_GATE_BASE: "", FLOOR_BASE_FETCH: "0" },
-    });
-
-  it("--list prints the verdict as information and exits 0", () => {
-    const r = gateProcess(fixture(), "--list");
-    const out = `${r.stdout}${r.stderr}`;
-    expect(out).toMatch(/CONNECTOR CONFORMANCE CALLERS \(cinatra#3828\): 1 pinned connector\(s\), 0 without the caller job at their pin, 1 unreadable/);
-    expect(out).toMatch(/example-org\/widget-connector — UNREADABLE: the checkout's own repository identity could not be established/);
-    expect(r.status, out).toBe(0);
-  });
-
-  it("the judging run fails on an unreadable connector, naming the pack in an error line", () => {
-    const r = gateProcess(fixture());
-    const out = `${r.stdout}${r.stderr}`;
-    expect(out).toMatch(/::error title=extension-suite-gate::example-org\/widget-connector: the workflows of this connector at its pinned commit cannot be read/);
-    expect(r.status, out).toBe(1);
-  });
-});
+// The rule over the packs, its recorded list and its run in the gate process are tested in
+// extension-conformance-callers.test.mjs.
