@@ -159,7 +159,7 @@ export async function createArtifactFromTemplate(
     return {
       ok: false,
       reason: "invalid-extension",
-      message: `Not a valid artifact extension package name: "${extension}"`,
+      message: `Not a valid Cinatra artifact extension: "${extension}"`,
     };
   }
 
