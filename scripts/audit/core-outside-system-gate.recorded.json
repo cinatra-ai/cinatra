@@ -1,0 +1,196 @@
+{
+  "note": "The outside hosts and vendor SDKs on main when the check landed (cinatra#5059), each with the issue that removes it (an optional `note` says why an entry is here). This list only shrinks: a new entry or a raised count fails against the base branch. When the code goes, its entry goes (lower the count, or remove the entry).",
+  "hosts": [
+    {
+      "host": "api.anthropic.com",
+      "file": "packages/llm/src/tools/anthropic-custom-skills-client.ts",
+      "count": 1,
+      "issue": "cinatra#4525"
+    },
+    {
+      "host": "api.anthropic.com",
+      "file": "src/app/configuration/mcp/llm-access/test/route.ts",
+      "count": 1,
+      "issue": "cinatra#4525"
+    },
+    {
+      "host": "console.anthropic.com",
+      "file": "src/app/setup/model/anthropic-provider-step.tsx",
+      "count": 1,
+      "issue": "cinatra#4525"
+    },
+    {
+      "host": "platform.openai.com",
+      "file": "src/app/configuration/llm/apis-page.tsx",
+      "count": 1,
+      "issue": "cinatra#4525"
+    },
+    {
+      "host": "platform.openai.com",
+      "file": "src/app/setup/model/openai-provider-step.tsx",
+      "count": 1,
+      "issue": "cinatra#4525"
+    },
+    {
+      "host": "www.googleapis.com",
+      "file": "packages/google-oauth-connection/src/index.ts",
+      "count": 6,
+      "issue": "cinatra#4526"
+    },
+    {
+      "host": "ai.google.dev",
+      "file": "packages/metric-cost-api/src/pricing/index.ts",
+      "count": 1,
+      "issue": "cinatra#5066"
+    },
+    {
+      "host": "raw.githubusercontent.com",
+      "file": "packages/metric-cost-api/src/litellm-sync.ts",
+      "count": 1,
+      "issue": "cinatra#5066"
+    },
+    {
+      "host": "api.nango.dev",
+      "file": "src/app/setup/secrets/page.tsx",
+      "count": 1,
+      "issue": "cinatra#5067"
+    },
+    {
+      "host": "claude.ai",
+      "file": "packages/mcp-server/src/components/mcp-client-manager.tsx",
+      "count": 1,
+      "issue": "cinatra#5068"
+    },
+    {
+      "host": "github.com",
+      "file": "packages/agents/src/supplied-install-actions.ts",
+      "count": 2,
+      "issue": "cinatra#5069"
+    },
+    {
+      "host": "github.com",
+      "file": "packages/agents/src/upload-repository-link-form.tsx",
+      "count": 1,
+      "issue": "cinatra#5069"
+    },
+    {
+      "host": "github.com",
+      "file": "packages/skills/src/actions.ts",
+      "count": 2,
+      "issue": "cinatra#5069"
+    },
+    {
+      "host": "codeload.github.com",
+      "file": "packages/skills/src/github.ts",
+      "count": 1,
+      "issue": "cinatra#5069"
+    },
+    {
+      "host": "github.com",
+      "file": "packages/cli/src/dev-repo-sync.mjs",
+      "count": 1,
+      "issue": "cinatra#5070"
+    },
+    {
+      "host": "github.com",
+      "file": "src/app/configuration/page.tsx",
+      "count": 3,
+      "issue": "cinatra#5059",
+      "note": "a link to core's own repository; an allow-list entry scoped by a path is a later stage"
+    },
+    {
+      "host": "github.com",
+      "file": "src/app/configuration/webhooks/_components/webhooks-table.tsx",
+      "count": 1,
+      "issue": "cinatra#5059",
+      "note": "a link to core's own repository; an allow-list entry scoped by a path is a later stage"
+    },
+    {
+      "host": "github.com",
+      "file": "src/lib/instance-namespace/validator.ts",
+      "count": 1,
+      "issue": "cinatra#5059",
+      "note": "a link to core's own repository; an allow-list entry scoped by a path is a later stage"
+    },
+    {
+      "host": "codeload.github.com",
+      "file": "packages/cli/src/prod-extension-acquisition.mjs",
+      "count": 1,
+      "issue": "cinatra#5070"
+    },
+    {
+      "host": "pinterest.com",
+      "file": "src/lib/marketplace-detail-view.ts",
+      "count": 1,
+      "issue": "cinatra#5071"
+    },
+    {
+      "host": "t.me",
+      "file": "src/lib/marketplace-detail-view.ts",
+      "count": 1,
+      "issue": "cinatra#5071"
+    },
+    {
+      "host": "twitter.com",
+      "file": "src/lib/marketplace-detail-view.ts",
+      "count": 1,
+      "issue": "cinatra#5071"
+    },
+    {
+      "host": "www.facebook.com",
+      "file": "src/lib/marketplace-detail-view.ts",
+      "count": 1,
+      "issue": "cinatra#5071"
+    },
+    {
+      "host": "www.linkedin.com",
+      "file": "src/lib/marketplace-detail-view.ts",
+      "count": 1,
+      "issue": "cinatra#5071"
+    },
+    {
+      "host": "my-tunnel.example.ts.net",
+      "file": "packages/mcp-server/src/mcp-public-base-url-shape.mjs",
+      "count": 1,
+      "issue": "cinatra#5072"
+    },
+    {
+      "host": "my-tunnel.example.ts.net",
+      "file": "src/app/configuration/development/public-base-url-form.tsx",
+      "count": 2,
+      "issue": "cinatra#5072"
+    }
+  ],
+  "dependencies": [
+    {
+      "name": "@anthropic-ai/sdk",
+      "manifest": "packages/llm/package.json",
+      "issue": "cinatra#4525"
+    },
+    {
+      "name": "@google/genai",
+      "manifest": "packages/llm/package.json",
+      "issue": "cinatra#4525"
+    },
+    {
+      "name": "openai",
+      "manifest": "packages/llm/package.json",
+      "issue": "cinatra#4525"
+    },
+    {
+      "name": "@nangohq/node",
+      "manifest": "package.json",
+      "issue": "cinatra#5067"
+    },
+    {
+      "name": "@nangohq/frontend",
+      "manifest": "packages/sdk-ui/package.json",
+      "issue": "cinatra#5067"
+    },
+    {
+      "name": "octokit",
+      "manifest": "packages/skills/package.json",
+      "issue": "cinatra#5069"
+    }
+  ]
+}
