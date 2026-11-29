@@ -39,8 +39,8 @@ const times = { [FRESH]: HEAD_TIME - 5 * DAY, [STALE]: HEAD_TIME - 31 * DAY };
 const commitTime = (sha) => (sha in times ? { ok: true, time: times[sha] } : { ok: false, reason: `the commit ${sha.slice(0, 12)} is not in core's history` });
 
 const ON_BOTH = "on:\n  pull_request:\n  push:\n    branches: [main]\n";
-const callerText = ({ pin = FRESH, enforce = "true", ref } = {}) =>
-  `name: conformance\n${ON_BOTH}jobs:\n  conformance:\n    uses: ${REUSABLE}@${pin}\n    with:\n      ref: ${ref ?? pin}\n` +
+const callerText = ({ pin = FRESH, enforce = "true", ref, on = ON_BOTH } = {}) =>
+  `name: conformance\n${on}jobs:\n  conformance:\n    uses: ${REUSABLE}@${pin}\n    with:\n      ref: ${ref ?? pin}\n` +
   (enforce === null ? "" : `      enforce: ${enforce}\n`);
 const ciText = "name: ci\non: [push, pull_request]\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n";
 
@@ -108,6 +108,28 @@ describe("the caller rule over packs of every kind", () => {
   it("does not count a job whose ref differs from its pin as a caller", () => {
     const r = judgeIt([pack("gear-artifact", "artifact", [callerText({ ref: STALE })])]);
     expect(r.packs[0].gaps).toEqual(["no-caller"]);
+  });
+
+  it("does not count a caller whose trigger skips some pull requests or pushes: no-caller, with the filter named in the report", () => {
+    const cases = [
+      ["pull_request paths", "on:\n  pull_request:\n    paths: [src/**]\n  push:\n    branches: [main]\n", /pull_request trigger has a `paths` filter/],
+      ["push paths-ignore", "on:\n  pull_request:\n  push:\n    branches: [main]\n    paths-ignore: [docs/**]\n", /push trigger has a `paths-ignore` filter/],
+      ["pull_request types: [labeled]", "on:\n  pull_request:\n    types: [labeled]\n  push:\n    branches: [main]\n", /`types` list that leaves out opened, synchronize, reopened/],
+    ];
+    for (const [name, on, why] of cases) {
+      const r = judgeIt([pack("valve-agent", "agent", [callerText({ on })])]);
+      expect(r.packs[0].gaps, name).toEqual(["no-caller"]);
+      expect(r.packs[0].reason, name).toMatch(why);
+      expect(lines(r), name).toEqual(["caller-gap no-caller"]);
+    }
+  });
+
+  it("counts a caller whose pull_request types include the three defaults, and a caller with no reason when no caller job exists", () => {
+    const on = "on:\n  pull_request:\n    types: [opened, synchronize, reopened, labeled]\n  push:\n    branches: [main]\n";
+    expect(judgeIt([pack("pipe-agent", "agent", [callerText({ on })])]).findings).toEqual([]);
+    const none = judgeIt([pack("pipe-agent", "agent", [ciText])]);
+    expect(none.packs[0].gaps).toEqual(["no-caller"]);
+    expect(none.packs[0].reason).toBeUndefined();
   });
 
   it("takes the best caller when a pack has several", () => {

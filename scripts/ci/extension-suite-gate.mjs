@@ -95,7 +95,12 @@
 // `cinatra-ai/cinatra/.github/workflows/extension-conformance-gate-reusable.yml@<ref>`,
 // where `<ref>` is a full 40-character commit and the job's `with.ref` (the input that workflow
 // declares, `on.workflow_call.inputs.ref`) is that same commit, in a workflow that runs on
-// `pull_request` and on `push` to the default branch (`main`). The caller must also:
+// `pull_request` and on `push` to the default branch (`main`), for EVERY pull request and EVERY
+// push: the workflow's `pull_request` trigger has no `paths` and no `paths-ignore` filter and no
+// `types` list that leaves out one of the default types (`opened`, `synchronize`, `reopened`); its
+// `push` trigger has no `paths` and no `paths-ignore` filter. A workflow with such a filter is not a
+// caller (GitHub skips it for other pull requests and pushes): the pack is `no-caller`, and the run's
+// report says which filter. The caller must also:
 //   - set `with.enforce` to the boolean `true` (the YAML value `true`; a string, an expression, an
 //     absent key and `false` are "not-enforcing" — the reusable workflow's own default is not
 //     relied on);
@@ -117,8 +122,9 @@
 //     the pack's own repository AT THE PINNED COMMIT, read from the git objects, not the working
 //     tree, and parsed with the `yaml` package (never matched as text);
 //   - in each file: `on:` as a string, a list or a map (event names, and for `pull_request` and
-//     `push` the `branches` and `branches-ignore` filters, and for `push` a `tags`-only filter),
-//     and each job's `uses:`, `with.ref` and `with.enforce`;
+//     `push` the `branches`, `branches-ignore`, `paths` and `paths-ignore` filters, for
+//     `pull_request` the `types` list, and for `push` a `tags`-only filter), and each job's
+//     `uses:`, `with.ref` and `with.enforce`;
 //   - a branch filter is read by `matchesBranchFilter` of scripts/ci/merge-readiness.mjs (`*`,
 //     `**`, a leading `**/` that may match no directory, `?`, `+`, `[...]` with letters, digits
 //     and ranges `0-9`, `a-z`, `A-Z`, `\`, and `!` in `branches`); a class holding any other
@@ -141,8 +147,8 @@
 // of core until the pack advances its caller and core advances the pack's pin; the numbers cannot take it.
 // LIMIT: with counts, a pull request that fixes one pack and breaks another in the same change passes.
 // STATED LIMITS (the next stages, not findings of this rule): whether the caller's job is a
-// required check in the pack's repository; a job-level `if:`, `needs`, matrix or `types:`/`paths`
-// filter that stops the job in some runs; whether the pinned commit is on this repository's
+// required check in the pack's repository; a job-level `if:`, `needs` or matrix that stops the job in
+// some runs (the trigger-level `paths`, `paths-ignore` and `types` filters ARE read, see above); whether the pinned commit is on this repository's
 // default branch (any commit the remote serves by its id is dated); a workflow file outside the
 // top level of `.github/workflows/`.
 //
@@ -1153,11 +1159,45 @@ export function eventsOf(on) {
   return null;
 }
 
-/** Does the workflow's `on:` run on pull requests and on pushes to the default branch? */
+/** The activity types a `pull_request` trigger runs for when it names no `types` list (GitHub's defaults). */
+export const PULL_REQUEST_DEFAULT_TYPES = Object.freeze(["opened", "synchronize", "reopened"]);
+
+/**
+ * The trigger-level filters of `on:` that make a workflow skip some pull requests or pushes, as
+ * readable phrases (`[]` when none): `paths` and `paths-ignore` on `pull_request` and on `push`, and a
+ * `pull_request` `types` list that leaves out one of the default types (opened, synchronize,
+ * reopened). The branch filters are not among them (eventRunsOnBranch reads those). A key that is
+ * present counts, whatever its value; a `types` that is not a string or a list of strings counts too.
+ */
+export function triggerFilters(on) {
+  const events = eventsOf(on);
+  if (events === null) return [];
+  const found = [];
+  for (const event of ["pull_request", "push"]) {
+    const config = events.get(event);
+    if (!isMap(config)) continue;
+    for (const key of ["paths", "paths-ignore"]) {
+      if (Object.prototype.hasOwnProperty.call(config, key)) found.push(`its ${event} trigger has a \`${key}\` filter`);
+    }
+    if (event === "pull_request" && Object.prototype.hasOwnProperty.call(config, "types")) {
+      const raw = config.types;
+      const list = typeof raw === "string" ? [raw] : Array.isArray(raw) && raw.every((x) => typeof x === "string") ? raw : null;
+      const left = list === null ? PULL_REQUEST_DEFAULT_TYPES : PULL_REQUEST_DEFAULT_TYPES.filter((t) => !list.includes(t));
+      if (left.length > 0) found.push(`its pull_request trigger has a \`types\` list that leaves out ${left.join(", ")}`);
+    }
+  }
+  return found;
+}
+
+/**
+ * Does the workflow's `on:` run for EVERY pull request and EVERY push to the default branch? Both
+ * events are named, the branch filters cover main (eventRunsOnBranch), and no trigger-level filter
+ * skips a run (triggerFilters).
+ */
 export function runsOnPullRequestsAndDefaultPushes(on) {
   const events = eventsOf(on);
   if (events === null) return false;
-  return ["pull_request", "push"].every((e) => events.has(e) && eventRunsOnBranch(e, events.get(e)));
+  return ["pull_request", "push"].every((e) => events.has(e) && eventRunsOnBranch(e, events.get(e))) && triggerFilters(on).length === 0;
 }
 
 /**
@@ -1290,6 +1330,7 @@ export function scanConformanceCallers(packages, { headTime, commitTime }) {
     }
     let broken = null;
     const jobs = [];
+    let filtered = null;
     for (const f of read.files) {
       let doc;
       try {
@@ -1302,14 +1343,20 @@ export function scanConformanceCallers(packages, { headTime, commitTime }) {
         broken = `${f.path} is not a workflow: its top level is not a mapping`;
         break;
       }
-      for (const id of conformanceCallerJobs(doc)) jobs.push(doc.jobs[id]);
+      const callers = conformanceCallerJobs(doc);
+      for (const id of callers) jobs.push(doc.jobs[id]);
+      // a job of the form that sits in a workflow a trigger filter keeps from running for every run
+      if (callers.length === 0 && filtered === null && isMap(doc.jobs) && Object.values(doc.jobs).some(callsConformanceGate)) {
+        const why = triggerFilters(doc.on);
+        if (why.length > 0) filtered = `a workflow calls it, but ${why.join(" and ")}, so it is skipped for some pull requests or pushes`;
+      }
     }
     if (broken !== null) {
       unreadable.push({ ...base, reason: broken });
       continue;
     }
     if (jobs.length === 0) {
-      packs.push({ ...base, gaps: ["no-caller"], pin: null, ageDays: null });
+      packs.push({ ...base, gaps: ["no-caller"], pin: null, ageDays: null, ...(filtered === null ? {} : { reason: filtered }) });
       continue;
     }
     const judged = jobs.map((j) => callerGaps(j, { headTime, commitTime }));
@@ -2246,7 +2293,7 @@ function printConformanceCallers(c) {
   for (const [kind, row] of Object.entries(c.counts)) console.log(`  ${kind.padEnd(14)}${cols.map((h) => String(row[h]).padStart(14)).join("")}`);
   for (const p of c.packs) {
     if (p.gaps.length === 0) continue;
-    console.log(`  - ${p.id} [${p.kind ?? "no kind"}] @ ${String(p.sha).slice(0, 12)} — ${p.gaps.join(", ")}`);
+    console.log(`  - ${p.id} [${p.kind ?? "no kind"}] @ ${String(p.sha).slice(0, 12)} — ${p.gaps.join(", ")}${p.reason ? ` (${p.reason})` : ""}`);
   }
   for (const u of c.unreadable) console.log(`  - ${u.id} — UNREADABLE: ${u.reason}`);
 }

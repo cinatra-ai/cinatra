@@ -2314,7 +2314,7 @@ describe("runsOnPullRequestsAndDefaultPushes — `on:` as a string, a list or a 
     expect(runs({ pull_request: null, push: { branches: ["main"] } })).toBe(true);
     expect(runs({ pull_request: null, push: null })).toBe(true);
     expect(runs({ pull_request: {}, push: {} })).toBe(true);
-    expect(runs({ pull_request: { types: ["opened"] }, push: { paths: ["src/**"] } })).toBe(true);
+    expect(runs({ pull_request: { types: ["opened", "synchronize", "reopened"] }, push: { branches: ["main"] } })).toBe(true);
     expect(runs({ pull_request: { branches: ["main"] }, push: { branches: "main" } })).toBe(true);
     expect(runs({ pull_request: null, push: { branches: ["**"] } })).toBe(true);
     expect(runs({ pull_request: null, push: { branches: ["*"] } })).toBe(true);
@@ -2322,6 +2322,23 @@ describe("runsOnPullRequestsAndDefaultPushes — `on:` as a string, a list or a 
     expect(runs({ pull_request: null, push: { branches: ["release/*", "main"] } })).toBe(true);
     expect(runs({ pull_request: null, push: { "branches-ignore": ["develop", "release/**"] } })).toBe(true);
     expect(runs({ pull_request: null, push: { branches: ["main"], tags: ["v*"] } })).toBe(true);
+  });
+
+  it("a trigger-level filter makes the workflow skip some pull requests or pushes, so it does not run for every one", () => {
+    expect(runs({ pull_request: { paths: ["src/**"] }, push: null })).toBe(false);
+    expect(runs({ pull_request: { "paths-ignore": ["docs/**"] }, push: null })).toBe(false);
+    expect(runs({ pull_request: null, push: { paths: ["src/**"] } })).toBe(false);
+    expect(runs({ pull_request: null, push: { branches: ["main"], "paths-ignore": ["docs/**"] } })).toBe(false);
+    expect(runs({ pull_request: { types: ["labeled"] }, push: null })).toBe(false);
+    expect(runs({ pull_request: { types: ["opened"] }, push: null })).toBe(false);
+    expect(runs({ pull_request: { types: ["opened", "synchronize"] }, push: null })).toBe(false);
+    expect(runs({ pull_request: { types: "opened" }, push: null })).toBe(false);
+    expect(runs({ pull_request: { types: 5 }, push: null })).toBe(false);
+    // the three default types, with others added, still run for every pull request
+    expect(runs({ pull_request: { types: ["opened", "synchronize", "reopened"] }, push: null })).toBe(true);
+    expect(runs({ pull_request: { types: ["labeled", "reopened", "opened", "synchronize"] }, push: null })).toBe(true);
+    // a branch filter alone is not a trigger-level filter of this kind
+    expect(runs({ pull_request: { branches: ["main"] }, push: { branches: ["main"] } })).toBe(true);
   });
 
   it("map form: a missing event, another event in its place, or an empty map", () => {
