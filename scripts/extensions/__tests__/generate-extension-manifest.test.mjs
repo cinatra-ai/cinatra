@@ -64,6 +64,9 @@ describe("the zero-tolerance flip (#36) fail-closed --check + the shared generat
       // HITL field-renderer modules. Empty until a claimant declares
       // cinatra.fieldRenderers[].component.
       "src/lib/generated/field-renderer-components.ts",
+      // Declared LLM-provider blocks (cinatra#5115): each connector's own
+      // cinatra.llmProvider block, carried verbatim and keyed by package.
+      "src/lib/generated/llm-provider-declarations.ts",
       // Neutral stream primitives capability (cinatra#344): the host-owned
       // generated maps for the generic /api/streams/<slug> route (dispatch map +
       // slug-only public-path list). Inert until an extension declares
@@ -1673,6 +1676,67 @@ describe("artifactKindLabelEntries — carried, never derived", () => {
   });
 });
 
+
+// ---------------------------------------------------------------------------
+// Declared LLM-provider blocks (cinatra#5115): the generator carries each
+// connector's own cinatra.llmProvider block verbatim; core keeps no copy.
+// Records and manifests here are made up by the suite.
+// ---------------------------------------------------------------------------
+describe("llmProviderDeclarationEntries — carried verbatim, keyed by package", () => {
+  const blockA = { abiVersion: 2, provider: "openai", models: { default: "m-1", allowed: ["m-1"] } };
+  const blockB = { abiVersion: 2, provider: "gemini", anything: ["carried", "unjudged"] };
+  const manifests = {
+    "dir/zeta": { llmProvider: blockA },
+    "dir/alpha": { llmProvider: blockB },
+    "dir/silent": {},
+    "dir/agent": { llmProvider: blockA },
+    "dir/twin": { llmProvider: { ...blockA, models: { default: "x", allowed: ["x"] } } },
+  };
+  const read = (dir) => manifests[dir];
+  const records = [
+    { packageName: "@made-up/zeta-llm", kind: "connector", sourceDir: "dir/zeta" },
+    { packageName: "@made-up/alpha-llm", kind: "connector", sourceDir: "dir/alpha" },
+    { packageName: "@made-up/silent", kind: "connector", sourceDir: "dir/silent" },
+    // Not a connector: its block is not a provider declaration.
+    { packageName: "@made-up/an-agent", kind: "agent", sourceDir: "dir/agent" },
+  ];
+
+  it("carries only connector blocks, verbatim, sorted by package", async () => {
+    const gen = await import("../generate-extension-manifest.mjs");
+    expect(typeof gen.llmProviderDeclarationEntries).toBe("function");
+    expect(gen.llmProviderDeclarationEntries(records, read)).toEqual([
+      { packageName: "@made-up/alpha-llm", block: blockB },
+      { packageName: "@made-up/zeta-llm", block: blockA },
+    ]);
+    const emitted = gen.emitLlmProviderDeclarations([...records].reverse(), read);
+    expect(emitted).toBe(gen.emitLlmProviderDeclarations(records, read));
+    expect(emitted).toContain(`  "@made-up/zeta-llm": ${JSON.stringify(blockA)},`);
+    expect(emitted).not.toContain("@made-up/an-agent");
+    expect(gen.emitLlmProviderDeclarations([], read)).toContain(
+      "export const GENERATED_LLM_PROVIDER_DECLARATIONS: Readonly<Record<string, unknown>> = {\n};",
+    );
+  });
+
+  it("refuses one provider declared by two packages", async () => {
+    const gen = await import("../generate-extension-manifest.mjs");
+    expect(typeof gen.llmProviderDeclarationEntries).toBe("function");
+    const twin = { packageName: "@made-up/twin-llm", kind: "connector", sourceDir: "dir/twin" };
+    expect(() => gen.llmProviderDeclarationEntries([...records, twin], read)).toThrow(
+      'provider "openai" is declared by both @made-up/zeta-llm and @made-up/twin-llm',
+    );
+  });
+
+  it("the committed leaf equals what the pinned connector manifests declare", async () => {
+    const gen = await import("../generate-extension-manifest.mjs");
+    expect(typeof gen.emitLlmProviderDeclarations).toBe("function");
+    const manifest = await buildManifest();
+    const committed = readFileSync(
+      path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../src/lib/generated/llm-provider-declarations.ts"),
+      "utf8",
+    );
+    expect(gen.emitLlmProviderDeclarations(manifest.records)).toBe(committed);
+  });
+});
 
 describe("the artifact-dashboard-twin role's type is generated, not spelled by core (cinatra#4849)", () => {
   it("emits the type the role's claimant owns, from the pinned pack declarations", async () => {

@@ -253,3 +253,85 @@ describe("the build-known catalog is DEEP-frozen (capability truth is immutable)
     }).toThrow();
   });
 });
+
+// ---------------------------------------------------------------------------
+// cinatra#5115 — the catalog is READ from each connector's own
+// `cinatra.llmProvider` block (the generated leaf), never kept as a core copy.
+// ---------------------------------------------------------------------------
+describe("catalog built from declared blocks (cinatra#5115)", () => {
+  // A made-up package declaring a made-up capability set and model list for a
+  // provider id in the (unchanged) closed vocabulary.
+  const madeUp = {
+    abiVersion: LLM_PROVIDER_ABI_VERSION,
+    provider: "openai",
+    capabilities: {
+      function_tools: false,
+      media_input: true,
+      native_mcp: { status: "unsupported" },
+    },
+    models: { default: "made-up-model-2", allowed: ["made-up-model-1", "made-up-model-2"] },
+    defaultCapable: true,
+    wizardEligible: false,
+  };
+
+  it("readers answer from a made-up package's declaration", async () => {
+    const mod = await import("../llm-provider-policy");
+    expect(typeof mod.llmProviderCatalogFrom).toBe("function");
+    const catalog = mod.llmProviderCatalogFrom({ "@made-up/llm-connector": madeUp });
+    const decl = catalog.openai!;
+    expect(decl.models.allowed).toEqual(["made-up-model-1", "made-up-model-2"]);
+    expect(decl.models.default).toBe("made-up-model-2");
+    expect(declarationSatisfiesCapability(decl, "media_input")).toBe(true);
+    expect(declarationSatisfiesCapability(decl, "function_tools")).toBe(false);
+    expect(declarationSatisfiesCapability(decl, "native_mcp")).toBe(false);
+    expect(catalog.anthropic).toBeUndefined();
+    expect(Object.isFrozen(decl.models.allowed)).toBe(true);
+  });
+
+  it("an invalid, unknown-provider or doubly claimed block declares nothing", async () => {
+    const mod = await import("../llm-provider-policy");
+    expect(typeof mod.llmProviderCatalogFrom).toBe("function");
+    const catalog = mod.llmProviderCatalogFrom({
+      "@made-up/bad": { ...madeUp, provider: "anthropic", models: { default: "x", allowed: ["y"] } },
+      "@made-up/unknown": { ...madeUp, provider: "made-up-provider" },
+      "@made-up/one": { ...madeUp, provider: "gemini" },
+      "@made-up/two": { ...madeUp, provider: "gemini" },
+    });
+    expect(Object.keys(catalog)).toEqual([]);
+  });
+});
+
+// red-first-pin: the pinned connectors' manifest blocks are what the readers answer
+describe("pinned connectors answer exactly as their manifests declare (cinatra#5115)", () => {
+  it("the pinned connectors' manifest blocks are what the readers answer", async () => {
+    const { readFileSync, readdirSync, existsSync } = await import("node:fs");
+    const path = await import("node:path");
+    const mod = await import("../llm-provider-policy");
+    const root = path.resolve(__dirname, "../../../../extensions/cinatra-ai");
+    const blocks = new Map<string, LlmProviderDeclaration>();
+    for (const dir of readdirSync(root)) {
+      const pkgPath = path.join(root, dir, "package.json");
+      if (!existsSync(pkgPath)) continue;
+      const block = JSON.parse(readFileSync(pkgPath, "utf8"))?.cinatra?.llmProvider;
+      if (block) blocks.set(block.provider, block);
+    }
+    expect([...blocks.keys()].sort()).toEqual([...LLM_PROVIDERS].sort());
+    for (const provider of LLM_PROVIDERS) {
+      const block = blocks.get(provider)!;
+      expect(BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS[provider]).toEqual(block);
+      expect(ALLOWED_MODEL_IDS[provider]).toEqual(block.models.allowed);
+      for (const capability of LLM_CAPABILITIES) {
+        expect(canProviderSatisfyCapability(provider, capability)).toBe(
+          declarationSatisfiesCapability(block, capability),
+        );
+      }
+    }
+    expect(DEFAULT_OPENAI_MODEL_ID).toBe(blocks.get("openai")!.models.default);
+    expect(mod.defaultCapableProviders()).toEqual(
+      LLM_PROVIDERS.filter((p) => blocks.get(p)!.defaultCapable),
+    );
+    expect(mod.wizardEligibleProviders()).toEqual(
+      LLM_PROVIDERS.filter((p) => blocks.get(p)!.wizardEligible && blocks.get(p)!.defaultCapable),
+    );
+  });
+});

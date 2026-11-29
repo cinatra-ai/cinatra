@@ -160,16 +160,15 @@ and a capability resolver must answer `false` for any provider whose declared
 
 ### The declaration model (llm-providers S1, #1712)
 
-Provider capabilities are **declaration-driven**. The epic's target state is
-extension-contributed: each LLM connector ships a top-level
-`cinatra.llmProvider` manifest block (abiVersion 1) declaring its own
-capability matrix and model catalog. Today (post-S1) the declarations live in
-core as the hardcoded build-known catalog
-(`BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS` in
-`packages/agents/src/llm-provider-policy.ts`) conforming to the same schema —
-no connector ships the block yet; a later slice of the epic swaps the catalog
-for declarations generated from the connector manifest blocks with no change
-to the resolvers. The model:
+Provider capabilities are **declaration-driven**. Each LLM connector ships a
+top-level `cinatra.llmProvider` manifest block declaring its own capability
+matrix and model catalog. Core keeps no copy (cinatra#5115): the extension
+manifest generator carries each connector's block verbatim into
+`src/lib/generated/llm-provider-declarations.ts` (byte-pinned by `--check`),
+and the build-known catalog (`BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS` in
+`packages/agents/src/llm-provider-policy.ts`) is built from it, each block
+validated against the same schema. The accepted provider ids are still the
+closed vocabulary. The model:
 
 - Leaf schema (the single shared authority for connectors + the publish gate):
   `packages/sdk-extensions/src/llm-provider-contract.ts`. Host-side byte-mirror

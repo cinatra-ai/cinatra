@@ -59,6 +59,11 @@ export const GENERATED_MANIFEST_FILES = Object.freeze([
   // DECLARATION, never a host roster — a package absent here is one that has
   // not spoken, and the host's package-id derivation floors it.
   "src/lib/generated/artifact-kind-labels.ts",
+  // Declared LLM-provider blocks (cinatra#5115): the import-free map from a
+  // connector package to its own verbatim `cinatra.llmProvider` block. The
+  // policy leaf answers capability, model and default questions from it, so
+  // core keeps no hand-written copy of what a provider can do.
+  "src/lib/generated/llm-provider-declarations.ts",
   // Field-renderer component dispatch spine (cinatra#1625, epic #1620 S8 — M3):
   // the CLIENT-safe literal-import BUILD table of extension-shipped HITL
   // field-renderer modules, keyed by field-renderer BINDING id (own keyspace,

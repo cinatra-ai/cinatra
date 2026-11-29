@@ -1,42 +1,42 @@
 {
   "note": "Route-graph ratchet baseline (no-new-rot ratchet). Each entry is the CURRENT reachable-first-party-module-count ceiling for a LOCKED FIXED_ROUTES route (the primary dev-perf 'first-party graph pressure' metric from scripts/route-graph.mjs). The gate fails when a tracked route's count grows BEYOND its ceiling and when the committed baseline raises any ceiling vs the base branch WITHOUT a matching absorb record. Counts are captured WITH the companion extension repos cloned pinned (exactly as CI does via clone-extensions) so they reproduce in CI. The counts exclude modules under the extension tree (extensions/**): they are walked and reported per route as the excluded count, and each changed pack is read by the pin-advance host-tool check. A core module a route reaches only through a pack's modules is that pack's cost: it is reported per pack ('reached through <pack>') and excluded as well; a core module the route also reaches through core modules counts. Regenerate with `node scripts/audit/route-graph-ratchet.mjs --write-baseline` after cloning the extensions — a ceiling should only ever be LOWERED as barrel imports are narrowed, and is never raised SILENTLY. A sanctioned raise must be ANNOTATED: a sibling `absorbs` record `route -> { from, to, reason, pr }` whose from/to exactly match the raise vs the base branch (from = the base ceiling, to = the new committed ceiling, reason = why the growth is accepted, pr = the PR carrying the absorbed change). The gate and its tests validate the committed records strictly against the base (malformed/stale/orphan records fail closed, naming the route and the field; a carried-forward record may not be deleted while its raised ceiling is kept) and the gate prints a LOUD NOTICE line for every absorbed raise. The tracked route set is route-graph.mjs FIXED_ROUTES; change it there, then regenerate.",
   "routes": {
-    "/sign-in": 165,
-    "/api/mcp": 1337,
-    "/chat": 1442,
-    "/api/a2a": 1345,
-    "/api/llm-bridge": 1355
+    "/sign-in": 166,
+    "/api/mcp": 1338,
+    "/chat": 1443,
+    "/api/a2a": 1346,
+    "/api/llm-bridge": 1356
   },
   "absorbs": {
     "/api/a2a": {
-      "from": 1344,
-      "to": 1345,
-      "reason": "Issue 3745 (the guarded outward run action) lets an outward tool call on an agent run's frame through once the person's recorded decision is consumed. The host's guarded action (src/lib/extension-host-context.ts, reached from enforceMcpBoundary in src/lib/authz/mcp-boundary.ts) calls the single-use consumption, which the agents store subpath now exports (packages/agents/src/store.ts). That adds exactly one core module to this route: packages/agents/src/run-action-decision-consumption.ts (its own imports were already reached). The consumption is the admission's own step and runs in the request that serves the call, so no import form keeps it off this route; the growth is additive and no module leaves the route. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions cloned on this change against origin/main: +1 over the main ceiling of 1344.",
+      "from": 1345,
+      "to": 1346,
+      "reason": "Issue 5115 (a): the LLM provider catalog is read from each connector's own cinatra.llmProvider block instead of a hand-kept copy in core. The blocks are carried by the generator into one import-free generated leaf, src/lib/generated/llm-provider-declarations.ts, which the server-only policy leaf packages/agents/src/llm-provider-policy.ts imports. That adds exactly one core module to every locked route that already reached the policy leaf; no other module is added. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions present: +1 on each route.",
       "pr": 0
     },
     "/api/llm-bridge": {
-      "from": 1354,
-      "to": 1355,
-      "reason": "Issue 3745 (the guarded outward run action) lets an outward tool call on an agent run's frame through once the person's recorded decision is consumed. The host's guarded action (src/lib/extension-host-context.ts, reached from enforceMcpBoundary in src/lib/authz/mcp-boundary.ts) calls the single-use consumption, which the agents store subpath now exports (packages/agents/src/store.ts). That adds exactly one core module to this route: packages/agents/src/run-action-decision-consumption.ts (its own imports were already reached). The consumption is the admission's own step and runs in the request that serves the call, so no import form keeps it off this route; the growth is additive and no module leaves the route. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions cloned on this change against origin/main: +1 over the main ceiling of 1354.",
+      "from": 1355,
+      "to": 1356,
+      "reason": "Issue 5115 (a): the LLM provider catalog is read from each connector's own cinatra.llmProvider block instead of a hand-kept copy in core. The blocks are carried by the generator into one import-free generated leaf, src/lib/generated/llm-provider-declarations.ts, which the server-only policy leaf packages/agents/src/llm-provider-policy.ts imports. That adds exactly one core module to every locked route that already reached the policy leaf; no other module is added. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions present: +1 on each route.",
       "pr": 0
     },
     "/api/mcp": {
-      "from": 1336,
-      "to": 1337,
-      "reason": "Issue 3745 (the guarded outward run action) lets an outward tool call on an agent run's frame through once the person's recorded decision is consumed. The host's guarded action (src/lib/extension-host-context.ts, reached from enforceMcpBoundary in src/lib/authz/mcp-boundary.ts) calls the single-use consumption, which the agents store subpath now exports (packages/agents/src/store.ts). That adds exactly one core module to this route: packages/agents/src/run-action-decision-consumption.ts (its own imports were already reached). The consumption is the admission's own step and runs in the request that serves the call, so no import form keeps it off this route; the growth is additive and no module leaves the route. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions cloned on this change against origin/main: +1 over the main ceiling of 1336.",
+      "from": 1337,
+      "to": 1338,
+      "reason": "Issue 5115 (a): the LLM provider catalog is read from each connector's own cinatra.llmProvider block instead of a hand-kept copy in core. The blocks are carried by the generator into one import-free generated leaf, src/lib/generated/llm-provider-declarations.ts, which the server-only policy leaf packages/agents/src/llm-provider-policy.ts imports. That adds exactly one core module to every locked route that already reached the policy leaf; no other module is added. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions present: +1 on each route.",
       "pr": 0
     },
     "/chat": {
-      "from": 1441,
-      "to": 1442,
-      "reason": "Issue 3745 (the guarded outward run action) lets an outward tool call on an agent run's frame through once the person's recorded decision is consumed. The host's guarded action (src/lib/extension-host-context.ts, reached from enforceMcpBoundary in src/lib/authz/mcp-boundary.ts) calls the single-use consumption, which the agents store subpath now exports (packages/agents/src/store.ts). That adds exactly one core module to this route: packages/agents/src/run-action-decision-consumption.ts (its own imports were already reached). The consumption is the admission's own step and runs in the request that serves the call, so no import form keeps it off this route; the growth is additive and no module leaves the route. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions cloned on this change against origin/main: +1 over the main ceiling of 1441.",
+      "from": 1442,
+      "to": 1443,
+      "reason": "Issue 5115 (a): the LLM provider catalog is read from each connector's own cinatra.llmProvider block instead of a hand-kept copy in core. The blocks are carried by the generator into one import-free generated leaf, src/lib/generated/llm-provider-declarations.ts, which the server-only policy leaf packages/agents/src/llm-provider-policy.ts imports. That adds exactly one core module to every locked route that already reached the policy leaf; no other module is added. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions present: +1 on each route.",
       "pr": 0
     },
     "/sign-in": {
-      "from": 164,
-      "to": 165,
-      "reason": "a one-export leaf module holds the built-for-production reading; the shared runtime-mode module imports it, so each locked route reaches one more first-party module",
-      "pr": 3881
+      "from": 165,
+      "to": 166,
+      "reason": "Issue 5115 (a): the LLM provider catalog is read from each connector's own cinatra.llmProvider block instead of a hand-kept copy in core. The blocks are carried by the generator into one import-free generated leaf, src/lib/generated/llm-provider-declarations.ts, which the server-only policy leaf packages/agents/src/llm-provider-policy.ts imports. That adds exactly one core module to every locked route that already reached the policy leaf; no other module is added. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions present: +1 on each route.",
+      "pr": 0
     }
   }
 }
