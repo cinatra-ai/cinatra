@@ -90,7 +90,14 @@ A plain body line (`isPlainBodyLine`) is a line that:
   leading spaces and optional trailing whitespace, is only `=` characters or
   only `-` characters. Any such next line counts, so the line is a heading's
   text. A line with a blank line between it and a following `---` is still
-  read (that `---` is a thematic break).
+  read (that `---` is a thematic break);
+- starts a paragraph: the line directly before it is blank (empty or
+  whitespace only), or it is the first line of the body (directly after the
+  front matter's closing `---`, or the first line of a file without front
+  matter). A line whose previous line is anything else (a quote line, a list
+  item, a heading, a table row, a fence's closing line, an indented line,
+  another text line) is a lazy continuation or a later line of a paragraph and
+  is not read; this is never an error.
 
 Its whitespace is collapsed, and its leading sentence (`leadingSentence`) is
 the text up to and including the first `.` that a space follows. A line without
@@ -113,12 +120,13 @@ read. A fence in a quote or a list item needs no handling: its lines start with
 
 Not read (a next stage, never an error): headings, quotes, list items, table
 rows, indented lines, lines with an inline mark, the sentences of a line after
-its first, and a paragraph that wraps over several lines as a unit (each of its
-plain lines is read alone).
+its first, every line that does not start a paragraph (a lazy continuation of a
+quote or a list item, and every later line of a paragraph that wraps over
+several lines), and a wrapped paragraph as a unit.
 
-Over the 52 skills Markdown files of the pinned tree there are 236 plain body
-lines. The leading sentences of 191 of them pass the counting rule below (161
-distinct texts).
+Over the 52 skills Markdown files of the pinned tree, 167 plain body lines
+start a paragraph and are read. The leading sentences of 146 of them pass the
+counting rule below (116 distinct texts).
 
 A form not read yet is a scanner error naming the file: front matter that is
 never closed, does not parse or is not a mapping; a top-level fence that is
@@ -208,7 +216,8 @@ as the first line of its fallback persona, used only when the
 ## Next stage
 
 - The rest of the skills Markdown body: the sentences of a plain line after
-  its first, whole multi-sentence lines, wrapped paragraphs as a unit,
+  its first, whole multi-sentence lines, wrapped paragraphs as a unit and
+  their later lines, lazy continuation lines of quotes and list items,
   headings, quotes, list items, table rows and cells, lines with inline marks
   (with the marks removed), indented lines, top-level fences indented by
   one to three spaces, and Setext headings whose text spans several lines.
@@ -233,10 +242,10 @@ as the first line of its fallback persona, used only when the
   read. A line reworded, or given an inline mark or a block marker on purpose,
   escapes the unit; this is not caught.
 - A top-level fence indented by one to three spaces is not known as a fence:
-  its lines at column 0 would be read as plain lines.
+  its lines at column 0 that start a paragraph would be read as plain lines.
 - In a Setext heading whose text spans several lines, only the line directly
-  above the underline is known as heading text; the lines before it would be
-  read.
+  above the underline is known as heading text; its first line, which starts
+  the paragraph, would be read.
 - A top-level fence still open at the end of a file is valid Markdown (it runs
   to the end), but the gate refuses it as a form not read yet; the pinned tree
   has none.

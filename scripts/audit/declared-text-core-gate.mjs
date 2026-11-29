@@ -60,7 +60,14 @@
 //     backtick, `[`, `]`, `<`, `|`, `\`, and (e) is not directly above a Setext
 //     underline (the next line: up to three leading spaces, then only `=` or
 //     only `-` characters, optional trailing whitespace; any such next line
-//     counts, so the line is a heading's text). Its whitespace is collapsed (as on
+//     counts, so the line is a heading's text), and (f) STARTS A PARAGRAPH: the
+//     line directly before it is blank (empty or whitespace only), or it is
+//     the first line of the body (directly after the front matter's closing
+//     `---`, or the first line of a file without front matter). A line whose
+//     previous line is anything else (a quote line, a list item, a heading, a
+//     table row, a fence's closing line, an indented line, another text line)
+//     is a lazy continuation or a later line of a paragraph and is not read
+//     (never an error). Its whitespace is collapsed (as on
 //     every side) and its leading sentence (`leadingSentence`) is the text up to
 //     and including the first `.` that a space follows; a line without such a
 //     `.` is its own leading sentence. That text is compared WHOLE with core's
@@ -79,8 +86,10 @@
 //     list marker or whitespace, so none of them is a plain body line.
 //     NOT READ (a next stage, never an error): headings, quotes, list items,
 //     table rows, indented lines, lines with an inline mark, the sentences of a
-//     line after its first, and a paragraph that wraps over several lines as a
-//     unit (each of its plain lines is read alone). A line separated from a
+//     line after its first, every line that does not start a paragraph (a lazy
+//     continuation of a quote or a list item, and every later line of a
+//     paragraph that wraps over several lines), and a wrapped paragraph as a
+//     unit. A line separated from a
 //     following `---` by a blank line is read (that `---` is a thematic break).
 //
 // THE COMPARISON. Both sides collapse every run of whitespace to one space and
@@ -124,9 +133,10 @@
 // a wrapped paragraph that core holds joined are not read. Adding a mark or
 // rewording a line on purpose to escape the unit is not caught. A top-level
 // fence indented by one to three spaces is not known as a fence (its lines at
-// column 0 would be read as plain lines). In a Setext heading whose text spans
-// several lines, only the line directly above the underline is known as heading
-// text; the lines before it would be read. An unclosed fence at the end of a file
+// column 0 that start a paragraph would be read as plain lines). In a Setext
+// heading whose text spans several lines, only the line directly above the
+// underline is known as heading text; its first line, which starts the
+// paragraph, would be read. An unclosed fence at the end of a file
 // (valid Markdown, read to the end) is refused as a form not read yet.
 //
 // STATED LIMITS (stage 3). A core text that equals only part of a front matter
@@ -421,7 +431,8 @@ function skillBodyFormError(rel, what) {
 
 /**
  * The texts of one skills Markdown file's body (stage 4): the leading
- * sentence of each plain body line outside top-level fences, whitespace
+ * sentence of each plain body line outside top-level fences that starts a
+ * paragraph and is not directly above a Setext underline, whitespace
  * collapsed. Returns a Set. Throws DeclaredTextScanError ("form not read yet")
  * on front matter that is never closed or a top-level fence that is never
  * closed.
@@ -452,6 +463,8 @@ export function skillBodyLineTexts(rel, source) {
     if (!isPlainBodyLine(line)) continue;
     // A line directly above a Setext underline is a heading's text, not a plain body line.
     if (i + 1 < lines.length && SETEXT_UNDERLINE_RE.test(lines[i + 1])) continue;
+    // Only a line that starts a paragraph is read: the first body line, or a line after a blank one.
+    if (i > start && lines[i - 1].trim() !== "") continue;
     const text = leadingSentence(collapseWhitespace(line));
     if (text) units.add(text);
   }

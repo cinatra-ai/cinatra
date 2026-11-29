@@ -689,14 +689,15 @@ describe("stage 4: the leading sentence of a plain body line of the skills Markd
     const m = await gate();
     expect(m.skillBodyLineTexts, "the gate exports skillBodyLineTexts").toBeTypeOf("function");
     const units = m.skillBodyLineTexts("skills/notes-helper/SKILL.md", BODY_MD);
-    expect([...units].sort()).toEqual([BODY_LEAD, BODY_WHOLE, BODY_NEUTRAL].sort());
+    // BODY_NEUTRAL follows a text line directly: a later line of a paragraph, not read
+    expect([...units].sort()).toEqual([BODY_LEAD, BODY_WHOLE].sort());
     // without front matter the whole file is the body; the front matter lines are never body lines
     expect([...m.skillBodyLineTexts("skills/x/references/y.md", `# Fields\n\n${SKILL_IN_REFERENCE}\n`)]).toEqual([SKILL_IN_REFERENCE]);
     expect([...m.skillBodyLineTexts("skills/x/SKILL.md", `---\ndescription: ${BODY_WHOLE}\n---\n`)]).toEqual([]);
-    // a backtick line with a further backtick opens no fence: the next line is read
-    expect([...m.skillBodyLineTexts("skills/x/SKILL.md", "```not a fence```\n" + BODY_NEUTRAL + "\n")]).toEqual([BODY_NEUTRAL]);
+    // a backtick line with a further backtick opens no fence: the next paragraph is read
+    expect([...m.skillBodyLineTexts("skills/x/SKILL.md", "```not a fence```\n\n" + BODY_NEUTRAL + "\n")]).toEqual([BODY_NEUTRAL]);
     // a fence nested in a list item or a quote: its lines are never plain lines
-    const nested = ["- Dispatch:", "  ```", `  ${BODY_NEUTRAL}`, "  ```", "> ```", `> ${BODY_NEUTRAL}`, "> ```", BODY_WHOLE, ""].join("\n");
+    const nested = ["- Dispatch:", "  ```", `  ${BODY_NEUTRAL}`, "  ```", "> ```", `> ${BODY_NEUTRAL}`, "> ```", "", BODY_WHOLE, ""].join("\n");
     expect([...m.skillBodyLineTexts("skills/x/SKILL.md", nested)]).toEqual([BODY_WHOLE]);
   });
 
@@ -709,6 +710,25 @@ describe("stage 4: the leading sentence of a plain body line of the skills Markd
     const root = repoWithBody();
     put(root, "extensions/example-org/notes-agent/skills/open-fence/SKILL.md", `---\nname: x\n---\n\`\`\`\n${BODY_IN_FENCE}\n`);
     expect(() => m.scanDeclaredTextCore(root)).toThrow(/notes-agent\/skills\/open-fence\/SKILL\.md/);
+  });
+
+  it("only a line that starts a paragraph is read: a lazy continuation or a later paragraph line gives no unit", async () => {
+    const m = await gate();
+    const line = "This continuation line names the weekly digest of notes.";
+    for (const before of ["> Quoted introduction", "- A list item", "1. A numbered item", "Another plain text line here", "# A heading", "| a | b |", "    indented", "```"]) {
+      const source = before === "```" ? `\`\`\`\ncode\n\`\`\`\n${line}\n` : `${before}\n${line}\n`;
+      expect([...m.skillBodyLineTexts("skills/x/references/y.md", source)].includes(line), JSON.stringify(before)).toBe(false);
+    }
+    // after a blank line (also a whitespace-only one) the line starts a paragraph and is read
+    expect([...m.skillBodyLineTexts("skills/x/references/y.md", `> Quoted introduction\n\n${line}\n`)]).toEqual([line]);
+    expect([...m.skillBodyLineTexts("skills/x/references/y.md", `- A list item\n   \n${line}\n`)]).toEqual([line]);
+    // the first body line: directly after the front matter, or the first line of a file without it
+    expect([...m.skillBodyLineTexts("skills/x/SKILL.md", `---\nname: x\n---\n${line}\n`)]).toEqual([line]);
+    expect([...m.skillBodyLineTexts("skills/x/references/y.md", `${line}\n`)]).toEqual([line]);
+    const root = repoWithBody();
+    put(root, "extensions/example-org/notes-agent/skills/lazy/SKILL.md", `> Quoted introduction\n${line}\n\n- A list item\n${line.replace("names", "calls")}\n`);
+    put(root, "src/lib/lazy-texts.ts", `export const a = ${JSON.stringify(line)};\nexport const b = ${JSON.stringify(line.replace("names", "calls"))};\n`);
+    expect(m.scanDeclaredTextCore(root).skillBodyLineMatches).toEqual(EXPECTED_BODY_MATCHES);
   });
 
   it("a Setext heading's text is not read: a line directly above `===`, `---` or an indented underline gives no match", async () => {
