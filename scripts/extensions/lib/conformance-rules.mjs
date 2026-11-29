@@ -178,6 +178,14 @@ export function loadLiveRules(sdkRepoRoot) {
     artifactClientBundleSrc,
     "HOST_DESIGN_PRIMITIVES_MODULE",
   );
+  // The host-served read-only dashboard composition module (cinatra#3092,
+  // cinatra#3828): the import rule admits this EXACT specifier, never its base
+  // package or another subpath, the way scripts/extensions/inventory.mjs
+  // admits it. DERIVED from the same SDK file, never typed here.
+  const hostDashboardCompositionModule = extractStringConst(
+    artifactClientBundleSrc,
+    "HOST_DASHBOARD_COMPOSITION_MODULE",
+  );
   // cinatra.views (cinatra#1626, S9): the chat renderable-view declaration
   // surface's OWN ABI version, DERIVED from the live leaf source
   // (chat-views-contract.ts's CHAT_VIEWS_ABI_VERSION) — never a re-listed copy
@@ -235,6 +243,9 @@ export function loadLiveRules(sdkRepoRoot) {
   if (!hostDesignPrimitivesModule || !hostDesignPrimitivesModule.startsWith("@cinatra-ai/")) {
     return { ok: false, missing: [], derivationFailed: "HOST_DESIGN_PRIMITIVES_MODULE" };
   }
+  if (!hostDashboardCompositionModule || !hostDashboardCompositionModule.startsWith("@cinatra-ai/")) {
+    return { ok: false, missing: [], derivationFailed: "HOST_DASHBOARD_COMPOSITION_MODULE" };
+  }
   if (chatViewsAbiVersion === null) {
     return { ok: false, missing: [], derivationFailed: "CHAT_VIEWS_ABI_VERSION" };
   }
@@ -274,6 +285,7 @@ export function loadLiveRules(sdkRepoRoot) {
     artifactUiSdkAbiRange,
     artifactCreatingRoads,
     hostDesignPrimitivesModule,
+    hostDashboardCompositionModule,
     chatViewsAbiVersion,
     llmProviderAbiVersion,
     llmProviders: new Set(llmProviders),
@@ -427,3 +439,153 @@ export const INTERNAL_HOSTNAME_PATTERNS = [
   /\b10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/,
   /\b192\.168\.\d{1,3}\.\d{1,3}\b/,
 ];
+
+// ---------------------------------------------------------------------------
+// Kind role rules (cinatra#3828, first step): what only one kind of extension
+// may declare or ship. Each rule is a pure function over ONE package: its
+// parsed package.json and, for the page files, the list of its published
+// files (relative paths inside the package's `files` scope). The decisions are
+// those of the core-only checks over the pinned packs
+// (scripts/audit/extension-artifact-display-gate.mjs,
+// extension-artifact-claim-gate.mjs, extension-dashboard-contribution-gate.mjs,
+// extension-setup-surface-gate.mjs, extension-setup-page-files-gate.mjs,
+// extension-setup-page-exports-gate.mjs), so an extension's own repository
+// meets them too. Where a core check stops with "form not read yet", the
+// shared check reports a finding of the same rule: never a pass. No rule names
+// an extension; the kind is the manifest's `cinatra.kind`, spelled exactly.
+// ---------------------------------------------------------------------------
+
+export const ROLE_RULES = Object.freeze({
+  artifactDisplay: "roles.artifact-display-outside-artifact",
+  artifactClaim: "roles.artifact-claim-outside-artifact",
+  dashboardContribution: "roles.dashboard-contribution-outside-artifact",
+  setupSurface: "roles.setup-surface-outside-connector",
+  setupPageFiles: "roles.setup-page-file-outside-connector",
+  setupPageExports: "roles.setup-page-export-outside-connector",
+});
+
+const ARTIFACT_KIND = "artifact";
+const CONNECTOR_KIND = "connector";
+/** The declared setup surface kinds (UI_SURFACE_KINDS in packages/sdk-extensions/src/manifest.ts). */
+export const UI_SURFACE_VALUES = Object.freeze(["schema-config", "bundled-react"]);
+/** The exact page file paths the manifest generator looks for (`entryFlags` in generate-extension-manifest.mjs). */
+export const SETUP_PAGE_FILES = Object.freeze(["src/setup-page.tsx", "src/settings-page.tsx", "src/skills-settings-page.tsx"]);
+/** The connector subpaths of EXTENSION_PACKAGE_EXPORT_CONTRACTS (packages/sdk-extensions/src/register.ts). */
+export const CONNECTOR_ONLY_EXPORT_SUBPATHS = Object.freeze(["./setup-page", "./settings-page"]);
+
+const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const kindOf = (pkg) => pkg?.cinatra?.kind;
+const kindLabel = (pkg) => JSON.stringify(kindOf(pkg) ?? null);
+const finding = (rule, file, detail) => ({ rule, file, detail });
+
+/** Only an artifact declares a display: `cinatra.artifact` that carries `ui`. */
+export function artifactDisplayFindings(pkg) {
+  if (kindOf(pkg) === ARTIFACT_KIND) return [];
+  const block = pkg?.cinatra?.artifact;
+  if (block === undefined || block === null) return [];
+  if (!isPlainObject(block)) {
+    return [finding(ROLE_RULES.artifactDisplay, "package.json", `cinatra.artifact of a package of kind ${kindLabel(pkg)} is not an object (a form not read yet, never a pass); only an artifact package declares cinatra.artifact.`)];
+  }
+  if (!Object.prototype.hasOwnProperty.call(block, "ui")) return [];
+  return [finding(ROLE_RULES.artifactDisplay, "package.json", `a package of kind ${kindLabel(pkg)} declares an artifact display (cinatra.artifact.ui); only an artifact package renders a display. Move the block into the artifact extension that owns the type.`)];
+}
+
+/** Only an artifact declares a type claim: `cinatra.artifact` without `ui` (the display rule counts a block with `ui`). */
+export function artifactClaimFindings(pkg) {
+  if (kindOf(pkg) === ARTIFACT_KIND) return [];
+  const block = pkg?.cinatra?.artifact;
+  if (block === undefined || block === null) return [];
+  // A block that is not an object is reported once, by the display rule.
+  if (!isPlainObject(block)) return [];
+  if (Object.prototype.hasOwnProperty.call(block, "ui")) return [];
+  return [finding(ROLE_RULES.artifactClaim, "package.json", `a package of kind ${kindLabel(pkg)} declares an artifact type claim (cinatra.artifact); only an artifact package claims a type.`)];
+}
+
+/** Only an artifact declares a dashboard contribution: `cinatra.dashboardContribution`. */
+export function dashboardContributionFindings(pkg) {
+  if (kindOf(pkg) === ARTIFACT_KIND) return [];
+  const claim = pkg?.cinatra?.dashboardContribution;
+  if (claim === undefined || claim === null) return [];
+  if (!isPlainObject(claim)) {
+    return [finding(ROLE_RULES.dashboardContribution, "package.json", `cinatra.dashboardContribution of a package of kind ${kindLabel(pkg)} is not an object (a form not read yet, never a pass); only an artifact package declares one.`)];
+  }
+  return [finding(ROLE_RULES.dashboardContribution, "package.json", `a package of kind ${kindLabel(pkg)} declares a dashboard contribution (cinatra.dashboardContribution); only an artifact package contributes to the dashboard.`)];
+}
+
+/** Only a connector declares a setup surface: `cinatra.uiSurface`. */
+export function setupSurfaceFindings(pkg) {
+  if (kindOf(pkg) === CONNECTOR_KIND) return [];
+  const surface = pkg?.cinatra?.uiSurface;
+  if (surface === undefined || surface === null) return [];
+  if (typeof surface !== "string" || !UI_SURFACE_VALUES.includes(surface)) {
+    return [finding(ROLE_RULES.setupSurface, "package.json", `cinatra.uiSurface of a package of kind ${kindLabel(pkg)} is not ${UI_SURFACE_VALUES.map((v) => JSON.stringify(v)).join(" or ")} (a form not read yet, never a pass); only a connector package declares a setup surface.`)];
+  }
+  return [finding(ROLE_RULES.setupSurface, "package.json", `a package of kind ${kindLabel(pkg)} declares a setup surface (cinatra.uiSurface ${JSON.stringify(surface)}); only a connector package has a setup surface.`)];
+}
+
+/**
+ * Only a connector ships setup page files: a published file at one of the
+ * exact SETUP_PAGE_FILES paths, or a published file under a directory of that
+ * name. `publishedFiles` lists the package's published regular files.
+ */
+export function setupPageFileFindings(pkg, publishedFiles) {
+  if (kindOf(pkg) === CONNECTOR_KIND) return [];
+  return SETUP_PAGE_FILES.filter((path) => publishedFiles.some((rel) => rel === path || rel.startsWith(`${path}/`))).map((path) =>
+    finding(ROLE_RULES.setupPageFiles, path, `a package of kind ${kindLabel(pkg)} ships the setup page file "${path}"; only a connector package ships setup or settings pages.`),
+  );
+}
+
+function exportsPatternMatch(key) {
+  const star = key.indexOf("*");
+  const base = key.slice(0, star);
+  const trailer = key.slice(star + 1);
+  return CONNECTOR_ONLY_EXPORT_SUBPATHS.find((s) => s.length >= key.length && s.startsWith(base) && s.endsWith(trailer)) ?? null;
+}
+
+/** Only a connector has setup page exports: an `exports` subpath key of CONNECTOR_ONLY_EXPORT_SUBPATHS. */
+export function setupPageExportFindings(pkg) {
+  if (kindOf(pkg) === CONNECTOR_KIND) return [];
+  const value = pkg?.exports;
+  if (value === undefined || typeof value === "string") return [];
+  const notYet = (what) => [
+    finding(ROLE_RULES.setupPageExports, "package.json", `package.json \`exports\`${what}, a form not read yet (never a pass) for a package of kind ${kindLabel(pkg)}; only a connector package exports ${CONNECTOR_ONLY_EXPORT_SUBPATHS.join(" or ")}.`),
+  ];
+  if (!isPlainObject(value)) return notYet(` is ${value === null ? "a null" : Array.isArray(value) ? "an array" : `a ${typeof value}`}`);
+  const keys = Object.keys(value);
+  const subpathKeys = keys.filter((k) => k.startsWith("."));
+  if (subpathKeys.length === 0) return [];
+  if (subpathKeys.length !== keys.length) return notYet(" mixes subpath keys and condition keys");
+  const items = [];
+  for (const key of keys) {
+    if (CONNECTOR_ONLY_EXPORT_SUBPATHS.includes(key)) {
+      items.push(`exports[${JSON.stringify(key)}]`);
+      continue;
+    }
+    const stars = key.split("*").length - 1;
+    if (stars > 1) return notYet(`: the subpath pattern ${JSON.stringify(key)} has more than one \`*\``);
+    if (stars === 1) {
+      const hit = exportsPatternMatch(key);
+      if (hit) return notYet(`: the subpath pattern ${JSON.stringify(key)} could match ${JSON.stringify(hit)}`);
+      continue;
+    }
+    if (key.endsWith("/")) {
+      const hit = CONNECTOR_ONLY_EXPORT_SUBPATHS.find((s) => s.startsWith(key));
+      if (hit) return notYet(`: the folder mapping ${JSON.stringify(key)} could match ${JSON.stringify(hit)}`);
+    }
+  }
+  return items.sort().map((item) =>
+    finding(ROLE_RULES.setupPageExports, "package.json", `a package of kind ${kindLabel(pkg)} declares the setup page export ${item}; only a connector package exports a setup or settings page.`),
+  );
+}
+
+/** All six kind role rules over one package: its manifest and its published files. */
+export function checkKindRoles(pkg, publishedFiles) {
+  return [
+    ...artifactDisplayFindings(pkg),
+    ...artifactClaimFindings(pkg),
+    ...dashboardContributionFindings(pkg),
+    ...setupSurfaceFindings(pkg),
+    ...setupPageFileFindings(pkg, publishedFiles),
+    ...setupPageExportFindings(pkg),
+  ];
+}

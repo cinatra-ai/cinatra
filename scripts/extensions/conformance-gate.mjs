@@ -42,7 +42,7 @@
 // (CONNECTOR_ARTIFACT_BORDER_FLOOR, CONNECTOR_KNOWN_FINDINGS_FLOOR): per
 // package, file and rule, reported as KNOWN, shrink-only.
 
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,6 +55,7 @@ import {
   INTERNAL_HOSTNAME_PATTERNS,
   CONNECTOR_ARTIFACT_BORDER_FLOOR,
   CONNECTOR_KNOWN_FINDINGS_FLOOR,
+  checkKindRoles,
 } from "./lib/conformance-rules.mjs";
 import { stripComments } from "../audit/lib/strip-comments.mjs";
 // The assistant validator the dedicated assistant check and ci-validate-agents use
@@ -242,13 +243,17 @@ function checkImports(pkgDir, pkg, rules, relFiles) {
         // SDK declares, EXACTLY — the host serves it (host-shared-primitives-
         // contract.md); a subpath of it is no such module and is refused below.
         if (spec === rules.hostDesignPrimitivesModule) continue;
+        // The host-served read-only dashboard composition (cinatra#3092,
+        // cinatra#3828): the SDK's specifier EXACTLY, as the inventory admits
+        // it; its base package and every other subpath are refused below.
+        if (spec === rules.hostDashboardCompositionModule) continue;
         // Any other @cinatra-ai/* package: cross-extension or undeclared
         // first-party coupling — the two public SDK entrypoints are the
         // ONLY first-party code dependency an extension may have.
         findings.push({
           rule: "imports.non-sdk-first-party",
           file: rel,
-          detail: `imports "${spec}" — the only first-party package(s) an extension may depend on are @cinatra-ai/sdk-extensions and @cinatra-ai/sdk-ui (and the host-served module "${rules.hostDesignPrimitivesModule}", exactly).`,
+          detail: `imports "${spec}" — the only first-party package(s) an extension may depend on are @cinatra-ai/sdk-extensions and @cinatra-ai/sdk-ui (and the host-served modules "${rules.hostDesignPrimitivesModule}" and "${rules.hostDashboardCompositionModule}", exactly).`,
         });
         continue;
       }
@@ -2237,6 +2242,10 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false }) {
     ...checkPacklist(packageDir, pkg),
     ...checkHygiene(packageDir, hygieneScope),
     ...checkFsAndEnvBans(pkg, inScopeSource),
+    // cinatra#3828: the kind role rules, over this package's manifest and its
+    // published files (the `files` scope). Symlinks are not read (as the core
+    // checks: whether the product takes one depends on its target).
+    ...checkKindRoles(pkg, inScope.filter((rel) => lstatSync(join(packageDir, rel)).isFile())),
   ];
   // cinatra#3821 class 5: floored findings are reported as known (strict fails them).
   // A floor entry of this package with no finding is a note here, never a
