@@ -52,7 +52,10 @@
 //     it keeps `,`, `;`, `!`, `'`, `"`, a backtick, `)` and `}` in the host
 //     (`(https://host)` would be the host `host)`) and rejects a trailing `]` or `>`. So the
 //     characters `.,;:!?'"` + backtick + `)]}>` are cut from the END of the candidate only,
-//     before it is parsed; a character inside the candidate is never cut.
+//     one at a time, before it is parsed; a character inside the candidate is never cut.
+//     A character the URL needs is never cut: a closing `)` `]` `}` `>` is cut only when
+//     the candidate holds no matching opener (`(` `[` `{` `<`) after the scheme, so
+//     `http://[::1]` keeps its bracket, while `(https://host)` and `https://host].` lose theirs.
 //   - A candidate the parser rejects (a port above 65535, `%2F` in the host) is never
 //     skipped and never guessed: it is its own finding, "a URL the parser cannot read: <the
 //     candidate, cut to 80 characters>", and fails unless that exact text is recorded for
@@ -60,7 +63,17 @@
 //     a prefix, `https://...` in prose); a placeholder that starts the host
 //     (`https://<host>`, `https://{tenant}.x`); in a template head or middle, a candidate
 //     that reaches the end of the span inside its authority, cut by the substitution,
-//     except a host that is complete before a port (`http://127.0.0.1:${port}`).
+//     except a host that is complete before a port (`http://127.0.0.1:${port}`) and except
+//     a user part cut by a substitution (next item).
+//   - USER PART IN A TEMPLATE. A template literal is a sequence of literal spans separated
+//     by substitutions. When a candidate reaches the end of a span without having met a
+//     `/`, `?`, `#` or an `@`, its authority may continue after the substitution. The check
+//     then looks at the following spans of the same template, each up to its first `/`,
+//     `?`, `#` or whitespace: the first stretch that holds an `@` decides. The host is the
+//     part after the LAST `@` of that stretch (with an optional `:port`), parsed as
+//     `scheme://` + that part; the text before the substitution was user information and
+//     is not a host (`https://user:${pw}@host.net/x`, `https://${u}:${p}@host.net`). If no
+//     such stretch exists, the rule above applies unchanged.
 //   - A URL is allowed when its host is an allow-list key (exact, whole host).
 //   - A host that is neither allowed nor recorded for that file fails. A recorded host whose
 //     count in its file differs from the record fails (a lower count is written down; a
@@ -89,9 +102,9 @@
 //     entry scoped by a path is a later stage;
 //   - a host built at run time from variables, configuration or environment values
 //     (`https://${host}/x`), and a host that runs into a substitution
-//     (`https://api.${region}.x`, `https://svc.example${path}`): not read. A user part
-//     whose password is a substitution (`https://user:${pw}@host`) is read as the host
-//     `user`;
+//     (`https://api.${region}.x`, `https://svc.example${path}`): not read. A host after
+//     user information is read (`https://user:${pw}@host.net`); a host that is itself cut
+//     by a substitution after the `@` (`https://${u}@api.${region}.net`) is not read;
 //   - a URL without one of the four schemes (`//host/x`, `ftp://`, `mailto:`), a bare host
 //     name without a scheme, and a placeholder that starts the host (`https://<host>`,
 //     `https://{tenant}.x`): no host is taken from it;
@@ -139,6 +152,8 @@ const URL_START_RE = /\b(?:https?|wss?):\/\//giu;
 // Prose that may follow a URL and that the parser does not drop by itself; cut from the
 // END of a candidate only (see the header).
 const TRAILING_PROSE = ".,;:!?'\"`)]}>";
+// A closing character is cut only when the candidate holds no matching opener.
+const OPENER_OF = { ")": "(", "]": "[", "}": "{", ">": "<" };
 // A placeholder that starts the host position (`https://<host>`, `https://{tenant}.x`).
 const PLACEHOLDER_START = "<{";
 
@@ -174,11 +189,27 @@ function scriptKindOf(file) {
 }
 
 /**
+ * Cut the prose from the END of a candidate (the first `schemeLen` characters are never
+ * cut): one character at a time, only while the last character is in TRAILING_PROSE and
+ * cutting it is safe. A closing `)` `]` `}` `>` is cut only when the candidate holds no
+ * matching opener after the scheme, so a bracket the URL needs (`http://[::1]`) stays.
+ */
+export function cutTrailingProse(candidate, schemeLen) {
+  let c = candidate;
+  while (c.length > schemeLen && TRAILING_PROSE.includes(c.at(-1))) {
+    const opener = OPENER_OF[c.at(-1)];
+    if (opener && c.slice(schemeLen, -1).includes(opener)) break;
+    c = c.slice(0, -1);
+  }
+  return c;
+}
+
+/**
  * The candidates in one literal text: `{ candidate, raw, schemeLen, atEnd }[]`
  * (`raw` is the candidate before the trailing prose is cut). A candidate starts at a
  * scheme and `://` and ends at the first whitespace, at the next URL start (a host never
  * holds `://`; the next URL is read on its own), or at the end of the text (`atEnd`).
- * The characters of TRAILING_PROSE are cut from its end only.
+ * The trailing prose is cut from its end only (cutTrailingProse).
  */
 export function candidatesInText(text) {
   const starts = [...text.matchAll(URL_START_RE)].map((m) => ({ index: m.index, len: m[0].length }));
@@ -190,12 +221,35 @@ export function candidatesInText(text) {
     const next = starts[i + 1];
     if (next && next.index < end) end = next.index;
     const raw = text.slice(index, end);
-    let candidate = raw;
-    while (candidate.length > len && TRAILING_PROSE.includes(candidate.at(-1))) candidate = candidate.slice(0, -1);
-    out.push({ candidate, raw, schemeLen: len, atEnd: end === text.length });
+    out.push({ candidate: cutTrailingProse(raw, len), raw, schemeLen: len, atEnd: end === text.length });
   });
   return out;
 }
+
+/**
+ * The host after user information, when a template substitution cuts the authority: look
+ * at the spans that follow (`following`: the literal texts after this one in the same
+ * template), each up to its first `/`, `?`, `#` or whitespace. The first stretch that
+ * holds an `@` decides: the host part is what follows its LAST `@`. A stretch with no `@`
+ * that reaches the end of its span lets the authority continue into the next span; a
+ * stretch that ends at a delimiter, or the end of the template, ends the search.
+ * `cut` is true when the host part itself runs into a further substitution.
+ */
+function hostAfterUserPart(following) {
+  for (let i = 0; i < following.length; i++) {
+    const span = following[i];
+    const stop = span.search(/[/?#\s]/u);
+    const stretch = stop >= 0 ? span.slice(0, stop) : span;
+    if (stretch.includes("@")) {
+      return { hostPart: stretch.slice(stretch.lastIndexOf("@") + 1), cut: stop < 0 && i < following.length - 1 };
+    }
+    if (stop >= 0) return null;
+  }
+  return null;
+}
+
+// A host part that is complete before a port being written (`host:`, `host:80`).
+const PORT_BEING_WRITTEN_RE = /^(?:\[[^\]]*\]|[^:]+):[0-9]*$/;
 
 /**
  * The hosts in one literal text. The host comes only from the WHATWG `URL` parser
@@ -209,24 +263,40 @@ export function candidatesInText(text) {
  * (`https://api.`, `https://e.net`), where the substitution may continue the host.
  * `https://h.net:` + a substitution (a port) and any text with a `/`, `?` or `#` after
  * the host are read.
+ * With `endsAtSubstitution`, `following` holds the literal texts after this one in the
+ * same template. A candidate that reaches the end of the text without a `/`, `?`, `#` or
+ * `@` may have user information cut by the substitution: when a following span holds an
+ * `@` (hostAfterUserPart), the host after the last `@` is the one judged, and the text
+ * before the substitution (user information) is not.
  */
-export function hostsInText(text, { endsAtSubstitution = false } = {}) {
+export function hostsInText(text, { endsAtSubstitution = false, following = [] } = {}) {
   const out = [];
   for (const { candidate, raw, schemeLen, atEnd } of candidatesInText(text)) {
     const afterScheme = candidate.slice(schemeLen);
-    if (afterScheme === "" || PLACEHOLDER_START.includes(afterScheme[0])) continue;
+    if (afterScheme !== "" && PLACEHOLDER_START.includes(afterScheme[0])) continue;
     const authority = raw.slice(schemeLen);
+    let target = candidate;
     if (endsAtSubstitution && atEnd && !/[/?#]/.test(authority)) {
-      // the authority is cut by the substitution: the host is complete only when the
-      // text ends in a port that is being written (`host:`, `host:80`)
-      const hostPart = authority.slice(authority.lastIndexOf("@") + 1);
-      if (!/^(?:\[[^\]]*\]|[^:]+):[0-9]*$/.test(hostPart)) continue;
+      const afterUser = hostAfterUserPart(following);
+      if (afterUser && afterUser.hostPart !== "" && !PLACEHOLDER_START.includes(afterUser.hostPart[0])) {
+        // the text before the substitution was user information: judge the host after it
+        if (afterUser.cut && !PORT_BEING_WRITTEN_RE.test(afterUser.hostPart)) continue;
+        const scheme = candidate.slice(0, schemeLen);
+        target = cutTrailingProse(scheme + afterUser.hostPart, schemeLen);
+      } else {
+        // the authority is cut by the substitution: the host is complete only when the
+        // text ends in a port that is being written (`host:`, `host:80`)
+        if (afterScheme === "") continue;
+        const hostPart = authority.slice(authority.lastIndexOf("@") + 1);
+        if (!PORT_BEING_WRITTEN_RE.test(hostPart)) continue;
+      }
     }
+    if (target.length === schemeLen) continue;
     let url;
     try {
-      url = new URL(candidate);
+      url = new URL(target);
     } catch {
-      out.push(`${UNREADABLE_PREFIX}${candidate.slice(0, 80)}`);
+      out.push(`${UNREADABLE_PREFIX}${target.slice(0, 80)}`);
       continue;
     }
     if (!URL_SCHEMES.includes(url.protocol.slice(0, -1))) continue;
@@ -240,8 +310,8 @@ export function hostsInText(text, { endsAtSubstitution = false } = {}) {
 export function hostsInSource(fileName, text) {
   const sf = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, scriptKindOf(fileName));
   const found = [];
-  const take = (node, literal, endsAtSubstitution) => {
-    for (const host of hostsInText(literal, { endsAtSubstitution })) {
+  const take = (node, literal, endsAtSubstitution, following = []) => {
+    for (const host of hostsInText(literal, { endsAtSubstitution, following })) {
       found.push({ host, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1 });
     }
   };
@@ -249,16 +319,18 @@ export function hostsInSource(fileName, text) {
     switch (node.kind) {
       case ts.SyntaxKind.StringLiteral:
       case ts.SyntaxKind.NoSubstitutionTemplateLiteral:
-        take(node, node.text, false);
-        break;
-      case ts.SyntaxKind.TemplateHead:
-      case ts.SyntaxKind.TemplateMiddle:
-        take(node, node.text, true);
-        break;
-      case ts.SyntaxKind.TemplateTail:
       case ts.SyntaxKind.JsxText:
         take(node, node.text, false);
         break;
+      case ts.SyntaxKind.TemplateExpression: {
+        // head, middle spans and tail, in order; each one knows the spans that follow it
+        const spans = [node.head, ...node.templateSpans.map((span) => span.literal)];
+        spans.forEach((literal, i) => {
+          const last = i === spans.length - 1;
+          take(literal, literal.text, !last, spans.slice(i + 1).map((l) => l.text));
+        });
+        break;
+      }
       default:
         break;
     }

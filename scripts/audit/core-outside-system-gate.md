@@ -57,7 +57,10 @@ once. Each record names the issue that removes it. The record can only shrink.
   the host). It keeps `,`, `;`, `!`, `'`, `"`, a backtick, `)` and `}` in the host, so
   `(https://host)` would give the host `host)`, and it rejects a trailing `]` or `>`. So the
   characters `.` `,` `;` `:` `!` `?` `'` `"` backtick `)` `]` `}` `>` are cut from the end
-  of the candidate only, before it is parsed. A character inside the candidate is never
+  of the candidate only, one at a time, before it is parsed. A character the URL needs is
+  never cut: a closing `)` `]` `}` `>` is cut only when the candidate holds no matching
+  opener (`(` `[` `{` `<`) after the scheme. So `http://[::1]` keeps its bracket, and
+  `(https://host)` and `https://host].` lose theirs. A character inside the candidate is never
   cut: `https://own.net'.outside.net` is the host `own.net'.outside.net`, not `own.net`.
 - **A candidate the parser rejects** (a port above 65535, `%2F` in the host) is never
   skipped and never guessed. It is its own finding, "a URL the parser cannot read: <the
@@ -70,6 +73,15 @@ once. Each record names the issue that removes it. The record can only shrink.
   reaches the end of the span inside its authority, because the substitution cuts it
   (`https://api.${region}.x`). A host that is complete before a port is read
   (`http://127.0.0.1:${port}`).
+- **User part in a template.** A template literal is a sequence of literal spans separated
+  by substitutions. When a candidate reaches the end of a span without a `/`, `?` or `#`,
+  its authority may continue after the substitution, so the check looks at the following
+  spans of the same template, each up to its first `/`, `?`, `#` or whitespace. The first
+  stretch that holds an `@` decides: the host is the part after the last `@` (with an
+  optional `:port`), taken from the URL parser as `scheme://` + that part. The text before
+  the substitution was user information and is not a host. So `https://user:${pw}@host.net/x`
+  and `https://${u}:${p}@host.net` are the host `host.net`. If no span holds an `@` before
+  a delimiter, the rule above applies unchanged.
 - **Judgment.**
   - A URL is allowed when its host is an allow-list key: the exact, whole host.
   - A host that is not allowed and not recorded for its file fails.
@@ -120,8 +132,9 @@ request that needs it, and the reviewer sees it there.
 - A host built at run time from variables, configuration or environment values
   (`https://${host}/x`).
 - A host that runs into a substitution (`https://api.${region}.x`,
-  `https://svc.example${path}`). A user part whose password is a substitution
-  (`https://user:${pw}@host`) is read as the host `user`.
+  `https://svc.example${path}`). The same holds for a host that is cut by a substitution
+  after user information (`https://${u}@api.${region}.net`). A host that follows user
+  information is read (`https://user:${pw}@host.net`).
 - A host that the parser writes in another form (`127.1` is `127.0.0.1`, `0x7f.1`, a
   full-width letter, a soft hyphen). The check judges the form the parser gives, which is the
   one `fetch` connects to, so an allow-list key uses that form.

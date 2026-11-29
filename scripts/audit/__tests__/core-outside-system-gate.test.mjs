@@ -148,6 +148,17 @@ describe("reading hosts with the TypeScript parser", () => {
     expect(hostsInText("https://en.net/wiki/X_(Y). https://[::1]/")).toEqual(["en.net", "[::1]"]);
   });
 
+  it("RED: never cuts a character the URL needs: a closing bracket is cut only without its opener", () => {
+    expect(hostsInText("http://[::1]")).toEqual(["[::1]"]);
+    expect(hostsInText("see http://[::1].")).toEqual(["[::1]"]);
+    expect(hostsInText("(http://[::1])")).toEqual(["[::1]"]);
+    expect(hostsInText("http://[::1]:8080")).toEqual(["[::1]"]);
+    expect(hostsInText("(https://host.net)")).toEqual(["host.net"]);
+    expect(hostsInText("https://host.net)")).toEqual(["host.net"]);
+    expect(hostsInText("https://host.net].")).toEqual(["host.net"]);
+    expect(hostsInText("{https://host.net} <https://other.net>")).toEqual(["host.net", "other.net"]);
+  });
+
   it("RED: a candidate the parser rejects is its own finding, cut to 80 characters, never skipped or guessed", () => {
     expect(hostsInText("https://Odd.Net:99999/x")).toEqual([`${UNREADABLE_PREFIX}https://Odd.Net:99999/x`]);
     expect(hostsInText("https://a%2Fb.net/x")).toEqual([`${UNREADABLE_PREFIX}https://a%2Fb.net/x`]);
@@ -185,10 +196,46 @@ describe("reading hosts with the TypeScript parser", () => {
   it("reads a host that is complete before a port substitution, and not one cut by a substitution", () => {
     const text = "const a = `http://127.0.0.1:${port}/x`; const b = `https://l.net:${p}`; const c = `https://${h}:443/x`; const d = `https://e.net:80${p}`;";
     expect(hostsInSource("f.ts", text).map((h) => h.host)).toEqual(["127.0.0.1", "l.net", "e.net"]);
-    // stated limit: a user part whose password is a substitution reads as the host `user`
-    expect(hostsInSource("f.ts", "const a = `https://user:${pw}@h.net/x`;").map((h) => h.host)).toEqual(["user"]);
   });
 
+  it("RED: a user part cut by a substitution is not a host; the host after the last `@` is judged", () => {
+    const hosts = (code) => hostsInSource("f.ts", code).map((h) => h.host);
+    // the password is a substitution
+    expect(hosts("const a = `https://user:${pw}@h.net/x`;")).toEqual(["h.net"]);
+    expect(hosts("const a = `https://user:${pw}@h.net`;")).toEqual(["h.net"]);
+    expect(hosts("const a = `https://user:${pw}@h.net:8443/x`;")).toEqual(["h.net"]);
+    expect(hosts("const a = `https://user:${pw}@outside.example/x`;")).toEqual(["outside.example"]);
+    // user and password are both substitutions
+    expect(hosts("const a = `https://${u}:${p}@h.net`;")).toEqual(["h.net"]);
+    expect(hosts("const a = `https://${u}:${p}@h.net/x`;")).toEqual(["h.net"]);
+    expect(hosts("const a = `https://${cred}@h.net/x`;")).toEqual(["h.net"]);
+    // an `@` inside the user part: the LAST one starts the host
+    expect(hosts("const a = `https://a@b:${pw}@h.net/x`;")).toEqual(["h.net"]);
+    // a port substitution still reads the host before it, and an `@` after a `/` is not user information
+    expect(hosts("const a = `http://127.0.0.1:${port}/x`;")).toEqual(["127.0.0.1"]);
+    expect(hosts("const a = `http://127.0.0.1:${port}/u@other.net`;")).toEqual(["127.0.0.1"]);
+    expect(hosts("const a = `https://l.net:${p}`;")).toEqual(["l.net"]);
+    // a port written after the host that follows user information
+    expect(hosts("const a = `https://${u}@h.net:${port}/x`;")).toEqual(["h.net"]);
+    // a host cut by a substitution after the `@` stays the stated limit: not read
+    expect(hosts("const a = `https://${u}@api.${region}.net/x`;")).toEqual([]);
+    // no `@` in the next stretch: unchanged (a host built at run time is not read)
+    expect(hosts("const a = `https://${host}/x@y.net`;")).toEqual([]);
+  });
+
+  it("RED: the host after a template user part is judged against the allow list and named", () => {
+    const src = "export const a = `https://user:${pw}@outside.example/x`;\n";
+    const failing = check(coreTree({ src: { "src/a.ts": src }, allowHosts: { "own.net": "own" } }));
+    expect(failing.ok).toBe(false);
+    expect(failText(failing)).toContain("outside.example @ src/a.ts (line 1)");
+    expect(failText(failing)).not.toContain("user @ ");
+    const own = "export const a = `https://user:${pw}@own.net/x`;\n";
+    const passing = check(coreTree({ src: { "src/a.ts": own }, allowHosts: { "own.net": "own" } }));
+    expect(passing.ok, failText(passing)).toBe(true);
+    const both = "export const a = `https://${u}:${p}@own.net`;\n";
+    const passingBoth = check(coreTree({ src: { "src/a.ts": both }, allowHosts: { "own.net": "own" } }));
+    expect(passingBoth.ok, failText(passingBoth)).toBe(true);
+  });
   it("leaves out tests, fixtures, generated trees and declaration files", () => {
     const root = coreTree({
       src: {
