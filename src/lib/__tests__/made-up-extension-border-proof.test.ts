@@ -18,14 +18,26 @@
 // floor base guard of scripts/audit/lib/floor-base-guard.mjs).
 //
 // WHAT IS STUBBED: only the outermost edges, no product decision.
-//   - the database reads of the install state — the canonical install rows, the
-//     install anchors' row/grant/journal reads, the artifact install-row reads —
-//     answer from ONE in-memory state that the install pipeline itself writes
-//     (the same kind of in-memory state `extension-install-e2e.test.ts` uses);
+//   - the database reads of the install state — the canonical install rows and
+//     the install anchors' row/grant/journal reads — answer from ONE in-memory
+//     state that the install pipeline itself writes (the same kind of in-memory
+//     state `extension-install-e2e.test.ts` uses). Every decision over those
+//     reads is the production one: the trusted-anchor resolver, and the
+//     artifact bridge's `hasLiveInstallRow` / `isArtifactExtensionWriteAllowed`
+//     (a negative control withholds the install state and shows the bridge
+//     then refuses the made-up artifact);
 //   - the audit writer (a database write);
-//   - the session read (`getAuthSession`, answered "no session");
-//   - the skills store behind the skills primitives (a database), answered from
-//     the registration the real skill-id derivation gives the installed package.
+//   - the session read (`getAuthSession` / `getActorContext`): "no session",
+//     except where a point names the signed-in session it runs under;
+//   - the skills catalog TABLE behind the skills store (`@/lib/database`'s
+//     catalog read/write and the lifecycle-state column read), seeded with the
+//     row an extension registrar writes for the installed package's own
+//     SKILL.md under the real skill-id derivation. The skills primitives — the
+//     real `skills_installed_get` handler, the real store and registry readers
+//     and the real visibility gate — run unchanged;
+//   - the made-up INCUMBENT of each family is registered directly in the
+//     capability registry before the made-up connector arrives, so the made-up
+//     provider is always the SECOND one.
 // No network, no database server, no registry: the tarball bytes are injected.
 
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
@@ -82,6 +94,7 @@ const ARTIFACT_TYPE = `${ARTIFACT}:note`;
 const ARTIFACT_MIME = `text/x-${SLUG}`;
 const DECLARED_TOOL = `${SLUG}_tally`;
 const PROVIDER_ID = `${SLUG}-provider`;
+const JOB = `${SLUG}-job`;
 
 // ---------------------------------------------------------------------------
 // THE ONE EXPECTED-FAILURE LIST. One line per point: "<point id>": "<issue>".
@@ -114,11 +127,22 @@ type MemInstall = {
   source: { integrity: string; contentHash: string; signature: string } | null;
   grant: { status: string; approvedPorts: string[] } | null;
   journal: { phase: string; digest: string | null } | null;
+  // The canonical row's status (the dispatcher's row is live from the start).
+  status: "active" | "archived";
 };
+type SessionAnswer = {
+  session: { activeOrganizationId: string | null; userId: string };
+  user: { id: string; role: string };
+} | null;
 const mem = vi.hoisted(() => ({
   installs: new Map<string, MemInstall>(),
-  // The skills the real skill-id derivation registered for installed packages.
-  skills: new Map<string, { id: string; name: string; description: string; packageName: string }>(),
+  // The skills catalog table: the rows the skills store reads and writes.
+  skillCatalog: {
+    skillPackages: [] as Array<{ id: string } & Record<string, unknown>>,
+    skills: [] as Array<{ id: string } & Record<string, unknown>>,
+  },
+  // The session the session edge answers (null = no signed-in session).
+  session: null as SessionAnswer,
 }));
 
 function canonicalRowFor(packageName: string) {
@@ -131,7 +155,7 @@ function canonicalRowFor(packageName: string) {
     ownerId: null,
     organizationId: null,
     kind: row.kind,
-    status: "active" as const,
+    status: row.status,
     version: row.version,
     isDefault: true,
     source: {
@@ -174,7 +198,7 @@ vi.mock("@/lib/extension-install-anchor", async (importOriginal) => {
       if (!row?.source) return null;
       return {
         id: row.id,
-        status: "active",
+        status: row.status,
         kind: row.kind,
         organizationId: null,
         source: {
@@ -204,32 +228,44 @@ vi.mock("@/lib/extension-install-anchor", async (importOriginal) => {
   };
 });
 
-// Database edge 3: the artifact install-row reads of the bridge rescan.
-vi.mock("@/lib/artifacts/artifact-extension-access", async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>();
-  const live = async (packageName: string) => mem.installs.get(packageName)?.journal?.phase === "finalized";
-  return { ...actual, isArtifactExtensionWriteAllowed: live, hasLiveInstallRow: live };
-});
-
-// Database edge 4: the audit writer.
+// Database edge 3: the audit writer.
 vi.mock("@/lib/authz/audit", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return { ...actual, logAuditEvent: async () => undefined };
 });
 
-// Session edge: no signed-in session.
+// Session edge: the session a point runs under (default: no signed-in session).
 vi.mock("@/lib/auth-session", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
-  return { ...actual, getAuthSession: async () => null, getActorContext: async () => null };
+  return { ...actual, getAuthSession: async () => mem.session, getActorContext: async () => null };
 });
 
-// Database edge 5: the skills store behind the skills primitives.
-vi.mock("@cinatra-ai/skills/mcp-handlers", () => ({
-  createSkillsPrimitiveHandlers: () => ({
-    skills_installed_get: async (request: { input: { skillId?: unknown } }) =>
-      mem.skills.get(String(request.input?.skillId ?? "")) ?? null,
-  }),
-}));
+// Database edge 4: the skills catalog table and its lifecycle-state column, the
+// database edge of the skills store. The handlers, the store and the registry
+// readers above it are the production ones.
+vi.mock("@/lib/database", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    readSkillCatalogFromDatabase: () => ({
+      skillPackages: mem.skillCatalog.skillPackages.map((r) => ({ ...r })),
+      skills: mem.skillCatalog.skills.map((r) => ({ ...r })),
+    }),
+    replaceSkillCatalogInDatabase: (input: {
+      skillPackages: Array<{ id: string } & Record<string, unknown>>;
+      skills: Array<{ id: string } & Record<string, unknown>>;
+    }) => {
+      mem.skillCatalog = { skillPackages: [...input.skillPackages], skills: [...input.skills] };
+    },
+    // A found row whose column is NULL is a DERIVED (extension) row; an absent
+    // id stays absent, exactly as the real column read answers.
+    readSkillLifecycleStates: (ids: string[]) => {
+      const states = new Map<string, string | null>();
+      for (const id of ids) if (mem.skillCatalog.skills.some((r) => r.id === id)) states.set(id, null);
+      return { ok: true, states };
+    },
+  };
+});
 
 // The install pipeline's persistence seams answer from the in-memory state; every
 // store reader and the in-process activator are the production ones.
@@ -346,6 +382,10 @@ import {
 } from "@/app/artifacts/[id]/renderer-resolution";
 import { createArtifactFromTemplate } from "@/app/artifacts/library-import-actions";
 import { deriveSkillRegistration } from "../../../packages/skills/src/extension-skill-resolver";
+import { buildSkillSourceForWrite } from "../../../packages/skills/src/skill-source";
+import { createSkillsPrimitiveHandlers } from "@cinatra-ai/skills/mcp-handlers";
+import { rescanArtifactBridgeFromStore } from "@/lib/extension-artifact-bridge-rescan";
+import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import { fetchSkillsBySlug } from "../../../packages/agents/src/skill-actions";
 import { dispatchExtensionTool } from "@/lib/extension-tool-dispatch";
 import { resolveRuntimeConnectorUiRecord } from "@/lib/extension-install-resolution";
@@ -383,7 +423,7 @@ export function register(ctx) {
   });
   try {
     ctx.capabilities.registerProvider(${JSON.stringify(LLM_PROVIDER_ADAPTER_CAPABILITY)}, {
-      impl: { providerId: ${JSON.stringify(PROVIDER_ID)}, abiVersion: ${JSON.stringify(LLM_PROVIDER_ADAPTER_ABI_VERSION)}, createAdapter: () => ({}) },
+      impl: { providerId: ${JSON.stringify(PROVIDER_ID)}, abiVersion: ${JSON.stringify(LLM_PROVIDER_ADAPTER_ABI_VERSION)}, marker: "made-up", createAdapter: () => ({}) },
     });
   } catch (e) {
     globalThis.__vellithEvents.adapterRefused = String(e && e.message);
@@ -413,8 +453,13 @@ export function register(ctx) {
     impl: { marker: "made-up", publishPost: async () => ({}) },
   });
   try {
-    ctx.jobs.registerWorker(${JSON.stringify(`${SLUG}-job`)}, async () => undefined);
-    globalThis.__vellithEvents.workerAccepted = true;
+    ctx.jobs.registerWorker(${JSON.stringify(JOB)}, async (job) => {
+      const data = (job && job.data) || {};
+      if (data.fail) throw new Error("vellith worker failed on purpose");
+      const result = { echoed: data.text, by: "vellith" };
+      (globalThis.__vellithEvents.workerRuns ??= []).push({ data, result });
+      return result;
+    });
   } catch (e) {
     globalThis.__vellithEvents.workerRefused = String(e && e.message);
   }
@@ -626,6 +671,7 @@ async function install(packageName: string, kind: string): Promise<void> {
     source: null,
     grant: null,
     journal: null,
+    status: "active",
   });
   installResults.set(packageName, await runHostExtensionInstallAndActivate(packageName, null, VERSION));
 }
@@ -638,7 +684,13 @@ function setEnv(name: string, value: string | undefined) {
 
 declare global {
   // eslint-disable-next-line no-var
-  var __vellithEvents: { adapterRefused?: string; workerAccepted?: boolean; workerRefused?: string } | undefined;
+  var __vellithEvents:
+    | {
+        adapterRefused?: string;
+        workerRefused?: string;
+        workerRuns?: Array<{ data: Record<string, unknown>; result: unknown }>;
+      }
+    | undefined;
   // eslint-disable-next-line no-var
   var __madeUpPacked: Map<string, { bytes: Buffer; integrity: string; signature: string }> | undefined;
 }
@@ -673,23 +725,66 @@ beforeAll(async () => {
     impl: { definition: { connectorId: `first-${SLUG}`, name: "First" }, marker: "incumbent", send: async () => ({}), findReply: async () => null, getStatus: async () => ({}) },
   });
   registerCapabilityProvider(LLM_PROVIDER_SURFACE_CAPABILITY, { ...incumbent, impl: { providerId: `first-${SLUG}`, marker: "incumbent" } });
+  registerCapabilityProvider(LLM_PROVIDER_ADAPTER_CAPABILITY, {
+    ...incumbent,
+    impl: {
+      providerId: `first-${SLUG}`,
+      abiVersion: LLM_PROVIDER_ADAPTER_ABI_VERSION,
+      marker: "incumbent",
+      createAdapter: () => ({}),
+    },
+  });
 
   for (const kind of ["connector", "agent", "artifact", "skill"] as const) {
     const name = await pack(kind);
     await install(name, kind);
   }
 
-  // The skill: the REAL skill-id derivation over the installed package's own
-  // skills folder is what the skills store registers it under.
+  // The skill: the catalog table holds the row an extension registrar writes
+  // for the INSTALLED package's own SKILL.md — its id from the real skill-id
+  // derivation, its source from the real source-descriptor builder, the
+  // workspace level `registerExtensionSkill` writes. Nothing else is seeded.
   const skillDirs = await readdir(path.join(storeRoot, "skill"), { recursive: true });
   const skillMd = skillDirs.find((p) => String(p).endsWith(`skills/${SKILL_SLUG}/SKILL.md`));
   if (skillMd) {
+    const sourcePath = path.join(storeRoot, "skill", String(skillMd));
+    const content = await readFile(sourcePath, "utf8");
     const reg = deriveSkillRegistration(SKILL, SKILL.split("/")[1], SKILL_SLUG);
-    mem.skills.set(reg.skillId, {
+    const packageSlug = SKILL.split("/")[1]!;
+    const packageId = `extension:${reg.packageName}`;
+    mem.skillCatalog.skillPackages.push({
+      id: packageId,
+      packageId,
+      slug: packageSlug,
+      name: reg.packageName,
+      description: "A made-up skill package.",
+      isCustom: false,
+      level: "workspace",
+      origin: "extension",
+    });
+    mem.skillCatalog.skills.push({
       id: reg.skillId,
+      slug: SKILL_SLUG,
       name: SKILL_SLUG,
       description: "A skill of a made-up package.",
+      content,
+      packageId,
       packageName: reg.packageName,
+      packageSlug,
+      sourcePath,
+      source: buildSkillSourceForWrite({
+        packageId,
+        packageName: reg.packageName,
+        packageSlug,
+        sourcePath,
+        content,
+        origin: "extension",
+      }),
+      usedBy: [],
+      isCustom: false,
+      level: "workspace",
+      // `registerExtensionSkill` writes "-": an extension skill needs no badge text.
+      prefillText: "-",
     });
   }
 }, 60_000);
@@ -715,6 +810,26 @@ const actor: ActorContext = {
   authSource: "ui",
   policyVersion: "v2",
 } as ActorContext;
+
+// A signed-in platform-admin session, for the points whose real caller runs
+// under the request's session (a "use server" action). The admin session keeps
+// the visibility gate from deciding the point: the step-skill lookup's own
+// actor carries no user id, so for any non-admin session the gate denies every
+// workspace skill, first-party ones too — that is not a border property.
+const ADMIN_SESSION: NonNullable<SessionAnswer> = {
+  session: { activeOrganizationId: "org-made-up", userId: "user-made-up" },
+  user: { id: "user-made-up", role: "admin" },
+};
+async function asSignedInAdmin<T>(run: () => Promise<T>): Promise<T> {
+  const saved = mem.session;
+  mem.session = ADMIN_SESSION;
+  try {
+    return await run();
+  } finally {
+    mem.session = saved;
+  }
+}
+const INSTALLED_SKILL_ID = deriveSkillRegistration(SKILL, SKILL.split("/")[1]!, SKILL_SLUG).skillId;
 
 type ToolResult = { content?: Array<{ type?: string; text?: string }>; structuredContent?: unknown; isError?: boolean };
 
@@ -777,10 +892,33 @@ const POINTS: Record<string, () => Promise<void>> = {
     await expect(action!.handler({ n: 1 })).resolves.toEqual({ pong: { n: 1 } });
   },
 
-  // Added from the inventory: a `ctx.jobs.registerWorker` worker is accepted.
+  // Added from the inventory: a job dispatched through the host's dispatcher
+  // (`dispatchRegisteredJob`, the consumer every queued job goes through)
+  // reaches the worker the made-up connector registered with
+  // `ctx.jobs.registerWorker`, its result comes back to the dispatcher, and a
+  // failure of the worker comes back as the dispatch's failure. A worker that is
+  // only accepted (a no-op registration) does not pass.
   "connector.jobs-worker": async () => {
     expect(globalThis.__vellithEvents?.workerRefused, "registerWorker refused the made-up worker").toBeUndefined();
-    expect(globalThis.__vellithEvents?.workerAccepted).toBe(true);
+    const { dispatchRegisteredJob } = await import("@/lib/background-jobs-registry");
+    const runsBefore = globalThis.__vellithEvents?.workerRuns?.length ?? 0;
+    const returned = await dispatchRegisteredJob(
+      { name: JOB, data: { text: "ping" } } as unknown as Parameters<typeof dispatchRegisteredJob>[0],
+      "made-up-job-1",
+    );
+    const runs = globalThis.__vellithEvents?.workerRuns ?? [];
+    expect(runs.length, "the dispatched job reached the made-up worker").toBe(runsBefore + 1);
+    expect(runs[runs.length - 1]!.data).toEqual({ text: "ping" });
+    expect(returned as unknown, "the worker's result comes back through the dispatcher").toEqual({
+      echoed: "ping",
+      by: "vellith",
+    });
+    await expect(
+      dispatchRegisteredJob(
+        { name: JOB, data: { fail: true } } as unknown as Parameters<typeof dispatchRegisteredJob>[0],
+        "made-up-job-2",
+      ),
+    ).rejects.toThrow("vellith worker failed on purpose");
   },
 
   // (f) The connector's schema-config setup surface resolved from its manifest
@@ -819,17 +957,29 @@ const POINTS: Record<string, () => Promise<void>> = {
     expect(res!.built).toBe(true);
   },
 
-  // "Create from template" accepts the made-up artifact package.
+  // "Create from template" accepts the made-up artifact package. This harness
+  // has no signed-in session, so an ACCEPTED package goes past the package gate
+  // and stops at the session gate ("auth-required"); every other answer — the
+  // package refused as not a Cinatra artifact package, or any later refusal —
+  // fails the point.
   "artifact.create-from-template": async () => {
     const result = await createArtifactFromTemplate(ARTIFACT);
-    expect(result.ok === false ? result.reason : "ok").not.toBe("invalid-extension");
+    expect(result.ok ? "ok" : `${result.reason}: ${result.message}`).toMatch(/^(ok|auth-required: )/);
   },
 
-  // (d) The made-up skill is found by the lookup a flow step uses.
+  // (d) The made-up skill is found by the lookup a flow step uses
+  // (`fetchSkillsBySlug`), through the REAL `skills_installed_get` handler over
+  // the skills store, under a signed-in admin session. The control test below
+  // shows the same handler resolves the installed skill by its installed id, so
+  // a failure here is the lookup's own: it asks for the id under the
+  // `@cinatra-ai/` scope, which a package of another scope never has.
   "skill.step-skill-lookup": async () => {
-    expect(mem.skills.size, "the skill registered from the installed package").toBe(1);
-    const found = await fetchSkillsBySlug(SKILL_SLUG, SKILL.split("/")[1]);
-    expect(found.map((s) => s.packageName)).toEqual([SKILL]);
+    const asked = `@cinatra-ai/${SKILL.split("/")[1]}:${SKILL_SLUG}`;
+    const found = await asSignedInAdmin(() => fetchSkillsBySlug(SKILL_SLUG, SKILL.split("/")[1]));
+    expect(
+      found.map((s) => s.packageName),
+      `the step-skill lookup asks the real handler for "${asked}"; the installed skill is "${INSTALLED_SKILL_ID}"`,
+    ).toEqual([SKILL]);
   },
 
   // (e) The agent's declared tool module is dispatched through `extension_tool`.
@@ -850,9 +1000,20 @@ const POINTS: Record<string, () => Promise<void>> = {
   "family.llm-provider-surface": async () => {
     expect((getLlmProviderSurface(PROVIDER_ID) as { marker?: string } | null)?.marker).toBe("made-up");
   },
+  // The made-up incumbent adapter is registered first (control test below); the
+  // made-up connector's adapter must arrive as the SECOND one, and the generic
+  // consumer must resolve each provider to its own adapter.
   "family.llm-provider-adapter": async () => {
-    expect(globalThis.__vellithEvents?.adapterRefused, "the adapter registration was refused").toBeUndefined();
-    expect(getLlmProviderAdapterSurface(PROVIDER_ID)).not.toBeNull();
+    expect(
+      globalThis.__vellithEvents?.adapterRefused,
+      "the ctx.capabilities port refused the made-up adapter registration",
+    ).toBeUndefined();
+    const owners = resolveCapabilityProviders(LLM_PROVIDER_ADAPTER_CAPABILITY)
+      .map((p) => p.packageName)
+      .filter((n) => n === INCUMBENT || n === CONNECTOR);
+    expect(owners, "the made-up adapter is the second, after the incumbent").toEqual([INCUMBENT, CONNECTOR]);
+    expect((getLlmProviderAdapterSurface(PROVIDER_ID) as { marker?: string } | null)?.marker).toBe("made-up");
+    expect((getLlmProviderAdapterSurface(`first-${SLUG}`) as { marker?: string } | null)?.marker).toBe("incumbent");
   },
   "family.crm-provider": async () => {
     expect((lookupCrmProvider(PROVIDER_ID) as { marker?: string } | null)?.marker).toBe("made-up");
@@ -892,6 +1053,31 @@ describe("each extension point reaches its consumer in core, or stands on the ex
     }
   });
 
+  // Controls: what a listed point builds on works, so the point's failure is
+  // its own and not the harness's.
+  it("control: the real skills_installed_get handler resolves the made-up skill by its installed id", async () => {
+    const handlers = createSkillsPrimitiveHandlers() as unknown as Record<
+      string,
+      (r: unknown) => Promise<{ id?: string; packageName?: string } | null>
+    >;
+    const result = await asSignedInAdmin(() =>
+      handlers["skills_installed_get"]!({
+        primitiveName: "skills_installed_get",
+        input: { skillId: INSTALLED_SKILL_ID },
+        actor: { actorType: "human", source: "ui" },
+        mode: "deterministic",
+      }),
+    );
+    expect(result?.id).toBe(INSTALLED_SKILL_ID);
+    expect(result?.packageName).toBe(SKILL);
+  });
+
+  it("control: the made-up incumbent adapter is registered first and resolves", () => {
+    const owners = resolveCapabilityProviders(LLM_PROVIDER_ADAPTER_CAPABILITY).map((p) => p.packageName);
+    expect(owners[0]).toBe(INCUMBENT);
+    expect((getLlmProviderAdapterSurface(`first-${SLUG}`) as { marker?: string } | null)?.marker).toBe("incumbent");
+  });
+
   for (const [id, run] of Object.entries(POINTS)) {
     const issue = EXPECTED_FAILURES[id];
     if (issue === undefined) {
@@ -911,6 +1097,43 @@ describe("each extension point reaches its consumer in core, or stands on the ex
       });
     }
   }
+});
+
+// ---------------------------------------------------------------------------
+// NEGATIVE CONTROL: the artifact bridge's REAL decisions run over the install
+// state. Withheld, the bridge refuses the made-up artifact; restored, it
+// registers it again. (Runs after the points: it takes the type down for a
+// moment.)
+// ---------------------------------------------------------------------------
+describe("the artifact bridge decides over the install state", () => {
+  it("withheld install state: the made-up artifact is not registered; restored: it is", async () => {
+    const row = mem.installs.get(ARTIFACT)!;
+    const saved = { status: row.status, journal: row.journal };
+    const rescan = () => rescanArtifactBridgeFromStore({ storeRoot, onlyPackage: ARTIFACT });
+    try {
+      // The canonical row is archived: the write gate refuses.
+      row.status = "archived";
+      objectTypeRegistry.removeByPackage(ARTIFACT);
+      let r = await rescan();
+      expect(r.registered).not.toContain(ARTIFACT);
+      expect(r.skippedNotActive).toContain(ARTIFACT);
+      expect(objectTypeRegistry.getTypesForPackage(ARTIFACT)).not.toContain(ARTIFACT_TYPE);
+
+      // The row is live but the install journal is withheld: the anchor is
+      // refused and the live-row probe fails the bridge closed.
+      row.status = saved.status;
+      row.journal = null;
+      r = await rescan();
+      expect(r.registered).not.toContain(ARTIFACT);
+      expect(objectTypeRegistry.getTypesForPackage(ARTIFACT)).not.toContain(ARTIFACT_TYPE);
+    } finally {
+      row.status = saved.status;
+      row.journal = saved.journal;
+    }
+    const restored = await rescan();
+    expect(restored.registered).toContain(ARTIFACT);
+    expect(objectTypeRegistry.getTypesForPackage(ARTIFACT)).toContain(ARTIFACT_TYPE);
+  });
 });
 
 // ---------------------------------------------------------------------------
