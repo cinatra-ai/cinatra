@@ -41,103 +41,103 @@
       "host": "ai.google.dev",
       "file": "packages/metric-cost-api/src/pricing/index.ts",
       "count": 1,
-      "issue": "NEEDS-ISSUE: model-pricing"
+      "issue": "cinatra#5066"
     },
     {
       "host": "raw.githubusercontent.com",
       "file": "packages/metric-cost-api/src/litellm-sync.ts",
       "count": 1,
-      "issue": "NEEDS-ISSUE: model-pricing"
+      "issue": "cinatra#5066"
     },
     {
       "host": "api.nango.dev",
       "file": "src/app/setup/secrets/page.tsx",
       "count": 1,
-      "issue": "NEEDS-ISSUE: nango-in-core"
+      "issue": "cinatra#5067"
     },
     {
       "host": "claude.ai",
       "file": "packages/mcp-server/src/components/mcp-client-manager.tsx",
       "count": 1,
-      "issue": "NEEDS-ISSUE: mcp-client-prefill"
+      "issue": "cinatra#5068"
     },
     {
       "host": "github.com",
       "file": "packages/agents/src/supplied-install-actions.ts",
       "count": 2,
-      "issue": "NEEDS-ISSUE: github-skill-store"
+      "issue": "cinatra#5069"
     },
     {
       "host": "github.com",
       "file": "packages/agents/src/upload-repository-link-form.tsx",
       "count": 1,
-      "issue": "NEEDS-ISSUE: github-skill-store"
+      "issue": "cinatra#5069"
     },
     {
       "host": "github.com",
       "file": "packages/skills/src/actions.ts",
       "count": 2,
-      "issue": "NEEDS-ISSUE: github-skill-store"
+      "issue": "cinatra#5069"
     },
     {
       "host": "codeload.github.com",
       "file": "packages/skills/src/github.ts",
       "count": 1,
-      "issue": "NEEDS-ISSUE: github-skill-store"
+      "issue": "cinatra#5069"
     },
     {
       "host": "github.com",
       "file": "packages/cli/src/dev-repo-sync.mjs",
       "count": 1,
-      "issue": "NEEDS-ISSUE: cli-source-host"
+      "issue": "cinatra#5070"
     },
     {
       "host": "codeload.github.com",
       "file": "packages/cli/src/prod-extension-acquisition.mjs",
       "count": 1,
-      "issue": "NEEDS-ISSUE: cli-source-host"
+      "issue": "cinatra#5070"
     },
     {
       "host": "pinterest.com",
       "file": "src/lib/marketplace-detail-view.ts",
       "count": 1,
-      "issue": "NEEDS-ISSUE: marketplace-share-links"
+      "issue": "cinatra#5071"
     },
     {
       "host": "t.me",
       "file": "src/lib/marketplace-detail-view.ts",
       "count": 1,
-      "issue": "NEEDS-ISSUE: marketplace-share-links"
+      "issue": "cinatra#5071"
     },
     {
       "host": "twitter.com",
       "file": "src/lib/marketplace-detail-view.ts",
       "count": 1,
-      "issue": "NEEDS-ISSUE: marketplace-share-links"
+      "issue": "cinatra#5071"
     },
     {
       "host": "www.facebook.com",
       "file": "src/lib/marketplace-detail-view.ts",
       "count": 1,
-      "issue": "NEEDS-ISSUE: marketplace-share-links"
+      "issue": "cinatra#5071"
     },
     {
       "host": "www.linkedin.com",
       "file": "src/lib/marketplace-detail-view.ts",
       "count": 1,
-      "issue": "NEEDS-ISSUE: marketplace-share-links"
+      "issue": "cinatra#5071"
     },
     {
       "host": "my-tunnel.example.ts.net",
       "file": "packages/mcp-server/src/mcp-public-base-url-shape.mjs",
       "count": 1,
-      "issue": "NEEDS-ISSUE: tunnel-example-host"
+      "issue": "cinatra#5072"
     },
     {
       "host": "my-tunnel.example.ts.net",
       "file": "src/app/configuration/development/public-base-url-form.tsx",
       "count": 2,
-      "issue": "NEEDS-ISSUE: tunnel-example-host"
+      "issue": "cinatra#5072"
     }
   ],
   "dependencies": [
@@ -159,17 +159,17 @@
     {
       "name": "@nangohq/node",
       "manifest": "package.json",
-      "issue": "NEEDS-ISSUE: nango-in-core"
+      "issue": "cinatra#5067"
     },
     {
       "name": "@nangohq/frontend",
       "manifest": "packages/sdk-ui/package.json",
-      "issue": "NEEDS-ISSUE: nango-in-core"
+      "issue": "cinatra#5067"
     },
     {
       "name": "octokit",
       "manifest": "packages/skills/package.json",
-      "issue": "NEEDS-ISSUE: github-skill-store"
+      "issue": "cinatra#5069"
     }
   ]
 }
