@@ -427,7 +427,7 @@ describe("the publish roads refuse a flow with an environment placeholder (cinat
     null,
     2,
   )}\n`;
-  const FLOW_ESCAPED = '{"component_type":"Flow","name":"{{CINATRA_BASE_\\u0055RL}}/x"}\n';
+  const FLOW_ESCAPED = '{"component_type":"Flow","name":"{{\\u0053ECRET_X}}"}\n';
 
   it("refuses a source directory whose flow carries another placeholder", async () => {
     const agentDir = await writeAgentDir({}, "cinatra/oas.json", Buffer.from(FLOW_WITH_PLACEHOLDER, "utf8"));
@@ -438,9 +438,11 @@ describe("the publish roads refuse a flow with an environment placeholder (cinat
     expect(puts).toHaveLength(0);
   });
 
-  it("refuses a source directory whose flow spells a placeholder with an escape", async () => {
+  it("refuses a source directory whose flow spells another placeholder with an escape", async () => {
     const agentDir = await writeAgentDir({}, "cinatra/oas.json", Buffer.from(FLOW_ESCAPED, "utf8"));
-    await expect(publishAgentPackageFromGitDir({ agentDir }, CONFIG)).rejects.toThrow(/OAS-RUNTIME-017[\s\S]*escape/);
+    await expect(publishAgentPackageFromGitDir({ agentDir }, CONFIG)).rejects.toThrow(
+      /OAS-RUNTIME-017[\s\S]*\{\{SECRET_X\}\}/,
+    );
     expect(tarCreate).not.toHaveBeenCalled();
     expect(puts).toHaveLength(0);
   });

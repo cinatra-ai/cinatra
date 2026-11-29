@@ -435,7 +435,11 @@ export async function isVersionPublished(config: VerdaccioConfig, packageName: s
  * other `{{UPPER_CASE}}` placeholder, so a flow that carries one would publish
  * and then be refused at install. Both publish forms (a source directory, and
  * a stored template turned into a flow) call this on the flow text they ship,
- * before any tarball or registry write.
+ * before any tarball or registry write. The scan reads the parsed flow; text
+ * that is not valid JSON gives no finding here and is refused by the publisher's
+ * own checks (the git-dir form parses it just below; the template form builds
+ * the flow itself). An escaped spelling of the allowed name is not looked for:
+ * the flow service does not fill it, so that flow fails at mount.
  */
 function assertFlowHasNoDisallowedEnvPlaceholders(flowText: string, label: string): void {
   const findings = scanOasTextForDisallowedEnvPlaceholders(flowText);

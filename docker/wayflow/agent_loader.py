@@ -853,31 +853,14 @@ def _substitute_placeholders(content: str) -> str:
     base_url = os.environ.get(
         "CINATRA_BASE_URL", "http://host.docker.internal:3000"
     )
-    substituted = content.replace(
+    # Limit (cinatra#5062): this reads the text it is given and fills only the
+    # literal `{{CINATRA_BASE_URL}}`. An escaped spelling of the allowed name
+    # (`{{CINATRA_BASE_\u0055RL}}`) is not substituted when the text reaches
+    # here in escaped form, so that flow fails at mount; no spelling makes this
+    # function substitute any other name.
+    return content.replace(
         "{{" + _ALLOWED_PLACEHOLDER + "}}", _json_escape(base_url)
     )
-    # A placeholder written with a JSON escape (`{{CINATRA_BASE_\\u0055RL}}`) is
-    # not in the raw text, so the pass above neither filled nor refused it, yet
-    # the parsed string carries it. Refuse it, with the reason. Content that is
-    # not a JSON document is not checked here (its caller fails on it).
-    try:
-        parsed = json.loads(substituted)
-    except ValueError:
-        return substituted
-    escaped = list(dict.fromkeys(_PLACEHOLDER_FORM.findall(json.dumps(parsed))))
-    if escaped:
-        listed = ", ".join("{{" + n + "}}" for n in escaped[:_MAX_LISTED_NAMES])
-        if len(escaped) > _MAX_LISTED_NAMES:
-            listed += f" and {len(escaped) - _MAX_LISTED_NAMES} more"
-        raise FlowPlaceholderError(
-            "flow refused: it carries "
-            + listed
-            + " spelled with a JSON escape (for example \\u0055), so the loader "
-            "cannot fill it; write a placeholder literally or remove it "
-            f"(cinatra#5062). The only one a flow may carry is "
-            f"{{{{{_ALLOWED_PLACEHOLDER}}}}}."
-        )
-    return substituted
 
 
 # ---------------------------------------------------------------------------

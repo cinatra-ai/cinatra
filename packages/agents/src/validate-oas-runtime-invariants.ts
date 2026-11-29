@@ -2013,81 +2013,59 @@ function serializeApiNodePlaceholderSources(
 /** A refusal names at most this many placeholders, then the count of the rest. */
 const MAX_LISTED_ENV_PLACEHOLDERS = 10;
 
-function countEnvPlaceholders(text: string): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const m of text.matchAll(ENV_PLACEHOLDER_FORM)) {
-    const name = m[1];
-    if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
-  }
-  return counts;
-}
-
 /**
  * cinatra#5062: the flow service refuses a flow whose text carries a
  * `{{UPPER_CASE}}` placeholder other than `{{CINATRA_BASE_URL}}`. Refuse it
  * here first, before the flow is imported, installed or published.
  *
- * The flow service reads the flow's RAW TEXT (object keys, every string,
- * nested components). With `rawText` this scans exactly that text, and ALSO
- * refuses a placeholder (of any name, the allowed one too) that the parsed
- * document carries but the raw text does not carry literally: it is spelled
- * with a JSON escape, so the service would not fill it. Without `rawText`
- * (a caller that holds only the parsed document) it scans
- * `JSON.stringify(parsed)`, which is that text with every JSON escape decoded.
- * One finding per refused name, in order of first use, at most ten named, then
- * one finding with the count of the rest.
+ * This reads the PARSED document: `JSON.stringify(parsed)` is the text of every
+ * key, every string and every nested component with each JSON escape decoded,
+ * so a name other than the allowed one is found in any spelling, an escaped one
+ * included. One finding per refused name, in order of first use, at most ten
+ * named, then one finding with the count of the rest.
+ *
+ * Limit: the goal is that a flow cannot make the flow service read its
+ * environment, and no spelling makes the service substitute another name. An
+ * escaped spelling of the ALLOWED name is not substituted by the service when
+ * its text reaches the service in escaped form, so that flow fails at mount;
+ * this scan does not look for it.
  */
-export function scanForDisallowedEnvPlaceholders(
+function scanForDisallowedEnvPlaceholders(
   parsed: Record<string, unknown>,
-  rawText?: string,
 ): ReviewFinding[] {
-  let parsedText: string;
+  let text: string;
   try {
-    parsedText = JSON.stringify(parsed);
+    text = JSON.stringify(parsed);
   } catch {
     return [];
   }
-  if (typeof parsedText !== "string") return [];
-  const readText = rawText ?? parsedText;
-  const refused = new Map<string, "literal" | "escaped">();
-  for (const name of countEnvPlaceholders(readText).keys()) {
-    if (name !== ALLOWED_ENV_PLACEHOLDER) refused.set(name, "literal");
+  if (typeof text !== "string") return [];
+  const refused = new Set<string>();
+  for (const m of text.matchAll(ENV_PLACEHOLDER_FORM)) {
+    const name = m[1];
+    if (name && name !== ALLOWED_ENV_PLACEHOLDER) refused.add(name);
   }
-  if (rawText !== undefined) {
-    const rawCounts = countEnvPlaceholders(rawText);
-    for (const [name, count] of countEnvPlaceholders(parsedText)) {
-      if (count > (rawCounts.get(name) ?? 0) && !refused.has(name)) {
-        refused.set(name, "escaped");
-      }
-    }
-  }
-  const entries = [...refused];
-  const findings: ReviewFinding[] = entries
+  const names = [...refused];
+  const findings: ReviewFinding[] = names
     .slice(0, MAX_LISTED_ENV_PLACEHOLDERS)
-    .map(([name, kind]) => ({
+    .map((name) => ({
       code: "OAS-RUNTIME-017",
       severity: "blocker" as const,
       message:
-        kind === "escaped"
-          ? `The flow carries the placeholder {{${name}}} spelled with a JSON ` +
-            `escape. The flow service reads the flow text, so it does not fill ` +
-            `it, and it refuses to load the flow. Write the placeholder ` +
-            `literally ({{${ALLOWED_ENV_PLACEHOLDER}}} is the only one a flow ` +
-            `may carry) or remove it.`
-          : `The flow carries the placeholder {{${name}}}. The flow service fills ` +
-            `{{${ALLOWED_ENV_PLACEHOLDER}}} and no other environment placeholder ` +
-            `(a flow is data that comes with an extension and must not read the ` +
-            `environment of that service), and it refuses to load a flow that ` +
-            `carries another. Remove {{${name}}} from the flow.`,
+        `The flow carries the placeholder {{${name}}}. The flow service fills ` +
+        `{{${ALLOWED_ENV_PLACEHOLDER}}} and no other environment placeholder ` +
+        `(a flow is data that comes with an extension and must not read the ` +
+        `environment of that service), and it refuses to load a flow that ` +
+        `carries another. Remove {{${name}}} from the flow.`,
       location: "$",
       source: "deterministic" as const,
     }));
-  if (entries.length > MAX_LISTED_ENV_PLACEHOLDERS) {
+  if (names.length > MAX_LISTED_ENV_PLACEHOLDERS) {
     findings.push({
       code: "OAS-RUNTIME-017",
       severity: "blocker" as const,
       message:
-        `The flow carries ${entries.length - MAX_LISTED_ENV_PLACEHOLDERS} more ` +
+        `The flow carries ${names.length - MAX_LISTED_ENV_PLACEHOLDERS} more ` +
         `placeholder(s) that the flow service refuses. Only ` +
         `{{${ALLOWED_ENV_PLACEHOLDER}}} may appear.`,
       location: "$",
@@ -2100,19 +2078,20 @@ export function scanForDisallowedEnvPlaceholders(
 /**
  * The same scan for a caller that holds the flow's text and not a parsed
  * document: the publish roads, which ship text. A text that is not a JSON
- * object is not this rule's concern (the compile refuses it).
+ * object is not this rule's concern: this returns no finding for it, and the
+ * publisher's own checks refuse it.
  */
 export function scanOasTextForDisallowedEnvPlaceholders(
-  rawText: string,
+  text: string,
 ): ReviewFinding[] {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(rawText);
+    parsed = JSON.parse(text);
   } catch {
     return [];
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return [];
-  return scanForDisallowedEnvPlaceholders(parsed as Record<string, unknown>, rawText);
+  return scanForDisallowedEnvPlaceholders(parsed as Record<string, unknown>);
 }
 
 // ---------------------------------------------------------------------------
@@ -2655,18 +2634,15 @@ export function scanOasForVisibleInputContractFindings(
  * compile checks the document's structure only, so a flow the run could not
  * read (OAS-RUNTIME-016) or that setup could not start
  * (visible_input_setup_omission) would otherwise install and fail later. A rule that must refuse an install joins
- * this list; every other rule stays with the review and the lint. A caller
- * that holds the document's text passes it as `rawText`, so the placeholder
- * rule reads the text the flow service reads (cinatra#5062).
+ * this list; every other rule stays with the review and the lint.
  */
 export function scanOasForInstallFindings(
   parsed: Record<string, unknown>,
   packageName = resolvePackageName(parsed),
-  rawText?: string,
 ): ReviewFinding[] {
   return [
     ...scanOasForVisibleInputContractFindings(parsed, packageName),
     ...scanModelStepsOutsideRunSteps(parsed),
-    ...scanForDisallowedEnvPlaceholders(parsed, rawText),
+    ...scanForDisallowedEnvPlaceholders(parsed),
   ];
 }

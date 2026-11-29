@@ -345,11 +345,9 @@ export async function importAgentTemplateCore(
     compiled = compileResult.value;
     // Use the ZIP manifest/compiler identity, never the OAS's claimed identity.
     // The compile has parsed these same bytes, so they are valid JSON here.
-    const oasText = oasBytes.toString("utf8");
     const inputFindings = scanOasForInstallFindings(
-      JSON.parse(oasText) as Record<string, unknown>,
+      JSON.parse(oasBytes.toString("utf8")) as Record<string, unknown>,
       installPackageName,
-      oasText,
     );
     if (inputFindings.length > 0) {
       throw new Error(`Cannot install imported agent: ${inputFindings.map(finding => finding.message).join("\n")}`);

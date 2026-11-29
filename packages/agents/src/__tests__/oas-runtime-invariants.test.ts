@@ -1905,37 +1905,41 @@ describe("OAS-RUNTIME-017 — a flow carries no environment placeholder but the 
     expect(messages.join("\n")).not.toContain("{{NAME_10}}");
   });
 
-  describe("the raw text the flow service reads (cinatra#5062)", () => {
-    // `\u0055` is "U": the raw text does not carry the placeholder literally,
-    // so the flow service would not fill it, yet the parsed string carries it.
-    const escapedAllowed = '{"component_type":"Flow","name":"{{CINATRA_BASE_\\u0055RL}}/x"}';
-    const escapedOther = '{"component_type":"Flow","name":"{{SOME_\\u0053ECRET}}"}';
+  describe("the goal: a flow cannot make the flow service read its environment (cinatra#5062)", () => {
+    // `\u0053` is "S". The scan reads the parsed document, so a name other than
+    // the allowed one is found in its unescaped form, in any spelling.
+    const literal = '{"component_type":"Flow","name":"{{SECRET_X}}"}';
+    const escaped = '{"component_type":"Flow","name":"{{\\u0053ECRET_X}}"}';
+    const escapedKey = '{"component_type":"Flow","{{\\u0053ECRET_X}}":"v"}';
 
-    it("refuses an escaped spelling of the allowed name, with the reason", () => {
-      const findings = scanOasTextForDisallowedEnvPlaceholders(escapedAllowed);
-      expect(findings).toHaveLength(1);
-      expect(findings[0].code).toBe("OAS-RUNTIME-017");
-      expect(findings[0].message).toContain("{{CINATRA_BASE_URL}}");
-      expect(findings[0].message).toContain("escape");
+    it("refuses a literal {{SECRET_X}} with SECRET_X set, and never reads its value", () => {
+      const prev = process.env.SECRET_X;
+      process.env.SECRET_X = "s3cr3t-value-that-must-never-be-read-5062";
+      try {
+        const findings = scanOasTextForDisallowedEnvPlaceholders(literal);
+        expect(findings).toHaveLength(1);
+        expect(findings[0].code).toBe("OAS-RUNTIME-017");
+        expect(findings[0].message).toContain("{{SECRET_X}}");
+        expect(JSON.stringify(findings)).not.toContain("s3cr3t-value");
+      } finally {
+        if (prev === undefined) delete process.env.SECRET_X;
+        else process.env.SECRET_X = prev;
+      }
     });
 
-    it("refuses an escaped spelling of any other name, with the reason", () => {
-      const findings = scanOasTextForDisallowedEnvPlaceholders(escapedOther);
-      expect(findings).toHaveLength(1);
-      expect(findings[0].message).toContain("{{SOME_SECRET}}");
-      expect(findings[0].message).toContain("escape");
+    it("refuses {{SECRET_X}} spelled with a JSON Unicode escape, in a value and in a key", () => {
+      for (const text of [escaped, escapedKey]) {
+        const findings = scanOasTextForDisallowedEnvPlaceholders(text);
+        expect(findings).toHaveLength(1);
+        expect(findings[0].message).toContain("{{SECRET_X}}");
+      }
+      const doc = JSON.parse(escaped) as Record<string, unknown>;
+      expect(scanOasForInstallFindings(doc, "@example-org/fixture-agent").filter((f) => f.code === "OAS-RUNTIME-017")).toHaveLength(1);
     });
 
-    it("refuses a literal other name in the raw text, and accepts a literal base URL", () => {
-      expect(scanOasTextForDisallowedEnvPlaceholders('{"name":"{{OTHER_VAR}}"}')).toHaveLength(1);
+    it("accepts a literal base URL, and returns nothing for text that is not a JSON object", () => {
       expect(scanOasTextForDisallowedEnvPlaceholders('{"name":"{{CINATRA_BASE_URL}}/a/{{CINATRA_BASE_URL}}"}')).toEqual([]);
       expect(scanOasTextForDisallowedEnvPlaceholders("not json")).toEqual([]);
-    });
-
-    it("the install entry refuses the escaped spelling when it is given the raw text", () => {
-      const doc = JSON.parse(escapedAllowed) as Record<string, unknown>;
-      const withRaw = scanOasForInstallFindings(doc, "@example-org/fixture-agent", escapedAllowed);
-      expect(withRaw.filter((f) => f.code === "OAS-RUNTIME-017")).toHaveLength(1);
     });
   });
 

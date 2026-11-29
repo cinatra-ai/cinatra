@@ -122,31 +122,30 @@ def test_at_most_ten_refused_names_are_listed_with_the_count_of_the_rest() -> No
     assert "and 15 more" in message
 
 
-def test_an_escaped_spelling_of_the_allowed_name_is_refused() -> None:
-    # `\u0055` is "U": the raw text does not carry the placeholder literally, so
-    # the loader would not fill it, but the parsed string carries it.
-    text = '{"url": "{{CINATRA_BASE_\\u0055RL}}/x"}'
-    exc = _refusal(text)
-    assert type(exc).__name__ == "FlowPlaceholderError"
-    assert "escape" in str(exc)
+def test_an_escaped_spelling_is_never_substituted(monkeypatch) -> None:
+    # `\u0053` is "S". The loader reads the text it is given and fills only the
+    # literal `{{CINATRA_BASE_URL}}`: an escaped spelling of ANY name, the
+    # allowed one included, is left as it is (the allowed one then fails at
+    # mount); no spelling makes the loader read another environment variable.
+    from agent_loader import _substitute_placeholders
+    monkeypatch.setenv("SECRET_X", _SECRET_VALUE)
+    monkeypatch.setenv("CINATRA_BASE_URL", "http://base.test")
+    for text in (
+        '{"k": "{{\\u0053ECRET_X}}"}',
+        '{"k": "{{CINATRA_BASE_\\u0055RL}}/x"}',
+    ):
+        assert _substitute_placeholders(text) == text
+        assert _SECRET_VALUE not in _substitute_placeholders(text)
 
 
-def test_an_escaped_spelling_of_another_name_is_refused(monkeypatch) -> None:
-    monkeypatch.setenv("SOME_SERVICE_SECRET", _SECRET_VALUE)
-    text = '{"k": "{{SOME_SERVICE_\\u0053ECRET}}"}'
-    exc = _refusal(text)
-    assert type(exc).__name__ == "FlowPlaceholderError"
-    assert "escape" in str(exc)
-    assert _SECRET_VALUE not in str(exc)
-
-
-def test_a_literal_base_url_placeholder_beside_an_escaped_lower_case_form_is_fine(
+def test_a_literal_secret_placeholder_is_refused_and_its_value_never_appears(
     monkeypatch,
 ) -> None:
-    from agent_loader import _substitute_placeholders
-    monkeypatch.setenv("CINATRA_BASE_URL", "http://base.test")
-    text = '{"a": "{{CINATRA_BASE_URL}}/x", "b": "{{ \\u006eame }}"}'
-    assert json.loads(_substitute_placeholders(text))["a"] == "http://base.test/x"
+    monkeypatch.setenv("SECRET_X", _SECRET_VALUE)
+    exc = _refusal('{"k": "{{SECRET_X}}"}')
+    assert type(exc).__name__ == "FlowPlaceholderError"
+    assert "SECRET_X" in str(exc)
+    assert _SECRET_VALUE not in str(exc)
 
 
 @pytest.mark.parametrize(
