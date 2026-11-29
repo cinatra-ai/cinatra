@@ -46,7 +46,7 @@
     {
       "file": "src/app/configuration/network/actions.ts",
       "name": "REMOTE_REGISTRY_URL",
-      "issue": "cinatra#5059"
+      "issue": "cinatra#5105"
     }
   ]
 }
