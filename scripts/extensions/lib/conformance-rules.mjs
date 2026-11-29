@@ -593,36 +593,28 @@ export function checkKindRoles(pkg, publishedFiles) {
 }
 
 // ---------------------------------------------------------------------------
-// Agent role rules (cinatra#3828, second step): what an agent, a skill or a
-// workflow package may not ship. Pure functions over ONE package: its parsed
-// package.json, the list of its published regular files (npm's own packlist,
-// as for the kind role rules above) and, for the import rule, a reader that
-// gives the module specifiers of one published file (the shared check's own
-// import reader). The decisions follow the core-only checks over the pinned
-// packs (scripts/audit/agent-extension-ui-imports-gate.mjs and
-// scripts/audit/agent-extension-code-gate.mjs), read here over the PUBLISHED
+// Agent role rule (cinatra#3828, second step): what an agent package may not
+// ship. Pure functions over ONE package: its parsed package.json and the list
+// of its published regular files (npm's own packlist, as for the kind role
+// rules above). The decision follows the core-only check over the pinned packs
+// (scripts/audit/agent-extension-code-gate.mjs), read here over the PUBLISHED
 // files of one package instead of the tracked tree of a pinned commit: a file
 // that is not published (a vendored check script outside `files`, a test
 // helper) is not read. No rule names an extension; the kind is the manifest's
-// `cinatra.kind`, spelled exactly.
+// `cinatra.kind`, spelled exactly. The rule that an agent, a skill or a
+// workflow imports no UI package needs the language's parser to read import
+// statements; it stays in core's own check
+// (scripts/audit/agent-extension-ui-imports-gate.mjs) until this shared check
+// can use a parser.
 // ---------------------------------------------------------------------------
 
 export const AGENT_ROLE_RULES = Object.freeze({
-  uiImport: "roles.ui-import-in-agent-skill-workflow",
   programCode: "roles.program-code-in-agent",
 });
 
 const AGENT_KIND = "agent";
-/** The kinds that are no agent and have no screen of their own either (ROLE_KINDS of the core code gate). */
-export const NO_SCREEN_KINDS = Object.freeze(["skill", "workflow"]);
 /** The one agent definition file the product's discovery reads (AGENT_DEFINITION_PATHS of the core code gate). */
 export const AGENT_DEFINITION_FILE = "cinatra/oas.json";
-/** The UI packages (UI_PACKAGES of the core code gate; a test holds the two equal). */
-export const UI_PACKAGES = Object.freeze(["react", "react-dom", "@cinatra-ai/sdk-ui", "@cinatra-ai/design-primitives"]);
-/** A code file by its base name (CODE_FILE_RE of the core UI imports gate). */
-export const CODE_FILE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
-/** A declaration file by its base name (DECLARATION_FILE_RE of the core UI imports gate). */
-export const DECLARATION_FILE_RE = /\.d\.(?:[^./]+\.)?[mc]?ts$/i;
 /** THE CONTENT RULE, closed (CONTENT of the core code gate; a test holds the two equal). Nothing else is content. */
 export const CONTENT_FILES = Object.freeze({
   extensions: new Set([".json", ".md", ".txt", ".yaml", ".yml", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".csv"]),
@@ -638,11 +630,6 @@ export function isAgentPackage(pkg, publishedFiles) {
   return kindOf(pkg) === AGENT_KIND || holdsPath(publishedFiles, AGENT_DEFINITION_FILE);
 }
 
-/** An agent, a skill or a workflow: the packages without a screen of their own. */
-export function isNoScreenPackage(pkg, publishedFiles) {
-  return NO_SCREEN_KINDS.includes(kindOf(pkg)) || isAgentPackage(pkg, publishedFiles);
-}
-
 /** A test file by its BASE NAME only (`*.test.<ext>`, `*.spec.<ext>`); a folder never decides. */
 export function isTestFileName(rel) {
   return /\.(?:test|spec)\.[^./]+$/.test(baseName(rel));
@@ -656,239 +643,6 @@ export function isContentFile(rel) {
   if (CONTENT_FILES.names.has(name)) return true;
   const dot = name.lastIndexOf(".");
   return dot > 0 && CONTENT_FILES.extensions.has(name.slice(dot).toLowerCase());
-}
-
-/** A code file the import rule reads: a code kind, no declaration file, no test file. */
-export function isImportReadFile(rel) {
-  const name = baseName(rel);
-  return CODE_FILE_RE.test(name) && !DECLARATION_FILE_RE.test(name) && !isTestFileName(rel);
-}
-
-/** A UI package of UI_PACKAGES, or a subpath of one; the spelling is exact. */
-export function isUiPackageSpecifier(spec) {
-  return typeof spec === "string" && UI_PACKAGES.some((p) => spec === p || spec.startsWith(`${p}/`));
-}
-
-// A word after which a `/` starts a regular-expression literal, not a division.
-const REGEX_AFTER_WORDS = new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "case", "do", "else", "yield", "await", "throw", "extends"]);
-// Words that end an import or export clause that has no `from` (the next statement starts).
-const CLAUSE_STOP_WORDS = new Set(["import", "export", "const", "let", "var", "function", "class", "async", "default", "interface", "enum", "namespace", "declare", "abstract", "if", "for", "while", "return"]);
-const IDENT_RE = /[\p{ID_Start}$_][\p{ID_Continue}$‌‍]*/uy;
-const NUMBER_RE = /[0-9][0-9A-Za-z_.]*/y;
-
-/** One pass over `text`: its significant tokens (code only) and, when a template literal never closed, where that one opened. */
-function lexCode(text, plainBackticks) {
-  const tokens = [];
-  const open = []; // open template literals: { start, depth, subs }
-  const n = text.length;
-  let mode = "code";
-  let i = text.startsWith("#!") ? text.indexOf("\n") : 0;
-  if (i < 0) i = n;
-  const prev = () => tokens[tokens.length - 1];
-  const regexAllowed = () => {
-    const t = prev();
-    if (!t) return true;
-    if (t.t === "id") return REGEX_AFTER_WORDS.has(t.v);
-    if (t.t === "p") return !(t.v === ")" || t.v === "]" || t.v === "++" || t.v === "--");
-    return false;
-  };
-  while (i < n) {
-    if (mode === "tmpl") {
-      const top = open[open.length - 1];
-      const c = text[i];
-      if (c === "\\") i += 2;
-      else if (c === "`") {
-        open.pop();
-        tokens.push({ t: "tmpl", v: top.subs ? null : text.slice(top.start + 1, i) });
-        mode = "code";
-        i += 1;
-      } else if (c === "$" && text[i + 1] === "{") {
-        top.subs = true;
-        top.depth = 0;
-        tokens.push({ t: "p", v: "${" });
-        mode = "code";
-        i += 2;
-      } else i += 1;
-      continue;
-    }
-    const c = text[i];
-    if (c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f" || c === "\v" || c === " " || c === "﻿" || c === " " || c === " ") {
-      i += 1;
-    } else if (c === "/" && text[i + 1] === "/") {
-      const e = text.indexOf("\n", i);
-      i = e < 0 ? n : e;
-    } else if (c === "/" && text[i + 1] === "*") {
-      const e = text.indexOf("*/", i + 2);
-      i = e < 0 ? n : e + 2;
-    } else if (c === '"' || c === "'") {
-      let j = i + 1;
-      let closed = false;
-      while (j < n) {
-        const d = text[j];
-        if (d === "\\") j += 2;
-        else if (d === c) { closed = true; break; }
-        else if (d === "\n" || d === "\r") break;
-        else j += 1;
-      }
-      tokens.push({ t: "str", v: closed ? text.slice(i + 1, j) : null });
-      i = closed ? j + 1 : Math.min(j, n);
-    } else if (c === "`" && !plainBackticks.has(i)) {
-      open.push({ start: i, depth: 0, subs: false });
-      mode = "tmpl";
-      i += 1;
-    } else if (c === "/" && regexAllowed()) {
-      let j = i + 1;
-      let inClass = false;
-      let end = -1;
-      while (j < n) {
-        const d = text[j];
-        if (d === "\n" || d === "\r") break;
-        if (d === "\\") j += 2;
-        else if (d === "[") { inClass = true; j += 1; }
-        else if (d === "]") { inClass = false; j += 1; }
-        else if (d === "/" && !inClass) { end = j; break; }
-        else j += 1;
-      }
-      if (end < 0) {
-        tokens.push({ t: "p", v: "/" });
-        i += 1;
-      } else {
-        j = end + 1;
-        while (j < n && /[A-Za-z]/.test(text[j])) j += 1;
-        tokens.push({ t: "regex", v: null });
-        i = j;
-      }
-    } else {
-      IDENT_RE.lastIndex = i;
-      const m = IDENT_RE.exec(text);
-      if (m) {
-        tokens.push({ t: "id", v: m[0] });
-        i += m[0].length;
-        continue;
-      }
-      NUMBER_RE.lastIndex = i;
-      const num = NUMBER_RE.exec(text);
-      if (num) {
-        tokens.push({ t: "num", v: num[0] });
-        i += num[0].length;
-        continue;
-      }
-      const top = open[open.length - 1];
-      if (c === "}" && top && top.depth === 0) {
-        mode = "tmpl";
-      } else {
-        if (top && c === "{") top.depth += 1;
-        else if (top && c === "}") top.depth -= 1;
-        const two = text.slice(i, i + 2);
-        const v = two === "++" || two === "--" ? two : c;
-        tokens.push({ t: "p", v });
-        i += v.length;
-        continue;
-      }
-      i += 1;
-    }
-  }
-  return { tokens, unclosed: open.length > 0 ? open[0].start : -1 };
-}
-
-const CLAUSE_PUNCT = new Set(["{", "}", ",", "*"]);
-
-/** The string token (or a template without substitution) at `tokens[k]`, as its text; otherwise null. */
-function specAt(tokens, k) {
-  const t = tokens[k];
-  if (!t) return null;
-  if (t.t === "str" || t.t === "tmpl") return typeof t.v === "string" ? t.v : null;
-  return null;
-}
-
-/** From `tokens[k]`: an import or export clause (names, `*`, `as`, `type`, braces, commas) then `from "<spec>"`; the spec or null. */
-function clauseSpec(tokens, k) {
-  for (; k < tokens.length; k += 1) {
-    const t = tokens[k];
-    if (t.t === "id") {
-      if (t.v === "from" && tokens[k + 1]?.t === "str") return specAt(tokens, k + 1);
-      if (CLAUSE_STOP_WORDS.has(t.v)) return null;
-    } else if (t.t === "str") {
-      // a quoted export name, `import { "a-b" as c } from "x"`
-    } else if (!(t.t === "p" && CLAUSE_PUNCT.has(t.v))) return null;
-  }
-  return null;
-}
-
-/**
- * The module specifiers a source text imports, read from CODE only (cinatra#3828).
- *
- * One lexical pass over the text sorts it into code, comments, string literals,
- * template literals (a `${ ... }` substitution is code again, nested to any
- * depth) and regular-expression literals. The import forms are then looked for
- * in the code tokens only, so an import statement inside a string, a template
- * text, a comment or a regular expression is no import:
- *   - `import <clause> from "<spec>"` and `import "<spec>"`
- *   - `export <clause> from "<spec>"`
- *   - `require("<spec>")` and `import("<spec>")`; the spec is a string literal,
- *     or a template literal with no substitution.
- * Names follow the language's rule (letters, digits, `_`, `$`, Unicode letters),
- * so `import $ from "x"` is read. Type-only forms are read (the specifier is
- * the same). The order is the order of the text. No parser: this runs where only
- * a bare `node` and the listed files exist.
- *
- * LIMITS (the pass is lexical, not a parser; where it cannot tell, it fails
- * toward REPORTING an import that is really there, and it never skips a whole
- * file):
- *   - `/` is a regular expression after an operator, an opening bracket, `}`,
- *     a keyword such as `return`, or at the start; after `)`, `]`, a name, a
- *     number, a string or `++`/`--` it is a division. Rare cases go the wrong
- *     way (`if (x) /re/.test(y)`, `a++ /re/`). A wrongly read regular expression
- *     or division can hide or invent text only up to the end of its LINE, as a
- *     regular expression and a string end at a line break.
- *   - JSX text is not modelled: an apostrophe or `//` in JSX text is read as a
- *     string or a comment up to the end of that line.
- *   - A template literal that never closes (a stray backtick in JSX text, for
- *     example) is read again with that backtick as plain text, so the rest of
- *     the file is still read.
- *   - A specifier written with escapes (`"react"`) or built at run time
- *     (`require(name)`, `"re" + "act"`) is not decoded or followed.
- */
-export function codeImportSpecifiers(text) {
-  const plainBackticks = new Set();
-  let lexed = lexCode(text, plainBackticks);
-  while (lexed.unclosed >= 0 && !plainBackticks.has(lexed.unclosed)) {
-    plainBackticks.add(lexed.unclosed);
-    lexed = lexCode(text, plainBackticks);
-  }
-  const { tokens } = lexed;
-  const specs = [];
-  for (let k = 0; k < tokens.length; k += 1) {
-    const t = tokens[k];
-    if (t.t !== "id") continue;
-    const next = tokens[k + 1];
-    if (t.v === "import") {
-      if (next?.t === "str") specs.push(specAt(tokens, k + 1));
-      else if (next?.t === "p" && next.v === "(") specs.push(specAt(tokens, k + 2));
-      else specs.push(clauseSpec(tokens, k + 1));
-    } else if (t.v === "export") {
-      specs.push(clauseSpec(tokens, k + 1));
-    } else if (t.v === "require" && next?.t === "p" && next.v === "(") {
-      specs.push(specAt(tokens, k + 2));
-    }
-  }
-  return specs.filter((s) => typeof s === "string");
-}
-
-/**
- * RULE A. An agent, a skill or a workflow package imports no UI package: per
- * published code file (`isImportReadFile`), each UI specifier
- * (`isUiPackageSpecifier`) that `importsOf(rel)` gives, once per file.
- */
-export function uiImportFindings(pkg, publishedFiles, importsOf) {
-  if (!isNoScreenPackage(pkg, publishedFiles)) return [];
-  const out = [];
-  for (const rel of [...publishedFiles].filter(isImportReadFile).sort()) {
-    for (const spec of [...new Set(importsOf(rel).filter(isUiPackageSpecifier))].sort()) {
-      out.push(finding(AGENT_ROLE_RULES.uiImport, rel, `a package of kind ${kindLabel(pkg)} imports the UI package "${spec}"; an agent, a skill or a workflow has no screen of its own (core draws an agent's step from the declaration).`));
-    }
-  }
-  return out;
 }
 
 /** Each `cinatra.tools` declaration as a finding; a value the product does not read is a finding too (never a pass). */
@@ -921,7 +675,7 @@ export function agentProgramCodeFindings(pkg, publishedFiles) {
   return [...files, ...toolDeclarationFindings(pkg)];
 }
 
-/** Both agent role rules over one package: its manifest, its published files and an import reader. */
-export function checkAgentKindRoles(pkg, publishedFiles, importsOf) {
-  return [...uiImportFindings(pkg, publishedFiles, importsOf), ...agentProgramCodeFindings(pkg, publishedFiles)];
+/** The agent role rules over one package: its manifest and its published files. */
+export function checkAgentKindRoles(pkg, publishedFiles) {
+  return agentProgramCodeFindings(pkg, publishedFiles);
 }

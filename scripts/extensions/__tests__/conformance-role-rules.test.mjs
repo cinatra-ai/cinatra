@@ -22,7 +22,6 @@ import {
 // red-first-expect: is not a function
 import * as agentRoles from "../lib/conformance-rules.mjs";
 import * as coreCodeGate from "../../audit/agent-extension-code-gate.mjs";
-import * as coreUiImportsGate from "../../audit/agent-extension-ui-imports-gate.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..", "..", "..");
@@ -227,131 +226,11 @@ describe("the role rules hold for any name", () => {
 });
 
 // ---------------------------------------------------------------------------
-// cinatra#3828, second step: the two agent role rules.
+// cinatra#3828, second step: the agent role rule.
 // ---------------------------------------------------------------------------
 
-const UI_IMPORT = "roles.ui-import-in-agent-skill-workflow";
 const PROGRAM_CODE = "roles.program-code-in-agent";
-const NO_SCREEN = ["agent", "skill", "workflow"];
-const uiImportHits = (pkg, files) => findingsOf([UI_IMPORT], pkg, files).map((f) => [f.rule, f.file, f.detail.match(/UI package "([^"]+)"/)?.[1]]);
 const programCodeHits = (pkg, files) => findingsOf([PROGRAM_CODE], pkg, files).map((f) => [f.rule, f.file]);
-const importsFrom = (map) => (rel) => map[rel] ?? [];
-
-describe("rule A: an agent, a skill or a workflow imports no UI package", () => {
-  it.each(NO_SCREEN)("a %s that publishes a file importing react fails", (kind) => {
-    const hits = uiImportHits(pkgOf(kind), { "src/view.tsx": 'import { useState } from "react";\nexport const v = useState;\n' });
-    expect(hits).toEqual([[UI_IMPORT, "src/view.tsx", "react"]]);
-  });
-  // red-first-pin: a connector that imports react is not read by this rule
-  // red-first-pin: an artifact that imports react is not read by this rule
-  it.each(["connector", "artifact"])("a %s that imports react is not read by this rule", (kind) => {
-    expect(uiImportHits(pkgOf(kind), { "src/view.tsx": 'import React from "react";\nexport default React;\n' })).toEqual([]);
-  });
-  it("type-only imports, side-effect imports and re-exports count; each file and package once", () => {
-    const hits = uiImportHits(pkgOf("skill"), {
-      "src/a.ts": 'import type { FC } from "react";\nimport type { ReactNode } from "react";\nexport type X = FC;\n',
-      "src/b.mjs": 'import "react-dom/client";\nexport { Button } from "@cinatra-ai/design-primitives";\n',
-    });
-    expect(hits).toEqual([
-      [UI_IMPORT, "src/a.ts", "react"],
-      [UI_IMPORT, "src/b.mjs", "@cinatra-ai/design-primitives"],
-      [UI_IMPORT, "src/b.mjs", "react-dom/client"],
-    ]);
-  });
-  // red-first-pin: an import inside a comment is not read
-  it("an import inside a comment is not read", () => {
-    expect(uiImportHits(pkgOf("workflow"), { "src/a.ts": '// import React from "react";\nexport {};\n' })).toEqual([]);
-  });
-  // red-first-pin: an unpublished file, a test file and a declaration file are not read
-  it("an unpublished file, a test file and a declaration file are not read", () => {
-    const imp = 'import React from "react";\nexport default React;\n';
-    expect(uiImportHits(pkgOf("skill", {}, { files: ["cinatra"] }), { "cinatra/skill.md": "# s\n", "src/view.tsx": imp })).toEqual([]);
-    expect(uiImportHits(pkgOf("skill"), { "src/view.test.tsx": imp, "src/types.d.ts": 'import type { FC } from "react";\nexport type X = FC;\n' })).toEqual([]);
-  });
-  it("a UI package or a subpath of one counts, spelled exactly; other names do not", () => {
-    const yes = ["react", "react/jsx-runtime", "react-dom", "react-dom/client", "@cinatra-ai/sdk-ui", "@cinatra-ai/sdk-ui/field-renderer-props", "@cinatra-ai/design-primitives"];
-    const no = ["react-native", "reactive", "React", "@cinatra-ai/sdk-ui-extra", "@cinatra-ai/sdk-extensions", "./react", "preact"];
-    expect(yes.filter((s) => agentRoles.isUiPackageSpecifier(s))).toEqual(yes);
-    expect(no.filter((s) => agentRoles.isUiPackageSpecifier(s))).toEqual([]);
-  });
-  it("a package of any kind that publishes cinatra/oas.json is an agent", () => {
-    const f = agentRoles.uiImportFindings(pkgOf("connector"), ["cinatra/oas.json", "src/v.tsx"], importsFrom({ "src/v.tsx": ["react"] }));
-    expect(f.map((x) => [x.rule, x.file])).toEqual([[UI_IMPORT, "src/v.tsx"]]);
-    expect(agentRoles.uiImportFindings(pkgOf("connector"), ["src/v.tsx"], importsFrom({ "src/v.tsx": ["react"] }))).toEqual([]);
-  });
-});
-
-describe("rule A reads an import only where the code has one (a lexical pass, no parser)", () => {
-  const react = (rel = "src/a.ts") => [[UI_IMPORT, rel, "react"]];
-  const hits = (text, kind = "skill") => uiImportHits(pkgOf(kind), { "src/a.ts": text });
-
-  it("a string that holds an import statement is not an import: single, double and template quotes", () => {
-    expect(hits("export const a = 'import React from \"react\"';\n")).toEqual([]);
-    expect(hits('export const a = "import React from \\"react\\"";\n')).toEqual([]);
-    expect(hits("export const a = `import React from \"react\"`;\n")).toEqual([]);
-    expect(hits("export const a = 'export * from \"react-dom\"';\nexport const b = \"require('react')\";\n")).toEqual([]);
-  });
-  // red-first-pin: an import inside a template substitution is an import
-  it("an import inside a template substitution is an import", () => {
-    expect(hits('export const a = `x ${ require("react") } y`;\n')).toEqual(react());
-    expect(hits('export const a = `x ${ `n ${ require("react") }` } y`;\n')).toEqual(react());
-    expect(hits('export const a = `${ { k: 1 }.k }`; import "react";\n')).toEqual(react());
-  });
-  it("a binding named with a dollar sign is an import", () => {
-    expect(hits('import $ from "react";\nexport { $ };\n')).toEqual(react());
-    expect(hits('import * as $ from "react";\nexport { $ };\n')).toEqual(react());
-    expect(hits('import { a as $b } from "react";\nexport { $b };\n')).toEqual(react());
-    expect(hits('import { $ } from "react";\nexport { $ };\n')).toEqual(react());
-    expect(hits('import ä, { ö as _x$1 } from "react";\nexport { ä, _x$1 };\n')).toEqual(react());
-  });
-  // red-first-pin: an import after a regular-expression literal that holds a quote is still an import
-  it("an import after a regular-expression literal that holds a quote is still an import", () => {
-    expect(hits('export const re = /["\']+/g;\nimport React from "react";\nexport { React };\n')).toEqual(react());
-    expect(hits('export const re = /[/"]/;\nimport "react";\n')).toEqual(react());
-    expect(hits('const x = a.test(/\'/) ? 1 : 2; const y = require("react");\n')).toEqual(react());
-  });
-  // red-first-pin: a commented-out import is not an import
-  it("a commented-out import is not an import", () => {
-    expect(hits('// import React from "react";\n/* import "react-dom"; */\nexport {};\n')).toEqual([]);
-    expect(hits('/* a "quote\n import React from "react";\n*/ export {};\n')).toEqual([]);
-  });
-  // red-first-pin: type-only imports and re-exports are imports
-  it("type-only imports and re-exports are imports", () => {
-    expect(hits('import type { FC } from "react";\nexport type X = FC;\n')).toEqual(react());
-    expect(hits('import { type FC } from "react";\nexport type X = FC;\n')).toEqual(react());
-    expect(hits('export type { FC } from "react";\n')).toEqual(react());
-    expect(hits('export * as R from "react";\n')).toEqual(react());
-  });
-  it("require, dynamic import and a side-effect import are imports", () => {
-    expect(hits('const r = require("react");\n')).toEqual(react());
-    expect(hits('const r = await import("react");\n')).toEqual(react());
-    expect(hits('import "react";\n')).toEqual(react());
-    expect(hits("const r = require(`react`);\n")).toEqual(react());
-  });
-  // red-first-pin: a word that only looks like an import is not one
-  it("a word that only looks like an import is not one", () => {
-    expect(hits('const o = { import: "react", from: "react" };\nconst m = import.meta.url;\n')).toEqual([]);
-    expect(hits('import { a } from "./local";\nexport { a };\n')).toEqual([]);
-    expect(hits('const x = a / b; const y = "react"; // import "react";\n')).toEqual([]);
-  });
-  // red-first-expect: is not a function
-  it("the reader returns the specifiers of code only, in order", () => {
-    const text = [
-      "const s = 'import a from \"s1\"';",
-      'import b from "m1";',
-      "const t = `import c from \"s2\" ${ require(\"m2\") }`;",
-      "// import d from \"s3\";",
-      'export { e } from "m3";',
-      'const u = import("m4");',
-    ].join("\n");
-    expect(agentRoles.codeImportSpecifiers(text)).toEqual(["m1", "m2", "m3", "m4"]);
-  });
-  // red-first-expect: is not a function
-  it("a stray backtick never hides the rest of the file", () => {
-    // An unterminated template (here a backtick in JSX text) is read again with that backtick as plain text.
-    expect(agentRoles.codeImportSpecifiers('export const v = <p>a ` b</p>;\nimport React from "react";\n')).toEqual(["react"]);
-  });
-});
 
 describe("rule B: an agent ships no program code", () => {
   it("an agent that publishes a code file fails, one finding per file", () => {
@@ -395,49 +274,24 @@ describe("rule B: an agent ships no program code", () => {
   it("a package of any kind that publishes cinatra/oas.json is an agent", () => {
     expect(agentRoles.agentProgramCodeFindings(pkgOf("skill"), ["cinatra/oas.json", "src/a.ts"]).map((x) => x.file)).toEqual(["src/a.ts"]);
   });
-  // red-first-pin: an agent of content only passes both rules whatever its name
-  it("an agent of content only passes both rules whatever its name", () => {
+  // red-first-pin: an agent of content only passes the rule whatever its name
+  it("an agent of content only passes the rule whatever its name", () => {
     const pkg = pkgOf("agent", {}, { files: ["cinatra"] });
     pkg.name = "zz-any-name-at-all";
-    expect(findingsOf([UI_IMPORT, PROGRAM_CODE], pkg, { "cinatra/oas.json": "{}" })).toEqual([]);
+    expect(findingsOf([PROGRAM_CODE], pkg, { "cinatra/oas.json": "{}" })).toEqual([]);
   });
 });
 
-describe("the agent role rules decide as the core-only checks", () => {
-  it("the same UI packages, kinds, definition file and file kinds", () => {
-    expect(agentRoles.UI_PACKAGES).toEqual(coreCodeGate.UI_PACKAGES);
-    expect(agentRoles.NO_SCREEN_KINDS).toEqual(coreCodeGate.ROLE_KINDS);
+describe("the agent role rule decides as the core-only check", () => {
+  it("the same definition file and content rule", () => {
     expect([agentRoles.AGENT_DEFINITION_FILE]).toEqual(coreCodeGate.AGENT_DEFINITION_PATHS);
-    expect(String(agentRoles.CODE_FILE_RE)).toBe(String(coreUiImportsGate.CODE_FILE_RE));
-    expect(String(agentRoles.DECLARATION_FILE_RE)).toBe(String(coreUiImportsGate.DECLARATION_FILE_RE));
     for (const part of ["extensions", "names", "topDirs"]) {
       expect([...(agentRoles.CONTENT_FILES?.[part] ?? [])].sort()).toEqual([...coreCodeGate.CONTENT[part]].sort());
     }
   });
-  // red-first-expect: is not a function
-  it("the same decisions as the core UI imports check for strings, comments and a dollar-sign binding", () => {
-    const ours = (text) => [...new Set(agentRoles.codeImportSpecifiers(text).filter(agentRoles.isUiPackageSpecifier))].sort();
-    const cases = [
-      "const c = `import x from \"react\"`;",
-      "const d = 'export * from \"@cinatra-ai/sdk-ui\"';",
-      'const e = "import React from \\"react\\"";',
-      '// import "react";',
-      '/* import "react-dom"; */',
-      'import $ from "react";',
-      'import * as $ from "react";',
-      'import { a as $b } from "react-dom";',
-      'import type { FC } from "react";',
-      'export * as dp from "@cinatra-ai/design-primitives";',
-      'import json from "react-dom" with { type: "json" };',
-      'import md from "react-markdown";\nimport k from "@cinatra-ai/sdk-ui-kit";\nimport r from "./react";',
-      'export const re = /["\']+/g;\nimport React from "react";\nexport { React };',
-    ];
-    for (const text of cases) expect(ours(text), text).toEqual(coreUiImportsGate.uiImportSpecifiers("src/a.tsx", text));
-  });
-  it("the same content, test-file and code-file decisions over sample paths", () => {
+  it("the same content and test-file decisions over sample paths", () => {
     const paths = ["a.json", "A.MD", "x/y.yaml", "LICENSE", "x/LICENSE", ".github/w.mjs", "src/.github/w.mjs", "a.ts", "a.test.ts", "test/a.ts", "a.spec.mjs", "a.d.ts", "a.d.mts", "a.d.css.ts", "Makefile", ".env", "x.SVG", "noext"];
     expect(paths.map((p) => agentRoles.isContentFile?.(p))).toEqual(paths.map((p) => coreCodeGate.isContent(p)));
     expect(paths.map((p) => agentRoles.isTestFileName?.(p))).toEqual(paths.map((p) => coreCodeGate.isTestFile(p)));
-    expect(paths.map((p) => agentRoles.isImportReadFile?.(p))).toEqual(paths.map((p) => coreUiImportsGate.isUiImportFile(p)));
   });
 });

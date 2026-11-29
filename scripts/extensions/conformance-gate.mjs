@@ -57,7 +57,6 @@ import {
   CONNECTOR_KNOWN_FINDINGS_FLOOR,
   checkKindRoles,
   checkAgentKindRoles,
-  codeImportSpecifiers,
 } from "./lib/conformance-rules.mjs";
 import { stripComments } from "../audit/lib/strip-comments.mjs";
 // The assistant validator the dedicated assistant check and ci-validate-agents use
@@ -2259,11 +2258,9 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false }) {
     // cinatra#3828: the kind role rules, over this package's manifest and its
     // published files.
     ...checkKindRoles(pkg, published),
-    // cinatra#3828, second step: the agent role rules, over the same published
-    // files; the import rule reads each file with its own lexical reader
-    // (`codeImportSpecifiers`: imports in code only, never in a string or a
-    // comment), not the pattern reader of the older import rules above.
-    ...checkAgentKindRoles(pkg, published, (rel) => codeImportSpecifiers(readFileSync(join(packageDir, rel), "utf8"))),
+    // cinatra#3828, second step: the agent role rule (no program code in an
+    // agent), over the same published files.
+    ...checkAgentKindRoles(pkg, published),
   ];
   // cinatra#3821 class 5: floored findings are reported as known (strict fails them).
   // A floor entry of this package with no finding is a note here, never a
