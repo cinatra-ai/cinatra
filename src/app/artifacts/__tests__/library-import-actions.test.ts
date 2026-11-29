@@ -241,6 +241,14 @@ describe("importArtifactFromUrl — wiring through the lib service", () => {
 // createArtifactFromTemplate tests.
 // ---------------------------------------------------------------------------
 
+// These cases pass before cinatra#5061 and with it (a name of another scope
+// without the suffix, or of a malformed shape, was refused before too), so each
+// is declared for the red-first check.
+// red-first-pin: rejects a name of another scope without the -artifact suffix with reason='invalid-extension'
+// red-first-pin: rejects malformed package shape: ledger-sketch-artifact
+// red-first-pin: rejects malformed package shape: @/ledger-sketch-artifact
+// red-first-pin: rejects malformed package shape: @Quillbrook-Labs/ledger-sketch-artifact
+// red-first-pin: rejects malformed package shape: @quillbrook-labs//ledger-sketch-artifact
 describe("createArtifactFromTemplate", () => {
   it("rejects a name of another scope without the -artifact suffix with reason='invalid-extension'", async () => {
     const res = await createArtifactFromTemplate("@other/something");

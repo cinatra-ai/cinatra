@@ -13,11 +13,17 @@ import { identityClaimMockFrom } from "./helpers/identity-claim-mock";
  * `importAgentTemplateCore` with its collaborators mocked.
  *
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/import-agent-core-any-scope.test.ts
+ *
+ * Two cases pass before the change and with it (an archive that declares its
+ * scoped name was already installed under it); they are declared for the
+ * red-first check.
+ * red-first-pin: an archive of another scope is compiled, scanned and installed under its OWN scoped name
+ * red-first-pin: a first-party archive is still installed under its own name
  */
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
 const OTHER_SCOPE_PKG = "@quillbrook-labs/ledger-sketch-agent";
-const FIRST_PARTY_PKG = "@cinatra-ai/wordpress-agent";
+const FIRST_PARTY_PKG = "@cinatra-ai/made-up-ledger-agent";
 
 vi.mock("next/navigation", () => ({
   redirect: () => {

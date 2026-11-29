@@ -11,6 +11,11 @@
  * The scope and names below are made up and occur nowhere in core.
  *
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/skill-actions-any-scope.test.ts
+ *
+ * Two cases pass before the change and with it (the legacy slug and the empty
+ * lookup are unchanged); they are declared for the red-first check.
+ * red-first-pin: a bare legacy package slug keeps its first-party default
+ * red-first-pin: no package named ⇒ no lookup
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -67,9 +72,9 @@ describe("cinatra#5061 — fetchSkillsBySlug takes a skill package of any vendor
   });
 
   it("a bare legacy package slug keeps its first-party default", async () => {
-    const id = "@cinatra-ai/wordpress-agent:blog-post-outline";
+    const id = "@cinatra-ai/made-up-ledger-agent:blog-post-outline";
     installed.set(id, { id, name: "Blog post outline", description: "" });
-    const items = await fetchSkillsBySlug("blog-post-outline", "wordpress-agent");
+    const items = await fetchSkillsBySlug("blog-post-outline", "made-up-ledger-agent");
     expect(requestedIds).toEqual([id]);
     expect(items.map(i => i.id)).toEqual([id]);
   });
