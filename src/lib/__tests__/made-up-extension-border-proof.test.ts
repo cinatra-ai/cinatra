@@ -453,12 +453,11 @@ export function register(ctx) {
     impl: { marker: "made-up", publishPost: async () => ({}) },
   });
   try {
-    ctx.jobs.registerWorker(${JSON.stringify(JOB)}, async (job) => {
-      const data = (job && job.data) || {};
-      if (data.fail) throw new Error("vellith worker failed on purpose");
-      const result = { echoed: data.text, by: "vellith" };
-      (globalThis.__vellithEvents.workerRuns ??= []).push({ data, result });
-      return result;
+    // The SDK contract (HostJobsPort.registerWorker): the handler receives the
+    // RAW PAYLOAD and returns Promise<void>. It records what it received.
+    ctx.jobs.registerWorker(${JSON.stringify(JOB)}, async (payload) => {
+      (globalThis.__vellithEvents.workerPayloads ??= []).push(payload);
+      if (payload && payload.fail) throw new Error("vellith worker failed on purpose");
     });
   } catch (e) {
     globalThis.__vellithEvents.workerRefused = String(e && e.message);
@@ -688,7 +687,7 @@ declare global {
     | {
         adapterRefused?: string;
         workerRefused?: string;
-        workerRuns?: Array<{ data: Record<string, unknown>; result: unknown }>;
+        workerPayloads?: unknown[];
       }
     | undefined;
   // eslint-disable-next-line no-var
@@ -892,33 +891,57 @@ const POINTS: Record<string, () => Promise<void>> = {
     await expect(action!.handler({ n: 1 })).resolves.toEqual({ pong: { n: 1 } });
   },
 
-  // Added from the inventory: a job dispatched through the host's dispatcher
-  // (`dispatchRegisteredJob`, the consumer every queued job goes through)
-  // reaches the worker the made-up connector registered with
-  // `ctx.jobs.registerWorker`, its result comes back to the dispatcher, and a
-  // failure of the worker comes back as the dispatch's failure. A worker that is
-  // only accepted (a no-op registration) does not pass.
+  // Added from the inventory: the SDK contract of `ctx.jobs.registerWorker`
+  // (`packages/sdk-extensions/src/host-context.ts`, `HostJobsPort`) is
+  // `registerWorker(jobName, handler)` where the handler receives the RAW PAYLOAD
+  // and returns `Promise<void>`. The point passes when (1) `registerWorker`
+  // accepted the made-up worker, (2) a job dispatched through the host's real
+  // dispatcher (`dispatchRegisteredJob(job, jobId)`, the consumer every queued
+  // job goes through; its queue job carries the payload as `job.data`) reached
+  // that worker with exactly the payload that was sent, and (3) a worker that
+  // throws makes the dispatch reject. A no-op registration does not pass. The
+  // worker returns nothing and the dispatcher returns no handler result, so
+  // neither is checked.
+  //
+  // THE DISPATCH NAME. The SDK says nothing about a namespace and the port
+  // returns void, so the contract gives no way to learn a host-side name. The
+  // probe dispatches under the name exactly as the extension registered it. Only
+  // if the dispatcher refuses that name as unknown does it look at a public host
+  // export, `BACKGROUND_JOB_REGISTRY` of `@/lib/background-jobs-registry`, for a
+  // key that contains the made-up (unique) job name, and dispatches under that
+  // key. It assumes no prefix or separator. LIMIT: an implementation that keeps
+  // its namespaced names in some other store than that export gives this probe no
+  // name to read; the probe would then have to be adapted in the same change.
   "connector.jobs-worker": async () => {
     expect(globalThis.__vellithEvents?.workerRefused, "registerWorker refused the made-up worker").toBeUndefined();
-    const { dispatchRegisteredJob } = await import("@/lib/background-jobs-registry");
-    const runsBefore = globalThis.__vellithEvents?.workerRuns?.length ?? 0;
-    const returned = await dispatchRegisteredJob(
-      { name: JOB, data: { text: "ping" } } as unknown as Parameters<typeof dispatchRegisteredJob>[0],
-      "made-up-job-1",
-    );
-    const runs = globalThis.__vellithEvents?.workerRuns ?? [];
-    expect(runs.length, "the dispatched job reached the made-up worker").toBe(runsBefore + 1);
-    expect(runs[runs.length - 1]!.data).toEqual({ text: "ping" });
-    expect(returned as unknown, "the worker's result comes back through the dispatcher").toEqual({
-      echoed: "ping",
-      by: "vellith",
-    });
-    await expect(
-      dispatchRegisteredJob(
-        { name: JOB, data: { fail: true } } as unknown as Parameters<typeof dispatchRegisteredJob>[0],
-        "made-up-job-2",
-      ),
-    ).rejects.toThrow("vellith worker failed on purpose");
+    const { dispatchRegisteredJob, BACKGROUND_JOB_REGISTRY } = await import("@/lib/background-jobs-registry");
+    type QueueJob = Parameters<typeof dispatchRegisteredJob>[0];
+    const received = () => globalThis.__vellithEvents?.workerPayloads ?? [];
+    const dispatch = (name: string, payload: unknown, jobId: string) =>
+      dispatchRegisteredJob({ name, data: payload } as unknown as QueueJob, jobId);
+
+    const payload = { text: "ping", nested: { n: [1, 2, 3], ok: true } };
+    const before = received().length;
+    let name = JOB;
+    try {
+      await dispatch(name, payload, "made-up-job-1");
+    } catch (error) {
+      if (!String((error as Error)?.message).startsWith("Unsupported background job")) throw error;
+      const hostForms = Object.keys(BACKGROUND_JOB_REGISTRY).filter((key) => key !== JOB && key.includes(JOB));
+      expect(
+        hostForms,
+        `the dispatcher refused "${JOB}" as unknown and no key of BACKGROUND_JOB_REGISTRY holds it`,
+      ).toHaveLength(1);
+      name = hostForms[0]!;
+      await dispatch(name, payload, "made-up-job-1");
+    }
+    expect(received().length, "the dispatched job reached the made-up worker").toBe(before + 1);
+    expect(received()[before], "the worker received exactly the payload that was sent").toEqual(payload);
+
+    const failing = { fail: true, why: "on purpose" };
+    await expect(dispatch(name, failing, "made-up-job-2"), "a worker that throws makes the dispatch reject").rejects.toBeDefined();
+    expect(received().length, "the failing job reached the worker").toBe(before + 2);
+    expect(received()[before + 1]).toEqual(failing);
   },
 
   // (f) The connector's schema-config setup surface resolved from its manifest
