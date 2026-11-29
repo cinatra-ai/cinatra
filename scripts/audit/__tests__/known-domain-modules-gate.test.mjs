@@ -2,7 +2,9 @@
 //
 // The list of known domain modules only shrinks: a listed path above its
 // ceiling fails, a listed path that is gone fails, a malformed entry fails.
-// The last block is the test of record over the real tree; this file runs in
+// The list is also compared with the base branch (the floor base guard): no
+// ceiling rises, no path is added, and an entry leaves only when its path is
+// gone. The last block is the test of record over the real tree; this file runs in
 // the root suite (scripts/audit/__tests__/**), so the list is held there.
 
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
@@ -14,10 +16,13 @@ import {
   REPO_ROOT,
   checkKnownDomainModules,
   countLines,
+  GATE_REL,
   linesOfPath,
   listFormProblems,
   main,
+  runGate,
 } from "../known-domain-modules-gate.mjs";
+import { PULL_REQUEST_RUN, makeFloorRepo } from "./floor-base-fixture.mjs";
 
 const roots = [];
 afterAll(() => {
@@ -131,12 +136,127 @@ describe("the check", () => {
   });
 });
 
+describe("the list compared with the base branch", () => {
+  const BASE_ENV = { ...PULL_REQUEST_RUN, VENDOR_TOKEN_BASE: "origin/main" };
+  const SRC = "1\n2\n3\n";
+  const entry = (path, ceiling, issue = "cinatra#1") => ({ path, ceiling, issue });
+  const asList = (...modules) => JSON.stringify(listOf(...modules), null, 2) + "\n";
+  const baseList = asList(entry("src/lib/a.ts", 3), entry("src/lib/b.ts", 3));
+  const trees = { "src/lib/a.ts": SRC, "src/lib/b.ts": SRC };
+  const cleanups = [];
+  afterAll(() => cleanups.forEach((c) => c()));
+  const run = ({ base, head, env = BASE_ENV, change }) => {
+    const r = makeFloorRepo({ base, head });
+    cleanups.push(r.cleanup);
+    if (change) change(r.root);
+    return runGate({ root: r.root, env });
+  };
+  const text = (r) => r.lines.join("\n");
+
+  it("a list that did not change passes and says it was compared", () => {
+    const r = run({ base: { ...trees, [LIST_REL]: baseList, [GATE_REL]: "// check" }, head: {} });
+    expect(r.ok, text(r)).toBe(true);
+    expect(text(r)).toMatch(/does not grow against the base "origin\/main"/);
+  });
+
+  it("a raised ceiling fails (a line added to a listed module with its ceiling raised by one)", () => {
+    const r = run({
+      base: { ...trees, [LIST_REL]: baseList, [GATE_REL]: "// check" },
+      head: { "src/lib/a.ts": SRC + "4\n", [LIST_REL]: asList(entry("src/lib/a.ts", 4), entry("src/lib/b.ts", 3)) },
+    });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toMatch(/GREW[\s\S]*src\/lib\/a\.ts: ceiling 3 -> 4/);
+  });
+
+  it("an added path fails", () => {
+    const r = run({
+      base: { ...trees, [LIST_REL]: baseList, [GATE_REL]: "// check" },
+      head: {
+        "src/lib/c.ts": "1\n",
+        [LIST_REL]: asList(entry("src/lib/a.ts", 3), entry("src/lib/b.ts", 3), entry("src/lib/c.ts", 1)),
+      },
+    });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toMatch(/GREW[\s\S]*src\/lib\/c\.ts: a path added to the list/);
+  });
+
+  it("a removed entry whose path still exists fails", () => {
+    const r = run({
+      base: { ...trees, [LIST_REL]: baseList, [GATE_REL]: "// check" },
+      head: { [LIST_REL]: asList(entry("src/lib/a.ts", 3)) },
+    });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toMatch(/GREW[\s\S]*src\/lib\/b\.ts: the entry is removed but the path still exists/);
+  });
+
+  it("a removed entry whose path is gone passes", () => {
+    const r = run({
+      base: { ...trees, [LIST_REL]: baseList, [GATE_REL]: "// check" },
+      head: { [LIST_REL]: asList(entry("src/lib/a.ts", 3)) },
+      change: (root) => rmSync(join(root, "src/lib/b.ts")),
+    });
+    expect(r.ok, text(r)).toBe(true);
+  });
+
+  it("a lowered ceiling passes", () => {
+    const r = run({
+      base: { ...trees, [LIST_REL]: baseList, [GATE_REL]: "// check" },
+      head: { "src/lib/a.ts": "1\n2\n", [LIST_REL]: asList(entry("src/lib/a.ts", 2), entry("src/lib/b.ts", 3)) },
+    });
+    expect(r.ok, text(r)).toBe(true);
+  });
+
+  it("the introducing change passes: the base holds neither the list nor the check", () => {
+    const r = run({ base: { "README.md": "x\n" }, head: { ...trees, [LIST_REL]: baseList, [GATE_REL]: "// check" } });
+    expect(r.ok, text(r)).toBe(true);
+    expect(text(r)).toMatch(/introducing change/);
+  });
+
+  it("an unreadable base fails closed: the base holds the check but no list, does not resolve, or holds a malformed list", () => {
+    const head = { [LIST_REL]: baseList };
+    const noList = run({ base: { ...trees, [GATE_REL]: "// check" }, head });
+    expect(noList.ok).toBe(false);
+    expect(text(noList)).toMatch(/cannot be compared with the base/);
+    const noRef = run({
+      base: { ...trees, [LIST_REL]: baseList, [GATE_REL]: "// check" },
+      head: {},
+      env: { VENDOR_TOKEN_BASE: "origin/no-such-branch" },
+    });
+    expect(noRef.ok).toBe(false);
+    expect(text(noRef)).toMatch(/did not resolve/);
+    const malformed = run({ base: { ...trees, [LIST_REL]: "{ not json", [GATE_REL]: "// check" }, head: { [LIST_REL]: baseList } });
+    expect(malformed.ok).toBe(false);
+    expect(text(malformed)).toMatch(/not a readable floor/);
+  });
+
+  it("a pull request's run with the variable unset takes the base branch of the pull request", () => {
+    const r = run({
+      base: { ...trees, [LIST_REL]: baseList, [GATE_REL]: "// check" },
+      head: { "src/lib/a.ts": SRC + "4\n", [LIST_REL]: asList(entry("src/lib/a.ts", 4), entry("src/lib/b.ts", 3)) },
+      env: PULL_REQUEST_RUN,
+    });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toMatch(/GREW/);
+  });
+
+  it("a run with no pull request and no base named compares nothing and checks the tree", () => {
+    const r = run({ base: { "README.md": "x\n" }, head: { ...trees, [LIST_REL]: baseList }, env: {} });
+    expect(r.ok, text(r)).toBe(true);
+    expect(text(r)).toMatch(/not compared with a base/);
+  });
+});
+
 describe("test of record: the known domain modules of the real tree", () => {
   const doc = JSON.parse(readFileSync(join(REPO_ROOT, LIST_REL), "utf8"));
 
   it("no listed module grew and none is gone", () => {
     expect(checkKnownDomainModules(REPO_ROOT, doc).problems).toEqual([]);
   });
+
+  it("the list did not grow against the base branch (on a pull request's run)", () => {
+    const r = runGate({ root: REPO_ROOT, env: process.env });
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+  }, 120_000);
 
   it("the list holds the known domain modules, each with the issue that removes it", () => {
     expect(doc.modules.length).toBeGreaterThan(0);

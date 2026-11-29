@@ -19,6 +19,19 @@
 // A path below its ceiling passes; lower the ceiling in the same change when
 // you like, it is not required.
 //
+// THE LIST IS ALSO COMPARED WITH THE BASE BRANCH (the floor base guard,
+// scripts/audit/lib/floor-base-guard.mjs, as the other ratchet gates do), so a
+// pull request cannot raise a ceiling or add a path in its own change. Against
+// the base copy of the list:
+//   - no entry's ceiling may rise;
+//   - no path may be added;
+//   - an entry may be removed only when its path no longer exists at the head.
+// The base comes from VENDOR_TOKEN_BASE (the variable the CI step sets), else
+// from the pull request's base branch (GITHUB_BASE_REF), else there is no base
+// (a push, a local run) and only the tree is checked. A base that cannot be
+// read fails closed. The ONE exception is the introducing change: a base that
+// holds neither the list nor this check has nothing to compare.
+//
 // WHAT THIS CHECK DOES NOT DO. It reads no word and no name. It does not find
 // a new domain module: that is not its job (the structural border checks of
 // epic cinatra#5056 are).
@@ -34,10 +47,14 @@
 import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = join(__dirname, "..", "..");
 export const LIST_REL = "scripts/audit/known-domain-modules.json";
+export const GATE_REL = "scripts/audit/known-domain-modules-gate.mjs";
+/** The base variable the CI step "Vendor-token core gate" sets. */
+export const BASE_VAR = "VENDOR_TOKEN_BASE";
 const TAG = "[known-domain-modules]";
 
 const PATH_FORM = /^(?!\/)(?!.*(?:^|\/)\.\.?(?:\/|$))[^\\\0]+[^/]$/;
@@ -122,28 +139,96 @@ export function checkKnownDomainModules(repoRoot, doc) {
   return { problems, checked };
 }
 
-/** Read the list under `repoRoot` and print the result. Returns the exit code. */
-export function main(repoRoot = REPO_ROOT) {
+/** The list as `{ path: ceiling }`; throws when the text is not a well formed list. */
+export function parseList(text) {
+  const doc = JSON.parse(text);
+  const problems = listFormProblems(doc);
+  if (problems.length) throw new Error(problems[0]);
+  return Object.fromEntries(doc.modules.map((m) => [m.path, m.ceiling]));
+}
+
+/**
+ * The growth of the head list against the base list, as lines: a raised
+ * ceiling, an added path, an entry removed while its path still exists at the
+ * head (`pathExists(path)`). A lowered ceiling or an entry removed with its
+ * path is never growth.
+ */
+export function listGrowth(base, head, pathExists) {
+  const lines = [];
+  for (const [path, ceiling] of Object.entries(head)) {
+    if (!(path in base)) lines.push(`${path}: a path added to the list (ceiling ${ceiling})`);
+    else if (ceiling > base[path]) lines.push(`${path}: ceiling ${base[path]} -> ${ceiling}`);
+  }
+  for (const path of Object.keys(base)) {
+    if (!(path in head) && pathExists(path)) lines.push(`${path}: the entry is removed but the path still exists`);
+  }
+  return lines;
+}
+
+/**
+ * The head list compared with its copy on the base branch. A base that holds
+ * neither the list nor this check is the introducing change: nothing to
+ * compare. Any other base that cannot be read fails closed.
+ */
+export function checkListAgainstBase({ repoRoot = REPO_ROOT, env = process.env, headDoc }) {
+  const result = compareFloorWithBase({
+    gate: "known-domain-modules",
+    envVar: BASE_VAR,
+    floorPath: LIST_REL,
+    headFloor: parseList(JSON.stringify(headDoc)),
+    parse: parseList,
+    grown: (base, head) => listGrowth(base, head, (path) => existsSync(join(repoRoot, path))),
+    repoRoot,
+    env,
+  });
+  if (result.status === "unreadable" && result.ref && !readFileAtBase(repoRoot, result.ref, LIST_REL).ok) {
+    const gateAtBase = readFileAtBase(repoRoot, result.ref, GATE_REL);
+    if (!gateAtBase.ok && /is not on the base/.test(gateAtBase.reason)) {
+      return {
+        status: "introducing",
+        ok: true,
+        ref: result.ref,
+        lines: [
+          `${TAG} floor base guard: the base "${result.ref}" holds neither ${LIST_REL} nor the check — the introducing change; nothing to compare.`,
+        ],
+      };
+    }
+  }
+  return result;
+}
+
+/** The whole check over `repoRoot`: `{ ok, lines }` (the lines are what to print). */
+export function runGate({ root = REPO_ROOT, env = process.env } = {}) {
   let doc;
   try {
-    doc = JSON.parse(readFileSync(join(repoRoot, LIST_REL), "utf8"));
+    doc = JSON.parse(readFileSync(join(root, LIST_REL), "utf8"));
   } catch (err) {
-    console.error(`${TAG} FAIL — ${LIST_REL} cannot be read: ${err?.message ?? err}`);
-    return 1;
+    return { ok: false, lines: [`${TAG} FAIL — ${LIST_REL} cannot be read: ${err?.message ?? err}`] };
   }
-  const { problems, checked } = checkKnownDomainModules(repoRoot, doc);
-  if (problems.length) {
-    console.error(`${TAG} FAIL — ${problems.length} problem(s) in ${LIST_REL}:`);
-    problems.forEach((p) => console.error(`  ! ${p}`));
-    return 1;
+  const { problems, checked } = checkKnownDomainModules(root, doc);
+  if (listFormProblems(doc).length) {
+    return { ok: false, lines: [`${TAG} FAIL — ${problems.length} problem(s) in ${LIST_REL}:`, ...problems.map((p) => `  ! ${p}`)] };
   }
-  const lines = checked.reduce((a, c) => a + c.lines, 0);
-  const ceilings = checked.reduce((a, c) => a + c.ceiling, 0);
-  console.log(
-    `${TAG} OK — ${checked.length} known domain module(s), ${lines} line(s) under ${ceilings} ceiling line(s); ` +
-      `none grew, none is gone (cinatra#5060).`,
-  );
-  return 0;
+  const guard = checkListAgainstBase({ repoRoot: root, env, headDoc: doc });
+  const lines = [...guard.lines];
+  if (problems.length) lines.push(`${TAG} FAIL — ${problems.length} problem(s) in ${LIST_REL}:`, ...problems.map((p) => `  ! ${p}`));
+  const ok = guard.ok && problems.length === 0;
+  if (ok) {
+    const n = checked.reduce((a, c) => a + c.lines, 0);
+    const ceilings = checked.reduce((a, c) => a + c.ceiling, 0);
+    lines.push(
+      `${TAG} OK — ${checked.length} known domain module(s), ${n} line(s) under ${ceilings} ceiling line(s); ` +
+        `none grew, none is gone (cinatra#5060).`,
+    );
+  }
+  return { ok, lines };
+}
+
+/** Run the check under `repoRoot` and print the result. Returns the exit code. */
+export function main(repoRoot = REPO_ROOT, env = process.env) {
+  const { ok, lines } = runGate({ root: repoRoot, env });
+  for (const line of lines) (ok ? console.log : console.error)(line);
+  return ok ? 0 : 1;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) process.exit(main());

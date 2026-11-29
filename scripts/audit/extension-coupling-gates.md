@@ -33,7 +33,7 @@ EXPLICITLY bounded that way wherever an identity reading would over-claim.
 | `extension-import-ban.mjs` | extensions importing host `@/` modules, other extensions, or non-SDK first-party packages | `extension -> module` edges in 3 dimensions | `extension-import-ban.baseline.json` — **PINNED EMPTY** |
 | `required-extensions-cover-host-imports.mjs` | the prod bootable DECLARATION vs the live code surface | packages | live-derived (no baseline) + the **declaration equality guard** |
 | `identity-coupling-gate.mjs` | IDENTITY surface — auth-route-guard public-route exemptions naming a concrete extension; host `src/` re-declaring an SDK-owned capability id literal | dangerous-class findings | **stateless** (no baseline; every finding is a hard fail) |
-| `known-domain-modules-gate.mjs` (run by the CI entry `vendor-token-core-gate.mjs`) | known vendor and domain modules of core, listed by path | `path` with a line `ceiling` and the `issue` that removes it | `known-domain-modules.json` — **shrink-only list**: a listed path above its ceiling or gone fails (cinatra#5060; see the dedicated section below) |
+| `known-domain-modules-gate.mjs` (run by the CI entry `vendor-token-core-gate.mjs`) | known vendor and domain modules of core, listed by path | `path` with a line `ceiling` and the `issue` that removes it | `known-domain-modules.json` — **shrink-only list**: a listed path above its ceiling or gone fails, and the list is compared with the base branch (cinatra#5060; see the dedicated section below) |
 | `application-border-gate.mjs` | application code (`src/` + `packages/*/src`) written for one artifact type, agent or connector — a claimed object type id spelled in it (class 1), growth of a listed module (class 3) | `file :: type :: id` counts, and a per-module ceiling | `application-border-gate.baseline.json` — **shrink-only floor**, every entry naming its owner (cinatra#3821; see the dedicated section below) |
 | `connector-artifact-road-gate.mjs` | a road from a module that faces connectors (the connector handler, a capability the application publishes) to a module that creates an artifact (class 6) | `capability id :: creating module` roads, plus the declaration of every published capability | `connector-artifact-road-gate.baseline.json` — **shrink-only floor**, every road naming the item that removes it (cinatra#3821; see the dedicated section below) |
 | `extension-rendering-gate.mjs` | an artifact extension that claims a pinnable artifact-writable type and is not drawn — neither by its own display (a `<package>::detail` entry in the generated display map) nor by a required content-type display that serves every form its manifest declares | claiming extensions | `extension-rendering-gate.baseline.json` — **PINNED EMPTY**, BLOCKING mode since cinatra#3092 (cinatra#3871; see the dedicated section below) |
@@ -264,9 +264,15 @@ file or a folder), its `ceiling` (its line count when listed; a folder counts
 every file below it, `node_modules` excluded) and the `issue` that removes it.
 `scripts/audit/known-domain-modules-gate.mjs` fails when a listed path is above
 its ceiling, when a listed path no longer exists (remove its entry), and when
-an entry is malformed. So the list only shrinks. The check reads no word and
-does not find a new domain module; the structural border checks of epic
-cinatra#5056 do that.
+an entry is malformed. The list is also compared with its copy on the base
+branch (the shared floor base guard below; the base comes from
+`VENDOR_TOKEN_BASE`, else from the pull request's base branch): no ceiling may
+rise, no path may be added, and an entry may be removed only when its path no
+longer exists. A base that cannot be read fails closed; the introducing change
+(a base with neither the list nor the check) has nothing to compare. So the
+list only shrinks, and a pull request cannot loosen it in its own change. The
+check reads no word and does not find a new domain module; the structural
+border checks of epic cinatra#5056 do that.
 
 **Enforcement.** CI runs it through the existing entry
 `node scripts/audit/vendor-token-core-gate.mjs` (the "Vendor-token core gate"

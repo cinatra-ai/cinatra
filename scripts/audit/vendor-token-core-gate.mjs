@@ -13,7 +13,10 @@
 // stands by path in scripts/audit/known-domain-modules.json. This entry runs
 // that list's check (scripts/audit/known-domain-modules-gate.mjs): a listed
 // path above its ceiling, or a listed path that is gone, fails. It reads no
-// word. VENDOR_TOKEN_BASE, which the CI step still sets, is not read.
+// word. VENDOR_TOKEN_BASE, which the CI step sets, is the base the list is
+// compared with: no ceiling rises, no path is added, and an entry is removed
+// only when its path is gone (unset on a pull request, the pull request's base
+// branch is used; see the check's header).
 //
 // Usage:
 //   node scripts/audit/vendor-token-core-gate.mjs
