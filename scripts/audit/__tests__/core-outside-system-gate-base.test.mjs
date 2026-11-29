@@ -13,11 +13,23 @@ afterEach(() => {
   while (fixtures.length) fixtures.pop().cleanup();
 });
 
-const ALLOW = { categories: { own: "core itself" }, dependencies: {} };
+// The host rule's names, written out (the file loads on a tree from before the rule).
+const HOST_RULE = "fixed-outside-host-in-call";
+const ALLOW = { categories: { own: "core itself" }, dependencies: {}, "first-party-endpoint-files": {} };
 const dep = (name, manifest) => ({ name, manifest, issue: "cinatra#1" });
+const host = (name, file) => ({ name, file, issue: "cinatra#1" });
 
-/** A tree whose root manifest matches `recorded` exactly. */
-function treeFor(recorded) {
+/**
+ * A tree whose root manifest matches `recorded` exactly; each recorded host entry
+ * gets a core file with that finding. Without a host rule key the list gets an
+ * empty one (pass `hosts: false` for a list from before the host rule).
+ */
+function treeFor(recorded, { hosts = true } = {}) {
+  recorded = hosts ? { [HOST_RULE]: [], ...recorded } : recorded;
+  const code = {};
+  for (const h of recorded[HOST_RULE] ?? []) {
+    code[h.file] = (code[h.file] ?? "") + `const ${h.name} = "https://api.vendor-zed.example";\nexport const call${h.name} = () => fetch(${h.name});\n`;
+  }
   const rootDeps = {};
   for (const d of recorded.dependencies) {
     if (d.manifest === "package.json") rootDeps[d.name] = "1";
@@ -27,6 +39,7 @@ function treeFor(recorded) {
     [ALLOW_REL]: ALLOW,
     [RECORDED_REL]: recorded,
     "package.json": { name: "core", dependencies: rootDeps },
+    ...code,
   };
 }
 
@@ -52,6 +65,21 @@ describe("recordedGrowth", () => {
   });
 });
 
+describe("recordedGrowth: the host rule", () => {
+  it("RED: names a new recorded host entry when the base has the host rule key", () => {
+    const base = { dependencies: [], [HOST_RULE]: [host("BASE", "src/a.ts")] };
+    const head = { dependencies: [], [HOST_RULE]: [host("BASE", "src/a.ts"), host("OTHER", "src/b.ts")] };
+    expect(recordedGrowth(base, head)).toEqual([`${HOST_RULE} OTHER @ src/b.ts (new)`]);
+    expect(recordedGrowth(base, { dependencies: [], [HOST_RULE]: [] })).toEqual([]);
+  });
+
+  // red-first-pin: compares no host entry against a base without the host rule key (the change that introduces the rule)
+  it("compares no host entry against a base without the host rule key (the change that introduces the rule)", () => {
+    const head = { dependencies: [], [HOST_RULE]: [host("BASE", "src/a.ts")] };
+    expect(recordedGrowth({ dependencies: [] }, head)).toEqual([]);
+  });
+});
+
 describe("the recorded list against the base", () => {
   it("passes when the list holds", () => {
     const r = run(treeFor(BASE), treeFor(BASE));
@@ -71,6 +99,21 @@ describe("the recorded list against the base", () => {
     expect(r.ok).toBe(false);
     expect(r.lines.join("\n")).toContain("GREW against");
     expect(r.lines.join("\n")).toContain("dependency other-sdk @ package.json (new)");
+  });
+
+  it("RED: fails a new recorded host entry against a base that has the host rule", () => {
+    const base = { ...BASE, [HOST_RULE]: [host("BASE", "src/lib/a.ts")] };
+    const grown = { ...BASE, [HOST_RULE]: [host("BASE", "src/lib/a.ts"), host("OTHER", "src/lib/b.ts")] };
+    const r = run(treeFor(base), treeFor(grown));
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toContain(`${HOST_RULE} OTHER @ src/lib/b.ts (new)`);
+  });
+
+  it("RED: passes the change that introduces the host rule (the base list has no host rule key) and says so", () => {
+    const head = { ...BASE, [HOST_RULE]: [host("BASE", "src/lib/a.ts")] };
+    const r = run(treeFor(BASE, { hosts: false }), treeFor(head));
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+    expect(r.lines.join("\n")).toContain("the change that introduces the host rule");
   });
 
   it("compares nothing when the run is no pull request", () => {
