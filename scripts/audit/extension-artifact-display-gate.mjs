@@ -208,6 +208,11 @@ export function main(argv = process.argv.slice(2), { env = process.env, out = co
   }
   const total = Object.values(scan.items).reduce((n, e) => n + e.count, 0);
   const summary = `${total} artifactDisplays in ${Object.keys(scan.items).length} package(s) over ${scan.packCount} pinned package(s)`;
+  // Every mode fails closed on a missing list: --report and --write-baseline never pass or seed without it.
+  if (!list) {
+    out.error(`[${GATE}] SCANNER ERROR — ${LIST_REL} is missing.`);
+    return 2;
+  }
   if (argv.includes("--report")) {
     out.log(`[${GATE}] ${summary}.`);
     for (const k of Object.keys(scan.items).sort()) {
@@ -217,21 +222,15 @@ export function main(argv = process.argv.slice(2), { env = process.env, out = co
     return 0;
   }
   if (argv.includes("--write-baseline")) {
-    if (list) {
-      const grew = diffWithList(scan.items, list).fresh;
-      if (grew.length) {
-        out.error(`[${GATE}] REFUSING --write-baseline — the list only shrinks:`);
-        for (const g of grew) out.error(`  + ${g}`);
-        return 1;
-      }
+    const grew = diffWithList(scan.items, list).fresh;
+    if (grew.length) {
+      out.error(`[${GATE}] REFUSING --write-baseline — the list only shrinks:`);
+      for (const g of grew) out.error(`  + ${g}`);
+      return 1;
     }
     writeFileSync(listPath, listDocument(scan.items));
     out.log(`[${GATE}] wrote ${LIST_REL}: ${summary}.`);
     return 0;
-  }
-  if (!list) {
-    out.error(`[${GATE}] SCANNER ERROR — ${LIST_REL} is missing.`);
-    return 2;
   }
   let failed = false;
   const { fresh, stale } = diffWithList(scan.items, list);
