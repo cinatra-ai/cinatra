@@ -397,6 +397,7 @@ const EMPTY_TOOL_CLASSES = {
   undeclaredToolOwnerDeps: {},
   "core-domain-primitive-consumed": {},
   "core-domain-owner-path": {},
+  "core-domain-passthrough-path": {},
 };
 
 /** The bridge word every fixture tree carries (the border words come from the
@@ -1213,6 +1214,7 @@ test("live: the shared floor base guard — the introducing change seeds once, g
     undeclaredToolOwnerDeps: { "@cinatra-ai/consumer-agent": { owner_tool: "seeded with the rule" } },
     "core-domain-primitive-consumed": {},
     "core-domain-owner-path": {},
+    "core-domain-passthrough-path": {},
   };
   const env = (ref) => ({ ...NO_BASE_ENV, EXTENSION_PRODUCES_DEPS_BASE: ref });
   try {
@@ -1774,7 +1776,8 @@ test("live: every core mcp row of a tool name is read, also when a neutral passt
 });
 
 test("live: a core row on another road than mcp is not read by core-domain-owner-path", () => {
-  for (const road of ["passthrough", "register_ctx", undefined]) {
+  // The passthrough road is read by stage 4 (its own class); see the tests below.
+  for (const road of ["register_ctx", undefined]) {
     const row = { primitiveName: "records_get", file: "src/lib/acme/route.ts", line: 1 };
     const root = makeFixtureRoot({
       extensions: {
@@ -1827,6 +1830,240 @@ test("live: core-domain-owner-path is seeded once against a base without it, and
     const removed = runGate(root, [], env(baseSha));
     assert.equal(removed.status, 1, removed.out);
     assert.match(removed.out, /the baseline has no `core-domain-owner-path` map/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// core-domain-passthrough-path, stage 4 (cinatra#4876): for the same tool
+// uses, the words of the file of every core inventory row on the
+// `passthrough` road (the core file that admits the tool to that road) are
+// read; a border word there is a finding of its own class. Before this stage
+// the gate read no passthrough row's file and had no such class, so each test
+// below fails before by assertion.
+// ---------------------------------------------------------------------------
+
+const CPP = "core-domain-passthrough-path";
+
+const passthroughExtensions = (consumes, oasJson) => ({
+  "widget-agent": { packageJson: wordConsumerPkg(consumes), ...(oasJson ? { oasJson } : {}) },
+  "acme-connector": { packageJson: wordOwnerPkg },
+});
+
+/** Core admits neutral-named tools to the passthrough road from a path with
+ *  the declared word, one with the bridge word, one whose segment only
+ *  CONTAINS the word, and the neutral files the real rows name. */
+const passthroughInventory = {
+  primitives: [
+    { primitiveName: "records_list", file: "src/app/api/acme/passthrough/route.ts", line: 1, road: "passthrough" },
+    { primitiveName: "items_read", file: `src/lib/${FIXTURE_BRIDGE_WORD}-scoped-tools.ts`, line: 2, road: "passthrough" },
+    { primitiveName: "rows_read", file: "src/lib/acmeco-scoped-tools.ts", line: 3, road: "passthrough" },
+    { primitiveName: "records_update", file: "src/app/api/agents/passthrough/route.ts", line: 4, road: "passthrough" },
+    { primitiveName: "folder_read", file: "src/lib/run-folder-tools.ts", line: 5, road: "passthrough" },
+  ],
+};
+
+test("live: a core passthrough row whose file carries a border word fails as core-domain-passthrough-path, whatever the name", () => {
+  const root = makeFixtureRoot({
+    extensions: passthroughExtensions(
+      [consume("records_list"), consume("rows_read")],
+      flowNaming({ stepTool: "items_read", modelTools: ["records_update"] }),
+    ),
+    baseline: NO_PRODUCES_FINDINGS,
+    inventory: passthroughInventory,
+  });
+  try {
+    const res = runGate(root);
+    assert.equal(res.status, 1, res.out);
+    assert.match(
+      res.out,
+      /\[core-domain-passthrough-path\] NEW @example-org\/widget-agent :: records_list — package\.json cinatra\.consumes\[0\] names the tool "records_list", admitted by core on the passthrough road in src\/app\/api\/acme\/passthrough\/route\.ts, and that path carries the border word "acme" \(domain\)/,
+    );
+    assert.match(
+      res.out,
+      new RegExp(`\\[${CPP}\\] NEW @example-org/widget-agent :: items_read — cinatra/oas\\.json data\\.tool names .*"${FIXTURE_BRIDGE_WORD}" \\(domain\\)`),
+    );
+    // A whole token only (`acmeco` is not `acme`), and a neutral path passes.
+    assert.doesNotMatch(res.out, /:: rows_read/);
+    assert.doesNotMatch(res.out, /:: records_update/);
+    // Neither the name reading nor the mcp path reading sees these rows.
+    assert.doesNotMatch(res.out, /\[core-domain-primitive-consumed\] NEW/);
+    assert.doesNotMatch(res.out, /\[core-domain-owner-path\] NEW/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("live: a core passthrough row with a neutral file passes core-domain-passthrough-path", () => {
+  const root = makeFixtureRoot({
+    extensions: passthroughExtensions([consume("records_update"), consume("folder_read")]),
+    baseline: NO_PRODUCES_FINDINGS,
+    inventory: passthroughInventory,
+  });
+  try {
+    const res = runGate(root);
+    assert.equal(res.status, 0, res.out);
+    assert.match(res.out, /; 0 core-domain-passthrough-path;/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("live: rows of one name on both roads are each judged by their own stage, and every passthrough row is read", () => {
+  const root = makeFixtureRoot({
+    extensions: passthroughExtensions([consume("records_get"), consume("rows_get")]),
+    baseline: NO_PRODUCES_FINDINGS,
+    inventory: {
+      primitives: [
+        { primitiveName: "records_get", file: "src/lib/acme/mcp.ts", line: 1, road: "mcp" },
+        { primitiveName: "records_get", file: `src/lib/${FIXTURE_BRIDGE_WORD}-scoped-tools.ts`, line: 2, road: "passthrough" },
+        // Two passthrough rows of one name: a neutral one first, then one with a word.
+        { primitiveName: "rows_get", file: "src/lib/extension-scoped-tools.ts", line: 3, road: "passthrough" },
+        { primitiveName: "rows_get", file: "src/app/api/acme/route.ts", line: 4, road: "passthrough" },
+      ],
+    },
+  });
+  try {
+    const res = runGate(root);
+    assert.equal(res.status, 1, res.out);
+    const lines = res.out.split("\n");
+    const cop = lines.filter((l) => l.includes(`[core-domain-owner-path] NEW @example-org/widget-agent :: records_get`));
+    const cpp = lines.filter((l) => l.includes(`[${CPP}] NEW @example-org/widget-agent :: records_get`));
+    assert.equal(cop.length, 1, res.out);
+    assert.equal(cpp.length, 1, res.out);
+    assert.match(cop[0], /registered by core in src\/lib\/acme\/mcp\.ts, and that path carries the border word "acme"/);
+    assert.doesNotMatch(cop[0], /scoped-tools/);
+    assert.match(cpp[0], new RegExp(`passthrough road in src/lib/${FIXTURE_BRIDGE_WORD}-scoped-tools\\.ts, and that path carries the border word "${FIXTURE_BRIDGE_WORD}"`));
+    assert.doesNotMatch(cpp[0], /acme\/mcp\.ts/);
+    assert.match(res.out, /\[core-domain-passthrough-path\] NEW @example-org\/widget-agent :: rows_get — .*passthrough road in src\/app\/api\/acme\/route\.ts, and that path carries/);
+    assert.doesNotMatch(res.out, /:: rows_get — .*extension-scoped-tools/);
+    assert.doesNotMatch(res.out, /\[core-domain-owner-path\] NEW @example-org\/widget-agent :: rows_get/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("live: a passthrough-only core tool named with a border word is judged by its name once, not by this class", () => {
+  const root = makeFixtureRoot({
+    extensions: passthroughExtensions([consume("acme_records_list")]),
+    baseline: NO_PRODUCES_FINDINGS,
+    inventory: {
+      primitives: [{ primitiveName: "acme_records_list", file: "src/app/api/agents/passthrough/route.ts", line: 1, road: "passthrough" }],
+    },
+  });
+  try {
+    const res = runGate(root);
+    assert.equal(res.status, 1, res.out);
+    const lines = res.out.split("\n");
+    assert.equal(lines.filter((l) => l.includes(`[${CDP}] NEW @example-org/widget-agent :: acme_records_list`)).length, 1, res.out);
+    assert.doesNotMatch(res.out, /\[core-domain-passthrough-path\] NEW/);
+    // Listed in the name class, the run is green and this class counts none.
+    writeJson(join(root, "scripts", "audit", "extension-produces-deps-gate.baseline.json"), {
+      ...NO_PRODUCES_FINDINGS,
+      ...EMPTY_TOOL_CLASSES,
+      [CDP]: { "@example-org/widget-agent": { acme_records_list: "tolerated: the tool moves to its pack" } },
+    });
+    const listed = runGate(root);
+    assert.equal(listed.status, 0, listed.out);
+    assert.match(listed.out, /; 1 core-domain-primitive-consumed; 0 core-domain-owner-path; 0 core-domain-passthrough-path;/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("live: a core passthrough row in a path form not read yet is a hard failure, never a pass", () => {
+  for (const file of ["src/app/api/Agents/route.ts", "src/lib/run_folder_tools.ts", "src/lib/run-folder-tools.js", "/src/lib/tools.ts", "src/lib//tools.ts"]) {
+    const root = makeFixtureRoot({
+      extensions: passthroughExtensions([consume("records_list")]),
+      baseline: NO_PRODUCES_FINDINGS,
+      inventory: { primitives: [{ primitiveName: "records_list", file, line: 1, road: "passthrough" }] },
+    });
+    try {
+      const res = runGate(root);
+      assert.equal(res.status, 1, `${file}: ${res.out}`);
+      assert.match(res.out, /records_list" is admitted by core on the passthrough road, and the inventory's path form not read yet/, file);
+      const written = runGate(root, ["--write-baseline"]);
+      assert.equal(written.status, 1, `${file}: ${written.out}`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("live: core rows on roads other than passthrough and mcp are not read by core-domain-passthrough-path", () => {
+  for (const road of ["register_ctx", undefined]) {
+    const root = makeFixtureRoot({
+      extensions: passthroughExtensions([consume("records_get"), consume("rows_get")]),
+      baseline: NO_PRODUCES_FINDINGS,
+      inventory: {
+        primitives: [
+          { primitiveName: "records_get", file: "src/app/api/acme/route.ts", line: 1, ...(road === undefined ? {} : { road }) },
+          // A path form no stage reads, on a road no stage reads: no failure.
+          { primitiveName: "rows_get", file: "src/lib/Acme/route.js", line: 2, ...(road === undefined ? {} : { road }) },
+        ],
+      },
+    });
+    try {
+      const res = runGate(root);
+      assert.equal(res.status, 0, `${road}: ${res.out}`);
+      assert.match(res.out, /; 0 core-domain-passthrough-path;/, String(road));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("live: core-domain-passthrough-path is seeded once against a base without it, growth is refused, a shrink passes, a removed class fails", () => {
+  const extensions = passthroughExtensions([consume("records_list")]);
+  const listed = { "@example-org/widget-agent": { records_list: "seeded with the rule" } };
+  const root = makeFixtureRoot({ extensions, baseline: NO_PRODUCES_FINDINGS, inventory: passthroughInventory });
+  const baselinePath = join(root, "scripts", "audit", "extension-produces-deps-gate.baseline.json");
+  const consumerPath = join(root, "extensions", "example-org", "widget-agent", "package.json");
+  const { [CPP]: _omitted, ...withoutClass } = { ...NO_PRODUCES_FINDINGS, ...EMPTY_TOOL_CLASSES };
+  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  const env = (ref) => ({ ...NO_BASE_ENV, EXTENSION_PRODUCES_DEPS_BASE: ref });
+  try {
+    writeJson(baselinePath, withoutClass);
+    git("init", "-q");
+    git("config", "user.email", "t@example.com");
+    git("config", "user.name", "t");
+    git("add", "-A");
+    git("commit", "-qm", "base-without-the-passthrough-class");
+    const baseSha = git("rev-parse", "HEAD").trim();
+
+    // (a) the introducing change seeds the class once.
+    writeJson(baselinePath, { ...withoutClass, [CPP]: listed });
+    const seed = runGate(root, [], env(baseSha));
+    assert.equal(seed.status, 0, seed.out);
+    assert.match(seed.out, /core-domain-passthrough-path seed: 1 entries/);
+    git("add", "-A");
+    git("commit", "-qm", "seeded");
+    const seededSha = git("rev-parse", "HEAD").trim();
+
+    // (b) a NEW listed entry against the seeded base is growth: refused.
+    writeJson(consumerPath, wordConsumerPkg([consume("records_list"), consume("items_read")]));
+    writeJson(baselinePath, {
+      ...withoutClass,
+      [CPP]: { "@example-org/widget-agent": { records_list: "seeded with the rule", items_read: "added later" } },
+    });
+    const grew = runGate(root, [], env(seededSha));
+    assert.equal(grew.status, 1, grew.out);
+    assert.match(grew.out, /GREW against the base/);
+    assert.match(grew.out, /\[core-domain-passthrough-path\] @example-org\/widget-agent :: items_read/);
+
+    // (c) the pack stops using the tools and the entry goes: a shrink passes.
+    writeJson(consumerPath, wordConsumerPkg([consume("records_update")]));
+    writeJson(baselinePath, { ...withoutClass, [CPP]: {} });
+    const shrink = runGate(root, [], env(seededSha));
+    assert.equal(shrink.status, 0, shrink.out);
+    assert.match(shrink.out, /does not grow against the base/);
+
+    // (d) removing the class (to seed it again later) fails.
+    writeJson(baselinePath, withoutClass);
+    const removed = runGate(root, [], env(seededSha));
+    assert.equal(removed.status, 1, removed.out);
+    assert.match(removed.out, /the baseline has no `core-domain-passthrough-path` map/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
