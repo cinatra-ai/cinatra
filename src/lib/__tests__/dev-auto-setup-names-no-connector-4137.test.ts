@@ -16,6 +16,13 @@
 //       still are.
 // A finding names the line and the word. The third case proves the reading
 // catches a reintroduced name in each form it can take.
+//
+// The three cases pass before cinatra#5060 and with it (the change drops the
+// vendor-word reading and keeps the connector-name reading), so each is
+// declared for the red-first check.
+// red-first-pin: src/lib/dev-auto-setup.ts holds no installed connector's name — in code, comments or log text
+// red-first-pin: the vocabulary is read from the repository: the locks' connectors and the host's own words
+// red-first-pin: a connector name reintroduced into the shell is caught in every form it can take
 
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import path from "node:path";

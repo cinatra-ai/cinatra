@@ -12,6 +12,19 @@
 //
 // Fixture trees live under a temporary directory and use an owner outside the
 // organisation's shape (`@example-org/...`); they are removed after the suite.
+//
+// The tests below pass on the tree before cinatra#5060 and with it (the change
+// keeps what they read and drops the class 2 data), so each is declared for the
+// red-first check.
+// red-first-pin: counts top-level value declarations only (functions, classes, variables; not types)
+// red-first-pin: a new top-level function that stores the published words grows the ceiling, and the check refuses it
+// red-first-pin: a module not on class 1 carries no ceiling
+// red-first-pin: the vocabulary-born admission holds only for a file byte-identical at the base
+// red-first-pin: a count that is not a non-negative integer fails (it would hide growth)
+// red-first-pin: the CMS snapshot capture left the class 3 ceilings with its module (cinatra#3862)
+// On the tree before the change, the class 2 section is absent from a floor
+// document, so reading it fails with a TypeError before the assertion.
+// red-first-expect: Cannot convert undefined or null to object
 
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
@@ -79,7 +92,10 @@ function codeFiles(files) {
 
 function scanFixture(files, options = {}) {
   const root = makeTree(files);
-  return scanApplicationBorder(root, { files: codeFiles(files), ...options });
+  // `domainWords: []` is read only by a scan that still has the word class (the tree before
+  // cinatra#5060 reads the words from the SDK files, which a fixture tree lacks); the scan
+  // without that class ignores it.
+  return scanApplicationBorder(root, { files: codeFiles(files), domainWords: [], ...options });
 }
 
 describe("T-A1 class 1 — a claimed object type id spelled in application code", () => {
