@@ -2664,3 +2664,367 @@ describe("sdk-parameter-member-with-extension-word stage 9 — the real tree (ci
     expect(Object.keys(recorded)).toHaveLength(12);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Stage 10, the last round (cinatra#4875): return literals, literals nested in
+// a parameter literal, union-literal properties and parameter names, each its
+// own class and section.
+// ---------------------------------------------------------------------------
+
+const LAST_ROUND_REASON = "A fixture last-round entry recorded with a reason for the test of this stage.";
+const LAST_ROUND_SECTIONS = ["sdkReturnMembers", "sdkParameterNestedMembers", "sdkUnionLiteralMembers", "sdkParameterNames"];
+const lastRoundFloor = (sections = {}) => ({
+  ...parameterFloor({}),
+  ...Object.fromEntries(LAST_ROUND_SECTIONS.map((s) => [s, {}])),
+  ...sections,
+});
+const lastRoundTree = ({ files, sections, baseline }) =>
+  makeSdkTree({ exportsMap: { ".": "./src/index.ts" }, files, baseline: baseline ?? lastRoundFloor(sections) });
+const lastRoundScan = (fn) => (root, words = ["zorb", "quill", "zorbnet"]) => gateFn(fn)(root, words, { packages: [FIXTURE_SDK] });
+const scanReturns = lastRoundScan("scanSdkReturnMemberNames");
+const scanParamNested = lastRoundScan("scanSdkParameterNestedMemberNames");
+const scanUnionLiterals = lastRoundScan("scanSdkUnionLiteralMemberNames");
+const scanParamNames = lastRoundScan("scanSdkParameterNames");
+const oneFile = (text) => lastRoundTree({ files: { "src/index.ts": text } });
+
+describe("sdk-return-member-with-extension-word stage 10 — the members of the literals a return type reaches by the exact grammar are read (cinatra#4875)", () => {
+  it("each accepted shape (a literal, Promise, Array, ReadonlyArray, T[], a literal-null-undefined union, Record, and their nestings) under every signature source is read", () => {
+    const root = oneFile(
+      [
+        "export interface R {",
+        "  lit(): { zorbA: string };",
+        "  prom(): Promise<{ zorbB: string }>;",
+        "  promArr(): Promise<Array<{ zorbC: string }>>;",
+        "  promBrackets(): Promise<{ zorbD: string }[]>;",
+        "  promRo(): Promise<ReadonlyArray<{ zorbE: string }>>;",
+        "  arr(): Array<{ zorbF: string }>;",
+        "  brackets(): { zorbG: string }[];",
+        "  promUnion(): Promise<{ zorbH: string } | null>;",
+        "  union(): { zorbI: string } | { quillI: string; zorbI: string } | undefined;",
+        "  promRecord(): Promise<Record<string, { zorbJ: string } | null>>;",
+        "  record(): Record<string, { zorbK: string }>;",
+        "  readonly fn: () => Promise<{ zorbL: string }>;",
+        "}",
+        "export class C { handler: () => { quillM: string } = () => ({ quillM: '' }); }",
+        "export type T = { get(): Promise<{ 'quill-n': string }>; run: () => Array<{ zorbO: string }> };",
+        "",
+      ].join("\n"),
+    );
+    expect(scanReturns(root)).toEqual({
+      "@example-org/sdk-a :: C.handler().quillM": ["quill"],
+      "@example-org/sdk-a :: R.arr().zorbF": ["zorb"],
+      "@example-org/sdk-a :: R.brackets().zorbG": ["zorb"],
+      "@example-org/sdk-a :: R.fn().zorbL": ["zorb"],
+      "@example-org/sdk-a :: R.lit().zorbA": ["zorb"],
+      "@example-org/sdk-a :: R.prom().zorbB": ["zorb"],
+      "@example-org/sdk-a :: R.promArr().zorbC": ["zorb"],
+      "@example-org/sdk-a :: R.promBrackets().zorbD": ["zorb"],
+      "@example-org/sdk-a :: R.promRecord().zorbJ": ["zorb"],
+      "@example-org/sdk-a :: R.promRo().zorbE": ["zorb"],
+      "@example-org/sdk-a :: R.promUnion().zorbH": ["zorb"],
+      "@example-org/sdk-a :: R.record().zorbK": ["zorb"],
+      "@example-org/sdk-a :: R.union().quillI": ["quill"],
+      "@example-org/sdk-a :: R.union().zorbI": ["zorb"],
+      "@example-org/sdk-a :: T.get().quill-n": ["quill"],
+      "@example-org/sdk-a :: T.run().zorbO": ["zorb"],
+    });
+  });
+
+  it("a neutral member, a word inside a longer word and the method's and export's own names are not findings", () => {
+    const root = oneFile("export interface ZorbSvc { getZorb(): Promise<{ id: string; zorbaDance: string; unzorbed(): void }> }\n");
+    expect(scanReturns(root)).toEqual({});
+  });
+
+  it("every other return shape is not read and is no error, even with a refused form inside (Next stage)", () => {
+    const bad = "zorbX: string; (): void";
+    const root = oneFile(
+      [
+        "type B = { id: string };",
+        "export interface Away {",
+        `  mixed(): { ${bad} } | string;`,
+        `  ref(): { ${bad} } | B;`,
+        `  arrUnion(): Array<{ ${bad} } | null>;`,
+        `  promProm(): Promise<Promise<{ ${bad} }>>;`,
+        `  ro(): Readonly<{ ${bad} }>;`,
+        `  partial(): Promise<Partial<{ ${bad} }>>;`,
+        `  nested(): { ${bad} }[][];`,
+        `  nestedGeneric(): Promise<Array<Array<{ ${bad} }>>>;`,
+        `  roOp(): readonly { ${bad} }[];`,
+        `  paren(): ({ ${bad} });`,
+        `  inter(): { ${bad} } & B;`,
+        `  recordArr(): Record<string, Array<{ ${bad} }>>;`,
+        `  map(): Map<string, { ${bad} }>;`,
+        `  qualified(): globalThis.Promise<{ ${bad} }>;`,
+        `  fn(): () => { ${bad} };`,
+        "  deep(): { inner: { quillDeep: string; (): void } };",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    expect(scanReturns(root)).toEqual({});
+  });
+
+  it("a return literal is read by this class only; a parameter literal is not read here, nor a return literal by stages 7 to 9", () => {
+    const root = oneFile("export interface A { send(opts: { zorbP: string }): Promise<{ zorbR: string }>; field: { zorbF: string } }\n");
+    expect(scanReturns(root)).toEqual({ "@example-org/sdk-a :: A.send().zorbR": ["zorb"] });
+    expect(scanParameters(root)).toEqual({ "@example-org/sdk-a :: A.send(#0).zorbP": ["zorb"] });
+    expect(scanNestedMembers(root)).toEqual({ "@example-org/sdk-a :: A.field.zorbF": ["zorb"] });
+    expect(scanArrayElements(root)).toEqual({});
+    expect(scanParamNested(root)).toEqual({});
+    expect(scanUnionLiterals(root)).toEqual({});
+  });
+
+  for (const [title, source, member] of [
+    ["a call signature", "export interface W { m(): Promise<{ (a: string): void }> }", "CallSignature"],
+    ["a get accessor signature", "export type W = { m(): { get zorbValue(): string } | null };", "zorbValue"],
+    ["a numeric member name", "export interface W { m: () => Array<{ 42: string }> }", "42"],
+  ]) {
+    it(`${title} inside a reached literal is "member form not read yet", naming the export and the method`, () => {
+      expect(() => scanReturns(oneFile(`${source}\n`))).toThrow(`member form not read yet: @example-org/sdk-a :: W.m() (${member})`);
+    });
+  }
+});
+
+describe("sdk-parameter-nested-member-with-extension-word stage 10 — a literal one level inside a parameter literal is read (cinatra#4875)", () => {
+  it("a property signature whose type is directly a literal, optional or not, under a method, a function-typed property and a destructured parameter, is read", () => {
+    const root = oneFile(
+      [
+        "export interface N {",
+        "  send(a: string, opts: { endUser?: { zorbMail: string; 'quill-x': string }; id: string }): void;",
+        "  run: (cfg: { inner: { zorbNetHost: string } }) => void;",
+        "  pick({ x }: { x: { quillPick: string } }): void;",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    expect(scanParamNested(root)).toEqual({
+      "@example-org/sdk-a :: N.pick(#0).x.quillPick": ["quill"],
+      "@example-org/sdk-a :: N.run(#0).inner.zorbNetHost": ["zorb", "zorbnet"],
+      "@example-org/sdk-a :: N.send(#1).endUser.quill-x": ["quill"],
+      "@example-org/sdk-a :: N.send(#1).endUser.zorbMail": ["zorb"],
+    });
+  });
+
+  it("a neutral field and the outer member's own name are not findings; stage 9 keeps the first level only", () => {
+    const root = oneFile("export interface N { send(opts: { zorbUser: { id: string } }): void }\n");
+    expect(scanParamNested(root)).toEqual({});
+    expect(scanParameters(root)).toEqual({ "@example-org/sdk-a :: N.send(#0).zorbUser": ["zorb"] });
+  });
+
+  it("an array, union or generic of a literal, a method's literal, a second level and a literal in a return literal are not read and are no error (Next stage)", () => {
+    const bad = "zorbX: string; (): void";
+    const root = oneFile(
+      [
+        "export interface N {",
+        `  send(opts: { rows: { ${bad} }[]; maybe: { ${bad} } | null; part: Partial<{ ${bad} }>; m(a: { ${bad} }): void; two: { three: { ${bad} } } }): void;`,
+        `  get(): { inner: { ${bad} } };`,
+        "}",
+        "",
+      ].join("\n"),
+    );
+    expect(scanParamNested(root)).toEqual({});
+  });
+
+  it('a refused form inside the nested literal is "member form not read yet", naming the export, the method, the parameter and the member', () => {
+    const root = oneFile("export interface W { m(opts: { inner: { (): void } }): void }\n");
+    expect(() => scanParamNested(root)).toThrow("member form not read yet: @example-org/sdk-a :: W.m(opts).inner (CallSignature)");
+  });
+});
+
+describe("sdk-union-literal-member-with-extension-word stage 10 — the literal operands of a union-typed property are read (cinatra#4875)", () => {
+  it("a union of literals with null or undefined under an interface, a class and a type-alias property is read; a name in two operands is one finding", () => {
+    const root = oneFile(
+      [
+        "export interface U { end_user?: { display_name?: string | null; zorbMail?: string | null; [k: string]: unknown } | null }",
+        "export class K { meta: { quillMeta: string } | undefined = undefined; }",
+        "export type T = { pair: { zorbA: string } | { zorbA: string; quillB: string } | null | undefined };",
+        "",
+      ].join("\n"),
+    );
+    expect(scanUnionLiterals(root)).toEqual({
+      "@example-org/sdk-a :: K.meta.quillMeta": ["quill"],
+      "@example-org/sdk-a :: T.pair.quillB": ["quill"],
+      "@example-org/sdk-a :: T.pair.zorbA": ["zorb"],
+      "@example-org/sdk-a :: U.end_user.zorbMail": ["zorb"],
+    });
+  });
+
+  it("a union with another operand, a direct literal, an array, a union alias and a method return are not read here and are no error (Next stage)", () => {
+    const bad = "zorbX: string; (): void";
+    const root = oneFile(
+      [
+        "type B = { id: string };",
+        `export interface U { s: { ${bad} } | string; r: { ${bad} } | B; a: { ${bad} }[] | null; n: null | undefined; m(): { zorbM: string } | null }`,
+        `export type Alias = { ${bad} } | null;`,
+        "export interface D { direct: { zorbD: string } }",
+        "",
+      ].join("\n"),
+    );
+    expect(scanUnionLiterals(root)).toEqual({});
+    expect(scanNestedMembers(root)).toEqual({ "@example-org/sdk-a :: D.direct.zorbD": ["zorb"] });
+    expect(scanReturns(root)).toEqual({ "@example-org/sdk-a :: U.m().zorbM": ["zorb"] });
+  });
+
+  it("stage 7 does not read a union-typed property; stage 5 does not read a property union", () => {
+    const root = oneFile("export interface U { x: { zorbX: string } | null }\nexport type V = { y: { zorbY: string } | null };\n");
+    expect(scanNestedMembers(root)).toEqual({});
+    expect(gateFn("scanSdkUnionMemberNames")(root, ["zorb"], { packages: [FIXTURE_SDK] })).toEqual({});
+    expect(scanUnionLiterals(root)).toEqual({
+      "@example-org/sdk-a :: U.x.zorbX": ["zorb"],
+      "@example-org/sdk-a :: V.y.zorbY": ["zorb"],
+    });
+  });
+
+  it('a refused form inside a literal operand is "member form not read yet", naming the export and the member', () => {
+    expect(() => scanUnionLiterals(oneFile("export interface W { x: { (): void } | null }\n"))).toThrow(
+      "member form not read yet: @example-org/sdk-a :: W.x (CallSignature)",
+    );
+  });
+});
+
+describe("sdk-parameter-name-with-extension-word stage 10 — the names of the parameters of stage 9's signatures are read (cinatra#4875)", () => {
+  it("a plain identifier parameter of a method, a function-typed property, a class property and an alias method is read; an overload set gives one finding", () => {
+    const root = oneFile(
+      [
+        "export interface P {",
+        "  get(zorbInstanceId: string): void;",
+        "  get(zorbInstanceId: number, quillMode?: string): void;",
+        "  run: (zorbNetHost: string) => void;",
+        "}",
+        "export class K { handler: (quillEntry: string) => void = () => {}; }",
+        "export type T = { build(...zorbRest: string[]): void };",
+        "",
+      ].join("\n"),
+    );
+    expect(scanParamNames(root)).toEqual({
+      "@example-org/sdk-a :: K.handler(quillEntry)": ["quill"],
+      "@example-org/sdk-a :: P.get(quillMode)": ["quill"],
+      "@example-org/sdk-a :: P.get(zorbInstanceId)": ["zorb"],
+      "@example-org/sdk-a :: P.run(zorbNetHost)": ["zorb", "zorbnet"],
+      "@example-org/sdk-a :: T.build(zorbRest)": ["zorb"],
+    });
+  });
+
+  it("a destructuring pattern, a type parameter, a nested callback's parameter, a parameter literal's members and the method's own name are not read", () => {
+    const root = oneFile(
+      [
+        "export interface ZorbSvc {",
+        "  sendZorb({ zorbA }: { zorbA: string }, [quillB]: string[]): void;",
+        "  gen<ZorbT>(id: ZorbT): void;",
+        "  on(cb: (zorbEvent: string) => void): void;",
+        "  idx: { [zorbKey: string]: string };",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    expect(scanParamNames(root)).toEqual({});
+    expect(scanParameters(root)).toEqual({ "@example-org/sdk-a :: ZorbSvc.sendZorb(#0).zorbA": ["zorb"] });
+  });
+});
+
+describe("stage 10 — each reading's own class and section: new, recorded, wrong section, stale, unreasoned (cinatra#4875)", () => {
+  const READINGS = [
+    ["sdkReturnMembers", "SDK_RETURN_MEMBER_CLASS", "sdk-return-member-with-extension-word", "checkSdkReturnMembers",
+      "export interface A { get(): Promise<{ zorbKey: string }> }\n", "export interface A { get(): Promise<{ id: string }> }\n", "@example-org/sdk-a :: A.get().zorbKey"],
+    ["sdkParameterNestedMembers", "SDK_PARAMETER_NESTED_MEMBER_CLASS", "sdk-parameter-nested-member-with-extension-word", "checkSdkParameterNestedMembers",
+      "export interface A { send(opts: { inner: { zorbKey: string } }): void }\n", "export interface A { send(opts: { inner: { id: string } }): void }\n", "@example-org/sdk-a :: A.send(#0).inner.zorbKey"],
+    ["sdkUnionLiteralMembers", "SDK_UNION_LITERAL_MEMBER_CLASS", "sdk-union-literal-member-with-extension-word", "checkSdkUnionLiteralMembers",
+      "export interface A { x: { zorbKey: string } | null }\n", "export interface A { x: { id: string } | null }\n", "@example-org/sdk-a :: A.x.zorbKey"],
+    ["sdkParameterNames", "SDK_PARAMETER_NAME_CLASS", "sdk-parameter-name-with-extension-word", "checkSdkParameterNames",
+      "export interface A { send(zorbKey: string): void }\n", "export interface A { send(id: string): void }\n", "@example-org/sdk-a :: A.send(zorbKey)"],
+  ];
+
+  for (const [section, constName, className, checkName, source, neutral, key] of READINGS) {
+    const check = (root, env = {}) => gateFn(checkName)(root, { env, packages: [FIXTURE_SDK] });
+    const files = { "src/index.ts": source };
+    const entry = `${key} :: zorb`;
+
+    it(`${section}: a new finding fails under ${className}; a recorded one passes; stale and unreasoned entries fail`, () => {
+      expect(gate[constName]).toBe(className);
+      const fresh = check(lastRoundTree({ files }));
+      expect(fresh.ok).toBe(false);
+      expect(fresh.lines.join("\n")).toContain(className);
+      expect(fresh.lines.join("\n")).toContain(`+ ${key} (zorb)`);
+
+      for (const other of [...LAST_ROUND_SECTIONS.filter((s) => s !== section), "sdkParameterMembers", "sdkNestedMembers"]) {
+        expect(check(lastRoundTree({ files, sections: { [other]: { [entry]: LAST_ROUND_REASON } } })).ok).toBe(false);
+      }
+
+      const good = check(lastRoundTree({ files, sections: { [section]: { [entry]: LAST_ROUND_REASON } } }));
+      expect(good.lines).toEqual([]);
+      expect(good.ok).toBe(true);
+
+      const stale = check(lastRoundTree({ files: { "src/index.ts": neutral }, sections: { [section]: { [entry]: LAST_ROUND_REASON } } }));
+      expect(stale.ok).toBe(false);
+      expect(stale.lines.join("\n")).toContain(`stale "${section}"`);
+      expect(stale.lines.join("\n")).toContain(`- ${entry}`);
+
+      const bare = check(lastRoundTree({ files, sections: { [section]: { [entry]: "ok" } } }));
+      expect(bare.ok).toBe(false);
+      expect(bare.lines.join("\n")).toContain(`! ${entry}`);
+    });
+
+    it(`${section}: the record only shrinks against the base, is never removed, and is seeded once`, () => {
+      const committed = (baseline) => {
+        const root = lastRoundTree({ files, baseline });
+        git(root, "init", "-q", "-b", "main");
+        git(root, "add", "-A");
+        git(root, "commit", "-q", "-m", "base");
+        return root;
+      };
+      const recorded = lastRoundFloor({ [section]: { [entry]: LAST_ROUND_REASON } });
+      const without = lastRoundFloor();
+      delete without[section];
+
+      const grown = committed(lastRoundFloor());
+      writeSubpathFloor(grown, recorded);
+      const g = check(grown, { VENDOR_TOKEN_BASE: "HEAD" });
+      expect(g.ok).toBe(false);
+      expect(g.lines.join("\n")).toContain(`+ ${entry}`);
+
+      const removed = committed(lastRoundFloor());
+      writeSubpathFloor(removed, without);
+      const r = check(removed, { VENDOR_TOKEN_BASE: "HEAD" });
+      expect(r.ok).toBe(false);
+      expect(r.lines.join("\n")).toContain(`the "${section}" section is removed`);
+
+      const seed = committed(without);
+      writeSubpathFloor(seed, recorded);
+      const s = check(seed, { VENDOR_TOKEN_BASE: "HEAD" });
+      expect(s.lines).toEqual([]);
+      expect(s.ok).toBe(true);
+      git(seed, "add", "-A");
+      git(seed, "commit", "-q", "-m", "seed");
+      writeFileSync(join(seed, FIXTURE_SDK, "src/index.ts"), neutral);
+      writeSubpathFloor(seed, lastRoundFloor());
+      const shrunk = check(seed, { VENDOR_TOKEN_BASE: "HEAD" });
+      expect(shrunk.lines).toEqual([]);
+      expect(shrunk.ok).toBe(true);
+    });
+  }
+});
+
+describe("stage 10 — the real tree (cinatra#4875)", () => {
+  it("passes on the real SDK with each section committed (seeded from main) and reads the surveyed findings", () => {
+    const recordedDoc = JSON.parse(readFileSync(join(REPO_ROOT_4875, "scripts/audit/vendor-token-core-gate.baseline.json"), "utf8"));
+    for (const [checkName, section, keys, count] of [
+      ["checkSdkReturnMembers", "sdkReturnMembers", [
+        "@cinatra-ai/sdk-extensions :: HostWordPressContentService.createDraft().wordpressPostId",
+        "@cinatra-ai/sdk-extensions :: HostLinkedInConnectionService.listDestinations().linkedinAccountId",
+        "@cinatra-ai/sdk-extensions :: EmailConnector.listFromAddresses().email",
+        "@cinatra-ai/sdk-extensions :: HostNangoPort.getPrimarySavedConnection().email",
+        "@cinatra-ai/sdk-extensions :: HostNangoPort.getPrimarySavedConnections().email",
+        "@cinatra-ai/sdk-extensions :: GoogleOAuthConnectionProvider.getStatus().accountEmail",
+      ], 12],
+      ["checkSdkParameterNestedMembers", "sdkParameterNestedMembers", ["@cinatra-ai/sdk-extensions :: NangoSystemSurface.importNangoConnection(#0).endUser.email"], 1],
+      ["checkSdkUnionLiteralMembers", "sdkUnionLiteralMembers", ["@cinatra-ai/sdk-extensions :: NangoConnectionDetails.end_user.email"], 1],
+      ["checkSdkParameterNames", "sdkParameterNames", ["@cinatra-ai/sdk-extensions :: BlogSystemProvider.getWordPressContentConverter(wordpressInstanceId)"], 1],
+    ]) {
+      const result = gateFn(checkName)(REPO_ROOT_4875, { env: {} });
+      expect(result.lines).toEqual([]);
+      expect(result.ok).toBe(true);
+      expect(Object.keys(result.found)).toEqual(expect.arrayContaining(keys));
+      expect(Object.keys(recordedDoc[section])).toHaveLength(count);
+    }
+  });
+});

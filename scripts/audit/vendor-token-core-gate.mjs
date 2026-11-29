@@ -421,6 +421,70 @@
 // parameter type as a named type or in one of the shapes above; that is
 // deliberate evasion, not an ordinary change, and does not block. A parameter
 // moved to another position gives a new key (its old one goes stale).
+// (Stage 10 below reads the return types, a literal inside the parameter
+// literal and the parameter names in the exact shapes the real code uses.)
+//
+// THE LAST ROUND (cinatra#4875, stage 10). The owner ruled one last round per
+// rule, only for places stages 3-9 do not read where the real code has a
+// finding today. Four readings, each its own class and section, each the
+// narrowest form that finds those findings; every other shape is NOT read
+// and is no error (Next stage below). Each reached literal is read by stage
+// 4's reader with its defaults (typeLiteralMemberNames: the same member and
+// name forms, the same "member form not read yet" scanner error naming the
+// position, exit 2; a `unique symbol` key is refused). The signatures are
+// stage 9's (walkSdkCallSignatures, shared: a method signature, or a
+// property whose type node is directly a function type, of every member
+// stage 3 or 4 reads; each declared signature of an overload set). Every
+// section has the list logic of `sdkNames` (checkRecordedSection): new
+// fails, stale fails, no reason fails, shrink-only against VENDOR_TOKEN_BASE,
+// never removed, seeded once when the base baseline lacks its property.
+//  (1) class `sdk-return-member-with-extension-word`, section
+//      `sdkReturnMembers`, key `<specifier> :: <export>.<member>().<inner>`:
+//      the return type node of each signature, by this grammar and nothing
+//      else (returnLiterals): R := `Promise<B>` | B, B := an object type
+//      literal | `{ ... }[]` | `Array<{ ... }>` | `ReadonlyArray<{ ... }>` |
+//      a union whose operands are each an object type literal, `null` or
+//      `undefined`, with at least one literal (its literal operands) |
+//      `Record<K, V>` whose V is a literal or such a union. `Promise`,
+//      `Array`, `ReadonlyArray` and `Record` are plain identifiers with
+//      exactly one (Record: two) type arguments. Real shapes on main:
+//      `Promise<{ ... }>`, `Promise<Array<{ ... }>>`, `Promise<{ ... } |
+//      null>` and `Promise<Record<string, { ... } | null>>` (the
+//      nested-generic case, HostNangoPort.getPrimarySavedConnections).
+//  (2) class `sdk-parameter-nested-member-with-extension-word`, section
+//      `sdkParameterNestedMembers`, key `<specifier> ::
+//      <export>.<member>(#<position>).<inner>.<field>`: of each parameter
+//      literal stage 9 reads, a property signature whose type node is
+//      directly an object type literal (its own `?` read), one level.
+//  (3) class `sdk-union-literal-member-with-extension-word`, section
+//      `sdkUnionLiteralMembers`, key `<specifier> :: <export>.<member>.<inner>`:
+//      of each property stage 3 or 4 reads (a property signature or
+//      declaration), a type node that is directly a union of object type
+//      literals, `null` and `undefined` with at least one literal: the
+//      literal operands. A directly literal type stays stage 7's.
+//  (4) class `sdk-parameter-name-with-extension-word`, section
+//      `sdkParameterNames`, key `<specifier> :: <export>.<member>(<parameter>)`:
+//      the NAME of each parameter that is a plain identifier; a destructuring
+//      pattern has no name and is not read.
+// No node is read under two classes: (1) reads return types only, (2) the
+// literals one level inside stage 9's parameter literals, (3) union-typed
+// properties only (stage 7 takes a direct literal, stage 8 an array), (4)
+// names, never types.
+// Next stage (not read; such a type passes untouched, no error): a return
+// type in any other shape (a union with a non-literal operand, an array of a
+// union, a nested array, `Readonly<...>`, `Partial<...>` and every other
+// generic, a parenthesized, intersection or function type), a literal inside
+// a reached return literal, a literal two levels inside a parameter literal
+// or one inside a nested one, a parameter whose type is an array, union or
+// generic of a literal, a union of a literal with any other type, a union
+// inside a parameter or return literal, type parameter names, class methods
+// (refused by stage 3), and members of union and intersection operand
+// literals (stages 5 and 6 are no source).
+// Stated limits: `Promise`, `Array`, `ReadonlyArray` and `Record` are matched
+// by identifier text only (a renamed alias is not read; a local type of that
+// name is read as the global one). A change that wants to evade this stage
+// can write a type as a named type or in another shape; that is deliberate
+// evasion, not an ordinary change, and does not block.
 //
 // Usage:
 //   node scripts/audit/vendor-token-core-gate.mjs                  # --check (default)
@@ -1674,6 +1738,31 @@ function memberCallSignature(ts, member) {
 export function scanSdkParameterMemberNames(repoRoot = REPO_ROOT, words = [], { packages = SDK_PACKAGE_DIRS } = {}) {
   const wordSet = new Set(words);
   const found = {};
+  walkSdkCallSignatures(repoRoot, packages, ({ ts, checker, specifier, exportName, name, signature }) => {
+    signature.parameters.forEach((param, position) => {
+      if (!param.type || !ts.isTypeLiteralNode(param.type)) return;
+      const label = ts.isIdentifier(param.name) ? param.name.text : `#${position}`;
+      for (const inner of typeLiteralMemberNames(ts, checker, param.type, specifier, `${exportName}.${name}(${label})`)) {
+        addHits(found, `${specifier} :: ${exportName}.${name}(#${position}).${inner}`, nameWordHits(inner, wordSet));
+      }
+    });
+  });
+  return sortKeys(found);
+}
+
+/** Adds the words `hits` to the finding `key` of `found` (none: nothing). */
+function addHits(found, key, hits) {
+  if (hits.length) found[key] = [...new Set([...(found[key] ?? []), ...hits])].sort();
+}
+
+/**
+ * Every member a stage 3 or stage 4 source declares (an exported interface or
+ * class, an exported alias that is directly an object type literal; same
+ * entries, same program, same resolution; a declaration under node_modules is
+ * not read), named by its stage's own reader (stageSourceMembers):
+ * `visit({ ts, checker, specifier, exportName, name, member })`.
+ */
+function walkSdkSourceMembers(repoRoot, packages, visit) {
   walkSdkExports(repoRoot, packages, ({ ts, checker, specifier, sym, target }) => {
     for (const decl of target.declarations) {
       const source =
@@ -1683,22 +1772,22 @@ export function scanSdkParameterMemberNames(repoRoot = REPO_ROOT, words = [], { 
       if (!source) continue;
       if (decl.getSourceFile().fileName.includes("/node_modules/")) continue;
       for (const { name, member } of stageSourceMembers(ts, checker, decl, specifier, sym.name)) {
-        const signature = memberCallSignature(ts, member);
-        if (!signature) continue;
-        signature.parameters.forEach((param, position) => {
-          if (!param.type || !ts.isTypeLiteralNode(param.type)) return;
-          const label = ts.isIdentifier(param.name) ? param.name.text : `#${position}`;
-          for (const inner of typeLiteralMemberNames(ts, checker, param.type, specifier, `${sym.name}.${name}(${label})`)) {
-            const hits = nameWordHits(inner, wordSet);
-            if (!hits.length) continue;
-            const key = `${specifier} :: ${sym.name}.${name}(#${position}).${inner}`;
-            found[key] = [...new Set([...(found[key] ?? []), ...hits])].sort();
-          }
-        });
+        visit({ ts, checker, specifier, exportName: sym.name, name, member });
       }
     }
   });
-  return sortKeys(found);
+}
+
+/**
+ * The signature walk stage 9 reads and stage 10 shares: every call signature a
+ * stage 3 or stage 4 member declares (memberCallSignature), each declared
+ * signature of an overload set: `visit({ ..., name, member, signature })`.
+ */
+function walkSdkCallSignatures(repoRoot, packages, visit) {
+  walkSdkSourceMembers(repoRoot, packages, (ctx) => {
+    const signature = memberCallSignature(ctx.ts, ctx.member);
+    if (signature) visit({ ...ctx, signature });
+  });
 }
 
 /**
@@ -1720,6 +1809,216 @@ export function checkSdkParameterMembers(repoRoot = REPO_ROOT, { words, env = pr
       "a member of an object literal written as the parameter type of an SDK method a pack can import is named with a word an extension declares " +
       "(name the member for what it does, or move the contract into the extension that owns the word; cinatra#4875)",
     gone: "the parameter member is gone or no longer carries that border word",
+  });
+}
+
+// ---------------------------------------------------------------------------
+// The last round (cinatra#4875, stage 10): four readings, each its own class
+// and section — see THE LAST ROUND above.
+// ---------------------------------------------------------------------------
+
+export const SDK_RETURN_MEMBER_CLASS = "sdk-return-member-with-extension-word";
+export const SDK_PARAMETER_NESTED_MEMBER_CLASS = "sdk-parameter-nested-member-with-extension-word";
+export const SDK_UNION_LITERAL_MEMBER_CLASS = "sdk-union-literal-member-with-extension-word";
+export const SDK_PARAMETER_NAME_CLASS = "sdk-parameter-name-with-extension-word";
+
+/** The plain identifier names stage 10's return grammar reads (returnLiterals). */
+const PROMISE_TYPE_NAMES = new Set(["Promise"]);
+const RECORD_TYPE_NAMES = new Set(["Record"]);
+
+/** A type reference whose name is a plain identifier in `names`, with exactly `arity` type arguments. */
+const isPlainGeneric = (ts, node, names, arity) =>
+  ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName) && names.has(node.typeName.text) && node.typeArguments?.length === arity;
+
+/**
+ * The object type literal operands of a union whose operands are each an
+ * object type literal, `null` or `undefined`, with at least one literal; null
+ * for every other node (a union with any other operand included).
+ */
+function unionLiteralOperands(ts, node) {
+  if (!node || !ts.isUnionTypeNode(node)) return null;
+  const nullish = (t) =>
+    (ts.isLiteralTypeNode(t) && t.literal.kind === ts.SyntaxKind.NullKeyword) || t.kind === ts.SyntaxKind.UndefinedKeyword;
+  if (!node.types.every((t) => ts.isTypeLiteralNode(t) || nullish(t))) return null;
+  const literals = node.types.filter((t) => ts.isTypeLiteralNode(t));
+  return literals.length ? literals : null;
+}
+
+/**
+ * The object type literals a return type node reaches by this grammar and
+ * nothing else (reading 1): R := `Promise<B>` | B, with `Promise` a plain
+ * identifier and exactly one type argument; B := an object type literal | an
+ * array of one (`{ ... }[]`, `Array<{ ... }>`, `ReadonlyArray<{ ... }>`) | a
+ * union of object type literals, `null` and `undefined` with at least one
+ * literal (unionLiteralOperands) | `Record<K, V>` (a plain identifier, exactly
+ * two type arguments) whose V is an object type literal or such a union. Every
+ * other node gives no literal.
+ */
+function returnLiterals(ts, typeNode) {
+  if (!typeNode) return [];
+  const node = isPlainGeneric(ts, typeNode, PROMISE_TYPE_NAMES, 1) ? typeNode.typeArguments[0] : typeNode;
+  const literalOrUnion = (n) => (ts.isTypeLiteralNode(n) ? [n] : unionLiteralOperands(ts, n));
+  if (ts.isArrayTypeNode(node)) return ts.isTypeLiteralNode(node.elementType) ? [node.elementType] : [];
+  if (isPlainGeneric(ts, node, ARRAY_TYPE_NAMES, 1)) return ts.isTypeLiteralNode(node.typeArguments[0]) ? [node.typeArguments[0]] : [];
+  if (isPlainGeneric(ts, node, RECORD_TYPE_NAMES, 2)) return literalOrUnion(node.typeArguments[1]) ?? [];
+  return literalOrUnion(node) ?? [];
+}
+
+/**
+ * The members of one object type literal paired with their names as stage 4's
+ * reader gives them (typeLiteralMemberNames with its defaults; a form it
+ * refuses is refused with its error): `[{ name, member }]`.
+ */
+function literalMemberPairs(ts, checker, literal, specifier, exportName) {
+  const names = typeLiteralMemberNames(ts, checker, literal, specifier, exportName);
+  const members = literal.members.filter((m) => !ts.isIndexSignatureDeclaration(m));
+  if (names.length !== members.length) {
+    throw new SdkNamesError(`member form not read yet: ${specifier} :: ${exportName}: the members could not be paired with their names`);
+  }
+  return members.map((member, i) => ({ name: names[i], member }));
+}
+
+/**
+ * Reading 1: the member names of the object type literals a return type of a
+ * stage 9 signature reaches (returnLiterals), that carry a border word:
+ * `{ "<entry specifier> :: <export>.<member>().<inner>": [words] }`. Each
+ * literal is read by typeLiteralMemberNames with stage 4's defaults, its error
+ * naming `<export>.<member>()`. Any other return type is not read, no error.
+ */
+export function scanSdkReturnMemberNames(repoRoot = REPO_ROOT, words = [], { packages = SDK_PACKAGE_DIRS } = {}) {
+  const wordSet = new Set(words);
+  const found = {};
+  walkSdkCallSignatures(repoRoot, packages, ({ ts, checker, specifier, exportName, name, signature }) => {
+    for (const literal of returnLiterals(ts, signature.type)) {
+      for (const inner of typeLiteralMemberNames(ts, checker, literal, specifier, `${exportName}.${name}()`)) {
+        addHits(found, `${specifier} :: ${exportName}.${name}().${inner}`, nameWordHits(inner, wordSet));
+      }
+    }
+  });
+  return sortKeys(found);
+}
+
+/**
+ * Reading 2: of each parameter literal stage 9 reads, the members whose type
+ * node is directly an object type literal (a property signature, its own `?`
+ * read), one level: their member names that carry a border word,
+ * `{ "<entry specifier> :: <export>.<member>(#<position>).<inner>.<field>": [words] }`.
+ * The parameter literal's members are named by stage 4's reader
+ * (literalMemberPairs), the nested literal read by it with its defaults, its
+ * error naming `<export>.<member>(<parameter>).<inner>`.
+ */
+export function scanSdkParameterNestedMemberNames(repoRoot = REPO_ROOT, words = [], { packages = SDK_PACKAGE_DIRS } = {}) {
+  const wordSet = new Set(words);
+  const found = {};
+  walkSdkCallSignatures(repoRoot, packages, ({ ts, checker, specifier, exportName, name, signature }) => {
+    signature.parameters.forEach((param, position) => {
+      if (!param.type || !ts.isTypeLiteralNode(param.type)) return;
+      const label = `${exportName}.${name}(${ts.isIdentifier(param.name) ? param.name.text : `#${position}`})`;
+      for (const pair of literalMemberPairs(ts, checker, param.type, specifier, label)) {
+        if (!ts.isPropertySignature(pair.member) || !pair.member.type || !ts.isTypeLiteralNode(pair.member.type)) continue;
+        for (const field of typeLiteralMemberNames(ts, checker, pair.member.type, specifier, `${label}.${pair.name}`)) {
+          addHits(found, `${specifier} :: ${exportName}.${name}(#${position}).${pair.name}.${field}`, nameWordHits(field, wordSet));
+        }
+      }
+    });
+  });
+  return sortKeys(found);
+}
+
+/**
+ * Reading 3: of each property a stage 3 or stage 4 source declares (a
+ * property signature or property declaration), whose type node is directly a
+ * union of object type literals, `null` and `undefined` with at least one
+ * literal (unionLiteralOperands), the member names of the literal operands
+ * that carry a border word: `{ "<entry specifier> :: <export>.<member>.<inner>": [words] }`.
+ * A literal written directly as the type is stage 7's and is not read here.
+ */
+export function scanSdkUnionLiteralMemberNames(repoRoot = REPO_ROOT, words = [], { packages = SDK_PACKAGE_DIRS } = {}) {
+  const wordSet = new Set(words);
+  const found = {};
+  walkSdkSourceMembers(repoRoot, packages, ({ ts, checker, specifier, exportName, name, member }) => {
+    if (!ts.isPropertySignature(member) && !ts.isPropertyDeclaration(member)) return;
+    for (const literal of unionLiteralOperands(ts, member.type) ?? []) {
+      for (const inner of typeLiteralMemberNames(ts, checker, literal, specifier, `${exportName}.${name}`)) {
+        addHits(found, `${specifier} :: ${exportName}.${name}.${inner}`, nameWordHits(inner, wordSet));
+      }
+    }
+  });
+  return sortKeys(found);
+}
+
+/**
+ * Reading 4: the NAME of each parameter (a plain identifier) of each stage 9
+ * signature that carries a border word:
+ * `{ "<entry specifier> :: <export>.<member>(<parameter>)": [words] }`. A
+ * destructuring pattern has no name and is not read.
+ */
+export function scanSdkParameterNames(repoRoot = REPO_ROOT, words = [], { packages = SDK_PACKAGE_DIRS } = {}) {
+  const wordSet = new Set(words);
+  const found = {};
+  walkSdkCallSignatures(repoRoot, packages, ({ ts, specifier, exportName, name, signature }) => {
+    for (const param of signature.parameters) {
+      if (!ts.isIdentifier(param.name)) continue;
+      addHits(found, `${specifier} :: ${exportName}.${name}(${param.name.text})`, nameWordHits(param.name.text, wordSet));
+    }
+  });
+  return sortKeys(found);
+}
+
+/**
+ * Stage 10 readings 1 to 4 against their own sections, with the same list
+ * logic as `sdkNames` (checkRecordedSection). Throws SdkNamesError /
+ * BorderWordsError on a scanner error.
+ */
+export function checkSdkReturnMembers(repoRoot = REPO_ROOT, { words, env = process.env, packages = SDK_PACKAGE_DIRS } = {}) {
+  return checkRecordedSection(repoRoot, {
+    section: "sdkReturnMembers",
+    className: SDK_RETURN_MEMBER_CLASS,
+    found: scanSdkReturnMemberNames(repoRoot, allBorderWords(repoRoot, words), { packages }),
+    env,
+    what:
+      "a member of an object literal in the return type of an SDK method a pack can import is named with a word an extension declares " +
+      "(name the member for what it does, or move the contract into the extension that owns the word; cinatra#4875)",
+    gone: "the return member is gone or no longer carries that border word",
+  });
+}
+
+export function checkSdkParameterNestedMembers(repoRoot = REPO_ROOT, { words, env = process.env, packages = SDK_PACKAGE_DIRS } = {}) {
+  return checkRecordedSection(repoRoot, {
+    section: "sdkParameterNestedMembers",
+    className: SDK_PARAMETER_NESTED_MEMBER_CLASS,
+    found: scanSdkParameterNestedMemberNames(repoRoot, allBorderWords(repoRoot, words), { packages }),
+    env,
+    what:
+      "a member of an object literal nested in the parameter literal of an SDK method a pack can import is named with a word an extension declares " +
+      "(name the member for what it does, or move the contract into the extension that owns the word; cinatra#4875)",
+    gone: "the nested parameter member is gone or no longer carries that border word",
+  });
+}
+
+export function checkSdkUnionLiteralMembers(repoRoot = REPO_ROOT, { words, env = process.env, packages = SDK_PACKAGE_DIRS } = {}) {
+  return checkRecordedSection(repoRoot, {
+    section: "sdkUnionLiteralMembers",
+    className: SDK_UNION_LITERAL_MEMBER_CLASS,
+    found: scanSdkUnionLiteralMemberNames(repoRoot, allBorderWords(repoRoot, words), { packages }),
+    env,
+    what:
+      "a member of an object literal in the union type of an SDK member a pack can import is named with a word an extension declares " +
+      "(name the member for what it does, or move the type into the extension that owns the word; cinatra#4875)",
+    gone: "the union member is gone or no longer carries that border word",
+  });
+}
+
+export function checkSdkParameterNames(repoRoot = REPO_ROOT, { words, env = process.env, packages = SDK_PACKAGE_DIRS } = {}) {
+  return checkRecordedSection(repoRoot, {
+    section: "sdkParameterNames",
+    className: SDK_PARAMETER_NAME_CLASS,
+    found: scanSdkParameterNames(repoRoot, allBorderWords(repoRoot, words), { packages }),
+    env,
+    what:
+      "a parameter of an SDK method a pack can import is named with a word an extension declares " +
+      "(name the parameter for what it holds, or move the contract into the extension that owns the word; cinatra#4875)",
+    gone: "the parameter is gone or no longer carries that border word",
   });
 }
 
@@ -1759,6 +2058,12 @@ function writeBaselineFile(occurrences) {
         ...(committed.sdkArrayElementMembers !== undefined ? { sdkArrayElementMembers: committed.sdkArrayElementMembers } : {}),
         ...(committed.sdkParameterMembersNote !== undefined ? { sdkParameterMembersNote: committed.sdkParameterMembersNote } : {}),
         ...(committed.sdkParameterMembers !== undefined ? { sdkParameterMembers: committed.sdkParameterMembers } : {}),
+        ...Object.fromEntries(
+          ["sdkReturnMembers", "sdkParameterNestedMembers", "sdkUnionLiteralMembers", "sdkParameterNames"]
+            .flatMap((s) => [`${s}Note`, s])
+            .filter((k) => committed[k] !== undefined)
+            .map((k) => [k, committed[k]]),
+        ),
       },
       null,
       2,
@@ -1998,6 +2303,22 @@ function main() {
     console.error(`[vendor-token-core-gate] scanner error (${SDK_PARAMETER_MEMBER_CLASS}): ${why}`);
     process.exit(2);
   }
+  // Stage 10, the last round: four readings, each its own class and section.
+  const lastRound = [];
+  for (const [check, className] of [
+    [checkSdkReturnMembers, SDK_RETURN_MEMBER_CLASS],
+    [checkSdkParameterNestedMembers, SDK_PARAMETER_NESTED_MEMBER_CLASS],
+    [checkSdkUnionLiteralMembers, SDK_UNION_LITERAL_MEMBER_CLASS],
+    [checkSdkParameterNames, SDK_PARAMETER_NAME_CLASS],
+  ]) {
+    try {
+      lastRound.push([check(REPO_ROOT, { words: all }), className]);
+    } catch (err) {
+      const why = err instanceof SdkNamesError ? err.message : err?.stack ?? String(err);
+      console.error(`[vendor-token-core-gate] scanner error (${className}): ${why}`);
+      process.exit(2);
+    }
+  }
   const sdkChecks = [
     sdk,
     subpaths,
@@ -2008,6 +2329,7 @@ function main() {
     nestedMembers,
     arrayElementMembers,
     parameterMembers,
+    ...lastRound.map(([c]) => c),
   ];
   if (sdkChecks.some((c) => !c.ok)) {
     sdkChecks.flatMap((c) => c.lines).forEach((l) => console.error(l));
@@ -2022,8 +2344,10 @@ function main() {
       `${Object.keys(unionMembers.found).length} recorded ${SDK_UNION_MEMBER_CLASS} name(s), ` +
       `${Object.keys(intersectionMembers.found).length} recorded ${SDK_INTERSECTION_MEMBER_CLASS} name(s), ` +
       `${Object.keys(nestedMembers.found).length} recorded ${SDK_NESTED_MEMBER_CLASS} name(s), ` +
-      `${Object.keys(arrayElementMembers.found).length} recorded ${SDK_ARRAY_ELEMENT_MEMBER_CLASS} name(s) and ` +
-      `${Object.keys(parameterMembers.found).length} recorded ${SDK_PARAMETER_MEMBER_CLASS} name(s) in ${SDK_PACKAGE_DIRS.join(", ")}; 0 new.`,
+      `${Object.keys(arrayElementMembers.found).length} recorded ${SDK_ARRAY_ELEMENT_MEMBER_CLASS} name(s), ` +
+      `${Object.keys(parameterMembers.found).length} recorded ${SDK_PARAMETER_MEMBER_CLASS} name(s), ` +
+      lastRound.map(([c, className]) => `${Object.keys(c.found).length} recorded ${className} name(s)`).join(", ") +
+      ` in ${SDK_PACKAGE_DIRS.join(", ")}; 0 new.`,
   );
 
   console.log(
