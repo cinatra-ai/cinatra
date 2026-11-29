@@ -59,8 +59,11 @@
 // config/build-config.manifest.json's /tsconfigPaths and /nextTranspilePackages, the two lists
 // scripts/config/generate-build-config.mjs writes into tsconfig.json's compilerOptions.paths and
 // next.config.ts's transpilePackages (crossing (2); stage 5 leaves the generated alias map out on the
-// tsconfig.json side). The rest of that file (its comment lines and /nextServerExternalPackages) and
-// every other config/ file are read whole. A config/ file that does not parse is a finding ("form not
+// tsconfig.json side). Not read either, as comment nodes (CONFIG_JSON_COMMENT_NODES): the string
+// `comment` of an entry of that file's /nextServerExternalPackages or /nextTranspilePackages, which the
+// generator renders only as a `// <text>` line (a comment may name a pack); a `package` beside it is
+// read. The rest of that file (its "//" lines, which the generator does not read, and the packages of
+// /nextServerExternalPackages) and every other config/ file are read whole, a `comment` key included. A config/ file that does not parse is a finding ("form not
 // read yet"). Stated limits: a symlinked file or directory, a `.jsonc` or `.json5` file, and deliberate
 // evasion (a leaf joined to other characters, a slug built from pieces, a pack named inside an excluded
 // pointer) are not read. Next stage: JSON in the other root directories that hold tracked `.json` files
@@ -1018,6 +1021,22 @@ export const CONFIG_JSON_EXCLUDED_POINTERS = new Map([
   ["config/build-config.manifest.json", ["/tsconfigPaths", "/nextTranspilePackages"]],
 ]);
 
+/** The two manifest lists whose entries scripts/config/generate-build-config.mjs reads as
+ *  `{ comment }` or `{ package }` (validateManifest; renderNextArrayBody). */
+const BUILD_CONFIG_COMMENT_LISTS = new Set(["nextServerExternalPackages", "nextTranspilePackages"]);
+
+/** Comment nodes inside a config/ file stage 6 does not read, by EXACT repo-relative path: a predicate
+ *  over the JSON path of a string value. For the build config manifest it is the string `comment` of an
+ *  entry of a list above, which the generator renders only as a `// <text>` line (comments may name a
+ *  pack). A `package` beside it, the `"//"` lines (the generator does not read them) and a `comment` key
+ *  anywhere else in that file or in any other config/ file are read. */
+export const CONFIG_JSON_COMMENT_NODES = new Map([
+  [
+    "config/build-config.manifest.json",
+    (path) => path.length === 3 && BUILD_CONFIG_COMMENT_LISTS.has(path[0]) && Number.isInteger(path[1]) && path[2] === "comment",
+  ],
+]);
+
 /** The config/ JSON files stage 6 reads (repo-relative, sorted): the directory walk at run time
  *  (walkProductFiles with isProductJsonFile). No file is excluded by path; a new one is read by default. */
 export function configJsonFiles(repoRoot) {
@@ -1045,8 +1064,10 @@ function jsonPointer(path) {
  *  booleans and null are not read; of a key written twice in one object only the last is read (as
  *  `JSON.parse` keeps it); a leaf joined to other characters inside a value is not a part.
  *  `rule` and `excludedPointers` are for stage 5 (the root files): its findings carry its own rule
- *  id, and an object member whose JSON Pointer is named exactly is not read (its key nor its value). */
-export function scanPackLeafJson({ file, text, packs, rule = PACK_LEAF_JSON_RULE, excludedPointers = [] }) {
+ *  id, and an object member whose JSON Pointer is named exactly is not read (its key nor its value).
+ *  `isCommentValue` is for stage 6 (one config/ file): a string value whose JSON path it accepts is a
+ *  comment node and is not read; keys and every other value are. */
+export function scanPackLeafJson({ file, text, packs, rule = PACK_LEAF_JSON_RULE, excludedPointers = [], isCommentValue = null }) {
   const skip = new Set(excludedPointers);
   const leaves = packLeafNames(packs);
   let doc;
@@ -1091,8 +1112,9 @@ export function scanPackLeafJson({ file, text, packs, rule = PACK_LEAF_JSON_RULE
     }
   };
   const visit = (v, path) => {
-    if (typeof v === "string") report(v, path, false);
-    else if (Array.isArray(v)) v.forEach((x, i) => visit(x, [...path, i]));
+    if (typeof v === "string") {
+      if (!isCommentValue?.(path)) report(v, path, false); // a comment node of one config/ file (stage 6)
+    } else if (Array.isArray(v)) v.forEach((x, i) => visit(x, [...path, i]));
     else if (v !== null && typeof v === "object") {
       for (const [k, x] of Object.entries(v)) {
         if (skip.has(jsonPointer([...path, k]))) continue; // an exactly named excluded place (stage 5)
@@ -2261,6 +2283,7 @@ export function scanRepository({
         packs,
         rule: PACK_LEAF_CONFIG_JSON_RULE,
         excludedPointers: CONFIG_JSON_EXCLUDED_POINTERS.get(file) ?? [],
+        isCommentValue: CONFIG_JSON_COMMENT_NODES.get(file) ?? null,
       }),
     );
   }

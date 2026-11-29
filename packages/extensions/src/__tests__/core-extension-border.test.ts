@@ -3152,6 +3152,36 @@ describe("core/extension border — pack-slug-in-core-config-json", () => {
     ]);
   });
 
+  it("does not read a manifest comment entry that names a pack, and reads a package beside it and a comment key elsewhere", () => {
+    const manifest = JSON.stringify({
+      tsconfigPaths: [],
+      nextServerExternalPackages: [
+        { comment: SCOPED },
+        { package: SCOPED },
+        { comment: "both keys", package: SCOPED },
+      ],
+      nextTranspilePackages: [{ comment: SCOPED }],
+      other: [{ comment: SCOPED }],
+    });
+    const elsewhere = JSON.stringify({ nextServerExternalPackages: [{ comment: SCOPED }] });
+    expect(configFindings({ [MANIFEST]: manifest, "config/other.json": elsewhere })).toEqual([
+      `${MANIFEST}:1 ${QUILL} at /nextServerExternalPackages/1/package`,
+      `${MANIFEST}:1 ${QUILL} at /nextServerExternalPackages/2/package`,
+      `${MANIFEST}:1 ${QUILL} at /other/0/comment`,
+      `config/other.json:1 ${QUILL} at /nextServerExternalPackages/0/comment`,
+    ]);
+  });
+
+  it("the generator still renders a `comment` entry of both lists only as a comment line", async () => {
+    const generator = (await import(pathToFileURL(path.join(REPO_ROOT, "scripts", "config", "generate-build-config.mjs")).href)) as {
+      validateManifest: (m: unknown) => unknown;
+      renderNextArrayBody: (items: unknown[], indent?: string) => string;
+    };
+    const items = [{ comment: SCOPED }];
+    expect(() => generator.validateManifest({ tsconfigPaths: [], nextServerExternalPackages: items, nextTranspilePackages: items })).not.toThrow();
+    expect(generator.renderNextArrayBody(items, "")).toBe(`// ${SCOPED}`);
+  });
+
   it("reports a config file that does not parse", () => {
     const got = configFindings({ "config/broken.json": "{ not json" });
     expect(got.length).toBe(1);

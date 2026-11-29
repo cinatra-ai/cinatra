@@ -149,7 +149,11 @@ The set read is the walk at run time; no file is excluded by path, so a new JSON
 `config/` is read by default. Not read, by exact JSON Pointer: `config/build-config.manifest.json`'s
 `/tsconfigPaths` and `/nextTranspilePackages`, the two lists `scripts/config/generate-build-config.mjs`
 writes into `tsconfig.json`'s `compilerOptions.paths` and `next.config.ts`'s `transpilePackages`
-(crossing (2)); the rest of that file and every other `config/` file are read. It landed with one
+(crossing (2)). Not read either, as comment nodes: the string `comment` of an entry of that file's
+`/nextServerExternalPackages` or `/nextTranspilePackages`, which the generator renders only as a
+`// <text>` line (a comment may name a pack); a `package` beside it is read. The rest of that file
+(its `"//"` lines, which the generator does not read, included) and every other `config/` file are
+read, a `comment` key in another file included. It landed with one
 entry: the embedded skill that `config/skill-packaging-legacy-exceptions.json` names by its pack.
 
 Not read in this stage (next stages, tracked in the issue): stylesheets, YAML, JSON in root
