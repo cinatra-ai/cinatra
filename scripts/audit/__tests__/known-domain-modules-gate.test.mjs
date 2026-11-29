@@ -130,9 +130,9 @@ describe("the check", () => {
       "src/lib/widget-store.ts": "1\n2\n",
       [LIST_REL]: JSON.stringify(listOf({ path: "src/lib/widget-store.ts", ceiling: 2, issue: "cinatra#1" })),
     });
-    expect(main(tree)).toBe(0);
+    expect(main(tree, {})).toBe(0);
     writeFileSync(join(tree, "src/lib/widget-store.ts"), "1\n2\n3\n");
-    expect(main(tree)).toBe(1);
+    expect(main(tree, {})).toBe(1);
   });
 });
 
