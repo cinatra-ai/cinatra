@@ -1,0 +1,1335 @@
+// THE BORDER, PROVEN WITH AN EXTENSION CORE DOES NOT KNOW (cinatra#5057, stage 1).
+//
+// What works for a made-up extension works for any extension. This suite builds
+// packages that occur nowhere in core — a connector, an agent, an artifact and a
+// skill, in a scope of their own — signs them with a key it makes itself, and
+// installs each through the host's run-time install road
+// (`runHostExtensionInstallAndActivate`) with the PRODUCTION install-pipeline
+// dependencies (`makeDefaultInstallPipelineDeps`): the real trust classifier,
+// the real materializer, the real PRE-FINALIZE PROBE
+// (`probeUpdateActivatableBeforeFinalize`: integrity re-verify, import and
+// `register(ctx)` against the probe host context), the real provenance writer
+// and lifecycle primitive, the real grant and journal hooks, the real in-process
+// activation and the real trust-anchor resolver. Then it asks, per extension
+// point, whether the package's contribution REACHES ITS CONSUMER IN CORE.
+//
+// THE POINTS (pass, or expected failure with its issue):
+//   connector.mcp-tool-call         the real MCP server build (`registerAllCapabilities`)
+//                                   serves the tool; a call under an MCP request context answers
+//   connector.capability-consumer   `buildToolboxProviderTools` builds the made-up toolbox
+//   connector.ui-action             `resolveExtensionUiAction` (the action route's resolveAction) answers
+//   connector.schema-config-setup   the trusted runtime UI record (org member, workspace install)
+//                                   drives the schema-config render decision
+//   artifact.object-type-listed     the object-type registry lists the made-up type
+//   artifact.renderer-resolution    the real effective identity + semantic dispatch pick the made-up renderer
+//   artifact.representation-resolution   the product's reconcile pre-step + `resolveRepresentationDispatch`
+//                                   return the made-up renderer for its own MIME type, nothing for a type
+//                                   no renderer declares, and leave a system renderer's type with its owner
+//   artifact.create-from-template   "create from template" accepts the made-up package: it answers `auth-required`
+//   agent.extension-tool            `dispatchExtensionTool` runs the declared module from the install
+//   family.llm-provider-surface / crm-provider / pm-provider / email-send   pass
+//   family.llm-provider-adapter     expected failure, cinatra#4525
+//   family.blog-system / social-media-system   expected failure, cinatra#4850
+//
+// NEXT STAGE (left out of this stage; each is proven by the tests of its own fix):
+//   - connector.jobs-worker (ctx.jobs.registerWorker reaching the job dispatcher):
+//     the pull request for cinatra#5075;
+//   - skill.step-skill-lookup (the flow step's skill lookup finding a skill of
+//     another scope): the pull request for cinatra#5061;
+//   - connector.ui-action THROUGH the action route: the route's authorization
+//     reads the extension access tables, which this harness does not hold; this
+//     stage proves the route's action resolution only.
+//
+// THE ONE EXPECTED-FAILURE LIST. A point that does not work for a made-up
+// package stands in `EXPECTED_FAILURES` with the issue that opens it, and in
+// `EXPECTED_FAILURE_REASONS` with the failure it must show. A listed point must
+// fail for that reason (a point that starts to work, or fails for another
+// reason, fails the run); an unlisted point must pass. The list only shrinks
+// against the base branch (the last describe block, through the shared floor
+// base guard of scripts/audit/lib/floor-base-guard.mjs).
+//
+// WHAT IS STUBBED — only outer edges; every decision on the install and consume
+// road is the production function:
+//   - `@cinatra-ai/extensions/canonical-store` row reads and its row writes
+//     (`readInstalledExtensionsByPackageName`, `readInstalledExtensionsByPackageNames`
+//     (the per-organisation reconcile of the representation viewers),
+//     `readInstalledExtensionById`,
+//     `listInstalledExtensions`, the source, metadata and status writers): the
+//     installed_extension table, held in memory. A writer stores what the real
+//     caller passes it. A row status changes only when the real lifecycle
+//     primitive (`transitionExtensionLifecycle`) hands the store a new status;
+//     this file sets a status by hand only where it seeds a fixture row. The
+//     row picking, the lifecycle primitive's checks and the anchor resolution
+//     above it are the real ones.
+//   - the host-port grant table: the real store functions run, with the SQL
+//     query function injected (`HostPortGrantDeps.query`) over an in-memory
+//     table — the database driver edge.
+//   - the install-op journal table (`@/lib/extension-install-ops` reads and
+//     writes): store functions that are SQL only, held in memory.
+//   - the registry: `resolveIntegrity` returns the packed tarball's SRI and
+//     signature, and the real materializer gets the tarball bytes through its
+//     `fetchTarball` seam — the network edge.
+//   - the deployment registry configuration (environment): the public registry
+//     URL the real trust classifier reads.
+//   - the audit writer (`logAuditEvent`): a database write.
+//   - the session read (`getAuthSession` / `getActorContext`): no signed-in
+//     session. Where a consumer takes an actor argument, the point passes the
+//     actor a session of an organization member would produce.
+// NOT STUBS, SET UP: the made-up INCUMBENT of each family is registered in the
+// capability registry through the registry's own function before the made-up
+// connector arrives (as a provider already in force would be), so the made-up
+// provider is always the SECOND one; the agent point gets the published
+// manifest's `cinatra` block, which production reads from the registry for the
+// run's template binding.
+// NOT HELD, AND READ BY NO POINT: two best-effort writes reach the root suite's
+// unanswered placeholder database and are logged as non-fatal by the product
+// itself — the artifact's durable claim activation and the delegated-chat
+// admission revocation at capability teardown.
+// No network, no database server: the tarball bytes are injected.
+
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
+import { mkdtemp, mkdir, writeFile, rm, readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { createHash, createPrivateKey, sign as cryptoSign } from "node:crypto";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import * as tar from "tar";
+
+import {
+  LLM_TOOLBOX_CAPABILITY,
+  CRM_PROVIDER_CAPABILITY,
+  PM_PROVIDER_CAPABILITY,
+  EMAIL_SEND_CAPABILITY,
+  BLOG_SYSTEM_CAPABILITY,
+  SOCIAL_MEDIA_SYSTEM_CAPABILITY,
+  LLM_PROVIDER_SURFACE_CAPABILITY,
+  LLM_PROVIDER_ADAPTER_CAPABILITY,
+} from "@cinatra-ai/sdk-extensions/internal";
+import { LLM_PROVIDER_ADAPTER_ABI_VERSION } from "@cinatra-ai/sdk-extensions";
+import { ARTIFACT_UI_ABI_VERSION } from "@cinatra-ai/sdk-extensions/artifact-contract";
+import {
+  buildClientBundleSignaturePayload,
+  type AdmittedClientBundleTuple,
+} from "@cinatra-ai/sdk-extensions/artifact-client-bundle";
+
+// The floor base guard every ratchet gate shares (no workflow change needed: it
+// reads the pull request's base branch from the platform's own variable).
+import {
+  compareFloorWithBase,
+  newKeys,
+} from "../../../scripts/audit/lib/floor-base-guard.mjs";
+
+// ---------------------------------------------------------------------------
+// The made-up extensions. The scope and the slug occur nowhere in core.
+// ---------------------------------------------------------------------------
+const SCOPE = "@quorvane";
+const SLUG = "vellith";
+const CONNECTOR = `${SCOPE}/${SLUG}-connector`;
+const AGENT = `${SCOPE}/${SLUG}-agent`;
+const ARTIFACT = `${SCOPE}/${SLUG}-artifact`;
+const SKILL = `${SCOPE}/${SLUG}-skill`;
+// The negative control: a connector the real pre-finalize probe must refuse.
+const OVERREACH = `${SCOPE}/${SLUG}-overreach-connector`;
+// A made-up INCUMBENT: the provider already in force for each family, so the
+// made-up connector arrives as the SECOND provider (cinatra#5057 family rule).
+const INCUMBENT = `${SCOPE}/first-${SLUG}-connector`;
+const VERSION = "1.0.0";
+const REGISTRY = "https://registry.cinatra.ai";
+const TOOL = `${SLUG}_echo`;
+const OVERREACH_TOOL = `${SLUG}_overreach`;
+const ACTION = `${SLUG}-ping`;
+const OVERREACH_ACTION = `${SLUG}-overreach-ping`;
+const SKILL_SLUG = `${SLUG}-note`;
+const ARTIFACT_TYPE = `${ARTIFACT}:note`;
+const ARTIFACT_MIME = `text/x-${SLUG}`;
+const DECLARED_TOOL = `${SLUG}_tally`;
+const PROVIDER_ID = `${SLUG}-provider`;
+const MEMBER_ORG = "org-made-up";
+// A representation a required SYSTEM renderer owns at the detail slot, taken from
+// the generated build map at run time (never a pinned package name in this file).
+const SYSTEM_OWNED = (() => {
+  const spec = systemRepresentationProviderSpecs().find((s) => s.slot === "detail");
+  if (!spec) throw new Error("the generated build map holds no required renderer with a detail representation");
+  return spec;
+})();
+
+// ---------------------------------------------------------------------------
+// THE ONE EXPECTED-FAILURE LIST. One line per point: "<point id>": "<issue>".
+// The block between the two marker lines is read again at the base branch by the
+// shrink guard below — keep one entry per line.
+// ---------------------------------------------------------------------------
+// BEGIN EXPECTED-FAILURES
+const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
+  "family.llm-provider-adapter": "cinatra#4525",
+  "family.blog-system": "cinatra#4850",
+  "family.social-media-system": "cinatra#4850",
+};
+// END EXPECTED-FAILURES
+
+// The failure each listed point must show today (its stated reason). Another
+// failure is a harness fault, not the listed one, and fails the run.
+const EXPECTED_FAILURE_REASONS: Readonly<Record<string, RegExp>> = {
+  // Every pattern matches text the PRODUCT produced (a thrown message, a returned
+  // reason, a returned value), never the wording of an assertion in this file.
+  // The ctx.capabilities port throws its own guard message: the made-up package
+  // is not a first-party host-build extension (src/lib/extension-host-context.ts).
+  "family.llm-provider-adapter": /not a first-party host-build extension\) may not register the host-internal system capability/,
+  // The singleton consumers return the incumbent provider: the pattern matches
+  // the returned value (the incumbent's package name and marker).
+  "family.blog-system": new RegExp(`returned provider: ${INCUMBENT} marker=incumbent`),
+  "family.social-media-system": new RegExp(`returned provider: ${INCUMBENT} marker=incumbent`),
+};
+
+const THIS_FILE = fileURLToPath(import.meta.url);
+const REPO_ROOT = path.resolve(path.dirname(THIS_FILE), "..", "..", "..");
+const THIS_FILE_REL = path.relative(REPO_ROOT, THIS_FILE).split(path.sep).join("/");
+
+// ---------------------------------------------------------------------------
+// The in-memory tables: the install road WRITES them, every reader READS them.
+// ---------------------------------------------------------------------------
+type MemRow = Record<string, unknown> & {
+  id: string;
+  packageName: string;
+  status: string;
+  organizationId: string | null;
+  source: Record<string, unknown>;
+};
+type MemGrantRow = {
+  id: string;
+  package_name: string;
+  org_id: string | null;
+  approved_ports: string[];
+  requested_ports_hash: string;
+  status: string;
+  approved_by: string | null;
+};
+type MemOp = {
+  installOpId: string;
+  packageName: string;
+  orgId: string | null;
+  phase: string;
+  digest: string | null;
+  version: string;
+  seq: number;
+};
+const mem = vi.hoisted(() => ({
+  // installed_extension rows, by id.
+  rows: new Map<string, MemRow>(),
+  // extension_host_port_grant rows, by "<package>|<org>".
+  grants: new Map<string, MemGrantRow>(),
+  // extension_install_ops rows, in write order.
+  ops: [] as MemOp[],
+  seq: 0,
+}));
+
+const copyRow = (r: MemRow) => ({ ...r, source: { ...r.source } });
+const rowsOf = (packageName: string) => [...mem.rows.values()].filter((r) => r.packageName === packageName);
+
+// Database edge: the installed_extension table.
+vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  const byId = (id: string) => {
+    const row = mem.rows.get(id);
+    if (!row) throw new Error(`installed_extension ${id} not found`);
+    return row;
+  };
+  return {
+    ...actual,
+    readInstalledExtensionsByPackageName: async (packageName: string) => rowsOf(packageName).map(copyRow),
+    // The per-organisation reconcile of the representation viewers reads the rows
+    // of every candidate package at once (the same table, grouped by package name).
+    readInstalledExtensionsByPackageNames: async (packageNames: readonly string[]) => {
+      const out = new Map<string, ReturnType<typeof copyRow>[]>();
+      for (const name of packageNames) {
+        const found = rowsOf(name).map(copyRow);
+        if (found.length > 0) out.set(name, found);
+      }
+      return out;
+    },
+    readInstalledExtensionById: async (id: string) => {
+      const row = mem.rows.get(id);
+      return row ? copyRow(row) : null;
+    },
+    listInstalledExtensions: async (filters: { kind?: string; status?: string; organizationId?: string | null } = {}) =>
+      [...mem.rows.values()]
+        .filter((r) => (filters.kind === undefined || r.kind === filters.kind))
+        .filter((r) => (filters.status === undefined || r.status === filters.status))
+        .filter((r) => (filters.organizationId === undefined || r.organizationId === filters.organizationId))
+        .map(copyRow),
+    _internalUpdateInstalledExtensionSource: async (id: string, source: Record<string, unknown>) => {
+      const row = byId(id);
+      row.source = { ...source };
+      return copyRow(row);
+    },
+    // The status writer: it stores the status the real lifecycle primitive
+    // passes. Nothing else in this file calls it.
+    _internalUpdateInstalledExtensionStatus: async (id: string, status: string) => {
+      const row = byId(id);
+      row.status = status;
+      return copyRow(row);
+    },
+    _internalUpdateInstalledExtensionMetadata: async (id: string, patch: Record<string, unknown>) => {
+      const row = byId(id);
+      for (const [k, v] of Object.entries(patch)) if (v !== undefined) row[k] = v;
+      return copyRow(row);
+    },
+  };
+});
+
+// Database driver edge: the host-port grant table. The real store functions run;
+// only their SQL query function answers from memory. A statement this table does
+// not know throws, so a new query shape cannot pass silently.
+vi.mock("@/lib/extension-host-port-grants", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/extension-host-port-grants")>();
+  const key = (pkg: unknown, org: unknown) => `${String(pkg)}|${org == null ? "" : String(org)}`;
+  const ports = (json: unknown) => (typeof json === "string" ? (JSON.parse(json) as string[]) : []);
+  const query = async <T,>(text: string, values: readonly unknown[] = []): Promise<T[]> => {
+    const sql = text.replace(/\s+/g, " ").trim();
+    const orgNull = sql.includes("org_id IS NULL");
+    const answer = (row: MemGrantRow | undefined) => (row ? [{ ...row, approved_ports: [...row.approved_ports] } as T] : []);
+    if (sql.startsWith("SELECT")) return answer(mem.grants.get(key(values[0], orgNull ? null : values[1])));
+    if (sql.startsWith("INSERT")) {
+      const restore = sql.includes("status, approved_by)");
+      const row: MemGrantRow = restore
+        ? { id: `grant-${mem.grants.size + 1}`, package_name: String(values[0]), org_id: (values[1] as string | null) ?? null,
+            approved_ports: ports(values[2]), requested_ports_hash: String(values[3]), status: String(values[4]),
+            approved_by: (values[5] as string | null) ?? null }
+        : { id: `grant-${mem.grants.size + 1}`, package_name: String(values[0]), org_id: (values[1] as string | null) ?? null,
+            approved_ports: [], requested_ports_hash: String(values[2]), status: "pending", approved_by: null };
+      mem.grants.set(key(row.package_name, row.org_id), row);
+      return answer(row);
+    }
+    if (sql.startsWith("UPDATE")) {
+      const at = (pkgIndex: number) => mem.grants.get(key(values[pkgIndex], orgNull ? null : values[pkgIndex + 1]));
+      if (sql.includes("SET requested_ports_hash = $1")) {
+        const row = at(1);
+        if (row) Object.assign(row, { requested_ports_hash: String(values[0]), status: "pending", approved_ports: [], approved_by: null });
+        return answer(row);
+      }
+      if (sql.includes("SET status = 'approved'")) {
+        const row = at(2);
+        if (row) Object.assign(row, { status: "approved", approved_ports: ports(values[0]), approved_by: String(values[1]) });
+        return answer(row);
+      }
+      if (sql.includes("SET status = $1")) {
+        const row = at(4);
+        if (row) Object.assign(row, { status: String(values[0]), approved_ports: ports(values[1]),
+          requested_ports_hash: String(values[2]), approved_by: (values[3] as string | null) ?? null });
+        return answer(row);
+      }
+    }
+    throw new Error(`the in-memory grant table does not know this statement: ${sql.slice(0, 80)}`);
+  };
+  const deps = { query: query as never, schema: "cinatra" };
+  return {
+    ...actual,
+    recordRequestedGrant: (i: Parameters<typeof actual.recordRequestedGrant>[0]) => actual.recordRequestedGrant(i, deps),
+    approveGrant: (i: Parameters<typeof actual.approveGrant>[0]) => actual.approveGrant(i, deps),
+    readApprovedPorts: (i: Parameters<typeof actual.readApprovedPorts>[0]) => actual.readApprovedPorts(i, deps),
+    readGrant: (i: Parameters<typeof actual.readGrant>[0]) => actual.readGrant(i, deps),
+    readGrantForScope: (i: Parameters<typeof actual.readGrantForScope>[0]) => actual.readGrantForScope(i, deps),
+    restoreGrant: (i: Parameters<typeof actual.restoreGrant>[0]) => actual.restoreGrant(i, deps),
+  };
+});
+
+// Database edge: the install-op journal table (its store functions are SQL only).
+vi.mock("@/lib/extension-install-ops", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  const TERMINAL = new Set(["finalized", "superseded", "failed", "rolled_back"]);
+  const out = (op: MemOp) => ({
+    installOpId: op.installOpId, packageName: op.packageName, orgId: op.orgId, phase: op.phase,
+    digest: op.digest, version: op.version, startedAt: "", updatedAt: "",
+  });
+  const byId = (id: string) => {
+    const op = mem.ops.find((o) => o.installOpId === id);
+    if (!op) throw new Error(`extension_install_ops: no row for install_op_id ${id}`);
+    return op;
+  };
+  const touch = (op: MemOp) => { op.seq = ++mem.seq; };
+  const latest = (pkg: string, org: string | null, rank: (o: MemOp) => number[], version?: string) =>
+    mem.ops
+      .filter((o) => o.packageName === pkg && o.orgId === org && (version === undefined || o.version === version))
+      .sort((a, b) => {
+        const ra = rank(a), rb = rank(b);
+        for (let i = 0; i < ra.length; i++) if (ra[i] !== rb[i]) return rb[i]! - ra[i]!;
+        return 0;
+      })[0];
+  const brief = (op: MemOp | undefined) => (op ? { phase: op.phase, installOpId: op.installOpId, digest: op.digest } : null);
+  const advance = async (i: { installOpId: string; phase: string; digest?: string | null }) => {
+    const op = byId(i.installOpId);
+    op.phase = i.phase;
+    if (i.digest !== undefined) op.digest = i.digest;
+    touch(op);
+    return out(op);
+  };
+  return {
+    ...actual,
+    beginInstallOp: async (i: { installOpId: string; packageName: string; orgId: string | null; phase?: string; digest?: string | null; version?: string }) => {
+      const existing = mem.ops.find((o) => o.installOpId === i.installOpId);
+      if (existing && TERMINAL.has(existing.phase)) return out(existing);
+      const op: MemOp = existing ?? { installOpId: i.installOpId, packageName: i.packageName, orgId: i.orgId, phase: "", digest: null, version: i.version ?? "0.0.0", seq: 0 };
+      op.phase = i.phase ?? "materialized";
+      op.digest = i.digest ?? null;
+      touch(op);
+      if (!existing) mem.ops.push(op);
+      return out(op);
+    },
+    advanceInstallOpPhase: advance,
+    failInstallOp: async (id: string) => advance({ installOpId: id, phase: "failed" }),
+    finalizeInstallOp: async (id: string) => {
+      const self = byId(id);
+      for (const o of mem.ops) {
+        if (o !== self && o.packageName === self.packageName && o.orgId === self.orgId && o.version === self.version && o.phase === "finalized") {
+          o.phase = "superseded";
+          touch(o);
+        }
+      }
+      self.phase = "finalized";
+      touch(self);
+      return out(self);
+    },
+    readInstallOp: async (pkg: string, org: string | null) =>
+      brief(latest(pkg, org, (o) => [o.phase === "finalized" ? 1 : 0, o.version === "0.0.0" ? 1 : 0, o.seq])),
+    readInstallOpForVersion: async (pkg: string, org: string | null, version: string) =>
+      brief(latest(pkg, org, (o) => [o.phase === "finalized" ? 1 : 0, o.seq], version)),
+    readLatestInstallOpPhase: async (pkg: string, org: string | null) =>
+      latest(pkg, org, (o) => [o.phase === "finalized" ? 1 : 0, o.seq])?.phase ?? null,
+  };
+});
+
+// Database edge: the audit writer.
+vi.mock("@/lib/authz/audit", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return { ...actual, logAuditEvent: async () => undefined };
+});
+
+// Session edge: no signed-in session.
+vi.mock("@/lib/auth-session", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return { ...actual, getAuthSession: async () => null, getActorContext: async () => null };
+});
+
+// The install pipeline's dependencies are the PRODUCTION ones. Only the network
+// edge (the registry's packument and tarball) is replaced; every other
+// dependency — the pre-finalize probe included — is the function
+// `makeDefaultInstallPipelineDeps` wires. (Its `applyMigrations` returns before
+// its database edge for a package that declares no migration and no table, as
+// every made-up package here does.)
+vi.mock("@/lib/extension-install-pipeline-deps", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/extension-install-pipeline-deps")>();
+  return {
+    ...actual,
+    makeDefaultInstallPipelineDeps: async () => {
+      const production = await actual.makeDefaultInstallPipelineDeps();
+      const { materializePackageToStore } = await import("@/lib/extension-package-store");
+      const packed = globalThis.__madeUpPacked!;
+      return {
+        ...production,
+        resolveIntegrity: async (packageName: string) => {
+          const p = packed.get(packageName)!;
+          return { integrity: p.integrity, registryUrl: REGISTRY, signature: p.signature };
+        },
+        materialize: async (i) => {
+          const p = packed.get(i.packageName)!;
+          const m = await materializePackageToStore(
+            {
+              packageName: i.packageName,
+              version: i.version,
+              expectedIntegrity: i.expectedIntegrity,
+              registryUrl: i.registryUrl,
+              storeRoot: i.storeRoot,
+              expectedKind: i.expectedKind,
+              plan: i.plan ?? null,
+              expectedClosureHash: i.expectedClosureHash ?? null,
+            },
+            { fetchTarball: async () => ({ bytes: p.bytes, integrity: p.integrity }) },
+          );
+          return { storeDir: m.storeDir, digest: m.digest, integrity: m.integrity, contentHash: m.contentHash };
+        },
+      };
+    },
+  };
+});
+
+// --- product modules (imported after the edge stubs) -----------------------
+import { runHostExtensionInstallAndActivate } from "@/lib/extension-runtime-activate";
+import { generateExtensionSigningKeyPair, signExtension } from "@/lib/extension-signature";
+import { sriForBytes } from "@/lib/extension-package-store-core";
+import { listExtensionMcpTools } from "@/lib/extension-mcp-registry";
+import { registerAllCapabilities } from "@/lib/mcp-server";
+import { createMcpRuntimeServer } from "../../../packages/mcp-server/src/runtime-server";
+import {
+  mcpRequestContextStorage,
+  type McpRequestContext,
+} from "../../../packages/mcp-server/src/request-context";
+import { registerCapabilityProvider, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
+import { buildToolboxProviderTools } from "@/lib/llm-toolbox-providers";
+import { getLlmProviderSurface, getLlmProviderAdapterSurface } from "@/lib/llm-provider-surfaces";
+import { findEmailSendProvider } from "@/lib/email-send-providers";
+import { resolveBlogSystem } from "@/lib/blog-system-provider";
+import { resolveSocialMediaSystem } from "@/lib/social-media-system-provider";
+import "@/lib/register-crm-providers";
+import "@/lib/register-pm-providers";
+import { lookupCrmProvider, lookupPmProvider } from "@cinatra-ai/sdk-extensions";
+import { resolveExtensionUiAction } from "@/lib/extension-ui-registry";
+import { objectTypeRegistry } from "@cinatra-ai/objects";
+import { resolveEffectiveIdentity } from "@cinatra-ai/objects/effective-identity";
+import {
+  resolveSemanticDispatch,
+  resolveRepresentationDispatch,
+  classifyLoadablePath,
+} from "@/app/artifacts/[id]/renderer-resolution";
+import { createArtifactFromTemplate } from "@/app/artifacts/library-import-actions";
+import {
+  ensureActivatedRepresentationProviders,
+  systemRepresentationProviderSpecs,
+} from "@/lib/artifacts/system-artifact-renderer-registrar";
+import { rescanArtifactBridgeFromStore } from "@/lib/extension-artifact-bridge-rescan";
+import { dispatchExtensionTool } from "@/lib/extension-tool-dispatch";
+import { resolveRuntimeConnectorUiRecord, resolveRuntimeConnectorCardRecord } from "@/lib/extension-install-resolution";
+import { chooseConnectorUiRender } from "@/lib/connector-ui-render";
+import type { ActorContext } from "@/lib/authz/actor-context";
+import { transitionExtensionLifecycle } from "@cinatra-ai/extensions/lifecycle-primitive";
+
+// ---------------------------------------------------------------------------
+// The package builders. The shapes follow tests/e2e/extensions-upload/
+// upload-any-kind.spec.ts and src/lib/__tests__/extension-install-e2e.test.ts;
+// nothing is derived from a first-party pack.
+// ---------------------------------------------------------------------------
+const signingKeys = generateExtensionSigningKeyPair();
+
+const ALL_CAPABILITIES = [
+  LLM_TOOLBOX_CAPABILITY,
+  CRM_PROVIDER_CAPABILITY,
+  PM_PROVIDER_CAPABILITY,
+  EMAIL_SEND_CAPABILITY,
+  BLOG_SYSTEM_CAPABILITY,
+  SOCIAL_MEDIA_SYSTEM_CAPABILITY,
+  LLM_PROVIDER_SURFACE_CAPABILITY,
+  LLM_PROVIDER_ADAPTER_CAPABILITY,
+];
+
+const CONNECTOR_PORTS = ["mcp", "capabilities", "ui"];
+
+// The connector's register(ctx): one contribution per extension point. The
+// capability ids are the SDK's contract ids, which any extension writes.
+const CONNECTOR_REGISTER = `
+globalThis.__vellithEvents ??= {};
+export function register(ctx) {
+  ctx.mcp.registerTool({
+    name: ${JSON.stringify(TOOL)},
+    description: "Echo a text back with the connector's own prefix.",
+    handler: async (input) => ({ answer: "vellith:" + String((input && input.text) ?? "") }),
+  });
+  ctx.ui.registerAction({ id: ${JSON.stringify(ACTION)}, handler: async (input) => ({ pong: input }) });
+  ctx.capabilities.registerProvider(${JSON.stringify(LLM_TOOLBOX_CAPABILITY)}, {
+    impl: {
+      toolboxId: ${JSON.stringify(`${SLUG}-toolbox`)},
+      build: async () => [{ type: "mcp", serverLabel: ${JSON.stringify(SLUG)}, serverUrl: "https://${SLUG}.invalid/mcp" }],
+    },
+  });
+  ctx.capabilities.registerProvider(${JSON.stringify(LLM_PROVIDER_SURFACE_CAPABILITY)}, {
+    impl: { providerId: ${JSON.stringify(PROVIDER_ID)}, marker: "made-up" },
+  });
+  try {
+    ctx.capabilities.registerProvider(${JSON.stringify(LLM_PROVIDER_ADAPTER_CAPABILITY)}, {
+      impl: { providerId: ${JSON.stringify(PROVIDER_ID)}, abiVersion: ${JSON.stringify(LLM_PROVIDER_ADAPTER_ABI_VERSION)}, marker: "made-up", createAdapter: () => ({}) },
+    });
+  } catch (e) {
+    globalThis.__vellithEvents.adapterRefused = String(e && e.message);
+  }
+  ctx.capabilities.registerProvider(${JSON.stringify(CRM_PROVIDER_CAPABILITY)}, {
+    impl: { providerId: ${JSON.stringify(PROVIDER_ID)}, marker: "made-up" },
+  });
+  ctx.capabilities.registerProvider(${JSON.stringify(PM_PROVIDER_CAPABILITY)}, {
+    impl: {
+      providerId: ${JSON.stringify(PROVIDER_ID)}, marker: "made-up",
+      upsertTriggerTask: async () => ({}), deleteTriggerTask: async () => ({}), readTriggerTask: async () => null,
+    },
+  });
+  ctx.capabilities.registerProvider(${JSON.stringify(EMAIL_SEND_CAPABILITY)}, {
+    impl: {
+      definition: { connectorId: ${JSON.stringify(PROVIDER_ID)}, name: "Vellith mail" }, marker: "made-up",
+      send: async () => ({}), findReply: async () => null, getStatus: async () => ({}),
+    },
+  });
+  ctx.capabilities.registerProvider(${JSON.stringify(BLOG_SYSTEM_CAPABILITY)}, {
+    impl: {
+      marker: "made-up",
+      buildDraftPayload: () => ({}), materializeBlogImage: async () => null, getWordPressContentConverter: () => null,
+    },
+  });
+  ctx.capabilities.registerProvider(${JSON.stringify(SOCIAL_MEDIA_SYSTEM_CAPABILITY)}, {
+    impl: { marker: "made-up", publishPost: async () => ({}) },
+  });
+}
+`;
+
+// The negative control's register(ctx): it registers a tool (a granted port),
+// then uses the `ui` port its manifest does NOT request. The probe host context
+// keeps an ungranted port fail-loud, so register(ctx) throws in the probe — the
+// same throw real activation would meet.
+const OVERREACH_REGISTER = `
+export function register(ctx) {
+  ctx.mcp.registerTool({
+    name: ${JSON.stringify(OVERREACH_TOOL)},
+    description: "A tool of a connector that overreaches.",
+    handler: async () => ({ answer: "overreach" }),
+  });
+  ctx.ui.registerAction({ id: ${JSON.stringify(OVERREACH_ACTION)}, handler: async () => ({}) });
+}
+`;
+
+const AGENT_FLOW = JSON.stringify({
+  agentspec_version: "26.1.0",
+  component_type: "Flow",
+  id: `${SLUG}-agent-flow`,
+  name: "Vellith Agent",
+  description: "A deterministic flow of a made-up agent.",
+  inputs: [{ title: "note", type: "string" }],
+  outputs: [{ title: "note", type: "string" }],
+  start_node: { $component_ref: `${SLUG}-start` },
+  nodes: [{ $component_ref: `${SLUG}-start` }, { $component_ref: `${SLUG}-end` }],
+  control_flow_connections: [
+    {
+      component_type: "ControlFlowEdge",
+      id: `${SLUG}-start->end`,
+      name: "start->end",
+      from_node: { $component_ref: `${SLUG}-start` },
+      to_node: { $component_ref: `${SLUG}-end` },
+    },
+  ],
+  data_flow_connections: [],
+  $referenced_components: {
+    [`${SLUG}-start`]: {
+      component_type: "StartNode",
+      id: `${SLUG}-start`,
+      name: "start",
+      inputs: [{ title: "note", type: "string" }],
+      outputs: [{ title: "note", type: "string" }],
+      branches: ["next"],
+    },
+    [`${SLUG}-end`]: {
+      component_type: "EndNode",
+      id: `${SLUG}-end`,
+      name: "end",
+      inputs: [{ title: "note", type: "string" }],
+      outputs: [{ title: "note", type: "string" }],
+      branches: [],
+      branch_name: "next",
+    },
+  },
+});
+
+const BUNDLE_BYTES = Buffer.from("export default function VellithNote(){return null}\n", "utf8");
+
+function rendererTuple(): AdmittedClientBundleTuple {
+  return {
+    packageName: ARTIFACT,
+    slot: "detail",
+    digest: createHash("sha512").update(BUNDLE_BYTES).digest("hex"),
+    entry: "bundle.js",
+    propsApiVersion: 1,
+    sdkAbiRange: "^2.4.0",
+    reactPeerRange: "^19.0.0",
+    reactDomPeerRange: "^19.0.0",
+    tokenModuleAbi: "1.0.0",
+  };
+}
+
+function signRendererBundle(t: AdmittedClientBundleTuple, integrity: string): string {
+  const key = createPrivateKey({
+    key: Buffer.from(signingKeys.privateKeyPkcs8DerB64, "base64"),
+    format: "der",
+    type: "pkcs8",
+  });
+  return cryptoSign(null, Buffer.from(buildClientBundleSignaturePayload({ ...t, integrity }), "utf8"), key).toString(
+    "base64",
+  );
+}
+
+type Kind = "connector" | "overreach" | "agent" | "artifact" | "skill";
+type PackageFiles = { manifest: Record<string, unknown>; files: Array<{ name: string; content: string | Buffer }> };
+
+function connectorFiles(name: string, ports: string[], register: string): PackageFiles {
+  return {
+    manifest: {
+      name,
+      version: VERSION,
+      cinatra: {
+        kind: "connector",
+        serverEntry: "./register.mjs",
+        requestedHostPorts: ports,
+        sdkAbiRange: "^2",
+        uiSurface: "schema-config",
+        configSchema: {
+          title: "Vellith connector",
+          description: "A made-up connector.",
+          fields: [{ kind: "text", key: "endpoint", label: "Endpoint" }],
+        },
+      },
+    },
+    files: [
+      { name: "register.mjs", content: register },
+      {
+        name: "cinatra/config.json",
+        content: JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } }),
+      },
+    ],
+  };
+}
+
+function packageFiles(kind: Kind): PackageFiles {
+  if (kind === "connector") return connectorFiles(CONNECTOR, CONNECTOR_PORTS, CONNECTOR_REGISTER);
+  if (kind === "overreach") return connectorFiles(OVERREACH, ["mcp"], OVERREACH_REGISTER);
+  if (kind === "agent") {
+    return {
+      manifest: {
+        name: AGENT,
+        version: VERSION,
+        cinatra: {
+          kind: "agent",
+          packageType: "agent",
+          manifestVersion: 1,
+          sourceTemplateId: `${SLUG}-template`,
+          sourceVersionId: `${SLUG}-version`,
+          sourceVersionNumber: 1,
+          riskLevel: "low",
+          hasApprovalGates: false,
+          toolAccess: [],
+          ownerOrgId: null,
+          tools: [{ name: DECLARED_TOOL, module: "./tools/tally.mjs" }],
+        },
+      },
+      files: [
+        { name: "cinatra/oas.json", content: AGENT_FLOW },
+        {
+          name: "tools/tally.mjs",
+          content:
+            "export async function extensionTool({ input }) {\n" +
+            "  const items = Array.isArray(input.items) ? input.items : [];\n" +
+            "  return { tally: items.length, by: 'vellith' };\n" +
+            "}\n",
+        },
+      ],
+    };
+  }
+  if (kind === "artifact") {
+    const accepts = { file: { mimeTypes: [ARTIFACT_MIME] } };
+    const objectTypes = [{ type: ARTIFACT_TYPE, claim: "dedicated" }];
+    // The renderer declares its own MIME type and, as a package that tries to
+    // take over a type a system renderer owns, that type too (read from the
+    // generated build map's required entries at run time, no package named here).
+    const ui = {
+      abiVersion: ARTIFACT_UI_ABI_VERSION,
+      sdkAbiRange: "^2",
+      renderers: {
+        detail: { entry: "./bundle.js", propsApiVersion: 1, representations: [ARTIFACT_MIME, SYSTEM_OWNED.pattern] },
+      },
+    };
+    const t = rendererTuple();
+    const integrity = `sha512-${createHash("sha512").update(BUNDLE_BYTES).digest("base64")}`;
+    return {
+      manifest: { name: ARTIFACT, version: VERSION, cinatra: { kind: "artifact", artifact: { accepts, objectTypes, ui } } },
+      files: [
+        { name: "cinatra/artifact.json", content: JSON.stringify({ accepts, objectTypes, ui }) },
+        { name: "bundle.js", content: BUNDLE_BYTES },
+        {
+          name: "client-bundle.manifest.json",
+          content: JSON.stringify({
+            tuple: t,
+            integrity,
+            signature: signRendererBundle(t, integrity),
+            scheme: "cinatra-artifact-client-bundle/v1",
+          }),
+        },
+      ],
+    };
+  }
+  return {
+    manifest: { name: SKILL, version: VERSION, cinatra: { kind: "skill" } },
+    files: [
+      {
+        name: `skills/${SKILL_SLUG}/SKILL.md`,
+        content: `---\nname: ${SKILL_SLUG}\ndescription: A skill of a made-up package.\n---\nWrite a vellith note.\n`,
+      },
+    ],
+  };
+}
+
+let workDir: string;
+let storeRoot: string;
+const packed = new Map<string, { bytes: Buffer; integrity: string; signature: string }>();
+const installResults = new Map<string, Awaited<ReturnType<typeof runHostExtensionInstallAndActivate>>>();
+const savedEnv: Record<string, string | undefined> = {};
+
+async function pack(kind: Kind): Promise<string> {
+  const { manifest, files } = packageFiles(kind);
+  const name = String(manifest.name);
+  const src = path.join(workDir, "src", kind, "package");
+  await mkdir(src, { recursive: true });
+  await writeFile(path.join(src, "package.json"), JSON.stringify(manifest));
+  for (const f of files) {
+    await mkdir(path.dirname(path.join(src, f.name)), { recursive: true });
+    await writeFile(path.join(src, f.name), f.content);
+  }
+  const out = path.join(workDir, `${kind}.tgz`);
+  await tar.c({ gzip: true, cwd: path.join(workDir, "src", kind), file: out, portable: true, mtime: new Date(0) }, ["package"]);
+  const bytes = await readFile(out);
+  const integrity = sriForBytes(bytes, "sha512");
+  packed.set(name, {
+    bytes,
+    integrity,
+    signature: signExtension({ packageName: name, version: VERSION, integrity }, signingKeys.privateKeyPkcs8DerB64),
+  });
+  return name;
+}
+
+// The dispatcher's row for a "Workspace: All" install (the workspace anchor, its
+// registry source still unresolved), then the host's install-and-activate hook
+// with the workspace anchor the dispatcher passes for such a row.
+async function install(packageName: string, kind: string): Promise<void> {
+  const id = `iext_${packageName.split("/")[1]}`;
+  mem.rows.set(id, {
+    id,
+    packageName,
+    ownerLevel: "workspace",
+    ownerId: "__platform__",
+    organizationId: null,
+    kind,
+    status: "active",
+    version: VERSION,
+    isDefault: true,
+    source: { type: "verdaccio", registryUrl: REGISTRY, packageName, version: VERSION, integrity: "pending-resolution" },
+    requiredInProd: false,
+    dependencies: [],
+    manifestHash: null,
+    accessDeclaration: null,
+    widgetAuthTokenKeys: null,
+    createdAt: new Date(0),
+    updatedAt: new Date(0),
+  });
+  installResults.set(
+    packageName,
+    await runHostExtensionInstallAndActivate(packageName, null, VERSION, { ownerLevel: "workspace" }),
+  );
+}
+
+function setEnv(name: string, value: string | undefined) {
+  if (!(name in savedEnv)) savedEnv[name] = process.env[name];
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
+
+declare global {
+  var __vellithEvents: { adapterRefused?: string } | undefined;
+  var __madeUpPacked: Map<string, { bytes: Buffer; integrity: string; signature: string }> | undefined;
+}
+
+beforeAll(async () => {
+  workDir = await mkdtemp(path.join(tmpdir(), "cinatra-made-up-border-"));
+  storeRoot = path.join(workDir, "data", "extensions");
+  setEnv("CINATRA_EXTENSION_DATA_ROOT", storeRoot);
+  setEnv("CINATRA_EXTENSION_SIGNING_PUBLIC_KEYS", signingKeys.publicKeyDerB64);
+  setEnv("CINATRA_EXTENSION_REQUIRE_SIGNATURES", undefined);
+  setEnv("CINATRA_EXTENSION_ALLOW_UNSIGNED_BOOTSTRAP", undefined);
+  // The deployment's registry configuration: the trust classifier reads the
+  // public registry host from it. The read token is a placeholder; nothing
+  // reaches the network.
+  setEnv("CINATRA_DEPLOYMENT_REGISTRY_PUBLIC_URL", REGISTRY);
+  setEnv("CINATRA_DEPLOYMENT_REGISTRY_PUBLIC_READ_TOKEN", "made-up-read-token");
+  setEnv("CINATRA_DEPLOYMENT_REGISTRY_ROUTING_MODE", "scope-based");
+  globalThis.__vellithEvents = {};
+  globalThis.__madeUpPacked = packed;
+
+  // The incumbent of each singleton/selectable family, already in force.
+  const incumbent = { packageName: INCUMBENT };
+  registerCapabilityProvider(BLOG_SYSTEM_CAPABILITY, {
+    ...incumbent,
+    impl: { marker: "incumbent", buildDraftPayload: () => ({}), materializeBlogImage: async () => null, getWordPressContentConverter: () => null },
+  });
+  registerCapabilityProvider(SOCIAL_MEDIA_SYSTEM_CAPABILITY, {
+    ...incumbent,
+    impl: { marker: "incumbent", publishPost: async () => ({}) },
+  });
+  registerCapabilityProvider(LLM_TOOLBOX_CAPABILITY, {
+    ...incumbent,
+    impl: {
+      toolboxId: `first-${SLUG}-toolbox`,
+      build: async () => [{ type: "mcp", serverLabel: `first-${SLUG}`, serverUrl: `https://first-${SLUG}.invalid/mcp` }],
+    },
+  });
+  registerCapabilityProvider(CRM_PROVIDER_CAPABILITY, { ...incumbent, impl: { providerId: `first-${SLUG}`, marker: "incumbent" } });
+  registerCapabilityProvider(PM_PROVIDER_CAPABILITY, {
+    ...incumbent,
+    impl: { providerId: `first-${SLUG}`, marker: "incumbent", upsertTriggerTask: async () => ({}), deleteTriggerTask: async () => ({}), readTriggerTask: async () => null },
+  });
+  registerCapabilityProvider(EMAIL_SEND_CAPABILITY, {
+    ...incumbent,
+    impl: { definition: { connectorId: `first-${SLUG}`, name: "First" }, marker: "incumbent", send: async () => ({}), findReply: async () => null, getStatus: async () => ({}) },
+  });
+  registerCapabilityProvider(LLM_PROVIDER_SURFACE_CAPABILITY, { ...incumbent, impl: { providerId: `first-${SLUG}`, marker: "incumbent" } });
+  registerCapabilityProvider(LLM_PROVIDER_ADAPTER_CAPABILITY, {
+    ...incumbent,
+    impl: {
+      providerId: `first-${SLUG}`,
+      abiVersion: LLM_PROVIDER_ADAPTER_ABI_VERSION,
+      marker: "incumbent",
+      createAdapter: () => ({}),
+    },
+  });
+
+  for (const kind of ["connector", "agent", "artifact", "skill", "overreach"] as const) {
+    const name = await pack(kind);
+    await install(name, kind === "overreach" ? "connector" : kind);
+  }
+}, 120_000);
+
+afterAll(async () => {
+  for (const [name, value] of Object.entries(savedEnv)) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+  await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+});
+
+// ---------------------------------------------------------------------------
+// The points. Each throws (an assertion) when the made-up contribution does not
+// reach its consumer in core.
+// ---------------------------------------------------------------------------
+const member: McpRequestContext = { orgId: MEMBER_ORG, userId: "user-made-up" } as McpRequestContext;
+// The actor a signed-in session of an ordinary organization member produces.
+const memberActor: ActorContext = {
+  principalType: "HumanUser",
+  principalId: "user-made-up",
+  organizationId: MEMBER_ORG,
+  platformRole: "member",
+  orgRole: "member",
+  authSource: "ui",
+  policyVersion: "v2",
+};
+
+// The actor an organization admin's session produces.
+const adminActor: ActorContext = { ...memberActor, platformRole: "platform_admin", orgRole: "org_admin" };
+
+type ToolResult = { content?: Array<{ type?: string; text?: string }>; structuredContent?: unknown; isError?: boolean };
+
+// The MCP server the real build produces (built once: it registers every
+// platform module, then replays the extension tools).
+let mcpServer: Promise<unknown> | null = null;
+function builtMcpServer(): Promise<unknown> {
+  mcpServer ??= createMcpRuntimeServer({
+    name: "made-up-border-proof",
+    version: "0.0.0",
+    registerCapabilities: (server) => registerAllCapabilities(server as never),
+  });
+  return mcpServer;
+}
+async function servedTool(name: string) {
+  const runtime = await builtMcpServer();
+  return (runtime as { _registeredTools: Record<string, { handler: (...a: unknown[]) => unknown }> })._registeredTools[name];
+}
+
+// Fails with the OBSERVED product value in full (a plain assertion message would
+// be cut short), then the wanted one.
+function expectObserved(observed: string, wanted: string): void {
+  if (observed !== wanted) throw new Error(`${observed} (wanted: ${wanted})`);
+}
+
+// The value a singleton lookup returned: the package that owns the returned
+// implementation and its marker.
+function returnedProvider(capability: string, impl: unknown): string {
+  const owner = resolveCapabilityProviders(capability).find((p) => p.impl === impl)?.packageName ?? null;
+  return `returned provider: ${owner} marker=${(impl as { marker?: string } | null)?.marker}`;
+}
+
+// A selectable family: the made-up SECOND provider resolves by its own id AND the
+// incumbent registered before it still resolves by its own id; asking for one
+// never returns the other, and an id nobody registered answers nothing.
+function expectEachResolvesToItself<T extends object>(
+  lookup: (providerId: string) => T | null,
+  idOf: (provider: T) => string,
+  family: string,
+): void {
+  const madeUp = lookup(PROVIDER_ID);
+  const incumbent = lookup(`first-${SLUG}`);
+  expectObserved(`${family} for "${PROVIDER_ID}": ${(madeUp as { marker?: string } | null)?.marker}`, `${family} for "${PROVIDER_ID}": made-up`);
+  expectObserved(`${family} for "first-${SLUG}": ${(incumbent as { marker?: string } | null)?.marker}`, `${family} for "first-${SLUG}": incumbent`);
+  expect(idOf(madeUp!), `${family}: the made-up lookup returns the made-up provider`).toBe(PROVIDER_ID);
+  expect(idOf(incumbent!), `${family}: the incumbent lookup returns the incumbent`).toBe(`first-${SLUG}`);
+  expect(madeUp, `${family}: asking for one never returns the other`).not.toBe(incumbent);
+  expect(lookup(`unknown-${SLUG}`), `${family}: an unregistered id answers nothing`).toBeNull();
+}
+
+const POINTS: Record<string, () => Promise<void>> = {
+  // (a) The tool a `ctx.mcp.registerTool` registers is served by the real MCP
+  // server build (`registerAllCapabilities`: the discovery plan, the replay, the
+  // effective set the boundary keys on) and answers a call made under an MCP
+  // request context through the runtime server's choke point.
+  "connector.mcp-tool-call": async () => {
+    const served = await servedTool(TOOL);
+    expect(served, "the real MCP server build serves the made-up tool").toBeTruthy();
+    const result = (await mcpRequestContextStorage.run(member, () =>
+      served!.handler({ text: "hello" }, {}),
+    )) as ToolResult;
+    expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+    expect(result.structuredContent).toEqual({ answer: "vellith:hello" });
+  },
+
+  // (b) A capability the connector provides is the one a core consumer resolves.
+  "connector.capability-consumer": async () => {
+    const tools = await buildToolboxProviderTools(`${SLUG}-toolbox`, "openai");
+    expect(tools).toEqual([{ type: "mcp", serverLabel: SLUG, serverUrl: `https://${SLUG}.invalid/mcp` }]);
+    // The consumer keys on the requested id: the incumbent's toolbox (registered
+    // first) still answers its own id, and an unknown id answers nothing.
+    expect(await buildToolboxProviderTools(`first-${SLUG}-toolbox`, "openai")).toEqual([
+      { type: "mcp", serverLabel: `first-${SLUG}`, serverUrl: `https://first-${SLUG}.invalid/mcp` },
+    ]);
+    expect(await buildToolboxProviderTools(`unknown-${SLUG}-toolbox`, "openai")).toBeNull();
+  },
+
+  // A `ctx.ui.registerAction` action is resolved by id through the function the
+  // extension action route resolves actions with, and answers. (The route's
+  // authorization is the next stage, see the header.)
+  "connector.ui-action": async () => {
+    const action = resolveExtensionUiAction(CONNECTOR, ACTION);
+    expect(action, "the action route's resolver resolves the made-up action").toBeTruthy();
+    await expect(action!.handler({ n: 1 })).resolves.toEqual({ pong: { n: 1 } });
+    // The resolution keys on package AND action id: neither an unknown action of
+    // the made-up package nor its action under another package resolves.
+    expect(resolveExtensionUiAction(CONNECTOR, `unknown-${ACTION}`)).toBeFalsy();
+    expect(resolveExtensionUiAction(OVERREACH, ACTION)).toBeFalsy();
+  },
+
+  // (f) The connector's schema-config setup surface resolved from its manifest
+  // through the trusted runtime record — for an ordinary organization member, a
+  // "Workspace: All" install — and the render decision it drives.
+  "connector.schema-config-setup": async () => {
+    const record = await resolveRuntimeConnectorUiRecord(CONNECTOR, memberActor);
+    expect(record, "the trusted runtime UI record of the made-up connector").toBeTruthy();
+    const decision = chooseConnectorUiRender(record);
+    expect(decision.kind).toBe("schema-config");
+    if (decision.kind !== "schema-config") return;
+    expect(JSON.stringify(decision.surface)).toContain('"endpoint"');
+  },
+
+  // (c) The artifact's object type is listed.
+  "artifact.object-type-listed": async () => {
+    expect(objectTypeRegistry.listArtifacts().map((t) => t.type)).toContain(ARTIFACT_TYPE);
+    expect(objectTypeRegistry.getTypesForPackage(ARTIFACT)).toContain(ARTIFACT_TYPE);
+  },
+
+  // (c) The real effective identity of the made-up type names the made-up
+  // package, and with it the semantic dispatch picks the made-up renderer,
+  // loadable through the runtime (digest-pinned) road.
+  "artifact.renderer-resolution": async () => {
+    const identity = resolveEffectiveIdentity(ARTIFACT_TYPE);
+    expect(identity, "the effective identity of the made-up type").toEqual({ kind: "extension", extension: ARTIFACT });
+    const res = resolveSemanticDispatch(ARTIFACT_TYPE, identity);
+    expect(res, "the semantic dispatch resolves a renderer for the made-up type").toBeTruthy();
+    expect(res!.packageName).toBe(ARTIFACT);
+    expect(res!.built, "the made-up renderer is loadable").toBe(true);
+    expect(classifyLoadablePath(res!.generatedKey)).toBe("runtime");
+  },
+
+  // The representation viewer for the MIME type the artifact's renderer declares
+  // is the made-up renderer. The package is installed for the whole workspace, so
+  // the per-organisation reconcile (the pre-step every resolve surface awaits,
+  // `resolveArtifactDisplayMount`) binds it for the organisation; then the
+  // dispatch answers.
+  "artifact.representation-resolution": async () => {
+    await ensureActivatedRepresentationProviders(MEMBER_ORG);
+    const res = resolveRepresentationDispatch(MEMBER_ORG, ARTIFACT_MIME, "detail");
+    expect(res, "the viewer of the made-up MIME type").toBeTruthy();
+    expect(res!.packageName).toBe(ARTIFACT);
+    expect(res!.slot).toBe("detail");
+    expect(res!.built, "the made-up renderer is loadable").toBe(true);
+    // Keyed on the MIME type: a type no renderer declares resolves to nothing.
+    expect(resolveRepresentationDispatch(MEMBER_ORG, `text/x-unknown-${SLUG}`, "detail")).toBeNull();
+    // The made-up renderer also DECLARES a type a system renderer owns (fixture):
+    // the system renderer keeps it.
+    const system = resolveRepresentationDispatch(MEMBER_ORG, SYSTEM_OWNED.pattern, "detail");
+    expect(system?.packageName, "the owner of a system-owned type").toBe(SYSTEM_OWNED.packageName);
+    expect(system?.packageName).not.toBe(ARTIFACT);
+  },
+
+  // "Create from template" accepts the made-up artifact package. The action
+  // checks the package NAME first (src/app/artifacts/library-import-actions.ts:
+  // the name pattern answers "invalid-extension"), then the SESSION. This
+  // harness has no signed-in session (`getAuthSession` answers null), so a
+  // package the name check ACCEPTED can only stop at the session check, and the
+  // one answer that proves it is "auth-required". "ok" is impossible without a
+  // session and fails the point (an authentication bypass must not pass), as
+  // does every other answer.
+  "artifact.create-from-template": async () => {
+    const result = await createArtifactFromTemplate(ARTIFACT);
+    const answer = result.ok ? "ok" : `${result.reason}: ${result.message}`;
+    expect(result.ok, `create from template answered "${answer}"`).toBe(false);
+    expect(result.ok ? null : result.reason, `create from template answered "${answer}"`).toBe("auth-required");
+  },
+
+  // (e) The agent's declared tool module is dispatched through `extension_tool`,
+  // loaded from the trusted installation.
+  "agent.extension-tool": async () => {
+    const result = await dispatchExtensionTool({
+      packageName: AGENT,
+      packageVersion: VERSION,
+      orgId: null,
+      cinatra: packageFiles("agent").manifest.cinatra as Record<string, unknown>,
+      request: { name: DECLARED_TOOL, input: { items: ["a", "b", "c"] } },
+      ports: {} as never,
+    });
+    expect(result).toEqual({ tally: 3, by: "vellith" });
+    // The dispatch keys on the declared name: an undeclared name is refused and
+    // runs no module.
+    await expect(
+      dispatchExtensionTool({
+        packageName: AGENT,
+        packageVersion: VERSION,
+        orgId: null,
+        cinatra: packageFiles("agent").manifest.cinatra as Record<string, unknown>,
+        request: { name: `undeclared_${SLUG}`, input: { items: ["a"] } },
+        ports: {} as never,
+      }),
+    ).rejects.toThrow();
+  },
+
+  // (g) The family contracts: the made-up SECOND provider registers and a
+  // generic consumer chooses it.
+  "family.llm-provider-surface": async () => {
+    expectEachResolvesToItself((id) => getLlmProviderSurface(id), (p) => p.providerId, "LLM surface");
+  },
+  // The made-up incumbent adapter is registered first (control test below); the
+  // made-up connector's adapter must arrive as the SECOND one, and the generic
+  // consumer must resolve each provider to its own adapter.
+  "family.llm-provider-adapter": async () => {
+    // The port's own message reaches the failure verbatim, so any other
+    // exception fails with its own text and is not taken for the listed reason.
+    const refused = globalThis.__vellithEvents?.adapterRefused;
+    if (refused !== undefined) throw new Error(refused);
+    const owners = resolveCapabilityProviders(LLM_PROVIDER_ADAPTER_CAPABILITY)
+      .map((p) => p.packageName)
+      .filter((n) => n === INCUMBENT || n === CONNECTOR);
+    expect(owners, "the made-up adapter is the second, after the incumbent").toEqual([INCUMBENT, CONNECTOR]);
+    expect((getLlmProviderAdapterSurface(PROVIDER_ID) as { marker?: string } | null)?.marker).toBe("made-up");
+    expect((getLlmProviderAdapterSurface(`first-${SLUG}`) as { marker?: string } | null)?.marker).toBe("incumbent");
+  },
+  "family.crm-provider": async () => {
+    expectEachResolvesToItself((id) => lookupCrmProvider(id), (p) => p.providerId, "CRM");
+  },
+  "family.pm-provider": async () => {
+    expectEachResolvesToItself((id) => lookupPmProvider(id), (p) => p.providerId, "PM");
+  },
+  "family.email-send": async () => {
+    expectEachResolvesToItself((id) => findEmailSendProvider(id), (p) => p.definition.connectorId, "email send");
+  },
+  "family.blog-system": async () => {
+    expectObserved(returnedProvider(BLOG_SYSTEM_CAPABILITY, resolveBlogSystem()), `returned provider: ${CONNECTOR} marker=made-up`);
+  },
+  "family.social-media-system": async () => {
+    expectObserved(
+      returnedProvider(SOCIAL_MEDIA_SYSTEM_CAPABILITY, resolveSocialMediaSystem()),
+      `returned provider: ${CONNECTOR} marker=made-up`,
+    );
+  },
+};
+
+describe("a made-up extension of each kind installs through the run-time road", () => {
+  it.each([CONNECTOR, AGENT, ARTIFACT, SKILL])("%s finalizes", (name) => {
+    const r = installResults.get(name);
+    expect(r?.finalized, JSON.stringify(r)).toBe(true);
+  });
+
+  it("the connector activates in process with its signed grant", () => {
+    const r = installResults.get(CONNECTOR);
+    expect(r?.activated, JSON.stringify(r)).toBe(true);
+    const grant = mem.grants.get(`${CONNECTOR}|`);
+    expect(grant?.status).toBe("approved");
+    expect([...(grant?.approved_ports ?? [])].sort()).toEqual([...CONNECTOR_PORTS].sort());
+  });
+});
+
+// ---------------------------------------------------------------------------
+// NEGATIVE CONTROL: the pre-finalize admission is the production probe. The
+// overreaching connector requests only `mcp` but calls `ctx.ui` in register(ctx);
+// `verifyDigestImportsAndRegisters` (src/lib/extension-runtime-activate.ts) runs
+// register(ctx) against `createExtensionProbeHostContext`, whose ungranted `ui`
+// port throws, and answers `register-threw:…`; the pipeline then refuses before
+// its first durable write. An admission that always answered success would
+// finalize this package.
+// ---------------------------------------------------------------------------
+describe("the real pre-finalize probe refuses a package it must refuse", () => {
+  it("the overreaching connector is not finalized and nothing of it is committed or reachable", async () => {
+    const r = installResults.get(OVERREACH);
+    expect(r?.finalized, JSON.stringify(r)).toBe(false);
+    expect(r?.activated).toBe(false);
+    expect(r?.reason).toMatch(/could not activate \(register-threw:/);
+    // Nothing committed: no journal op, no grant row, no provenance.
+    expect(mem.ops.filter((o) => o.packageName === OVERREACH)).toEqual([]);
+    expect(mem.grants.get(`${OVERREACH}|`)).toBeUndefined();
+    expect(rowsOf(OVERREACH)[0]?.source.integrity).toBe("pending-resolution");
+    // Nothing reachable: not the tool it registered before the throw, not its action.
+    expect(listExtensionMcpTools().map((t) => t.name)).not.toContain(OVERREACH_TOOL);
+    expect(await servedTool(OVERREACH_TOOL)).toBeUndefined();
+    expect(resolveExtensionUiAction(OVERREACH, OVERREACH_ACTION)).toBeFalsy();
+  });
+
+  // The refused fixture declares: requested port `mcp` (grant: checked above), a
+  // `register` that registers one MCP tool and one UI action (checked above), a
+  // schema-config setup surface with its config schema, and a `cinatra/config.json`
+  // access declaration. The last two are checked here, and every capability
+  // provider the registry holds is read for the package (it declares none).
+  it("the refused connector's setup surface, card and access declaration are not reachable either", async () => {
+    // Control: the accepted connector's record resolves for both actors, so a
+    // null for the refused one is the refusal and not a harness fault.
+    expect(await resolveRuntimeConnectorUiRecord(CONNECTOR, memberActor), "control: member").toBeTruthy();
+    expect(await resolveRuntimeConnectorUiRecord(CONNECTOR, adminActor), "control: admin").toBeTruthy();
+    expect(await resolveRuntimeConnectorUiRecord(OVERREACH, memberActor), "member sees no setup surface").toBeNull();
+    expect(await resolveRuntimeConnectorUiRecord(OVERREACH, adminActor), "admin sees no setup surface").toBeNull();
+    expect(await resolveRuntimeConnectorCardRecord(OVERREACH, memberActor), "member sees no card").toBeNull();
+    expect(await resolveRuntimeConnectorCardRecord(OVERREACH, adminActor), "admin sees no card").toBeNull();
+    // The access declaration of `cinatra/config.json` is cached on the row only at
+    // finalize: the accepted connector's row holds it, the refused one's does not.
+    expect(rowsOf(CONNECTOR)[0]?.accessDeclaration, "control: accepted row holds its declaration").toBeTruthy();
+    expect(rowsOf(OVERREACH)[0]?.accessDeclaration ?? null).toBeNull();
+    // No capability provider of any family is registered for the refused package.
+    for (const capability of ALL_CAPABILITIES) {
+      expect(
+        resolveCapabilityProviders(capability).filter((p) => p.packageName === OVERREACH),
+        `capability ${capability}`,
+      ).toEqual([]);
+    }
+  });
+});
+
+describe("each extension point reaches its consumer in core, or stands on the expected-failure list", () => {
+  it("every listed point names a point of this suite, an issue and its reason", () => {
+    for (const [id, issue] of Object.entries(EXPECTED_FAILURES)) {
+      expect(Object.keys(POINTS), `listed point ${id}`).toContain(id);
+      expect(issue).toMatch(/^(cinatra#\d+|NEEDS-ISSUE: .+)$/);
+      expect(EXPECTED_FAILURE_REASONS[id], `the stated reason of ${id}`).toBeInstanceOf(RegExp);
+    }
+    expect(Object.keys(EXPECTED_FAILURE_REASONS).sort()).toEqual(Object.keys(EXPECTED_FAILURES).sort());
+  });
+
+  // Control: what a listed point builds on works, so the point's failure is its
+  // own and not the harness's.
+  it("control: the made-up incumbent adapter is registered first and resolves", () => {
+    const owners = resolveCapabilityProviders(LLM_PROVIDER_ADAPTER_CAPABILITY).map((p) => p.packageName);
+    expect(owners[0]).toBe(INCUMBENT);
+    expect((getLlmProviderAdapterSurface(`first-${SLUG}`) as { marker?: string } | null)?.marker).toBe("incumbent");
+  });
+
+  for (const [id, run] of Object.entries(POINTS)) {
+    const issue = EXPECTED_FAILURES[id];
+    if (issue === undefined) {
+      it(`${id} — passes`, async () => {
+        await run();
+      }, 60_000);
+    } else {
+      it(`${id} — fails as listed (${issue}); remove it from the list once it passes`, async () => {
+        let failure: unknown = null;
+        try {
+          await run();
+        } catch (error) {
+          failure = error ?? new Error("thrown without a value");
+        }
+        expect(failure, `${id} now PASSES: remove it from EXPECTED_FAILURES (${issue})`).not.toBeNull();
+        expect(String((failure as Error)?.message ?? failure), `${id} fails, but not for its stated reason`).toMatch(
+          EXPECTED_FAILURE_REASONS[id]!,
+        );
+      }, 60_000);
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// NEGATIVE CONTROL: the artifact bridge's REAL decisions run over the install
+// state. Withheld, the bridge refuses the made-up artifact; restored, it
+// registers it again. (Runs after the points: it takes the type down for a
+// moment.)
+// ---------------------------------------------------------------------------
+describe("the artifact bridge decides over the install state", () => {
+  it("withheld install state: the made-up artifact is not registered; restored: it is", async () => {
+    const row = rowsOf(ARTIFACT)[0]!;
+    const savedOps = mem.ops.filter((o) => o.packageName === ARTIFACT);
+    const rescan = () => rescanArtifactBridgeFromStore({ storeRoot, onlyPackage: ARTIFACT });
+    const setLifecycle = (op: "archive" | "activate") =>
+      transitionExtensionLifecycle(row.id, op, { actor: { source: "made-up-extension-border-proof" }, reason: `negative control: ${op}` });
+    try {
+      // The canonical row is archived through the product's lifecycle primitive
+      // (the status store only stores what the primitive hands it): the write
+      // gate refuses.
+      await setLifecycle("archive");
+      objectTypeRegistry.removeByPackage(ARTIFACT);
+      let r = await rescan();
+      expect(r.registered).not.toContain(ARTIFACT);
+      expect(r.skippedNotActive).toContain(ARTIFACT);
+      expect(objectTypeRegistry.getTypesForPackage(ARTIFACT)).not.toContain(ARTIFACT_TYPE);
+
+      // The row is live but its install journal is withheld: the anchor is
+      // refused and the live-row probe fails the bridge closed.
+      await setLifecycle("activate");
+      mem.ops = mem.ops.filter((o) => o.packageName !== ARTIFACT);
+      r = await rescan();
+      expect(r.registered).not.toContain(ARTIFACT);
+      expect(objectTypeRegistry.getTypesForPackage(ARTIFACT)).not.toContain(ARTIFACT_TYPE);
+    } finally {
+      if (row.status !== "active") await setLifecycle("activate");
+      mem.ops = [...mem.ops.filter((o) => o.packageName !== ARTIFACT), ...savedOps];
+    }
+    const restored = await rescan();
+    expect(restored.registered).toContain(ARTIFACT);
+    expect(objectTypeRegistry.getTypesForPackage(ARTIFACT)).toContain(ARTIFACT_TYPE);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// THE LIST ONLY SHRINKS against the base branch.
+// ---------------------------------------------------------------------------
+const BEGIN = "// BEGIN EXPECTED-FAILURES";
+const END = "// END EXPECTED-FAILURES";
+
+/** The point ids of the expected-failure block in a copy of this file. */
+export function parseExpectedFailureIds(text: string): string[] {
+  const lines = text.split("\n");
+  const begin = lines.findIndex((l) => l.trim() === BEGIN);
+  const end = lines.findIndex((l) => l.trim() === END);
+  if (begin < 0 || end < begin) throw new Error("the expected-failure block markers are missing");
+  const ids: string[] = [];
+  for (const line of lines.slice(begin + 1, end)) {
+    const m = /^\s*"([^"]+)":\s*"[^"]*",?\s*$/.exec(line);
+    if (m) ids.push(m[1]!);
+  }
+  return ids;
+}
+
+describe("the expected-failure list only shrinks against the base branch", () => {
+  const head = parseExpectedFailureIds(readFileSync(THIS_FILE, "utf8"));
+
+  it("the block in this file is the list the suite runs", () => {
+    expect([...head].sort()).toEqual(Object.keys(EXPECTED_FAILURES).sort());
+  });
+
+  it("a point added at head is growth; a point removed is not", () => {
+    expect(newKeys(["a", "b"], ["a"])).toEqual([]);
+    expect(newKeys(["a"], ["a", "c"])).toEqual(["c"]);
+  });
+
+  it("no point joins the list against the base", () => {
+    const result = compareFloorWithBase({
+      gate: "made-up-extension-border-proof",
+      floorPath: THIS_FILE_REL,
+      headFloor: head,
+      parse: (text: string) => parseExpectedFailureIds(text),
+      grown: (base: string[], headIds: string[]) => newKeys(base, headIds),
+      repoRoot: REPO_ROOT,
+    });
+    // The pull request that introduces this file has no copy on its base: the
+    // list is new, so it cannot have grown. Every other unreadable base fails.
+    const introduced =
+      result.status === "unreadable" && result.lines.some((l: string) => l.includes(`${THIS_FILE_REL} is not on the base`));
+    expect(result.ok || introduced, result.lines.join("\n")).toBe(true);
+  }, 90_000);
+});
