@@ -15,7 +15,7 @@ import "server-only";
 
 import type { BlogSystemProvider } from "@cinatra-ai/sdk-extensions";
 import { BLOG_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
-import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
+import { chooseCapabilityProvider } from "@/lib/pm-work-store-selection";
 
 // Structural guard: a capability impl is `unknown` by contract.
 function isBlogSystemProvider(impl: unknown): impl is BlogSystemProvider {
@@ -32,12 +32,11 @@ function isBlogSystemProvider(impl: unknown): impl is BlogSystemProvider {
   );
 }
 
-/** The live blog-system facade, or null when the blog-connector is absent. */
+/** The live blog-system facade, or null when no provider is registered. A
+ *  configured choice (pm-work-store-selection) picks among several; otherwise
+ *  the first registered provider is used. */
 export function resolveBlogSystem(): BlogSystemProvider | null {
-  const match = resolveCapabilityProviders(BLOG_SYSTEM_CAPABILITY).find((p) =>
-    isBlogSystemProvider(p.impl),
-  );
-  return match?.impl ?? null;
+  return chooseCapabilityProvider(BLOG_SYSTEM_CAPABILITY, isBlogSystemProvider);
 }
 
 /** Fail-loud resolution for features that cannot proceed without the facade. */
