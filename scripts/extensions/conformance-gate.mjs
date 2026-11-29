@@ -2243,9 +2243,18 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false }) {
     ...checkHygiene(packageDir, hygieneScope),
     ...checkFsAndEnvBans(pkg, inScopeSource),
     // cinatra#3828: the kind role rules, over this package's manifest and its
-    // published files (the `files` scope). Symlinks are not read (as the core
-    // checks: whether the product takes one depends on its target).
-    ...checkKindRoles(pkg, inScope.filter((rel) => lstatSync(join(packageDir, rel)).isFile())),
+    // published files: npm's own list (`resolvePacklist`, glob semantics), not
+    // the `isInScope` heuristic. If `npm pack` fails, `checkPacklist` reports
+    // that once and the role rules read the heuristic list instead.
+    // Symlinks are not read (as the core checks: whether the product takes
+    // one depends on its target).
+    ...checkKindRoles(pkg, (resolvePacklist(packageDir).files ?? inScope).filter((rel) => {
+      try {
+        return lstatSync(join(packageDir, rel)).isFile();
+      } catch {
+        return false;
+      }
+    })),
   ];
   // cinatra#3821 class 5: floored findings are reported as known (strict fails them).
   // A floor entry of this package with no finding is a note here, never a
