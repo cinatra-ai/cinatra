@@ -62,6 +62,10 @@ import {
   recordLoadedExtensionIdentity,
   retireLoadedExtensionIdentity,
   type LoadedExtensionIdentity,
+  // cinatra#5075: the job workers of an activation are staged on its ctx and
+  // committed as a set only when the activation succeeded.
+  commitExtensionJobWorkerStage,
+  discardExtensionJobWorkerStage,
 } from "@/lib/extension-capabilities-registry";
 
 /**
@@ -566,7 +570,15 @@ export async function loadRuntimePackageExtensions(
   const bootstrapOrder: Array<{
     record: { packageName: string; version?: string | null };
     stamped: LoadedExtensionIdentity | null;
+    workerStageCtx: object | undefined;
   }> = [];
+  // cinatra#5075: the ctx of each DEFAULT record, by the same record object
+  // identity. Its `ctx.jobs.registerWorker` calls are staged on it; the stage is
+  // committed (replacing the package's live worker set) only once that record's
+  // register AND bootstrap passed, and discarded on any failure, so a failed
+  // activation never leaves a worker dispatchable and a superseding version's
+  // dropped names do not survive.
+  const workerStageContexts = new Map<object, object>();
   // The one retire path of a failed attempt, for a register failure AND a
   // bootstrap failure: compare-and-delete of this attempt's own stamp.
   const retireAttemptIdentity = (
@@ -708,12 +720,14 @@ export async function loadRuntimePackageExtensions(
           { installId, version: record.version ?? null, isDefault: false, loadedIdentity, consumesDeclaration },
         );
       }
-      return createExtensionHostContext(
+      const defaultCtx = createExtensionHostContext(
         packageName,
         grantedPorts,
         { envOverrides: record.envOverrides },
         { installId, version: record.version ?? null, isDefault: true, loadedIdentity, consumesDeclaration },
       );
+      workerStageContexts.set(record, defaultCtx);
+      return defaultCtx;
     },
     // Per-record settle (cinatra#1392 Gap 1 / S8): commit a fully-successful
     // non-default register's retention; abort (discard) anything else. A record
@@ -736,11 +750,14 @@ export async function loadRuntimePackageExtensions(
       // waits for that result; a non-default record has no bootstrap.
       const stamped = stampedIdentities.get(record);
       stampedIdentities.delete(record);
+      const workerStageCtx = workerStageContexts.get(record);
+      workerStageContexts.delete(record);
       if (!registered) {
         if (stamped) retireAttemptIdentity(record, stamped);
+        if (workerStageCtx) discardExtensionJobWorkerStage(workerStageCtx);
       } else {
         if (!stamped) retireLoadedExtensionIdentity(record.packageName, record.version);
-        if (record.isDefault !== false) bootstrapOrder.push({ record, stamped: stamped ?? null });
+        if (record.isDefault !== false) bootstrapOrder.push({ record, stamped: stamped ?? null, workerStageCtx });
         else if (stamped) promoteLoadedExtensionIdentity(stamped);
       }
       const sink = pendingSinks.get(record);
@@ -774,6 +791,9 @@ export async function loadRuntimePackageExtensions(
       retireAttemptIdentity(record as { packageName: string; version?: string | null }, stamped);
     }
     stampedIdentities.clear();
+    // cinatra#5075: a worker stage the driver never settled is discarded.
+    for (const stageCtx of workerStageContexts.values()) discardExtensionJobWorkerStage(stageCtx);
+    workerStageContexts.clear();
   });
 
   // engineering#534 S1 — publish the SUCCESSFULLY-ACTIVATED `trusted-signed`
@@ -824,10 +844,17 @@ export async function loadRuntimePackageExtensions(
           (r.status === "skipped" && r.reason === "no-bootstrap") ||
           (r.status === "failed" && r.reason === "bootstrap-threw")),
     );
-  bootstrapOrder.forEach(({ record, stamped }, i) => {
-    if (!stamped) return;
+  bootstrapOrder.forEach(({ record, stamped, workerStageCtx }, i) => {
     const outcome = bootstrapResults[i];
-    if (bootstrapAligned && outcome && outcome.status !== "failed") promoteLoadedExtensionIdentity(stamped);
+    const activated = bootstrapAligned && !!outcome && outcome.status !== "failed";
+    // cinatra#5075: the record's staged job workers go live as one set only now
+    // that its whole activation passed; otherwise the previous set stays.
+    if (workerStageCtx) {
+      if (activated) commitExtensionJobWorkerStage(workerStageCtx);
+      else discardExtensionJobWorkerStage(workerStageCtx);
+    }
+    if (!stamped) return;
+    if (activated) promoteLoadedExtensionIdentity(stamped);
     else retireAttemptIdentity(record, stamped);
   });
   bootstrapOrder.length = 0;

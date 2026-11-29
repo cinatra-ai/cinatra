@@ -35,6 +35,11 @@ import {
 // cinatra#2762: what this loader puts in service, recorded where the version is
 // known. Descriptive only — nothing gates on it.
 import { recordServingImplementation } from "@/lib/extension-capabilities-registry";
+// cinatra#5075: job workers are staged per activation and committed as a set.
+import {
+  commitExtensionJobWorkerStage,
+  discardExtensionJobWorkerStage,
+} from "@/lib/extension-capabilities-registry";
 
 /**
  * Split-brain guard — the StaticBundleLoader lifecycle gate, now a STRICT
@@ -134,7 +139,7 @@ export async function loadStaticBundleExtensions(): Promise<ActivationResult[]> 
     );
   }
 
-  const results = await runStaticBundleActivation(records, staticActivationOptions());
+  const results = await runStaticActivationSettlingJobWorkers(records);
   // cinatra#2762: record WHAT this pass put in service. At boot the bundled
   // records activate first and the RuntimePackageLoader's installs then replace
   // them, so the last successful writer per package is the truth — and a package
@@ -228,6 +233,44 @@ function staticActivationOptions() {
   };
 }
 
+/**
+ * Run the shared driver with the static options and settle each activation's
+ * staged job workers (cinatra#5075): a package whose activation fully passed
+ * (a `registered`/`bootstrapped` result and no `failed` one — the
+ * `summarizeActivation` rule) gets its staged set committed, replacing its
+ * previous live set; any other outcome discards the stage and leaves the
+ * previous set untouched. A driver throw discards every stage.
+ */
+export async function runStaticActivationSettlingJobWorkers(
+  records: readonly LoaderRecord[],
+): Promise<ActivationResult[]> {
+  const base = staticActivationOptions();
+  const stageContexts: Array<{ packageName: string; ctx: object }> = [];
+  let results: ActivationResult[];
+  try {
+    results = await runStaticBundleActivation(records, {
+      ...base,
+      makeContext: (packageName, grantedPorts, record) => {
+        const ctx = base.makeContext(packageName, grantedPorts, record);
+        stageContexts.push({ packageName, ctx });
+        return ctx;
+      },
+    });
+  } catch (err) {
+    for (const { ctx } of stageContexts) discardExtensionJobWorkerStage(ctx);
+    throw err;
+  }
+  const succeeded = new Set(
+    results.filter((r) => r.status === "registered" || r.status === "bootstrapped").map((r) => r.packageName),
+  );
+  const failed = new Set(results.filter((r) => r.status === "failed").map((r) => r.packageName));
+  for (const { packageName, ctx } of stageContexts) {
+    if (succeeded.has(packageName) && !failed.has(packageName)) commitExtensionJobWorkerStage(ctx);
+    else discardExtensionJobWorkerStage(ctx);
+  }
+  return results;
+}
+
 // ---------------------------------------------------------------------------
 // TARGETED BUNDLED REACTIVATION.
 //
@@ -311,7 +354,7 @@ export async function reactivateBundledFallbackInProcess(
     };
     let results: ActivationResult[];
     try {
-      results = await runStaticBundleActivation([loaderRecord], staticActivationOptions());
+      results = await runStaticActivationSettlingJobWorkers([loaderRecord]);
     } catch (err) {
       return {
         ok: false as const,

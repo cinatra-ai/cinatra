@@ -2827,8 +2827,29 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
 //
 // An extension job carries no `authority` classification, so the dispatcher
 // opens no system frame for it and the mint seam refuses every mint: an
-// extension worker runs with the enqueuer's actor context (if any) and gains no
-// host system authority.
+// extension worker runs with the actor context the HOST attached at enqueue
+// (the extension port never forwards a package-supplied one) and gains no host
+// system authority.
+//
+// LIVE FOR THE JOB'S ORGANISATION. A worker in the per-process map proves only
+// that SOME activation of the package registered it: the map is package-global,
+// and an organisation admin's archive deliberately does not tear package-global
+// state down (it would drop the package for every organisation). So before the
+// worker runs, the dispatcher reads the package's canonical install rows and
+// requires a LIVE (`active`/`locked`) DEFAULT row that applies to the job's
+// organisation (`__actorContext.organizationId`), with the scoping the run-org
+// derivation uses (`deriveDependentInstallIdForRun`: the organisation's own rows
+// or an org-less one; owner level is not an axis):
+//   - a live WORKSPACE-anchored row supersedes every organisation row → live;
+//   - else, if the organisation has its own rows, one of THEM must be live (an
+//     archived organisation row is that organisation's explicit disable, and an
+//     org-less platform row does not override it);
+//   - else a live PLATFORM-anchored row (the bundled/system tier) → live.
+// A job with NO organisation runs only when the package is installed
+// instance-wide (a live workspace- or platform-anchored row): nothing narrower
+// can be checked without an organisation, so it is refused rather than guessed.
+// A failed row read fails the job (never runs it). The check reads the rows
+// through a dynamic import, the way the handlers above reach their stores.
 
 const EXTENSION_JOB_NAME_PREFIX = "ext:";
 const EXTENSION_JOB_WORKERS_KEY = Symbol.for("@cinatra-ai/host:extension-job-workers/v1");
@@ -2857,6 +2878,56 @@ export class ExtensionJobWorkerUnavailableError extends Error {
   }
 }
 
+/**
+ * Thrown when an extension job's package has a worker in this process but is
+ * not live for the job's organisation (archived there, never installed there,
+ * or — for a job with no organisation — not installed instance-wide).
+ */
+export class ExtensionJobPackageNotLiveError extends Error {
+  constructor(
+    public readonly jobName: string,
+    public readonly organizationId: string | null,
+  ) {
+    super(
+      organizationId === null
+        ? `Refusing to dispatch extension job "${jobName}": the job carries no organisation and the extension ` +
+            `that owns it is not installed instance-wide (no live workspace or platform install), so it cannot ` +
+            `be proven live for this job (cinatra#5075).`
+        : `Refusing to dispatch extension job "${jobName}": the extension that owns it is not live for the job's ` +
+            `organisation (archived there or not installed there) (cinatra#5075).`,
+    );
+    this.name = "ExtensionJobPackageNotLiveError";
+  }
+}
+
+const LIVE_INSTALL_STATUSES = new Set(["active", "locked"]);
+
+async function assertExtensionLiveForJobOrganisation(packageName: string, job: Job): Promise<void> {
+  const actor = (job.data as { __actorContext?: { organizationId?: unknown } } | null)?.__actorContext;
+  const organizationId =
+    typeof actor?.organizationId === "string" && actor.organizationId.length > 0 ? actor.organizationId : null;
+  const [{ readInstalledExtensionsByPackageName }, { isWorkspaceAnchoredRow, isPlatformAnchoredRow }] =
+    await Promise.all([
+      import("@cinatra-ai/extensions/canonical-store"),
+      import("@cinatra-ai/extensions/canonical-types"),
+    ]);
+  // Only the DEFAULT version registers the package's workers.
+  const rows = (await readInstalledExtensionsByPackageName(packageName)).filter((r) => r.isDefault !== false);
+  const live = rows.filter((r) => LIVE_INSTALL_STATUSES.has(r.status));
+  const liveWorkspace = live.some((r) => isWorkspaceAnchoredRow(r));
+  const livePlatform = live.some((r) => isPlatformAnchoredRow(r));
+  let isLive: boolean;
+  if (organizationId === null) {
+    isLive = liveWorkspace || livePlatform;
+  } else if (liveWorkspace) {
+    isLive = true;
+  } else {
+    const orgRows = rows.filter((r) => r.organizationId === organizationId);
+    isLive = orgRows.length > 0 ? orgRows.some((r) => LIVE_INSTALL_STATUSES.has(r.status)) : livePlatform;
+  }
+  if (!isLive) throw new ExtensionJobPackageNotLiveError(job.name, organizationId);
+}
+
 async function dispatchExtensionJob(job: Job): Promise<void> {
   const workers = (globalThis as unknown as {
     [k: symbol]: Map<string, ExtensionJobWorkerSlotEntry> | undefined;
@@ -2872,6 +2943,7 @@ async function dispatchExtensionJob(job: Job): Promise<void> {
   ) {
     throw new ExtensionJobWorkerUnavailableError(job.name);
   }
+  await assertExtensionLiveForJobOrganisation(entry.packageName, job);
   // The worker gets the payload the extension enqueued; the host's
   // `__actorContext` stays host-side (the dispatcher already re-established it).
   const data = job.data as unknown;

@@ -61,6 +61,7 @@ import {
   resolveCapabilityProviders,
   invalidateProvidersForPackage,
   listExtensionJobWorkers,
+  commitExtensionJobWorkerStage,
   __resetCapabilityRegistry,
 } from "@/lib/extension-capabilities-registry";
 import {
@@ -109,6 +110,9 @@ describe("per-kind teardown (a) — ctx.jobs.registerWorker registers a worker t
     // Grant `jobs` so we hit the REAL wired `makeJobs` impl, not the grant gate.
     const ctx = createExtensionHostContext(PKG, ["jobs"]);
     ctx.jobs.registerWorker("any-job", async () => {});
+    // Staged on the ctx until the activation commits it (the loaders do this).
+    expect(listExtensionJobWorkers().some((w) => w.packageName === PKG)).toBe(false);
+    commitExtensionJobWorkerStage(ctx);
     expect(listExtensionJobWorkers().some((w) => w.packageName === PKG)).toBe(true);
     expect(typeof ctx.jobs.enqueue).toBe("function");
     expect(teardownExtensionCapabilities(PKG).removedJobWorkers).toEqual([`ext:${PKG}:any-job`]);
@@ -251,8 +255,9 @@ describe("per-kind teardown (b) — the teardown hook covers EXACTLY the four re
     // `invalidate<kind>ForPackage` for the kinds that have no register(ctx)
     // channel. We can't import them (they don't exist) — assert via the SDK
     // host-context surface that those kinds have no in-process register channel,
-    // so there is nothing of those kinds to tear down. `ctx.jobs.registerWorker`
-    // throws (asserted above). There is no `ctx.skills`/`ctx.agents`/
+    // so there is nothing of those kinds to tear down. (`ctx.jobs.registerWorker`
+    // is a real register channel since cinatra#5075, retired by the closure, as
+    // asserted in (a) above.) There is no `ctx.skills`/`ctx.agents`/
     // `ctx.artifacts`/`ctx.credentials` register port at all:
     const ctx = createExtensionHostContext(PKG, []) as unknown as Record<string, unknown>;
     expect(ctx.skills).toBeUndefined();

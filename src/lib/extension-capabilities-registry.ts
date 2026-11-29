@@ -160,7 +160,7 @@ export function __resetCapabilityRegistry(): void {
   servingRecords.clear();
   loadedIdentities.current.clear();
   loadedIdentities.latest.clear();
-  extensionJobWorkers.clear();
+  __resetExtensionJobWorkers();
 }
 
 // ---------------------------------------------------------------------------
@@ -591,10 +591,26 @@ function retireLoadedExtensionIdentitiesForPackage(packageName: string): void {
 //
 // Keyed by the FULL namespaced name, whose namespace is the registering
 // package's host-injected name, so a package can never register, replace or
-// receive another package's job. A re-registration by the SAME package REPLACES
-// (idempotent, like the capability providers above). The teardown retires every
-// worker of a package; a job of a package with no worker then fails at dispatch
-// with a stated reason.
+// receive another package's job.
+//
+// STAGED PER ACTIVATION. Every host ctx (`createExtensionHostContext`) opens a
+// STAGE bound to that ctx object; `ctx.jobs.registerWorker` writes into the
+// stage only, never into the live map. The loader that drove the activation
+// settles the stage once the activation's outcome is known
+// (`commitExtensionJobWorkerStage` / `discardExtensionJobWorkerStage`, called by
+// `runtime-package-loader.ts` and `static-bundle-loader.ts`):
+//   - commit (register AND bootstrap passed) REPLACES the package's whole live
+//     set with the staged set in one synchronous step, so a name the new
+//     activation no longer registers is gone (boot runs no teardown, so a plain
+//     merge would keep a superseded version's names dispatchable);
+//   - discard (any failure) drops the staged set and leaves the previous live
+//     set untouched.
+// A ctx no loader settles (a render-path ctx, a destroy ctx, the probe's inner
+// ctx) never makes a worker live. A stage closes when it is settled; a later
+// `registerWorker` on that ctx is refused. The teardown retires every live
+// worker of a package and bumps the package's worker epoch, so a stage opened
+// BEFORE a teardown can never commit after it (it is discarded instead). A job
+// of a package with no live worker fails at dispatch with a stated reason.
 
 /** Prefix of every extension job name. No host job name starts with it. */
 export const EXTENSION_JOB_NAME_PREFIX = "ext:";
@@ -664,27 +680,92 @@ export function resolveOwnExtensionJobName(
   return jobName;
 }
 
-/** Register (or replace) `packageName`'s worker for `jobName`; returns the queue job name. */
-export function registerExtensionJobWorker(
+type ExtensionJobWorkerStage = {
+  packageName: string;
+  /** The package's worker epoch when the stage opened (see the teardown). */
+  epoch: number;
+  workers: Map<string, ExtensionJobWorkerEntry>;
+  state: "open" | "committed" | "discarded";
+};
+
+/** Per-package worker epoch, bumped by every teardown of the package. */
+const extensionJobWorkerEpochs = new Map<string, number>();
+/** The stage of each host ctx, keyed by the ctx object itself. */
+let extensionJobWorkerStages = new WeakMap<object, ExtensionJobWorkerStage>();
+
+/**
+ * Open the job-worker stage of one host ctx (called by the ctx factory for
+ * every ctx, granted or not, so a superseding activation that registers no
+ * worker at all still replaces the previous set when it commits). Returns the
+ * `registerWorker` implementation bound to that stage.
+ */
+export function openExtensionJobWorkerStage(
+  context: object,
   packageName: string,
-  jobName: unknown,
-  handler: unknown,
-): string {
-  const localName = resolveOwnExtensionJobName(packageName, jobName) as string;
-  if (typeof handler !== "function") {
-    throw new Error(`[ExtensionHostContext] ${packageName}: ctx.jobs.registerWorker needs a handler function.`);
-  }
-  const name = extensionJobName(packageName, localName);
-  extensionJobWorkers.set(name, {
+): (jobName: unknown, handler: unknown) => string {
+  const stage: ExtensionJobWorkerStage = {
     packageName,
-    localName,
-    handler: handler as ExtensionJobWorkerEntry["handler"],
-  });
-  return name;
+    epoch: extensionJobWorkerEpochs.get(packageName) ?? 0,
+    workers: new Map(),
+    state: "open",
+  };
+  extensionJobWorkerStages.set(context, stage);
+  return (jobName, handler) => {
+    const localName = resolveOwnExtensionJobName(packageName, jobName) as string;
+    if (typeof handler !== "function") {
+      throw new Error(`[ExtensionHostContext] ${packageName}: ctx.jobs.registerWorker needs a handler function.`);
+    }
+    if (stage.state !== "open") {
+      throw new Error(
+        `[ExtensionHostContext] ${packageName}: ctx.jobs.registerWorker is accepted only while the ` +
+          `extension's activation is in progress (inside register(ctx)); this activation has already settled.`,
+      );
+    }
+    const name = extensionJobName(packageName, localName);
+    stage.workers.set(name, {
+      packageName,
+      localName,
+      handler: handler as ExtensionJobWorkerEntry["handler"],
+    });
+    return name;
+  };
+}
+
+/**
+ * Commit the stage of `context` after its activation SUCCEEDED: the package's
+ * whole live worker set is replaced by the staged set in one synchronous step.
+ * Returns the committed job names, or `null` when nothing was committed (no
+ * stage for this ctx, already settled, or a teardown of the package happened
+ * after the stage opened — that stage is discarded, never committed).
+ */
+export function commitExtensionJobWorkerStage(context: object): string[] | null {
+  const stage = extensionJobWorkerStages.get(context);
+  if (!stage || stage.state !== "open") return null;
+  if ((extensionJobWorkerEpochs.get(stage.packageName) ?? 0) !== stage.epoch) {
+    stage.state = "discarded";
+    stage.workers.clear();
+    return null;
+  }
+  stage.state = "committed";
+  for (const [name, entry] of extensionJobWorkers) {
+    if (entry.packageName === stage.packageName) extensionJobWorkers.delete(name);
+  }
+  for (const [name, entry] of stage.workers) extensionJobWorkers.set(name, entry);
+  return [...stage.workers.keys()];
+}
+
+/** Discard the stage of `context` (a failed activation): the live set is untouched. */
+export function discardExtensionJobWorkerStage(context: object): void {
+  const stage = extensionJobWorkerStages.get(context);
+  if (!stage || stage.state !== "open") return;
+  stage.state = "discarded";
+  stage.workers.clear();
 }
 
 /** Retire every worker `packageName` registered; returns the retired job names. */
 export function retireExtensionJobWorkersForPackage(packageName: string): string[] {
+  // Any stage opened before this teardown can no longer commit.
+  extensionJobWorkerEpochs.set(packageName, (extensionJobWorkerEpochs.get(packageName) ?? 0) + 1);
   const removed: string[] = [];
   for (const [name, entry] of extensionJobWorkers) {
     if (entry.packageName === packageName) {
@@ -707,4 +788,6 @@ export function listExtensionJobWorkers(): { jobName: string; packageName: strin
 /** Test helper — clears every registered extension job worker. */
 export function __resetExtensionJobWorkers(): void {
   extensionJobWorkers.clear();
+  extensionJobWorkerEpochs.clear();
+  extensionJobWorkerStages = new WeakMap();
 }

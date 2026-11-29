@@ -48,7 +48,7 @@ import { devFixtureProvenanceKey } from "@/lib/extension-fixture-provenance";
 import {
   registerCapabilityProvider,
   resolveCapabilityProviders,
-  registerExtensionJobWorker,
+  openExtensionJobWorkerStage,
   resolveOwnExtensionJobName,
   isLoadedExtensionIdentityCurrent,
   isLoadedExtensionIdentityMinted,
@@ -1093,28 +1093,138 @@ function makeObjects(
 
 // ---------------------------------------------------------------------------
 // jobs — background job enqueue + extension job workers (the shared BullMQ
-// queue; cinatra#5075). `registerWorker` registers the handler under the job name
+// queue; cinatra#5075). `registerWorker` stages the handler under the job name
 // `ext:<packageName>:<name>` in the package's OWN namespace (the host-injected
-// `packageName`, never a caller-supplied one); the host dispatcher routes a job
-// of that name to it, and the capability teardown retires it. `enqueue` keeps
-// its host-name behaviour and accepts an extension job name only in the
-// package's own namespace.
+// `packageName`, never a caller-supplied one); the loader commits the staged set
+// when the activation succeeded (see `openExtensionJobWorkerStage`), the host
+// dispatcher routes a job of that name to it, and the capability teardown
+// retires it. `enqueue` keeps its host-name behaviour and accepts an extension
+// job name only in the package's own namespace.
+//
+// ENQUEUE OPTIONS ARE AN ALLOW-LIST. The host queue also takes host-only
+// options (`actorContext`, `inheritActorContext`, `skipWorker`,
+// `overwriteIfStale`); `actorContext` in particular is restored as the job's
+// actor before the handler runs, so a package that could pass it could run a
+// job as another organisation or as a made-up admin. The port therefore passes
+// on ONLY the public queue options below, each type-checked, and REFUSES any
+// other key. The actor of the job is always attached by the HOST: the queue's
+// own attribution (the HumanUser of the request or job frame the extension is
+// running in; none outside one), never anything the package supplies. A
+// `jobId` is namespaced to the package so it can never collide with (and so
+// silently suppress) a host job's or another package's id.
 // ---------------------------------------------------------------------------
 
-function makeJobs(packageName: string): ExtensionHostContext["jobs"] {
+type ExtensionEnqueueOptions = {
+  delay?: number;
+  attempts?: number;
+  priority?: number;
+  backoff?: number | { type: "fixed" | "exponential"; delay?: number };
+  jobId?: string;
+};
+
+/** BullMQ's highest priority value. */
+const MAX_JOB_PRIORITY = 2_097_152;
+/** A package's own job id: one plain segment (no `:`), at most 128 characters. */
+const EXTENSION_JOB_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+function isNonNegativeFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+/**
+ * The queue options a package may pass to `ctx.jobs.enqueue`, validated. Throws
+ * on any key outside the allow-list and on a wrongly typed value: refusing is
+ * the safe answer, a dropped option would change the job silently.
+ */
+export function sanitizeExtensionEnqueueOptions(
+  packageName: string,
+  opts: unknown,
+): ExtensionEnqueueOptions | undefined {
+  if (opts === undefined || opts === null) return undefined;
+  if (typeof opts !== "object" || Array.isArray(opts)) {
+    throw new Error(`[ExtensionHostContext] ${packageName}: ctx.jobs.enqueue options must be an object.`);
+  }
+  const refuse = (reason: string): never => {
+    throw new Error(`[ExtensionHostContext] ${packageName}: ctx.jobs.enqueue refused — ${reason}.`);
+  };
+  const out: ExtensionEnqueueOptions = {};
+  for (const [key, value] of Object.entries(opts as Record<string, unknown>)) {
+    if (value === undefined) continue;
+    switch (key) {
+      case "delay":
+        if (!isNonNegativeFiniteNumber(value)) refuse(`"delay" must be a non-negative number of milliseconds`);
+        out.delay = value as number;
+        break;
+      case "attempts":
+        if (!Number.isInteger(value) || (value as number) < 1) refuse(`"attempts" must be an integer of at least 1`);
+        out.attempts = value as number;
+        break;
+      case "priority":
+        if (!Number.isInteger(value) || (value as number) < 0 || (value as number) > MAX_JOB_PRIORITY) {
+          refuse(`"priority" must be an integer from 0 to ${MAX_JOB_PRIORITY}`);
+        }
+        out.priority = value as number;
+        break;
+      case "backoff": {
+        if (isNonNegativeFiniteNumber(value)) {
+          out.backoff = value;
+          break;
+        }
+        const b = value as Record<string, unknown> | null;
+        if (
+          !b ||
+          typeof b !== "object" ||
+          Array.isArray(b) ||
+          (b.type !== "fixed" && b.type !== "exponential") ||
+          Object.keys(b).some((k) => k !== "type" && k !== "delay") ||
+          (b.delay !== undefined && !isNonNegativeFiniteNumber(b.delay))
+        ) {
+          refuse(`"backoff" must be a non-negative number or { type: "fixed" | "exponential", delay?: number }`);
+        }
+        out.backoff =
+          b!.delay === undefined
+            ? { type: b!.type as "fixed" | "exponential" }
+            : { type: b!.type as "fixed" | "exponential", delay: b!.delay as number };
+        break;
+      }
+      case "jobId":
+        if (typeof value !== "string" || !EXTENSION_JOB_ID.test(value)) {
+          refuse(
+            `"jobId" must be 1-128 characters of letters, digits, ".", "_" or "-", ` +
+              `starting with a letter or digit`,
+          );
+        }
+        // Namespaced to the package (no `:` — the queue refuses custom ids with one).
+        out.jobId = `ext/${packageName}/${value as string}`;
+        break;
+      default:
+        refuse(
+          `option "${key}" is not accepted (allowed: delay, attempts, priority, backoff, jobId; ` +
+            `the job's actor is attached by the host)`,
+        );
+    }
+  }
+  return out;
+}
+
+function makeJobs(
+  packageName: string,
+  registerStagedWorker: (jobName: unknown, handler: unknown) => string,
+): ExtensionHostContext["jobs"] {
   return {
     enqueue: async (jobName, payload, opts) => {
       resolveOwnExtensionJobName(packageName, jobName, { allowHostNames: true });
+      const queueOptions = sanitizeExtensionEnqueueOptions(packageName, opts);
       const { enqueueBackgroundJob } = await import("@/lib/background-jobs");
       const id = await enqueueBackgroundJob(
         jobName as Parameters<typeof enqueueBackgroundJob>[0],
         (payload ?? {}) as Record<string, unknown>,
-        opts as Parameters<typeof enqueueBackgroundJob>[2],
+        queueOptions,
       );
       return { id };
     },
     registerWorker: (jobName, handler) => {
-      registerExtensionJobWorker(packageName, jobName, handler);
+      registerStagedWorker(jobName, handler);
     },
   };
 }
@@ -1321,7 +1431,13 @@ export function createExtensionHostContext(
     return build() as ExtensionHostContext[K];
   };
 
-  return {
+  // cinatra#5075: the job-worker stage of THIS ctx is opened right below, once
+  // the ctx object exists (the stage is keyed by it); the jobs port reaches it
+  // through this late-bound reference.
+  let registerStagedWorker: (jobName: unknown, handler: unknown) => string = () => {
+    throw new Error(`[ExtensionHostContext] ${packageName}: ctx.jobs.registerWorker has no activation stage.`);
+  };
+  const ctx: ExtensionHostContext = {
     abiVersion: ABI_VERSION,
     packageName,
     logger,
@@ -1341,12 +1457,14 @@ export function createExtensionHostContext(
     authSession: gated("authSession", () => makeAuthSession(packageName)),
     mcp: gated("mcp", () => makeMcp(packageName, identity)),
     objects: gated("objects", () => makeObjects(packageName, identity)),
-    jobs: gated("jobs", () => makeJobs(packageName)),
+    jobs: gated("jobs", () => makeJobs(packageName, (jobName, handler) => registerStagedWorker(jobName, handler))),
     notifications: gated("notifications", () => makeNotifications(packageName)),
     ui: gated("ui", () => makeUi(packageName)),
     capabilities: gated("capabilities", () => makeCapabilities(packageName, identity)),
     telemetry: gated("telemetry", () => makeTelemetry(packageName, logger)),
   };
+  registerStagedWorker = openExtensionJobWorkerStage(ctx, packageName);
+  return ctx;
 }
 
 /**
