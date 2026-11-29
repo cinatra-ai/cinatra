@@ -335,6 +335,27 @@ references name (including `crm-pointer-writer`); `ctx.capabilities.registerProv
 SDK payload type. Stated limits: a registry function imported under another name, or called through
 an element access or a wrapper function, is not read.
 
+### `registry-word-in-core-capability-constant` (cinatra#4873, stage 5: per-id capability constants)
+
+Stage 5 reads the per-id string constants that the references of stage 4 name. Its findings are
+recorded under a rule id of their own and seeded once in the pull request that adds the rule.
+
+It reads one position: every top-level `export const <NAME> = <value>` (also one name of
+`export const A = …, B = …`) in the product files the gate walks whose name ends exactly with
+`_CAPABILITY` or `_CAPABILITY_ID`, read with the TypeScript parser. A string literal or a
+no-substitution template (through `as`, `satisfies`, `!` and parentheses) is the id: it is a finding
+`<NAME> = <id> (<word>, <word>)` when one of its sub-tokens is a border word, with the tokenizer and
+the words of stage 2. Every other form on a matching name (another value, a `let` or `var`, no value,
+a destructuring) is a finding `form not read yet: <NAME> (…)`. The const object of stage 3,
+`HOST_CONNECTOR_SERVICE_CAPABILITIES`, does not match the suffix, so no declaration is read by both
+stages. A declaration file and a fixture or test helper module are not read. A product tree with no
+matching exported constant fails the check.
+
+Not read in this stage (next stages, tracked in the issue): a matching constant that its statement does
+not export (also when a later `export { X }` exports it), re-exports and export lists, and object
+members named with the suffix. Stated limits: another name suffix, and an id built from pieces under a
+name without the suffix.
+
 ## What the gate does not see
 
 A text scan reads what is written, so the border rules find a crossing through the

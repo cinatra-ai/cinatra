@@ -16,6 +16,7 @@
     "pack-type-id-in-core",
     "registry-word-in-core",
     "registry-word-in-core-capability-argument",
+    "registry-word-in-core-capability-constant",
     "registry-word-in-core-capability-id",
     "single-package-declaration-reader",
     "skill-legacy-exception",
@@ -1160,6 +1161,71 @@
       "rule": "registry-word-in-core-capability-argument",
       "key": "src/lib/register-blog-providers.ts::blog-connector (blog)",
       "reason": "standing host capability id under which the blog connector slot registers each site connector; stays until the slot gets a generic id or moves to the pack that owns the domain (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-constant",
+      "key": "packages/sdk-extensions/src/appointment-schedules-contract.ts::APPOINTMENT_SCHEDULES_CAPABILITY_ID = appointment-schedules (appointment)",
+      "reason": "standing SDK capability id under which appointment-schedule providers register (one domain: appointment); stays until the id gets a generic name or moves to the pack that owns the domain (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-constant",
+      "key": "packages/sdk-extensions/src/crm-list-reader-contract.ts::CRM_LIST_READER_CAPABILITY_ID = crm-list-reader (crm)",
+      "reason": "standing SDK capability id under which the CRM list-read surface registers (one domain: crm); stays until the id gets a generic name or moves to the pack that owns the domain (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-constant",
+      "key": "packages/sdk-extensions/src/email-sender-identities-contract.ts::EMAIL_SENDER_IDENTITIES_CAPABILITY_ID = email-sender-identities (email)",
+      "reason": "standing SDK capability id under which email sender-identity providers register (one domain: email); stays until the id gets a generic name or moves to the pack that owns the domain (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-constant",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::BLOG_SYSTEM_CAPABILITY = blog-system (blog)",
+      "reason": "standing SDK capability id of the blog facade the blog connector registers for host consumers (one domain: blog); stays until the facade gets a generic id or its host consumers move to the pack (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-constant",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::CRM_POINTER_WRITER_CAPABILITY = crm-pointer-writer (crm)",
+      "reason": "standing SDK capability id of the durable CRM pointer writes, the id the issue names (one domain: crm); stays until the pointer writer gets a generic id (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-constant",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::CRM_PROVIDER_CAPABILITY = crm-provider (crm)",
+      "reason": "standing SDK capability id under which concrete CRM providers register (one domain: crm); stays until the id gets a generic name or moves to the pack that owns the domain (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-constant",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::CRM_SYNC_BOOTSTRAP_CAPABILITY = crm-sync-bootstrap (crm)",
+      "reason": "standing SDK capability id of the object-sync registration the host repair cycles invoke (one domain: crm); stays until the id gets a generic name (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-constant",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::EMAIL_SEND_CAPABILITY = email-send (email)",
+      "reason": "standing SDK capability id under which concrete email providers register (one domain: email); stays until the id gets a generic name or moves to the pack that owns the domain (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-constant",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::EMAIL_SYSTEM_CAPABILITY = email-system (email)",
+      "reason": "standing SDK capability id of the email send facade the email connector registers for host consumers (one domain: email); stays until the facade gets a generic id or its host consumers move to the pack (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-constant",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::SOCIAL_MEDIA_SYSTEM_CAPABILITY = social-media-system (social)",
+      "reason": "standing SDK capability id of the social-media publish facade the social media connector registers for host consumers (one domain: social); stays until the facade gets a generic id or its host consumers move to the pack (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-constant",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::SOCIAL_POST_CAPABILITY = social-post (social)",
+      "reason": "standing SDK capability id under which concrete social providers register (one domain: social); stays until the id gets a generic name or moves to the pack that owns the domain (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-constant",
+      "key": "src/lib/member-post-draft-writer-provider.ts::LINKEDIN_POST_DRAFT_WRITER_CAPABILITY = linkedin-post-draft-writer (linkedin)",
+      "reason": "standing host copy of the capability id one vendor's connector (linkedin) registers its member post-draft writer under; stays until the writer gets a generic id or its host consumer moves to the connector (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-constant",
+      "key": "src/lib/widget-auth-provider.ts::WORDPRESS_WIDGET_AUTH_CAPABILITY = @cinatra-ai/host:wordpress-widget-auth (wordpress)",
+      "reason": "standing host copy of one vendor's widget-auth service id (wordpress), the same id the stage 3 const object holds; stays until the service gets a generic id or moves to the connector (cinatra#4873)"
     },
     {
       "rule": "registry-word-in-core-capability-id",
