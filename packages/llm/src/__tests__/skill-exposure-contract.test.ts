@@ -77,7 +77,7 @@ afterEach(() => {
 });
 
 describe("OpenAiShellSkillDelivery — exposure", () => {
-  it("exposes each MOUNTED skill as openai_shell + attributable", async () => {
+  it("exposes each MOUNTED skill as hosted_shell + attributable", async () => {
     installedGetMock.mockResolvedValue({
       id: "@x/y:z",
       name: "z",
@@ -89,7 +89,7 @@ describe("OpenAiShellSkillDelivery — exposure", () => {
       skillIds: ["@x/y:z"],
     });
     expect(result.exposure).toEqual([
-      { skillId: "@x/y:z", deliveryMode: "openai_shell", invocationAttributable: true },
+      { skillId: "@x/y:z", deliveryMode: "hosted_shell", invocationAttributable: true },
     ]);
   });
 
@@ -114,7 +114,7 @@ describe("OpenAiShellSkillDelivery — exposure", () => {
 });
 
 describe("GeminiInlineSkillDelivery — exposure", () => {
-  it("exposes only content-bearing skills as gemini_inline + non-attributable", async () => {
+  it("exposes only content-bearing skills as system_prompt_inline + non-attributable", async () => {
     installedGetMock.mockImplementation((id: string) =>
       Promise.resolve(
         id === "@a:1"
@@ -127,7 +127,7 @@ describe("GeminiInlineSkillDelivery — exposure", () => {
     });
     // Only @a:1 had a body — @b:2 (empty) is neither inlined nor exposed.
     expect(result.exposure).toEqual([
-      { skillId: "@a:1", deliveryMode: "gemini_inline", invocationAttributable: false },
+      { skillId: "@a:1", deliveryMode: "system_prompt_inline", invocationAttributable: false },
     ]);
     // Byte-identical system context preserved.
     expect(result.systemContext).toBe("\n\nSkill instructions:\nBODY-ONE");
@@ -135,7 +135,7 @@ describe("GeminiInlineSkillDelivery — exposure", () => {
 });
 
 describe("AnthropicContainerSkillDelivery — exposure", () => {
-  it("exposes the SELECTED skills as anthropic_container + non-attributable", async () => {
+  it("exposes the SELECTED skills as provider_container + non-attributable", async () => {
     installedGetMock.mockImplementation((id: string) =>
       Promise.resolve({ id, name: id, slug: id, description: `desc ${id}` }),
     );
@@ -150,8 +150,8 @@ describe("AnthropicContainerSkillDelivery — exposure", () => {
       skillIds: ["@a:one", "@b:two"],
     });
     expect(result.exposure).toEqual([
-      { skillId: "@a:one", deliveryMode: "anthropic_container", invocationAttributable: false },
-      { skillId: "@b:two", deliveryMode: "anthropic_container", invocationAttributable: false },
+      { skillId: "@a:one", deliveryMode: "provider_container", invocationAttributable: false },
+      { skillId: "@b:two", deliveryMode: "provider_container", invocationAttributable: false },
     ]);
   });
 
