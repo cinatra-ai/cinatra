@@ -83,6 +83,13 @@ const ALLOWED_FILES = [
   // back. Never a real write.
   "packages/extensions/src/__tests__/dispatcher-install-row-anchor.test.ts",
   "src/lib/__tests__/extension-dispatch-public-path.test.ts",
+  // Made-up extension border proof (cinatra#5057) — the same fixture class:
+  // it holds the installed-extension rows in memory behind the canonical
+  // store's read and write functions (vi.mock), so the real install pipeline
+  // and the real lifecycle primitive run above an in-memory table. Every status
+  // change goes through `transitionExtensionLifecycle`; the stub stores what
+  // the primitive passes. Never a real write.
+  "src/lib/__tests__/made-up-extension-border-proof.test.ts",
   // Static-bundle anchor lifecycle tests — mock the canonical-store writers
   // (incl. _internalUpdateInstalledExtensionStatus) in vi.mock fixtures to
   // exercise the uninstall TOMBSTONE path through the public primitive. They
