@@ -215,11 +215,35 @@
  * Stated limits: only the registering file named by the inventory is read,
  * not the files its handler imports; a path word that is not a whole token
  * (a word joined to another without `-`) is not seen, as in the name reading.
- * Not read yet (next stages): the files of core rows on other roads than
- * `mcp` (the passthrough road's rows, any later road) and the passthrough
- * road as a separate reading; a tool a flow reaches only through a passthrough address
- * (a template or the extension-tool road's inner name); a tool a pack
- * registers only in `register(ctx)` (no inventory row, cinatra#4895).
+ *
+ * PASSTHROUGH-PATH RULE (cinatra#4876, stage 4). Its own reading and its own
+ * class, `core-domain-passthrough-path`, listed, checked and base-guarded
+ * exactly as the classes above (the introducing change seeds it once). For
+ * the same tool uses, the check reads EVERY core inventory row of the tool on
+ * the `passthrough` road (`road: "passthrough"`, a file not under
+ * `extensions/`), straight from the rows as stage 3 does. A passthrough row
+ * has the fields `primitiveName`, `file`, `road` and `line`; its `file` is
+ * the core file that admits the tool to the passthrough road (today the
+ * passthrough route and the two scoped-tool lists in `src/lib/`). The words
+ * of that `file` are judged exactly as stage 3 judges an `mcp` row's file
+ * (same split, same word index, same one read path form; a judged
+ * passthrough row in another form is a hard failure "path form not read
+ * yet"). One item per tool, naming each such file. Stage 3 keeps the `mcp`
+ * rows: a tool with an `mcp` row and a `passthrough` row has each row judged
+ * by its own stage, so a word in both files is an item of both classes. A
+ * row on any other road (`mcp` for this stage, a road added later such as
+ * `register_ctx`, or no road) is not read by this stage and never fails it.
+ * The tool's NAME is not read here: `readInventoryOwners` attributes a tool
+ * whose only row is a core passthrough row to core, so stages 1 and 2 judge
+ * its name already.
+ * Stated limits (both path stages): a deliberately disguised path (a word
+ * spelled inside another token, or a neutral file that only re-exports a
+ * domain module) is not seen; the check catches what an ordinary change does.
+ * Not read yet (next stages): a tool a flow reaches only through a
+ * passthrough address (a template or the extension-tool road's inner name);
+ * the files of core rows on roads other than `mcp` and `passthrough` (an open
+ * change adds rows on a road `register_ctx` for tools a pack registers in
+ * `register(ctx)`, cinatra#4895): such rows are not read by this check.
  *
  * Exit codes: 0 = clean, 1 = findings / baseline growth, 2 = scanner error.
  */
@@ -250,6 +274,8 @@ const BASELINE_NOTE =
   "cinatra.consumes, or its flow names (cinatra/oas.json data.tool or metadata.cinatra.tools), that the authz inventory attributes to core and whose name carries a border word (the words " +
   "of scripts/audit/lib/border-words.mjs) as a whole token. `core-domain-owner-path` (cinatra#4876, stage 3) = the same " +
   "tool uses, attributed to core, whose registering file (the inventory row's file) has a path word that is a border word. " +
+  "`core-domain-passthrough-path` (cinatra#4876, stage 4) = the same tool uses, whose core inventory row on the passthrough road " +
+  "names a file (the core file that admits the tool to the passthrough road) with a path word that is a border word. " +
   "The entries of the tool classes fail on NEW and on STALE and " +
   "only shrink against the base branch. These are CURRENT tolerated misses; the gate fails on " +
   "NEW/GROWN entries. Regenerate the data with " +
@@ -561,7 +587,12 @@ export function classGrowth(baseBaseline, committedBaseline, key) {
 /** The tool-owner finding classes, in report order. Each is a map
  *  `{ "<consumer>": { "<tool>": "<reason>" } }` in the baseline: every
  *  tolerated entry carries its reason. */
-export const TOOL_CLASSES = ["undeclaredToolOwnerDeps", "core-domain-primitive-consumed", "core-domain-owner-path"];
+export const TOOL_CLASSES = [
+  "undeclaredToolOwnerDeps",
+  "core-domain-primitive-consumed",
+  "core-domain-owner-path",
+  "core-domain-passthrough-path",
+];
 
 /** The issue that completes the authz inventory; until then a tool without an
  *  inventory row is listed as "owner not recorded" and not judged. */
@@ -809,6 +840,21 @@ export const OWNER_PATH_ROAD = "mcp";
  * stage. A row without a name or file is `readInventoryOwners`'s problem.
  */
 export function coreMcpFilesByTool(inventory) {
+  return coreRoadFilesByTool(inventory, OWNER_PATH_ROAD);
+}
+
+/** The one inventory road the passthrough-path rule reads (stage 4). */
+export const PASSTHROUGH_PATH_ROAD = "passthrough";
+
+/**
+ * The files of every CORE inventory row on `road`, per tool name, PURE:
+ * `Map<primitiveName, string[]>` (row order, each file once), read straight
+ * from the rows. Only rows whose `road` is exactly `road` are read; a row on
+ * any other road, or with no road, is skipped. A file under `extensions/` is
+ * a pack's, not core's. A row without a name or file is
+ * `readInventoryOwners`'s problem.
+ */
+export function coreRoadFilesByTool(inventory, road) {
   const files = new Map();
   const list = inventory?.primitives;
   if (!Array.isArray(list)) return files;
@@ -816,11 +862,16 @@ export function coreMcpFilesByTool(inventory) {
     const name = entry?.primitiveName;
     const file = entry?.file;
     if (typeof name !== "string" || name === "" || typeof file !== "string" || file === "") continue;
-    if (entry.road !== OWNER_PATH_ROAD || file.split("/")[0] === "extensions") continue;
+    if (entry.road !== road || file.split("/")[0] === "extensions") continue;
     if (!files.has(name)) files.set(name, []);
     if (!files.get(name).includes(file)) files.get(name).push(file);
   }
   return files;
+}
+
+/** The files of every core inventory row on the `passthrough` road (stage 4). */
+export function corePassthroughFilesByTool(inventory) {
+  return coreRoadFilesByTool(inventory, PASSTHROUGH_PATH_ROAD);
 }
 
 /**
@@ -833,7 +884,36 @@ export function coreMcpFilesByTool(inventory) {
  * here (`classifyCoreDomainUse` reads it).
  */
 export function classifyCoreDomainOwnerPath({ use, coreMcpFiles, wordIndex }) {
-  const files = coreMcpFiles.get(use.primitive) ?? [];
+  return classifyCorePathWords({
+    use,
+    files: coreMcpFiles.get(use.primitive) ?? [],
+    wordIndex,
+    cls: "core-domain-owner-path",
+    by: "registered by core",
+  });
+}
+
+/**
+ * Classify ONE tool use for `core-domain-passthrough-path` (stage 4). PURE.
+ * `corePassthroughFiles` is `corePassthroughFilesByTool`'s map. The same
+ * reading as `classifyCoreDomainOwnerPath`, over the core rows of the
+ * `passthrough` road only: `null` when the tool has no such row or no word;
+ * `{ formNotRead, key, reason }` for a row file not in the read form;
+ * `{ cls, key, reason }` naming each file with a border word. The tool's
+ * name is not read here (stages 1 and 2 read it).
+ */
+export function classifyCorePassthroughPath({ use, corePassthroughFiles, wordIndex }) {
+  return classifyCorePathWords({
+    use,
+    files: corePassthroughFiles.get(use.primitive) ?? [],
+    wordIndex,
+    cls: "core-domain-passthrough-path",
+    by: "admitted by core on the passthrough road",
+  });
+}
+
+/** The shared path-word reading of stages 3 and 4, over one road's files. */
+function classifyCorePathWords({ use, files, wordIndex, cls, by }) {
   const hitFiles = [];
   for (const file of files) {
     const path = ownerPathWords(file);
@@ -841,7 +921,7 @@ export function classifyCoreDomainOwnerPath({ use, coreMcpFiles, wordIndex }) {
       return {
         formNotRead: true,
         key: use.primitive,
-        reason: `the tool "${use.primitive}" is registered by core, and the inventory's ${path.formNotRead}`,
+        reason: `the tool "${use.primitive}" is ${by}, and the inventory's ${path.formNotRead}`,
       };
     }
     const hits = path.words.filter((word) => wordIndex.has(word));
@@ -854,10 +934,10 @@ export function classifyCoreDomainOwnerPath({ use, coreMcpFiles, wordIndex }) {
     sources.length === 1 ? `${sources[0]} names` : `${sources.slice(0, -1).join(", ")} and ${sources.at(-1)} name`;
   const carries = hitFiles.length === 1 ? "that path carries" : "those paths carry";
   return {
-    cls: "core-domain-owner-path",
+    cls,
     key: use.primitive,
     reason:
-      `${where} the tool "${use.primitive}", registered by core in ${hitFiles.map((h) => h.file).join(" and ")}, ` +
+      `${where} the tool "${use.primitive}", ${by} in ${hitFiles.map((h) => h.file).join(" and ")}, ` +
       `and ${carries} the border word ${named}: core serves one extension's domain from this file`,
   };
 }
@@ -1037,7 +1117,7 @@ function nameMap() {
 
 /** The tool findings of one pack: the tool-owner rule from its declared
  *  `cinatra.consumes`; the core-domain rule from those and its flow's tools. */
-function scanPackTools({ packageJson, oasJson, owners, coreMcpFiles, wordIndex }) {
+function scanPackTools({ packageJson, oasJson, owners, coreMcpFiles, corePassthroughFiles, wordIndex }) {
   const name = packageJson.name;
   const { uses, malformed: shapeProblems } = collectConsumedTools(packageJson);
   const malformed = shapeProblems.map((m) => `${name}: ${m}`);
@@ -1051,6 +1131,7 @@ function scanPackTools({ packageJson, oasJson, owners, coreMcpFiles, wordIndex }
     ...uses.map((use) => classifyToolUse({ consumer: name, use, owners, declared })),
     ...coreDomainUses.map((use) => classifyCoreDomainUse({ use, owners, wordIndex })),
     ...coreDomainUses.map((use) => classifyCoreDomainOwnerPath({ use, coreMcpFiles, wordIndex })),
+    ...coreDomainUses.map((use) => classifyCorePassthroughPath({ use, corePassthroughFiles, wordIndex })),
   ];
   for (const verdict of verdicts) {
     if (!verdict) continue;
@@ -1151,6 +1232,7 @@ function scan() {
   );
   const { owners, problems } = readInventoryOwners({ inventory, packDirToName });
   const coreMcpFiles = coreMcpFilesByTool(inventory);
+  const corePassthroughFiles = corePassthroughFilesByTool(inventory);
   malformed.push(...problems);
   // The border words (cinatra#4876): a word source that cannot be read throws
   // (a scanner error); a word declaration the shared reader refuses fails.
@@ -1165,7 +1247,7 @@ function scan() {
   // The flow was parsed in pass 1 (a file that does not parse threw there, a
   // scanner error naming it); a pack without one carries `null`.
   for (const { packageJson, oasJson } of manifests) {
-    const res = scanPackTools({ packageJson, oasJson, owners, coreMcpFiles, wordIndex });
+    const res = scanPackTools({ packageJson, oasJson, owners, coreMcpFiles, corePassthroughFiles, wordIndex });
     malformed.push(...res.malformed);
     notRecorded.push(...res.notRecorded);
     toolUseCount += res.useCount;
@@ -1398,13 +1480,13 @@ function main() {
     console.error(
       `[extension-produces-deps] FAIL — the tool lists of ${BASELINE_REL} do not match the scan ` +
         `(a pack's declared use of another pack's tool needs that pack in its cinatra.dependencies; ` +
-        `a core tool named with a border word, or registered from a path with one, serves one extension's domain):`,
+        `a core tool named with a border word, or registered or admitted from a path with one, serves one extension's domain):`,
     );
     for (const line of toolLines) console.error(`  - ${line}`);
     console.error(
       `\n  Fix a NEW entry in the consuming pack's repository: add the owning pack to \`cinatra.dependencies\`\n` +
         `  (or stop using its tool), then bump the pin. For core-domain-primitive-consumed and\n` +
-        `  core-domain-owner-path, move the tool\n` +
+        `  core-domain-owner-path and core-domain-passthrough-path, move the tool\n` +
         `  into the extension that owns its word (or give core a generic tool). Remove a STALE entry from the list.`,
     );
   }
