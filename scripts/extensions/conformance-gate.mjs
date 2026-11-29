@@ -56,6 +56,7 @@ import {
   CONNECTOR_ARTIFACT_BORDER_FLOOR,
   CONNECTOR_KNOWN_FINDINGS_FLOOR,
   checkKindRoles,
+  checkAgentKindRoles,
 } from "./lib/conformance-rules.mjs";
 import { stripComments } from "../audit/lib/strip-comments.mjs";
 // The assistant validator the dedicated assistant check and ci-validate-agents use
@@ -2255,6 +2256,9 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false }) {
         return false;
       }
     })),
+    // cinatra#3828, second step: the agent role rule (an agent declares no
+    // host-run code in its manifest). It reads the manifest only.
+    ...checkAgentKindRoles(pkg),
   ];
   // cinatra#3821 class 5: floored findings are reported as known (strict fails them).
   // A floor entry of this package with no finding is a note here, never a
