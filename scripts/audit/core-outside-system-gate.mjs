@@ -191,14 +191,19 @@ function scriptKindOf(file) {
 /**
  * Cut the prose from the END of a candidate (the first `schemeLen` characters are never
  * cut): one character at a time, only while the last character is in TRAILING_PROSE and
- * cutting it is safe. A closing `)` `]` `}` `>` is cut only when the candidate holds no
- * matching opener after the scheme, so a bracket the URL needs (`http://[::1]`) stays.
+ * cutting it is safe. A closing `)` `]` `}` `>` is cut only while the candidate holds
+ * more of that closer than of its opener after the scheme: a bracket the URL needs
+ * (`http://[::1]`) stays, a surplus one from the prose around it (`[http://[::1]]`) goes.
  */
 export function cutTrailingProse(candidate, schemeLen) {
   let c = candidate;
   while (c.length > schemeLen && TRAILING_PROSE.includes(c.at(-1))) {
-    const opener = OPENER_OF[c.at(-1)];
-    if (opener && c.slice(schemeLen, -1).includes(opener)) break;
+    const closer = c.at(-1);
+    const opener = OPENER_OF[closer];
+    if (opener) {
+      const body = c.slice(schemeLen);
+      if (body.split(closer).length <= body.split(opener).length) break;
+    }
     c = c.slice(0, -1);
   }
   return c;

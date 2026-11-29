@@ -152,6 +152,9 @@ describe("reading hosts with the TypeScript parser", () => {
     expect(hostsInText("http://[::1]")).toEqual(["[::1]"]);
     expect(hostsInText("see http://[::1].")).toEqual(["[::1]"]);
     expect(hostsInText("(http://[::1])")).toEqual(["[::1]"]);
+    expect(hostsInText("[http://[::1]]")).toEqual(["[::1]"]);
+    expect(hostsInText("([http://[::1]]).")).toEqual(["[::1]"]);
+    expect(hostsInText("[see https://en.net/wiki/X_(Y)]")).toEqual(["en.net"]);
     expect(hostsInText("http://[::1]:8080")).toEqual(["[::1]"]);
     expect(hostsInText("(https://host.net)")).toEqual(["host.net"]);
     expect(hostsInText("https://host.net)")).toEqual(["host.net"]);
