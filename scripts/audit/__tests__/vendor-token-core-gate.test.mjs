@@ -1367,3 +1367,223 @@ describe("sdk-type-member-with-extension-word stage 4 — the real tree (cinatra
     );
   });
 });
+
+// ---------------------------------------------------------------------------
+// Stage 5 (cinatra#4875, class `sdk-union-member-with-extension-word`): the
+// member names of the object type literals that are DIRECT operands of an
+// exported union type alias, recorded in the baseline's own section
+// `sdkUnionMembers`.
+// ---------------------------------------------------------------------------
+
+const UNION_MEMBER_REASON = "A fixture union member recorded with a reason for the test of this stage.";
+const unionMemberFloor = (sdkUnionMembers) => ({
+  occurrences: {},
+  sdkNames: {},
+  sdkSubpaths: {},
+  sdkMembers: {},
+  sdkTypeMembers: {},
+  sdkUnionMembers,
+});
+const unionMemberTree = ({ files, sdkUnionMembers = {}, baseline }) =>
+  makeSdkTree({ exportsMap: { ".": "./src/index.ts" }, files, baseline: baseline ?? unionMemberFloor(sdkUnionMembers) });
+const scanUnionMembers = (root, words = ["zorb", "quill", "zorbnet"]) =>
+  gateFn("scanSdkUnionMemberNames")(root, words, { packages: [FIXTURE_SDK] });
+const checkUnionMembers = (root, env = {}) => gateFn("checkSdkUnionMembers")(root, { env, packages: [FIXTURE_SDK] });
+
+describe("sdk-union-member-with-extension-word stage 5 — the members of a union's direct object literal operands are read (cinatra#4875)", () => {
+  it("property and method signatures of each literal operand are read, keyed by the exported name and the member; a name in two operands is one finding", () => {
+    const root = unionMemberTree({
+      files: {
+        "src/index.ts": `export * from "./shapes";\nexport type { Inner as Renamed } from "./inner";\n`,
+        "src/shapes.ts": [
+          "export type Result = { ok: true; zorbId: string; sendQuill(): void } | { ok: false; zorbId?: string; zorbNetHost: string };",
+          "export type Leading<T> =\n  | { quillValue: T }\n  | { neutral: number };",
+          "",
+        ].join("\n"),
+        "src/inner.ts": `export type Inner = { quillField: string } | null;\n`,
+      },
+    });
+    expect(scanUnionMembers(root)).toEqual({
+      "@example-org/sdk-a :: Leading.quillValue": ["quill"],
+      "@example-org/sdk-a :: Renamed.quillField": ["quill"],
+      "@example-org/sdk-a :: Result.sendQuill": ["quill"],
+      "@example-org/sdk-a :: Result.zorbId": ["zorb"],
+      "@example-org/sdk-a :: Result.zorbNetHost": ["zorb", "zorbnet"],
+    });
+  });
+
+  it("a neutral member, a word inside a longer word and the alias's own name are not findings", () => {
+    const root = unionMemberTree({
+      files: { "src/index.ts": `export type ZorbResult = { id: string; zorbaDance: string } | { unzorbed(): void };\n` },
+    });
+    expect(scanUnionMembers(root)).toEqual({});
+  });
+
+  it("a string literal name is read by its text; a computed name of a string literal type by its value; an index signature is skipped", () => {
+    const root = unionMemberTree({
+      files: {
+        "src/index.ts": [
+          `export const ZORB_SEND = "zorb-send";`,
+          `export type Map = { "quill-id": string } | { [ZORB_SEND]: number; [key: string]: unknown };`,
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanUnionMembers(root)).toEqual({
+      "@example-org/sdk-a :: Map.quill-id": ["quill"],
+      "@example-org/sdk-a :: Map.zorb-send": ["zorb"],
+    });
+  });
+
+  it("operands that are not object literals are not read and are no error (Next stage)", () => {
+    const root = unionMemberTree({
+      files: {
+        "src/index.ts": [
+          "type Hidden = { zorbHidden: string; (): void };",
+          "export type Mixed = { zorbA: string } | Hidden | string | null | 'quillLiteral' | Partial<{ zorbB: string }> | { [K in 'zorbC']: string } | (() => { zorbD: string }) | { zorbE: string }[] | [{ zorbF: string }];",
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanUnionMembers(root)).toEqual({ "@example-org/sdk-a :: Mixed.zorbA": ["zorb"] });
+  });
+
+  it("a parenthesized or nested operand and a literal nested in a member's type are not read, even with a refused form inside (Next stage)", () => {
+    const root = unionMemberTree({
+      files: {
+        "src/index.ts": [
+          "export type Paren = ({ zorbP: string; (): void }) | { plain: string };",
+          "export type NestedAnd = ({ a: string } & { quillQ: string }) | { b: string };",
+          "export type NestedMember = { plain: { zorbDeep: string; (): void } } | { other: string };",
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanUnionMembers(root)).toEqual({});
+  });
+
+  it("a directly literal alias stays stage 4's only, and an intersection alias is not read by stage 5", () => {
+    const root = unionMemberTree({
+      files: {
+        "src/index.ts": [
+          "export type Alias = { zorbAlias: string };",
+          "export type And = { zorbAnd: string } & { quillAnd: string };",
+          "export type Or = { zorbOr: string } | { id: string };",
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanUnionMembers(root, ["zorb", "quill"])).toEqual({ "@example-org/sdk-a :: Or.zorbOr": ["zorb"] });
+    expect(scanTypeMembers(root, ["zorb", "quill"])).toEqual({ "@example-org/sdk-a :: Alias.zorbAlias": ["zorb"] });
+  });
+
+  it("a new member named with a pack word fails under its own class and section; a recorded one passes; stale and unreasoned entries fail", () => {
+    expect(gateFn("checkSdkUnionMembers")).toBeTypeOf("function");
+    expect(gate.SDK_UNION_MEMBER_CLASS).toBe("sdk-union-member-with-extension-word");
+    const files = { "src/index.ts": `export type Result = { zorbId: string } | { ok: false };\n` };
+    const fresh = checkUnionMembers(unionMemberTree({ files }));
+    expect(fresh.ok).toBe(false);
+    expect(fresh.lines.join("\n")).toContain("sdk-union-member-with-extension-word");
+    expect(fresh.lines.join("\n")).toContain("+ @example-org/sdk-a :: Result.zorbId (zorb)");
+
+    // Recorded in stage 4's or stage 3's section is not recorded for this class.
+    for (const other of ["sdkTypeMembers", "sdkMembers"]) {
+      const wrongSection = checkUnionMembers(
+        unionMemberTree({ files, baseline: { ...unionMemberFloor({}), [other]: { "@example-org/sdk-a :: Result.zorbId :: zorb": UNION_MEMBER_REASON } } }),
+      );
+      expect(wrongSection.ok).toBe(false);
+    }
+
+    const good = checkUnionMembers(unionMemberTree({ files, sdkUnionMembers: { "@example-org/sdk-a :: Result.zorbId :: zorb": UNION_MEMBER_REASON } }));
+    expect(good.lines).toEqual([]);
+    expect(good.ok).toBe(true);
+
+    const stale = checkUnionMembers(
+      unionMemberTree({
+        files,
+        sdkUnionMembers: {
+          "@example-org/sdk-a :: Result.zorbId :: zorb": UNION_MEMBER_REASON,
+          "@example-org/sdk-a :: Result.quillGone :: quill": UNION_MEMBER_REASON,
+        },
+      }),
+    );
+    expect(stale.ok).toBe(false);
+    expect(stale.lines.join("\n")).toContain('stale "sdkUnionMembers"');
+    expect(stale.lines.join("\n")).toContain("- @example-org/sdk-a :: Result.quillGone :: quill");
+
+    const bare = checkUnionMembers(unionMemberTree({ files, sdkUnionMembers: { "@example-org/sdk-a :: Result.zorbId :: zorb": "ok" } }));
+    expect(bare.ok).toBe(false);
+    expect(bare.lines.join("\n")).toContain("! @example-org/sdk-a :: Result.zorbId :: zorb");
+  });
+});
+
+describe("sdk-union-member-with-extension-word stage 5 — a member form the rule does not read inside an operand literal fails as a scanner error (cinatra#4875)", () => {
+  for (const [title, source, member] of [
+    ["a call signature", "export type W = { (a: string): void } | { ok: true };", "CallSignature"],
+    ["a get accessor signature", "export type W = { ok: true } | { get zorbValue(): string };", "zorbValue"],
+    ["a numeric member name", "export type W = { 42: string } | null;", "42"],
+    ["a computed name of no string literal type", "declare const k: string;\nexport type W = { [k]: string } | string;", "[k]"],
+  ]) {
+    it(`${title} is "member form not read yet", naming the export and the member`, () => {
+      const root = unionMemberTree({ files: { "src/index.ts": `${source}\n` } });
+      expect(() => scanUnionMembers(root)).toThrow(`member form not read yet: @example-org/sdk-a :: W (${member})`);
+    });
+  }
+});
+
+describe("sdk-union-member-with-extension-word stage 5 — the record only shrinks against the base (cinatra#4875)", () => {
+  const files = { "src/index.ts": `export type Result = { zorbId: string } | { ok: false };\n` };
+  const recorded = unionMemberFloor({ "@example-org/sdk-a :: Result.zorbId :: zorb": UNION_MEMBER_REASON });
+  const baseWithout = { occurrences: {}, sdkNames: {}, sdkSubpaths: {}, sdkMembers: {}, sdkTypeMembers: {} };
+  const committed = (baseline) => {
+    const root = unionMemberTree({ files, baseline });
+    git(root, "init", "-q", "-b", "main");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base");
+    return root;
+  };
+
+  it("a member added to the record in the same change is refused against the base", () => {
+    const root = committed(unionMemberFloor({}));
+    writeSubpathFloor(root, recorded);
+    const r = checkUnionMembers(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toContain("+ @example-org/sdk-a :: Result.zorbId :: zorb");
+  });
+
+  it("the section is never removed: a head without the sdkUnionMembers property fails", () => {
+    const root = committed(unionMemberFloor({}));
+    writeSubpathFloor(root, baseWithout);
+    const r = checkUnionMembers(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toContain('the "sdkUnionMembers" section is removed');
+  });
+
+  it("a base without the sdkUnionMembers property is the one-time seed; a recorded entry may then be removed (shrink)", () => {
+    const root = committed(baseWithout);
+    writeSubpathFloor(root, recorded);
+    const seeded = checkUnionMembers(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(seeded.lines).toEqual([]);
+    expect(seeded.ok).toBe(true);
+
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "seed");
+    writeFileSync(join(root, FIXTURE_SDK, "src/index.ts"), `export type Result = { id: string } | { ok: false };\n`);
+    writeSubpathFloor(root, unionMemberFloor({}));
+    const shrunk = checkUnionMembers(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(shrunk.lines).toEqual([]);
+    expect(shrunk.ok).toBe(true);
+  });
+});
+
+describe("sdk-union-member-with-extension-word stage 5 — the real tree (cinatra#4875)", () => {
+  it("passes on the real SDK with the record committed (seeded empty) and reads the real union aliases", () => {
+    const result = gateFn("checkSdkUnionMembers")(REPO_ROOT_4875, { env: {} });
+    expect(result.lines).toEqual([]);
+    expect(result.ok).toBe(true);
+    // The scan reaches the real union aliases: with a probe word list it reads their members.
+    expect(Object.keys(gateFn("scanSdkUnionMemberNames")(REPO_ROOT_4875, ["ok"]))).toEqual(
+      expect.arrayContaining(["@cinatra-ai/sdk-ui/permissions-panel :: PermissionsPanelResult.ok"]),
+    );
+  });
+});
