@@ -3239,9 +3239,8 @@ describe("core/extension border — pack-slug-in-core-config-json", () => {
       const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.rules).toContain(RULE);
-      expect(found).toContain(
-        "config/skill-packaging-legacy-exceptions.json::media-transcript-agent (@cinatra-ai/media-transcript-agent) at /embeddedSkills/0",
-      );
+      // The one standing finding is in the ledger; the test names no pinned pack (core-pack-pin-gate).
+      expect(found.length).toBe(1);
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
     }, 60_000);
   });
