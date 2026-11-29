@@ -325,8 +325,13 @@ export async function importAgentTemplateCore(
 
   let compiled;
   try {
-    const installPackageName = siblingPkgName ??
-      `@cinatra-ai/${slug.endsWith("-agent") ? slug : `${slug}-agent`}`;
+    // cinatra#5061: the archive's own `package.json` name, scope included, is
+    // the one identity. An archive that declares no name gets NO invented
+    // scope: the compile and the install-findings scan are keyed by the
+    // scope-less staging slug, which names no real package (so it matches no
+    // per-package entry), and the row itself carries no package name
+    // (`effectivePackageName` below stays null).
+    const installPackageName = siblingPkgName ?? slug;
     // cinatra#4897: the one source of the install. The archive's
     // `cinatra/oas.json` is staged above, so the bytes are read from the staged
     // file, handed to the compile, and scanned: what is compiled, materialized
