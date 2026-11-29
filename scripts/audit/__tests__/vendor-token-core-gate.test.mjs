@@ -2107,3 +2107,271 @@ describe("sdk-nested-member-with-extension-word stage 7 — the real tree (cinat
     );
   });
 });
+
+// ---------------------------------------------------------------------------
+// Stage 8 (cinatra#4875): the member names of the object type literal that is
+// the element of an array written directly as the type of a member that stage
+// 3 or stage 4 reads (`{ ... }[]`, `readonly { ... }[]`, `Array<{ ... }>`,
+// `ReadonlyArray<{ ... }>`).
+// ---------------------------------------------------------------------------
+
+const ARRAY_ELEMENT_REASON = "A fixture array element member recorded with a reason for the test of this stage.";
+const arrayElementFloor = (sdkArrayElementMembers) => ({
+  ...nestedMemberFloor({}),
+  sdkArrayElementMembers,
+});
+const arrayElementTree = ({ files, sdkArrayElementMembers = {}, baseline }) =>
+  makeSdkTree({ exportsMap: { ".": "./src/index.ts" }, files, baseline: baseline ?? arrayElementFloor(sdkArrayElementMembers) });
+const scanArrayElements = (root, words = ["zorb", "quill", "zorbnet"]) =>
+  gateFn("scanSdkArrayElementMemberNames")(root, words, { packages: [FIXTURE_SDK] });
+const checkArrayElements = (root, env = {}) => gateFn("checkSdkArrayElementMembers")(root, { env, packages: [FIXTURE_SDK] });
+
+describe("sdk-array-element-member-with-extension-word stage 8 — the members of an array's element literal written directly as a member's type are read (cinatra#4875)", () => {
+  it("each accepted array form under an interface property, a class property and a type-alias property is read, keyed by the export, the member and the inner member", () => {
+    const root = arrayElementTree({
+      files: {
+        "src/index.ts": `export * from "./shapes";\nexport type { Inner as Renamed } from "./inner";\n`,
+        "src/shapes.ts": [
+          "export interface Lists {",
+          "  plain: string;",
+          "  items: { zorbKey: string; sendQuill(): void }[];",
+          "  rows?: Array<{ zorbNetHost: string }>;",
+          "  readonly frozen: ReadonlyArray<{ quillMode: string }>;",
+          "  fixed: readonly { zorbFixed: string }[];",
+          "}",
+          "export class Holder { entries: { quillEntry: string }[] = []; }",
+          "export type Alias = { id: string; settings: Array<{ zorbId: number }>; 'quoted-key': { quillValue: string }[]; ro: readonly { quillRo: string }[]; list: ReadonlyArray<{ zorbList: string }> };",
+          "",
+        ].join("\n"),
+        "src/inner.ts": "export interface Inner { inner: Array<{ quillField: string }> }\n",
+      },
+    });
+    expect(scanArrayElements(root)).toEqual({
+      "@example-org/sdk-a :: Alias.list[].zorbList": ["zorb"],
+      "@example-org/sdk-a :: Alias.quoted-key[].quillValue": ["quill"],
+      "@example-org/sdk-a :: Alias.ro[].quillRo": ["quill"],
+      "@example-org/sdk-a :: Alias.settings[].zorbId": ["zorb"],
+      "@example-org/sdk-a :: Holder.entries[].quillEntry": ["quill"],
+      "@example-org/sdk-a :: Lists.fixed[].zorbFixed": ["zorb"],
+      "@example-org/sdk-a :: Lists.frozen[].quillMode": ["quill"],
+      "@example-org/sdk-a :: Lists.items[].sendQuill": ["quill"],
+      "@example-org/sdk-a :: Lists.items[].zorbKey": ["zorb"],
+      "@example-org/sdk-a :: Lists.rows[].zorbNetHost": ["zorb", "zorbnet"],
+      "@example-org/sdk-a :: Renamed.inner[].quillField": ["quill"],
+    });
+  });
+
+  it("a neutral inner name, a word inside a longer word, and the outer member's and the export's own names are not findings", () => {
+    const root = arrayElementTree({
+      files: {
+        "src/index.ts": [
+          "export interface ZorbLists { zorbItems: { id: string; zorbaDance: string; unzorbed(): void }[] }",
+          "export type QuillAlias = { quillRows: Array<{ name: string }> };",
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanArrayElements(root)).toEqual({});
+  });
+
+  it("an inner string literal name is read by its text, a computed name of a string literal type by its value; an inner index signature is skipped", () => {
+    const root = arrayElementTree({
+      files: {
+        "src/index.ts": [
+          `export const ZORB_SEND = "zorb-send";`,
+          `export interface Caps { caps: Array<{ "quill-id": string; [ZORB_SEND]: number; [key: string]: unknown }> }`,
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanArrayElements(root)).toEqual({
+      "@example-org/sdk-a :: Caps.caps[].quill-id": ["quill"],
+      "@example-org/sdk-a :: Caps.caps[].zorb-send": ["zorb"],
+    });
+  });
+
+  it("unions, nested arrays, tuples, parenthesized elements, other generics, qualified or aliased Array names, method literals and literals inside the element are not read and are no error (Next stage)", () => {
+    const root = arrayElementTree({
+      files: {
+        "src/index.ts": [
+          "type List<T> = T[];",
+          "export interface Away {",
+          "  maybe: { zorbA: string; (): void }[] | null;",
+          "  either: Array<{ zorbB: string; (): void }> | undefined;",
+          "  nested: { zorbC: string; (): void }[][];",
+          "  nestedGeneric: Array<Array<{ zorbD: string; (): void }>>;",
+          "  tuple: [{ zorbE: string; (): void }];",
+          "  paren: ({ zorbF: string; (): void })[];",
+          "  promised: Promise<{ zorbG: string; (): void }>;",
+          "  wrapped: Readonly<{ zorbH: string; (): void }>;",
+          "  set: Set<{ zorbI: string; (): void }>;",
+          "  qualified: globalThis.Array<{ zorbJ: string; (): void }>;",
+          "  aliased: List<{ zorbK: string; (): void }>;",
+          "  get(): { zorbL: string; (): void }[];",
+          "  put(arg: Array<{ zorbM: string; (): void }>): void;",
+          "  deep: { rows: { zorbN: string; (): void }[]; meta: { quillN: string; (): void } }[];",
+          "}",
+          "export type AwayAlias = { maybe: Array<{ quillO: string; (): void }> | null; deep: Array<{ level: Array<{ zorbP: string; (): void }> }> };",
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanArrayElements(root)).toEqual({});
+  });
+
+  it("array members inside union and intersection operand literals (stages 5 and 6) are not a source, even with a refused form inside (Next stage)", () => {
+    const root = arrayElementTree({
+      files: {
+        "src/index.ts": [
+          "type Base = { id: string };",
+          "export type U = { items: { zorbU: string; (): void }[] } | null;",
+          "export type I = Base & { items: Array<{ quillI: string; (): void }> };",
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanArrayElements(root)).toEqual({});
+  });
+
+  it("a literal written directly as the member's type stays stage 7's only and is not read twice; stage 7 does not read the array element", () => {
+    const root = arrayElementTree({
+      files: {
+        "src/index.ts": [
+          "export interface A { options: { zorbA: string }; items: { zorbItem: string }[] }",
+          "export type B = { meta: { zorbB: string }; rows: Array<{ zorbRow: string }> };",
+          "",
+        ].join("\n"),
+      },
+    });
+    expect(scanNestedMembers(root)).toEqual({
+      "@example-org/sdk-a :: A.options.zorbA": ["zorb"],
+      "@example-org/sdk-a :: B.meta.zorbB": ["zorb"],
+    });
+    expect(scanArrayElements(root)).toEqual({
+      "@example-org/sdk-a :: A.items[].zorbItem": ["zorb"],
+      "@example-org/sdk-a :: B.rows[].zorbRow": ["zorb"],
+    });
+    expect(scanMembers(root)).toEqual({});
+    expect(scanTypeMembers(root)).toEqual({});
+  });
+
+  it("a new element member named with a pack word fails under its own class and section; a recorded one passes; stale and unreasoned entries fail", () => {
+    expect(gate.SDK_ARRAY_ELEMENT_MEMBER_CLASS).toBe("sdk-array-element-member-with-extension-word");
+    const files = { "src/index.ts": "export interface A { items: { zorbKey: string }[] }\n" };
+    const fresh = checkArrayElements(arrayElementTree({ files }));
+    expect(fresh.ok).toBe(false);
+    expect(fresh.lines.join("\n")).toContain("sdk-array-element-member-with-extension-word");
+    expect(fresh.lines.join("\n")).toContain("+ @example-org/sdk-a :: A.items[].zorbKey (zorb)");
+
+    // Recorded in the section of an earlier stage is not recorded for this class.
+    for (const other of ["sdkNestedMembers", "sdkIntersectionMembers", "sdkUnionMembers", "sdkTypeMembers", "sdkMembers"]) {
+      const wrongSection = checkArrayElements(
+        arrayElementTree({
+          files,
+          baseline: { ...arrayElementFloor({}), [other]: { "@example-org/sdk-a :: A.items[].zorbKey :: zorb": ARRAY_ELEMENT_REASON } },
+        }),
+      );
+      expect(wrongSection.ok).toBe(false);
+    }
+
+    const good = checkArrayElements(
+      arrayElementTree({ files, sdkArrayElementMembers: { "@example-org/sdk-a :: A.items[].zorbKey :: zorb": ARRAY_ELEMENT_REASON } }),
+    );
+    expect(good.lines).toEqual([]);
+    expect(good.ok).toBe(true);
+
+    const stale = checkArrayElements(
+      arrayElementTree({
+        files,
+        sdkArrayElementMembers: {
+          "@example-org/sdk-a :: A.items[].zorbKey :: zorb": ARRAY_ELEMENT_REASON,
+          "@example-org/sdk-a :: A.items[].quillGone :: quill": ARRAY_ELEMENT_REASON,
+        },
+      }),
+    );
+    expect(stale.ok).toBe(false);
+    expect(stale.lines.join("\n")).toContain('stale "sdkArrayElementMembers"');
+    expect(stale.lines.join("\n")).toContain("- @example-org/sdk-a :: A.items[].quillGone :: quill");
+
+    const bare = checkArrayElements(
+      arrayElementTree({ files, sdkArrayElementMembers: { "@example-org/sdk-a :: A.items[].zorbKey :: zorb": "ok" } }),
+    );
+    expect(bare.ok).toBe(false);
+    expect(bare.lines.join("\n")).toContain("! @example-org/sdk-a :: A.items[].zorbKey :: zorb");
+  });
+});
+
+describe("sdk-array-element-member-with-extension-word stage 8 — an element member form the rule does not read fails as a scanner error (cinatra#4875)", () => {
+  for (const [title, source, member] of [
+    ["a call signature", "export interface W { opts: { (a: string): void }[] }", "CallSignature"],
+    ["a get accessor signature", "export type W = { opts: Array<{ get zorbValue(): string }> };", "zorbValue"],
+    ["a numeric member name", "export interface W { opts: readonly { 42: string }[] }", "42"],
+    ["a computed name of no string literal type", "declare const k: string;\nexport interface W { opts: ReadonlyArray<{ [k]: string }> }", "[k]"],
+    ["a computed name of a unique symbol type", "declare const b: unique symbol;\nexport type W = { opts: { readonly [b]: true }[] };", "[b]"],
+  ]) {
+    it(`${title} is "member form not read yet", naming the export, the member and the inner member`, () => {
+      const root = arrayElementTree({ files: { "src/index.ts": `${source}\n` } });
+      expect(() => scanArrayElements(root)).toThrow(`member form not read yet: @example-org/sdk-a :: W.opts[] (${member})`);
+    });
+  }
+});
+
+describe("sdk-array-element-member-with-extension-word stage 8 — the record only shrinks against the base (cinatra#4875)", () => {
+  const files = { "src/index.ts": "export interface A { items: Array<{ zorbKey: string }> }\n" };
+  const recorded = arrayElementFloor({ "@example-org/sdk-a :: A.items[].zorbKey :: zorb": ARRAY_ELEMENT_REASON });
+  const baseWithout = nestedMemberFloor({});
+  const committed = (baseline) => {
+    const root = arrayElementTree({ files, baseline });
+    git(root, "init", "-q", "-b", "main");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base");
+    return root;
+  };
+
+  it("an element member added to the record in the same change is refused against the base", () => {
+    const root = committed(arrayElementFloor({}));
+    writeSubpathFloor(root, recorded);
+    const r = checkArrayElements(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toContain("+ @example-org/sdk-a :: A.items[].zorbKey :: zorb");
+  });
+
+  it("the section is never removed: a head without the sdkArrayElementMembers property fails", () => {
+    const root = committed(arrayElementFloor({}));
+    writeSubpathFloor(root, baseWithout);
+    const r = checkArrayElements(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toContain('the "sdkArrayElementMembers" section is removed');
+  });
+
+  it("a base without the sdkArrayElementMembers property is the one-time seed; a recorded entry may then be removed (shrink)", () => {
+    const root = committed(baseWithout);
+    writeSubpathFloor(root, recorded);
+    const seeded = checkArrayElements(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(seeded.lines).toEqual([]);
+    expect(seeded.ok).toBe(true);
+
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "seed");
+    writeFileSync(join(root, FIXTURE_SDK, "src/index.ts"), "export interface A { items: Array<{ id: string }> }\n");
+    writeSubpathFloor(root, arrayElementFloor({}));
+    const shrunk = checkArrayElements(root, { VENDOR_TOKEN_BASE: "HEAD" });
+    expect(shrunk.lines).toEqual([]);
+    expect(shrunk.ok).toBe(true);
+  });
+});
+
+describe("sdk-array-element-member-with-extension-word stage 8 — the real tree (cinatra#4875)", () => {
+  it("passes on the real SDK with the record committed (seeded empty) and reads element literals of both array forms", () => {
+    const result = gateFn("checkSdkArrayElementMembers")(REPO_ROOT_4875, { env: {} });
+    expect(result.lines).toEqual([]);
+    expect(result.ok).toBe(true);
+    // The scan reaches the real element literals: with probe words it reads their members.
+    expect(Object.keys(gateFn("scanSdkArrayElementMemberNames")(REPO_ROOT_4875, ["label", "name"]))).toEqual(
+      expect.arrayContaining([
+        "@cinatra-ai/sdk-extensions :: LlmProviderSurface.serviceTierOptions[].label",
+        "@cinatra-ai/sdk-ui/access/scope :: FlatAccessAvailableScopes.teams[].name",
+      ]),
+    );
+  });
+});
