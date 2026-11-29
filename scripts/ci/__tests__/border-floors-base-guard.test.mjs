@@ -30,7 +30,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { PRODUCT_ROOTS } from "../core-extension-border-gate.mjs";
+import { CONFIG_JSON_DIR, PRODUCT_ROOTS, configJsonFiles, rootJsonFiles } from "../core-extension-border-gate.mjs";
 import { makeFloorRepo } from "../../audit/__tests__/floor-base-fixture.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -235,6 +235,22 @@ describe("gates-pnpm — the border floors are compared with the base branch", (
     for (const root of roots) {
       expect(filter, `the filter must name ${root}/**`).toContain(`- '${root}/**'`);
     }
+  });
+
+  it("names the JSON the border gate reads outside those roots in the path filter (#4531, stages 5 and 6)", () => {
+    const changes = JOBS.get("changes") ?? "";
+    const filter = changes.slice(changes.indexOf("pnpm_suites:"));
+    // Stage 5 reads every root JSON file of the directory listing (a new one by default):
+    // each is one path segment ending .json, which '*.json' matches (the filter matches dot files).
+    expect(filter, "the filter must name *.json").toContain(`- '*.json'`);
+    const rootFiles = rootJsonFiles(REPO_ROOT);
+    expect(rootFiles.length).toBeGreaterThan(0);
+    for (const file of rootFiles) expect(file).toMatch(/^[^/]+\.json$/);
+    // Stage 6 reads every JSON file under CONFIG_JSON_DIR, at any depth (a new one by default).
+    expect(filter, `the filter must name ${CONFIG_JSON_DIR}/**/*.json`).toContain(`- '${CONFIG_JSON_DIR}/**/*.json'`);
+    const configFiles = configJsonFiles(REPO_ROOT);
+    expect(configFiles.length).toBeGreaterThan(0);
+    for (const file of configFiles) expect(file.startsWith(`${CONFIG_JSON_DIR}/`) && file.endsWith(".json")).toBe(true);
   });
 
   it("adds no job to the workflow", () => {

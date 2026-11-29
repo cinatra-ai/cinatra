@@ -49,7 +49,22 @@
 // comments other than a tsconfig/jsconfig. Stated limits: a symlinked root file, a `.jsonc` or
 // `.json5` file, and deliberate evasion (a leaf joined to other characters, a slug built from
 // pieces, a pack named inside an excluded pointer or an excluded file) are not read. Next stage:
-// JSON in other root directories (config/, scripts/, .github/ and the rest).
+// JSON in other root directories (config/ is read by stage 6 below; scripts/, .github/ and the rest).
+//
+// CONFIG JSON (cinatra#4531, stage 6, rule `pack-slug-in-core-config-json`): core's own `.json` files
+// under the root directory config/, at any depth, read with the same reading (scanPackLeafJson,
+// unchanged), the same name filter (isProductJsonFile) and the same directory walk (walkProductFiles,
+// so SKIP_DIRS holds there too). The set read is the walk at run time minus the exact repo-relative
+// paths in CONFIG_JSON_EXCLUDED_FILES, so a new JSON file under config/ is read by default, and so is a
+// file of an excluded file's base name in another directory. Not read, by exact path:
+// config/build-config.manifest.json, the hand-kept input of scripts/config/generate-build-config.mjs:
+// its lists name packs for the generator (crossing (2)) and its comment and annotation fields may name
+// packs; reading it is a next stage. A config/ file that does not parse is a finding ("form not read
+// yet"). Stated limits: a symlinked file or directory, a `.jsonc` or `.json5` file, and deliberate
+// evasion (a leaf joined to other characters, a slug built from pieces, a pack named inside the excluded
+// file) are not read. Next stage: config/build-config.manifest.json (its non-generator, non-comment
+// positions), and JSON in the other root directories that hold tracked `.json` files today: scripts/
+// (145), migrations/ (86), tests/ (41), public/ (15), .github/ (7), docker/ (7).
 //
 // CAPABILITY ID ARGUMENTS (cinatra#4873, stage 4, rule `registry-word-in-core-capability-argument`):
 // the first argument of every call of `registerCapabilityProvider` or `resolveCapabilityProviders`
@@ -984,6 +999,32 @@ export function rootJsonFiles(repoRoot) {
   return readdirSync(repoRoot, { withFileTypes: true })
     .filter((e) => e.isFile() && isProductJsonFile(e.name) && !ROOT_JSON_EXCLUDED_FILES.has(e.name))
     .map((e) => e.name)
+    .sort();
+}
+
+/** `pack-slug-in-core-config-json` (cinatra#4531, stage 6): the same reading over core's own `.json`
+ *  files under the root directory config/, at any depth. Its own rule id, so the base guard seeds it
+ *  once and the entries of stages 1 to 5 stay shrink-only. */
+export const PACK_LEAF_CONFIG_JSON_RULE = "pack-slug-in-core-config-json";
+
+/** The root directory stage 6 walks. */
+export const CONFIG_JSON_DIR = "config";
+
+/** config/ files stage 6 does not read, by EXACT repo-relative path (no pattern, so no other file
+ *  shelters here; the same base name in another directory is read). */
+export const CONFIG_JSON_EXCLUDED_FILES = new Map([
+  [
+    "config/build-config.manifest.json",
+    "the hand-kept input of scripts/config/generate-build-config.mjs: its lists name packs for the generator (crossing (2)) and its comment and annotation fields may name packs; reading it is a next stage",
+  ],
+]);
+
+/** The config/ JSON files stage 6 reads (repo-relative, sorted): the directory walk at run time
+ *  (walkProductFiles with isProductJsonFile), minus CONFIG_JSON_EXCLUDED_FILES. A new one is read by default. */
+export function configJsonFiles(repoRoot) {
+  return walkProductFiles(join(repoRoot, CONFIG_JSON_DIR), [], repoRoot, isProductJsonFile)
+    .map((abs) => relative(repoRoot, abs).split(sep).join("/"))
+    .filter((file) => !CONFIG_JSON_EXCLUDED_FILES.has(file))
     .sort();
 }
 
@@ -1927,6 +1968,7 @@ export const KNOWN_RULES = new Set([
   "pack-slug-in-core-regex",
   "pack-slug-in-core-json",
   "pack-slug-in-core-root-json",
+  "pack-slug-in-core-config-json",
   "single-package-declaration-reader",
   "registry-word-in-core",
   "registry-word-in-core-capability-id",
@@ -2209,6 +2251,17 @@ export function scanRepository({
         packs,
         rule: PACK_LEAF_ROOT_JSON_RULE,
         excludedPointers: ROOT_JSON_EXCLUDED_POINTERS.get(file) ?? [],
+      }),
+    );
+  }
+  // cinatra#4531, stage 6: core's own JSON files under config/, minus the exact excluded paths.
+  for (const file of configJsonFiles(repoRoot)) {
+    findings.push(
+      ...scanPackLeafJson({
+        file,
+        text: readFileSync(join(repoRoot, file), "utf8"),
+        packs,
+        rule: PACK_LEAF_CONFIG_JSON_RULE,
       }),
     );
   }
