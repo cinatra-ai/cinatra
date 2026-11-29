@@ -22,7 +22,7 @@ import "server-only";
 // NEVER a trust factor. Without a trusted record the loader FAILS CLOSED — the
 // in-store sidecar is informational, never the root of trust. the runtime loader
 // ships the seam with a deny-all default; the installer flow injects the DB-backed
-// resolver. Untrusted isolation (subprocess/container) is untrusted isolation.
+// resolver. There is no sandbox: admitted code runs in the application process.
 
 import { pathToFileURL } from "node:url";
 import { realpath } from "node:fs/promises";
