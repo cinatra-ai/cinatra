@@ -14,6 +14,7 @@
     "pack-table-literal",
     "pack-type-id-in-core",
     "registry-word-in-core",
+    "registry-word-in-core-capability-argument",
     "registry-word-in-core-capability-id",
     "single-package-declaration-reader",
     "skill-legacy-exception",
@@ -1088,6 +1089,16 @@
       "rule": "registry-word-in-core",
       "key": "src/lib/background-jobs-names.ts::twenty-pointer-repair (twenty)",
       "reason": "standing host job named for one CRM connector's vendor (the pointer repair after a CRM write); stays until it is renamed to a generic pointer repair (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-argument",
+      "key": "src/lib/email-send-providers.ts::@cinatra-ai/host:email-routing (email)",
+      "reason": "standing host lookup of the email routing service, written as a literal id at the call instead of through the const object; stays until the routing service gets a generic id or moves to the pack that owns the domain (cinatra#4873)"
+    },
+    {
+      "rule": "registry-word-in-core-capability-argument",
+      "key": "src/lib/register-blog-providers.ts::blog-connector (blog)",
+      "reason": "standing host capability id under which the blog connector slot registers each site connector; stays until the slot gets a generic id or moves to the pack that owns the domain (cinatra#4873)"
     },
     {
       "rule": "registry-word-in-core-capability-id",

@@ -295,9 +295,32 @@ exported string const (`export const <NAME>_CAPABILITY = "…"` and `<NAME>_CAPA
 `crm-pointer-writer`, the id the issue names. A name suffix does not set these apart: the same
 suffix also names a constant that is not a registry id. Also not read: local consts in `src/` that
 repeat an id of the const object; ids passed as string-literal arguments to
-`registerCapabilityProvider` / `resolveCapabilityProviders` or `ctx.capabilities.registerProvider`;
+`registerCapabilityProvider` / `resolveCapabilityProviders` (stage 4 reads them, below) or
+`ctx.capabilities.registerProvider`;
 and the keys of the type `CapabilityContractMap`, which come from the constants through `typeof`.
 The stated limits of stage 2 apply to this name too.
+
+### `registry-word-in-core-capability-argument` (cinatra#4873, stage 4: capability id arguments)
+
+Stage 4 reads the capability ids written at the call of the host's capability registry. Its findings
+are recorded under a rule id of their own and seeded once in the pull request that adds the rule.
+
+It reads one position: the first argument of every call of `registerCapabilityProvider` or
+`resolveCapabilityProviders` (a bare name, or a property access that ends with one of these names,
+also an optional call) in the product files the gate walks, read with the TypeScript parser. A string
+literal or a no-substitution template (through `as`, `satisfies`, `!` and parentheses) is the id: it
+is a finding `<id> (<word>, <word>)` when one of its sub-tokens is a border word, with the tokenizer
+and the words of stage 2. A name or a property access is a reference: it writes no id at the call and
+is not judged by this rule. Every other form at that position (a template with a substitution, a
+concatenation, a call, a conditional, an element access, a spread, no argument) is a finding
+`form not read yet: <call>`. A declaration file and a fixture or test helper module are not read. A
+product tree with no call of either function fails the check.
+
+Not read in this stage (next stages, tracked in the issue): the per-id exported string consts that the
+references name (including `crm-pointer-writer`); `ctx.capabilities.registerProvider` and
+`resolveProviders` calls; the other arguments of the calls; primitive names; the loop job ids; and the
+SDK payload type. Stated limits: a registry function imported under another name, or called through
+an element access or a wrapper function, is not read.
 
 ## What the gate does not see
 
