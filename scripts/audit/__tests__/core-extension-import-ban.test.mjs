@@ -143,6 +143,58 @@ describe("core-extension-import-ban gate", () => {
     expect(edges["src/lib/feature.ts"]).toEqual(["@cinatra-ai/blog-skills"]);
   });
 
+  describe("reads core packages under packages/<name>/src (cinatra#4531)", () => {
+    const extNames = new Set(["@cinatra-ai/blog-skills"]);
+    function scanPackages(files) {
+      const root = mkdtempSync(join(tmpdir(), "core-ext-gate-pkgs-"));
+      const src = join(root, "src");
+      const packages = join(root, "packages");
+      mkdirSync(src, { recursive: true });
+      for (const [rel, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(packages, rel)), { recursive: true });
+        writeFileSync(join(packages, rel), text);
+      }
+      return scanCoreExtensionEdges(src, extNames, packages);
+    }
+
+    it.each([
+      ["static import", 'import { register } from "@cinatra-ai/blog-skills/register";\n'],
+      ["side-effect import", 'import "@cinatra-ai/blog-skills";\n'],
+      ["dynamic import", 'export const load = () => import("@cinatra-ai/blog-skills");\n'],
+      ["require", 'const x = require("@cinatra-ai/blog-skills");\n'],
+      ["re-export", 'export { register } from "@cinatra-ai/blog-skills";\n'],
+    ])("reports a %s of an extension package in a core package", (_form, code) => {
+      expect(scanPackages({ "chat/src/feature.ts": code })).toEqual({
+        "packages/chat/src/feature.ts": ["@cinatra-ai/blog-skills"],
+      });
+    });
+
+    // red-first-pin: does not report the same import under a test or fixture folder of a core package
+    it("does not report the same import under a test or fixture folder of a core package", () => {
+      const code = 'import { register } from "@cinatra-ai/blog-skills/register";\n';
+      expect(
+        scanPackages({
+          "chat/src/__tests__/a.ts": code,
+          "chat/src/tests/b.ts": code,
+          "chat/src/fixtures/c.ts": code,
+          "chat/src/__fixtures__/d.ts": code,
+          "chat/src/e.test.ts": code,
+          "chat/tests/f.ts": code, // outside src/
+        }),
+      ).toEqual({});
+    });
+
+    // red-first-pin: does not report a package that is not an extension, and ignores comments, in a core package
+    it("does not report a package that is not an extension, and ignores comments, in a core package", () => {
+      expect(
+        scanPackages({
+          "chat/src/ok.ts":
+            '// import "@cinatra-ai/blog-skills";\nimport { x } from "@cinatra-ai/sdk-ui";\n',
+        }),
+      ).toEqual({});
+    });
+  });
+
   it("the committed repo state passes the gate (baseline PINNED EMPTY)", () => {
     const res = runGate();
     expect(res.status, res.stdout + res.stderr).toBe(0);
