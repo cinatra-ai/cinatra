@@ -195,7 +195,8 @@
 // has no `sdkTypeMembers` property.
 // Next stage (not read by stage 4; such an alias passes untouched, it is no
 // error): an alias whose type is not directly an object type literal (a union,
-// an intersection, a mapped, conditional, indexed-access, function, array or
+// stage 5 below reads its direct literal operands; an intersection, a mapped,
+// conditional, indexed-access, function, array or
 // tuple type, a type reference with or without type arguments, a
 // parenthesized literal, a keyword type), object type literals nested inside a
 // member's type or inside another type, and the parameter names of an index
@@ -203,6 +204,37 @@
 // Stated limit: a change that wants to evade this stage can write the same
 // object type in one of the shapes above (for example `{ ... } & {}`); that is
 // deliberate evasion, not an ordinary change, and does not block.
+//
+// THE SDK'S UNION-ALIAS OBJECT MEMBER NAMES (cinatra#4875, stage 5, class
+// `sdk-union-member-with-extension-word`). The SDK writes many result and
+// outcome types as a union of object literals (`export type R = { ok: true;
+// value: X } | { ok: false; error: string }`); a pack spells their members.
+// On main this is the most frequent alias shape stage 4 does not read (25
+// exported aliases with an object literal operand, against 8 intersections).
+// For every top-level export stage 1 reads (same entries, same program, same
+// resolution), every TYPE ALIAS declaration of the symbol it resolves to is
+// read when its type node is, directly, a union type; a declaration under
+// node_modules is not. Of the union only its DIRECT operands that are object
+// type literals are read, each with stage 4's member reading unchanged
+// (typeLiteralMemberNames: the same member and name forms, the same "member
+// form not read yet" scanner error, exit 2). A member name found in several
+// operands is one finding. An alias that is directly an object type literal
+// is stage 4's and is not read here. Today's findings are recorded in the
+// baseline's own section `sdkUnionMembers` (`<specifier> :: <export>.<member>
+// :: <word>`, a reason each), with the same list logic as `sdkNames`
+// (checkRecordedSection): new fails, stale fails, no reason fails, shrink-only
+// against VENDOR_TOKEN_BASE, never removed, seeded once when the base baseline
+// has no `sdkUnionMembers` property.
+// Next stage (not read by stage 5; such an operand or alias passes untouched,
+// it is no error): union operands that are not object type literals (a type
+// reference, a keyword or literal type, a parenthesized literal, a nested
+// intersection such as `({ a: X } & B)`, a mapped, function, array or tuple
+// type), an alias whose type is an intersection with object literal operands
+// (8 on main), object type literals nested inside a member's type (23 aliases
+// on main), and a parenthesized alias type (0 on main).
+// Stated limit: a change that wants to evade this stage can wrap an operand in
+// parentheses or write it as a named type; that is deliberate evasion, not an
+// ordinary change, and does not block.
 //
 // Usage:
 //   node scripts/audit/vendor-token-core-gate.mjs                  # --check (default)
@@ -880,6 +912,45 @@ export function scanSdkTypeMemberNames(repoRoot = REPO_ROOT, words = [], { packa
   return sortKeys(found);
 }
 
+// ---------------------------------------------------------------------------
+// The SDK's union-alias object member names (cinatra#4875, stage 5) — see
+// THE SDK'S UNION-ALIAS OBJECT MEMBER NAMES above.
+// ---------------------------------------------------------------------------
+
+export const SDK_UNION_MEMBER_CLASS = "sdk-union-member-with-extension-word";
+
+/**
+ * The member names of the SDK's exported type aliases whose type is directly a
+ * union (`export type R = { ok: true; value: X } | { ok: false }`) that carry a
+ * border word, read from the union's DIRECT object type literal operands only:
+ * `{ "<entry specifier> :: <export>.<member>": [words] }`, the export by the
+ * name a pack imports. Same exports as stage 4 (walkSdkExports); a declaration
+ * in a file under node_modules is not read. Each literal operand is read by
+ * typeLiteralMemberNames unchanged; every other operand (a reference, a
+ * keyword, a parenthesized or nested type) is skipped, not refused. An alias
+ * that is directly a literal is stage 4's and is not read here.
+ */
+export function scanSdkUnionMemberNames(repoRoot = REPO_ROOT, words = [], { packages = SDK_PACKAGE_DIRS } = {}) {
+  const wordSet = new Set(words);
+  const found = {};
+  walkSdkExports(repoRoot, packages, ({ ts, checker, specifier, sym, target }) => {
+    for (const decl of target.declarations) {
+      if (!ts.isTypeAliasDeclaration(decl) || !ts.isUnionTypeNode(decl.type)) continue;
+      if (decl.getSourceFile().fileName.includes("/node_modules/")) continue;
+      for (const operand of decl.type.types) {
+        if (!ts.isTypeLiteralNode(operand)) continue;
+        for (const member of typeLiteralMemberNames(ts, checker, operand, specifier, sym.name)) {
+          const hits = nameWordHits(member, wordSet);
+          if (!hits.length) continue;
+          const key = `${specifier} :: ${sym.name}.${member}`;
+          found[key] = [...new Set([...(found[key] ?? []), ...hits])].sort();
+        }
+      }
+    }
+  });
+  return sortKeys(found);
+}
+
 /**
  * One recorded section (`sdkNames`, `sdkSubpaths`) of a baseline document. A
  * section is never removed: a document without the property throws "the
@@ -1094,6 +1165,28 @@ export function checkSdkTypeMembers(repoRoot = REPO_ROOT, { words, env = process
   });
 }
 
+/**
+ * Stage 5, class `sdk-union-member-with-extension-word`: the member names of
+ * the direct object literal operands of the exported union type aliases
+ * (scanSdkUnionMemberNames) against the `sdkUnionMembers` section
+ * (`<specifier> :: <export>.<member> :: <word>`), with the same list logic as
+ * `sdkNames` (checkRecordedSection). Throws SdkNamesError / BorderWordsError
+ * on a scanner error.
+ */
+export function checkSdkUnionMembers(repoRoot = REPO_ROOT, { words, env = process.env, packages = SDK_PACKAGE_DIRS } = {}) {
+  const found = scanSdkUnionMemberNames(repoRoot, allBorderWords(repoRoot, words), { packages });
+  return checkRecordedSection(repoRoot, {
+    section: "sdkUnionMembers",
+    className: SDK_UNION_MEMBER_CLASS,
+    found,
+    env,
+    what:
+      "a member of an object literal in an SDK union type alias a pack can import is named with a word an extension declares " +
+      "(name the member for what it does, or move the type into the extension that owns the word; cinatra#4875)",
+    gone: "the member is gone or no longer carries that border word",
+  });
+}
+
 function writeBaselineFile(occurrences) {
   const total = Object.values(occurrences).reduce((a, b) => a + b, 0);
   // The `sdkNames` and `sdkSubpaths` records (cinatra#4875) carry a reason per
@@ -1120,6 +1213,8 @@ function writeBaselineFile(occurrences) {
         ...(committed.sdkMembers !== undefined ? { sdkMembers: committed.sdkMembers } : {}),
         ...(committed.sdkTypeMembersNote !== undefined ? { sdkTypeMembersNote: committed.sdkTypeMembersNote } : {}),
         ...(committed.sdkTypeMembers !== undefined ? { sdkTypeMembers: committed.sdkTypeMembers } : {}),
+        ...(committed.sdkUnionMembersNote !== undefined ? { sdkUnionMembersNote: committed.sdkUnionMembersNote } : {}),
+        ...(committed.sdkUnionMembers !== undefined ? { sdkUnionMembers: committed.sdkUnionMembers } : {}),
       },
       null,
       2,
@@ -1319,7 +1414,15 @@ function main() {
     console.error(`[vendor-token-core-gate] scanner error (${SDK_TYPE_MEMBER_CLASS}): ${why}`);
     process.exit(2);
   }
-  const sdkChecks = [sdk, subpaths, members, typeMembers];
+  let unionMembers;
+  try {
+    unionMembers = checkSdkUnionMembers(REPO_ROOT, { words: all });
+  } catch (err) {
+    const why = err instanceof SdkNamesError ? err.message : err?.stack ?? String(err);
+    console.error(`[vendor-token-core-gate] scanner error (${SDK_UNION_MEMBER_CLASS}): ${why}`);
+    process.exit(2);
+  }
+  const sdkChecks = [sdk, subpaths, members, typeMembers, unionMembers];
   if (sdkChecks.some((c) => !c.ok)) {
     sdkChecks.flatMap((c) => c.lines).forEach((l) => console.error(l));
     process.exit(1);
@@ -1328,8 +1431,9 @@ function main() {
   console.log(
     `[vendor-token-core-gate] OK — ${Object.keys(sdk.found).length} recorded ${SDK_NAME_CLASS} name(s), ` +
       `${Object.keys(subpaths.found).length} recorded subpath name(s), ` +
-      `${Object.keys(members.found).length} recorded ${SDK_MEMBER_CLASS} name(s) and ` +
-      `${Object.keys(typeMembers.found).length} recorded ${SDK_TYPE_MEMBER_CLASS} name(s) in ${SDK_PACKAGE_DIRS.join(", ")}; 0 new.`,
+      `${Object.keys(members.found).length} recorded ${SDK_MEMBER_CLASS} name(s), ` +
+      `${Object.keys(typeMembers.found).length} recorded ${SDK_TYPE_MEMBER_CLASS} name(s) and ` +
+      `${Object.keys(unionMembers.found).length} recorded ${SDK_UNION_MEMBER_CLASS} name(s) in ${SDK_PACKAGE_DIRS.join(", ")}; 0 new.`,
   );
 
   console.log(
