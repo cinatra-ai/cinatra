@@ -713,6 +713,20 @@ describe("authz inventory builder: the register road (cinatra#4895)", () => {
     expect(rowsAt(dir).some((r) => r.primitiveName === "fixture_in_test")).toBe(false);
   });
 
+  // The mcp road skips the same test files as the register road.
+  it.each(["src/lib/tests/fixture-mcp.ts", "src/lib/fixture-mcp.spec.ts"])(
+    "the mcp road does not read a test file either (%s)",
+    (rel) => {
+      const dir = writeTree({
+        [ROUTE]: route(['  "fixture_ok",']),
+        [rel]: [`${SERVER_REGISTER}("fixture_mcp_in_test", {}, async () => ({}));`, ""].join("\n"),
+      });
+      refusedDirs.push(dir);
+      expect(builderFailure(dir)).toBe("");
+      expect(rowsAt(dir).some((r) => r.primitiveName === "fixture_mcp_in_test")).toBe(false);
+    },
+  );
+
   it.each(REGISTER_REFUSED)("refuses $form with its file, its line and the words", ({ files, file, needle }) => {
     const dir = writeTree(files);
     refusedDirs.push(dir);
