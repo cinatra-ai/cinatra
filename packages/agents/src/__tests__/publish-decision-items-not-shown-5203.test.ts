@@ -147,7 +147,17 @@ beforeEach(() => {
   claims.settlePauseSend.mockResolvedValue("settled");
 });
 
-/** Every row of the card whose items the island does not draw, with the data that makes it so. */
+/** A declared artifacts row the card does not draw at all (no own surfaced value): no line, no island, nothing to send.
+ *  The island asked about it directly still answers nothing (value_missing); the release skips it. */
+const NOT_DRAWN: Array<[string, () => void]> = [
+  ["the decision surfaced no value for the row", () => { useDecision(decision({ surfacedValues: { pageTitle: "About us" } })); }],
+  ["the row's value is inherited, not the decision's own", () => {
+    useDecision(decision({ surfacedValues: Object.assign(Object.create({ reviewTargets: TARGETS }), { pageTitle: "About us" }) }));
+  }],
+];
+
+/** Every artifacts row the card DRAWS whose items are not shown (its "could not be shown" line, or an island that
+ *  settles empty), with the data that makes it so. */
 const NOT_SHOWN: Array<[string, () => void]> = [
   ["one item's revision was made by another run", () => { revs.rows = MADE.slice(0, 1); }],
   ["one item's revision is missing", () => { revs.rows = []; }],
@@ -157,10 +167,6 @@ const NOT_SHOWN: Array<[string, () => void]> = [
     useDecision(decision({ surfacedValues: { reviewTargets: [{ artifactId: "art-1", representationRevisionId: "r".repeat(257) }] } }));
   }],
   ["the decision was recorded for another organization", () => { useDecision(decision({ orgId: "org-2" })); }],
-  ["the decision surfaced no value for the row", () => { useDecision(decision({ surfacedValues: { pageTitle: "About us" } })); }],
-  ["the row's value is inherited, not the decision's own", () => {
-    useDecision(decision({ surfacedValues: Object.assign(Object.create({ reviewTargets: TARGETS }), { pageTitle: "About us" }) }));
-  }],
   ["one item entry is malformed", () => {
     useDecision(decision({ surfacedValues: { reviewTargets: [...TARGETS, { artifactId: "art-3" }] } }));
   }],
@@ -186,6 +192,27 @@ describe("Allow on a decision whose items could not be shown (cinatra#5203)", ()
     expect(prepareWayflowResume).not.toHaveBeenCalled();
     expect(sendWayflowResume).not.toHaveBeenCalled();
     expect(claims.releasePauseClaim).toHaveBeenCalledWith({ runId: "run-1", orgId: "org-1", token: "tok-1" }, expect.anything());
+  });
+
+  // red-first-pin: a declared artifacts row the card does not draw releases as before when the decision surfaced no value for the row
+  // red-first-pin: a declared artifacts row the card does not draw releases as before when the row's value is inherited, not the decision's own
+  it.each(NOT_DRAWN)("a declared artifacts row the card does not draw releases as before when %s", async (_name, arrange) => {
+    arrange();
+    // The island asked about the row directly still draws nothing (value_missing).
+    expect(await readPublishDecisionIslandSubject({ runId: "run-1", decisionId: "d1", input: "reviewTargets", who: WHO })).toBeNull();
+    expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: true });
+    expect(released()).toHaveLength(1);
+    expect(sendWayflowResume).toHaveBeenCalledTimes(1);
+  });
+
+  it("a decision with one drawn row whose items are shown and one valueless artifacts row releases as before", async () => {
+    useDecision(decision({
+      declaredRows: [ARTIFACTS_ROW, { kind: "artifacts", label: "Other", input: "otherTargets" }],
+      surfacedValues: { reviewTargets: TARGETS },
+    }));
+    expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual({ ok: true, resumed: true });
+    expect(released()).toHaveLength(1);
+    expect(revs.readers).toEqual(["tx"]);
   });
 
   it("a second artifacts row whose items are not shown refuses the whole decision", async () => {

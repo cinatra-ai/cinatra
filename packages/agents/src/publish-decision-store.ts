@@ -22,6 +22,7 @@ import {
   declaredPublishRowsFor,
   isPublishRowDeclaration,
   isPublishRowInput,
+  publishDecisionCardRows,
   PUBLISH_DECISION_MAX_NOTE_LENGTH,
   PUBLISH_LIST_ROW_ITEMS_MAX,
   PUBLISH_ROW_INPUT_MAX,
@@ -853,16 +854,24 @@ export async function publishRowItemsShown(args: PublishRowItemsInput & { input:
 }
 
 /**
- * Are the items of EVERY artifacts row the card declares shown? publishRowItemsShown for each artifacts row, in order;
- * the first row whose items are not shown answers. A decision with no artifacts row is shown (it has no items to draw).
+ * Are the items of EVERY artifacts row the card DRAWS shown? publishRowItemsShown for each artifacts row the card's own
+ * row builder (publishDecisionCardRows) draws, in order; the first row whose items are not shown answers. A declared
+ * artifacts row the card does not draw at all (the decision surfaced no own value for it) is skipped: the card shows no
+ * line for it, and nothing of it can be sent. A decision with no drawn artifacts row is shown (it has no items to draw).
  */
 export async function publishDecisionItemsShown(
   args: PublishRowItemsInput,
 ): Promise<{ shown: true } | { shown: false; input: string; reason: PublishRowNotShownReason }> {
-  for (const row of args.declared) {
-    if (publishRowKind(row) !== "artifacts") continue;
-    const answer = await publishRowItemsShown({ ...args, input: row.input });
-    if (!answer.shown) return { shown: false, input: row.input, reason: answer.reason };
+  // The rows the card draws, chosen by the card's own builder so the two never drift; nothing is drawn here.
+  const drawn: string[] = [];
+  const surfaced = args.decision.surfacedValues && typeof args.decision.surfacedValues === "object" ? args.decision.surfacedValues : {};
+  publishDecisionCardRows(args.declared, surfaced, (row) => {
+    drawn.push(row.input);
+    return null;
+  });
+  for (const input of drawn) {
+    const answer = await publishRowItemsShown({ ...args, input });
+    if (!answer.shown) return { shown: false, input, reason: answer.reason };
   }
   return { shown: true };
 }
