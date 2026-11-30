@@ -44,6 +44,18 @@ describe("passthrough classifications stay off the MCP boundary", () => {
     expect(d).toMatchObject({ allowed: false, shouldBlock: true, reason: "unclassified_primitive" });
   });
 
+  it("classifies the flow step's object read as an object read at the route, never at the MCP boundary", () => {
+    // cinatra#5107: the read is the route's own scoped read of one object of the
+    // proven run's lineage, of the same class as the artifact reads.
+    const map = (augmentModule as Record<string, unknown>).PASSTHROUGH_TOOL_CLASSIFICATIONS as
+      | Record<string, { resourceType: string; action: string; status: string }>
+      | undefined;
+    expect(map?.objects_read).toEqual({ resourceType: "object", action: "read", status: "passthrough_route" });
+    expect(map?.artifacts_get?.action).toBe(map?.objects_read?.action);
+    expect(map?.artifacts_get?.status).toBe(map?.objects_read?.status);
+    expect(lookupPrimitiveClassification("objects_read")).toBeUndefined();
+  });
+
   it("takes a host classification only from an own entry of the host map", () => {
     const viaHostHandler = (augmentModule as Record<string, unknown>).viaHostHandler as
       | ((name: string) => { resourceType: unknown; action: unknown; status: string })

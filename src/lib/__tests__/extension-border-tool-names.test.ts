@@ -34,10 +34,22 @@
 // of external MCP toolboxes (their names come from the remote site at run time); the
 // tools the host derives from published agents (read from the database).
 //
+// WHEN THE PINNED SET IS NOT ON DISK. The stale-entry check ("the crossing is gone") is
+// decided from the names the extensions register, so it can only be decided when every
+// extension the pin files name (cinatra-required-extensions.lock.json,
+// cinatra-dev-extensions.lock.json) is present at `extensions/<scope>/<name>/package.json`,
+// the place the sync verifies. With a pinned extension missing (the presence-degraded
+// build keeps only `cinatra.extensions`), a name that nobody declares is not proof that
+// the crossing is gone, so an entry is reported as gone only when its core file no longer
+// holds the name as an exact string token at all. The check for NEW crossings runs in
+// both cases; in the full tree the stale check is unchanged. The rules live in
+// scripts/audit/lib/tool-names-stale-entries.mjs.
+//
 // The repository case needs the materialized `extensions/` tree (`node
 // scripts/ci/sync-dev-extensions.mjs --pinned`). Without it the case is skipped,
 // unless CINATRA_REQUIRE_EXTENSIONS=1, which turns a missing tree into a failure.
 //
+// red-first-expect: Cannot find module
 // red-first-pin: counts a name only when an extension registers it and core does not
 // red-first-pin: a name that core registers more often than the extension roads is core's
 // red-first-pin: compares the crossings with the recorded list both ways
@@ -70,6 +82,18 @@ type FloorGuard = {
 };
 const gate = (await import(pathToFileURL(path.join(REPO_ROOT, "scripts/ci/core-extension-border-gate.mjs")).href)) as unknown as Gate;
 const floorGuard = (await import(pathToFileURL(path.join(REPO_ROOT, "scripts/audit/lib/floor-base-guard.mjs")).href)) as unknown as FloorGuard;
+
+type StaleLib = {
+  missingPinnedExtensions: (pinned: Iterable<string>, hasManifest: (scope: string, name: string) => boolean) => string[];
+  decidableStale: (
+    stale: readonly RecordedEntry[],
+    files: readonly { file: string; text: string }[],
+    missingPinned: readonly string[],
+    readLiterals: (o: { file: string; text: string }) => { value: string; line: number }[],
+  ) => RecordedEntry[];
+};
+/** The stale-entry rules live in scripts/audit/lib/tool-names-stale-entries.mjs. */
+const staleLib = async () => (await import(pathToFileURL(path.join(REPO_ROOT, "scripts/audit/lib/tool-names-stale-entries.mjs")).href)) as unknown as StaleLib;
 
 type Crossing = { file: string; name: string; owners: string[]; lines: number[] };
 type RecordedEntry = { file: string; name: string; issue: string };
@@ -221,6 +245,60 @@ describe("tool-name border: the comparison (made-up packages)", () => {
   });
 });
 
+describe("tool-name border: the stale check when pinned extensions are missing (made-up packages)", () => {
+  const has = (present: string[]) => (scope: string, name: string) => present.includes(`@${scope}/${name}`);
+  const recorded: RecordedEntry[] = [
+    { file: "src/a.ts", name: "acme_send", issue: "cinatra#1" },
+    { file: "src/c.ts", name: "acme_list", issue: "cinatra#1" },
+  ];
+  const files = [{ file: "src/a.ts", text: 'run("acme_send");' }, { file: "src/c.ts", text: 'run("other_thing");' }];
+  const reader = (o: { file: string; text: string }) => requireReader()(o);
+
+  it("reads a pinned extension as missing when its manifest is not on disk", async () => {
+    const { missingPinnedExtensions } = await staleLib();
+    const pinned = ["@zz/acme-connector", "@zz/beta-connector", "not-scoped"];
+    expect(missingPinnedExtensions(pinned, has(["@zz/acme-connector", "@zz/beta-connector"]))).toEqual(["not-scoped"]);
+    expect(missingPinnedExtensions(pinned, has(["@zz/acme-connector"]))).toEqual(["@zz/beta-connector", "not-scoped"]);
+    expect(missingPinnedExtensions(["@zz/acme-connector"], has(["@zz/acme-connector"]))).toEqual([]);
+  });
+
+  it("does not report an entry as gone when it cannot be decided", async () => {
+    const { decidableStale } = await staleLib();
+    const stale = compareWithRecorded([], [recorded[0]]).stale;
+    expect(decidableStale(stale, files, ["@zz/beta-connector"], reader)).toEqual([]);
+  });
+
+  it("still reports an entry whose core file no longer names the tool, or is gone", async () => {
+    const { decidableStale } = await staleLib();
+    const stale = compareWithRecorded([], [...recorded, { file: "src/gone.ts", name: "acme_send", issue: "cinatra#1" }]).stale;
+    expect(decidableStale(stale, files, ["@zz/beta-connector"], reader).map(keyOf)).toEqual(["src/c.ts::acme_list", "src/gone.ts::acme_send"]);
+  });
+
+  it("does not count a longer token that contains the name as the name", async () => {
+    const { decidableStale } = await staleLib();
+    const stale = compareWithRecorded([], [recorded[0]]).stale;
+    const longer = [{ file: "src/a.ts", text: 'run("acme_send_v2");' }];
+    expect(decidableStale(stale, longer, ["@zz/beta-connector"], reader).map(keyOf)).toEqual(["src/a.ts::acme_send"]);
+  });
+
+  it("still finds a new crossing", async () => {
+    const { decidableStale } = await staleLib();
+    const owners = new Map([["acme_send", ["@zz/acme-connector"]]]);
+    const newFiles = [{ file: "src/new.ts", text: 'run("acme_send");' }];
+    const found = findToolNameCrossings(newFiles, owners);
+    const { fresh, stale } = compareWithRecorded(found, []);
+    expect(fresh.map(keyOf)).toEqual(["src/new.ts::acme_send"]);
+    expect(decidableStale(stale, newFiles, ["@zz/beta-connector"], reader)).toEqual([]);
+  });
+
+  it("with every pinned extension on disk, every stale entry is reported as before", async () => {
+    const { decidableStale, missingPinnedExtensions } = await staleLib();
+    const stale = compareWithRecorded([], recorded).stale;
+    expect(decidableStale(stale, files, [], reader).map(keyOf)).toEqual(["src/a.ts::acme_send", "src/c.ts::acme_list"]);
+    expect(decidableStale(stale, files, missingPinnedExtensions(["@zz/acme-connector"], has(["@zz/acme-connector"])), reader)).toEqual(stale);
+  });
+});
+
 function hasInstalledExtensions(root: string): boolean {
   const dir = path.join(root, "extensions");
   if (!existsSync(dir)) return false;
@@ -232,6 +310,17 @@ function hasInstalledExtensions(root: string): boolean {
       return false;
     }
   });
+}
+
+/** The extensions both pin files name, against `extensions/<scope>/<name>/package.json`. */
+async function pinnedExtensionsMissingOnDisk(): Promise<string[]> {
+  const mod = (await import(pathToFileURL(path.join(REPO_ROOT, "packages/cli/src/cinatra-dev-extensions.mjs")).href)) as {
+    loadDevExtensionPins: (repoRoot: string) => Map<string, unknown>;
+  };
+  const pinned = [...mod.loadDevExtensionPins(REPO_ROOT).keys()];
+  expect(pinned.length, "the pin files name extensions").toBeGreaterThan(0);
+  const { missingPinnedExtensions } = await staleLib();
+  return missingPinnedExtensions(pinned, (scope, name) => existsSync(path.join(REPO_ROOT, "extensions", scope, name, "package.json")));
 }
 
 const REQUIRE_EXTENSIONS = process.env.CINATRA_REQUIRE_EXTENSIONS === "1";
@@ -315,9 +404,13 @@ describe.skipIf(!HAS_EXTENSIONS && !REQUIRE_EXTENSIONS)("tool-name border: the r
     const owners = extensionToolOwners(registrations, coreNames);
     expect(owners.size, "the extensions register tools (the universe is not empty)").toBeGreaterThan(0);
 
-    const crossings = findToolNameCrossings(coreFiles(), owners);
+    const files = coreFiles();
+    const crossings = findToolNameCrossings(files, owners);
     const recorded = parseRecorded(readFileSync(path.join(REPO_ROOT, RECORDED_FILE), "utf8"));
-    const { fresh, stale } = compareWithRecorded(crossings, recorded);
+    const { fresh, stale: undecided } = compareWithRecorded(crossings, recorded);
+    const missingPinned = await pinnedExtensionsMissingOnDisk();
+    const { decidableStale } = await staleLib();
+    const stale = decidableStale(undecided, files, missingPinned, requireReader());
     expect(
       fresh.map((c) => `${c.file}:${c.lines.join(",")} names "${c.name}" (${c.owners.join(", ")})`),
       "core calls an extension's tool by its name; behaviour follows what the extension registers, never its tool names",
