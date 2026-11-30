@@ -452,7 +452,23 @@ export type PlannedOutwardDeclaration = {
   /**
    * cinatra#4860: present only beside a readable subject, when the tool declares
    * that the HOST fills its arguments from the released publish decision. The
-   * call then carries only the two subject fields.
+   * call then carries only the two subject fields, and the item must be one the
+   * card's island drew (a revision this run made, in its organization).
+   *
+   * Limits, stated as they are today:
+   * - The binding holds on a RUN FRAME only. A call outside a run is not
+   *   prepared at all (as for every outward tool today), so it is neither
+   *   filled nor refused by this declaration.
+   * - The fixed-step road (the agents passthrough route) prepares a call
+   *   without the outward declaration and dispatches the host primitive map
+   *   (core handlers and connectors' `create*PrimitiveHandlers` factories),
+   *   not the registered tools that carry `outward`. It reaches a bound tool
+   *   only if its connector also exports a primitive handler of the same
+   *   name, which a bound tool's connector must not do; that road must refuse
+   *   a tool that declares `bind` before it can ever reach one.
+   * Note for tool authors: the tool server checks a call against the tool's
+   * input schema BEFORE the host fills it, so a bound tool's schema must not
+   * make a bound argument required (declare only the two subject fields).
    */
   readonly bind?: PlannedOutwardBind;
 };
@@ -477,6 +493,8 @@ export type PlannedOutwardBind = {
 /** The most arguments a bind may fill, and the longest name or input it may hold. */
 const OUTWARD_BIND_MAX_ARGUMENTS = 16;
 const OUTWARD_BIND_MAX_NAME = 256;
+/** Argument names a bind may never fill: they name an object's prototype machinery. */
+const OUTWARD_BIND_RESERVED_NAMES: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 
 /** The planned subject of an `outward` declaration whose subject is present but unreadable. */
 export const MALFORMED_OUTWARD_SUBJECT = "malformed" as const;
@@ -785,10 +803,13 @@ export function readDeclaredOutward(config: unknown): PlannedOutwardDeclaration 
  * argument and whose every value is a plain object of exactly `{input}` (a text
  * row's value) or `{input, field}` (a list row's column): nothing else names a
  * value the publish card draws. `revisionText` is one argument name. No argument
- * is a subject field or named twice. The result is a frozen copy.
+ * is a subject field, `__proto__`, `constructor` or `prototype`, or named twice.
+ * The result is a frozen copy.
  */
 function readDeclaredOutwardBind(value: unknown, subjectFields: readonly string[]): PlannedOutwardBind | null {
   const name = (v: unknown): v is string => nonEmptyString(v) && v.length <= OUTWARD_BIND_MAX_NAME;
+  // An argument name that names an object's own machinery is never a tool argument.
+  const argument = (v: unknown): v is string => name(v) && !OUTWARD_BIND_RESERVED_NAMES.has(v);
   if (!isPlainObject(value)) return null;
   const keys = Reflect.ownKeys(value as object);
   if (keys.some((key) => key !== "fromRow" && key !== "revisionText")) return null;
@@ -800,7 +821,7 @@ function readDeclaredOutwardBind(value: unknown, subjectFields: readonly string[
     const argumentNames = Reflect.ownKeys(map as object);
     if (argumentNames.length > OUTWARD_BIND_MAX_ARGUMENTS) return null;
     for (const argumentName of argumentNames) {
-      if (!name(argumentName) || used.has(argumentName)) return null;
+      if (!argument(argumentName) || used.has(argumentName)) return null;
       const descriptor = Object.getOwnPropertyDescriptor(map, argumentName);
       if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) return null;
       const source: unknown = descriptor.value;
@@ -823,7 +844,7 @@ function readDeclaredOutwardBind(value: unknown, subjectFields: readonly string[
   let revisionText: string | null = null;
   if (keys.includes("revisionText")) {
     const argumentName: unknown = (value as { revisionText?: unknown }).revisionText;
-    if (!name(argumentName) || used.has(argumentName)) return null;
+    if (!argument(argumentName) || used.has(argumentName)) return null;
     revisionText = argumentName;
   }
   if (Object.keys(fromRow).length === 0 && revisionText === null) return null;

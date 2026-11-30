@@ -19,7 +19,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import { and, desc, eq, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, getTableName, sql, type SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 
 import {
@@ -50,6 +50,9 @@ const h = vi.hoisted(() => ({
   // Holds a new decision's insert after it took its lock, before it commits.
   parkHold: null as null | Promise<void>,
   park: null as null | ((table: unknown, value: Record<string, unknown>) => Promise<Record<string, unknown>[]>),
+  // cinatra#4860: the revision rows (`representation`) the run-made proof reads, and the where of each such read.
+  revisions: [] as Array<{ id: string; orgId: string; artifactId: string; createdByRunId: string | null }>,
+  revisionWhere: [] as unknown[],
 }));
 
 async function lockRun(mode: "update" | "key share"): Promise<void> {
@@ -99,6 +102,7 @@ vi.mock("../org-write-run-seam", () => ({
                 if (h.fail) throw h.fail;
                 if (table === agentRuns && lock === "update" && h.lockRuns && !holdsRun) { await lockRun("update"); holdsRun = true; }
                 if (table === artifactReviewActionConsumptions && h.barrier) await h.barrier.arrive();
+                if (isRevisionTable(table)) return resolve(revisionRead(where));
                 let rows = rowsOf(table).map((r) => ({ ...r }));
                 if (table === agentRunPublishDecisions) rows = databaseDecisionRead(rows, where, order).slice(0, limit);
                 if (table === agentRunPublishDecisions && h.afterDecisionRead) {
@@ -194,6 +198,22 @@ function holdsChunk(value: unknown, needle: unknown, seen = new Set<unknown>()):
   seen.add(value);
   const chunks = (value as { queryChunks?: unknown[] }).queryChunks;
   return Array.isArray(chunks) && chunks.some((c) => holdsChunk(c, needle, seen));
+}
+
+/** The `representation` table the run-made proof reads (the store references it by name; this package owns no schema). */
+function isRevisionTable(table: unknown): boolean {
+  try { return getTableName(table as Parameters<typeof getTableName>[0]) === "representation"; } catch { return false; }
+}
+/** The run-made proof's read, run from the query's own where: organization, creating run, and the revision ids. */
+function revisionRead(where: unknown): Array<{ id: string; artifactId: string }> {
+  h.revisionWhere.push(where);
+  const asked = new PgDialect().sqlToQuery(where as SQL);
+  if (!/"org_id" = \$1 and .*"created_by_run_id" = \$2 and .*"id" in \(/.test(asked.sql)) {
+    throw Error("the stand-in cannot run this revision read's where");
+  }
+  const [orgId, runId, ...ids] = asked.params as string[];
+  return h.revisions.filter((r) => r.orgId === orgId && r.createdByRunId === runId && ids.includes(r.id))
+    .map((r) => ({ id: r.id, artifactId: r.artifactId }));
 }
 
 function tableName(table: unknown): string {
@@ -914,6 +934,10 @@ describe("the values a bound outward call takes from the released decision (cina
     h.tables.set(agentRunOutwardActionPolicies, [{ runId: "run-1", orgId: "org-1", executionAttemptId: "attempt-1",
       policy: { ...policy, source: boundSource, sourceSha256: boundSha, executedSourceSha256: boundSha, declarationSourceSha256: boundSha } }]);
     h.tables.set(agentRunPublishDecisions, [row()]);
+    // Both items of the artifacts row are revisions this run made, in its organization: the card's island draws the row.
+    h.revisions = [{ id: "rev-1", orgId: "org-1", artifactId: "item-1", createdByRunId: "run-1" },
+      { id: "rev-2", orgId: "org-1", artifactId: "item-2", createdByRunId: "run-1" }];
+    h.revisionWhere = [];
   });
 
   // red-first-expect: expected { …(2), [Symbol(Symbol.toStringTag)]: '…' } to have property "readBoundRunActionValues"
@@ -923,6 +947,37 @@ describe("the values a bound outward call takes from the released decision (cina
     expect(Object.isFrozen(values)).toBe(true);
     expect(consumptions()).toEqual([]);
     expect(h.calls).toEqual(["guard:run.execute", "lock:run:update", "lock:binding:update", "lock:decision:update"]);
+  });
+
+  // The island draws an artifacts row only when every revision in it was made by this run, in the run's organization, for
+  // that artifact; otherwise it shows "These items could not be shown" for the whole row while Allow stays enabled.
+  it("refuses an item whose revision another run made, and reads the proof keyed by organization and run", async () => {
+    h.revisions = [h.revisions[0]!, { ...h.revisions[1]!, createdByRunId: "run-other" }];
+    expect(await refusal(readInput())).toBe("action_bound_item_not_drawn");
+    const asked = new PgDialect().sqlToQuery(h.revisionWhere[0] as SQL);
+    expect(asked.params).toEqual(["org-1", "run-1", "rev-1", "rev-2"]);
+    // A revision no run recorded as its maker is not drawn either.
+    h.revisions = [h.revisions[0]!, { ...h.revisions[1]!, createdByRunId: null }];
+    expect(await refusal(readInput())).toBe("action_bound_item_not_drawn");
+    expect(consumptions()).toEqual([]);
+  });
+
+  it("refuses an item whose revision belongs to another organization, or names another artifact", async () => {
+    h.revisions = [h.revisions[0]!, { ...h.revisions[1]!, orgId: "org-2" }];
+    expect(await refusal(readInput())).toBe("action_bound_item_not_drawn");
+    h.revisions = [h.revisions[0]!, { id: "rev-2", orgId: "org-1", artifactId: "item-9", createdByRunId: "run-1" }];
+    expect(await refusal(readInput())).toBe("action_bound_item_not_drawn");
+  });
+
+  it("refuses every item of a row in which one entry is not drawable, as the island refuses the whole row", async () => {
+    // The first entry of the row was made by another run; the bound item (the second) was made by this run.
+    h.revisions = [{ ...h.revisions[0]!, createdByRunId: "run-other" }, h.revisions[1]!];
+    expect(await refusal(readInput())).toBe("action_bound_item_not_drawn");
+    expect(await refusal(readInput({ subject: ITEMS[0] }))).toBe("action_bound_item_not_drawn");
+    // With both made by this run, either item of the row is filled.
+    h.revisions[0] = { ...h.revisions[0]!, createdByRunId: "run-1" };
+    expect({ ...(await readBound(readInput({ subject: ITEMS[0] })) as object) })
+      .toEqual({ heading: "A plain heading", target: "first@example.test" });
   });
 
   it("refuses an item that is not an entry of the decision's artifacts rows", async () => {

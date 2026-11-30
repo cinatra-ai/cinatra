@@ -489,7 +489,13 @@ export function previewDispositionFor(inlineEligible: boolean, filename: string)
 
 // ---------------------------------------------------------------------------
 // The capped text reader of one representation (cinatra#3031), moved here from
-// `./extension-artifact-reads` unchanged (cinatra#4860), which re-exports it.
+// `./extension-artifact-reads` (cinatra#4860), which re-exports it, so the run
+// call's bound fill reads through it without adding a module to any route's
+// graph. Two lines differ from the original body, neither in behaviour:
+// `getArtifact` is loaded when it is needed (`./artifact-service` reaches this
+// module through its own imports, so a static import here would close an import
+// cycle), and `resolveArtifactVersionForServe` is called directly (it used to be
+// loaded from this very module).
 // ---------------------------------------------------------------------------
 
 /** "the text of a representation up to a cap" — the cap. */

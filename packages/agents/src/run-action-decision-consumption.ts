@@ -67,11 +67,11 @@ import {
   agentRuns,
   artifactReviewActionConsumptions,
 } from "./schema";
-import { CURRENT_ATTEMPT, decodeStoredPublishDecision, type PublishDecisionRow } from "./publish-decision-store";
+import { CURRENT_ATTEMPT, decodeStoredPublishDecision, readRevisionsMadeByRun, type PublishDecisionRow } from "./publish-decision-store";
 import { findPublishingAncestor } from "./validate-oas-runtime-invariants";
 import { PUBLISH_LIST_ROW_ITEMS_MAX, drawnPublishText, isDrawnPublishRecord, publishRowKind,
   type PublishListRowDeclaration, type PublishRowDeclaration } from "./publish-decision-card";
-import { normalizeReviewTargets } from "@/lib/artifacts/artifact-review-target";
+import { normalizeReviewTargets, type ArtifactReviewTarget } from "@/lib/artifacts/artifact-review-target";
 
 /** The tool that would act and the loaded extension version that owns it (the loaded identity's fields). */
 export type RunActionToolIdentity = {
@@ -373,12 +373,12 @@ function readBoundSources(value: unknown): Array<[string, RunActionBoundRowSourc
   return out;
 }
 
-/** Where the item stands in the decision's artifacts rows: its position in the one row that holds it, and that row's
- *  length. Refused when no row holds it, when it is an entry twice (in one row or in two), and when the row that holds it
+/** Where the item stands in the decision's artifacts rows: its position in the one row that holds it, that row's
+ *  length, and that row's targets as the card's island normalizes them (the set the island proves before it draws). Refused when no row holds it, when it is an entry twice (in one row or in two), and when the row that holds it
  *  has two entries with the same ids, since a list row's position would then be ambiguous. */
 function locateBoundItem(rows: readonly PublishRowDeclaration[], surfaced: Record<string, unknown>,
-  subject: RunActionSubject): { index: number; length: number } {
-  let found: { index: number; length: number } | null = null;
+  subject: RunActionSubject): { index: number; length: number; targets: readonly ArtifactReviewTarget[] } {
+  let found: { index: number; length: number; targets: readonly ArtifactReviewTarget[] } | null = null;
   let matches = 0;
   let duplicated = false;
   for (const row of rows) {
@@ -391,7 +391,7 @@ function locateBoundItem(rows: readonly PublishRowDeclaration[], surfaced: Recor
       if (target.artifactId !== subject.artifactId || target.representationRevisionId !== subject.representationRevisionId) return;
       matches += 1;
       if (targets.targets.length !== raw.length) duplicated = true;
-      found = { index, length: raw.length };
+      found = { index, length: raw.length, targets: targets.targets };
     });
   }
   if (matches === 0 || found === null) return refuse("action_subject_not_released");
@@ -456,7 +456,8 @@ export function boundRunActionRowValues(decision: Pick<PublishDecisionRow, "decl
  * Read the bound values of a call of a bound outward tool: the decision the call's frame names, checked by the
  * consumption's own checks (`readCallDecision`) inside one guarded transaction, then `boundRunActionRowValues`. It
  * consumes nothing: the call's consumption afterwards is unchanged. Throws `action_bound_decision_missing` when the
- * frame names no decision, `action_decision_input_invalid` / `action_subject_missing` / `action_subject_invalid` for a
+ * frame names no decision, `action_bound_item_not_drawn` when the card's island would not draw the item's row (a
+ * target of that row was not made by this run in its organization), `action_decision_input_invalid` / `action_subject_missing` / `action_subject_invalid` for a
  * malformed input, every refusal of `readCallDecision` and `boundRunActionRowValues`, and
  * `action_person_decision_unavailable` for a store failure.
  */
@@ -478,6 +479,15 @@ export async function readBoundRunActionValues(input: ReadBoundRunActionValuesIn
     return await withRunActionPolicyTransaction({ orgId, runId, authority: input.authority }, async (tx) => {
       const { decision } = await readCallDecision(tx, { orgId, runId, proof: proof as VerifiedExecutedRunSource,
         toolName: input.toolName, bound: bound as string });
+      // The item must be one the card DREW. The island draws an artifacts row only when every target of the row was made
+      // by this run, in the run's organization, for that artifact (`readRevisionsMadeByRun`, the island's own proof);
+      // otherwise it draws "These items could not be shown" for the whole row. The same proof over the same normalized
+      // row, read in this transaction: one target the run did not make refuses every item of the row.
+      const rows = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
+      const located = locateBoundItem(rows, decision.surfacedValues, subject);
+      if ((await readRevisionsMadeByRun({ orgId, runId, targets: located.targets }, tx)) !== true) {
+        refuse("action_bound_item_not_drawn");
+      }
       return boundRunActionRowValues(decision, subject, fromRow);
     });
   } catch (err) {

@@ -12,6 +12,9 @@ import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 import { types } from "node:util";
 import { and, asc, desc, eq, getTableColumns, gt, inArray, lte, sql } from "drizzle-orm";
+import { pgSchema, text } from "drizzle-orm/pg-core";
+
+import type { ArtifactReviewTarget } from "@/lib/artifacts/artifact-review-target";
 
 import { db } from "./db";
 import {
@@ -714,4 +717,65 @@ export function releasedDecisionText(input: {
   const drawn = (decision.declaredRows ?? []).some((row) => publishRowKind(row) === "text" && row.input === input.input);
   if (!drawn) return { ok: false, error: `the publish decision surfaced ${input.input}, but no row of its card showed it` };
   return { ok: true, value: raw };
+}
+
+// ---------------------------------------------------------------------------
+// The items a publish card's artifacts row may draw (cinatra#4150 W4 C1b; moved here from
+// publish-decision-island-subject.ts by cinatra#4860, which re-exports it).
+// ---------------------------------------------------------------------------
+
+// The `representation` table, referenced the narrow way lifecycle-declared-review-store.ts references `objects`: this
+// package owns no artifact schema, and this read needs four columns of it. The table is append-only (a revision row is
+// never updated), so the run that created a revision is a fact that cannot change after it is read.
+const appSchema = pgSchema(process.env.SUPABASE_SCHEMA?.trim() ?? "cinatra");
+const representationRef = appSchema.table("representation", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  artifactId: text("artifact_id").notNull(),
+  createdByRunId: text("created_by_run_id"),
+});
+
+const REVISION_ID_MAX = 256;
+const RUN_ID_MAX = 128;
+const boundedId = (value: unknown): value is string =>
+  typeof value === "string" && value.length > 0 && value.length <= RUN_ID_MAX;
+
+/**
+ * True only when EVERY target's revision row exists in the run's organization, for that target's artifact, and was
+ * created by this run. One read keyed by organization and creating run, then the set compared pair by pair, so a
+ * revision of the run that is named with another artifact is not one of the run's targets. Never throws: a store
+ * failure is `false`, which refuses the island.
+ * `executor` (cinatra#4860): the bound outward call's fill passes its guarded transaction, so the proof is read in the
+ * transaction that read the decision; the island reads through the store's own connection, as before.
+ */
+export async function readRevisionsMadeByRun(input: {
+  orgId: string;
+  runId: string;
+  targets: readonly ArtifactReviewTarget[];
+}, executor: Pick<typeof db, "select"> = db): Promise<boolean> {
+  const { orgId, runId, targets } = input;
+  if (!boundedId(orgId) || !boundedId(runId) || targets.length === 0) return false;
+  if (!targets.every((t) => t.representationRevisionId.length > 0 && t.representationRevisionId.length <= REVISION_ID_MAX)) {
+    return false;
+  }
+  try {
+    const ids = [...new Set(targets.map((t) => t.representationRevisionId))];
+    const rows = await executor
+      .select({ id: representationRef.id, artifactId: representationRef.artifactId })
+      .from(representationRef)
+      .where(
+        and(
+          eq(representationRef.orgId, orgId),
+          eq(representationRef.createdByRunId, runId),
+          inArray(representationRef.id, ids),
+        ),
+      );
+    const made = new Map<string, string>();
+    for (const row of rows) {
+      if (typeof row.id === "string" && typeof row.artifactId === "string") made.set(row.id, row.artifactId);
+    }
+    return targets.every((t) => made.get(t.representationRevisionId) === t.artifactId);
+  } catch {
+    return false;
+  }
 }

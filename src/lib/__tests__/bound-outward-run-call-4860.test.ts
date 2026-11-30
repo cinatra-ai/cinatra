@@ -220,7 +220,8 @@ describe("a bound outward run call gets its arguments from the released decision
   // red-first-expect: action_person_decision_open: expected null to be 'action_person_decision_open' // Object.is equality
   it("passes the store's refusal of the decision or its rows on, and the handler does not run", async () => {
     for (const code of ["action_person_decision_open", "action_person_decision_not_affirmative",
-      "action_decision_binding_mismatch", "action_subject_not_released", "action_bound_item_duplicate",
+      "action_decision_binding_mismatch", "action_subject_not_released", "action_bound_item_not_drawn",
+      "action_bound_item_duplicate",
       "action_bound_list_mismatch", "action_bound_value_not_text"]) {
       store.readBound.mockRejectedValueOnce(new store.RunStepToolPolicyRefusal(code));
       expect(await prepareRefusal({ ...ITEM }), code).toBe(code);

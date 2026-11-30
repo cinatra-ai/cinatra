@@ -18,7 +18,12 @@ const storeMock = vi.hoisted(() => ({ readAgentRunById: vi.fn(), readAgentTempla
 vi.mock("../store", () => storeMock);
 
 const decisions = vi.hoisted(() => ({ readLatestDecisionForRun: vi.fn() }));
-vi.mock("../publish-decision-store", () => decisions);
+// The run-made revision read lives in the decision store since cinatra#4860 (the subject module re-exports it): the
+// store's other reads are doubles, and that read is the real one, over the database double below.
+vi.mock("../publish-decision-store", async (importOriginal) => ({
+  readRevisionsMadeByRun: (await importOriginal<typeof import("../publish-decision-store")>()).readRevisionsMadeByRun,
+  readLatestDecisionForRun: (...args: unknown[]) => decisions.readLatestDecisionForRun(...args),
+}));
 
 const dbState = vi.hoisted(() => ({ rows: [] as unknown[], where: [] as unknown[], throws: false }));
 vi.mock("../db", () => ({

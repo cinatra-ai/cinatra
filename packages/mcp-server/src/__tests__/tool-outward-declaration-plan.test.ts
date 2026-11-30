@@ -274,4 +274,17 @@ describe("the outward declaration's bind (cinatra#4860)", () => {
     expect(bound({ revisionText: 1 })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
     expect(bound({ fromRow: withThrowingAccessor({}, "heading") })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
   });
+
+  it("plans a bind that names __proto__, constructor or prototype as an argument as a malformed subject", () => {
+    const bound = (bind: unknown) => readDeclaredOutward({ outward: { subject: { ...SUBJECT_FIELDS }, bind } });
+    for (const reserved of ["__proto__", "constructor", "prototype"]) {
+      // An own key of that name, as a parsed declaration carries it.
+      const fromRow = JSON.parse(`{"${reserved}": {"input": "title"}}`) as Record<string, unknown>;
+      expect(Object.keys(fromRow)).toEqual([reserved]);
+      // red-first-expect: __proto__: expected { subject: { …(2) }, bind: { …(2) } } to deeply equal { subject: 'malformed' }
+      expect(bound({ fromRow }), reserved).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+      expect(bound({ revisionText: reserved }), reserved).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+    }
+    expect(bound({ revisionText: "content" })).toEqual({ subject: { ...SUBJECT_FIELDS }, bind: { fromRow: {}, revisionText: "content" } });
+  });
 });

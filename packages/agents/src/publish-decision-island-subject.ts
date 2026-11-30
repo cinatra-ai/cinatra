@@ -16,9 +16,6 @@ import "server-only";
 // "you may not read this" and "there is nothing here".
 // ---------------------------------------------------------------------------
 
-import { and, eq, inArray } from "drizzle-orm";
-import { pgSchema, text } from "drizzle-orm/pg-core";
-
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 
 import {
@@ -27,7 +24,6 @@ import {
 } from "@/lib/artifacts/artifact-review-target";
 
 import type { ActorRoleHints } from "./auth-policy";
-import { db } from "./db";
 import { declaredPublishRowsFor, publishRowKind } from "./publish-decision-card";
 import { readLatestDecisionForRun } from "./publish-decision-store";
 import { readAgentRunById, readAgentTemplateById } from "./store";
@@ -125,53 +121,7 @@ export async function readPublishDecisionIslandRows(input: {
   }
 }
 
-// The `representation` table, referenced the narrow way lifecycle-declared-review-store.ts references `objects`: this
-// package owns no artifact schema, and this read needs four columns of it. The table is append-only (a revision row is
-// never updated), so the run that created a revision is a fact that cannot change after it is read.
-const appSchema = pgSchema(process.env.SUPABASE_SCHEMA?.trim() ?? "cinatra");
-const representationRef = appSchema.table("representation", {
-  id: text("id").primaryKey(),
-  orgId: text("org_id").notNull(),
-  artifactId: text("artifact_id").notNull(),
-  createdByRunId: text("created_by_run_id"),
-});
-
-const REVISION_ID_MAX = 256;
-
-/**
- * True only when EVERY target's revision row exists in the run's organization, for that target's artifact, and was
- * created by this run. One read keyed by organization and creating run, then the set compared pair by pair, so a
- * revision of the run that is named with another artifact is not one of the run's targets. Never throws: a store
- * failure is `false`, which refuses the island.
- */
-export async function readRevisionsMadeByRun(input: {
-  orgId: string;
-  runId: string;
-  targets: readonly ArtifactReviewTarget[];
-}): Promise<boolean> {
-  const { orgId, runId, targets } = input;
-  if (!boundedId(orgId) || !boundedId(runId) || targets.length === 0) return false;
-  if (!targets.every((t) => t.representationRevisionId.length > 0 && t.representationRevisionId.length <= REVISION_ID_MAX)) {
-    return false;
-  }
-  try {
-    const ids = [...new Set(targets.map((t) => t.representationRevisionId))];
-    const rows = await db
-      .select({ id: representationRef.id, artifactId: representationRef.artifactId })
-      .from(representationRef)
-      .where(
-        and(
-          eq(representationRef.orgId, orgId),
-          eq(representationRef.createdByRunId, runId),
-          inArray(representationRef.id, ids),
-        ),
-      );
-    const made = new Map<string, string>();
-    for (const row of rows) {
-      if (typeof row.id === "string" && typeof row.artifactId === "string") made.set(row.id, row.artifactId);
-    }
-    return targets.every((t) => made.get(t.representationRevisionId) === t.artifactId);
-  } catch {
-    return false;
-  }
-}
+// The run-made revision read lives in the publish-decision store (cinatra#4860): the bound outward call's fill reads
+// the same proof before it takes any value from a row, so the island and the fill can never disagree about which items
+// were drawn. Re-exported here unchanged for the island loader and the sealed serving paths.
+export { readRevisionsMadeByRun } from "./publish-decision-store";
