@@ -6,7 +6,7 @@
 // branch algebra — they cannot drift). Only the adapter-availability PROBE is
 // injected; `@cinatra-ai/agents` is delegated to the real policy subpath so the
 // capability matrix under test is the production one (no hand-rolled duplicate).
-import { describe, it, expect, vi } from "vitest";
+import { afterAll, beforeAll, describe, it, expect, vi } from "vitest";
 
 // Load the real LLM policy (matrix + wording) without pulling the heavy agents
 // barrel: the dispatch resolver imports its matrix from "@cinatra-ai/agents".
@@ -29,6 +29,18 @@ import {
   LlmProviderNotConfiguredError,
 } from "@/lib/agent-llm-preflight";
 import type { LlmProvider } from "@cinatra-ai/agents";
+import { recordGeneratedLlmProviderDeclarations } from "../../../packages/agents/src/__tests__/helpers/activated-llm-provider-declarations";
+
+// cinatra#5115: the capability matrix is the ACTIVATED declarations. In
+// production a provider connector records its declaration when it registers its
+// adapter, whether or not it is configured; the probe below says which providers
+// are configured. Record the generated map's declarations: every provider
+// connector installed.
+let clearLlmProviderDeclarations: () => void = () => {};
+beforeAll(async () => {
+  clearLlmProviderDeclarations = await recordGeneratedLlmProviderDeclarations();
+});
+afterAll(() => clearLlmProviderDeclarations());
 
 /** Build an availability probe from an explicit set of available providers. */
 function probeFor(...available: LlmProvider[]) {
