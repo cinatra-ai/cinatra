@@ -649,10 +649,19 @@ async function runArtifactRead(
 }
 
 /**
+ * The longest `references` text a batch parses: the hundred references the batch
+ * takes, at 512 characters each. One `{ "artifactId": …, "representationRevisionId": … }`
+ * of two ids is about a hundred characters, so this is generous for any real
+ * list and still bounds what one call makes the host parse.
+ */
+const BATCH_REFERENCES_TEXT_MAX_CHARS = 100 * 512;
+
+/**
  * The batch form of the content read (cinatra#5107), read off the request. A
  * field this cannot read is refused, never dropped: a dropped type would read
  * any admitted type, and a dropped reference would shrink the answer silently.
- * The batch NAMES its type, and takes `references` in place of `artifactId`.
+ * The batch NAMES its type, and takes `references` in place of `artifactId`,
+ * as a list or as the JSON text of one.
  */
 function batchContentRequest(raw: Record<string, unknown>): Parameters<
   typeof extensionArtifactContentsRead
@@ -665,10 +674,26 @@ function batchContentRequest(raw: Record<string, unknown>): Parameters<
   if (typeof raw.objectType !== "string" || raw.objectType.trim() === "") {
     throw refuse("`objectType` must name the object type every reference is read as");
   }
-  if (!Array.isArray(raw.references)) {
-    throw refuse("`references` must be a list of `{ artifactId, representationRevisionId? }`");
+  const notAList = "`references` must be a list of `{ artifactId, representationRevisionId? }`";
+  // A flow fills placeholders only inside text values, so a list it builds at
+  // run time arrives as JSON TEXT; it is parsed strictly and then held to
+  // exactly the rules of the list form. The length is bounded before parsing.
+  let list: unknown = raw.references;
+  if (typeof list === "string") {
+    if (list.length > BATCH_REFERENCES_TEXT_MAX_CHARS) {
+      throw refuse(
+        `\`references\` as text may be at most ${BATCH_REFERENCES_TEXT_MAX_CHARS} characters, ` +
+          `got ${list.length}`,
+      );
+    }
+    try {
+      list = JSON.parse(list);
+    } catch {
+      throw refuse(notAList);
+    }
   }
-  const references = raw.references.map((entry: unknown, index: number) => {
+  if (!Array.isArray(list)) throw refuse(notAList);
+  const references = list.map((entry: unknown, index: number) => {
     if (!isPlainObject(entry) || typeof entry.artifactId !== "string" || entry.artifactId === "") {
       throw refuse(`reference ${index} names no \`artifactId\``);
     }

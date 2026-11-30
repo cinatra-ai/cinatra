@@ -18,6 +18,9 @@
  */
 // red-first-pin: the single content read answers as before, and a refused single read still fails the call
 // red-first-pin: a walk of a type the caller does not declare is refused as the single call is
+// red-first-pin: a text that is not JSON is refused as a malformed list, and nothing is read
+// red-first-pin: JSON text that is not a list is refused as a malformed list, and nothing is read
+// red-first-pin: naming both artifactId and references as text is still refused
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const TYPE = "@fixture-scope/fixture-note-artifact:note";
@@ -372,5 +375,97 @@ describe("artifact_content_read with `references`: a bounded batch", () => {
     });
     const missing = await dispatch("artifact_content_read", { artifactId: "nope", objectType: TYPE });
     expect(missing).toMatchObject({ ok: false, status: 404 });
+  });
+});
+
+describe("artifact_content_read with `references` as JSON text: what a flow step can fill in", () => {
+  it("answers exactly what the list form answers for a mixed batch", async () => {
+    seed("ok-1");
+    seed("memo-1", { objectType: OTHER_ADMITTED });
+    seed("picture-1", { mime: "image/png" });
+    seed("sketch-1", { objectType: UNDECLARED });
+    const references = [
+      { artifactId: "ok-1", representationRevisionId: "rev-ok-1" },
+      { artifactId: "missing-1" },
+      { artifactId: "memo-1" },
+      { artifactId: "picture-1" },
+      { artifactId: "sketch-1", representationRevisionId: null },
+    ];
+    const asList = await dispatch("artifact_content_read", { objectType: TYPE, references });
+    const listEvents = auditEvents.splice(0).map((e) => [e.resourceId, e.decision]);
+    const asText = await dispatch("artifact_content_read", {
+      objectType: TYPE,
+      references: JSON.stringify(references),
+    });
+    expect(asText.ok).toBe(true);
+    expect(asText).toEqual(asList);
+    expect(auditEvents.map((e) => [e.resourceId, e.decision])).toEqual(listEvents);
+    expect((asText as { result: { contents: { reason?: string }[] } }).result.contents.map((c) => c.reason)).toEqual([
+      undefined,
+      "not-found",
+      "type-mismatch",
+      "not-text",
+      "not-found",
+    ]);
+  });
+
+  it("a text that is not JSON is refused as a malformed list, and nothing is read", async () => {
+    seed("t1");
+    const out = await dispatch("artifact_content_read", { objectType: TYPE, references: '[{"artifactId": "t1"' });
+    expect(out).toMatchObject({ ok: false, status: 403 });
+    expect((out as { error: string }).error).toMatch(/`references` must be a list/);
+    expect(auditEvents).toHaveLength(0);
+  });
+
+  it("JSON text that is not a list is refused as a malformed list, and nothing is read", async () => {
+    seed("t1");
+    const out = await dispatch("artifact_content_read", { objectType: TYPE, references: '{"artifactId": "t1"}' });
+    expect(out).toMatchObject({ ok: false, status: 403 });
+    expect((out as { error: string }).error).toMatch(/`references` must be a list/);
+    expect(auditEvents).toHaveLength(0);
+  });
+
+  for (const [label, text, said] of [
+    ["an empty list", "[]", /takes 1 to 100 references, got 0/],
+    [
+      "101 references",
+      JSON.stringify(Array.from({ length: 101 }, () => ({ artifactId: "t1" }))),
+      /takes 1 to 100 references, got 101/,
+    ],
+    ["a reference with no artifactId", '[{"representationRevisionId": "x"}]', /reference 0 names no `artifactId`/],
+    [
+      "a revision that is not text",
+      '[{"artifactId": "t1", "representationRevisionId": 7}]',
+      /reference 0 has a `representationRevisionId` that is not text/,
+    ],
+    ["a text longer than the bound", `[${" ".repeat(51_200)}]`, /at most 51200 characters, got 51202/],
+  ] as const) {
+    it(`refuses, as text, ${label}, and reads nothing`, async () => {
+      seed("t1");
+      const out = await dispatch("artifact_content_read", { objectType: TYPE, references: text });
+      expect(out).toMatchObject({ ok: false, status: 403 });
+      expect((out as { error: string }).error).toMatch(said);
+      expect(auditEvents).toHaveLength(0);
+    });
+  }
+
+  it("reads a hundred references given as text", async () => {
+    seed("h1");
+    const text = JSON.stringify(Array.from({ length: 100 }, () => ({ artifactId: "h1", representationRevisionId: "rev-h1" })));
+    const out = await dispatch("artifact_content_read", { objectType: TYPE, references: text });
+    expect(out.ok).toBe(true);
+    expect((out as { result: { contents: unknown[] } }).result.contents).toHaveLength(100);
+  });
+
+  it("naming both artifactId and references as text is still refused", async () => {
+    seed("t1");
+    const out = await dispatch("artifact_content_read", {
+      objectType: TYPE,
+      artifactId: "t1",
+      references: '[{"artifactId": "t1"}]',
+    });
+    expect(out).toMatchObject({ ok: false, status: 403 });
+    expect((out as { error: string }).error).toMatch(/not both/);
+    expect(auditEvents).toHaveLength(0);
   });
 });
