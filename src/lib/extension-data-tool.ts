@@ -97,6 +97,17 @@ import "server-only";
 // One statement reads the clock once, so every marker in it names the same
 // instant. No comparison with a caller-supplied time exists: equality already
 // covers a caller's own values, and an ordering against them is not needed.
+//
+// ONE OF THESE VALUES (cinatra#5107). A flow that already holds a few ids needs
+// "the rows whose key is one of THESE" as one bounded, exact read. So a FILTER
+// `{ in: [v1, v2, …] }` in `where` or in `expect` matches a row whose column
+// equals one of the listed values. It is equality over a short list and no
+// more: 1 to 1000 entries, each a text, a finite number or a boolean (no null,
+// no object, no marker), on a declared column that is not jsonb, through the
+// same declared-column check, compiled to `col = ANY($n)` with the whole list
+// as ONE bound parameter. It only narrows: the organisation and scope floors
+// and the select's row limit stand exactly as for equality. In a VALUE
+// position it is refused, as the time filters are.
 
 import {
   declaredTablePhysicalName,
@@ -220,6 +231,20 @@ function timeMarkerKey(value: unknown): TimeMarkerKey | null {
     : null;
 }
 
+/**
+ * THE SET FILTER (cinatra#5107): `{ in: [...] }`. A single-key object under
+ * `in` is ALWAYS read as this filter, in every value and filter position, and
+ * refused wherever it is not admitted — the rule the other markers follow.
+ */
+export const EXTENSION_DATA_MAX_IN_VALUES = 1000;
+
+/** Whether a caller's value is the set filter's shape (valid or not). */
+function isInMarker(value: unknown): value is { in: unknown } {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const keys = Object.keys(value as Record<string, unknown>);
+  return keys.length === 1 && keys[0] === "in";
+}
+
 /** The default and the ceiling for a select. */
 export const EXTENSION_DATA_DEFAULT_LIMIT = 100;
 export const EXTENSION_DATA_MAX_LIMIT = 1000;
@@ -240,7 +265,9 @@ export type ExtensionDataRequest = {
    * scope-bound table's scope columns it is the bound-scope marker
    * (`EXTENSION_DATA_BOUND_SCOPE`), substituted with that run's own scope. On a
    * declared `timestamptz` column, `{ beforeOrAtNow: true }` / `{ afterNow:
-   * true }` compare the stored time with the host's now.
+   * true }` compare the stored time with the host's now. On any other declared
+   * non-jsonb column, `{ in: [v1, v2, …] }` (1 to 1000 text, number or boolean
+   * values) matches a row whose column equals one of them.
    */
   where?: Record<string, unknown>;
   /** `insertIfAbsent`: the row to write, declared columns only. */
@@ -443,6 +470,13 @@ export function buildExtensionDataStatement(input: {
    * comparison is a filter and is refused here.
    */
   const resolveValue = (column: string, value: unknown, role: string): unknown => {
+    if (isInMarker(value)) {
+      throw new ExtensionDataRefusal(
+        "in-filter-not-a-value",
+        `extension_data: \`{ in: [...] }\` matches one of several values and is admitted in ` +
+          `\`where\` and \`expect\` only — "${column}" (${role}) is a value`,
+      );
+    }
     const key = timeMarkerKey(value);
     if (key === null) return value;
     if (key !== "boundNow") {
@@ -510,6 +544,48 @@ export function buildExtensionDataStatement(input: {
     if (key === "afterNow") return `${qi(column)} > ${p(hostNow().toISOString())}`;
     return null;
   };
+  /**
+   * Validate a caller FILTER that is the set filter; false for any other. The
+   * list is 1 to EXTENSION_DATA_MAX_IN_VALUES scalars of the kinds equality
+   * takes — text, a finite number, a boolean. An empty list would match nothing
+   * and is almost always a caller's mistake, so it is refused, not answered.
+   */
+  const checkInFilter = (column: string, value: unknown, role: string): boolean => {
+    if (!isInMarker(value)) return false;
+    assertColumn(column, role);
+    if (columnTypes.get(column) === "jsonb") {
+      throw new ExtensionDataRefusal(
+        "in-filter-not-on-jsonb",
+        `extension_data: \`{ in: [...] }\` compares scalars and a jsonb column does not take it — ` +
+          `"${column}" (${role})`,
+      );
+    }
+    const list = value.in;
+    if (!Array.isArray(list) || list.length < 1 || list.length > EXTENSION_DATA_MAX_IN_VALUES) {
+      throw new ExtensionDataRefusal(
+        "in-filter-invalid",
+        `extension_data: \`{ in: [...] }\` on "${column}" (${role}) needs a list of 1 to ` +
+          `${EXTENSION_DATA_MAX_IN_VALUES} values`,
+      );
+    }
+    for (const entry of list) {
+      const ok =
+        typeof entry === "string" ||
+        typeof entry === "boolean" ||
+        (typeof entry === "number" && Number.isFinite(entry));
+      if (!ok) {
+        throw new ExtensionDataRefusal(
+          "in-filter-invalid",
+          `extension_data: \`{ in: [...] }\` on "${column}" (${role}) takes only text, finite ` +
+            `numbers and booleans — no null, object, list or marker`,
+        );
+      }
+    }
+    return true;
+  };
+  /** The predicate a validated set filter compiles to: ONE bound list, or null. */
+  const inPredicate = (column: string, value: unknown): string | null =>
+    isInMarker(value) ? `${qi(column)} = ANY(${p([...(value.in as unknown[])])})` : null;
   const rowKeys: Record<string, unknown> = {};
   /**
    * One equality predicate for the CONDITIONAL operations. A null is matched
@@ -544,6 +620,7 @@ export function buildExtensionDataStatement(input: {
       continue;
     }
     if (checkTimeFilter(k, v, "where")) continue;
+    if (checkInFilter(k, v, "where")) continue;
     assertColumn(k, "where");
   }
   /**
@@ -561,7 +638,7 @@ export function buildExtensionDataStatement(input: {
     const time = timePredicate(column, value);
     if (time !== null) return time;
     rowKeys[column] = value;
-    return equality(column, value);
+    return inPredicate(column, value) ?? equality(column, value);
   };
   const plainEq = (column: string, value: unknown) => `${qi(column)} = ${p(value)}`;
   /**
@@ -757,13 +834,17 @@ export function buildExtensionDataStatement(input: {
     sets = resolveEntries(sets, "set");
     const expected = Object.entries(request.expect ?? {});
     for (const [k, v] of expected) {
-      if (!checkTimeFilter(k, v, "expect")) assertColumn(k, "expect");
+      if (!checkTimeFilter(k, v, "expect") && !checkInFilter(k, v, "expect")) {
+        assertColumn(k, "expect");
+      }
     }
     const assignments = sets.map(([k, v]) => `${qi(k)} = ${p(v)}`).join(", ");
     for (const [k, v] of sets) rowKeys[k] = v;
     const predicates = [`${qi(orgCol)} = ${p(input.orgId)}`, ...scopeFloor()];
     predicates.push(...callerPredicates(eq));
-    for (const [k, v] of expected) predicates.push(timePredicate(k, v) ?? eq(k, v));
+    for (const [k, v] of expected) {
+      predicates.push(timePredicate(k, v) ?? inPredicate(k, v) ?? eq(k, v));
+    }
     return {
       text: `UPDATE ${target} SET ${assignments} WHERE ${predicates.join(" AND ")}`,
       values,
