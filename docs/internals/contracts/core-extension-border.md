@@ -208,6 +208,47 @@ the TypeScript library are skipped. The rule cannot tell a tunnel from a key-val
 string, value: T)` is reported and recorded in the ledger. Hiding a tunnel on purpose behind
 such a form is not blocked by this check.
 
+### `port-shape` (cinatra#4932, stage 1)
+
+The context that `register(ctx)` hands to an extension, and each host port on it, is a CLOSED
+SHAPE that the border check can read. The rule reads the type checker's resolved types only, never
+how a type is written, and shares the program and the anchor of `unbounded-port-member`.
+
+What stage 1 reads: the context (the first parameter of each call signature of
+`ExtensionServerEntry.register`) and each property of the context whose resolved type holds an
+object (a port). A property of plain data (a string, a number, a boolean, a union of literals) is no
+port and is not read. After `null` and `undefined` are removed, the context and each port must be:
+
+- a single object type, not a union;
+- without an index signature;
+- not callable and not constructable;
+- made of members that are declared in the SDK package: the directory of the nearest
+  `package.json` above the contract file, outside any `node_modules`. The TypeScript library is
+  outside.
+
+The forms:
+
+- Refused: an index signature, a union, a callable or constructable subtype, and an inherited member
+  whose base is declared outside the SDK package.
+- The same as the type written in place: a named function alias, a namespace name and an inline
+  import type. They resolve to that type, so they are judged as that type.
+- Accepted: an alias that only adds `null` or `undefined`, and an inherited member whose base is
+  declared in the SDK package.
+
+A finding is keyed by the grant name of the port (for example `jobs`), or `(context)` for the
+context itself. One finding names every form of its port. On main the rule has no finding, and the
+ledger holds no entry of it.
+
+Stated limits. A member without a declaration (made by a mapped type such as `Record<"a", …>`) is
+not judged by place. A private or protected member is not part of the surface. A context or port
+whose type is a type parameter is read through its default or constraint. Hiding an open shape on
+purpose behind a form the checker resolves differently is not blocked by this check.
+
+Next stage: the parameter and return types of each member, and a member that is itself an object.
+That reading has two findings today in the `objects` port (`registerType` and `resolveType` take or
+return `HostObjectTypeDescriptor`, which has an index signature), and it overlaps
+`untyped-port-input` (cinatra#4872), so the two rules must first divide the cases.
+
 ### `single-package-declaration-reader` (cinatra#4873, stage 1)
 
 A host reader of declarations takes them from the registry or from the manifests it iterates. A

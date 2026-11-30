@@ -1512,6 +1512,162 @@ describe("core/extension border — unbounded-port-member", () => {
   });
 });
 
+// cinatra#4932: `port-shape`. The registration context and each host port is a CLOSED SHAPE: after
+// null and undefined are removed, one object type (not a union), no index signature, not callable or
+// constructable, every member declared in the SDK package. Decided on resolved types: an alias, a
+// namespace name and an inline import type are judged as the type written in place. Every case
+// compares the whole list `<key>: <forms>`; on a tree without the rule the list is empty, so a refused
+// form fails by assertion and an accepted form passes before and after (pinned).
+describe("core/extension border — port-shape", () => {
+  const TSCONFIG = JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true, lib: ["esnext"], module: "esnext", moduleResolution: "bundler", types: [] } });
+  const REGISTER = 'import type { ExtensionHostContext } from "./host-context";\nexport type ExtensionServerEntry = { register(ctx: ExtensionHostContext): void };\n';
+  type Shapes = { portShapeFindings?: (input: { repoRoot?: string; contractFile?: string }) => Finding[] };
+  const shapes = (files: Record<string, string>): string[] => {
+    const run = (gate as unknown as Shapes).portShapeFindings;
+    if (!run) return [];
+    const dir = mkdtempSync(path.join(tmpdir(), "border-shape-"));
+    try {
+      for (const [name, text] of Object.entries({ "tsconfig.json": TSCONFIG, "register.ts": REGISTER, ...files })) {
+        mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+        writeFileSync(path.join(dir, name), text);
+      }
+      return run({ repoRoot: dir, contractFile: "register.ts" }).map((f) => `${f.detail}: ${f.message.replace(/^a host port is not a closed shape: /, "").replace(/; declare it .*$/, "")}`);
+    } catch (e) {
+      return [`threw: ${(e as Error).message}`];
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const ctx = (decls: string, props: string, extra: Record<string, string> = {}) => ({ ...extra, "host-context.ts": `${decls}export type ExtensionHostContext = ${props};\n` });
+  const JOBS = "interface JobsPort { run(name: \"a\"): void }\n";
+  const DEP = {
+    "node_modules/@example-org/base-port/package.json": JSON.stringify({ name: "@example-org/base-port", version: "1.0.0", types: "index.d.ts" }),
+    "node_modules/@example-org/base-port/index.d.ts": "export interface BasePort { ping(): void }\n",
+  };
+
+  describe("refused forms", () => {
+    it("an index signature on a port is refused", () => {
+      expect(shapes(ctx('interface JobsPort { run(name: "a"): void; [k: string]: unknown }\n', "{ jobs: JobsPort }"))).toEqual(["jobs: an index signature"]);
+    });
+    it("a union port is refused", () => {
+      expect(shapes(ctx(`${JOBS}interface OtherPort { stop(): void }\n`, "{ jobs: JobsPort | OtherPort }"))).toEqual(["jobs: a union"]);
+    });
+    it("a callable port and a callable subtype are refused", () => {
+      expect(shapes(ctx('interface JobsPort { (name: "a"): void; run(name: "a"): void }\n', "{ jobs: JobsPort; call: () => void }"))).toEqual([
+        "jobs: a call signature",
+        "call: a call signature",
+      ]);
+    });
+    it("a constructable port is refused", () => {
+      expect(shapes(ctx('interface JobsPort { new (): object; run(name: "a"): void }\n', "{ jobs: JobsPort }"))).toEqual(["jobs: a construct signature"]);
+    });
+    it("an inherited member whose base is declared outside the SDK package is refused", () => {
+      const decls = 'import type { BasePort } from "@example-org/base-port";\ninterface JobsPort extends BasePort { run(name: "a"): void }\n';
+      expect(shapes(ctx(decls, "{ jobs: JobsPort }", DEP))).toEqual(["jobs: members declared outside the SDK package (ping)"]);
+    });
+    it("the context itself: a union, an index signature and a member from outside the SDK package are refused", () => {
+      expect(shapes(ctx(JOBS, "{ jobs: JobsPort } | { other: JobsPort }"))).toEqual(["(context): a union"]);
+      expect(shapes(ctx(JOBS, "{ jobs: JobsPort; [port: string]: unknown }"))).toEqual(["(context): an index signature"]);
+      const decls = 'import type { BasePort } from "@example-org/base-port";\ninterface Context extends BasePort { jobs: JobsPort }\n';
+      // The inherited `ping` is also a property of the context that can be called: a port of its own.
+      expect(shapes(ctx(`${decls}${JOBS}`, "Context", DEP))).toEqual(["(context): members declared outside the SDK package (ping)", "ping: a call signature"]);
+    });
+    it("every form of one port is named in its one finding", () => {
+      expect(shapes(ctx('interface JobsPort { (name: "a"): void; [k: string]: unknown }\n', "{ jobs: JobsPort }"))).toEqual(["jobs: an index signature; a call signature"]);
+    });
+  });
+
+  describe("forms judged as the type written in place", () => {
+    it("a named function alias is judged as the function type written in place", () => {
+      const inPlace = shapes(ctx("", '{ jobs: (name: "a") => void }'));
+      expect(inPlace).toEqual(["jobs: a call signature"]);
+      expect(shapes(ctx('type Run = (name: "a") => void;\n', "{ jobs: Run }"))).toEqual(inPlace);
+      expect(shapes(ctx('type Run = (name: "a") => void;\ninterface JobsPort { run: Run }\n', "{ jobs: JobsPort }"))).toEqual([]);
+    });
+    it("a namespace name is judged as the type written in place", () => {
+      const open = 'run(name: "a"): void; [k: string]: unknown';
+      const inPlace = shapes(ctx("", `{ jobs: { ${open} } }`));
+      expect(inPlace).toEqual(["jobs: an index signature"]);
+      expect(shapes(ctx(`namespace Ports { export interface Jobs { ${open} } }\n`, "{ jobs: Ports.Jobs }"))).toEqual(inPlace);
+      expect(shapes(ctx(`namespace Ports { export ${JOBS} }\n`, "{ jobs: Ports.JobsPort }"))).toEqual([]);
+    });
+    it("an inline import type is judged as the type written in place", () => {
+      const ports = { "ports.ts": 'export interface JobsPort { run(name: "a"): void; [k: string]: unknown }\nexport interface ClosedPort { run(name: "a"): void }\n' };
+      expect(shapes(ctx("", '{ jobs: import("./ports").JobsPort }', ports))).toEqual(["jobs: an index signature"]);
+      expect(shapes(ctx('import type { JobsPort } from "./ports";\n', "{ jobs: JobsPort }", ports))).toEqual(["jobs: an index signature"]);
+      expect(shapes(ctx("", '{ jobs: import("./ports").ClosedPort }', ports))).toEqual([]);
+    });
+  });
+
+  describe("accepted forms", () => {
+    // red-first-pin: an alias that only adds null or undefined is accepted
+    it("an alias that only adds null or undefined is accepted", () => {
+      expect(shapes(ctx(`${JOBS}type MaybeJobs = JobsPort | null | undefined;\n`, "{ jobs: MaybeJobs; other?: JobsPort | null }"))).toEqual([]);
+    });
+    // red-first-pin: an inherited member whose base is declared in the SDK package is accepted
+    it("an inherited member whose base is declared in the SDK package is accepted", () => {
+      expect(shapes(ctx('interface BasePort { ping(): void }\ninterface JobsPort extends BasePort { run(name: "a"): void }\n', "{ jobs: JobsPort }"))).toEqual([]);
+    });
+    // red-first-pin: a context property of plain data is no port and is not read
+    it("a context property of plain data is no port and is not read", () => {
+      expect(shapes(ctx(JOBS, '{ jobs: JobsPort; abiVersion: string; mode: "a" | "b"; flag: boolean }'))).toEqual([]);
+    });
+    // red-first-pin: two real shapes of main pass: a port with a data member and a port with a generic method
+    it("two real shapes of main pass: a port with a data member and a port with a generic method", () => {
+      const decls =
+        "interface DbPort { schema: string; query<T>(sql: string, params?: unknown[]): Promise<T[]> }\n" +
+        "interface RuntimePort { mode: \"development\" | \"production\"; isolation(): { root: string } | null }\n";
+      expect(shapes(ctx(decls, "{ db: DbPort; runtime: RuntimePort }"))).toEqual([]);
+    });
+  });
+
+  describe("the ledger of this rule", () => {
+    const RULE = "port-shape";
+    const KEY = "packages/sdk-extensions/src/host-context.ts::jobs";
+    const e = (key: string) => ({ rule: RULE, key, reason: "a port recorded in a fixture ledger" });
+    it("the base guard refuses a new entry of the rule", () => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: [] } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: [e(KEY)] } },
+      });
+      try {
+        const grew = gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+        expect(grew.ok).toBe(false);
+        expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY}`]);
+      } finally {
+        f.cleanup();
+      }
+    });
+    // red-first-pin: an entry whose port is closed is stale and fails
+    it("an entry whose port is closed is stale and fails", () => {
+      const dir = mkdtempSync(path.join(tmpdir(), "border-shape-ledger-"));
+      try {
+        const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+        doc.entries.push(e(KEY));
+        const baselinePath = path.join(dir, "ledger.json");
+        writeFileSync(baselinePath, JSON.stringify(doc));
+        let stale: string[];
+        try {
+          stale = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath }).stale;
+        } catch (err) {
+          stale = [`threw: ${(err as Error).message}`];
+        }
+        expect(stale).toEqual([`${RULE}::${KEY}`]);
+        expect(gate.staleVerdict(stale).ok).toBe(false);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }, 60_000);
+    it("the real tree: no finding, no recorded entry, and the ledger ratchets the rule", () => {
+      const run = (gate as unknown as Shapes).portShapeFindings;
+      expect(run ? run({ repoRoot: REPO_ROOT }) : "not a function").toEqual([]);
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE)).toEqual([]);
+      expect(doc.rules).toContain(RULE);
+    }, 60_000);
+  });
+});
+
 // cinatra#4531: `pack-slug-in-core`. A string literal token in core whose WHOLE value is a locked
 // pack's leaf (the name without its scope) names that pack. The file is read with the TypeScript
 // parser; only a leaf with a canonical kind suffix is read. Every case compares the whole list of
