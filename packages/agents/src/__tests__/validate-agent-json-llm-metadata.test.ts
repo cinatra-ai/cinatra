@@ -4,20 +4,33 @@
  *
  * Locks the stable OAS-LLM-00X identifiers:
  *   OAS-LLM-001  Zod-detected structural violation inside metadata.cinatra.llm
- *   OAS-LLM-002  preferredModel not in ALLOWED_MODEL_IDS[preferredProvider]
+ *   OAS-LLM-002  preferredModel not in the preferred provider's activated allowlist
  *   OAS-LLM-003  preferredModel set without preferredProvider
- *   OAS-LLM-004  capabilityRequired:"media_input" without preferredProvider:"gemini"
+ *   (media input) capabilityRequired:"media_input" without a preferredProvider
+ *                whose activated declaration declares media_input
+ *
+ * cinatra#5115: the checks answer from the ACTIVATED declarations; this file
+ * records every declaration of the generated map first (every provider
+ * connector active). The installation shapes are covered in
+ * validate-agent-json-llm-activated.test.ts.
  *
  * Run: cd packages/agents && pnpm exec vitest run \
  *      src/__tests__/validate-agent-json-llm-metadata.test.ts
  */
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   scanOasForLlmMetadata,
   validateOasAgentJson,
   type ReviewFinding,
 } from "../validate-agent-json";
+import { recordGeneratedLlmProviderDeclarations } from "./helpers/activated-llm-provider-declarations";
+
+let clearDeclarations: () => void = () => {};
+beforeAll(async () => {
+  clearDeclarations = await recordGeneratedLlmProviderDeclarations();
+});
+afterAll(() => clearDeclarations());
 
 // ---------------------------------------------------------------------------
 // Minimal valid OAS Flow 26.1.0 fixture. Tests mutate only
