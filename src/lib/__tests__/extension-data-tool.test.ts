@@ -1356,3 +1356,268 @@ describe("the anchor read is tenant-constrained", () => {
     expect(client.statements.some((s) => /^BEGIN/.test(s.text))).toBe(false);
   });
 });
+
+// red-first-pin: leaves an ordinary object value on a jsonb column untouched
+describe("the host's clock, through the two marker shapes (cinatra#5107)", () => {
+  const TIME_PACKAGE = "@example/time-fixture";
+  const TIME_TABLES = parseDeclaredTables(
+    [
+      {
+        name: "holds",
+        organizationColumn: "org_id",
+        columns: [
+          { name: "id", type: "text", notNull: true, primaryKey: true },
+          { name: "org_id", type: "text", notNull: true },
+          { name: "item_id", type: "text", notNull: true },
+          { name: "state", type: "text", notNull: true },
+          { name: "expires_at", type: "timestamptz" },
+          { name: "note", type: "jsonb" },
+        ],
+      },
+    ],
+    TIME_PACKAGE,
+  );
+  const TARGET = '"cinatra"."ext_example_time_fixture_holds"';
+  const NOW = new Date("2026-11-30T12:00:00.000Z");
+  const NOW_ISO = NOW.toISOString();
+  const IN_48H = new Date(NOW.getTime() + 48 * 60 * 60 * 1000).toISOString();
+
+  const buildTimed = (request: Parameters<typeof buildExtensionDataStatement>[0]["request"]) =>
+    buildExtensionDataStatement({
+      packageName: TIME_PACKAGE,
+      schemaName: SCHEMA,
+      tables: TIME_TABLES,
+      orgId: "org-t",
+      now: NOW,
+      request,
+    });
+
+  const refusedWith = (fn: () => unknown) => {
+    let caught: unknown;
+    try {
+      fn();
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(ExtensionDataRefusal);
+    return (caught as ExtensionDataRefusal).reason;
+  };
+
+  it("writes now plus plusMs on insertIfAbsent, from the host's clock", () => {
+    const c = buildTimed({
+      operation: "insertIfAbsent",
+      table: "holds",
+      row: {
+        id: "h1",
+        item_id: "i1",
+        state: "reserved",
+        expires_at: { boundNow: { plusMs: 48 * 60 * 60 * 1000 } },
+      },
+      conflictKeys: ["item_id", "state"],
+    });
+    expect(c.values).toEqual(["org-t", "h1", "i1", "reserved", IN_48H, "org-t", "i1", "reserved"]);
+    expect(c.rowKeys.expires_at).toBe(IN_48H);
+    expect(JSON.stringify(c.values)).not.toContain("boundNow");
+  });
+
+  it("writes now itself on an insert, an update and an updateWhere set", () => {
+    const i = buildTimed({
+      operation: "insert",
+      table: "holds",
+      values: { id: "h1", item_id: "i1", state: "reserved", expires_at: { boundNow: true } },
+    });
+    expect(i.values).toEqual(["org-t", "h1", "i1", "reserved", NOW_ISO]);
+    const u = buildTimed({
+      operation: "update",
+      table: "holds",
+      values: { expires_at: { boundNow: { plusMs: 0 } } },
+      where: { id: "h1" },
+    });
+    expect(u.values).toEqual([NOW_ISO, "org-t", "h1"]);
+    const w = buildTimed({
+      operation: "updateWhere",
+      table: "holds",
+      set: { expires_at: { boundNow: true } },
+      where: { id: "h1" },
+    });
+    expect(w.values).toEqual([NOW_ISO, "org-t", "h1"]);
+  });
+
+  it("reads the system clock when the caller hands none, within a small window", () => {
+    const before = Date.now();
+    const c = buildExtensionDataStatement({
+      packageName: TIME_PACKAGE,
+      schemaName: SCHEMA,
+      tables: TIME_TABLES,
+      orgId: "org-t",
+      request: {
+        operation: "insert",
+        table: "holds",
+        values: { id: "h1", item_id: "i1", state: "reserved", expires_at: { boundNow: { plusMs: 1000 } } },
+      },
+    });
+    const after = Date.now();
+    const written = Date.parse(String(c.values[4]));
+    expect(written).toBeGreaterThanOrEqual(before + 1000);
+    expect(written).toBeLessThanOrEqual(after + 1000);
+  });
+
+  it("refuses the value marker on a column not declared as timestamptz", () => {
+    expect(
+      refusedWith(() =>
+        buildTimed({ operation: "insert", table: "holds", values: { state: { boundNow: true } } }),
+      ),
+    ).toBe("time-marker-not-a-timestamp-column");
+    expect(
+      refusedWith(() =>
+        buildTimed({ operation: "insert", table: "holds", values: { note: { boundNow: true } } }),
+      ),
+    ).toBe("time-marker-not-a-timestamp-column");
+  });
+
+  it("refuses a negative, fractional, too large or malformed plusMs", () => {
+    for (const spec of [
+      { plusMs: -1 },
+      { plusMs: 1.5 },
+      { plusMs: 366 * 24 * 60 * 60 * 1000 + 1 },
+      { plusMs: "1000" },
+      { plusMs: 1000, extra: 1 },
+      false,
+      {},
+    ]) {
+      expect(
+        refusedWith(() =>
+          buildTimed({
+            operation: "insert",
+            table: "holds",
+            values: { expires_at: { boundNow: spec } },
+          }),
+        ),
+      ).toBe("time-marker-invalid");
+    }
+  });
+
+  it("refuses the value marker in a filter and a comparison in a value", () => {
+    expect(
+      refusedWith(() =>
+        buildTimed({ operation: "select", table: "holds", where: { expires_at: { boundNow: true } } }),
+      ),
+    ).toBe("bound-now-not-a-filter");
+    expect(
+      refusedWith(() =>
+        buildTimed({
+          operation: "updateWhere",
+          table: "holds",
+          set: { state: "released" },
+          expect: { expires_at: { boundNow: true } },
+        }),
+      ),
+    ).toBe("bound-now-not-a-filter");
+    expect(
+      refusedWith(() =>
+        buildTimed({
+          operation: "updateWhere",
+          table: "holds",
+          set: { expires_at: { beforeOrAtNow: true } },
+        }),
+      ),
+    ).toBe("time-comparison-not-a-value");
+  });
+
+  it("refuses a comparison on a non-timestamp column, or one not exactly true", () => {
+    expect(
+      refusedWith(() =>
+        buildTimed({ operation: "select", table: "holds", where: { state: { afterNow: true } } }),
+      ),
+    ).toBe("time-marker-not-a-timestamp-column");
+    expect(
+      refusedWith(() =>
+        buildTimed({ operation: "select", table: "holds", where: { expires_at: { afterNow: 1 } } }),
+      ),
+    ).toBe("time-marker-invalid");
+  });
+
+  it("releases only an EXPIRED row: at or before now, in the update's own predicate", () => {
+    const c = buildTimed({
+      operation: "updateWhere",
+      table: "holds",
+      set: { state: "released", expires_at: null },
+      where: { state: "reserved" },
+      expect: { expires_at: { beforeOrAtNow: true } },
+    });
+    expect(c.text).toBe(
+      `UPDATE ${TARGET} SET "state" = $1, "expires_at" = $2 ` +
+        'WHERE "org_id" = $3 AND "state" = $4 AND "expires_at" <= $5',
+    );
+    expect(c.values).toEqual(["released", null, "org-t", "reserved", NOW_ISO]);
+    expect(c.resultShape).toBe("updated");
+  });
+
+  it("completes only a LIVE row: after now, in the where of the same statement", () => {
+    const c = buildTimed({
+      operation: "updateWhere",
+      table: "holds",
+      set: { state: "drafted", expires_at: null },
+      where: { item_id: "i1", expires_at: { afterNow: true } },
+      expect: { state: "reserved" },
+    });
+    expect(c.text).toBe(
+      `UPDATE ${TARGET} SET "state" = $1, "expires_at" = $2 ` +
+        'WHERE "org_id" = $3 AND "item_id" = $4 AND "expires_at" > $5 AND "state" = $6',
+    );
+    expect(c.values).toEqual(["drafted", null, "org-t", "i1", NOW_ISO, "reserved"]);
+    expect(c.rowKeys).toEqual({ state: "drafted", expires_at: null, item_id: "i1" });
+  });
+
+  it("filters a select with the comparison", () => {
+    const c = buildTimed({
+      operation: "select",
+      table: "holds",
+      columns: ["item_id"],
+      where: { expires_at: { beforeOrAtNow: true } },
+    });
+    expect(c.text).toBe(
+      `SELECT "item_id" FROM ${TARGET} WHERE "org_id" = $1 AND "expires_at" <= $2 LIMIT 100`,
+    );
+    expect(c.values).toEqual(["org-t", NOW_ISO]);
+  });
+
+  it("answers 0 moved rows when the compare-and-set does not match", async () => {
+    const statements: { text: string; values?: unknown[] }[] = [];
+    const client = {
+      query: async (text: string, values?: unknown[]) => {
+        statements.push({ text, values });
+        return { rows: [], rowCount: 0 };
+      },
+    };
+    const result = await runExtensionDataOperation({
+      client: client as never,
+      schemaName: SCHEMA,
+      packageName: TIME_PACKAGE,
+      tables: TIME_TABLES,
+      orgId: "org-t",
+      runId: "run-t",
+      clock: { now: () => NOW },
+      request: {
+        operation: "updateWhere",
+        table: "holds",
+        set: { state: "released" },
+        expect: { expires_at: { beforeOrAtNow: true } },
+      },
+      audit: async () => {},
+    });
+    expect(result).toEqual({ updated: 0 });
+    const update = statements.find((s) => s.text.startsWith("UPDATE"));
+    expect(update?.text).toContain('"expires_at" <= $3');
+    expect(update?.values).toEqual(["released", "org-t", NOW_ISO]);
+  });
+
+  it("leaves an ordinary object value on a jsonb column untouched", () => {
+    const c = buildTimed({
+      operation: "insert",
+      table: "holds",
+      values: { id: "h1", item_id: "i1", state: "reserved", note: { boundNow: true, other: 1 } },
+    });
+    expect(c.values[4]).toEqual({ boundNow: true, other: 1 });
+  });
+});
