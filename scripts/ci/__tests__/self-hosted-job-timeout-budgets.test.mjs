@@ -58,7 +58,7 @@ const SELF_HOSTED_BUDGETS = {
     "devperf-invariants": 27,
     "perpetual-core": 55,
     "perpetual-extension-suites": 27,
-    "presence-degraded-build": 66, // 20 + 9 build + 30 root suite (cinatra#5058, as perpetual-core) + 2 + 5
+    "presence-degraded-build": 102, // 20 + 9 build + 30 root suite (cinatra#5058, as perpetual-core) + 2 + 34 agents suite (17 doubled) + 2 + 5
   },
   // Sized 2026-09-27, after a loaded pool ended runs of these jobs at their
   // old budgets (15, 10 and 10 minutes), many of them still in their setup
