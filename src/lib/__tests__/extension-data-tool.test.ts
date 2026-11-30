@@ -15,6 +15,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildExtensionDataStatement,
+  EXTENSION_DATA_MAX_IN_TEXT_LENGTH,
   EXTENSION_DATA_MAX_LIMIT,
   ExtensionDataRefusal,
   runExtensionDataOperation,
@@ -1619,5 +1620,262 @@ describe("the host's clock, through the two marker shapes (cinatra#5107)", () =>
       values: { id: "h1", item_id: "i1", state: "reserved", note: { boundNow: true, other: 1 } },
     });
     expect(c.values[4]).toEqual({ boundNow: true, other: 1 });
+  });
+});
+
+describe("one of these values, through the set filter (cinatra#5107)", () => {
+  const SET_PACKAGE = "@example/set-fixture";
+  const SET_TABLES = parseDeclaredTables(
+    [
+      {
+        name: "claims",
+        organizationColumn: "org_id",
+        runColumn: "run_id",
+        columns: [
+          { name: "id", type: "text", notNull: true, primaryKey: true },
+          { name: "org_id", type: "text", notNull: true },
+          { name: "run_id", type: "text", notNull: true },
+          { name: "item_id", type: "text", notNull: true },
+          { name: "state", type: "text", notNull: true },
+          { name: "rank", type: "integer" },
+          { name: "note", type: "jsonb" },
+        ],
+      },
+    ],
+    SET_PACKAGE,
+  );
+  const TARGET = '"cinatra"."ext_example_set_fixture_claims"';
+
+  const buildSet = (request: Parameters<typeof buildExtensionDataStatement>[0]["request"]) =>
+    buildExtensionDataStatement({
+      packageName: SET_PACKAGE,
+      schemaName: SCHEMA,
+      tables: SET_TABLES,
+      orgId: "org-s",
+      runId: "run-s",
+      request,
+    });
+
+  const refusedWith = (fn: () => unknown) => {
+    let caught: unknown;
+    try {
+      fn();
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(ExtensionDataRefusal);
+    return (caught as ExtensionDataRefusal).reason;
+  };
+
+  it("selects the rows whose column is one of the listed values, as ONE bound list", () => {
+    const c = buildSet({
+      operation: "select",
+      table: "claims",
+      columns: ["item_id", "state"],
+      where: { item_id: { in: ["i1", "i2", "i'3"] } },
+    });
+    expect(c.text).toBe(
+      `SELECT "item_id", "state" FROM ${TARGET} WHERE "org_id" = $1 AND "item_id" = ANY($2) LIMIT 100`,
+    );
+    expect(c.values).toEqual(["org-s", ["i1", "i2", "i'3"]]);
+    expect(c.text).not.toContain("i1");
+    expect(c.rowKeys).toEqual({ item_id: { in: ["i1", "i2", "i'3"] } });
+  });
+
+  it("combines with an equality and with the bound-run marker, still capped by the limit", () => {
+    const c = buildSet({
+      operation: "select",
+      table: "claims",
+      columns: ["item_id"],
+      where: { state: "active", item_id: { in: ["i1", "i2"] }, run_id: { boundRun: true } },
+      limit: 5000,
+    });
+    expect(c.text).toBe(
+      `SELECT "item_id" FROM ${TARGET} WHERE "org_id" = $1 AND "state" = $2 AND ` +
+        `"item_id" = ANY($3) AND "run_id" = $4 LIMIT ${EXTENSION_DATA_MAX_LIMIT}`,
+    );
+    expect(c.values).toEqual(["org-s", "active", ["i1", "i2"], "run-s"]);
+  });
+
+  it("narrows an update, a delete and an updateWhere's where and expect the same way", () => {
+    const u = buildSet({
+      operation: "update",
+      table: "claims",
+      values: { state: "released" },
+      where: { item_id: { in: ["i1"] } },
+    });
+    expect(u.text).toBe(
+      `UPDATE ${TARGET} SET "state" = $1 WHERE "org_id" = $2 AND "item_id" = ANY($3) ` +
+        'RETURNING "id", "org_id", "item_id", "state", "rank", "note"',
+    );
+    expect(u.values).toEqual(["released", "org-s", ["i1"]]);
+    const d = buildSet({ operation: "delete", table: "claims", where: { rank: { in: [1, 2] } } });
+    expect(d.text).toContain('WHERE "org_id" = $1 AND "rank" = ANY($2)');
+    expect(d.values).toEqual(["org-s", [1, 2]]);
+    const w = buildSet({
+      operation: "updateWhere",
+      table: "claims",
+      set: { state: "done" },
+      where: { item_id: { in: ["i1", "i2"] } },
+      expect: { state: { in: ["active", "held"] } },
+    });
+    expect(w.text).toBe(
+      `UPDATE ${TARGET} SET "state" = $1 WHERE "org_id" = $2 AND "item_id" = ANY($3) AND ` +
+        '"state" = ANY($4)',
+    );
+    expect(w.values).toEqual(["done", "org-s", ["i1", "i2"], ["active", "held"]]);
+  });
+
+  it("refuses an empty list, a list over the ceiling, or no list at all", () => {
+    const tooMany = Array.from({ length: 1001 }, (_, i) => `i${i}`);
+    for (const list of [[], tooMany, "i1", null, { a: 1 }]) {
+      expect(
+        refusedWith(() =>
+          buildSet({ operation: "select", table: "claims", where: { item_id: { in: list } } }),
+        ),
+      ).toBe("in-filter-invalid");
+    }
+    const atCeiling = Array.from({ length: 1000 }, (_, i) => `i${i}`);
+    const c = buildSet({ operation: "select", table: "claims", where: { item_id: { in: atCeiling } } });
+    expect(c.values[1]).toHaveLength(1000);
+  });
+
+  it("refuses a null, an object, a list, a marker or a non-finite number as an entry", () => {
+    for (const entry of [null, { a: 1 }, ["i1"], { boundRun: true }, { in: ["i1"] }, Number.NaN]) {
+      expect(
+        refusedWith(() =>
+          buildSet({ operation: "select", table: "claims", where: { item_id: { in: ["i1", entry] } } }),
+        ),
+      ).toBe("in-filter-invalid");
+    }
+  });
+
+  it("refuses an undeclared column, the organisation, the run column and a jsonb column", () => {
+    expect(
+      refusedWith(() =>
+        buildSet({ operation: "select", table: "claims", where: { ghost: { in: ["x"] } } }),
+      ),
+    ).toBe("column-not-declared");
+    expect(
+      refusedWith(() =>
+        buildSet({ operation: "select", table: "claims", where: { org_id: { in: ["org-other"] } } }),
+      ),
+    ).toBe("organisation-is-the-hosts");
+    expect(
+      refusedWith(() =>
+        buildSet({ operation: "select", table: "claims", where: { run_id: { in: ["run-other"] } } }),
+      ),
+    ).toBe("run-is-the-hosts");
+    expect(
+      refusedWith(() =>
+        buildSet({
+          operation: "updateWhere",
+          table: "claims",
+          set: { state: "x" },
+          expect: { org_id: { in: ["org-other"] } },
+        }),
+      ),
+    ).toBe("organisation-is-the-hosts");
+    expect(
+      refusedWith(() =>
+        buildSet({ operation: "select", table: "claims", where: { note: { in: ["x"] } } }),
+      ),
+    ).toBe("in-filter-not-on-jsonb");
+  });
+
+  it("refuses the set filter in a value position, a jsonb value included", () => {
+    expect(
+      refusedWith(() =>
+        buildSet({ operation: "insert", table: "claims", values: { note: { in: ["a", "b"] } } }),
+      ),
+    ).toBe("in-filter-not-a-value");
+    expect(
+      refusedWith(() =>
+        buildSet({
+          operation: "updateWhere",
+          table: "claims",
+          set: { state: { in: ["a"] } },
+        }),
+      ),
+    ).toBe("in-filter-not-a-value");
+    expect(
+      refusedWith(() =>
+        buildSet({
+          operation: "insertIfAbsent",
+          table: "claims",
+          row: { id: "c1", item_id: { in: ["i1"] } },
+          conflictKeys: ["id"],
+        }),
+      ),
+    ).toBe("in-filter-not-a-value");
+  });
+
+  it("compiles the list handed as JSON TEXT exactly as the array form, auditing the parsed list", () => {
+    const select = (ids: unknown, ranks: unknown) =>
+      buildSet({
+        operation: "select",
+        table: "claims",
+        columns: ["item_id"],
+        where: { state: "active", item_id: { in: ids }, rank: { in: ranks } },
+      });
+    const fromText = select(JSON.stringify(["i1", "i2", 'i"3']), "[1, 2]");
+    const fromArray = select(["i1", "i2", 'i"3'], [1, 2]);
+    expect(fromText.text).toBe(fromArray.text);
+    expect(fromText.values).toEqual(["org-s", "active", ["i1", "i2", 'i"3'], [1, 2]]);
+    expect(fromText.values).toEqual(fromArray.values);
+    expect(fromText.rowKeys).toEqual({
+      state: "active",
+      item_id: { in: ["i1", "i2", 'i"3'] },
+      rank: { in: [1, 2] },
+    });
+    const w = buildSet({
+      operation: "updateWhere",
+      table: "claims",
+      set: { state: "done" },
+      expect: { state: { in: '["active","held"]' } },
+    });
+    expect(w.text).toContain('"state" = ANY($3)');
+    expect(w.values).toEqual(["done", "org-s", ["active", "held"]]);
+  });
+
+  it("refuses text that is not JSON, not an array, breaks an array rule or is over-long", () => {
+    const tooMany = JSON.stringify(Array.from({ length: 1001 }, (_, i) => `i${i}`));
+    const overLong = JSON.stringify(["x".repeat(EXTENSION_DATA_MAX_IN_TEXT_LENGTH)]);
+    for (const text of [
+      "not json",
+      "[\"i1\",",
+      '{"a":1}',
+      "42",
+      '"i1"',
+      "[]",
+      tooMany,
+      '["i1", null]',
+      '["i1", {"in": ["i2"]}]',
+      overLong,
+    ]) {
+      expect(
+        refusedWith(() =>
+          buildSet({ operation: "select", table: "claims", where: { item_id: { in: text } } }),
+        ),
+      ).toBe("in-filter-invalid");
+    }
+    expect(
+      refusedWith(() =>
+        buildSet({ operation: "select", table: "claims", where: { note: { in: '["x"]' } } }),
+      ),
+    ).toBe("in-filter-not-on-jsonb");
+    expect(
+      refusedWith(() =>
+        buildSet({ operation: "select", table: "claims", where: { org_id: { in: '["o"]' } } }),
+      ),
+    ).toBe("organisation-is-the-hosts");
+  });
+
+  it("refuses the text form in a value position too", () => {
+    expect(
+      refusedWith(() =>
+        buildSet({ operation: "insert", table: "claims", values: { item_id: { in: '["i1"]' } } }),
+      ),
+    ).toBe("in-filter-not-a-value");
   });
 });
