@@ -1,14 +1,12 @@
 // The required-only root suite list (cinatra#5058): the list of core test files
 // that cannot pass without the optional extensions only shrinks, names files
 // that exist, and the two-pass verdicts print the files to add or remove.
-// red-first-expect: Cannot find module
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-// The module is loaded inside each test: before this change it does not exist, and each test
-// then fails with the text the red-first marker above names.
+// The module is loaded inside each test.
 let LIST_REL, REPO_ROOT, SCRIPT_REL, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, parseList, runCheck, suiteOf, suitePath, testArgv;
 const load = async () => {
   ({ LIST_REL, REPO_ROOT, SCRIPT_REL, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, parseList, runCheck, suiteOf, suitePath, testArgv } =
