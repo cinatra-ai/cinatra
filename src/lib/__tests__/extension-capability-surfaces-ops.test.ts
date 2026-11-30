@@ -19,6 +19,7 @@ import {
   resolveCrmPointerWriter,
 } from "@/lib/crm-integration-providers";
 import { getDevTunnelStatus } from "@/lib/dev-tunnel-status";
+import { setCapabilityProviderChoice } from "@/lib/pm-work-store-selection";
 
 beforeEach(() => {
   __resetCapabilityRegistry();
@@ -129,6 +130,35 @@ describe("resolveCrmPointerWriter (crm-pointer-writer)", () => {
       orgId: "o1",
       userId: "u1",
     });
+  });
+
+  // cinatra#5118: by assignment, else the only eligible provider, else none.
+  // Made-up names. The choice case is last: this file's config store has no
+  // delete, so a choice stays for the rest of the file.
+  it("with two writers and no choice, the lookup is null (no provider wins by order)", () => {
+    registerCapabilityProvider("crm-pointer-writer", {
+      packageName: "@acme/ledger",
+      impl: { writePointer: vi.fn(async () => {}) },
+    });
+    registerCapabilityProvider("crm-pointer-writer", {
+      packageName: "@zeta/registry",
+      impl: { writePointer: vi.fn(async () => {}) },
+    });
+    expect(resolveCrmPointerWriter()).toBeNull();
+  });
+
+  it("with two writers and a configured choice, the chosen one is used", () => {
+    const second = { writePointer: vi.fn(async () => {}) };
+    registerCapabilityProvider("crm-pointer-writer", {
+      packageName: "@acme/ledger",
+      impl: { writePointer: vi.fn(async () => {}) },
+    });
+    registerCapabilityProvider("crm-pointer-writer", {
+      packageName: "@zeta/registry",
+      impl: second,
+    });
+    setCapabilityProviderChoice("crm-pointer-writer", "@zeta/registry");
+    expect(resolveCrmPointerWriter()).toBe(second);
   });
 });
 
