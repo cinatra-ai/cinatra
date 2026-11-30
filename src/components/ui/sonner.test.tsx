@@ -65,7 +65,7 @@ describe("Sonner Toaster wrapper — opacity contract", () => {
     }
   });
 
-  it("normalizes the resolved mode onto Sonner's accepted theme set ('light' | 'dark' | 'system')", () => {
+  it("normalizes the project theme name onto Sonner's accepted theme set ('light' | 'dark' | 'system')", () => {
     // Sonner's ToasterProps.theme is exactly 'light' | 'dark' | 'system'.
     // The wrapper reads the resolved MODE (`useMode`, cinatra#4727) and must
     // map it to a Sonner-understood theme; a palette name such as 'cinatra'
@@ -80,6 +80,12 @@ describe("Sonner Toaster wrapper — opacity contract", () => {
     // or a helper — before the value reaches the <Sonner theme={...}> prop.
     // We assert the wrapper does NOT pass the raw next-themes value through.
     expect(src).not.toMatch(/theme=\{theme as ToasterProps\['theme'\]\}/);
+    // The mode, not the palette name, drives the Sonner theme: the wrapper
+    // reads `useMode()` and no longer reads next-themes' theme name.
+    expect(src).toMatch(/import \{[^}]*\buseMode\b[^}]*\} from ['"]@cinatra-ai\/sdk-ui\/use-mode['"]/);
+    expect(src).not.toMatch(/from ['"]next-themes['"]/);
+    expect(src).toMatch(/const mode = useMode\(\)/);
+    expect(src).toMatch(/theme=\{resolveSonnerTheme\(mode\)\}/);
   });
 });
 

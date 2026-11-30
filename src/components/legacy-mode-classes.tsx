@@ -1,7 +1,7 @@
 "use client";
 
 // The legacy root classes, kept in step with the mode (cinatra#4727). The
-// token blocks in @cinatra-ai/design and the structural rules in globals.css
+// token blocks in the design package and the structural rules in globals.css
 // still key on `.cinatra` and `.dark`; #4728 migrates them to `data-mode` and
 // removes this component. Two halves, one rule (`applyLegacyModeClasses`):
 //

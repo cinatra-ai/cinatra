@@ -18,9 +18,8 @@ import { useEffect } from "react";
 import { ThemeProvider, useTheme } from "next-themes";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useMode } from "@cinatra-ai/sdk-ui/use-mode";
 
-import { LegacyModeClasses } from "@/components/legacy-mode-classes";
+import { LegacyModeClasses } from "../../components/legacy-mode-classes";
 import {
   CURRENT_THEME_PACK,
   LEGACY_MODE_CLASS,
@@ -30,7 +29,7 @@ import {
   STORED_MODE_MIGRATION_SCRIPT,
   applyLegacyModeClasses,
   migrateStoredModePreference,
-} from "@/lib/mode";
+} from "../../lib/mode";
 
 const ROOT = path.resolve(__dirname, "../../..");
 const root = () => document.documentElement;
@@ -70,8 +69,23 @@ function stubOs(dark: boolean): void {
 /** The provider's setter, captured by the probe so a test can press the switch. */
 let setStoredTheme: ((theme: string) => void) | null = null;
 
+/** The sdk-ui hook, loaded inside a test: without the `use-mode` entry the
+ *  test fails by an assertion that names the entry, not the file at load. */
+let useModeHook: (() => string) | null = null;
+async function loadUseMode(): Promise<void> {
+  let loaded: unknown = null;
+  let reason = "";
+  try {
+    loaded = (await import("@cinatra-ai/sdk-ui/use-mode")).useMode;
+  } catch (err) {
+    reason = ` (${String(err)})`;
+  }
+  expect(typeof loaded, `@cinatra-ai/sdk-ui/use-mode exports useMode${reason}`).toBe("function");
+  useModeHook = loaded as () => string;
+}
+
 function Probe() {
-  const mode = useMode();
+  const mode = useModeHook!();
   const { setTheme } = useTheme();
   useEffect(() => {
     setStoredTheme = setTheme;
@@ -81,6 +95,7 @@ function Probe() {
 
 /** Boot the application's mode road: the stored preference, the head script, the provider. */
 async function boot(stored: string | null, { osDark = false } = {}) {
+  await loadUseMode();
   if (stored !== null) storage.setItem(MODE_STORAGE_KEY, stored);
   stubOs(osDark);
   runInlineScript(STORED_MODE_MIGRATION_SCRIPT);

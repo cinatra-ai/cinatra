@@ -6,7 +6,7 @@
 // `data-theme="<pack>"`, a build-time constant until #4730 reads it from the
 // instance. The one pack today is `retro`, the current look.
 //
-// TRANSITION. The palette blocks in @cinatra-ai/design (`.cinatra`, `.dark`),
+// TRANSITION. The palette blocks in the design package (`.cinatra`, `.dark`),
 // the structural rules in globals.css and hundreds of `dark:` utilities still
 // key on the legacy root classes. Until #4728 migrates those selectors the
 // classes stay on the root, in step with the mode: `cinatra` for light, `dark`

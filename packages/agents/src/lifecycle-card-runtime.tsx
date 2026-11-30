@@ -1391,7 +1391,7 @@ export type LifecycleColorScheme = "light" | "dark";
 const MODE_ATTRIBUTE = "data-mode";
 
 /** The legacy class each palette is painted with — the `.cinatra` / `.dark`
- *  token blocks in @cinatra-ai/design. Kept on the root in step with the mode
+ *  token blocks in the design package. Kept on the root in step with the mode
  *  until #4728 migrates those blocks; read here as the fallback for a root
  *  that declares a class and no mode. */
 const PALETTE_CLASS: Record<LifecycleColorScheme, string> = {
