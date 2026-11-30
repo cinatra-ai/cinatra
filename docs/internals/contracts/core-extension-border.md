@@ -216,8 +216,9 @@ how a type is written, and shares the program and the anchor of `unbounded-port-
 
 What stage 1 reads: the context (the first parameter of each call signature of
 `ExtensionServerEntry.register`) and each property of the context whose resolved type holds an
-object (a port). A property of plain data (a string, a number, a boolean, a union of literals) is no
-port and is not read. After `null` and `undefined` are removed, the context and each port must be:
+object (a port). A property of plain data (a string, a number, a boolean, a union of literals, or
+an array or tuple whose every element is plain data, such as `readonly string[]`) is no port and is
+not read. After `null` and `undefined` are removed, the context and each port must be:
 
 - a single object type, not a union;
 - without an index signature;
@@ -230,6 +231,14 @@ The forms:
 
 - Refused: an index signature, a union, a callable or constructable subtype, and an inherited member
   whose base is declared outside the SDK package.
+- Refused as an untyped port: a context property that is or holds `any`, `unknown` or the bare
+  `object` type after `null` and `undefined` are removed (`jobs: any`, `jobs?: unknown`,
+  `jobs: JobsPort & any`, `jobs: object`, `jobs: unknown[]`), also when the context is a type
+  parameter read through its default. A type parameter without a constraint is untyped. `never` and
+  an empty object type stay as they are.
+- Refused as a list that holds an object: an array or tuple with an element that holds an object,
+  also an array of a closed port type. A port is a named property of the context, never a list item,
+  and an array has a number index signature and members from the TypeScript library.
 - The same as the type written in place: a named function alias, a namespace name and an inline
   import type. They resolve to that type, so they are judged as that type.
 - Accepted: an alias that only adds `null` or `undefined`, and an inherited member whose base is
@@ -247,7 +256,7 @@ purpose behind a form the checker resolves differently is not blocked by this ch
 Next stage: the parameter and return types of each member, and a member that is itself an object.
 That reading has two findings today in the `objects` port (`registerType` and `resolveType` take or
 return `HostObjectTypeDescriptor`, which has an index signature), and it overlaps
-`untyped-port-input` (cinatra#4872), so the two rules must first divide the cases.
+`unbounded-port-member` (cinatra#4872), so the two rules must first divide the cases.
 
 ### `single-package-declaration-reader` (cinatra#4873, stage 1)
 

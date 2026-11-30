@@ -1452,7 +1452,9 @@ export function unboundedPortMemberFindings({ repoRoot = DEFAULT_REPO_ROOT, cont
  *  called or constructed, and every member is declared in the SDK package (the directory of the
  *  nearest package.json above the contract file, outside any node_modules; the TypeScript library is
  *  outside). A port is a property of the context whose resolved type holds an object; a property of
- *  plain data (a string, a number, a boolean, a union of literals) is no port and is not read. An
+ *  plain data (a string, a number, a boolean, a union of literals, a list of plain data) is no port
+ *  and is not read. A property that is or holds `any`, `unknown` or the bare `object` type (a list
+ *  element too) is an untyped port and is refused; a list that holds an object is refused. An
  *  alias, a namespace name and an inline import type resolve to the type written in place, so they
  *  are judged as that type; an inherited member is judged by the place of its declaration. A member
  *  without a declaration (made by a mapped type) is not judged by place. A finding is keyed by the
@@ -1476,6 +1478,23 @@ export function portShapeFindings({ repoRoot = DEFAULT_REPO_ROOT, contractFile =
     (prop.declarations ?? []).length > 0 &&
     prop.declarations.every((d) => (ts.getCombinedModifierFlags(d) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)) !== 0 || (d.name && ts.isPrivateIdentifier(d.name)));
   const holdsObject = (t) => flat(t).some((c) => c.flags & (F.Object | F.Intersection | F.NonPrimitive | F.TypeParameter));
+  // A type parameter is read through its constraint; one without a constraint is untyped.
+  const resolved = (t) => (t.flags & F.TypeParameter ? checker.getBaseConstraintOfType(t) ?? checker.getUnknownType() : t);
+  const isList = (t) => checker.isArrayType(t) || checker.isTupleType(t);
+  const elementsOf = (t) => checker.getTypeArguments(t);
+  // UNTYPED: `any`, `unknown` or the bare `object` type, in a union or as a list element too.
+  const untypedPort = (t, seen = new Set()) => {
+    if (seen.has(t)) return false;
+    seen.add(t);
+    return flat(resolved(t)).some((c) => c.flags & (F.Any | F.Unknown | F.NonPrimitive) || (isList(c) && elementsOf(c).some((e) => untypedPort(e, seen))));
+  };
+  // PLAIN DATA: a primitive or a literal (a union of them too), or a list whose every element is plain data.
+  const DATA = F.StringLike | F.NumberLike | F.BigIntLike | F.BooleanLike | F.EnumLike | F.ESSymbolLike | F.Null | F.Undefined | F.Void | F.Never;
+  const plainData = (t, seen = new Set()) => {
+    if (seen.has(t)) return true;
+    seen.add(t);
+    return flat(t).every((c) => c.flags & DATA || (isList(c) && elementsOf(c).every((e) => plainData(e, seen))));
+  };
 
   // The forms of one resolved type that is not closed, as plain phrases.
   const formsOf = (type) => {
@@ -1511,9 +1530,15 @@ export function portShapeFindings({ repoRoot = DEFAULT_REPO_ROOT, contractFile =
     if (ctx.isUnion()) continue;
     for (const prop of checker.getPropertiesOfType(ctx)) {
       if (isHidden(prop)) continue;
-      const port = checker.getNonNullableType(typeOf(prop));
-      if (!holdsObject(port)) continue;
-      report(checker.symbolToString(prop), prop.valueDeclaration ?? prop.declarations?.[0], formsOf(port));
+      // Untyped is read BEFORE the non-nullable step: that step turns `unknown` into `{}`.
+      const raw = typeOf(prop);
+      const port = checker.getNonNullableType(raw);
+      const decl = prop.valueDeclaration ?? prop.declarations?.[0];
+      if (untypedPort(raw) || untypedPort(port)) report(checker.symbolToString(prop), decl, ["an untyped port (any, unknown or object)"]);
+      else if (plainData(port)) continue;
+      // A list that holds an object is no closed shape: ports are named properties, never list items.
+      else if (flat(port).some(isList)) report(checker.symbolToString(prop), decl, ["a list that holds an object"]);
+      else if (holdsObject(port)) report(checker.symbolToString(prop), decl, formsOf(port));
     }
   }
   return [...out.values()];

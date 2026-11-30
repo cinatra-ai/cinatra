@@ -1577,6 +1577,54 @@ describe("core/extension border — port-shape", () => {
     });
   });
 
+  describe("an untyped port is refused", () => {
+    const UNTYPED = "an untyped port (any, unknown or object)";
+    it("a port typed any is refused", () => {
+      expect(shapes(ctx("", "{ jobs: any }"))).toEqual([`jobs: ${UNTYPED}`]);
+    });
+    it("a port typed unknown is refused", () => {
+      expect(shapes(ctx("", "{ jobs: unknown }"))).toEqual([`jobs: ${UNTYPED}`]);
+    });
+    it("an optional port typed any is refused", () => {
+      expect(shapes(ctx("", "{ jobs?: any }"))).toEqual([`jobs: ${UNTYPED}`]);
+    });
+    it("a port that resolves to any through an intersection is refused", () => {
+      expect(shapes(ctx(JOBS, "{ jobs: JobsPort & any }"))).toEqual([`jobs: ${UNTYPED}`]);
+    });
+    it("a port typed object is refused", () => {
+      expect(shapes(ctx("", "{ jobs: object }"))).toEqual([`jobs: ${UNTYPED}`]);
+    });
+    it("a generic context read through its default is refused for its untyped port", () => {
+      const register = 'import type { ExtensionHostContext as C } from "./host-context";\nexport type ExtensionServerEntry = { register<T extends object = C>(ctx: T): void };\n';
+      expect(shapes({ ...ctx("", "{ jobs: any }"), "register.ts": register })).toEqual([`jobs: ${UNTYPED}`]);
+    });
+    it("a list of unknown is refused as untyped", () => {
+      expect(shapes(ctx("", "{ jobs: unknown[] }"))).toEqual([`jobs: ${UNTYPED}`]);
+    });
+  });
+
+  describe("a list", () => {
+    // red-first-pin: a readonly list of strings is plain data and is not read
+    it("a readonly list of strings is plain data and is not read", () => {
+      expect(shapes(ctx(JOBS, "{ jobs: JobsPort; readonly names: readonly string[] }"))).toEqual([]);
+    });
+    // red-first-pin: a list of strings is plain data and is not read
+    it("a list of strings is plain data and is not read", () => {
+      expect(shapes(ctx(JOBS, "{ jobs: JobsPort; names: string[] }"))).toEqual([]);
+    });
+    // red-first-pin: a tuple of plain data is not read
+    it("a tuple of plain data is not read", () => {
+      expect(shapes(ctx(JOBS, "{ jobs: JobsPort; pair: [string, number]; flags: readonly [boolean, null] }"))).toEqual([]);
+    });
+    // red-first-pin: a list of a literal union is not read
+    it("a list of a literal union is not read", () => {
+      expect(shapes(ctx(JOBS, '{ jobs: JobsPort; modes: ("a" | "b")[] }'))).toEqual([]);
+    });
+    it("a list that holds an object is refused, also a list of a closed port type", () => {
+      expect(shapes(ctx(JOBS, "{ ports: JobsPort[]; mixed: [string, JobsPort] }"))).toEqual(["ports: a list that holds an object", "mixed: a list that holds an object"]);
+    });
+  });
+
   describe("forms judged as the type written in place", () => {
     it("a named function alias is judged as the function type written in place", () => {
       const inPlace = shapes(ctx("", '{ jobs: (name: "a") => void }'));
