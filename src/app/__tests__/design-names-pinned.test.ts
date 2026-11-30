@@ -1,7 +1,7 @@
 /**
  * The token names the application exports are pinned (cinatra#4726).
  *
- *   pnpm exec vitest run src/app/__tests__/design-token-names-pinned.test.ts
+ *   pnpm exec vitest run src/app/__tests__/design-names-pinned.test.ts
  *
  * The design package is lent to extension bundles at run time
  * (src/lib/artifacts/host-module-registry.ts), and every utility, extension

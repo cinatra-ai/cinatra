@@ -68,7 +68,7 @@ Since cinatra#4726 the application declares no design token of its own. `src/app
 - `scripts/design/snapshot-tokens.mjs --check` fails on a value that moved against `scripts/design/baselines/tokens-snapshot.json`.
 - `scripts/generate-brand-colors.mjs --check` (this package) fails when `src/brand/colors.ts` is stale.
 
-The token names are pinned in `scripts/design/baselines/token-names.json` (read by `src/app/__tests__/design-token-names-pinned.test.ts`). A name is never removed or renamed: this package is lent to extension bundles at run time, and a consumer this repository cannot see reads the tokens by name.
+The token names are pinned in `scripts/design/baselines/token-names.json` (read by `src/app/__tests__/design-names-pinned.test.ts`). A name is never removed or renamed: this package is lent to extension bundles at run time, and a consumer this repository cannot see reads the tokens by name.
 
 ### Mapping to the design source's `tokens/ui.json`
 
