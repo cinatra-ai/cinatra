@@ -416,11 +416,6 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "packages/llm/src/index.ts::openai-connector (@cinatra-ai/openai-connector)",
-      "reason": "The LLM package loads the OpenAI connector module by its unscoped package name. It stood in core when this rule landed (cinatra#4531)."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "packages/skills/src/extension-skill-resolver.ts::automation-authoring-skill (@cinatra-ai/automation-authoring-skill)",
       "reason": "The extension skill resolver lists skill packages by their unscoped names. It stood in core when this rule landed (cinatra#4531)."
     },
