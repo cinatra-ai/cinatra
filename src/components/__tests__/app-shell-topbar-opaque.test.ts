@@ -31,7 +31,15 @@ import { parseCssColor } from "@/lib/color-contrast";
 const read = (p: string) => readFileSync(path.join(process.cwd(), p), "utf8");
 
 const SHELL = read("src/components/app-shell.tsx");
-const GLOBALS = read("src/app/globals.css");
+/** The stylesheet as the app composes it: the one token source
+ *  (@cinatra-ai/design, cinatra#4726), then the host's own rules. */
+const GLOBALS = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+  "src/app/globals.css",
+]
+  .map(read)
+  .join("\n");
 
 /** The class string the shell's sticky header band is drawn with. */
 function headerClasses(): string {

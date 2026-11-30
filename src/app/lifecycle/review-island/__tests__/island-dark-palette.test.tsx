@@ -61,10 +61,15 @@ import { islandBodyClassName } from "../island-color-scheme";
 // one base-layer rule that colours every border.
 // ---------------------------------------------------------------------------
 
-const GLOBALS_CSS = readFileSync(
-  join(process.cwd(), "src/app/globals.css"),
-  "utf8",
-);
+/** The stylesheet as the app composes it: the one token source
+ *  (@cinatra-ai/design, cinatra#4726), then the host's own rules. */
+const GLOBALS_CSS = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+  "src/app/globals.css",
+]
+  .map((rel) => readFileSync(join(process.cwd(), rel), "utf8"))
+  .join("\n");
 
 type Decls = Map<string, string>;
 

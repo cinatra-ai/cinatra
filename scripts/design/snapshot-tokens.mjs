@@ -1,6 +1,10 @@
 #!/usr/bin/env node
-// CSS-variable snapshot — emits / diffs a JSON record of every token
-// declared in src/app/globals.css. Used to detect token drift and to gate
+// CSS-variable snapshot: emits / diffs a JSON record of every token the
+// application exports: the `:root`, `.cinatra` and `.dark` declarations of
+// packages/design/src/tokens.css and the `@theme inline` mapping of
+// packages/design/src/theme.css, the one token source since cinatra#4726
+// (src/app/globals.css imports both and declares no token of its own; the
+// check-token-source gate holds that). Used to detect token drift and to gate
 // dark-mode regressions.
 // Usage:
 //   node scripts/design/snapshot-tokens.mjs               # print snapshot to stdout
@@ -12,7 +16,10 @@ import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
-const GLOBALS = join(ROOT, "src/app/globals.css");
+const SOURCES = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+];
 const BASELINE = join(
   ROOT,
   "scripts/design/baselines/tokens-snapshot.json",
@@ -22,7 +29,9 @@ const args = new Set(process.argv.slice(2));
 const WRITE = args.has("--write");
 const CHECK = args.has("--check");
 
-const css = await readFile(GLOBALS, "utf8");
+const css = (
+  await Promise.all(SOURCES.map((rel) => readFile(join(ROOT, rel), "utf8")))
+).join("\n");
 
 // Extract every token declaration keyed by selector for the four scopes a
 // token lives in: :root, .cinatra, .dark, and @theme inline.
@@ -83,7 +92,7 @@ function extractRules(css) {
 
 const snapshot = {
   generatedAt: new Date().toISOString(),
-  source: "src/app/globals.css",
+  source: SOURCES,
   rules: extractRules(css),
 };
 

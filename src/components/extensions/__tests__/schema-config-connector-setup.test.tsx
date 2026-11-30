@@ -356,7 +356,15 @@ describe("SchemaConfigConnectorSetup — the drawn shape for EVERY connector (#3
 
 // Resolved from the vitest root (the repository root): the module URL of a
 // transformed test file is not a file URL.
-const GLOBALS = readFileSync(join(process.cwd(), "src/app/globals.css"), "utf8");
+/** The palette as the app composes it: the one token source
+ *  (@cinatra-ai/design, cinatra#4726), then the host's own rules. */
+const GLOBALS = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+  "src/app/globals.css",
+]
+  .map((rel) => readFileSync(join(process.cwd(), rel), "utf8"))
+  .join("\n");
 
 /** The last value a palette block of globals.css declares for a custom property. */
 function tokenIn(selector: string, name: string): string {

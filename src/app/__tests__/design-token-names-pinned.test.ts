@@ -21,6 +21,10 @@
  * A name missing from the sources fails: nothing may be removed or renamed. A
  * name the sources declare and the pin does not fails too, so a new token is
  * added on purpose, with the pin updated in the same change.
+ *
+ * Since the move, the package ALONE must declare every pinned name, and the
+ * host stylesheet none: it imports the package files and keeps only
+ * application rules (scripts/design/check-token-source.mjs holds the same).
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -106,6 +110,8 @@ type Pin = { scopes: Record<Scope, string[]> };
 
 const PIN: Pin = JSON.parse(readFileSync(path.join(ROOT, PIN_PATH), "utf8"));
 const EXPORTED = exportedTokenNames(TOKEN_SOURCES);
+const PACKAGE_ONLY = exportedTokenNames(TOKEN_SOURCES.filter((rel) => rel.startsWith("packages/design/")));
+const HOST_ONLY = exportedTokenNames(TOKEN_SOURCES.filter((rel) => rel.startsWith("src/")));
 
 describe("the token names the application exports are the pinned ones", () => {
   for (const scope of TOKEN_SCOPES) {
@@ -130,6 +136,26 @@ describe("the token names the application exports are the pinned ones", () => {
       ).toEqual([]);
     });
   }
+
+  it("the package alone declares every pinned name (the one token source)", () => {
+    for (const scope of TOKEN_SCOPES) {
+      const have = new Set(PACKAGE_ONLY[scope]);
+      const missing = PIN.scopes[scope].filter((name) => !have.has(name));
+      expect(
+        missing,
+        `${scope}: @cinatra-ai/design does not declare ${missing.join(", ")}; the host must not carry it instead`,
+      ).toEqual([]);
+    }
+  });
+
+  it("the host stylesheet declares no token in the four scopes", () => {
+    for (const scope of TOKEN_SCOPES) {
+      expect(
+        HOST_ONLY[scope],
+        `src/app/globals.css declares tokens in ${scope}; declare them in packages/design instead`,
+      ).toEqual([]);
+    }
+  });
 
   it("the pin is sorted and free of duplicates, so a diff reads as a list", () => {
     for (const scope of TOKEN_SCOPES) {

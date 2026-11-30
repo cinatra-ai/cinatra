@@ -158,10 +158,15 @@ afterEach(() => {
 // The stylesheet, parsed as structure rather than searched as text.
 // ---------------------------------------------------------------------------
 
-const GLOBALS_CSS = readFileSync(
-  path.resolve(__dirname, "../../../../src/app/globals.css"),
-  "utf8",
-);
+/** The stylesheet as the app composes it: the one token source
+ *  (@cinatra-ai/design, cinatra#4726), then the host's own rules. */
+const GLOBALS_CSS = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+  "src/app/globals.css",
+]
+  .map((rel) => readFileSync(path.resolve(__dirname, "../../../..", rel), "utf8"))
+  .join("\n");
 
 type Rule = { selector: string; body: string };
 
@@ -220,7 +225,7 @@ function block(selector: string): Map<string, string> {
     seen += 1;
     for (const [k, v] of declarations(rule.body)) out.set(k, v);
   }
-  if (seen === 0) throw new Error(`no \`${selector}\` block in globals.css`);
+  if (seen === 0) throw new Error(`no \`${selector}\` block in the stylesheet`);
   return out;
 }
 

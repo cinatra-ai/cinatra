@@ -1,13 +1,21 @@
 /**
- * Cinatra brand color tokens — for tech-stack-agnostic consumers.
+ * GENERATED FILE. Do not edit by hand.
  *
- * Mirrors the CSS custom properties defined in `tokens.css` (`.cinatra` block).
- * Use these constants for embed bundles, third-party widgets, and any
- * consumer that cannot read the CSS variables at runtime.
+ * Source: packages/design/src/tokens.css, the `.cinatra` palette resolved
+ * through `:root`. Generator: packages/design/scripts/generate-brand-colors.mjs
+ *   pnpm --filter @cinatra-ai/design build:colors   rewrite this file
+ *   pnpm --filter @cinatra-ai/design check:colors   fail when it is stale
+ * The check runs with the design gates (`pnpm design:tokens:check`).
  *
- * CSS-aware consumers should prefer the Tailwind utilities or the raw vars:
+ * Cinatra brand color tokens for tech-stack-agnostic consumers: embed bundles,
+ * third-party widgets, and any consumer that cannot read the CSS variables at
+ * run time. CSS-aware consumers prefer the Tailwind utilities or the raw vars:
  *   className="bg-surface text-foreground border-line"
  *   style={{ background: 'var(--brand-mustard)' }}
+ *
+ * Three entries are RATIFIED LITERALS the CSS has no counterpart for
+ * (`accentHover`, `accentSoftHover`, `line`); the generator header lists them
+ * with their reasons.
  */
 
 export const WORDMARK_COLOR = "#c79545" as const;
@@ -17,16 +25,17 @@ export const CINATRA_THEME = {
   foreground: "#15213a",
   /** Canonical desaturated indigo. Matches `--accent` / `--primary`. */
   accent: "#364e81",
-  /** Hand-tuned ~10% darker than `accent` for hover. */
+  /** Ratified literal: hand-tuned darker indigo for hover (no CSS token). */
   accentHover: "#2d416c",
   accentForeground: "#ffffff",
   accentSoft: "#e6ede7",
+  /** Ratified literal: hand-tuned hover tint (no CSS token). */
   accentSoftHover: "#d8e7db",
   surface: "#f7f7f3",
   surfaceStrong: "#ffffff",
   surfaceMuted: "#e8e8e3",
   muted: "#5a6477",
-  /** Navy hairline at ~8% alpha. Matches `--line`. */
+  /** Ratified literal: navy hairline at ~8% alpha (`--line` is navy at 14%). */
   line: "#15213a14",
   lineStrong: "#15213a",
   sidebar: "#eceeea",

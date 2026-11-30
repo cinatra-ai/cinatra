@@ -50,10 +50,15 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 
 import { ReviewGatePlaceholder } from "../review-gate-states";
 
-const GLOBALS = readFileSync(
-  path.resolve(__dirname, "../../../../src/app/globals.css"),
-  "utf8",
-);
+/** The stylesheet as the app composes it: the one token source
+ *  (@cinatra-ai/design, cinatra#4726), then the host's own rules. */
+const GLOBALS = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+  "src/app/globals.css",
+]
+  .map((rel) => readFileSync(path.resolve(__dirname, "../../../..", rel), "utf8"))
+  .join("\n");
 
 const PLACEHOLDER = '[data-conformance-id="review-gate-placeholder"]';
 const SLOT = "[data-run-review-slot]";

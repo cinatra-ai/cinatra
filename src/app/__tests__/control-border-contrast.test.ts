@@ -11,7 +11,8 @@
  * measured about 13 to 1 for the same token, so nothing in a light review ever
  * showed it.
  *
- * This suite reads the SHIPPED token layer (src/app/globals.css), resolves the
+ * This suite reads the SHIPPED token layer (packages/design/src/tokens.css, the
+ * one token source src/app/globals.css imports since cinatra#4726), resolves the
  * `--input` chain per theme block exactly as the cascade does, composites any
  * alpha over each ground a control actually sits on, and pins the ratio at the
  * 3:1 non-text floor — in BOTH themes, so the value cannot regress silently the
@@ -28,12 +29,20 @@ import { contrastAgainst } from "@/lib/color-contrast";
 /** The WCAG floor for a boundary that carries meaning but is not text. */
 const NON_TEXT_FLOOR = 3;
 
-const CSS = readFileSync(path.join(process.cwd(), "src/app/globals.css"), "utf8");
+/** The stylesheet as the app composes it: the one token source
+ *  (@cinatra-ai/design, cinatra#4726), then the host's own rules. */
+const CSS = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+  "src/app/globals.css",
+]
+  .map((rel) => readFileSync(path.join(process.cwd(), rel), "utf8"))
+  .join("\n");
 
 /** The declaration body of a top-level block, by its selector. */
 function block(selector: string): string {
   const open = CSS.indexOf(`\n${selector} {\n`);
-  if (open === -1) throw new Error(`no \`${selector}\` block in globals.css`);
+  if (open === -1) throw new Error(`no \`${selector}\` block in the token source`);
   const start = open + `\n${selector} {\n`.length;
   const end = CSS.indexOf("\n}\n", start);
   if (end === -1) throw new Error(`unterminated \`${selector}\` block`);

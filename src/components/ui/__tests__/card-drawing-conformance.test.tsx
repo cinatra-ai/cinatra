@@ -123,10 +123,16 @@ function slot(container: HTMLElement, name: string): HTMLElement {
 // Resolved from the vitest root (the repository root), not from
 // import.meta.url: the file is transformed, so its module URL is not a file
 // URL and cannot be turned into a path.
-const GLOBALS = join(process.cwd(), "src/app/globals.css");
+/** The stylesheet as the app composes it: the one token source
+ *  (@cinatra-ai/design, cinatra#4726), then the host's own rules. */
+const STYLESHEET_SOURCES = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+  "src/app/globals.css",
+];
 
 function globals(): string {
-  return readFileSync(GLOBALS, "utf8");
+  return STYLESHEET_SOURCES.map((rel) => readFileSync(join(process.cwd(), rel), "utf8")).join("\n");
 }
 
 /**

@@ -205,16 +205,20 @@ function confirmButton(dialog: HTMLElement): HTMLButtonElement {
   return within(dialog).getByRole("button", { name: "Confirm" }) as HTMLButtonElement;
 }
 
-/** The value a CSS custom property is given in the app's global stylesheet. */
+/** The value a CSS custom property is given in the stylesheet as the app
+ *  composes it: the one token source (@cinatra-ai/design, cinatra#4726), then
+ *  the host's own rules. */
 function cssToken(name: string): string {
-  const css = readFileSync(join(process.cwd(), "src/app/globals.css"), "utf8");
+  const css = ["packages/design/src/tokens.css", "packages/design/src/theme.css", "src/app/globals.css"]
+    .map((rel) => readFileSync(join(process.cwd(), rel), "utf8"))
+    .join("\n");
   // The first declaration of the property, read as text (no pattern is built
   // from the name).
   const line = css
     .split("\n")
     .map((l) => l.trim())
     .find((l) => l.startsWith(`${name}:`));
-  expect(line, `${name} in src/app/globals.css`).toBeTruthy();
+  expect(line, `${name} in the token source`).toBeTruthy();
   return (line as string).slice(name.length + 1).split(";")[0].trim();
 }
 

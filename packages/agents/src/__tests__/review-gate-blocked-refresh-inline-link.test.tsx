@@ -32,7 +32,8 @@
 // it CAN measure, and does, is (1) the DOM the layout is made of — the control
 // is phrasing content inside the sentence's own paragraph and carries no
 // display or margin utility that would give it a box of its own — and (2) that
-// the tokens it is drawn with are DECLARED in `src/app/globals.css`, and
+// the tokens it is drawn with are DECLARED in the token source the app imports
+// (`packages/design/src/tokens.css`, cinatra#4726), and
 // declared in root/default and dark blocks. That half is a declaration reading,
 // not a contrast measurement and not a visual check: nothing here resolves a
 // cascade. The live reading of both palettes on the running application is the
@@ -86,10 +87,15 @@ const PALETTES = [
   { palette: "dark", selector: ".dark" },
 ] as const;
 
-const GLOBALS = readFileSync(
-  path.resolve(__dirname, "../../../../src/app/globals.css"),
-  "utf8",
-);
+/** The stylesheet as the app composes it: the one token source
+ *  (@cinatra-ai/design, cinatra#4726), then the host's own rules. */
+const GLOBALS = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+  "src/app/globals.css",
+]
+  .map((rel) => readFileSync(path.resolve(__dirname, "../../../..", rel), "utf8"))
+  .join("\n");
 
 /** The `@theme inline` block is where a `--color-*` utility becomes real: a
  *  `text-x` whose token is not registered there emits no rule at all and the
@@ -101,7 +107,7 @@ function registersColourToken(name: string): boolean {
 /** One palette's declaration block, read out of the shipped stylesheet. */
 function paletteBlock(selector: string): string {
   const open = GLOBALS.indexOf(`\n${selector} {`);
-  expect(open, `${selector} is declared in globals.css`).toBeGreaterThan(-1);
+  expect(open, `${selector} is declared in the token source`).toBeGreaterThan(-1);
   const start = open + selector.length + 3;
   const close = GLOBALS.indexOf("\n}", start);
   expect(close, `${selector} closes`).toBeGreaterThan(start);

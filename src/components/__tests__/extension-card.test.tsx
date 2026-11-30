@@ -269,12 +269,18 @@ describe("ExtensionCard rose ground Source contract (cinatra#2851)", () => {
 // This models the declared wash and contrast; it does not measure browser
 // cascade, pointer paint, or independent light/dark picture acceptance.
 let accentCss: string;
+/** The palette as the app composes it: the one token source
+ *  (@cinatra-ai/design, cinatra#4726), then the host's own rules. */
 let accentGlobals: string;
 beforeAll(async () => {
   const stylesheet = resolve(process.cwd(), "src/app/globals.css");
-  accentGlobals = await readFile(stylesheet, "utf8");
+  const hostGlobals = await readFile(stylesheet, "utf8");
+  accentGlobals = [
+    await readFile(resolve(process.cwd(), "packages/design/src/tokens.css"), "utf8"),
+    hostGlobals,
+  ].join("\n");
   const require = createRequire(resolve(process.cwd(), "package.json"));
-  const compiled = await compile(accentGlobals, {
+  const compiled = await compile(hostGlobals, {
     base: dirname(stylesheet),
     loadStylesheet: async (id, base) => {
       let path: string;
