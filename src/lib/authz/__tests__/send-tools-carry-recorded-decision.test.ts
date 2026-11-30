@@ -49,7 +49,6 @@ const INVENTORY_MEMBERS = [
   // Publishing.
   "social_media_publish",
   "linkedin_post_publish",
-  "blog_post_publish_linkedin_publish",
   "agent_registry_publish",
   "agent_source_publish",
   "artifact_source_publish",
@@ -70,8 +69,6 @@ const EXPECTED_MEMBERS: readonly string[] = [...TRIGGER_EMAIL_SEND_MEMBERS, ...I
 const KEPT_OUTSIDE_THE_SET = [
   "drupal_node_publish",
   "wordpress_site_tool_call",
-  "blog_post_publish_wordpress_start",
-  "blog_post_publish_wordpress_delete",
   "dashboards_publish",
   "email_outreach_send_initial_status",
 ] as const;
@@ -257,16 +254,6 @@ describe("outward-effect tools on an agent run's frame", () => {
       async (_label, ctx) => {
         const d = await enforceMcpBoundary({ primitiveName: "wordpress_site_tool_call", ctx: ctx(), delegatedRestricted: false });
         expect(d).toEqual({ allowed: true });
-      },
-    );
-
-    it.each(frames)(
-      "blog_post_publish_wordpress_start and _delete keep their decision on %s: a draft on the connected site, decided with drafts",
-      async (_label, ctx) => {
-        for (const primitiveName of ["blog_post_publish_wordpress_start", "blog_post_publish_wordpress_delete"]) {
-          const d = await enforceMcpBoundary({ primitiveName, ctx: ctx(), delegatedRestricted: false });
-          expect(d).toEqual({ allowed: true });
-        }
       },
     );
 

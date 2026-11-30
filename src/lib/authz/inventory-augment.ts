@@ -207,27 +207,10 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
 
   // ───── blog (artifact + connector_instance + agent_run) ─────
   blog_connector_list:                       { resourceType: "connector_instance", action: "list",    status: "enforced" },
-  blog_media_image_save:                     { resourceType: "artifact",           action: "create",  status: "enforced" },
-  blog_media_list:                           { resourceType: "artifact",           action: "list",    status: "enforced" },
-  blog_personal_skill_create:                { resourceType: "skill",              action: "create",  status: "enforced" },
-  blog_post_generate_cancel:                 { resourceType: "agent_run",          action: "cancel",  status: "enforced" },
-  blog_post_generate_start:                  { resourceType: "agent_run",          action: "create",  status: "enforced" },
-  blog_post_ideas_generate_cancel:           { resourceType: "agent_run",          action: "cancel",  status: "enforced" },
-  blog_post_ideas_generate_start:            { resourceType: "agent_run",          action: "create",  status: "enforced" },
-  blog_post_publish_linkedin_cancel:         { resourceType: "agent_run",          action: "cancel",  status: "enforced" },
-  blog_post_publish_linkedin_publish:        { resourceType: "agent_run",          action: "create",  status: "enforced" },
-  blog_post_publish_linkedin_publish_cancel: { resourceType: "agent_run",          action: "cancel",  status: "enforced" },
-  blog_post_publish_linkedin_start:          { resourceType: "agent_run",          action: "create",  status: "enforced" },
-  blog_post_publish_linkedin_update:         { resourceType: "agent_run",          action: "update",  status: "enforced" },
-  blog_post_publish_wordpress_cancel:        { resourceType: "agent_run",          action: "cancel",  status: "enforced" },
-  blog_post_publish_wordpress_delete:        { resourceType: "artifact",           action: "delete",  status: "enforced" },
-  blog_post_publish_wordpress_start:         { resourceType: "agent_run",          action: "create",  status: "enforced" },
-  blog_post_publish_wordpress_status:        { resourceType: "agent_run",          action: "read",    status: "enforced" },
   blog_post_update:                          { resourceType: "artifact",           action: "update",  status: "enforced" },
   blog_project_create:                       { resourceType: "project",            action: "create",  status: "enforced" },
   blog_project_get:                          { resourceType: "project",            action: "read",    status: "enforced" },
   blog_project_list:                         { resourceType: "project",            action: "list",    status: "enforced" },
-  blog_transcripts_list:                     { resourceType: "artifact",           action: "list",    status: "enforced" },
   blog_wordpress_content_convert:            { resourceType: "artifact",           action: "update",  status: "enforced" },
 
   // ───── chat ─────
