@@ -42,7 +42,8 @@
 // build keeps only `cinatra.extensions`), a name that nobody declares is not proof that
 // the crossing is gone, so an entry is reported as gone only when its core file no longer
 // holds the name as an exact string token at all. The check for NEW crossings runs in
-// both cases; in the full tree the stale check is unchanged.
+// both cases; in the full tree the stale check is unchanged. The rules live in
+// scripts/audit/lib/tool-names-stale-entries.mjs.
 //
 // The repository case needs the materialized `extensions/` tree (`node
 // scripts/ci/sync-dev-extensions.mjs --pinned`). Without it the case is skipped,
@@ -80,6 +81,18 @@ type FloorGuard = {
 };
 const gate = (await import(pathToFileURL(path.join(REPO_ROOT, "scripts/ci/core-extension-border-gate.mjs")).href)) as unknown as Gate;
 const floorGuard = (await import(pathToFileURL(path.join(REPO_ROOT, "scripts/audit/lib/floor-base-guard.mjs")).href)) as unknown as FloorGuard;
+
+type StaleLib = {
+  missingPinnedExtensions: (pinned: Iterable<string>, hasManifest: (scope: string, name: string) => boolean) => string[];
+  decidableStale: (
+    stale: readonly RecordedEntry[],
+    files: readonly { file: string; text: string }[],
+    missingPinned: readonly string[],
+    readLiterals: (o: { file: string; text: string }) => { value: string; line: number }[],
+  ) => RecordedEntry[];
+};
+/** The stale-entry rules live in scripts/audit/lib/tool-names-stale-entries.mjs. */
+const staleLib = async () => (await import(pathToFileURL(path.join(REPO_ROOT, "scripts/audit/lib/tool-names-stale-entries.mjs")).href)) as unknown as StaleLib;
 
 type Crossing = { file: string; name: string; owners: string[]; lines: number[] };
 type RecordedEntry = { file: string; name: string; issue: string };
@@ -143,33 +156,6 @@ export function compareWithRecorded(crossings: readonly Crossing[], recorded: re
     fresh: crossings.filter((c) => !known.has(keyOf(c))),
     stale: recorded.filter((r) => !found.has(keyOf(r))),
   };
-}
-
-/** The pinned extensions whose manifest is not on disk (`extensions/<scope>/<name>/package.json`). */
-export function missingPinnedExtensions(pinnedNames: Iterable<string>, hasManifest: (scope: string, name: string) => boolean): string[] {
-  const missing: string[] = [];
-  for (const pkg of pinnedNames) {
-    const m = /^@([^/]+)\/(.+)$/.exec(pkg);
-    if (!m || !hasManifest(m[1], m[2])) missing.push(pkg);
-  }
-  return missing.sort();
-}
-
-/** The stale entries that can be decided. With every pinned extension on disk that is all of
- *  them. With one missing, a name nobody declares proves nothing, so an entry stays reported
- *  only when its core file no longer holds the name as an exact string token. */
-export function decidableStale(
-  stale: readonly RecordedEntry[],
-  files: readonly { file: string; text: string }[],
-  missingPinned: readonly string[],
-): RecordedEntry[] {
-  if (missingPinned.length === 0) return [...stale];
-  const read = requireReader();
-  const byFile = new Map(files.map((f) => [f.file, f]));
-  return stale.filter((r) => {
-    const f = byFile.get(r.file);
-    return !f || !read(f).some((t) => t.value === r.name);
-  });
 }
 
 export function parseRecorded(text: string): RecordedEntry[] {
@@ -265,40 +251,50 @@ describe("tool-name border: the stale check when pinned extensions are missing (
     { file: "src/c.ts", name: "acme_list", issue: "cinatra#1" },
   ];
   const files = [{ file: "src/a.ts", text: 'run("acme_send");' }, { file: "src/c.ts", text: 'run("other_thing");' }];
+  const reader = (o: { file: string; text: string }) => requireReader()(o);
 
-  it("reads a pinned extension as missing when its manifest is not on disk", () => {
+  it("reads a pinned extension as missing when its manifest is not on disk", async () => {
+    const { missingPinnedExtensions } = await staleLib();
     const pinned = ["@zz/acme-connector", "@zz/beta-connector", "not-scoped"];
     expect(missingPinnedExtensions(pinned, has(["@zz/acme-connector", "@zz/beta-connector"]))).toEqual(["not-scoped"]);
     expect(missingPinnedExtensions(pinned, has(["@zz/acme-connector"]))).toEqual(["@zz/beta-connector", "not-scoped"]);
     expect(missingPinnedExtensions(["@zz/acme-connector"], has(["@zz/acme-connector"]))).toEqual([]);
   });
 
-  it("does not report an entry as gone when it cannot be decided", () => {
+  it("does not report an entry as gone when it cannot be decided", async () => {
+    const { decidableStale } = await staleLib();
     const stale = compareWithRecorded([], [recorded[0]]).stale;
-    expect(decidableStale(stale, files, ["@zz/beta-connector"])).toEqual([]);
+    expect(decidableStale(stale, files, ["@zz/beta-connector"], reader)).toEqual([]);
   });
 
-  it("still reports an entry whose core file no longer names the tool, or is gone", () => {
+  it("still reports an entry whose core file no longer names the tool, or is gone", async () => {
+    const { decidableStale } = await staleLib();
     const stale = compareWithRecorded([], [...recorded, { file: "src/gone.ts", name: "acme_send", issue: "cinatra#1" }]).stale;
-    expect(decidableStale(stale, files, ["@zz/beta-connector"]).map(keyOf)).toEqual(["src/c.ts::acme_list", "src/gone.ts::acme_send"]);
+    expect(decidableStale(stale, files, ["@zz/beta-connector"], reader).map(keyOf)).toEqual(["src/c.ts::acme_list", "src/gone.ts::acme_send"]);
   });
 
-  it("does not count a longer token that contains the name as the name", () => {
+  it("does not count a longer token that contains the name as the name", async () => {
+    const { decidableStale } = await staleLib();
     const stale = compareWithRecorded([], [recorded[0]]).stale;
     const longer = [{ file: "src/a.ts", text: 'run("acme_send_v2");' }];
-    expect(decidableStale(stale, longer, ["@zz/beta-connector"]).map(keyOf)).toEqual(["src/a.ts::acme_send"]);
+    expect(decidableStale(stale, longer, ["@zz/beta-connector"], reader).map(keyOf)).toEqual(["src/a.ts::acme_send"]);
   });
 
-  it("still finds a new crossing", () => {
+  it("still finds a new crossing", async () => {
+    const { decidableStale } = await staleLib();
     const owners = new Map([["acme_send", ["@zz/acme-connector"]]]);
-    const found = findToolNameCrossings([{ file: "src/new.ts", text: 'run("acme_send");' }], owners);
-    expect(compareWithRecorded(found, []).fresh.map(keyOf)).toEqual(["src/new.ts::acme_send"]);
+    const newFiles = [{ file: "src/new.ts", text: 'run("acme_send");' }];
+    const found = findToolNameCrossings(newFiles, owners);
+    const { fresh, stale } = compareWithRecorded(found, []);
+    expect(fresh.map(keyOf)).toEqual(["src/new.ts::acme_send"]);
+    expect(decidableStale(stale, newFiles, ["@zz/beta-connector"], reader)).toEqual([]);
   });
 
-  it("with every pinned extension on disk, every stale entry is reported as before", () => {
+  it("with every pinned extension on disk, every stale entry is reported as before", async () => {
+    const { decidableStale, missingPinnedExtensions } = await staleLib();
     const stale = compareWithRecorded([], recorded).stale;
-    expect(decidableStale(stale, files, []).map(keyOf)).toEqual(["src/a.ts::acme_send", "src/c.ts::acme_list"]);
-    expect(decidableStale(stale, files, missingPinnedExtensions(["@zz/acme-connector"], has(["@zz/acme-connector"])))).toEqual(stale);
+    expect(decidableStale(stale, files, [], reader).map(keyOf)).toEqual(["src/a.ts::acme_send", "src/c.ts::acme_list"]);
+    expect(decidableStale(stale, files, missingPinnedExtensions(["@zz/acme-connector"], has(["@zz/acme-connector"])), reader)).toEqual(stale);
   });
 });
 
@@ -322,6 +318,7 @@ async function pinnedExtensionsMissingOnDisk(): Promise<string[]> {
   };
   const pinned = [...mod.loadDevExtensionPins(REPO_ROOT).keys()];
   expect(pinned.length, "the pin files name extensions").toBeGreaterThan(0);
+  const { missingPinnedExtensions } = await staleLib();
   return missingPinnedExtensions(pinned, (scope, name) => existsSync(path.join(REPO_ROOT, "extensions", scope, name, "package.json")));
 }
 
@@ -411,7 +408,8 @@ describe.skipIf(!HAS_EXTENSIONS && !REQUIRE_EXTENSIONS)("tool-name border: the r
     const recorded = parseRecorded(readFileSync(path.join(REPO_ROOT, RECORDED_FILE), "utf8"));
     const { fresh, stale: undecided } = compareWithRecorded(crossings, recorded);
     const missingPinned = await pinnedExtensionsMissingOnDisk();
-    const stale = decidableStale(undecided, files, missingPinned);
+    const { decidableStale } = await staleLib();
+    const stale = decidableStale(undecided, files, missingPinned, requireReader());
     expect(
       fresh.map((c) => `${c.file}:${c.lines.join(",")} names "${c.name}" (${c.owners.join(", ")})`),
       "core calls an extension's tool by its name; behaviour follows what the extension registers, never its tool names",
