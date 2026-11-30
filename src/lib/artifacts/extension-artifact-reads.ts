@@ -31,6 +31,8 @@ import {
   type ArtifactDependencyAdmission,
 } from "./extension-artifact-admission";
 import {
+  ARTIFACT_PAGE_DEFAULT_LIMIT,
+  ARTIFACT_PAGE_MAX_LIMIT,
   getArtifact,
   listArtifactsPage,
   registeredArtifactTypeIds,
@@ -150,6 +152,64 @@ export async function extensionArtifactsList(
     },
   }).catch(() => {});
   return page;
+}
+
+/** The most pages one bounded walk of the listing follows (cinatra#5107). */
+export const EXTENSION_ARTIFACT_LIST_MAX_PAGES = 10;
+/**
+ * The most rows one walk answers, whatever page size and page count it asks
+ * for: ten pages of the listing's default hundred. A walk answers its rows as
+ * one step result the run carries, so the bound is on the answer, not only on
+ * the reads.
+ */
+export const EXTENSION_ARTIFACT_LIST_WALK_MAX_ROWS =
+  EXTENSION_ARTIFACT_LIST_MAX_PAGES * ARTIFACT_PAGE_DEFAULT_LIMIT;
+
+/**
+ * A BOUNDED WALK of the listing (cinatra#5107): up to `pages` successive pages,
+ * each one the SAME admitted, audited listing a single call makes (the call
+ * below), following the cursor each page returns. A flow has no loop, so the
+ * walk a pack once kept as host-run code is this one input.
+ *
+ * It stops on the first of: the listing has no next page, `pages` pages were
+ * read, or the row cap is reached. Each page asks for at most the rows the cap
+ * still allows, so a page is never cut and the cursor answered is the last
+ * page's own: passing it back continues exactly where the walk stopped. A page
+ * may come back short (rows the actor may not read are filtered after the scan,
+ * and one page takes a bounded number of scans), so the walk ends on a missing
+ * cursor and never on a short page. Rows are answered once each, by artifact id.
+ */
+export async function extensionArtifactsWalk(
+  ctx: ExtensionArtifactReadContext,
+  request: { types?: readonly string[]; cursor?: string | null; limit?: number; pages: number },
+): Promise<ArtifactPage & { pagesRead: number }> {
+  const pages = Math.min(Math.max(1, Math.trunc(request.pages)), EXTENSION_ARTIFACT_LIST_MAX_PAGES);
+  const pageLimit = Math.min(
+    Math.max(1, request.limit ?? ARTIFACT_PAGE_DEFAULT_LIMIT),
+    ARTIFACT_PAGE_MAX_LIMIT,
+  );
+  const seen = new Set<string>();
+  const artifacts: ArtifactSummary[] = [];
+  let cursor: string | null = request.cursor ? request.cursor : null;
+  let pagesRead = 0;
+  while (pagesRead < pages) {
+    const room = EXTENSION_ARTIFACT_LIST_WALK_MAX_ROWS - artifacts.length;
+    if (room <= 0) break;
+    const page = await extensionArtifactsList(ctx, {
+      ...(request.types !== undefined ? { types: request.types } : {}),
+      ...(cursor ? { cursor } : {}),
+      limit: Math.min(pageLimit, room),
+    });
+    pagesRead += 1;
+    for (const artifact of page.artifacts) {
+      if (seen.has(artifact.artifactId)) continue;
+      seen.add(artifact.artifactId);
+      artifacts.push(artifact);
+    }
+    cursor = page.nextCursor;
+    if (!cursor) break;
+  }
+  return { artifacts, nextCursor: cursor, pagesRead };
 }
 
 /**
@@ -316,6 +376,135 @@ export async function extensionArtifactContentRead(
     }).catch(() => {});
     throw e;
   }
+}
+
+/** The most references one batch content read takes (cinatra#5107). */
+export const EXTENSION_ARTIFACT_BATCH_MAX_REFERENCES = 100;
+/**
+ * The most text bytes one batch answers in all: four single reads at their own
+ * cap. A batch answers its texts as one step result the run carries; a hundred
+ * reads at the single cap would be 25 MiB.
+ */
+export const EXTENSION_ARTIFACT_BATCH_MAX_TOTAL_BYTES = 4 * EXTENSION_ARTIFACT_CONTENT_MAX_BYTES;
+
+/** One entry of a batch content read, in the order the references were given. */
+export type ExtensionArtifactBatchEntry = {
+  artifactId: string;
+  representationRevisionId: string | null;
+  /** Null when the entry was not read; `reason` then says why. */
+  text: string | null;
+  truncated: boolean;
+  reason?: string;
+};
+
+/**
+ * The reason code an entry the single read refused is answered with. A missing
+ * artifact, one this run's organisation or actor may not read, and one of a
+ * type the caller does not declare all answer `not-found`: one entry must not
+ * tell a foreign artifact's existence from a missing one.
+ */
+function batchEntryReason(e: unknown): string {
+  if (e instanceof ArtifactAdmissionRefusal) return "not-found";
+  if (e instanceof ArtifactContentRefusal) {
+    if (
+      e.reason === "not-found" ||
+      e.reason === "type-mismatch" ||
+      e.reason === "not-text" ||
+      e.reason === "no-representation" ||
+      e.reason === "revision-not-resolvable"
+    ) {
+      return e.reason;
+    }
+  }
+  return "read-failed";
+}
+
+/**
+ * A BOUNDED BATCH of content reads (cinatra#5107): up to a hundred references,
+ * each read by the SAME single read above, with the same `objectType` binding,
+ * the same per-read cap, the same organisation and actor, and the same audit
+ * event. An entry the single read refuses answers a null text and a short
+ * reason code instead of failing the whole call; the answer keeps the order of
+ * the references.
+ *
+ * The named type must itself be one the caller declares, or the whole call is
+ * refused as the listing refuses an undeclared type. The total of text bytes is
+ * capped: an entry reads at most what the total still allows (and says
+ * `truncated` when that cut it), and an entry reached once the total is spent
+ * is not read and answers `total-cap`.
+ */
+export async function extensionArtifactContentsRead(
+  ctx: ExtensionArtifactReadContext,
+  request: {
+    references: readonly { artifactId: string; representationRevisionId?: string }[];
+    objectType: string;
+    maxBytes?: number;
+  },
+): Promise<{ contents: ExtensionArtifactBatchEntry[] }> {
+  const count = request.references.length;
+  if (count < 1 || count > EXTENSION_ARTIFACT_BATCH_MAX_REFERENCES) {
+    throw new ArtifactContentRefusal(
+      "invalid-request",
+      `artifact_content_read: \`references\` takes 1 to ${EXTENSION_ARTIFACT_BATCH_MAX_REFERENCES} ` +
+        `references, got ${count}`,
+    );
+  }
+  if (!admitsArtifactType(ctx.admission, request.objectType)) {
+    const audit = withAttribution(ctx.audit ?? defaultAudit, ctx.attribution);
+    await audit({
+      ...auditBase({ ...ctx, operation: "artifact_content_read" }),
+      resourceId: request.objectType,
+      decision: "denied",
+      metadata: { ...admissionMetadata(ctx.admission), requestedType: request.objectType },
+    }).catch(() => {});
+    throw new ArtifactAdmissionRefusal(ctx.admission, request.objectType);
+  }
+  const entryCap = Math.min(
+    Math.max(1, request.maxBytes ?? EXTENSION_ARTIFACT_CONTENT_MAX_BYTES),
+    EXTENSION_ARTIFACT_CONTENT_MAX_BYTES,
+  );
+  let spent = 0;
+  const contents: ExtensionArtifactBatchEntry[] = [];
+  for (const reference of request.references) {
+    const requestedRevision = reference.representationRevisionId ?? null;
+    const room = EXTENSION_ARTIFACT_BATCH_MAX_TOTAL_BYTES - spent;
+    if (room <= 0) {
+      contents.push({
+        artifactId: reference.artifactId,
+        representationRevisionId: requestedRevision,
+        text: null,
+        truncated: false,
+        reason: "total-cap",
+      });
+      continue;
+    }
+    try {
+      const read = await extensionArtifactContentRead(ctx, {
+        artifactId: reference.artifactId,
+        ...(reference.representationRevisionId
+          ? { representationRevisionId: reference.representationRevisionId }
+          : {}),
+        maxBytes: Math.min(entryCap, room),
+        objectType: request.objectType,
+      });
+      spent += read.bytesRead;
+      contents.push({
+        artifactId: reference.artifactId,
+        representationRevisionId: read.representationRevisionId,
+        text: read.text,
+        truncated: read.truncated,
+      });
+    } catch (e) {
+      contents.push({
+        artifactId: reference.artifactId,
+        representationRevisionId: requestedRevision,
+        text: null,
+        truncated: false,
+        reason: batchEntryReason(e),
+      });
+    }
+  }
+  return { contents };
 }
 
 /**
