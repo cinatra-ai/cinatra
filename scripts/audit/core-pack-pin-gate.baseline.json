@@ -7,9 +7,6 @@
     "docker/wayflow/tests/fixtures/pinned_blog_draft_writer_context_subflow.json": {
       "@cinatra-ai/context-selection-agent": 1
     },
-    "docker/wayflow/tests/fixtures/publish_gate_parity.json": {
-      "@cinatra-ai/blog-linkedin-publish-agent": 1
-    },
     "docker/wayflow/tests/fixtures/regenerate-segment-blog-pipeline.json": {
       "@cinatra-ai/blog-draft-writer-agent": 5,
       "@cinatra-ai/blog-idea-artifact": 3,
@@ -175,7 +172,7 @@
       "@cinatra-ai/context-selection-agent": 1
     },
     "packages/agents/src/__tests__/blog-linkedin-publish-agent-validates.test.ts": {
-      "@cinatra-ai/blog-linkedin-publish-agent": 4
+      "@cinatra-ai/blog-linkedin-publish-agent": 3
     },
     "packages/agents/src/__tests__/blog-wordpress-publish-agent-validates.test.ts": {
       "@cinatra-ai/blog-wordpress-publish-agent": 3
@@ -293,7 +290,7 @@
       "@cinatra-ai/blog-post-artifact": 2
     },
     "packages/agents/src/__tests__/field-renderer-binding-parity.test.tsx": {
-      "@cinatra-ai/blog-linkedin-publish-agent": 2,
+      "@cinatra-ai/blog-linkedin-publish-agent": 1,
       "@cinatra-ai/blog-pipeline-agent": 1,
       "@cinatra-ai/blog-wordpress-publish-agent": 3,
       "@cinatra-ai/context-selection-agent": 2,
@@ -1371,7 +1368,7 @@
     },
     "src/__tests__/passthrough-wordpress-review-gate-gets-its-targets.test.ts": {
       "@cinatra-ai/blog-post-artifact": 2,
-      "@cinatra-ai/blog-wordpress-publish-agent": 2
+      "@cinatra-ai/blog-wordpress-publish-agent": 1
     },
     "src/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/__tests__/review-target-panel.overflow.test.tsx": {
       "@cinatra-ai/blog-post-artifact": 2

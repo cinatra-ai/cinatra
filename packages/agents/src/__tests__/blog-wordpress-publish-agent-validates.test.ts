@@ -17,8 +17,11 @@
  * the publish node is the declared publishing step (publishes: true +
  * publishRows), so the host's publish card is the one stop in front of the
  * outward call. The post's record is read after the review (read_post_record,
- * from the start input) and the read step behind it answers the page's title as
- * plain text. The HTML of the page is written by a model step that
+ * from the start input); flow steps (a template, a jq extract and a branch)
+ * check the review's answer, and only an approval goes on to the host's own
+ * content read of the approved revision (artifact_content_read). The page's
+ * title is answered as plain text by a template and a jq extract behind that
+ * read. The pack runs no tool module of its own. The HTML of the page is written by a model step that
  * follows a skill (write_post_html, cinatra#4893): the card shows the title and
  * the HTML, and the publish step sends that HTML unchanged.
  */
@@ -169,21 +172,43 @@ describe("blog-wordpress-publish-agent — 7 structural pins", () => {
         (e) => `${e.source_node.$component_ref}.${e.source_output}->${e.destination_input}`,
       ),
     ).toEqual(["gather_review_target.reviewTargets->reviewTargets"]);
+    // The review's answer is checked by flow steps (a template, a jq extract and
+    // a branch) before anything is read: the read of the words sits on the
+    // branch's `approved` edge and on no other edge, and every other verdict
+    // ends the run on a message node.
     const control = (
-      oas.control_flow_connections as Array<{ from_node: Ref; to_node: Ref }>
-    ).map((e) => `${e.from_node.$component_ref}->${e.to_node.$component_ref}`);
+      oas.control_flow_connections as Array<{ from_node: Ref; from_branch?: string | null; to_node: Ref }>
+    ).map(
+      (e) =>
+        `${e.from_node.$component_ref}${e.from_branch ? `[${e.from_branch}]` : ""}->${e.to_node.$component_ref}`,
+    );
     expect(control).toEqual([
       "start->gather_review_target",
       "gather_review_target->review_post",
       "review_post->read_post_record",
-      "read_post_record->read_post_text",
-      "read_post_text->write_post_html",
+      "read_post_record->review_answer_wrap",
+      "review_answer_wrap->review_answer_check",
+      "review_answer_check->review_answer_branch",
+      "review_answer_branch[approved]->read_post_text",
+      "review_answer_branch[not-approved]->review_not_approved",
+      "review_answer_branch[other-artifact]->review_approved_other_artifact",
+      "review_answer_branch[no-artifact]->post_under_review_missing",
+      "review_answer_branch[no-record]->post_record_missing",
+      "review_answer_branch[default]->review_names_no_revision",
+      "review_not_approved->end",
+      "review_approved_other_artifact->end",
+      "post_under_review_missing->end",
+      "post_record_missing->end",
+      "review_names_no_revision->end",
+      "read_post_text->post_title_wrap",
+      "post_title_wrap->post_title",
+      "post_title->write_post_html",
       "write_post_html->publish",
       "publish->write_address",
       "write_address->end",
     ]);
     // The one record read behind the review takes the artifact under review
-    // from the start input, and only the read step behind it takes that record.
+    // from the start input, and only the answer-wrap step behind it takes that record.
     const recordData = components.read_post_record.data as Record<string, unknown>;
     expect(components.read_post_record.component_type).toBe("ApiNode");
     expect(recordData).toEqual({
@@ -203,51 +228,85 @@ describe("blog-wordpress-publish-agent — 7 structural pins", () => {
       "start.postArtifactId->postArtifactId",
       "start.postRepresentationRevisionId->postRepresentationRevisionId",
     ]);
-    // No second step runs the pack's tool: the flow has one extension_tool step.
-    expect(components.check_review).toBeUndefined();
+    // The flow runs no pack tool at all: no step is an extension_tool call; the
+    // host calls are the two record reads, the content read and the write-back.
+    const toolsOfSteps = Object.values(components)
+      .map((c) => (c.data as { tool?: string } | undefined)?.tool)
+      .filter((t): t is string => typeof t === "string")
+      .sort();
+    expect(toolsOfSteps).not.toContain("extension_tool");
+    expect(toolsOfSteps).toEqual([
+      "artifact_content_read",
+      "artifacts_get",
+      "artifacts_get",
+      "objects_update",
+    ]);
   });
 
   it("Pin 4c: the words read for publishing are the revision the review approved, not the one the run started with", () => {
     // A person can choose Regenerate on the review and approve the successor.
-    // The review step answers with the approved target, so the read step takes
-    // its revision from that answer (the pack's declared approved_post_text
-    // tool), and the publish step gets the approved artifact and revision from
-    // the read step. The start revision feeds only the review itself.
+    // The review step answers with the approved target; flow steps check that
+    // answer (review_answer_wrap -> review_answer_check -> review_answer_branch)
+    // and answer the approved artifact and revision. The read step takes its
+    // revision from that check and from nothing else, and the publish step
+    // gets the approved artifact and revision from the read step. The start
+    // revision feeds only the review itself.
     const components = oas.$referenced_components as Record<string, Record<string, unknown>>;
     const readData = components.read_post_text.data as {
       tool?: string;
-      input?: { name?: string; input?: Record<string, unknown> };
+      input?: Record<string, unknown>;
     };
-    expect(readData.tool).toBe("extension_tool");
-    expect(readData.input?.name).toBe("approved_post_text");
-    expect(readData.input?.input).toEqual({
-      reviewDecision: "{{ reviewDecision }}",
-      artifactId: "{{ postArtifactId }}",
-      postRecord: "{# pyagentspec-input-hint: {{ postRecord }} #}{{ postRecord | tojson }}",
+    // The host's own content read, bound to the post type: no pack tool.
+    expect(readData.tool).toBe("artifact_content_read");
+    // The object type is the post type of the artifact package this pack
+    // declares a required edge to (kind artifact), nothing else.
+    const artifactEdges = (
+      ((pkg.cinatra ?? {}) as { dependencies?: Array<Record<string, unknown>> }).dependencies ?? []
+    ).filter((d) => d.kind === "artifact");
+    expect(artifactEdges).toHaveLength(1);
+    expect(readData.input).toEqual({
+      artifactId: "{{ artifactId }}",
+      representationRevisionId: "{{ representationRevisionId }}",
+      objectType: `${artifactEdges[0].packageName as string}:post`,
     });
-    // The one tool the pack declares, and the only one the read step can name.
-    const tools = ((pkg.cinatra ?? {}) as { tools?: unknown }).tools;
-    expect(tools).toEqual([
-      { name: "approved_post_text", module: "./cinatra/tools/approved-post-text.mjs" },
-    ]);
-    // The read step takes the review's answer from the review, the record from
-    // the record read, and the artifact from the start input: exactly these.
-    expect(edgesInto("read_post_text")).toEqual([
+    // The pack declares no tool module any more.
+    expect(((pkg.cinatra ?? {}) as { tools?: unknown }).tools).toBeUndefined();
+    // The review's answer reaches the check only through the wrap step, which
+    // also takes the artifact under review (from the start input) and the
+    // record read behind the review.
+    expect(edgesInto("review_answer_wrap")).toEqual([
       "read_post_record.artifact->postRecord",
       "review_post.reviewDecision->reviewDecision",
-      "start.cinatra_run_id->cinatra_run_id",
       "start.postArtifactId->postArtifactId",
     ]);
-    // The publish step takes the approved artifact and revision, the title and
-    // the truncation flag from the read step, the HTML from the HTML step and
-    // the site from the start input: one edge for each input, from exactly
-    // that source, and no other edge into the step (not the words a second
-    // time). The runtime surfaces whatever feeds an input, so the title and
-    // the HTML on the card and in the site write are the ones named here.
+    expect(edgesInto("review_answer_check")).toEqual(["review_answer_wrap.output->text"]);
+    expect(edgesInto("review_answer_branch")).toEqual(["review_answer_check.verdict->verdict"]);
+    // The read step takes the approved artifact and revision from the check,
+    // and the run id from the start input: exactly these. It is reached only
+    // on the branch's approved verdict (the control edges are pinned in 4b).
+    expect(edgesInto("read_post_text")).toEqual([
+      "review_answer_check.artifactId->artifactId",
+      "review_answer_check.representationRevisionId->representationRevisionId",
+      "start.cinatra_run_id->cinatra_run_id",
+    ]);
+    // The page's title steps take the record's title from the check and the
+    // approved words from the read, and answer the one title the card shows.
+    expect(edgesInto("post_title_wrap")).toEqual([
+      "read_post_text.text->text",
+      "review_answer_check.recordTitle->recordTitle",
+    ]);
+    expect(edgesInto("post_title")).toEqual(["post_title_wrap.output->text"]);
+    // The publish step takes the approved artifact and revision and the
+    // truncation flag from the read step, the title from the title step, the
+    // HTML from the HTML step and the site from the start input: one edge for
+    // each input, from exactly that source, and no other edge into the step
+    // (not the words a second time). The runtime surfaces whatever feeds an
+    // input, so the title and the HTML on the card and in the site write are
+    // the ones named here.
     expect(edgesInto("publish")).toEqual([
+      "post_title.title->postTitle",
       "read_post_text.artifactId->postArtifactId",
       "read_post_text.representationRevisionId->postRepresentationRevisionId",
-      "read_post_text.title->postTitle",
       "read_post_text.truncated->truncated",
       "start.instanceId->instanceId",
       "write_post_html.postHtml->postHtml",
@@ -286,6 +345,57 @@ describe("blog-wordpress-publish-agent — 7 structural pins", () => {
     expect(edges.filter((e) => e.startsWith("start.postRepresentationRevisionId->"))).toEqual([
       "start.postRepresentationRevisionId->gather_review_target.postRepresentationRevisionId",
     ]);
+  });
+
+  it("Pin 4d: only an approval of the post under review reaches the publish; every other verdict ends the run with a message", () => {
+    // The check answers a verdict and the branch sends only `approved` on. The
+    // five refusals each end the run on their own message node, with no step
+    // that reads content, writes or calls the site in between.
+    const components = oas.$referenced_components as Record<string, Record<string, unknown>>;
+    const branch = components.review_answer_branch;
+    expect(branch, "the flow carries the review_answer_branch step").toBeTruthy();
+    expect(branch.component_type).toBe("BranchingNode");
+    expect(branch.mapping).toEqual({
+      approved: "approved",
+      "not-approved": "not-approved",
+      "other-artifact": "other-artifact",
+      "no-artifact": "no-artifact",
+      "no-record": "no-record",
+    });
+    const check = components.review_answer_check;
+    expect(check.component_type).toBe("PluginExtractNode");
+    expect(titlesOf(check.outputs)).toEqual([
+      "artifactId",
+      "recordTitle",
+      "representationRevisionId",
+      "verdict",
+    ]);
+    const control = oas.control_flow_connections as Array<{
+      from_node: { $component_ref: string };
+      from_branch?: string | null;
+      to_node: { $component_ref: string };
+    }>;
+    const refusals = control
+      .filter((e) => e.from_node.$component_ref === "review_answer_branch" && e.from_branch !== "approved")
+      .map((e) => e.to_node.$component_ref)
+      .sort();
+    expect(refusals).toEqual([
+      "post_record_missing",
+      "post_under_review_missing",
+      "review_approved_other_artifact",
+      "review_names_no_revision",
+      "review_not_approved",
+    ]);
+    for (const id of refusals) {
+      expect(components[id].component_type).toBe("OutputMessageNode");
+      expect(control.filter((e) => e.from_node.$component_ref === id).map((e) => e.to_node.$component_ref)).toEqual([
+        "end",
+      ]);
+    }
+    // Nothing but the approved branch leads into the content read.
+    expect(
+      control.filter((e) => e.to_node.$component_ref === "read_post_text").map((e) => e.from_branch),
+    ).toEqual(["approved"]);
   });
 
   it("Pin 5: single ApiNode targeting templated /api/llm-bridge, agent_id, no skill_source_path", () => {
@@ -415,8 +525,9 @@ describe("blog-wordpress-publish-agent — inline instruction contract", () => {
     expect(skill).toContain("never raw text and never a blog record");
     expect(skill).toContain("the review's projection step reads the artifact's record (artifacts_get)");
     expect(skill).toContain(
-      "a step reads the approved revision's words (artifact_content_read, through the tool this package declares)",
+      "a step reads the approved revision's words (artifact_content_read)",
     );
+    expect(skill).not.toContain("through the tool this package declares");
     // Defensive: the blog-record road's obsolete BackgroundProcessRunStatus
     // string must not come back with it.
     const wrongMatches = skill.match(/status === ["']completed["']/g);
@@ -468,9 +579,9 @@ describe("blog-wordpress-publish-agent — inline instruction contract", () => {
       "truncated",
     ]);
     // The title that goes out is the one the card shows: the one edge into the
-    // title input comes from the read step's title output.
+    // title input comes from the title step's output.
     expect(edgesInto("publish").filter((e) => e.endsWith("->postTitle"))).toEqual([
-      "read_post_text.title->postTitle",
+      "post_title.title->postTitle",
     ]);
   });
 

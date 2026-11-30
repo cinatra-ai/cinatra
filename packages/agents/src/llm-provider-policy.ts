@@ -527,3 +527,64 @@ export const OasCinatraLlmSchema = z
   .optional();
 
 export type OasCinatraLlm = z.infer<typeof OasCinatraLlmSchema>;
+
+// ---------------------------------------------------------------------------
+// The ACTIVATED declarations (cinatra#5115) — the `cinatra.llmProvider` block of
+// each LLM provider connector that is live in this process.
+//
+// The host records a connector's declaration when that connector registers its
+// LLM provider adapter (src/lib/extension-host-context.ts `registerProvider`),
+// and clears it when the connector's capability providers are torn down
+// (`invalidateProvidersForPackage`, src/lib/extension-capabilities-registry.ts).
+// The source is the declaration of the connector that is ACTIVATED, so a
+// connector installed at run time (no rebuild) counts the same as a bundled one.
+//
+// One store per process (`Symbol.for`, like the capability registry it follows),
+// keyed by package name. The lookup is FAIL CLOSED, as the adapter registry is:
+// it returns a declaration only when EXACTLY ONE recorded package declares the
+// provider. Nothing in product code reads it yet (the readers switch over in a
+// later change).
+// ---------------------------------------------------------------------------
+
+const ACTIVATED_LLM_PROVIDER_DECLARATIONS_KEY = Symbol.for(
+  "@cinatra-ai/host:activated-llm-provider-declarations/v1",
+);
+
+function activatedLlmProviderDeclarations(): Map<string, LlmProviderDeclaration> {
+  const g = globalThis as unknown as Record<symbol, Map<string, LlmProviderDeclaration> | undefined>;
+  let store = g[ACTIVATED_LLM_PROVIDER_DECLARATIONS_KEY];
+  if (!store) {
+    store = new Map();
+    g[ACTIVATED_LLM_PROVIDER_DECLARATIONS_KEY] = store;
+  }
+  return store;
+}
+
+/** Record the parsed `cinatra.llmProvider` declaration of an activated package
+ *  (replaces an earlier record of the same package). The stored copy is frozen. */
+export function recordActivatedLlmProviderDeclaration(
+  packageName: string,
+  declaration: LlmProviderDeclaration,
+): void {
+  activatedLlmProviderDeclarations().set(packageName, deepFreeze(structuredClone(declaration)));
+}
+
+/** Forget the declaration a package recorded (a no-op when it recorded none). */
+export function clearActivatedLlmProviderDeclarationForPackage(packageName: string): void {
+  activatedLlmProviderDeclarations().delete(packageName);
+}
+
+/**
+ * The activated declaration for `provider`: the declaration when EXACTLY ONE
+ * recorded package declares that provider, `undefined` when none or several do.
+ */
+export function findActivatedLlmProviderDeclaration(provider: string): LlmProviderDeclaration | undefined {
+  let found: LlmProviderDeclaration | undefined;
+  let count = 0;
+  for (const declaration of activatedLlmProviderDeclarations().values()) {
+    if (declaration.provider !== provider) continue;
+    count += 1;
+    found = declaration;
+  }
+  return count === 1 ? found : undefined;
+}

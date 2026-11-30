@@ -48,6 +48,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   loadLiveRules,
+  isSdkAbiRangeAdmitted,
   CTX_NON_PORT_KEYS,
   NODE_FS_ALLOWLIST,
   PROCESS_ENV_ALLOWLIST,
@@ -583,11 +584,20 @@ function checkArtifactUi(pkgDir, pkg, rules) {
       detail: `cinatra.artifact.ui.abiVersion must be exactly ${rules.artifactUiAbiVersion} (got ${JSON.stringify(ui.abiVersion)}).`,
     });
   }
-  if (ui.sdkAbiRange !== rules.artifactUiSdkAbiRange) {
+  // cinatra#5131: the host only checks that the declared range ADMITS the
+  // present SDK ABI (`isSdkAbiRangeSatisfied`), so a minor step of the ABI must
+  // not turn every package into a finding. Same semantics as the host; a
+  // missing / empty / non-string value is a finding too (schema: min(1)).
+  const declaredRange = ui.sdkAbiRange;
+  if (
+    typeof declaredRange !== "string" ||
+    declaredRange.trim() === "" ||
+    !isSdkAbiRangeAdmitted(rules.sdkAbiVersion, declaredRange)
+  ) {
     findings.push({
       rule: "manifest.artifact-ui-sdk-abi-range",
       file,
-      detail: `cinatra.artifact.ui.sdkAbiRange must be the GENERATED value "${rules.artifactUiSdkAbiRange}" (computed from the canonical SDK ABI — never hand-written); got ${JSON.stringify(ui.sdkAbiRange)}.`,
+      detail: `cinatra.artifact.ui.sdkAbiRange ${JSON.stringify(declaredRange)} does not admit the SDK ABI ${rules.sdkAbiVersion} (a missing value, a range form the host does not accept, or a range that excludes this ABI; for example "${rules.artifactUiSdkAbiRange}").`,
     });
   }
   const renderers = ui.renderers;
