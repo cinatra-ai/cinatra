@@ -798,7 +798,11 @@ describe("downloadBounded tries again", () => {
     expect(t.fetchImpl.calls).toHaveLength(3);
   });
 
-  // red-first-pin: does not try again after a %i
+  // red-first-pin: does not try again after a 404
+  // red-first-pin: does not try again after a 401
+  // red-first-pin: does not try again after a 403
+  // red-first-pin: does not try again after a 400
+  // red-first-pin: does not try again after a 410
   it.each([
     [404, "Not Found"],
     [401, "Unauthorized"],
