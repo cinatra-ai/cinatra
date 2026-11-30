@@ -24,7 +24,8 @@ are outside the scan: a
 pack name in a fixture is the fixture doing its job, and a pack name in a generated
 map is the materializer crossing. Comments are masked before every scan, so a comment
 that names a pack to explain a gap states knowledge without encoding it. The
-materialized `extensions/` tree is never walked; it is a pack's own source at a pin.
+materialized `extensions/` tree is never walked; it is a pack's own source at a pin. Only the
+manifest of each locked package is read there, for the declared type ids (below).
 
 `scripts/ci/core-extension-border-baseline.json` is the shrink-only ledger of the
 crossings that stood when the gate landed. Each entry names one file and one detail
@@ -50,6 +51,17 @@ stem as well as the package name, and a restatement in core is not invisible mer
 because the namespace is spelled shorter than the package. And a pack the ledger already
 names stays in the universe after it leaves a lock, so a recorded crossing cannot be
 silenced by unpinning the pack it names.
+
+`pack-type-id-in-core` also reads the object type ids the pinned extensions DECLARE
+(cinatra#4531): every `cinatra.artifact.objectTypes[].type` in the manifest of each package
+the two locks name, read from the materialized tree. A whole string token of core product
+code (a string literal, a template literal without a substitution, JSX text) whose value
+equals a declared id is a finding, whatever the package name or namespace of the extension
+that declares it. An id whose namespace the lock-derived reading above already covers is left
+to that reading, so each place is reported once. A locked package without a readable
+manifest, or a tree that yields no declared id, fails the gate closed. JSON, the literal
+spans of a template with a substitution and regular expressions are not read for declared
+ids: main holds none in them today.
 
 ### `pack-slug-in-core`, `pack-slug-in-core-template-span`, `pack-slug-in-core-regex`, `pack-slug-in-core-json`, `pack-slug-in-core-root-json` and `pack-slug-in-core-config-json` (cinatra#4531)
 

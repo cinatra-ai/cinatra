@@ -19,7 +19,6 @@ beforeAll(() => {
 
 describe("classifyMidRunHitl — strict-equality renderer IDs", () => {
   it.each([
-    "@cinatra-ai/blog-linkedin-publish-agent:draft-review",
     // The context-selector renderer needs strict-set classification so the
     // stepper buffers selections instead of firing approveReviewTask per click.
     "@cinatra-ai/context-selection-agent:context-selector",
@@ -32,6 +31,8 @@ describe("classifyMidRunHitl — strict-equality renderer IDs", () => {
     "@cinatra/some-other-agent:draft-confirm",
     // Retired (cinatra#3650, #4150): the WordPress pack declares no field renderer any more.
     "@cinatra-ai/blog-wordpress-publish-agent:draft-confirm",
+    // Retired (cinatra#4150): the LinkedIn pack declares no field renderer any more.
+    "@cinatra-ai/blog-linkedin-publish-agent:draft-review",
     "@cinatra/evil-agent:fake:draft-review",
     "draft-review",
     ":draft-review",

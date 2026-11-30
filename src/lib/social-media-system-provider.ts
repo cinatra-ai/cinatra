@@ -19,9 +19,9 @@ function isSocialMediaSystemProvider(impl: unknown): impl is SocialMediaSystemPr
   return typeof (impl as { publishPost?: unknown }).publishPost === "function";
 }
 
-/** The live social-media publish facade, or null when no provider is
- *  registered. A configured choice (pm-work-store-selection) picks among
- *  several; otherwise the first registered provider is used. */
+/** The live social-media publish facade: the configured choice
+ *  (pm-work-store-selection) among several providers, else the only registered
+ *  provider, else null (no provider, or several and no valid choice). */
 export function resolveSocialMediaSystem(): SocialMediaSystemProvider | null {
   return chooseCapabilityProvider(SOCIAL_MEDIA_SYSTEM_CAPABILITY, isSocialMediaSystemProvider);
 }
@@ -31,8 +31,8 @@ export function requireSocialMediaSystem(): SocialMediaSystemProvider {
   const provider = resolveSocialMediaSystem();
   if (!provider) {
     throw new Error(
-      "Social-media system unavailable — the social-media connector extension is not " +
-        "installed/active. Install/activate it to publish posts.",
+      "Social-media system unavailable — no social-media connector extension is installed/active, " +
+        "or several are and none is chosen. Install/activate one (or choose one) to publish posts.",
     );
   }
   return provider;

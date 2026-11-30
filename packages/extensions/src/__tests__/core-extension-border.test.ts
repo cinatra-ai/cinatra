@@ -79,7 +79,12 @@ type GateModule = {
   GENERATED_PATHS: Set<string>;
   keyOf: (finding: Finding) => string;
   violationsOf: (findings: Finding[], keys: Set<string>) => Finding[];
-  scanRepository: (input: { repoRoot: string; baselinePath?: string; ports?: boolean }) => {
+  scanRepository: (input: {
+    repoRoot: string;
+    baselinePath?: string;
+    ports?: boolean;
+    declaredTypeIds?: Map<string, string[]>;
+  }) => {
     findings: Finding[];
     violations: Finding[];
     stale: string[];
@@ -524,6 +529,86 @@ describe("core/extension border — the pack universe is durable", () => {
   });
 });
 
+// cinatra#4531: `pack-type-id-in-core` reads the object type ids the pinned extensions DECLARE in
+// their manifests, so it holds for an extension of any package name and any namespace. On a tree
+// without the declared reading the first case fails by assertion (no finding, no throw).
+describe("core/extension border — pack-type-id-in-core reads the declared type ids", () => {
+  const KIND_TABLE = 'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n';
+  const fixture = (manifests: Record<string, unknown>, files: Record<string, string>) => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-declared-types-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    spawnSync("git", ["init", "-q"], { cwd: root });
+    const lock = JSON.stringify({ packages: Object.keys(manifests).map((packageName) => ({ packageName })) });
+    put("cinatra-required-extensions.lock.json", lock);
+    put("cinatra-dev-extensions.lock.json", lock);
+    for (const [name, manifest] of Object.entries(manifests)) {
+      if (manifest) put(`extensions/${name.replace(/^@/, "")}/package.json`, JSON.stringify({ name, ...(manifest as object) }));
+    }
+    put("packages/agents/src/synthetic-kind-table.ts", KIND_TABLE);
+    for (const [f, text] of Object.entries(files)) put(f, text);
+    const baselinePath = path.join(root, "ledger.json");
+    writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+    return { root, baselinePath };
+  };
+  const declares = (...types: string[]) => ({ cinatra: { artifact: { objectTypes: types.map((type) => ({ type })) } } });
+
+  it("a core string equal to a declared id is a finding under any package name and namespace, each place once", () => {
+    const { root, baselinePath } = fixture(
+      { "@example-org/quill-ledger-artifact": declares("@example-org/quill-ledger:invoice"), "@cinatra-ai/zephyr-artifacts": declares("@cinatra-ai/zephyr:card") },
+      {
+        "src/lib/route.ts":
+          'export const T = "@example-org/quill-ledger:invoice";\n' +
+          "export const U = `@example-org/quill-ledger:invoice`;\n" +
+          '// "@example-org/quill-ledger:invoice" in a comment is not code\n' +
+          'export const V = "see @example-org/quill-ledger:invoice";\n' +
+          'export const W = "@cinatra-ai/zephyr:card";\n',
+      },
+    );
+    try {
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      expect(r.violations.filter((f) => f.rule === "pack-type-id-in-core").map((f) => `${f.file}:${f.line} ${f.detail}`).sort()).toEqual([
+        "src/lib/route.ts:1 @example-org/quill-ledger:invoice",
+        "src/lib/route.ts:2 @example-org/quill-ledger:invoice (occurrence 2)",
+        "src/lib/route.ts:5 @cinatra-ai/zephyr:card",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("JSX text equal to a declared id is a finding, also under a namespace the text reading knows", () => {
+    const { root, baselinePath } = fixture(
+      { "@cinatra-ai/zephyr-artifacts": declares("@cinatra-ai/zephyr:card") },
+      { "src/app/panel.tsx": "export function Panel() {\n  return <p>@cinatra-ai/zephyr:card</p>;\n}\n" },
+    );
+    try {
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      expect(r.violations.filter((f) => f.rule === "pack-type-id-in-core").map((f) => `${f.file}:${f.line} ${f.detail}`)).toEqual([
+        "src/app/panel.tsx:2 @cinatra-ai/zephyr:card",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("a locked package without a readable manifest fails closed", () => {
+    const { root, baselinePath } = fixture(
+      { "@example-org/quill-ledger-artifact": declares("@example-org/quill-ledger:invoice"), "@example-org/absent-connector": null },
+      { "src/lib/route.ts": 'export const T = "plain";\n' },
+    );
+    try {
+      expect(() => gate.scanRepository({ repoRoot: root, baselinePath, ports: false })).toThrow(
+        /cannot read the declared object type ids .*@example-org\/absent-connector/,
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("core/extension border — the writer drops a spent entry", () => {
   const REASON = "standing debt recorded in a fixture, kept file by file";
   const exampleEntry = () => ({
@@ -891,9 +976,9 @@ describe("core/extension border — pack-step-kind-in-core", () => {
       mkdirSync(path.join(root, "packages", "agents", "src"), { recursive: true });
       const baselinePath = path.join(root, "ledger.json");
       writeFileSync(baselinePath, JSON.stringify(withRules(ALL(), [kindEntry()])));
-      expect(() => gate.scanRepository({ repoRoot: root, baselinePath, ports: false })).toThrow(/no step-screen kind table/);
+      expect(() => gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() })).toThrow(/no step-screen kind table/);
       writeFileSync(path.join(root, TABLE_FILE), table(["list-picker", "acme-invoice-approval"]));
-      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
       expect(r.stale).toEqual([`pack-step-kind-in-core::${KIND_KEY}`]);
       expect(gate.staleVerdict(r.stale).ok).toBe(false);
       expect(r.violations.map((f) => f.detail)).toEqual(["acme-invoice-approval (@cinatra-ai/acme-invoice-agent)"]);
@@ -1095,7 +1180,7 @@ describe("core/extension border — pack-step-kind-in-core reads the syntax tree
       const baselinePath = path.join(root, "ledger.json");
       const entries = [{ rule: "pack-step-kind-in-core", key: LEDGER_KEY, reason: "fixture" }];
       writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries }));
-      return { repoRoot: root, baselinePath, ports: false };
+      return { repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map<string, string[]>() };
     };
 
     it("keeps the kind's row live after the pack is unpinned, and stale once the kind is gone", () => {
@@ -1185,7 +1270,6 @@ describe("core/extension border — only a truly new rule may seed (the migratio
   // cinatra#5060: the word-based rules are retired on purpose. A base that
   // still ratchets one of them does not fail the head; a head that names one
   // is an unknown rule.
-  // red-first-expect: Cannot read properties of undefined (reading 'has')
   it("a retired rule the base still ratchets is no failure at the head, and the head cannot name it", () => {
     const WORD_RULE = "registry-word-in-core";
     expect(gate.RETIRED_RULES.has(WORD_RULE)).toBe(true);
@@ -1882,7 +1966,7 @@ describe("core/extension border — single-package-declaration-reader", () => {
         const baselinePath = path.join(root, "ledger.json");
         const STALE = `src/lib/gone.ts::${QUILL}`;
         writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [e(STALE)] }));
-        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
         expect(r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`)).toEqual([`src/lib/reader.ts:1 ${QUILL}`]);
         expect(r.stale).toEqual([`${RULE}::${STALE}`]);
         expect(gate.staleVerdict(r.stale).ok).toBe(false);
@@ -2008,7 +2092,7 @@ describe("core/extension border — pack-slug-in-core-template-span", () => {
         const baselinePath = path.join(root, "ledger.json");
         const STALE = `src/lib/gone.ts::${QUILL}`;
         writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [e(STALE)] }));
-        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
         expect(r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`)).toEqual([`src/lib/route.ts:1 ${QUILL}`]);
         expect(r.stale).toEqual([`${RULE}::${STALE}`]);
       } finally {
@@ -2148,7 +2232,7 @@ describe("core/extension border — pack-slug-in-core-regex", () => {
         const baselinePath = path.join(root, "ledger.json");
         const STALE = `src/lib/gone.ts::${QUILL}`;
         writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [e(STALE)] }));
-        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
         expect(r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`)).toEqual([`src/lib/route.ts:1 ${QUILL}`]);
         expect(r.stale).toEqual([`${RULE}::${STALE}`]);
       } finally {
@@ -2283,7 +2367,7 @@ describe("core/extension border — pack-slug-in-core-json", () => {
         const baselinePath = path.join(root, "ledger.json");
         const STALE = `src/lib/gone.json::${QUILL} at /a`;
         writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [e(STALE)] }));
-        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
         const v = r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`).sort();
         expect(v.length).toBe(2);
         expect(v[0]).toBe(`packages/agents/package.json:1 ${QUILL} at /dependencies/@example-org~1quill-ledger-connector (key)`);
@@ -2337,7 +2421,7 @@ describe("core/extension border — pack-slug-in-core-root-json", () => {
       for (const [f, text] of Object.entries(files)) put(f, text);
       const baselinePath = path.join(root, "ledger.json");
       writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
-      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
       return r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`).sort();
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -2487,7 +2571,7 @@ describe("core/extension border — pack-slug-in-core-config-json", () => {
       for (const [f, text] of Object.entries(files)) put(f, text);
       const baselinePath = path.join(root, "ledger.json");
       writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
-      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
       return r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`).sort();
     } finally {
       rmSync(root, { recursive: true, force: true });
