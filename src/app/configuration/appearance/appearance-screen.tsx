@@ -1,0 +1,394 @@
+"use client";
+
+// The appearance screen's client half (cinatra#4730). Four cards, as the
+// appearance drawing lays them out: mode (the person's, applied at once through
+// next-themes, the same road the command menu takes), theme pack (one pack to
+// choose today), the override diff on the pack as a table with its measured
+// readings and the refusals of the last write at their rows, and the branding
+// slot. Saving PUTs the whole set to /api/admin/appearance; a 422 carries every
+// refusal and nothing is stored.
+
+import { useMemo, useState, useTransition } from "react";
+import { useTheme } from "next-themes";
+import { useMode } from "@cinatra-ai/sdk-ui/use-mode";
+
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { toast } from "@/lib/cinatra-toast";
+import { appearanceRows, appearanceSummary, formatMeasured, type AppearanceRow } from "@/lib/theme/appearance-view-model";
+import {
+  OVERRIDE_SCOPES,
+  THEME_PACKS,
+  type OperatorBranding,
+  type OperatorThemeSet,
+  type OverrideScope,
+} from "@/lib/theme/operator-theme";
+import { tokensOfKind } from "@/lib/theme/theme-pack-values";
+import type { Measurement, Refusal } from "@/lib/theme/validate-overrides";
+
+type Props = {
+  initialSet: OperatorThemeSet;
+  initialMeasurements: Measurement[];
+};
+
+const MODE_CHOICES = [
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
+  { value: "system", label: "System" },
+] as const;
+
+const SCOPE_LABEL: Record<OverrideScope, string> = { shared: "both modes", light: "light", dark: "dark" };
+
+function cloneSet(set: OperatorThemeSet): OperatorThemeSet {
+  return {
+    pack: set.pack,
+    overrides: { shared: { ...set.overrides.shared }, light: { ...set.overrides.light }, dark: { ...set.overrides.dark } },
+    branding: { ...set.branding },
+  };
+}
+
+export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
+  const mode = useMode();
+  const { theme: storedPreference, setTheme } = useTheme();
+
+  const [stored, setStored] = useState(initialSet);
+  const [draft, setDraft] = useState(() => cloneSet(initialSet));
+  const [measurements, setMeasurements] = useState(initialMeasurements);
+  const [refusals, setRefusals] = useState<Refusal[]>([]);
+  const [expert, setExpert] = useState(false);
+  const [pending, start] = useTransition();
+
+  const [newToken, setNewToken] = useState("");
+  const [newScope, setNewScope] = useState<OverrideScope>("shared");
+  const [newValue, setNewValue] = useState("");
+
+  const rows = useMemo(() => appearanceRows(stored, measurements, refusals, draft), [stored, measurements, refusals, draft]);
+  const settable = useMemo(
+    () => [...tokensOfKind("colour"), ...tokensOfKind("radius"), ...(expert ? tokensOfKind("shadow") : [])],
+    [expert],
+  );
+
+  function addOverride() {
+    const token = newToken.trim();
+    const value = newValue.trim();
+    if (!token || !value) return;
+    setDraft((current) => {
+      const next = cloneSet(current);
+      next.overrides[newScope] = { ...next.overrides[newScope], [token]: value };
+      return next;
+    });
+    setNewToken("");
+    setNewValue("");
+  }
+
+  function removeOverride(token: string) {
+    setDraft((current) => {
+      const next = cloneSet(current);
+      for (const scope of OVERRIDE_SCOPES) {
+        const rest = { ...next.overrides[scope] };
+        delete rest[token];
+        next.overrides[scope] = rest;
+      }
+      return next;
+    });
+    setRefusals((current) => current.filter((r) => r.token !== token && r.against !== token));
+  }
+
+  function setBranding(patch: Partial<OperatorBranding>) {
+    setDraft((current) => ({ ...current, branding: { ...current.branding, ...patch } }));
+  }
+
+  function save() {
+    start(async () => {
+      try {
+        const response = await fetch("/api/admin/appearance", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ set: draft, expert }),
+        });
+        const json = (await response.json()) as {
+          set?: OperatorThemeSet;
+          measurements?: Measurement[];
+          refusals?: Refusal[];
+          error?: string;
+        };
+        if (response.status === 422 && json.refusals) {
+          setRefusals(json.refusals);
+          toast.error(`Refused: ${json.refusals.length} ${json.refusals.length === 1 ? "issue" : "issues"}. Nothing was stored.`);
+          return;
+        }
+        if (!response.ok || !json.set || !json.measurements) {
+          toast.error(json.error ?? "Could not save the appearance.");
+          return;
+        }
+        setStored(json.set);
+        setDraft(cloneSet(json.set));
+        setMeasurements(json.measurements);
+        setRefusals([]);
+        toast.success("Appearance saved. Reload to see it on every page.");
+      } catch {
+        toast.error("Could not save the appearance.");
+      }
+    });
+  }
+
+  function resetAll() {
+    start(async () => {
+      try {
+        const response = await fetch("/api/admin/appearance", { method: "DELETE" });
+        const json = (await response.json()) as { set?: OperatorThemeSet; error?: string };
+        if (!response.ok || !json.set) {
+          toast.error(json.error ?? "Could not reset the appearance.");
+          return;
+        }
+        setStored(json.set);
+        setDraft(cloneSet(json.set));
+        setRefusals([]);
+        toast.success("Appearance reset to the pack's defaults.");
+      } catch {
+        toast.error("Could not reset the appearance.");
+      }
+    });
+  }
+
+  const brandingRefusals = refusals.filter((r) => r.rule === "branding");
+
+  return (
+    <>
+      <Card>
+        <CardHeader>
+          <CardTitle>Mode</CardTitle>
+          <CardDescription>Light or dark, for you. System follows your device. The choice applies at once.</CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-wrap items-center gap-2">
+          {MODE_CHOICES.map((choice) => (
+            <Button
+              key={choice.value}
+              type="button"
+              variant={storedPreference === choice.value ? "default" : "outline"}
+              aria-pressed={storedPreference === choice.value}
+              onClick={() => setTheme(choice.value)}
+            >
+              {choice.label}
+            </Button>
+          ))}
+          <span className="ml-2 text-sm text-muted-foreground" data-testid="resolved-mode">
+            Resolved: {mode}
+          </span>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Theme pack</CardTitle>
+          <CardDescription>The look of this instance for everyone. Updates to the pack flow through your overrides.</CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-wrap items-center gap-2">
+          {THEME_PACKS.map((pack) => (
+            <Button
+              key={pack}
+              type="button"
+              variant={draft.pack === pack ? "default" : "outline"}
+              aria-pressed={draft.pack === pack}
+              onClick={() => setDraft((current) => ({ ...current, pack }))}
+            >
+              {pack === "retro" ? "Retro (the current look)" : pack}
+            </Button>
+          ))}
+          <span className="ml-2 text-sm text-muted-foreground">One pack today; the neutral pack arrives with #4728.</span>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Overrides</CardTitle>
+          <CardDescription>
+            A diff on top of the pack. Every value is checked on the server before it is stored: text at 4.5:1, boundaries and
+            the focus ring at 3:1, the status colours kept apart. {appearanceSummary(rows, stored)}.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Token</TableHead>
+                <TableHead>Pack value</TableHead>
+                <TableHead>Override</TableHead>
+                <TableHead>Check</TableHead>
+                <TableHead>State</TableHead>
+                <TableHead className="w-0" />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={6} className="text-muted-foreground">
+                    No override. The instance renders the pack as shipped.
+                  </TableCell>
+                </TableRow>
+              ) : (
+                rows.map((row) => <OverrideRow key={row.token} row={row} onRemove={() => removeOverride(row.token)} />)
+              )}
+            </TableBody>
+          </Table>
+
+          <FieldGroup className="grid gap-3 md:grid-cols-[1fr_auto_1fr_auto] md:items-end">
+            <Field>
+              <FieldLabel htmlFor="appearance-token">Token</FieldLabel>
+              <Input
+                id="appearance-token"
+                list="appearance-token-names"
+                placeholder="--primary"
+                value={newToken}
+                onChange={(event) => setNewToken(event.target.value)}
+              />
+              <datalist id="appearance-token-names">
+                {settable.map((name) => (
+                  <option key={name} value={name} />
+                ))}
+              </datalist>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="appearance-scope">Applies in</FieldLabel>
+              <NativeSelect
+                id="appearance-scope"
+                className="h-9 rounded-md border border-input bg-transparent px-2 text-sm"
+                value={newScope}
+                onChange={(event) => setNewScope(event.target.value as OverrideScope)}
+              >
+                {OVERRIDE_SCOPES.map((scope) => (
+                  <option key={scope} value={scope}>
+                    {SCOPE_LABEL[scope]}
+                  </option>
+                ))}
+              </NativeSelect>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="appearance-value">Value</FieldLabel>
+              <Input
+                id="appearance-value"
+                placeholder="#2559c9, rgb(37, 89, 201), oklch(0.5 0.15 260) or 14px"
+                value={newValue}
+                onChange={(event) => setNewValue(event.target.value)}
+              />
+            </Field>
+            <Button type="button" variant="outline" onClick={addOverride} disabled={!newToken.trim() || !newValue.trim()}>
+              Add to diff
+            </Button>
+          </FieldGroup>
+
+          <Field orientation="horizontal">
+            <Checkbox id="appearance-expert" checked={expert} onCheckedChange={(checked) => setExpert(checked === true)} />
+            <FieldLabel htmlFor="appearance-expert">Expert mode</FieldLabel>
+            <FieldDescription>Admits the shadow tokens. The same checks run; expert mode never skips a floor.</FieldDescription>
+          </Field>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Branding</CardTitle>
+          <CardDescription>
+            Your name and your marks, shown to everyone on this instance. You may use your own mark; do not alter the Cinatra
+            logo or use a name that can be confused with Cinatra. A small line &quot;built with Cinatra&quot; stays visible when the
+            slot is filled; it has no switch.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <FieldGroup className="grid gap-4 md:grid-cols-3">
+            <Field>
+              <FieldLabel htmlFor="branding-name">Product name</FieldLabel>
+              <Input
+                id="branding-name"
+                value={draft.branding.name ?? ""}
+                onChange={(event) => setBranding({ name: event.target.value })}
+                placeholder="Nordlicht Workspace"
+              />
+              <FieldDescription>Shown in the title bar and on the sign-in page.</FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="branding-mark">Mark URL</FieldLabel>
+              <Input
+                id="branding-mark"
+                value={draft.branding.markUrl ?? ""}
+                onChange={(event) => setBranding({ markUrl: event.target.value })}
+                placeholder="https://cdn.example.com/mark.svg"
+              />
+              <FieldDescription>Square logo. https, or a path on this instance.</FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="branding-wordmark">Wordmark URL</FieldLabel>
+              <Input
+                id="branding-wordmark"
+                value={draft.branding.wordmarkUrl ?? ""}
+                onChange={(event) => setBranding({ wordmarkUrl: event.target.value })}
+                placeholder="https://cdn.example.com/wordmark.svg"
+              />
+              <FieldDescription>Wide logo for the sidebar head and the sign-in page.</FieldDescription>
+            </Field>
+          </FieldGroup>
+          {brandingRefusals.length > 0 ? (
+            <ul className="mt-3 list-disc pl-5 text-sm text-destructive" data-testid="branding-refusals">
+              {brandingRefusals.map((refusal) => (
+                <li key={`${refusal.token}-${refusal.message}`}>{refusal.message}</li>
+              ))}
+            </ul>
+          ) : null}
+        </CardContent>
+      </Card>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="button" onClick={save} disabled={pending}>
+          Save appearance
+        </Button>
+        <Button type="button" variant="outline" onClick={resetAll} disabled={pending}>
+          Remove all overrides and branding
+        </Button>
+      </div>
+    </>
+  );
+}
+
+function OverrideRow({ row, onRemove }: { row: AppearanceRow; onRemove: () => void }) {
+  const stateLabel = row.state === "refused" ? "Refused" : row.state === "ok" ? "Passes" : "No check";
+  return (
+    <TableRow data-state={row.state} data-token={row.token}>
+      <TableCell className="font-mono text-xs">{row.token}</TableCell>
+      <TableCell className="font-mono text-xs text-muted-foreground">
+        <div>light: {row.pack.light ?? "(none)"}</div>
+        <div>dark: {row.pack.dark ?? "(none)"}</div>
+      </TableCell>
+      <TableCell className="font-mono text-xs">
+        {OVERRIDE_SCOPES.filter((scope) => row.override[scope] !== undefined).map((scope) => (
+          <div key={scope}>
+            {SCOPE_LABEL[scope]}: {row.override[scope]}
+          </div>
+        ))}
+      </TableCell>
+      <TableCell className="text-xs">
+        <div>light: {formatMeasured(row.measured.light)}</div>
+        <div>dark: {formatMeasured(row.measured.dark)}</div>
+        {row.refusals.length > 0 ? (
+          <ul className="mt-1 list-disc pl-4 text-destructive" data-testid="row-refusals">
+            {row.refusals.map((refusal) => (
+              <li key={`${refusal.rule}-${refusal.mode ?? ""}-${refusal.against ?? ""}`}>{refusal.message}</li>
+            ))}
+          </ul>
+        ) : null}
+      </TableCell>
+      <TableCell className={row.state === "refused" ? "text-destructive" : row.state === "ok" ? "text-success" : "text-muted-foreground"}>
+        {stateLabel}
+      </TableCell>
+      <TableCell>
+        <Button type="button" variant="ghost" size="sm" onClick={onRemove}>
+          Remove
+        </Button>
+      </TableCell>
+    </TableRow>
+  );
+}
