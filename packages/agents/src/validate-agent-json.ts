@@ -483,7 +483,7 @@ export function scanOasForLlmBridgeWiring(parsed: Record<string, unknown>): Revi
 //                `models.allowed` (skipped when that provider has no activated
 //                declaration: its connector is not active)
 //   OAS-LLM-003  preferredModel set without preferredProvider
-//   OAS-LLM-004  capabilityRequired:"media_input" without a preferredProvider, or
+//   (media input) capabilityRequired:"media_input" without a preferredProvider, or
 //                with one whose activated declaration does not declare
 //                media_input (no finding when that provider has no activated
 //                declaration)
@@ -575,7 +575,7 @@ export function scanOasForLlmMetadata(parsed: Record<string, unknown>): ReviewFi
     }
   }
 
-  // OAS-LLM-004 — capabilityRequired:"media_input" requires a preferredProvider
+  // The media input finding: capabilityRequired:"media_input" requires a preferredProvider
   // whose activated declaration declares media_input (cinatra#5115). A named
   // provider with NO activated declaration (its connector is not active) gets
   // no finding, as OAS-LLM-002 skips it. No named provider → finding.

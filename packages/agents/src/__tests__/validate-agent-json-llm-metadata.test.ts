@@ -6,7 +6,7 @@
  *   OAS-LLM-001  Zod-detected structural violation inside metadata.cinatra.llm
  *   OAS-LLM-002  preferredModel not in the preferred provider's activated allowlist
  *   OAS-LLM-003  preferredModel set without preferredProvider
- *   OAS-LLM-004  capabilityRequired:"media_input" without a preferredProvider
+ *   (media input) capabilityRequired:"media_input" without a preferredProvider
  *                whose activated declaration declares media_input
  *
  * cinatra#5115: the checks answer from the ACTIVATED declarations; this file

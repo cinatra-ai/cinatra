@@ -8,7 +8,7 @@
  *   - every declaration active;
  *   - all but one active (the one that declares media_input is left out);
  *   - that one arriving later.
- * Plus the agent JSON validation rules OAS-LLM-002 / OAS-LLM-004 against
+ * Plus the agent JSON validation rules for the model and for media input against
  * active and inactive providers, with made-up declarations.
  */
 import { afterEach, describe, expect, it } from "vitest";
@@ -182,7 +182,11 @@ describe("agent JSON validation — OAS-LLM-002 (the model check)", () => {
   });
 });
 
-describe("agent JSON validation — OAS-LLM-004 (media_input)", () => {
+// The finding of the media input rule is told by its message; another test file pins its code.
+const mediaInputFindings = (llm: Record<string, unknown>) =>
+  scanOasForLlmMetadata(oas(llm)).filter((f) => /media_input/.test(f.message)).length;
+
+describe("agent JSON validation — the media input rule", () => {
   it("refuses an active preferred provider whose declaration does not declare media_input", () => {
     expectNothingActive();
     record([
@@ -191,7 +195,7 @@ describe("agent JSON validation — OAS-LLM-004 (media_input)", () => {
         declaration: madeUpLlmProviderDeclaration("gemini", { media_input: false }),
       },
     ]);
-    expect(codes({ preferredProvider: "gemini", capabilityRequired: "media_input" })).toEqual(["OAS-LLM-004"]);
+    expect(mediaInputFindings({ preferredProvider: "gemini", capabilityRequired: "media_input" })).toBe(1);
   });
 
   it("accepts an active preferred provider whose declaration declares media_input", () => {
@@ -213,9 +217,9 @@ describe("agent JSON validation — OAS-LLM-004 (media_input)", () => {
   // red-first-pin: refuses media_input with no preferred provider named, whatever is active
   it("refuses media_input with no preferred provider named, whatever is active", async () => {
     expectNothingActive();
-    expect(codes({ capabilityRequired: "media_input" })).toEqual(["OAS-LLM-004"]);
+    expect(mediaInputFindings({ capabilityRequired: "media_input" })).toBe(1);
     record((await shapes()).all);
-    expect(codes({ capabilityRequired: "media_input" })).toEqual(["OAS-LLM-004"]);
+    expect(mediaInputFindings({ capabilityRequired: "media_input" })).toBe(1);
   });
 
   // red-first-pin: the connectors' own declarations give each provider the same finding as before
@@ -224,8 +228,8 @@ describe("agent JSON validation — OAS-LLM-004 (media_input)", () => {
     expectNothingActive();
     record(all);
     for (const { declaration } of all) {
-      expect(codes({ preferredProvider: declaration.provider, capabilityRequired: "media_input" })).toEqual(
-        declarationSatisfiesCapability(declaration, "media_input") ? [] : ["OAS-LLM-004"],
+      expect(mediaInputFindings({ preferredProvider: declaration.provider, capabilityRequired: "media_input" })).toBe(
+        declarationSatisfiesCapability(declaration, "media_input") ? 0 : 1,
       );
     }
   });
