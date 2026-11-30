@@ -162,7 +162,7 @@ export const EXTENSION_ARTIFACT_LIST_MAX_PAGES = 10;
  * one step result the run carries, so the bound is on the answer, not only on
  * the reads.
  */
-export const EXTENSION_ARTIFACT_LIST_WALK_MAX_ROWS =
+const walkMaxRows = (): number =>
   EXTENSION_ARTIFACT_LIST_MAX_PAGES * ARTIFACT_PAGE_DEFAULT_LIMIT;
 
 /**
@@ -193,7 +193,7 @@ export async function extensionArtifactsWalk(
   let cursor: string | null = request.cursor ? request.cursor : null;
   let pagesRead = 0;
   while (pagesRead < pages) {
-    const room = EXTENSION_ARTIFACT_LIST_WALK_MAX_ROWS - artifacts.length;
+    const room = walkMaxRows() - artifacts.length;
     if (room <= 0) break;
     const page = await extensionArtifactsList(ctx, {
       ...(request.types !== undefined ? { types: request.types } : {}),
