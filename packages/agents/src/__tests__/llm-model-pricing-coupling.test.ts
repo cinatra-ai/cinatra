@@ -32,16 +32,24 @@ import { afterAll, beforeAll, describe, it, expect } from "vitest";
 import {
   ALLOWED_MODEL_IDS,
   LLM_PROVIDERS,
-  findActivatedLlmProviderDeclaration,
 } from "../llm-provider-policy";
 import { LLM_PRICING } from "@cinatra-ai/metric-cost-api/pricing";
-import { recordGeneratedLlmProviderDeclarations } from "./helpers/activated-llm-provider-declarations";
+import {
+  generatedLlmProviderDeclarationEntries,
+  recordLlmProviderDeclarations,
+} from "./helpers/activated-llm-provider-declarations";
 
-// cinatra#5115: the catalog is the declarations the provider connectors ship
-// (the generated map), recorded as the host records them at activation.
+// cinatra#5115: core keeps no hand-written copy. The build-known declarations
+// are the generated map (written from the connectors' manifests at build time);
+// ALLOWED_MODEL_IDS answers from the declarations the host records at
+// activation, so this file records them as the host does.
+const GENERATED = await generatedLlmProviderDeclarationEntries();
+const BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS = Object.fromEntries(
+  GENERATED.map((e) => [e.declaration.provider, e.declaration]),
+);
 let clearDeclarations: () => void = () => {};
-beforeAll(async () => {
-  clearDeclarations = await recordGeneratedLlmProviderDeclarations();
+beforeAll(() => {
+  clearDeclarations = recordLlmProviderDeclarations(GENERATED);
 });
 afterAll(() => clearDeclarations());
 
@@ -101,16 +109,13 @@ describe("llm model-catalog ↔ pricing coupling (#1712 AC7)", () => {
     expect(stale).toEqual([]);
   });
 
-  // red-first-pin: every declared provider default is itself a declared, routable model id
   it("every declared provider default is itself a declared, routable model id", () => {
     // Guards the schema refinement at the coupling layer too: a default that
     // dropped out of its allowlist would route an unpriced/unknown model.
     for (const provider of LLM_PROVIDERS) {
-      const declaration = findActivatedLlmProviderDeclaration(provider);
+      const declaration = BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS[provider];
       const allowed = ALLOWED_MODEL_IDS[provider];
       expect(allowed.length).toBeGreaterThan(0);
-      expect(declaration).toBeDefined();
-      if (!declaration) continue;
       // The default MUST be a member of its own allowlist — a drift would route
       // a model the catalog does not declare (and pricing does not cover).
       expect(allowed).toContain(declaration.models.default);

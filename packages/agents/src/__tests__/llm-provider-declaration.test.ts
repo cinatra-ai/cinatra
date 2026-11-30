@@ -89,7 +89,6 @@ const EXPECTED_DEFAULTS: Record<string, string> = {
 };
 
 describe("the declarations the provider connectors ship", () => {
-  // red-first-pin: every provider has a schema-valid declaration at the current ABI
   it("every provider has a schema-valid declaration at the current ABI", () => {
     for (const provider of LLM_PROVIDERS) {
       const decl = DECLARATIONS[provider];
@@ -101,7 +100,6 @@ describe("the declarations the provider connectors ship", () => {
     }
   });
 
-  // red-first-pin: reproduces the pre-S1 capability matrix EXACTLY (declaration projection)
   it("reproduces the pre-S1 capability matrix EXACTLY (declaration projection)", () => {
     for (const provider of LLM_PROVIDERS) {
       for (const capability of LLM_CAPABILITIES) {
@@ -115,7 +113,6 @@ describe("the declarations the provider connectors ship", () => {
     }
   });
 
-  // red-first-pin: projects the current model allowlists and defaults, including the S3 Gemini train
   it("projects the current model allowlists and defaults, including the S3 Gemini train", () => {
     for (const provider of LLM_PROVIDERS) {
       const decl = DECLARATIONS[provider];
@@ -150,8 +147,23 @@ describe("derived llm-provider-policy exports agree with the current catalog", (
   });
 });
 
+describe("core keeps no hand-written copy (cinatra#5115)", () => {
+  it("with no declaration recorded, no provider satisfies any capability or declares a model", () => {
+    clearDeclarations();
+    try {
+      for (const provider of LLM_PROVIDERS) {
+        for (const capability of LLM_CAPABILITIES) {
+          expect(canProviderSatisfyCapability(provider, capability)).toBe(false);
+        }
+        expect(ALLOWED_MODEL_IDS[provider]).toEqual([]);
+      }
+    } finally {
+      clearDeclarations = recordLlmProviderDeclarations(ENTRIES);
+    }
+  });
+});
+
 describe("native_mcp status is fail-closed", () => {
-  // red-first-pin: only status 'native' satisfies native_mcp; 'unsupported' and 'dormant' do not
   it("only status 'native' satisfies native_mcp; 'unsupported' and 'dormant' do not", () => {
     const base: LlmProviderDeclaration = DECLARATIONS.openai;
 
@@ -183,7 +195,6 @@ describe("fail-closed live resolver (declaration ∩ surface ∩ adapter)", () =
     adapterReady: true,
   };
 
-  // red-first-pin: all factors present → equals the declaration answer
   it("all factors present → equals the declaration answer", () => {
     for (const capability of LLM_CAPABILITIES) {
       expect(resolveEffectiveProviderCapability(readyOpenai, capability)).toBe(
@@ -216,7 +227,6 @@ describe("fail-closed live resolver (declaration ∩ surface ∩ adapter)", () =
     ).toBe(false);
   });
 
-  // red-first-pin: an extension that declares nothing new gets nothing new (fail-closed default)
   it("an extension that declares nothing new gets nothing new (fail-closed default)", () => {
     // Gemini declares native_mcp unsupported: even fully active + ready it can
     // never acquire native_mcp through the live resolver.
@@ -231,26 +241,22 @@ describe("fail-closed live resolver (declaration ∩ surface ∩ adapter)", () =
 });
 
 describe("declaration schema fails closed on malformed manifest blocks", () => {
-  // red-first-pin: rejects an unknown top-level key (.strict)
   it("rejects an unknown top-level key (.strict)", () => {
     const decl = { ...DECLARATIONS.openai, bogus: 1 };
     expect(() => LlmProviderDeclarationSchema.parse(decl)).toThrow();
   });
 
-  // red-first-pin: rejects a wrong ABI version
   it("rejects a wrong ABI version", () => {
     const decl = { ...DECLARATIONS.openai, abiVersion: 99 };
     expect(() => LlmProviderDeclarationSchema.parse(decl)).toThrow();
   });
 
-  // red-first-pin: rejects a default outside the allowlist
   it("rejects a default outside the allowlist", () => {
     const base = DECLARATIONS.openai;
     const decl = { ...base, models: { default: "not-in-list", allowed: base.models.allowed } };
     expect(() => LlmProviderDeclarationSchema.parse(decl)).toThrow();
   });
 
-  // red-first-pin: rejects an unknown native_mcp status
   it("rejects an unknown native_mcp status", () => {
     const base = DECLARATIONS.openai;
     const decl = {
@@ -262,7 +268,6 @@ describe("declaration schema fails closed on malformed manifest blocks", () => {
 });
 
 describe("an activated declaration is DEEP-frozen (capability truth is immutable)", () => {
-  // red-first-pin: nested capability + model mutation is refused at every depth
   it("nested capability + model mutation is refused at every depth", () => {
     const gemini = findActivatedLlmProviderDeclaration("gemini")!;
     expect(Object.isFrozen(gemini)).toBe(true);

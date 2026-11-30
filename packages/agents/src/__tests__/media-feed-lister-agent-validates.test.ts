@@ -26,14 +26,13 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { afterAll, beforeAll, describe, it, expect } from "vitest";
+import { describe, it, expect } from "vitest";
 
 import {
   scanOasForLlmMetadata,
   scanOasForStartNodeInputsWithoutRequired,
   validateOasAgentJson,
 } from "../validate-agent-json";
-import { recordGeneratedLlmProviderDeclarations } from "./helpers/activated-llm-provider-declarations";
 
 const agentDir = path.resolve(
   __dirname,
@@ -52,15 +51,6 @@ const skill = [
     .$referenced_components["list"].data?.system ?? "",
 ].join("\n\n");
 const pkg = JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as Record<string, unknown>;
-
-// cinatra#5115: the OAS-LLM model check answers from the ACTIVATED provider
-// declarations; record the generated map's declarations (every provider
-// connector active) so the check runs on this agent's preferred model.
-let clearLlmProviderDeclarations: () => void = () => {};
-beforeAll(async () => {
-  clearLlmProviderDeclarations = await recordGeneratedLlmProviderDeclarations();
-});
-afterAll(() => clearLlmProviderDeclarations());
 
 describe("media-feed-lister-agent OAS validates", () => {
   it("validateOasAgentJson returns [] (no L1 findings)", () => {

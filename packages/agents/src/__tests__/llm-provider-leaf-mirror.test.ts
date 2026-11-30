@@ -84,7 +84,6 @@ describe("cinatra.llmProvider leaf ↔ host model — accept/reject parity", () 
     expect(leafOk).toBe(hostOk);
   });
 
-  // red-first-pin: the LeafSchema and HostSchema are usable interchangeably (both accept every build-known declaration)
   it("the LeafSchema and HostSchema are usable interchangeably (both accept every build-known declaration)", () => {
     for (const d of CONNECTOR_DECLARATIONS) {
       expect(LeafSchema.safeParse(d).success).toBe(true);
@@ -93,8 +92,14 @@ describe("cinatra.llmProvider leaf ↔ host model — accept/reject parity", () 
   });
 });
 
+describe("cinatra.llmProvider leaf ↔ host model — no host copy of the declarations", () => {
+  it("the host model keeps no hand-written copy of the connectors' declarations (cinatra#5115)", async () => {
+    const host = (await import("../llm-provider-policy")) as Record<string, unknown>;
+    expect(Object.keys(host)).not.toContain("BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS");
+  });
+});
+
 describe("cinatra.llmProvider leaf ↔ host model — capability-resolution parity", () => {
-  // red-first-pin: declarationSatisfiesCapability agrees for every build-known provider × capability
   it("declarationSatisfiesCapability agrees for every build-known provider × capability", () => {
     for (const d of CONNECTOR_DECLARATIONS) {
       const parsed = parseLlmProvider(d);

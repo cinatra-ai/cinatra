@@ -30,10 +30,10 @@ import {
 } from "@cinatra-ai/agents/llm-provider-policy";
 import { generatedLlmProviderDeclarationEntries } from "../../../packages/agents/src/__tests__/helpers/activated-llm-provider-declarations";
 
-// cinatra#5115: core keeps no hand-written copy of the provider declarations;
-// the provider capability matrix is the declarations the provider connectors
-// ship (generated map), by provider.
-const CONNECTOR_DECLARATIONS = new Map(
+// cinatra#5115: core keeps no hand-written copy of the provider declarations.
+// The build-known declarations are the generated map (written from the
+// connectors' manifests at build time), by provider.
+const BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS = Object.fromEntries(
   (await generatedLlmProviderDeclarationEntries()).map((e) => [e.declaration.provider, e.declaration]),
 );
 
@@ -161,7 +161,6 @@ async function rawToolsList(url: string, auth: string): Promise<JsonRpcTool[]> {
 describe.skipIf(!LIVE)(
   "connector-instance-native-read-injection — live provider-scale proof (cinatra#2019)",
   () => {
-    // red-first-pin: proves no truncation at real scale across providers, and the ship-dark empty emission on the real pinned default server
     it(
       "proves no truncation at real scale across providers, and the ship-dark empty emission on the real pinned default server",
       async () => {
@@ -322,9 +321,8 @@ describe.skipIf(!LIVE)(
         expect(materializedServer.allowedTools).toHaveLength(trustedSnapshot.tools.length);
 
         for (const provider of ["openai", "anthropic"] as const) {
-          const declaration = CONNECTOR_DECLARATIONS.get(provider);
-          expect(declaration).toBeDefined();
-          expect(declarationSatisfiesCapability(declaration!, "native_mcp")).toBe(true);
+          const declaration = BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS[provider];
+          expect(declarationSatisfiesCapability(declaration, "native_mcp")).toBe(true);
           const checked = checkMcpApprovalVocabulary(`provider:${provider}`, materializedServer);
           expect(checked).not.toBeNull();
           expect(checked?.allowedTools).toEqual(materializedServer.allowedTools);

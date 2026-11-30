@@ -9,23 +9,13 @@
  * Run: cd packages/agents && pnpm exec vitest run \
  *      src/__tests__/synthetic-gemini-fixture-validates.test.ts
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { validateOasAgentJson, scanOasForLlmMetadata } from "../validate-agent-json";
-import { recordGeneratedLlmProviderDeclarations } from "./helpers/activated-llm-provider-declarations";
 
 const FIXTURE_PATH = join(__dirname, "fixtures", "synthetic-gemini-agent.json");
-
-// cinatra#5115: the OAS-LLM model check answers from the ACTIVATED provider
-// declarations; record the generated map's declarations (every provider
-// connector active) so the check runs on this agent's preferred model.
-let clearLlmProviderDeclarations: () => void = () => {};
-beforeAll(async () => {
-  clearLlmProviderDeclarations = await recordGeneratedLlmProviderDeclarations();
-});
-afterAll(() => clearLlmProviderDeclarations());
 
 describe("synthetic-gemini-agent fixture", () => {
   it("loads and parses as JSON", () => {
