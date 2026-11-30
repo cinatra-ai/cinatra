@@ -29,7 +29,8 @@ const decisions = vi.hoisted(() => ({
   listSettledWithWaitingRun: vi.fn(async () => [] as unknown[]),
   readRunBoundGraph: vi.fn(async (_runId: string): Promise<string | null> => null),
 }));
-vi.mock("../publish-decision-store", () => decisions);
+// cinatra#5203: the card's rows and the items answer are the store's own (real); a decision with no artifacts row reads nothing.
+vi.mock("../publish-decision-store", async (importOriginal) => ({ ...(await importOriginal<object>()), ...decisions }));
 
 // cinatra#4762: the graph a run is bound to execute (its step tool policy's source), as the loader composed it: a publish
 // gate in front of a publishing ParallelFlowNode whose branches call `urls`. By default every call goes to a checked host
