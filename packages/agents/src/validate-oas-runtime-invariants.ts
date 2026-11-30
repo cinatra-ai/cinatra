@@ -85,6 +85,12 @@
  *                     refuses calls of any other step (step_tool_step_unknown).
  *                     Also refused at install (`scanOasForInstallFindings`,
  *                     called by the ZIP import and the registry install).
+ *   OAS-RUNTIME-017 — an environment placeholder (`{{UPPER_CASE}}`, no spaces)
+ *                     other than `{{CINATRA_BASE_URL}}` (cinatra#5062). The flow
+ *                     service fills only the base URL and refuses any other
+ *                     name, so a flow cannot read that service's environment.
+ *                     Also refused at install (`scanOasForInstallFindings`) and
+ *                     by the compile (`compileOasAgentJson`).
  *
  * See `docs/developing-agents.md` "pyagentspec constraints when authoring
  * oas.json" for the human-readable description of each pattern.
@@ -124,6 +130,8 @@ import {
   ARTIFACT_PAGE_CAPTURE_TOOL,
   AGENTS_PASSTHROUGH_URL_MARKER,
   readArtifactReviewTargetsInput,
+  describeRefusedEnvironmentPlaceholders,
+  findRefusedEnvironmentPlaceholdersInDocument,
 } from "./artifact-binding";
 import { SIDE_EFFECT_PATTERNS } from "./trigger-infer-side-effects";
 import {
@@ -141,13 +149,13 @@ import {
 // inferred placeholder set match must mirror pyagentspec exactly.
 const PLACEHOLDER_REGEX = /\{\{\s*(\w+)\s*\}\}/g;
 
-// `docker/wayflow/agent_loader.py::_substitute_placeholders` substitutes
-// uppercase placeholders against `os.environ` BEFORE pyagentspec sees the
-// OAS. Mirror that filter here: any all-caps identifier matching this
-// regex is treated as an env-var, not as a flow input descriptor.
-// Identifier syntax: starts with uppercase letter or underscore; remaining
-// chars are uppercase letters, digits, or underscore (matches the regex in
-// agent_loader.py).
+// `docker/wayflow/agent_loader.py::_substitute_placeholders` fills
+// `{{CINATRA_BASE_URL}}` BEFORE pyagentspec sees the OAS and refuses any other
+// `{{UPPER_CASE}}` name (cinatra#5062; OAS-RUNTIME-017 refuses those here).
+// Any all-caps identifier matching this regex is therefore not treated as a
+// flow input descriptor. Identifier syntax: starts with uppercase letter or
+// underscore; remaining chars are uppercase letters, digits, or underscore
+// (matches the regex in agent_loader.py).
 const ENV_VAR_PLACEHOLDER = /^[A-Z_][A-Z0-9_]*$/;
 
 // JS-style ternary inside Jinja `{{ ... }}` placeholders is broken twice:
@@ -221,6 +229,7 @@ export function scanOasForRuntimeInvariantFindings(
   findings.push(...scanInputMessageGateMountability(parsed));
   findings.push(...scanReviewStepTargets(parsed));
   findings.push(...scanModelStepsOutsideRunSteps(parsed));
+  findings.push(...scanEnvironmentPlaceholders(parsed, describeAgentForFindings(parsed)));
   // Placeholder/inputs parity + agent_run_id propagation + EndNode source
   // all walk the per-Flow graph, so we compose them per-Flow component.
   for (const flow of iterFlowComponents(parsed)) {
@@ -2525,7 +2534,8 @@ export function scanOasForVisibleInputContractFindings(
  * call this one function on the package's document, after their compile: the
  * compile checks the document's structure only, so a flow the run could not
  * read (OAS-RUNTIME-016) or that setup could not start
- * (visible_input_setup_omission) would otherwise install and fail later. A rule that must refuse an install joins
+ * (visible_input_setup_omission), or that the flow service would refuse to load
+ * (OAS-RUNTIME-017, cinatra#5062), would otherwise install and fail later. A rule that must refuse an install joins
  * this list; every other rule stays with the review and the lint.
  */
 export function scanOasForInstallFindings(
@@ -2535,5 +2545,28 @@ export function scanOasForInstallFindings(
   return [
     ...scanOasForVisibleInputContractFindings(parsed, packageName),
     ...scanModelStepsOutsideRunSteps(parsed),
+    ...scanEnvironmentPlaceholders(parsed, packageName || describeAgentForFindings(parsed)),
+  ];
+}
+
+/**
+ * OAS-RUNTIME-017 (cinatra#5062): an environment placeholder other than
+ * `{{CINATRA_BASE_URL}}`, anywhere in the document (keys included). One finding
+ * names the flow and every refused name; no environment value is read.
+ */
+function scanEnvironmentPlaceholders(
+  parsed: Record<string, unknown>,
+  flowLabel: string,
+): ReviewFinding[] {
+  const names = findRefusedEnvironmentPlaceholdersInDocument(parsed);
+  if (names.length === 0) return [];
+  return [
+    {
+      code: "OAS-RUNTIME-017",
+      severity: "blocker",
+      message: describeRefusedEnvironmentPlaceholders(flowLabel, names),
+      location: "$",
+      source: "deterministic",
+    },
   ];
 }
