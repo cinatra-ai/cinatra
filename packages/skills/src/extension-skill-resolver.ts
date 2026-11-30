@@ -1311,11 +1311,19 @@ const edgeEmpty = (reason: DeclaredSkillEdgeEmptyReason): DeclaredSkillEdgeOutco
   reason,
 });
 
-async function resolveDeclaredSkillEdgeWithReason(
+/**
+ * The consumer half of a declared-edge resolution, shared by the single-edge
+ * reader and {@link resolveDeclaredSkillEdgesForPackage}: scan, find exactly
+ * one consumer, require a consumer kind. Returns the scan too, because the
+ * provider lookup walks the same snapshot.
+ */
+async function findDeclaredEdgeConsumer(
   matchConsumer: (ext: SkillExtensionDescriptor) => boolean,
-  role: string | null,
   onScanFailure: "null" | "throw",
-): Promise<DeclaredSkillEdgeOutcome> {
+): Promise<
+  | { ok: true; exts: SkillExtensionDescriptor[]; consumer: SkillExtensionDescriptor }
+  | { ok: false; reason: DeclaredSkillEdgeEmptyReason }
+> {
   let exts: SkillExtensionDescriptor[];
   try {
     exts = await filterRetiredSkillExtensions(await scanSkillExtensions());
@@ -1328,44 +1336,74 @@ async function resolveDeclaredSkillEdgeWithReason(
     // it asks for `"null"`; the surfaces whose fail-closed policy would be
     // user-visible ask for `"throw"` and fall back on it.
     if (onScanFailure === "throw") throw err;
-    return edgeEmpty("extension-scan-failed");
+    return { ok: false, reason: "extension-scan-failed" };
   }
 
   const consumers = exts.filter(matchConsumer);
   // A bare dir slug cannot disambiguate two vendors shipping the same slug —
   // the same fail-closed rule the bridge's own mount probe applies.
-  if (consumers.length !== 1) return edgeEmpty("consumer-not-found-or-ambiguous");
+  if (consumers.length !== 1) return { ok: false, reason: "consumer-not-found-or-ambiguous" };
   if (!DECLARED_EDGE_CONSUMER_KINDS.has(consumers[0]!.kind)) {
-    return edgeEmpty("consumer-kind-is-not-an-edge-consumer");
+    return { ok: false, reason: "consumer-kind-is-not-an-edge-consumer" };
   }
+  return { ok: true, exts, consumer: consumers[0]! };
+}
 
-  const edges = consumers[0]!.dependencies
+/**
+ * The provider half, shared with {@link resolveDeclaredSkillEdgesForPackage}:
+ * the one installed, live (tombstoned ones were already filtered out of the
+ * scan) `kind:"skill"` package of that name, or `null` when it is absent or
+ * ambiguous.
+ */
+function findDeclaredSkillProvider(
+  exts: readonly SkillExtensionDescriptor[],
+  providerName: string,
+): SkillExtensionDescriptor | null {
+  const providers = exts.filter((e) => e.kind === "skill" && e.pkgName === providerName);
+  return providers.length === 1 ? providers[0]! : null;
+}
+
+/**
+ * One provider bundle as a resolution, through the one derivation. `null` for
+ * a reserved-namespace impostor: never mount from it.
+ */
+function toDeclaredSkillBundle(
+  provider: SkillExtensionDescriptor,
+  slug: string,
+): DeclaredSkillEdgeResolution | null {
+  const reg = safeDeriveSkillRegistration(provider.pkgName, provider.pkgDirName, slug);
+  if (!reg) return null;
+  return {
+    packageName: reg.packageName,
+    slug,
+    skillId: reg.skillId,
+    sourcePath: path.join(provider.pkgDir, "skills", slug, "SKILL.md"),
+  };
+}
+
+async function resolveDeclaredSkillEdgeWithReason(
+  matchConsumer: (ext: SkillExtensionDescriptor) => boolean,
+  role: string | null,
+  onScanFailure: "null" | "throw",
+): Promise<DeclaredSkillEdgeOutcome> {
+  const found = await findDeclaredEdgeConsumer(matchConsumer, onScanFailure);
+  if (!found.ok) return edgeEmpty(found.reason);
+
+  const edges = found.consumer.dependencies
     .filter(isRuntimeSkillEdge)
     .filter((dep) => edgeMatchesRole(dep, role));
   if (edges.length !== 1) return edgeEmpty("no-single-declared-edge-for-role");
-  const providerName = edges[0]!.packageName;
 
-  const providers = exts.filter((e) => e.kind === "skill" && e.pkgName === providerName);
-  if (providers.length !== 1) return edgeEmpty("provider-not-found-or-ambiguous");
-  const provider = providers[0]!;
+  const provider = findDeclaredSkillProvider(found.exts, edges[0]!.packageName);
+  if (!provider) return edgeEmpty("provider-not-found-or-ambiguous");
   // The S2 packaging contract: one `kind:"skill"` extension ships exactly one
   // bundle. Anything else is not a package this projection can mount from.
   if (provider.slugs.length !== 1) return edgeEmpty("provider-is-not-a-one-bundle-skill-package");
-  const slug = provider.slugs[0]!;
 
-  const reg = safeDeriveSkillRegistration(provider.pkgName, provider.pkgDirName, slug);
+  const bundle = toDeclaredSkillBundle(provider, provider.slugs[0]!);
   // reserved-namespace impostor: never mount from it
-  if (!reg) return edgeEmpty("provider-reserved-namespace");
-  const { packageName, skillId } = reg;
-  return {
-    resolution: {
-      packageName,
-      slug,
-      skillId,
-      sourcePath: path.join(provider.pkgDir, "skills", slug, "SKILL.md"),
-    },
-    reason: null,
-  };
+  if (!bundle) return edgeEmpty("provider-reserved-namespace");
+  return { resolution: bundle, reason: null };
 }
 
 /**
@@ -1447,6 +1485,110 @@ export async function resolveDeclaredSkillEdgeForPackageWithReason(
     return edgeEmpty("consumer-name-missing");
   }
   return resolveDeclaredSkillEdgeWithReason((e) => e.pkgName === consumerPackageName, role, "throw");
+}
+
+/**
+ * One role-less skill dependency of a consumer, resolved (cinatra#1927).
+ * `packageName` is the provider as the consumer DECLARED it (each bundle's own
+ * `packageName` is the derived registration name, which can differ for the
+ * chat-successor packages). `bundles` holds EVERY skill the provider ships, sorted by slug (plain
+ * code-unit order, so the order does not depend on the file system's
+ * directory listing), never empty.
+ */
+export type DeclaredSkillEdgesEntry =
+  | { ok: true; packageName: string; bundles: DeclaredSkillEdgeResolution[] }
+  | {
+      ok: false;
+      /** The PROVIDER package the consumer declared. */
+      packageName: string;
+      reason: Extract<
+        DeclaredSkillEdgeEmptyReason,
+        | "provider-not-found-or-ambiguous"
+        | "provider-is-not-a-one-bundle-skill-package"
+        | "provider-reserved-namespace"
+      >;
+    };
+
+/**
+ * All role-less skill dependencies of one consumer, or the consumer-level
+ * emptiness (same tokens the single-edge reader uses for these steps).
+ */
+export type DeclaredSkillEdgesOutcome =
+  | { ok: true; edges: DeclaredSkillEdgesEntry[] }
+  | {
+      ok: false;
+      reason: Extract<
+        DeclaredSkillEdgeEmptyReason,
+        | "consumer-name-missing"
+        | "consumer-not-found-or-ambiguous"
+        | "consumer-kind-is-not-an-edge-consumer"
+      >;
+    };
+
+/**
+ * Resolve EVERY role-less, runtime, required skill dependency a consumer
+ * declares, by the consumer's npm PACKAGE NAME (cinatra#1927). The sibling of
+ * {@link resolveDeclaredSkillEdgeForPackage}, which refuses a consumer unless
+ * it declares exactly one such edge.
+ *
+ * Same consumer and provider checks as the single-edge reader (they share the
+ * helpers): the consumer is exactly one scanned package of a consumer kind;
+ * each edge is `kind:"skill"`, `edgeType:"runtime"`, `requirement:"required"`
+ * and carries NO `role` (a roled edge is delivered by its own surface); each
+ * provider is exactly one installed, non-tombstoned `kind:"skill"` package and
+ * not a reserved-namespace impostor. Like the single reader, the declared
+ * version constraint is not re-checked here.
+ *
+ * Differences, all on purpose:
+ *  - `edges` is in DECLARED order, one entry per distinct provider (a provider
+ *    declared twice is delivered once, at its first position).
+ *  - A failed edge is an entry with its reason token; the other edges still
+ *    resolve, so the caller decides per edge whether to refuse or degrade.
+ *  - A provider that ships several skills yields them all in `bundles`, sorted
+ *    by slug. (The single reader refuses that case and still does.) A provider
+ *    that ships none fails with `provider-is-not-a-one-bundle-skill-package`.
+ *  - A consumer with no such edge is `{ ok: true, edges: [] }`.
+ *
+ * Does not throw for a missing, ambiguous or malformed consumer or provider. A
+ * filesystem-SCAN failure throws, exactly as
+ * {@link resolveDeclaredSkillEdgeForPackage} does: an unanswerable question is
+ * not an empty answer.
+ */
+export async function resolveDeclaredSkillEdgesForPackage(
+  consumerPackageName: string,
+): Promise<DeclaredSkillEdgesOutcome> {
+  if (typeof consumerPackageName !== "string" || consumerPackageName.length === 0) {
+    return { ok: false, reason: "consumer-name-missing" };
+  }
+  const found = await findDeclaredEdgeConsumer((e) => e.pkgName === consumerPackageName, "throw");
+  if (!found.ok) {
+    return {
+      ok: false,
+      reason: found.reason as Extract<DeclaredSkillEdgesOutcome, { ok: false }>["reason"],
+    };
+  }
+
+  const providerNames: string[] = [];
+  for (const dep of found.consumer.dependencies) {
+    if (!isRuntimeSkillEdge(dep) || !edgeMatchesRole(dep, null)) continue;
+    if (!providerNames.includes(dep.packageName)) providerNames.push(dep.packageName);
+  }
+
+  const edges: DeclaredSkillEdgesEntry[] = providerNames.map((packageName) => {
+    const provider = findDeclaredSkillProvider(found.exts, packageName);
+    if (!provider) return { ok: false, packageName, reason: "provider-not-found-or-ambiguous" };
+    if (provider.slugs.length === 0) {
+      return { ok: false, packageName, reason: "provider-is-not-a-one-bundle-skill-package" };
+    }
+    const bundles: DeclaredSkillEdgeResolution[] = [];
+    for (const slug of [...provider.slugs].sort()) {
+      const bundle = toDeclaredSkillBundle(provider, slug);
+      if (!bundle) return { ok: false, packageName, reason: "provider-reserved-namespace" };
+      bundles.push(bundle);
+    }
+    return { ok: true, packageName, bundles };
+  });
+  return { ok: true, edges };
 }
 
 // ---------------------------------------------------------------------------
