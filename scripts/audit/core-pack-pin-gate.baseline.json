@@ -1371,7 +1371,7 @@
     },
     "src/__tests__/passthrough-wordpress-review-gate-gets-its-targets.test.ts": {
       "@cinatra-ai/blog-post-artifact": 2,
-      "@cinatra-ai/blog-wordpress-publish-agent": 2
+      "@cinatra-ai/blog-wordpress-publish-agent": 1
     },
     "src/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/__tests__/review-target-panel.overflow.test.tsx": {
       "@cinatra-ai/blog-post-artifact": 2

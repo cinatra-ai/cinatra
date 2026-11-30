@@ -78,6 +78,25 @@ import "server-only";
 // with `IS NOT DISTINCT FROM` rather than `=`, because `x = NULL` is unknown
 // and would silently never match — a conditional transition out of a null
 // column is exactly what a reserve/complete flow needs.
+//
+// TIME IS THE HOST'S TOO (cinatra#5107). A flow step has no clock it can trust
+// — a model's "now" is a guess — yet a reservation needs an expiry written as
+// "now plus a duration" and a later step needs to act on "this has expired".
+// So the host's clock enters a statement through two marker shapes and no
+// other road, both only on a column the package DECLARED as `timestamptz`:
+//
+//   - a VALUE `{ boundNow: true }` or `{ boundNow: { plusMs: <integer> } }` in
+//     `values`, `row` or `set`: the host writes its own now (plus a bounded,
+//     non-negative whole number of milliseconds);
+//   - a FILTER `{ beforeOrAtNow: true }` or `{ afterNow: true }` in `where` or
+//     in `expect`: the stored time is at or before the host's now, or after it.
+//     A null stored time matches neither. The comparison sits in the SAME
+//     statement as the write, so "release only if expired" and "complete only
+//     if still live" stay one compare-and-set the database decides.
+//
+// One statement reads the clock once, so every marker in it names the same
+// instant. No comparison with a caller-supplied time exists: equality already
+// covers a caller's own values, and an ordering against them is not needed.
 
 import {
   declaredTablePhysicalName,
@@ -177,6 +196,30 @@ export type ExtensionDataBoundScopeValue = {
   id: string;
 };
 
+/**
+ * THE HOST-CLOCK MARKERS (cinatra#5107). Exactly one key, and the key names
+ * the shape: `boundNow` is a value, `beforeOrAtNow` and `afterNow` are filters.
+ * A single-key object under one of these keys is ALWAYS read as the marker, in
+ * every value and filter position, and refused wherever it is not admitted —
+ * the same rule the bound-run marker follows — so a malformed marker can never
+ * reach a column as an ordinary value.
+ */
+const TIME_MARKER_KEYS = ["boundNow", "beforeOrAtNow", "afterNow"] as const;
+type TimeMarkerKey = (typeof TIME_MARKER_KEYS)[number];
+
+/** The ceiling on `plusMs`: 366 days. */
+export const EXTENSION_DATA_MAX_PLUS_MS = 366 * 24 * 60 * 60 * 1000;
+
+/** Which host-clock marker a caller's value is, or null for an ordinary value. */
+function timeMarkerKey(value: unknown): TimeMarkerKey | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const keys = Object.keys(value as Record<string, unknown>);
+  if (keys.length !== 1) return null;
+  return (TIME_MARKER_KEYS as readonly string[]).includes(keys[0])
+    ? (keys[0] as TimeMarkerKey)
+    : null;
+}
+
 /** The default and the ceiling for a select. */
 export const EXTENSION_DATA_DEFAULT_LIMIT = 100;
 export const EXTENSION_DATA_MAX_LIMIT = 1000;
@@ -187,14 +230,17 @@ export type ExtensionDataRequest = {
   table: string;
   /** Select projection. Absent = every declared column. */
   columns?: string[];
-  /** insert / update column values. */
+  /** insert / update column values. On a declared `timestamptz` column,
+   *  `{ boundNow: true }` or `{ boundNow: { plusMs } }` writes the host's now. */
   values?: Record<string, unknown>;
   /**
    * Equality predicates, declared columns only. On a run-bound table's run
    * column the one admitted value is the bound-run marker, which the host
    * substitutes with the run it bound (`EXTENSION_DATA_BOUND_RUN`); on a
    * scope-bound table's scope columns it is the bound-scope marker
-   * (`EXTENSION_DATA_BOUND_SCOPE`), substituted with that run's own scope.
+   * (`EXTENSION_DATA_BOUND_SCOPE`), substituted with that run's own scope. On a
+   * declared `timestamptz` column, `{ beforeOrAtNow: true }` / `{ afterNow:
+   * true }` compare the stored time with the host's now.
    */
   where?: Record<string, unknown>;
   /** `insertIfAbsent`: the row to write, declared columns only. */
@@ -210,6 +256,7 @@ export type ExtensionDataRequest = {
   /**
    * `updateWhere`: the columns that must STILL carry these values for the set
    * to happen. The caller's own guard; the host reads no meaning into a value.
+   * The host-clock comparisons are admitted here as in `where`.
    */
   expect?: Record<string, unknown>;
   limit?: number;
@@ -267,6 +314,9 @@ export function buildExtensionDataStatement(input: {
   /** The scope the bound run belongs to — the host's value, read off the run,
    *  never the caller's. Required only for a table that declares the pair. */
   scope?: ExtensionDataBoundScopeValue;
+  /** The host's clock reading for this statement (cinatra#5107). Absent = the
+   *  host reads its own clock, once, when a marker first needs it. */
+  now?: Date;
   request: ExtensionDataRequest;
 }): CompiledExtensionDataStatement {
   const { request } = input;
@@ -368,6 +418,98 @@ export function buildExtensionDataStatement(input: {
     values.push(v);
     return `$${values.length}`;
   };
+  /** The host's now, read ONCE per statement so every marker names one instant. */
+  let readNow: Date | undefined;
+  const hostNow = () => (readNow ??= input.now ?? new Date());
+  const columnTypes = new Map(table.columns.map((c) => [c.name, c.type]));
+  /** A host-clock marker is admitted only on a declared `timestamptz` column. */
+  const assertTimestampColumn = (column: string, role: string, key: TimeMarkerKey) => {
+    if (columnTypes.get(column) !== "timestamptz") {
+      throw new ExtensionDataRefusal(
+        "time-marker-not-a-timestamp-column",
+        `extension_data: \`{ ${key}: … }\` reads the host's clock and only a column declared ` +
+          `as timestamptz takes it — "${column}" (${role}) is not one`,
+      );
+    }
+  };
+  const invalidTimeMarker = (column: string, role: string, detail: string) =>
+    new ExtensionDataRefusal(
+      "time-marker-invalid",
+      `extension_data: the host-clock marker on "${column}" (${role}) ${detail}`,
+    );
+  /**
+   * One caller VALUE as the statement writes it. An ordinary value passes
+   * through untouched; `{ boundNow }` becomes the host's now plus `plusMs`; a
+   * comparison is a filter and is refused here.
+   */
+  const resolveValue = (column: string, value: unknown, role: string): unknown => {
+    const key = timeMarkerKey(value);
+    if (key === null) return value;
+    if (key !== "boundNow") {
+      throw new ExtensionDataRefusal(
+        "time-comparison-not-a-value",
+        `extension_data: \`{ ${key}: true }\` compares a stored time with the host's now and is ` +
+          `admitted in \`where\` and \`expect\` only — "${column}" (${role}) is a value`,
+      );
+    }
+    assertTimestampColumn(column, role, key);
+    const spec = (value as Record<string, unknown>).boundNow;
+    let plusMs = 0;
+    if (spec !== true) {
+      if (
+        typeof spec !== "object" ||
+        spec === null ||
+        Array.isArray(spec) ||
+        Object.keys(spec).length !== 1 ||
+        !("plusMs" in spec)
+      ) {
+        throw invalidTimeMarker(column, role, "must be `{ boundNow: true }` or `{ boundNow: { plusMs } }`");
+      }
+      const ms = (spec as Record<string, unknown>).plusMs;
+      if (
+        typeof ms !== "number" ||
+        !Number.isSafeInteger(ms) ||
+        ms < 0 ||
+        ms > EXTENSION_DATA_MAX_PLUS_MS
+      ) {
+        throw invalidTimeMarker(
+          column,
+          role,
+          `needs \`plusMs\` as a whole number of milliseconds from 0 to ${EXTENSION_DATA_MAX_PLUS_MS}`,
+        );
+      }
+      plusMs = ms;
+    }
+    return new Date(hostNow().getTime() + plusMs).toISOString();
+  };
+  const resolveEntries = (entries: [string, unknown][], role: string): [string, unknown][] =>
+    entries.map(([k, v]) => [k, resolveValue(k, v, role)]);
+  /** Validate a caller FILTER that is a host-clock marker; false for any other. */
+  const checkTimeFilter = (column: string, value: unknown, role: string): boolean => {
+    const key = timeMarkerKey(value);
+    if (key === null) return false;
+    if (key === "boundNow") {
+      throw new ExtensionDataRefusal(
+        "bound-now-not-a-filter",
+        `extension_data: \`{ boundNow: … }\` writes the host's now and is admitted in values only — ` +
+          `"${column}" (${role}) is a filter; compare with \`{ beforeOrAtNow: true }\` or ` +
+          `\`{ afterNow: true }\``,
+      );
+    }
+    assertColumn(column, role);
+    assertTimestampColumn(column, role, key);
+    if ((value as Record<string, unknown>)[key] !== true) {
+      throw invalidTimeMarker(column, role, `must be \`{ ${key}: true }\``);
+    }
+    return true;
+  };
+  /** The predicate a validated host-clock filter compiles to, or null. */
+  const timePredicate = (column: string, value: unknown): string | null => {
+    const key = timeMarkerKey(value);
+    if (key === "beforeOrAtNow") return `${qi(column)} <= ${p(hostNow().toISOString())}`;
+    if (key === "afterNow") return `${qi(column)} > ${p(hostNow().toISOString())}`;
+    return null;
+  };
   const rowKeys: Record<string, unknown> = {};
   /**
    * One equality predicate for the CONDITIONAL operations. A null is matched
@@ -401,6 +543,7 @@ export function buildExtensionDataStatement(input: {
       }
       continue;
     }
+    if (checkTimeFilter(k, v, "where")) continue;
     assertColumn(k, "where");
   }
   /**
@@ -415,6 +558,8 @@ export function buildExtensionDataStatement(input: {
   ) => {
     if (isBoundRunMarker(value)) return `${qi(column)} = ${p(boundRun())}`;
     if (isBoundScopeMarker(value)) return `${qi(column)} = ${p(boundScopeValueFor(column))}`;
+    const time = timePredicate(column, value);
+    if (time !== null) return time;
     rowKeys[column] = value;
     return equality(column, value);
   };
@@ -519,7 +664,7 @@ export function buildExtensionDataStatement(input: {
   }
 
   if (request.operation === "insertIfAbsent") {
-    const entries = Object.entries(request.row ?? {});
+    let entries = Object.entries(request.row ?? {});
     if (entries.length === 0) {
       throw new ExtensionDataRefusal(
         "no-values",
@@ -527,6 +672,7 @@ export function buildExtensionDataStatement(input: {
       );
     }
     for (const [k] of entries) assertColumn(k, "row");
+    entries = resolveEntries(entries, "row");
     const keys = request.conflictKeys ?? [];
     if (keys.length === 0) {
       throw new ExtensionDataRefusal(
@@ -600,7 +746,7 @@ export function buildExtensionDataStatement(input: {
   }
 
   if (request.operation === "updateWhere") {
-    const sets = Object.entries(request.set ?? {});
+    let sets = Object.entries(request.set ?? {});
     if (sets.length === 0) {
       throw new ExtensionDataRefusal(
         "no-values",
@@ -608,13 +754,16 @@ export function buildExtensionDataStatement(input: {
       );
     }
     for (const [k] of sets) assertColumn(k, "set");
+    sets = resolveEntries(sets, "set");
     const expected = Object.entries(request.expect ?? {});
-    for (const [k] of expected) assertColumn(k, "expect");
+    for (const [k, v] of expected) {
+      if (!checkTimeFilter(k, v, "expect")) assertColumn(k, "expect");
+    }
     const assignments = sets.map(([k, v]) => `${qi(k)} = ${p(v)}`).join(", ");
     for (const [k, v] of sets) rowKeys[k] = v;
     const predicates = [`${qi(orgCol)} = ${p(input.orgId)}`, ...scopeFloor()];
     predicates.push(...callerPredicates(eq));
-    for (const [k, v] of expected) predicates.push(eq(k, v));
+    for (const [k, v] of expected) predicates.push(timePredicate(k, v) ?? eq(k, v));
     return {
       text: `UPDATE ${target} SET ${assignments} WHERE ${predicates.join(" AND ")}`,
       values,
@@ -625,11 +774,12 @@ export function buildExtensionDataStatement(input: {
   }
 
   if (request.operation === "insert") {
-    const entries = Object.entries(request.values ?? {});
+    let entries = Object.entries(request.values ?? {});
     if (entries.length === 0) {
       throw new ExtensionDataRefusal("no-values", "extension_data: insert needs at least one value");
     }
     for (const [k] of entries) assertColumn(k, "value");
+    entries = resolveEntries(entries, "value");
     const cols = [orgCol, ...boundCols, ...entries.map(([k]) => k)];
     const placeholders = [
       p(input.orgId),
@@ -649,11 +799,12 @@ export function buildExtensionDataStatement(input: {
   }
 
   if (request.operation === "update") {
-    const entries = Object.entries(request.values ?? {});
+    let entries = Object.entries(request.values ?? {});
     if (entries.length === 0) {
       throw new ExtensionDataRefusal("no-values", "extension_data: update needs at least one value");
     }
     for (const [k] of entries) assertColumn(k, "value");
+    entries = resolveEntries(entries, "value");
     const sets = entries.map(([k, v]) => `${qi(k)} = ${p(v)}`).join(", ");
     for (const [k, v] of entries) rowKeys[k] = v;
     const where = buildWhere();
@@ -829,6 +980,9 @@ export async function runExtensionDataOperation(input: {
   audit?: (event: Record<string, unknown>) => Promise<void>;
   /** Whose code made the call, on the `extension_tool` road (cinatra#4154). */
   attribution?: ExtensionToolAttribution;
+  /** The host clock the host-clock markers read (cinatra#5107). Absent = the
+   *  system clock. */
+  clock?: { now: () => Date };
 }): Promise<ExtensionDataToolResult> {
   const audit = withAttribution(
     input.audit ??
@@ -874,6 +1028,7 @@ export async function runExtensionDataOperation(input: {
       orgId: input.orgId,
       runId: input.runId,
       scope,
+      ...(input.clock ? { now: input.clock.now() } : {}),
       request: input.request,
     });
   } catch (e) {

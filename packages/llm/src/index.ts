@@ -161,7 +161,7 @@ export {
 // Connection config type. The adapter + its `getConfiguredOpenAIConnection`
 // resolver relocated into the openai connector (cinatra#1715); this host-local
 // structural type is the shared shape the host runtime API still threads
-// (`ResolvedLlmRuntime`, `DeterministicLlmExecutionInput.connection`). It is
+// (`DeterministicLlmExecutionInput.connection`). It is
 // kept dependency-free and mirrors the connector's `OpenAILlmConnection`.
 export type OpenAIConnectionConfig = {
   apiKey?: string;
@@ -574,10 +574,13 @@ function requireActorFrame<T>(
  * migration for in-repo constructors of the union — not an adapter-ABI change:
  * no connector implements or consumes this type.
  */
+//
+// cinatra#5110 — no variant carries a connection any more. The openai variant
+// used to carry the connector's connection snapshot, but no executor read it
+// (each resolves its adapter again via `getAdapter`), so core no longer loads
+// a connector module by name to produce it.
 export type ResolvedLlmRuntime =
-  | { provider: "openai"; connection: OpenAIConnectionConfig; model: string }
-  | { provider: "anthropic"; model: string }
-  | { provider: "gemini"; model: string }
+  | { provider: LlmProvider; model: string }
   // cinatra#2910 — the DETERMINISTIC TEST runtime. It is not a provider and
   // carries no connection: it is the value `resolveConfiguredLlmRuntime`
   // returns when the scripted test provider is enabled and nothing real
@@ -1108,7 +1111,6 @@ export async function runResolvedDeterministicLlmTask(input: ResolvedDeterminist
   return runDeterministicLlmTask({
     ...input,
     provider: runtime.provider,
-    connection: runtime.provider === "openai" ? runtime.connection : undefined,
   });
 }
 
@@ -1387,7 +1389,6 @@ export async function runResolvedSkillAwareDeterministicLlmTask(
   return runSkillAwareDeterministicLlmTask({
     ...input,
     provider: runtime.provider,
-    connection: runtime.provider === "openai" ? runtime.connection : undefined,
   });
 }
 
@@ -2074,7 +2075,6 @@ export { countOutcomes as countBatchV2Outcomes };
 
 export async function resolveConfiguredLlmRuntime(input?: {
   preferredProviders?: LlmProvider[];
-  openaiConnection?: OpenAIConnectionConfig | null;
 }): Promise<ResolvedLlmRuntime | null> {
   let providers: LlmProvider[];
   if (input?.preferredProviders) {
@@ -2104,28 +2104,12 @@ export async function resolveConfiguredLlmRuntime(input?: {
 
   for (const provider of providers) {
     const adapter = await resolveProviderAdapter(provider);
+    // A resolved adapter IS the readiness answer for every provider: each
+    // connector's `createAdapter()` returns null exactly when it is not
+    // configured (cinatra#5110 — the former openai-only second connection read
+    // re-ran the same resolution and could not disagree).
     if (adapter) {
-      if (provider === "openai") {
-        // The openai adapter (and its `getConfiguredOpenAIConnection` resolver)
-        // relocated into the openai connector (cinatra#1715). Read the openai
-        // connection snapshot through the REGISTERED connector's server module —
-        // the same host pattern connector-readiness / the LLM APIs page use —
-        // rather than an in-tree provider import (there is none). `adapter` above
-        // already confirmed the connector is registered + configured.
-        const { loadConnectorModule } = await import("@/lib/connector-modules.server");
-        const mod = await loadConnectorModule<{
-          getConfiguredOpenAIConnection: (
-            connection?: OpenAIConnectionConfig | null,
-          ) => Promise<OpenAIConnectionConfig | null>;
-        }>("openai-connector");
-        const connection =
-          (await mod?.getConfiguredOpenAIConnection(input?.openaiConnection)) ?? null;
-        if (connection) {
-          return { provider: "openai", connection, model: adapter.defaultModel };
-        }
-      } else {
-        return { provider, model: adapter.defaultModel } as ResolvedLlmRuntime;
-      }
+      return { provider, model: adapter.defaultModel };
     }
   }
 

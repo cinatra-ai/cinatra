@@ -45,7 +45,29 @@ import {
 export type PackageStoreRecordV2 = PackageStoreRecord & {
   kind: ExtensionStoreKind;
   consumesDeclaration?: ConsumesDeclaration;
+  /** cinatra#5115: the manifest's RAW `cinatra.llmProvider` block (unparsed),
+   *  present only when the manifest declares one. The loader hands it to the
+   *  host context, which records the declaration of the activated connector. */
+  llmProviderDeclaration?: unknown;
 };
+
+/** cinatra#5115: the RAW `cinatra.llmProvider` block of one manifest's text,
+ *  carried unparsed, or `undefined` when the text is not a JSON object with a
+ *  `cinatra` block that has the key. */
+export function llmProviderDeclarationOfManifestText(manifestText: string): unknown {
+  let pkg: unknown;
+  try {
+    pkg = JSON.parse(manifestText);
+  } catch {
+    return undefined;
+  }
+  if (pkg === null || typeof pkg !== "object" || Array.isArray(pkg)) return undefined;
+  const cin = (pkg as { cinatra?: unknown }).cinatra;
+  if (cin === null || typeof cin !== "object" || Array.isArray(cin)) return undefined;
+  return Object.prototype.hasOwnProperty.call(cin, "llmProvider")
+    ? (cin as { llmProvider?: unknown }).llmProvider
+    : undefined;
+}
 
 /** node:fs/promises-backed `PackageStoreFs` (shared by the V2 discovery callers). */
 export const realStoreFs: PackageStoreFs = {
@@ -153,7 +175,13 @@ async function collectSlugDirRecords(
       continue;
     }
     const consumesDeclaration = consumesDeclarationOfManifestText(manifestText);
-    out.push({ ...rec, kind, ...(consumesDeclaration ? { consumesDeclaration } : {}) });
+    const llmProviderDeclaration = llmProviderDeclarationOfManifestText(manifestText);
+    out.push({
+      ...rec,
+      kind,
+      ...(consumesDeclaration ? { consumesDeclaration } : {}),
+      ...(llmProviderDeclaration !== undefined ? { llmProviderDeclaration } : {}),
+    });
   }
 }
 
