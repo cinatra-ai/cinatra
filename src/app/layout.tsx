@@ -14,6 +14,7 @@ import { evaluateSetupGate, type SetupGateState } from "@/lib/setup-wizard";
 import { getUserAccentColor } from "@/lib/accent-color-store";
 import type { ExtensionAccent } from "@/lib/extension-accent";
 import { Providers } from "@/app/providers";
+import { CURRENT_THEME_PACK, STORED_MODE_MIGRATION_SCRIPT } from "@/lib/mode";
 import "./globals.css";
 // drizzle-cube styles + Cinatra --dc-* overrides live inside
 // `@cinatra-ai/dashboards` (the only package that declares drizzle-cube as
@@ -243,7 +244,20 @@ export default async function RootLayout({
   const googleEnabled = Boolean(googleOAuthSettings.clientId && googleOAuthSettings.clientSecret);
 
   return (
-    <html lang="en" className={`${inter.variable} ${manrope.variable} ${geist.variable} ${archivo.variable} ${jetbrainsMono.variable}`} suppressHydrationWarning>
+    <html
+      lang="en"
+      className={`${inter.variable} ${manrope.variable} ${geist.variable} ${archivo.variable} ${jetbrainsMono.variable}`}
+      // The theme pack axis (cinatra#4727). The mode axis, `data-mode`, is
+      // written by the provider in <Providers>; the pack is a constant until
+      // #4730 reads it from the instance.
+      data-theme={CURRENT_THEME_PACK}
+      suppressHydrationWarning
+    >
+      <head>
+        {/* A stored `cinatra` preference reads as `light` (cinatra#4727). This
+            runs before next-themes' own inline script reads the key. */}
+        <script dangerouslySetInnerHTML={{ __html: STORED_MODE_MIGRATION_SCRIPT }} />
+      </head>
       <body>
         {/* The viewer's platform-admin standing, published to the whole client
             tree (cinatra#2701). It wraps <Providers> deliberately: the command

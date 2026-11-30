@@ -65,13 +65,13 @@ describe("Sonner Toaster wrapper — opacity contract", () => {
     }
   });
 
-  it("normalizes the project theme name onto Sonner's accepted theme set ('light' | 'dark' | 'system')", () => {
+  it("normalizes the resolved mode onto Sonner's accepted theme set ('light' | 'dark' | 'system')", () => {
     // Sonner's ToasterProps.theme is exactly 'light' | 'dark' | 'system'.
-    // The project's next-themes ThemeProvider uses 'cinatra' and 'dark'.
-    // The wrapper must map 'cinatra' (and any unknown value) to a Sonner-
-    // understood theme, otherwise data-sonner-theme="cinatra" leaves
-    // Sonner's built-in --info-bg / --normal-bg variables undefined.
-    // Accept any branching on the resolved theme that yields one of the
+    // The wrapper reads the resolved MODE (`useMode`, cinatra#4727) and must
+    // map it to a Sonner-understood theme; a palette name such as 'cinatra'
+    // would leave data-sonner-theme="cinatra" and Sonner's built-in --info-bg
+    // / --normal-bg variables undefined.
+    // Accept any branching on the resolved mode that yields one of the
     // three allowed values.
     expect(src).toMatch(/['"]light['"]/);
     expect(src).toMatch(/['"]dark['"]/);
