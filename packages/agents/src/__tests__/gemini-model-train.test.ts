@@ -1,17 +1,37 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { ALLOWED_MODEL_IDS, BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS } from "../llm-provider-policy";
+import { ALLOWED_MODEL_IDS, LlmProviderDeclarationSchema } from "../llm-provider-policy";
 import { scanOasForLlmMetadata, validateOasAgentJson } from "../validate-agent-json";
+import {
+  generatedLlmProviderDeclarationEntries,
+  recordLlmProviderDeclarations,
+} from "./helpers/activated-llm-provider-declarations";
 
 const extensions = path.resolve(__dirname, "../../../../extensions/cinatra-ai");
 const connector = JSON.parse(readFileSync(path.join(extensions, "gemini-connector/package.json"), "utf8"));
 const transcript = JSON.parse(readFileSync(path.join(extensions, "media-transcript-agent/cinatra/oas.json"), "utf8"));
 
+// cinatra#5115: core keeps no hand-written copy. The model check answers from
+// the declaration the host records when the connector activates; this file
+// records the pinned connector's own block (under a made-up package name).
+const ACTIVATED_AS = "@example-org/media-provider-under-test";
+let clearDeclaration: () => void = () => {};
+beforeAll(() => {
+  clearDeclaration = recordLlmProviderDeclarations([
+    { packageName: ACTIVATED_AS, declaration: LlmProviderDeclarationSchema.parse(connector.cinatra.llmProvider) },
+  ]);
+});
+afterAll(() => clearDeclaration());
+
 describe("Gemini development train (#1714)", () => {
-  it("keeps the pinned connector and core declaration identical", () => {
-    expect(BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS.gemini).toEqual(connector.cinatra.llmProvider);
+  // red-first-pin: keeps the pinned connector and the generated declaration map identical
+  it("keeps the pinned connector and the generated declaration map identical", async () => {
+    const generated = (await generatedLlmProviderDeclarationEntries()).filter(
+      (e) => e.declaration.provider === connector.cinatra.llmProvider.provider,
+    );
+    expect(generated.map((e) => e.declaration)).toEqual([connector.cinatra.llmProvider]);
     expect(ALLOWED_MODEL_IDS.gemini).toEqual(["gemini-3.5-flash"]);
   });
 

@@ -28,13 +28,22 @@
  * When S3 reconciles the catalog + pricing (the Gemini 3.5-only train and the
  * full price sweep), `KNOWN_DB_PRICED_MODELS` shrinks toward empty.
  */
-import { describe, it, expect } from "vitest";
+import { afterAll, beforeAll, describe, it, expect } from "vitest";
 import {
   ALLOWED_MODEL_IDS,
   LLM_PROVIDERS,
-  BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS,
+  findActivatedLlmProviderDeclaration,
 } from "../llm-provider-policy";
 import { LLM_PRICING } from "@cinatra-ai/metric-cost-api/pricing";
+import { recordGeneratedLlmProviderDeclarations } from "./helpers/activated-llm-provider-declarations";
+
+// cinatra#5115: the catalog is the declarations the provider connectors ship
+// (the generated map), recorded as the host records them at activation.
+let clearDeclarations: () => void = () => {};
+beforeAll(async () => {
+  clearDeclarations = await recordGeneratedLlmProviderDeclarations();
+});
+afterAll(() => clearDeclarations());
 
 // Declared model ids that currently have NO hardcoded `LLM_PRICING` fallback
 // and are priced from the DB (LiteLLM sync) at runtime. Reconciled by S3.
@@ -92,13 +101,16 @@ describe("llm model-catalog ↔ pricing coupling (#1712 AC7)", () => {
     expect(stale).toEqual([]);
   });
 
+  // red-first-pin: every declared provider default is itself a declared, routable model id
   it("every declared provider default is itself a declared, routable model id", () => {
     // Guards the schema refinement at the coupling layer too: a default that
     // dropped out of its allowlist would route an unpriced/unknown model.
     for (const provider of LLM_PROVIDERS) {
-      const declaration = BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS[provider];
+      const declaration = findActivatedLlmProviderDeclaration(provider);
       const allowed = ALLOWED_MODEL_IDS[provider];
       expect(allowed.length).toBeGreaterThan(0);
+      expect(declaration).toBeDefined();
+      if (!declaration) continue;
       // The default MUST be a member of its own allowlist — a drift would route
       // a model the catalog does not declare (and pricing does not cover).
       expect(allowed).toContain(declaration.models.default);

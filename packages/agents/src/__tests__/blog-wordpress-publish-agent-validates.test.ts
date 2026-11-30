@@ -28,7 +28,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { describe, it, expect } from "vitest";
+import { afterAll, beforeAll, describe, it, expect } from "vitest";
 
 import {
   scanOasForLlmMetadata,
@@ -36,6 +36,7 @@ import {
   validateOasAgentJson,
 } from "../validate-agent-json";
 import { expectMessagesMatchAllowlist } from "./__fixtures__/known-broken-agents";
+import { recordGeneratedLlmProviderDeclarations } from "./helpers/activated-llm-provider-declarations";
 
 const agentDir = path.resolve(
   __dirname,
@@ -77,6 +78,15 @@ const edgesInto = (id: string): string[] =>
     .sort();
 const titlesOf = (list: unknown): string[] =>
   (list as Array<{ title: string }>).map((i) => i.title).sort();
+
+// cinatra#5115: the OAS-LLM model check answers from the ACTIVATED provider
+// declarations; record the generated map's declarations (every provider
+// connector active) so the check runs on this agent's preferred model.
+let clearLlmProviderDeclarations: () => void = () => {};
+beforeAll(async () => {
+  clearLlmProviderDeclarations = await recordGeneratedLlmProviderDeclarations();
+});
+afterAll(() => clearLlmProviderDeclarations());
 
 describe("blog-wordpress-publish-agent OAS validates", () => {
   it("validateOasAgentJson returns only the findings the allowlist records (cinatra#4150)", () => {

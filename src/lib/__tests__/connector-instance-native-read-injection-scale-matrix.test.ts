@@ -24,9 +24,16 @@ import {
 } from "@cinatra-ai/llm/mcp-materializer";
 import { checkMcpApprovalVocabulary } from "@/lib/mcp-approval-vocabulary";
 import {
-  BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS,
   declarationSatisfiesCapability,
 } from "@cinatra-ai/agents/llm-provider-policy";
+import { generatedLlmProviderDeclarationEntries } from "../../../packages/agents/src/__tests__/helpers/activated-llm-provider-declarations";
+
+// cinatra#5115: core keeps no hand-written copy of the provider declarations;
+// the provider capability matrix is the declarations the provider connectors
+// ship (generated map), by provider.
+const CONNECTOR_DECLARATIONS = new Map(
+  (await generatedLlmProviderDeclarationEntries()).map((e) => [e.declaration.provider, e.declaration]),
+);
 
 // cinatra#2019 — the provider-scale proof harness, builder-level half (the
 // live-fixture half runs in a dedicated capture workflow; see
@@ -177,6 +184,7 @@ const TRUSTED_SITE_POLICY: NativeInjectionPolicyView = {
 };
 
 describe("connector-instance-native-read-injection — provider-scale builder matrix (cinatra#2019)", () => {
+  // red-first-pin: proves no truncation, per-instance isolation, stable attribution, and zero materializer loss across 3 instances x 3 servers x 64 tools
   it("proves no truncation, per-instance isolation, stable attribution, and zero materializer loss across 3 instances x 3 servers x 64 tools", async () => {
     const acquireCalls: Array<{ connectorKey: string; instanceId: string }> = [];
     const requireUseCalls: Array<{ instanceId: string; actorOrgId: string }> = [];
@@ -300,8 +308,9 @@ describe("connector-instance-native-read-injection — provider-scale builder ma
     // ---- 5. Provider-capability matrix + the shared approval-vocabulary
     //         boundary, for every provider the issue's scale smoke names ----
     for (const provider of ["openai", "anthropic"] as const) {
-      const declaration = BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS[provider];
-      expect(declarationSatisfiesCapability(declaration, "native_mcp")).toBe(true);
+      const declaration = CONNECTOR_DECLARATIONS.get(provider);
+      expect(declaration).toBeDefined();
+      expect(declarationSatisfiesCapability(declaration!, "native_mcp")).toBe(true);
 
       for (const server of materialized.servers) {
         const checked = checkMcpApprovalVocabulary(`provider:${provider}`, server);
