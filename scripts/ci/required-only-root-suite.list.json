@@ -60,7 +60,6 @@
     "src/lib/artifacts/__tests__/installed-type-picker.test.ts": "cinatra#4853",
     "src/lib/artifacts/__tests__/lifecycle-d-w5-dataset-decision.test.ts": "cinatra#4853",
     "src/lib/artifacts/__tests__/seed-pack-content-matcher.test.ts": "cinatra#4853",
-    "src/lib/artifacts/__tests__/seed-pack-email-legal-matcher.test.ts": "cinatra#4853",
     "src/lib/artifacts/__tests__/seed-pack-gtm-matcher.test.ts": "cinatra#4853",
     "src/lib/artifacts/__tests__/w3-byte-road-contract.test.ts": "cinatra#4853",
     "src/lib/assistant-runtime/__tests__/hosted-mcp-wire-gate.test.ts": "cinatra#4853",

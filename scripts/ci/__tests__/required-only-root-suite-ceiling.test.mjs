@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-const CEILING = 64;
+const CEILING = 63;
 const LIST = join(dirname(fileURLToPath(import.meta.url)), "..", "required-only-root-suite.list.json");
 
 describe("required-only root suite list ceiling", () => {
