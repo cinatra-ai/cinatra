@@ -702,11 +702,6 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "src/lib/appointment-schedule-add.server.ts::google-appointment-schedules-connector (@cinatra-ai/google-appointment-schedules-connector)",
-      "reason": "The appointment schedule action names the schedules connector by its unscoped package name. It stood in core when this rule landed (cinatra#4531)."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "src/lib/connect-provisioning.ts::drupal-mcp-connector (@cinatra-ai/drupal-mcp-connector)",
       "reason": "Connect provisioning names the CMS MCP connectors by their unscoped package names. It stood in core when this rule landed (cinatra#4531)."
     },

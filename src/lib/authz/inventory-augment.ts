@@ -355,8 +355,9 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
 
   // ───── appointment schedules (connector_instance) ─────
   // Renamed with the extraction (cinatra#2367): the tool moved off
-  // google-calendar-connector to its own connector, and the primitive it
-  // registers is `appointment_schedule_list` — one name, one owner.
+  // google-calendar-connector to its own connector. Both primitives are
+  // registered by that connector's own MCP module; the add tool moved there
+  // from a core bridge (cinatra#4527) — one name, one owner.
   appointment_schedule_add:  { resourceType: "connector_instance", action: "execute", status: "enforced" },
   appointment_schedule_list: { resourceType: "connector_instance", action: "execute", status: "enforced" },
 
