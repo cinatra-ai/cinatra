@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // One token source (cinatra#4726): the application reads its design tokens
-// from @cinatra-ai/design and declares none of its own.
+// from the design package and declares none of its own.
 //
 // Two checks, both against the working tree:
 //
@@ -11,7 +11,7 @@
 //      token in these scopes at all: it imports the package files and keeps
 //      only application rules.
 //
-//   2. THE DESIGN REPOSITORY'S tokens/ui.json. The package README carries a
+//   2. THE DESIGN SOURCE'S tokens/ui.json. The package README carries a
 //      mapping table from each ui.json token to the package token that holds
 //      it, with a status: `same` (the values must be equal), `approved` (a
 //      ratified difference; the values are not compared) or `none` (ui.json
@@ -20,7 +20,7 @@
 //      `--ui-json <path>` (or CINATRA_DESIGN_UI_JSON) the file itself is read:
 //      every ui.json token needs a row, every row needs a ui.json token, and a
 //      `same` row's value must match. Without the path the file is not checked,
-//      because the design repository is private; the table itself is still
+//      because the design source is private; the table itself is still
 //      checked (every named package token exists).
 //
 // Usage:
@@ -275,7 +275,7 @@ function main() {
   const { findings, rows, uiChecked } = result;
   const uiNote = uiChecked
     ? `tokens/ui.json read from ${uiJsonPath}`
-    : "tokens/ui.json not checked (no --ui-json path; the design repository is private)";
+    : "tokens/ui.json not checked (no --ui-json path; the design source is private)";
   if (findings.length === 0) {
     console.log(`[check-token-source] PASS — one owner per scope; ${rows} mapping rows; ${uiNote}`);
     process.exit(0);

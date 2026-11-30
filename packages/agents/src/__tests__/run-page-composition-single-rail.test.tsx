@@ -1370,7 +1370,7 @@ describe("the actual run page's independent started-runs list (#3749)", () => {
 
     // Resolve the rendered color utility through the actual host's token road.
     // This is a token-backed native regression, not computed browser paint.
-    // The one token source (@cinatra-ai/design, cinatra#4726), then the host's own rules.
+    // The one token source (the design package, cinatra#4726), then the host's own rules.
     const css = ["packages/design/src/tokens.css", "packages/design/src/theme.css", "src/app/globals.css"]
       .map((rel) => readFileSync(path.resolve(__dirname, "../../../..", rel), "utf8"))
       .join("\n")

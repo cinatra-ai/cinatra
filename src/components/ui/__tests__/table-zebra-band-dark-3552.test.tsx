@@ -80,7 +80,7 @@ afterEach(cleanup);
 const REPO = path.resolve(__dirname, "../../../..");
 const TOKENS_CSS = readFileSync(path.join(REPO, "packages/design/src/tokens.css"), "utf8");
 /** The stylesheet as the app composes it: the one token source
- *  (@cinatra-ai/design, cinatra#4726), then the host's own rules. */
+ *  (the design package, cinatra#4726), then the host's own rules. */
 const GLOBALS_CSS = [
   TOKENS_CSS,
   readFileSync(path.join(REPO, "packages/design/src/theme.css"), "utf8"),

@@ -82,7 +82,7 @@ describe("checkOneOwner", () => {
 
 const README = `# x
 
-### Mapping to the design repository's \`tokens/ui.json\`
+### Mapping to the design source's \`tokens/ui.json\`
 
 Prose.
 

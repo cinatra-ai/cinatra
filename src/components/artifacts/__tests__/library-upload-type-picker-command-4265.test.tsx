@@ -206,7 +206,7 @@ function confirmButton(dialog: HTMLElement): HTMLButtonElement {
 }
 
 /** The value a CSS custom property is given in the stylesheet as the app
- *  composes it: the one token source (@cinatra-ai/design, cinatra#4726), then
+ *  composes it: the one token source (the design package, cinatra#4726), then
  *  the host's own rules. */
 function cssToken(name: string): string {
   const css = ["packages/design/src/tokens.css", "packages/design/src/theme.css", "src/app/globals.css"]

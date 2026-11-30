@@ -38,7 +38,7 @@ For finer control, import individual layers:
 
 ## TypeScript exports
 
-`src/brand/colors.ts` is a generated file: `scripts/generate-brand-colors.mjs` writes it from the `.cinatra` palette of `tokens.css` (`pnpm --filter @cinatra-ai/design build:colors`), and `check:colors` fails when it is stale. Three entries are ratified literals the CSS has no counterpart for; the generator lists them with their reasons.
+`src/brand/colors.ts` is a generated file: `scripts/generate-brand-colors.mjs` writes it from the `.cinatra` palette of `tokens.css` (`pnpm --filter ./packages/design build:colors`), and `check:colors` fails when it is stale. Three entries are ratified literals the CSS has no counterpart for; the generator lists them with their reasons.
 
 ```ts
 import { CINATRA_THEME, CINATRA_STATUS, CINATRA_CHART_PALETTE } from "@cinatra-ai/design/brand/colors";
@@ -70,9 +70,9 @@ Since cinatra#4726 the application declares no design token of its own. `src/app
 
 The token names are pinned in `scripts/design/baselines/token-names.json` (read by `src/app/__tests__/design-token-names-pinned.test.ts`). A name is never removed or renamed: this package is lent to extension bundles at run time, and a consumer this repository cannot see reads the tokens by name.
 
-### Mapping to the design repository's `tokens/ui.json`
+### Mapping to the design source's `tokens/ui.json`
 
-The design repository keeps the applied interface tokens in `tokens/ui.json`; its names are the CSS custom properties without the leading `--`, grouped. This table maps each of its tokens to the package token that carries it. `check-token-source.mjs` reads the table: a `same` row's value must equal the ui.json value, an `approved` row is a ratified difference and is not compared, a `none` row names a ui.json value the package carries as no token. With `--ui-json <path>` the script reads the file itself; the design repository is private, so a run without the path checks the table only.
+The design source keeps the applied interface tokens in `tokens/ui.json`; its names are the CSS custom properties without the leading `--`, grouped. This table maps each of its tokens to the package token that carries it. `check-token-source.mjs` reads the table: a `same` row's value must equal the ui.json value, an `approved` row is a ratified difference and is not compared, a `none` row names a ui.json value the package carries as no token. With `--ui-json <path>` the script reads the file itself; the design source is private, so a run without the path checks the table only.
 
 | ui.json | package token | status | note |
 |---|---|---|---|

@@ -3,8 +3,8 @@
  *
  * Source: packages/design/src/tokens.css, the `.cinatra` palette resolved
  * through `:root`. Generator: packages/design/scripts/generate-brand-colors.mjs
- *   pnpm --filter @cinatra-ai/design build:colors   rewrite this file
- *   pnpm --filter @cinatra-ai/design check:colors   fail when it is stale
+ *   pnpm --filter ./packages/design build:colors   rewrite this file
+ *   pnpm --filter ./packages/design check:colors   fail when it is stale
  * The check runs with the design gates (`pnpm design:tokens:check`).
  *
  * Cinatra brand color tokens for tech-stack-agnostic consumers: embed bundles,

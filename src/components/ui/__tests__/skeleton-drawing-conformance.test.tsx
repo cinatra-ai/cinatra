@@ -85,7 +85,7 @@ beforeAll(async () => {
   const stylesheet = resolve(process.cwd(), "src/app/globals.css");
   const globals = await readFile(stylesheet, "utf8");
   // The palettes as the app composes them: the one token source
-  // (@cinatra-ai/design, cinatra#4726), then the host's own rules.
+  // (the design package, cinatra#4726), then the host's own rules.
   const paletteSheet = [
     await readFile(resolve(process.cwd(), "packages/design/src/tokens.css"), "utf8"),
     globals,

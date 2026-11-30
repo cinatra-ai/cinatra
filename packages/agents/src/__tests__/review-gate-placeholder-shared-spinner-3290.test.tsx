@@ -22,7 +22,7 @@ import { ReviewGatePlaceholder } from "../review-gate-states";
 
 const PLACEHOLDER = '[data-conformance-id="review-gate-placeholder"]';
 /** The stylesheet as the app composes it: the one token source
- *  (@cinatra-ai/design, cinatra#4726), then the host's own rules. */
+ *  (the design package, cinatra#4726), then the host's own rules. */
 const GLOBALS = [
   "packages/design/src/tokens.css",
   "packages/design/src/theme.css",

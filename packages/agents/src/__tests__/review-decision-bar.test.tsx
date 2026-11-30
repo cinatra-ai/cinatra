@@ -247,7 +247,7 @@ beforeAll(async () => {
     },
   });
   const css = compiled.build(["border", "border-line", "rounded-[7px]", "bg-surface", "min-h-[44px]", "px-[11px]", "py-[9px]", "text-reading"]);
-  // The token table is the one token source (@cinatra-ai/design, cinatra#4726).
+  // The token table is the one token source (the design package, cinatra#4726).
   const theme = await readFile(resolve(root, "packages/design/src/theme.css"), "utf8");
   const reading = theme.match(/--text-reading:\s*([^;]+);/);
   if (!reading) throw new Error("Missing shipped text-reading token");

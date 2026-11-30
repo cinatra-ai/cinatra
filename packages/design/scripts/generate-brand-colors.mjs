@@ -103,8 +103,8 @@ export function render() {
  *
  * Source: packages/design/src/tokens.css, the \`.cinatra\` palette resolved
  * through \`:root\`. Generator: packages/design/scripts/generate-brand-colors.mjs
- *   pnpm --filter @cinatra-ai/design build:colors   rewrite this file
- *   pnpm --filter @cinatra-ai/design check:colors   fail when it is stale
+ *   pnpm --filter ./packages/design build:colors   rewrite this file
+ *   pnpm --filter ./packages/design check:colors   fail when it is stale
  * The check runs with the design gates (\`pnpm design:tokens:check\`).
  *
  * Cinatra brand color tokens for tech-stack-agnostic consumers: embed bundles,
@@ -180,7 +180,7 @@ if (process.argv.includes("--check")) {
   if (current === next) {
     console.log(`[generate-brand-colors] OK — ${rel} matches src/tokens.css`);
   } else {
-    console.error(`[generate-brand-colors] STALE — ${rel} differs from what src/tokens.css gives; run: pnpm --filter @cinatra-ai/design build:colors`);
+    console.error(`[generate-brand-colors] STALE — ${rel} differs from what src/tokens.css gives; run: pnpm --filter ./packages/design build:colors`);
     process.exit(1);
   }
 } else {

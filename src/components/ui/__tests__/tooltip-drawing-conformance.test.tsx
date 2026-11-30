@@ -170,7 +170,7 @@ describe("specs/app-components.html#Tooltip / Popover: the shadow is set per pal
   // Tailwind generates for them rather than as strings jsdom never styles.
   let globals: string;
   /** The palette as the app composes it: the one token source
-   *  (@cinatra-ai/design, cinatra#4726), then the host's own rules. */
+   *  (the design package, cinatra#4726), then the host's own rules. */
   let palette: string;
   let compiled: Awaited<ReturnType<typeof compile>>;
   beforeAll(async () => {

@@ -270,7 +270,7 @@ describe("the trigger's popup contract and its keyboard road", () => {
 it("maps the drawn check and six-percent tint to the palette-invariant indigo", () => {
   // app-components.html Combobox: --blue=#364e81, active rgba(54,78,129,0.06).
   // Primary is near-white in dark, so primary-to-primary assertions miss this bug.
-  // The one token source (@cinatra-ai/design, cinatra#4726), then the host's own rules.
+  // The one token source (the design package, cinatra#4726), then the host's own rules.
   const css = ["packages/design/src/tokens.css", "packages/design/src/theme.css", "src/app/globals.css"]
     .map(rel => readFileSync(path.join(process.cwd(), rel), "utf8"))
     .join("\n")

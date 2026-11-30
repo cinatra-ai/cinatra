@@ -1,5 +1,5 @@
 {
-  "_doc": "The CSS custom-property names the application exports, per scope, as the union over packages/design/src/tokens.css, packages/design/src/theme.css and src/app/globals.css. Read by src/app/__tests__/design-token-names-pinned.test.ts. A name is never removed or renamed: @cinatra-ai/design is lent to extension bundles at run time (src/lib/artifacts/host-module-registry.ts). A new token is added here in the same change that declares it (cinatra#4726).",
+  "_doc": "The CSS custom-property names the application exports, per scope, as the union over packages/design/src/tokens.css, packages/design/src/theme.css and src/app/globals.css. Read by src/app/__tests__/design-token-names-pinned.test.ts. A name is never removed or renamed: the design package is lent to extension bundles at run time (src/lib/artifacts/host-module-registry.ts). A new token is added here in the same change that declares it (cinatra#4726).",
   "scopes": {
     ":root": [
       "--accent",

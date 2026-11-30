@@ -357,7 +357,7 @@ describe("SchemaConfigConnectorSetup — the drawn shape for EVERY connector (#3
 // Resolved from the vitest root (the repository root): the module URL of a
 // transformed test file is not a file URL.
 /** The palette as the app composes it: the one token source
- *  (@cinatra-ai/design, cinatra#4726), then the host's own rules. */
+ *  (the design package, cinatra#4726), then the host's own rules. */
 const GLOBALS = [
   "packages/design/src/tokens.css",
   "packages/design/src/theme.css",

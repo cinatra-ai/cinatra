@@ -3,7 +3,7 @@
  *
  *   pnpm exec vitest run src/app/__tests__/design-token-names-pinned.test.ts
  *
- * `@cinatra-ai/design` is lent to extension bundles at run time
+ * The design package is lent to extension bundles at run time
  * (src/lib/artifacts/host-module-registry.ts), and every utility, extension
  * renderer and embed bundle reads the tokens by NAME. A name that goes away or
  * changes breaks a consumer this repository cannot see. So the complete list of
@@ -26,7 +26,7 @@
  * host stylesheet none: it imports the package files and keeps only
  * application rules (scripts/design/check-token-source.mjs holds the same).
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -108,7 +108,14 @@ function exportedTokenNames(sources: readonly string[]): Record<Scope, string[]>
 
 type Pin = { scopes: Record<Scope, string[]> };
 
-const PIN: Pin = JSON.parse(readFileSync(path.join(ROOT, PIN_PATH), "utf8"));
+/** The pin, read inside each test: a missing pin file fails the test by an
+ *  assertion that names the file, not the suite at load. */
+function readPin(): Pin {
+  const file = path.join(ROOT, PIN_PATH);
+  expect(existsSync(file), `${PIN_PATH} must exist: it pins the token names the application exports`).toBe(true);
+  return JSON.parse(readFileSync(file, "utf8")) as Pin;
+}
+
 const EXPORTED = exportedTokenNames(TOKEN_SOURCES);
 const PACKAGE_ONLY = exportedTokenNames(TOKEN_SOURCES.filter((rel) => rel.startsWith("packages/design/")));
 const HOST_ONLY = exportedTokenNames(TOKEN_SOURCES.filter((rel) => rel.startsWith("src/")));
@@ -117,17 +124,17 @@ describe("the token names the application exports are the pinned ones", () => {
   for (const scope of TOKEN_SCOPES) {
     it(`${scope}: no pinned name is missing`, () => {
       const have = new Set(EXPORTED[scope]);
-      const missing = PIN.scopes[scope].filter((name) => !have.has(name));
+      const missing = readPin().scopes[scope].filter((name) => !have.has(name));
       expect(
         missing,
         `${scope} no longer declares ${missing.join(", ")}. A token name is a contract: ` +
-          "@cinatra-ai/design is lent to extension bundles at run time, so a name is " +
+          "the design package is lent to extension bundles at run time, so a name is " +
           "never removed or renamed.",
       ).toEqual([]);
     });
 
     it(`${scope}: every declared name is pinned`, () => {
-      const pinned = new Set(PIN.scopes[scope]);
+      const pinned = new Set(readPin().scopes[scope]);
       const unpinned = EXPORTED[scope].filter((name) => !pinned.has(name));
       expect(
         unpinned,
@@ -140,10 +147,10 @@ describe("the token names the application exports are the pinned ones", () => {
   it("the package alone declares every pinned name (the one token source)", () => {
     for (const scope of TOKEN_SCOPES) {
       const have = new Set(PACKAGE_ONLY[scope]);
-      const missing = PIN.scopes[scope].filter((name) => !have.has(name));
+      const missing = readPin().scopes[scope].filter((name) => !have.has(name));
       expect(
         missing,
-        `${scope}: @cinatra-ai/design does not declare ${missing.join(", ")}; the host must not carry it instead`,
+        `${scope}: the design package does not declare ${missing.join(", ")}; the host must not carry it instead`,
       ).toEqual([]);
     }
   });
@@ -159,7 +166,7 @@ describe("the token names the application exports are the pinned ones", () => {
 
   it("the pin is sorted and free of duplicates, so a diff reads as a list", () => {
     for (const scope of TOKEN_SCOPES) {
-      const list = PIN.scopes[scope];
+      const list = readPin().scopes[scope];
       expect(list, `${scope} pin is sorted`).toEqual([...list].sort());
       expect(new Set(list).size, `${scope} pin has no duplicate`).toBe(list.length);
     }

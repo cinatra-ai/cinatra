@@ -270,7 +270,7 @@ describe("ExtensionCard rose ground Source contract (cinatra#2851)", () => {
 // cascade, pointer paint, or independent light/dark picture acceptance.
 let accentCss: string;
 /** The palette as the app composes it: the one token source
- *  (@cinatra-ai/design, cinatra#4726), then the host's own rules. */
+ *  (the design package, cinatra#4726), then the host's own rules. */
 let accentGlobals: string;
 beforeAll(async () => {
   const stylesheet = resolve(process.cwd(), "src/app/globals.css");

@@ -28,7 +28,7 @@ import { contrastAgainst } from "@/lib/color-contrast";
 const NON_TEXT_FLOOR = 3;
 
 /** The stylesheet as the app composes it: the one token source
- *  (@cinatra-ai/design, cinatra#4726), then the host's own rules. */
+ *  (the design package, cinatra#4726), then the host's own rules. */
 const CSS = [
   "packages/design/src/tokens.css",
   "packages/design/src/theme.css",

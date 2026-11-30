@@ -6,7 +6,7 @@
 @import "tw-animate-css";
 
 /* THE ONE TOKEN SOURCE (cinatra#4726). Every token the application reads is
-   declared once, in @cinatra-ai/design: the `:root` defaults, the `.cinatra`
+   declared once, in the design package: the `:root` defaults, the `.cinatra`
    and `.dark` palettes and the Tailwind `@theme inline` registrations. This
    stylesheet imports those two files and declares no token of its own;
    `scripts/design/check-token-source.mjs` fails on a second declaration of the
@@ -23,7 +23,7 @@
    Activates when <html class="cinatra"> (managed by next-themes). The
    palette itself (`:root`, `.cinatra`, `.dark`) and the Tailwind
    registrations (`@theme inline`) are declared ONCE, in
-   @cinatra-ai/design (imported above); this file keeps only the rules that
+   the design package (imported above); this file keeps only the rules that
    draw the application with those tokens.
    ===================================================================== */
 

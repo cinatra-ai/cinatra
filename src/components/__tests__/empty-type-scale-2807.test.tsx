@@ -39,7 +39,7 @@ afterEach(cleanup);
  * still went green, which is exactly what it exists to prevent.
  */
 const STYLESHEETS = [
-  // The one token source (@cinatra-ai/design, cinatra#4726) comes first:
+  // The one token source (the design package, cinatra#4726) comes first:
   // globals.css imports it and carries no @theme block of its own.
   "packages/design/src/theme.css",
   "src/app/globals.css",
