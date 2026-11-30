@@ -694,6 +694,11 @@ export async function loadRuntimePackageExtensions(
       // discovery), so `ctx.mcp.callPrimitive` refuses what this version does
       // not declare. A record without the reading hands over `null`: refused.
       const consumesDeclaration = consumesDeclarationOfStoreRecord(record);
+      // cinatra#5115: this record's own manifest `cinatra.llmProvider` block
+      // (read at discovery; `null` = the manifest declares none), so the host
+      // records the declaration of the connector this version activates.
+      const llmProviderDeclaration =
+        (record as { llmProviderDeclaration?: unknown }).llmProviderDeclaration ?? null;
       if (record.isDefault === false) {
         let sink: VersionKeyedRegistrationSink | undefined;
         if (record.version) {
@@ -705,14 +710,28 @@ export async function loadRuntimePackageExtensions(
           grantedPorts,
           { envOverrides: record.envOverrides },
           sink,
-          { installId, version: record.version ?? null, isDefault: false, loadedIdentity, consumesDeclaration },
+          {
+            installId,
+            version: record.version ?? null,
+            isDefault: false,
+            loadedIdentity,
+            consumesDeclaration,
+            llmProviderDeclaration,
+          },
         );
       }
       return createExtensionHostContext(
         packageName,
         grantedPorts,
         { envOverrides: record.envOverrides },
-        { installId, version: record.version ?? null, isDefault: true, loadedIdentity, consumesDeclaration },
+        {
+          installId,
+          version: record.version ?? null,
+          isDefault: true,
+          loadedIdentity,
+          consumesDeclaration,
+          llmProviderDeclaration,
+        },
       );
     },
     // Per-record settle (cinatra#1392 Gap 1 / S8): commit a fully-successful

@@ -14,12 +14,13 @@
  * declared-tool argument check and the scoped-tool dispatch are test doubles; the dispatch answers the shape the
  * real `artifacts_get` answers.
  *
- * Two more cases follow the run past the review: the read step hands the
- * review's answer to the pack's own declared tool through the host's real
- * extension-tool dispatch (only the content read is a double), so a Regenerate's
- * approved successor is the revision read; and the write-back of a run that
- * published nothing reaches the REAL objects_update handler (only the object
- * store is a double) and writes nothing.
+ * Two more cases follow the run past the review: the read step, which the
+ * flow reaches only behind the check of the review's answer, calls the host's
+ * own content read (artifact_content_read) through the real route with the
+ * approved target the check answers, so a Regenerate's approved successor is
+ * the revision read (the scoped-tool dispatch is a double); and the write-back
+ * of a run that published nothing reaches the REAL objects_update handler (only
+ * the object store is a double) and writes nothing.
  *
  *   pnpm exec vitest run src/__tests__/passthrough-wordpress-review-gate-gets-its-targets.test.ts
  */
@@ -91,15 +92,7 @@ vi.mock("@/lib/extension-host-context", () => ({
 
 import { POST } from "../app/api/agents/passthrough/route";
 import { buildReviewResumeText } from "@/lib/artifacts/artifact-review-rejection";
-import { dispatchExtensionTool } from "@/lib/extension-tool-dispatch";
 import { createObjectsPrimitiveHandlers } from "../../packages/objects/src/mcp/handlers";
-
-const PACK_ROOT = path.resolve(__dirname, "../../extensions/cinatra-ai/blog-wordpress-publish-agent");
-const PACK_JSON = JSON.parse(fs.readFileSync(path.join(PACK_ROOT, "package.json"), "utf8")) as {
-  name: string;
-  version: string;
-  cinatra: Record<string, unknown>;
-};
 
 type Ref = { $component_ref: string };
 type Node = Record<string, unknown> & {
@@ -237,76 +230,67 @@ describe("the WordPress publish pack's review gate gets its targets", () => {
 
 // A person can choose Regenerate on the review and approve the successor
 // revision. The host resumes the review step with its own approval envelope,
-// which names the approved target. The pack's read step, as it ships, hands
-// that answer to the pack's declared tool through the host's real dispatch, so
-// the words read (and then shown on the publish card and sent) are the
+// which names the approved target; the flow's check steps answer that target
+// (the artifact and the representation revision) and the read step, which is
+// reached only on the approved verdict, hands it to the host's content read.
+// So the words read (and then shown on the publish card and sent) are the
 // successor's, never the revision the run started with.
 describe("the WordPress publish pack reads the revision the review approved", () => {
   it("a Regenerate's successor, approved on the review, is the revision whose words are read", async () => {
     const read = oas.$referenced_components.read_post_text;
     const readData = read.data as { tool?: string; input?: Record<string, unknown> };
-    expect(readData.tool).toBe("extension_tool");
+    expect(readData.tool).toBe("artifact_content_read");
     const successor = { artifactId: START.postArtifactId, representationRevisionId: "rev-post-8" };
-    const resume = buildReviewResumeText({
-      disposition: "approve",
-      reviewTaskId: "review-task-1",
-      comment: null,
-      targets: [successor],
-    });
-    if (resume.kind !== "approve") throw new Error("an approval resumes with approve text");
+    // What the check step answers for an approval of the successor, filled
+    // into the read step's templates the way the runtime fills them.
     const values: Record<string, string> = {
-      reviewDecision: resume.userResponse,
-      postArtifactId: START.postArtifactId,
-    };
-    // The record the flow's record read hands on (the post's record as
-    // artifacts_get answered it). The step's template renders it as JSON text
-    // through `| tojson`, behind a comment that names the input.
-    const records: Record<string, unknown> = {
-      postRecord: { artifactId: START.postArtifactId, title: "The post" },
+      ...successor,
+      cinatra_run_id: START.cinatra_run_id,
     };
     const fillFrom = (value: unknown): unknown => {
       if (typeof value === "string") {
-        return value
-          .replace(/\{#[\s\S]*?#\}/g, "")
-          .replace(/\{\{\s*(\w+)\s*\|\s*tojson\s*\}\}/g, (_m, name: string) => {
-            if (!(name in records)) throw new Error(`no record for ${name}`);
-            return JSON.stringify(records[name]);
-          })
-          .replace(/\{\{\s*(\w+)\s*\}\}/g, (_m, name: string) => {
-            const v = values[name];
-            if (v === undefined) throw new Error(`no value for ${name}`);
-            return v;
-          });
+        return value.replace(/\{\{\s*(\w+)\s*\}\}/g, (_m, name: string) => {
+          const v = values[name];
+          if (v === undefined) throw new Error(`no value for ${name}`);
+          return v;
+        });
       }
       if (value && typeof value === "object" && !Array.isArray(value)) {
         return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fillFrom(v)]));
       }
       return value;
     };
-    const contentRead = vi.fn(async (request: Record<string, unknown>) => ({
-      text: "# The regenerated title\n\nThe regenerated words.",
-      truncated: false,
-      representationRevisionId: request.representationRevisionId,
-    }));
-    const result = await dispatchExtensionTool({
-      packageName: PACK_JSON.name,
-      packageVersion: PACK_JSON.version,
-      orgId: "org-1",
-      cinatra: PACK_JSON.cinatra,
-      request: fillFrom(readData.input) as Record<string, unknown>,
-      ports: {
-        artifacts: { list: vi.fn(), contentRead },
-      } as unknown as Parameters<typeof dispatchExtensionTool>[0]["ports"],
-      deps: { resolvePackageRoot: async () => PACK_ROOT },
+    h.dispatchExtensionScopedTool.mockResolvedValue({
+      ok: true,
+      result: {
+        text: "# The regenerated title\n\nThe regenerated words.",
+        truncated: false,
+        artifactId: successor.artifactId,
+        representationRevisionId: successor.representationRevisionId,
+      },
     });
-    expect(contentRead).toHaveBeenCalledTimes(1);
-    expect(contentRead).toHaveBeenCalledWith(successor);
-    expect(result).toEqual({
-      ...successor,
-      text: "# The regenerated title\n\nThe regenerated words.",
-      truncated: false,
-      title: "The post",
-    });
+    const res = await POST(
+      new Request("http://localhost/api/agents/passthrough", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-cinatra-a2a-context-id": "ctx-wp" },
+        body: JSON.stringify(fillFrom(read.data)),
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(h.dispatchExtensionScopedTool).toHaveBeenCalledTimes(1);
+    const call = h.dispatchExtensionScopedTool.mock.calls[0][0] as {
+      tool: string;
+      input: Record<string, unknown>;
+    };
+    expect(call.tool).toBe("artifact_content_read");
+    // The step's own object type (the post type its package's artifact edge
+    // names) rides along unchanged with the approved target.
+    const stepObjectType = readData.input?.objectType;
+    expect(typeof stepObjectType).toBe("string");
+    expect(call.input).toEqual({ ...successor, objectType: stepObjectType });
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body.representationRevisionId).toBe("rev-post-8");
+    expect(body.text).toBe("# The regenerated title\n\nThe regenerated words.");
   });
 });
 

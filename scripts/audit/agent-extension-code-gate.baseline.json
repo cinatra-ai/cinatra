@@ -80,10 +80,9 @@
       ]
     },
     "@cinatra-ai/blog-wordpress-publish-agent": {
-      "count": 5,
+      "count": 4,
       "items": [
         ".npmrc",
-        "cinatra/tools/approved-post-text.mjs",
         "extension-kind-gate.mjs",
         "test/__tests__/oas-contract.mjs",
         "vitest.config.ts"
@@ -265,12 +264,6 @@
         "stored_ideas"
       ]
     },
-    "@cinatra-ai/blog-wordpress-publish-agent": {
-      "count": 1,
-      "items": [
-        "approved_post_text"
-      ]
-    },
     "@cinatra-ai/drupal-agent": {
       "count": 2,
       "items": [
@@ -321,12 +314,6 @@
         "prepare_ideas -> stored_ideas",
         "read_brand_voice -> brand_voice_text",
         "reserve_idea -> stored_ideas"
-      ]
-    },
-    "@cinatra-ai/blog-wordpress-publish-agent :: cinatra/oas.json": {
-      "count": 1,
-      "items": [
-        "read_post_text -> approved_post_text"
       ]
     },
     "@cinatra-ai/drupal-agent :: cinatra/oas.json": {
@@ -462,12 +449,6 @@
         "src/renderers/idea-selection.ts: 407"
       ]
     },
-    "@cinatra-ai/blog-wordpress-publish-agent": {
-      "count": 1,
-      "items": [
-        "cinatra/tools/approved-post-text.mjs: 278"
-      ]
-    },
     "@cinatra-ai/drupal-agent": {
       "count": 2,
       "items": [
@@ -544,12 +525,6 @@
         "src/lib/blog/stored-ideas-gate-runner.ts: sha256:6c4adb12b7a6634c20a37261926851f61fc0478aec8d17e718826c957fc545a1",
         "src/lib/blog/stored-ideas-gate.ts: sha256:4c40d6794d47921b394a57abb01dfeeddb5aecc0304492c0f0df12e9f98ca592",
         "src/renderers/idea-selection.ts: sha256:7e6316730381e4811ce7e186ba39d4b315d47f4b430b8873c0e3e8b15e79812a"
-      ]
-    },
-    "@cinatra-ai/blog-wordpress-publish-agent": {
-      "count": 1,
-      "items": [
-        "cinatra/tools/approved-post-text.mjs: sha256:1dafe01f34ee330dfd44e422045efc9507a903fb7f61b8d049770d0a4a42536a"
       ]
     },
     "@cinatra-ai/drupal-agent": {
