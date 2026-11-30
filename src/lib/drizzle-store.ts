@@ -1547,6 +1547,8 @@ END $$`,
     // gated_steps, has_artifact_bindings, artifact_bindings) — their own
     // bootstrap-DDL leaf, spread in at the position they have always held.
     ...agentTemplateRunGateSchemaQueries(schemaName),
+    // seeded_flow_digest: cinatra#4903 — the digest of the flow the seed or package install wrote (packages/agents/src/schema.ts). Additive, nullable, no backfill; operator-upgrade twin in migrations/core/core__0137.
+    { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_templates" ADD COLUMN IF NOT EXISTS seeded_flow_digest text` },
     // external_mcp_servers table for the external MCP server registry
     // scope values: 'global' | 'org' | 'team' | 'user'
     // API keys stored in Nango; nango_connection_id references the Nango connection per row

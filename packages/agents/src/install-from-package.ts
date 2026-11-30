@@ -665,6 +665,9 @@ async function _installAgentFromPackageImpl(
             // that drops its last declaration clears the list.
             publishingSteps: seed.publishingSteps,
             publishRows: seed.publishRows,
+            // cinatra#4903: the row remembers the digest of the flow this
+            // install leaves on it, written in this update's transaction.
+            recordSeededFlowDigest: true,
             packageVersion: extracted.packageVersion,
             agentDependencies:
               Object.keys(agentDependencies).length > 0 ? agentDependencies : undefined,

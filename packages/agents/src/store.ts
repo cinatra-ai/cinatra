@@ -272,6 +272,8 @@ export type AgentTemplateRecord = {
   // The publish card's rows per declared node (cinatra#4150), from
   // `metadata.cinatra.publishRows`; null = unknown, as publishingSteps.
   publishRows?: PublishRowsMap | null;
+  // cinatra#4903: the digest of the flow the seed or package install wrote (null = unknown); optional for fixtures.
+  seededFlowDigest?: string | null;
   // template-level default AgentAuthPolicy. null = use
   // DEFAULT_AGENT_AUTH_POLICY from auth-policy.ts. Persisted as JSON-as-text
   // in agent_templates.agent_auth_policy.
@@ -357,6 +359,9 @@ export type CreateAgentTemplateInput = {
   // The publish card's rows per declared node (cinatra#4150). null clears it
   // back to "unknown"; omit to leave the column unchanged.
   publishRows?: PublishRowsMap | null;
+  // cinatra#4903: true only from the bundled seed and the package install: the write stores the digest of the flow
+  // columns the row then holds (agent_templates.seeded_flow_digest). Instance edits never set it.
+  recordSeededFlowDigest?: boolean;
   // template-level default policy; pass null or omit to leave unset
   // (resolves to DEFAULT_AGENT_AUTH_POLICY at read time).
   agentAuthPolicy?: AgentAuthPolicy | null;
@@ -461,7 +466,7 @@ export type CreateAgentRunInput = {
 // agent_templates row work rather than given a module of its own, which would
 // add a node to every locked route graph. Re-exported here (grouped with the
 // other seam re-exports above) so every ./store importer stays unchanged.
-import { serializeTemplate, deserializeTemplate } from "./store-template-versions";
+import { serializeTemplate, deserializeTemplate, digestOfStoredFlow } from "./store-template-versions";
 export { deserializeTemplate };
 // ---------------------------------------------------------------------------
 // CRUD — agent_templates
@@ -744,7 +749,8 @@ async function _updateAgentTemplateImpl(
   // refusal on the second write rolls the first (and the `path_relocations`
   // row its owner-move trigger inserted) back. Without a claim the executor is
   // `db` and the statement sequence is byte-identical to before.
-  const record = claim
+  // cinatra#4903: a write that records the seeded flow digest is one transaction too (see _runAgentTemplateUpdate).
+  const record = claim || patch.recordSeededFlowDigest
     ? await db.transaction((tx) => _runAgentTemplateUpdate(tx, id, patch, claim))
     : await _runAgentTemplateUpdate(db, id, patch, undefined);
   if (!record) return null;
@@ -1029,6 +1035,14 @@ export async function _runAgentTemplateUpdate(
     const verdict = await classifyZeroRowTemplateWrite(exec, id, claim, "update");
     if (verdict.outcome === "missing") return null;
     throw new CannotReassignAfterFirstRun(id);
+  }
+  // cinatra#4903: the digest of the flow the row now holds (columns this patch left unchanged included), written on
+  // the same executor: the caller's transaction, so the flow and its digest commit together or not at all.
+  if (patch.recordSeededFlowDigest) {
+    const [stamped] = await exec.update(agentTemplates).set({ seededFlowDigest: digestOfStoredFlow(row) })
+      .where(eq(agentTemplates.id, row.id)).returning();
+    if (!stamped) throw new Error(`[agent-template] the seeded flow digest of template '${row.id}' was not written`);
+    return deserializeTemplate(stamped);
   }
   return deserializeTemplate(row);
 }
