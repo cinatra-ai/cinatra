@@ -790,41 +790,77 @@ def _json_escape(s: str) -> str:
     return json.dumps(s)[1:-1]
 
 
+class FlowPlaceholderError(ValueError):
+    """A flow carries a `{{UPPER_CASE}}` placeholder other than the base URL.
+
+    Raised by `_substitute_placeholders`. On the mount path it fails that one
+    agent's mount (recorded in /.health `failed_agents`, logged with this
+    reason); the service and the other agents are not affected.
+    """
+
+
+#: The one placeholder name a flow may carry in `{{NAME}}` form (cinatra#5062).
+_ALLOWED_PLACEHOLDER = "CINATRA_BASE_URL"
+
+#: The form of an environment placeholder: uppercase letters, digits and
+#: underscore, starting with an uppercase letter or underscore, no spaces.
+#: Lower-case and spaced `{{ name }}` forms are Jinja-style flow inputs, not
+#: placeholders, and never matched.
+_PLACEHOLDER_FORM = re.compile(r"\{\{([A-Z_][A-Z0-9_]*)\}\}")
+
+#: A refusal names at most this many placeholders, then the count of the rest.
+_MAX_LISTED_NAMES = 10
+
+
 def _substitute_placeholders(content: str) -> str:
-    """Replace {{CINATRA_BASE_URL}} and any {{ENV_VAR}} placeholder in OAS text.
+    """Replace {{CINATRA_BASE_URL}} in OAS text; refuse any other {{NAME}}.
 
     WayFlow's A2AAgent constructor validates `agent_url` at load time using
     httpx URL parsing; an unsubstituted `{{CINATRA_BASE_URL}}/...` placeholder
-    is rejected as malformed (Pitfall 2 / F-22). The legacy loader's behavior
-    is preserved here so the loader loads the same agents the production
-    loader did.
+    is rejected as malformed (Pitfall 2 / F-22).
 
-    Substitution rules:
-      - {{CINATRA_BASE_URL}} → os.environ['CINATRA_BASE_URL']
+    A flow is data that comes with an extension, so it must not be able to read
+    the environment of this service (cinatra#5062). Substitution rules:
+      - {{CINATRA_BASE_URL}} -> os.environ['CINATRA_BASE_URL']
         (default: http://host.docker.internal:3000)
-      - {{ANY_OTHER_ENV_VAR}} → os.environ[name] if defined, else unchanged
-      - Identifier syntax: uppercase letters, digits, underscore; must start
-        with an UPPERCASE letter or underscore. Lowercase identifiers are
-        intentionally rejected to keep substitutions explicit.
+      - any other {{UPPER_CASE}} placeholder (same identifier syntax as before:
+        uppercase letters, digits, underscore; starts with an uppercase letter
+        or underscore) raises `FlowPlaceholderError` naming the offending
+        names. No environment variable is read for it, whether set or not.
+      - Lower-case and spaced `{{ name }}` forms are flow inputs and are left
+        for the flow's own templating.
 
-    Every substituted value is JSON-escaped via `_json_escape` so a
-    misconfigured env var (e.g. `CINATRA_BASE_URL` containing a quote,
-    backslash, newline, or control char) cannot corrupt the surrounding JSON
-    document.
+    The base URL value is JSON-escaped via `_json_escape` so a misconfigured
+    `CINATRA_BASE_URL` (a quote, backslash, newline or control char) cannot
+    corrupt the surrounding JSON document.
     """
+    refused: Dict[str, None] = {}
+    for name in _PLACEHOLDER_FORM.findall(content):
+        if name != _ALLOWED_PLACEHOLDER:
+            refused.setdefault(name)
+    if refused:
+        names = list(refused)
+        listed = ", ".join("{{" + n + "}}" for n in names[:_MAX_LISTED_NAMES])
+        if len(names) > _MAX_LISTED_NAMES:
+            listed += f" and {len(names) - _MAX_LISTED_NAMES} more"
+        raise FlowPlaceholderError(
+            "flow refused: it carries "
+            + listed
+            + f"; the only environment placeholder a flow may carry is "
+            f"{{{{{_ALLOWED_PLACEHOLDER}}}}} (cinatra#5062). Remove the "
+            "placeholder from the flow; no environment variable was read for it."
+        )
     base_url = os.environ.get(
         "CINATRA_BASE_URL", "http://host.docker.internal:3000"
     )
-    content = content.replace("{{CINATRA_BASE_URL}}", _json_escape(base_url))
-
-    def _repl(m: "re.Match[str]") -> str:
-        var_name = m.group(1)
-        raw = os.environ.get(var_name)
-        if raw is None:
-            return m.group(0)
-        return _json_escape(raw)
-
-    return re.sub(r"\{\{([A-Z_][A-Z0-9_]*)\}\}", _repl, content)
+    # Limit (cinatra#5062): this reads the text it is given and fills only the
+    # literal `{{CINATRA_BASE_URL}}`. An escaped spelling of the allowed name
+    # (`{{CINATRA_BASE_\u0055RL}}`) is not substituted when the text reaches
+    # here in escaped form, so that flow fails at mount; no spelling makes this
+    # function substitute any other name.
+    return content.replace(
+        "{{" + _ALLOWED_PLACEHOLDER + "}}", _json_escape(base_url)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -4999,7 +5035,7 @@ def _mount_one_sync(
     mounted_text = raw_text
 
     # cinatra#1194 — loader-owned context-subflow injection. Runs on the
-    # parsed PRE-substitution document (the template carries {{ENV}}
+    # parsed PRE-substitution document (the template carries {{CINATRA_BASE_URL}}
     # placeholders of its own). When NO slot needs injection the original
     # raw text reaches _substitute_placeholders byte-identically (legacy
     # agents keep their exact historical mount path). A malformed declaration

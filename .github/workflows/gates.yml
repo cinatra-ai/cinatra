@@ -96,6 +96,9 @@ jobs:
               # ledger and the files it reads outside the paths above
               - 'scripts/ci/core-extension-border-baseline.json'
               - 'config/skill-packaging-legacy-exceptions.json'
+              # stage 5 reads every root JSON file, stage 6 every JSON file under config/
+              - '*.json'
+              - 'config/**/*.json'
               - 'scripts/ci/core-extension-border-gate.mjs'
               - 'cinatra-required-extensions.lock.json'
               - 'cinatra-dev-extensions.lock.json'

@@ -1,0 +1,4 @@
+{
+  "note": "Extension setup page files gate (cinatra#4532): per pinned package of a kind other than connector, the setup or settings page files it ships at the paths the manifest generator looks for, with the reason they are held, a list that may only shrink. Shrink it with `node scripts/audit/extension-setup-page-files-gate.mjs --write-baseline` once the file leaves the package.",
+  "items": {}
+}

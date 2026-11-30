@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, copyFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -395,10 +395,195 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
       "cinatra/oas.json": JSON.stringify({ ok: true }),
       "agent.json": JSON.stringify({ formatVersion: 1 }),
     });
+    // The title is kept from main, but the root agent.json is no longer a
+    // "materialized" file: since #4920 nothing writes or reads it. Here it is not
+    // even published ("files" names only src and cinatra), and beside a published
+    // cinatra/oas.json it is not a definition, so no finding names it.
     const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
-    expect(result.conform).toBe(false);
-    expect(result.blocking.some((f) => f.rule === "manifest.agent-json-format-version")).toBe(true);
+    const all = [...result.blocking, ...result.known, ...result.advisory];
+    expect(all.filter((f) => f.file === "agent.json" || /^manifest\.agent-/.test(f.rule))).toEqual([]);
     rmSync(pkgDir, { recursive: true, force: true });
+  });
+
+  // cinatra#4920: an agent package has one definition file, cinatra/oas.json, or
+  // it is a config-only assistant (cinatra/config.json with an `assistant` block).
+  const agentFixture = (files, pkgFiles = ["cinatra"]) =>
+    writeFixture({
+      "package.json": JSON.stringify({
+        name: "@example-org/fixture-agent",
+        version: "0.0.1",
+        license: "Apache-2.0",
+        files: pkgFiles,
+        cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] },
+      }),
+      "README.md": "# Fixture Agent\n",
+      ...files,
+    });
+  const VALID_ASSISTANT_CONFIG = {
+    formatVersion: 1,
+    assistant: {
+      abiVersion: 1,
+      displayName: "Fixture",
+      preferredTag: "fixture",
+      persona: "You are a fixture assistant.",
+      skillBundle: ["chat-assistant-core"],
+      launch: { kind: "local" },
+      delivery: { kind: "host-runtime" },
+    },
+  };
+  const gateOver = (pkgDir) => {
+    const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+    rmSync(pkgDir, { recursive: true, force: true });
+    return result;
+  };
+  const agentFindings = (result) =>
+    [...result.blocking, ...result.known, ...result.advisory].filter((f) => /^manifest\.agent-/.test(f.rule));
+
+  it("checks cinatra/oas.json even when a root agent.json stands beside it (#4920)", () => {
+    const result = gateOver(
+      agentFixture({ "cinatra/oas.json": "{ not json", "agent.json": JSON.stringify({ formatVersion: 2 }) }),
+    );
+    expect(result.conform).toBe(false);
+    expect(agentFindings(result).map((f) => f.rule)).toEqual(["manifest.agent-oas-invalid-json"]);
+  });
+
+  it("fails a package that holds only an old-layout definition file and names the file to move (#4920)", () => {
+    // The old file is published: cinatra/ ships, and "files" names the root agent.json.
+    for (const old of ["cinatra/agent.json", "agent.json"]) {
+      const result = gateOver(agentFixture({ [old]: JSON.stringify({ formatVersion: 2 }) }, ["cinatra", "agent.json"]));
+      expect(result.conform).toBe(false);
+      expect(agentFindings(result)).toEqual([
+        {
+          rule: "manifest.agent-missing-oas",
+          file: "cinatra/oas.json",
+          detail: `move ${old} to cinatra/oas.json: the product reads only cinatra/oas.json and does not load ${old}.`,
+        },
+      ]);
+    }
+  });
+
+  it("passes a valid config-only assistant that publishes cinatra/config.json, fully clean (#4920)", () => {
+    const result = gateOver(agentFixture({ "cinatra/config.json": JSON.stringify(VALID_ASSISTANT_CONFIG) }));
+    expect({ blocking: result.blocking, known: result.known, advisory: result.advisory, conform: result.conform }).toEqual({
+      blocking: [],
+      known: [],
+      advisory: [],
+      conform: true,
+    });
+  });
+
+  it("fails an assistant block the product's schema rejects (#4920)", () => {
+    const result = gateOver(agentFixture({ "cinatra/config.json": JSON.stringify({ formatVersion: 1, assistant: {} }) }));
+    expect(result.conform).toBe(false);
+    const found = agentFindings(result);
+    expect(found.map((f) => f.rule)).toEqual(["manifest.agent-assistant-config-invalid"]);
+    expect(found[0].detail).toContain("assistant.abiVersion");
+  });
+
+  it("fails a config-only assistant whose files allow list omits cinatra (#4920)", () => {
+    const result = gateOver(
+      agentFixture({ "cinatra/config.json": JSON.stringify(VALID_ASSISTANT_CONFIG) }, ["README.md"]),
+    );
+    expect(result.conform).toBe(false);
+    expect(agentFindings(result).map((f) => f.rule)).toEqual(["manifest.agent-assistant-config-unpublished"]);
+  });
+
+  it("fails an agent package whose cinatra/config.json does not parse and has no cinatra/oas.json (#4920)", () => {
+    const result = gateOver(agentFixture({ "cinatra/config.json": "{ not json" }));
+    expect(result.conform).toBe(false);
+    const found = agentFindings(result);
+    expect(found.map((f) => f.rule)).toEqual(["manifest.agent-assistant-config-invalid"]);
+    expect(found[0].detail).toContain("not valid JSON");
+  });
+
+  const ACCESS = { scope: { default: "user" } };
+
+  it("fails an assistant config that also holds an access block, naming the exclusion (#4920)", () => {
+    const result = gateOver(agentFixture({ "cinatra/config.json": JSON.stringify({ ...VALID_ASSISTANT_CONFIG, access: ACCESS }) }));
+    expect(result.conform).toBe(false);
+    const found = agentFindings(result);
+    expect(found.map((f) => f.rule)).toEqual(["manifest.agent-assistant-executor-exclusive"]);
+    expect(found[0].detail).toContain("both an assistant block and an access block");
+  });
+
+  it("keeps an assistant config clean when its access block is null or absent (#4920)", () => {
+    for (const config of [{ ...VALID_ASSISTANT_CONFIG, access: null }, VALID_ASSISTANT_CONFIG]) {
+      const result = gateOver(agentFixture({ "cinatra/config.json": JSON.stringify(config) }));
+      expect({ blocking: result.blocking, known: result.known, advisory: result.advisory }).toEqual({
+        blocking: [],
+        known: [],
+        advisory: [],
+      });
+    }
+  });
+
+  it("checks the assistant declaration of an agent that also ships cinatra/oas.json (#4920)", () => {
+    const withOas = (config) =>
+      agentFindings(gateOver(agentFixture({ "cinatra/oas.json": JSON.stringify({ ok: true }), "cinatra/config.json": config })));
+    expect(withOas(JSON.stringify({ formatVersion: 1, assistant: {} })).map((f) => f.rule)).toEqual([
+      "manifest.agent-assistant-config-invalid",
+    ]);
+    expect(withOas("{ not json").map((f) => f.rule)).toEqual(["manifest.agent-assistant-config-invalid"]);
+    expect(withOas(JSON.stringify({ ...VALID_ASSISTANT_CONFIG, access: ACCESS })).map((f) => f.rule)).toEqual([
+      "manifest.agent-assistant-executor-exclusive",
+    ]);
+    expect(withOas(JSON.stringify(VALID_ASSISTANT_CONFIG))).toEqual([]);
+    expect(withOas(JSON.stringify({ formatVersion: 1, access: ACCESS }))).toEqual([]);
+  });
+
+  // The check judges the PUBLISHED files (npm's packlist), as the product installs them.
+  const cleanOf = (result) => ({ blocking: result.blocking, known: result.known, advisory: result.advisory, conform: result.conform });
+  const CLEAN = { blocking: [], known: [], advisory: [], conform: true };
+
+  it("passes a valid assistant beside a root agent.json that is not published (#4920)", () => {
+    const result = gateOver(
+      agentFixture({ "cinatra/config.json": JSON.stringify(VALID_ASSISTANT_CONFIG), "agent.json": JSON.stringify({ formatVersion: 2 }) }),
+    );
+    expect(cleanOf(result)).toEqual(CLEAN);
+  });
+
+  it("fails a valid cinatra/oas.json that is not published (#4920)", () => {
+    const result = gateOver(agentFixture({ "cinatra/oas.json": JSON.stringify({ ok: true }) }, ["src"]));
+    expect(result.conform).toBe(false);
+    expect(agentFindings(result).map((f) => f.rule)).toEqual(["manifest.agent-oas-unpublished"]);
+    expect(agentFindings(result)[0].detail).toContain("cinatra/oas.json exists but is not published");
+  });
+
+  it("fails a published old-layout file without a published cinatra/oas.json (#4920)", () => {
+    const result = gateOver(agentFixture({ "cinatra/agent.json": JSON.stringify({ formatVersion: 2 }) }));
+    expect(agentFindings(result).map((f) => f.detail)).toEqual([
+      "move cinatra/agent.json to cinatra/oas.json: the product reads only cinatra/oas.json and does not load cinatra/agent.json.",
+    ]);
+  });
+
+  it("ignores an unpublished old-layout file beside a published cinatra/oas.json (#4920)", () => {
+    const result = gateOver(
+      agentFixture({ "cinatra/oas.json": JSON.stringify({ ok: true }), "agent.json": JSON.stringify({ formatVersion: 2 }) }),
+    );
+    expect(cleanOf(result)).toEqual(CLEAN);
+  });
+
+  it("passes a published, valid cinatra/oas.json (#4920)", () => {
+    expect(cleanOf(gateOver(agentFixture({ "cinatra/oas.json": JSON.stringify({ ok: true }) })))).toEqual(CLEAN);
+  });
+
+  it("does not read an unpublished cinatra/config.json that does not parse beside a published cinatra/oas.json (#4920)", () => {
+    const result = gateOver(
+      agentFixture({ "cinatra/oas.json": JSON.stringify({ ok: true }), "cinatra/config.json": "{ not json" }, ["cinatra/oas.json"]),
+    );
+    expect(cleanOf(result)).toEqual(CLEAN);
+  });
+
+  it("reports only the unpublished finding for an unpublished, invalid assistant block (#4920)", () => {
+    const result = gateOver(agentFixture({ "cinatra/config.json": JSON.stringify({ formatVersion: 1, assistant: {} }) }, ["README.md"]));
+    expect(result.conform).toBe(false);
+    expect(agentFindings(result).map((f) => f.rule)).toEqual(["manifest.agent-assistant-config-unpublished"]);
+  });
+
+  it("fails a published cinatra/config.json that does not parse, also beside a published cinatra/oas.json (#4920)", () => {
+    const result = gateOver(agentFixture({ "cinatra/oas.json": JSON.stringify({ ok: true }), "cinatra/config.json": "{ not json" }));
+    expect(result.conform).toBe(false);
+    expect(agentFindings(result).map((f) => f.rule)).toEqual(["manifest.agent-assistant-config-invalid"]);
   });
 });
 
@@ -504,21 +689,19 @@ describe("conformance-gate — cinatra.artifact.ui (fail-closed at publish)", ()
     rmSync(pkgDir, { recursive: true, force: true });
   });
 
-  it("flags a hand-written sdkAbiRange that is not the generated value", () => {
+  it("accepts a hand-written sdkAbiRange that admits the present SDK ABI (^2) — the gate no longer pins the exact generated string", () => {
     const ui = { ...validUiBlock(), sdkAbiRange: "^2" };
     const pkgDir = writeFixture(artifactUiFixture({ ui }));
     const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
-    expect(result.conform).toBe(false);
-    expect(result.blocking.some((f) => f.rule === "manifest.artifact-ui-sdk-abi-range")).toBe(true);
+    expect(result.blocking.some((f) => f.rule === "manifest.artifact-ui-sdk-abi-range")).toBe(false);
     rmSync(pkgDir, { recursive: true, force: true });
   });
 
-  it("flags a host-SATISFIABLE but non-canonical range at the gate (publish pins the exact generated value; the host tolerates it)", () => {
+  it("accepts a host-satisfiable, non-canonical range (^2.0.0) — the host only checks that the range admits the ABI", () => {
     const ui = { ...validUiBlock(), sdkAbiRange: "^2.0.0" };
     const pkgDir = writeFixture(artifactUiFixture({ ui }));
     const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
-    expect(result.conform).toBe(false);
-    expect(result.blocking.some((f) => f.rule === "manifest.artifact-ui-sdk-abi-range")).toBe(true);
+    expect(result.blocking.some((f) => f.rule === "manifest.artifact-ui-sdk-abi-range")).toBe(false);
     rmSync(pkgDir, { recursive: true, force: true });
   });
 
@@ -1853,6 +2036,52 @@ function sdkRootFrom(transform = (files) => files, workflowText = REUSABLE_WORKF
 const HOST_MODULE = clientBundle.HOST_DESIGN_PRIMITIVES_MODULE;
 const importOf = (spec) => `import { Button } from "${spec}";\nexport const B = Button;\n`;
 
+describe("cinatra#4920 — the checker loads from the reusable workflow's sparse checkout", () => {
+  it("every relative import reachable from conformance-gate.mjs is in the sparse-checkout list", () => {
+    const listed = new Set(sparseCheckoutList(REUSABLE_WORKFLOW_TEXT));
+    const seen = new Set();
+    const missing = [];
+    const walk = (rel) => {
+      if (seen.has(rel)) return;
+      seen.add(rel);
+      if (!listed.has(rel)) missing.push(rel);
+      const text = readFileSync(join(REPO_ROOT, rel), "utf8");
+      for (const m of text.matchAll(/^(?:import|export)\s[^;]*?from\s+"(\.{1,2}\/[^"]+)"|^import\s+"(\.{1,2}\/[^"]+)"/gm)) {
+        walk(join(dirname(rel), m[1] ?? m[2]));
+      }
+    };
+    walk("scripts/extensions/conformance-gate.mjs");
+    expect(seen.has("scripts/audit/connector-access-config-gate.mjs")).toBe(true);
+    expect(missing).toEqual([]);
+  });
+
+  it("runs from a directory that holds only the sparse-checkout files", () => {
+    // realpath: the script runs main() only when argv[1] equals its own resolved URL.
+    const sdkRoot = realpathSync(sdkRootFrom());
+    const pkgDir = writeFixture({
+      "package.json": JSON.stringify({
+        name: "@example-org/fixture-assistant",
+        version: "0.0.1",
+        license: "Apache-2.0",
+        files: ["cinatra"],
+        cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] },
+      }),
+      "README.md": "# Fixture Assistant\n",
+      "cinatra/config.json": JSON.stringify({ formatVersion: 1, assistant: {} }),
+    });
+    const run = spawnSync(
+      process.execPath,
+      [join(sdkRoot, "scripts", "extensions", "conformance-gate.mjs"), "--package", pkgDir, "--sdk-root", sdkRoot, "--json"],
+      { encoding: "utf8", cwd: sdkRoot },
+    );
+    rmSync(sdkRoot, { recursive: true, force: true });
+    rmSync(pkgDir, { recursive: true, force: true });
+    expect(run.stderr).not.toMatch(/ERR_MODULE_NOT_FOUND|Cannot find module/);
+    expect(run.status).toBe(1);
+    expect(JSON.parse(run.stdout).blocking.map((f) => f.rule)).toContain("manifest.agent-assistant-config-invalid");
+  });
+});
+
 describe("cinatra#3867 — the import rule admits exactly the host-served primitives module", () => {
   it("derives the module from the SDK's own declaration, from the reusable workflow's files alone", () => {
     const listed = sparseCheckoutList(REUSABLE_WORKFLOW_TEXT);
@@ -1930,6 +2159,59 @@ describe("cinatra#3867 — the import rule admits exactly the host-served primit
     expect(hit.map((f) => f.file)).toEqual(["src/setup-page.tsx"]);
     expect(hit[0].detail).toContain(`"${spec}"`);
     rmSync(pkgDir, { recursive: true, force: true });
+  });
+});
+
+describe("cinatra#3828 — the import rule admits exactly the host-served dashboard composition module", () => {
+  const DASHBOARD_MODULE = clientBundle.HOST_DASHBOARD_COMPOSITION_MODULE;
+  const viewImport = (spec) => `import { ReadOnlyComposedDashboard } from "${spec}";\nexport const V = ReadOnlyComposedDashboard;\n`;
+
+  it("derives the module from the SDK's declaration, from the reusable workflow's files alone", () => {
+    const sdkRoot = sdkRootFrom();
+    const rules = loadLiveRules(sdkRoot);
+    rmSync(sdkRoot, { recursive: true, force: true });
+    expect(typeof DASHBOARD_MODULE).toBe("string");
+    expect(rules.hostDashboardCompositionModule).toBe(DASHBOARD_MODULE);
+  });
+
+  it("an artifact that imports the exact specifier passes the import rule (workflow files alone)", () => {
+    const sdkRoot = sdkRootFrom();
+    const pkgDir = writeFixture({ ...cleanConnectorFiles(), "src/detail.tsx": viewImport(DASHBOARD_MODULE) });
+    const result = runConformanceGate({ packageDir: pkgDir, sdkRoot });
+    rmSync(sdkRoot, { recursive: true, force: true });
+    rmSync(pkgDir, { recursive: true, force: true });
+    expect(result.infra).toBe(false);
+    expect(result.blocking.filter((f) => f.rule.startsWith("imports."))).toEqual([]);
+  });
+
+  it("answers infra, never a silent pass, when the SDK declares no dashboard composition module", () => {
+    let removed = false;
+    const sdkRoot = sdkRootFrom((files) => {
+      const key = "packages/sdk-extensions/src/artifact-client-bundle.ts";
+      const without = files[key].replace(/export const HOST_DASHBOARD_COMPOSITION_MODULE\b[^;]*;/, "");
+      removed = without !== files[key];
+      return { ...files, [key]: without };
+    });
+    const pkgDir = writeFixture(cleanConnectorFiles());
+    const result = runConformanceGate({ packageDir: pkgDir, sdkRoot });
+    rmSync(sdkRoot, { recursive: true, force: true });
+    rmSync(pkgDir, { recursive: true, force: true });
+    expect(removed).toBe(true);
+    expect(result.infra).toBe(true);
+    expect(result.message).toContain("HOST_DASHBOARD_COMPOSITION_MODULE");
+  });
+
+  it.each([
+    ["the base package of the module", DASHBOARD_MODULE.split("/").slice(0, 2).join("/")],
+    ["another subpath of that package", `${DASHBOARD_MODULE.split("/").slice(0, 2).join("/")}/internal`],
+    ["a subpath below the module", `${DASHBOARD_MODULE}/extra`],
+    ["a name that begins with the module", `${DASHBOARD_MODULE}-extra`],
+  ])("%s still fails imports.non-sdk-first-party", (_label, spec) => {
+    const pkgDir = writeFixture({ ...cleanConnectorFiles(), "src/detail.tsx": viewImport(spec) });
+    const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+    rmSync(pkgDir, { recursive: true, force: true });
+    const hit = result.blocking.filter((f) => f.rule === "imports.non-sdk-first-party");
+    expect(hit.map((f) => f.file)).toEqual(["src/detail.tsx"]);
   });
 });
 
@@ -2126,5 +2408,143 @@ describe("cinatra#3867 — the floor of the known older findings of connectors",
     expect(result.known).toEqual([]);
     expect(result.notes ?? []).toEqual([]);
     rmSync(pkgDir, { recursive: true, force: true });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// cinatra#5131 — cinatra.artifact.ui.sdkAbiRange: the gate asks whether the
+// declared range ADMITS the present SDK ABI (same semantics as the host), not
+// whether it equals one generated string.
+// ---------------------------------------------------------------------------
+
+// Parity table. `isSdkAbiRangeAdmitted` mirrors the HOST function
+// `isSdkAbiRangeSatisfied` (+ its helper `rangeBounds`) in
+// packages/sdk-extensions/src/register.ts. The expected values below were
+// derived by reading that function: a change there needs the same change in
+// the rules library and a row here.
+const HOST_RANGE_PARITY = [
+  // [hostAbi, range, expected]
+  ["2.6.0", "^2.5.0", true],
+  ["2.6.0", "^2.6.0", true],
+  ["2.6.0", "^2", true],
+  ["2.6.0", "^2.x", true],
+  ["2.6.0", "^2.*", true],
+  ["2.6.0", "^2.5.x", true],
+  ["2.6.0", "^2.7.0", false],
+  ["2.6.0", "^3.0.0", false],
+  ["2.6.0", "^1.9.0", false],
+  ["2.0.0", "^2.5.0", false],
+  ["2.6.0", "~2.6.0", true],
+  ["2.6.0", "~2.6", true],
+  ["2.6.0", "~2", true],
+  ["2.6.0", "~2.5.0", false],
+  ["2.6.0", ">=2.6.0", true],
+  ["2.6.0", ">=2.5", true],
+  ["2.6.0", ">=1", true],
+  ["2.6.0", ">=2.7.0", false],
+  ["2.6.0", "2.6.0", true],
+  ["2.6.0", "2.6.1", false],
+  ["2.6.0", "2.6", true],
+  ["2.6.0", "2.6.x", true],
+  ["2.6.0", "2.5", false],
+  ["2.6.0", "2.x", true],
+  ["2.6.0", "2", true],
+  ["2.6.0", "3", false],
+  ["2.6.0", "=2.6.0", true],
+  ["2.6.0", "^ 2.5.0", true],
+  ["2.6.0", "  ^2.5.0  ", true],
+  // major 0 is rejected by the host (different caret semantics)
+  ["2.6.0", "^0.5.0", false],
+  ["2.6.0", "0.6.0", false],
+  // forms the host does NOT accept
+  ["2.6.0", "not-a-range", false],
+  ["2.6.0", ">2.5.0", false],
+  ["2.6.0", "<3", false],
+  ["2.6.0", "<=2.6.0", false],
+  ["2.6.0", "^2.5.0 || ^3", false],
+  ["2.6.0", "^2.5.0 <3", false],
+  ["2.6.0", "2.5.0 - 2.7.0", false],
+  ["2.6.0", "^2.5.0-beta.1", false],
+  ["2.6.0", "v2.5.0", false],
+  ["2.6.0", "^2.5.0.1", false],
+  ["2.6.0", "latest", false],
+  // unpinned forms the host treats as compatible
+  ["2.6.0", "", true],
+  ["2.6.0", "*", true],
+  ["2.6.0", null, true],
+  ["2.6.0", undefined, true],
+  // a host ABI that does not parse fails closed
+  ["garbage", "^2", false],
+  ["garbage", "*", true],
+];
+
+describe("conformance-rules — isSdkAbiRangeAdmitted mirrors the host isSdkAbiRangeSatisfied (cinatra#5131)", () => {
+  it("returns the host function's verdict for every row of the parity table", () => {
+    const fn = conformanceRules.isSdkAbiRangeAdmitted;
+    expect(typeof fn).toBe("function");
+    const actual = HOST_RANGE_PARITY.map(([abi, range]) => fn(abi, range));
+    const expected = HOST_RANGE_PARITY.map(([, , want]) => want);
+    expect(actual).toEqual(expected);
+  });
+});
+
+// A copy of the live SDK sources the rules derive from, with the SDK ABI
+// version moved to `abi` — so the gate runs against an ABI other than the
+// present one without touching the repository.
+function sdkRootAtAbi(abi) {
+  const root = mkdtempSync(join(tmpdir(), "conformance-sdk-root-"));
+  const rels = [
+    "packages/sdk-extensions/src/host-context.ts",
+    "packages/sdk-extensions/src/artifact-contract.ts",
+    "packages/sdk-extensions/src/chat-views-contract.ts",
+    "packages/sdk-extensions/src/llm-provider-contract.ts",
+    "packages/sdk-extensions/src/access-config.ts",
+    "packages/sdk-extensions/src/artifact-client-bundle.ts",
+    "packages/sdk-ui/package.json",
+  ];
+  for (const rel of rels) {
+    mkdirSync(dirname(join(root, rel)), { recursive: true });
+    copyFileSync(join(REPO_ROOT, rel), join(root, rel));
+  }
+  const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "packages/sdk-extensions/package.json"), "utf8"));
+  pkg.cinatra.sdkAbiVersion = abi;
+  writeFileSync(join(root, "packages/sdk-extensions/package.json"), JSON.stringify(pkg, null, 2));
+  return root;
+}
+
+describe("conformance-gate — cinatra.artifact.ui.sdkAbiRange must ADMIT the SDK ABI (cinatra#5131)", () => {
+  const ABI = "2.6.0";
+  const RULE = "manifest.artifact-ui-sdk-abi-range";
+  const cases = [
+    ["^2.5.0", true],
+    ["^2.6.0", true],
+    ["^2", true],
+    ["^2.7.0", false],
+    ["^3.0.0", false],
+    ["^1.9.0", false],
+    ["not-a-range", false],
+    [undefined, false],
+    ["", false],
+  ];
+  it("with SDK ABI 2.6.0, passes exactly the ranges that admit it and names the ABI in the finding", () => {
+    const sdkRoot = sdkRootAtAbi(ABI);
+    const actual = [];
+    for (const [range] of cases) {
+      const ui = { ...validUiBlock() };
+      if (range === undefined) delete ui.sdkAbiRange;
+      else ui.sdkAbiRange = range;
+      const pkgDir = writeFixture(artifactUiFixture({ ui }));
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot });
+      expect(result.infra).toBe(false);
+      const found = result.blocking.filter((f) => f.rule === RULE);
+      actual.push({
+        range,
+        findings: found.length,
+        namesAbi: found.every((f) => f.detail.includes(`does not admit the SDK ABI ${ABI}`)),
+      });
+      rmSync(pkgDir, { recursive: true, force: true });
+    }
+    rmSync(sdkRoot, { recursive: true, force: true });
+    expect(actual).toEqual(cases.map(([range, ok]) => ({ range, findings: ok ? 0 : 1, namesAbi: true })));
   });
 });

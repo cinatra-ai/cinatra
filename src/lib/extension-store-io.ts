@@ -33,9 +33,41 @@ import {
   storeSlugSegments,
   type ExtensionStoreKind,
 } from "@/lib/extension-package-store-core";
+import {
+  consumesDeclarationOfManifestText,
+  type ConsumesDeclaration,
+} from "@/lib/extension-declared-consumes";
 
-/** A discovered V2 store record: the sdk record + the path-derived kind. */
-export type PackageStoreRecordV2 = PackageStoreRecord & { kind: ExtensionStoreKind };
+/** A discovered V2 store record: the sdk record + the path-derived kind, and
+ *  (cinatra#4894) the manifest's raw `cinatra.consumes` declaration, which the
+ *  loader hands to the host context so `ctx.mcp.callPrimitive` can refuse an
+ *  undeclared primitive. A record without it has every call refused. */
+export type PackageStoreRecordV2 = PackageStoreRecord & {
+  kind: ExtensionStoreKind;
+  consumesDeclaration?: ConsumesDeclaration;
+  /** cinatra#5115: the manifest's RAW `cinatra.llmProvider` block (unparsed),
+   *  present only when the manifest declares one. The loader hands it to the
+   *  host context, which records the declaration of the activated connector. */
+  llmProviderDeclaration?: unknown;
+};
+
+/** cinatra#5115: the RAW `cinatra.llmProvider` block of one manifest's text,
+ *  carried unparsed, or `undefined` when the text is not a JSON object with a
+ *  `cinatra` block that has the key. */
+export function llmProviderDeclarationOfManifestText(manifestText: string): unknown {
+  let pkg: unknown;
+  try {
+    pkg = JSON.parse(manifestText);
+  } catch {
+    return undefined;
+  }
+  if (pkg === null || typeof pkg !== "object" || Array.isArray(pkg)) return undefined;
+  const cin = (pkg as { cinatra?: unknown }).cinatra;
+  if (cin === null || typeof cin !== "object" || Array.isArray(cin)) return undefined;
+  return Object.prototype.hasOwnProperty.call(cin, "llmProvider")
+    ? (cin as { llmProvider?: unknown }).llmProvider
+    : undefined;
+}
 
 /** node:fs/promises-backed `PackageStoreFs` (shared by the V2 discovery callers). */
 export const realStoreFs: PackageStoreFs = {
@@ -142,7 +174,14 @@ async function collectSlugDirRecords(
       );
       continue;
     }
-    out.push({ ...rec, kind });
+    const consumesDeclaration = consumesDeclarationOfManifestText(manifestText);
+    const llmProviderDeclaration = llmProviderDeclarationOfManifestText(manifestText);
+    out.push({
+      ...rec,
+      kind,
+      ...(consumesDeclaration ? { consumesDeclaration } : {}),
+      ...(llmProviderDeclaration !== undefined ? { llmProviderDeclaration } : {}),
+    });
   }
 }
 

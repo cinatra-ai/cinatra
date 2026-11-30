@@ -40,7 +40,15 @@ import { HOST_PORT_TIER } from "@cinatra-ai/sdk-extensions";
 // namespaced-vs-legacy security guard) and splits it into per-port
 // (settings/secrets) reverse lookup maps the port factories below consume.
 import { validateEnvOverrides, splitEnvOverridesByPort } from "@cinatra-ai/sdk-extensions";
+// cinatra#5115: the tolerant reader of a connector's `cinatra.llmProvider` block,
+// and the process-wide store of the ACTIVATED declarations it feeds.
+import { parseLlmProvider } from "@cinatra-ai/sdk-extensions";
+import {
+  recordActivatedLlmProviderDeclaration,
+  clearActivatedLlmProviderDeclarationForPackage,
+} from "@cinatra-ai/agents/llm-provider-policy";
 import { getAppRuntimeMode } from "@/lib/runtime-mode";
+import { assertPrimitiveDeclared, type ConsumesDeclaration } from "@/lib/extension-declared-consumes";
 import { registerExtensionMcpTool } from "@/lib/extension-mcp-registry";
 import { deleteConnectorConfig, readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
 import { devFixtureProvenanceKey } from "@/lib/extension-fixture-provenance";
@@ -69,7 +77,10 @@ import {
 // access (a package compiled into the host is first-party regardless of whether
 // it activates via the static bundle OR the runtime package store — cinatra#161
 // republishes first-party connectors through the store).
-import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
+import {
+  STATIC_EXTENSION_MANIFEST,
+  GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS,
+} from "@/lib/generated/extensions.server";
 import {
   registerExtensionSetupSurface,
   registerExtensionSettingsSurface,
@@ -411,6 +422,22 @@ export type ExtensionRecordIdentityInput = {
    * ctx registers carries it beside its handler.
    */
   loadedIdentity?: LoadedExtensionIdentity | null;
+  /**
+   * cinatra#4894: the record's raw `cinatra.consumes` declaration, handed over
+   * by a loader that read the pack's own manifest (the runtime package store).
+   * `ctx.mcp.callPrimitive` refuses every primitive this declaration does not
+   * name. `null` = the loader could not read it (every call is refused); omit
+   * it for a compiled-in pack, whose declaration comes from the generated map.
+   */
+  consumesDeclaration?: ConsumesDeclaration | null;
+  /**
+   * cinatra#5115: the record's RAW `cinatra.llmProvider` block, handed over by a
+   * loader that read the pack's own manifest (the runtime package store). `null`
+   * = the loader read the manifest and it declares no block. Omit it for a
+   * compiled-in pack, whose block comes from the generated map
+   * `GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS`.
+   */
+  llmProviderDeclaration?: unknown;
 };
 
 function effectiveIdentity(identity: ExtensionRecordIdentityInput | undefined): {
@@ -699,9 +726,70 @@ function resolveProvidersEdgeBound(
   return providers;
 }
 
+/**
+ * cinatra#5115 — record the `cinatra.llmProvider` declaration of a connector that
+ * has just registered its LLM provider ADAPTER on the live port (never from a
+ * register probe or a non-default side-by-side version: those use their own
+ * `registerProvider`). The block is the one the loader handed over (store road)
+ * or, when none was handed over, the generated map's entry (compiled-in pack).
+ *
+ * Recorded only when the block parses AND names the provider the adapter itself
+ * serves (`impl.providerId`). A malformed block or a provider mismatch records
+ * nothing and logs one diagnostic; nothing here ever makes activation fail.
+ *
+ * The package's record always ends up as exactly what THIS registration yields:
+ * every path that records nothing CLEARS an earlier record. At boot the store
+ * version of a package replaces its bundled adapter without a teardown, so a
+ * store manifest without a (usable) block must not leave the bundled one behind.
+ */
+function recordLlmProviderDeclarationOnAdapterRegister(
+  packageName: string,
+  identity: ExtensionRecordIdentityInput | undefined,
+  impl: unknown,
+  logger: HostLoggerPort,
+): void {
+  try {
+    let raw: unknown;
+    if (identity?.llmProviderDeclaration !== undefined) {
+      raw = identity.llmProviderDeclaration;
+    } else if (Object.prototype.hasOwnProperty.call(GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS, packageName)) {
+      raw = GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS[packageName];
+    }
+    if (raw === undefined || raw === null) {
+      clearActivatedLlmProviderDeclarationForPackage(packageName);
+      return;
+    }
+    const parsed = parseLlmProvider(raw);
+    if (!parsed.ok) {
+      clearActivatedLlmProviderDeclarationForPackage(packageName);
+      logger.warn(`cinatra.llmProvider not recorded: ${parsed.diagnostic}`);
+      return;
+    }
+    const adapterProviderId =
+      typeof impl === "object" && impl !== null ? (impl as { providerId?: unknown }).providerId : undefined;
+    if (parsed.declaration.provider !== adapterProviderId) {
+      clearActivatedLlmProviderDeclarationForPackage(packageName);
+      logger.warn(
+        `cinatra.llmProvider not recorded: it declares provider "${parsed.declaration.provider}", ` +
+          `but the registered LLM provider adapter serves ${JSON.stringify(adapterProviderId ?? null)}`,
+      );
+      return;
+    }
+    recordActivatedLlmProviderDeclaration(packageName, parsed.declaration);
+  } catch (err) {
+    try {
+      clearActivatedLlmProviderDeclarationForPackage(packageName);
+    } catch {
+      // The clear is a Map delete; never let it make activation fail.
+    }
+    logger.warn(`cinatra.llmProvider not recorded: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 function makeCapabilities(
   packageName: string,
-  identity?: ExtensionRecordIdentityInput,
+  identity: ExtensionRecordIdentityInput | undefined,
+  logger: HostLoggerPort,
 ): ExtensionHostContext["capabilities"] {
   return {
     registerProvider: (capability, provider) => {
@@ -709,6 +797,9 @@ function makeCapabilities(
         denyReservedSystemCapabilityRegister(packageName, capability);
       }
       registerCapabilityProvider(capability, bindProviderIdentity(packageName, provider));
+      if (capability === LLM_PROVIDER_ADAPTER_CAPABILITY) {
+        recordLlmProviderDeclarationOnAdapterRegister(packageName, identity, provider?.impl, logger);
+      }
     },
     resolveProviders: (capability) => {
       if (isReservedSystemCapabilityDeniedFor(packageName, capability)) {
@@ -745,6 +836,9 @@ function makeCallPrimitive(
 ): ExtensionHostContext["mcp"]["callPrimitive"] {
   const ctxIdentity = { packageName, ...effectiveIdentity(identity) };
   return async (primitiveName, input) => {
+    // cinatra#4894: a pack may call only the host primitives it declares in
+    // `cinatra.consumes`. Checked on the run-time name, before anything runs.
+    await assertPrimitiveDeclared(packageName, primitiveName, identity?.consumesDeclaration);
     const [{ callHostPrimitive }, actor] = await Promise.all([
       import("@/lib/extension-self-mcp"),
       resolveExtensionActorContext(),
@@ -1330,7 +1424,7 @@ export function createExtensionHostContext(
     jobs: gated("jobs", () => makeJobs(packageName)),
     notifications: gated("notifications", () => makeNotifications(packageName)),
     ui: gated("ui", () => makeUi(packageName)),
-    capabilities: gated("capabilities", () => makeCapabilities(packageName, identity)),
+    capabilities: gated("capabilities", () => makeCapabilities(packageName, identity, logger)),
     telemetry: gated("telemetry", () => makeTelemetry(packageName, logger)),
   };
 }

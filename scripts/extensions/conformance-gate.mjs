@@ -42,13 +42,13 @@
 // (CONNECTOR_ARTIFACT_BORDER_FLOOR, CONNECTOR_KNOWN_FINDINGS_FLOOR): per
 // package, file and rule, reported as KNOWN, shrink-only.
 
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   loadLiveRules,
-  AGENT_JSON_FORMAT_VERSION,
+  isSdkAbiRangeAdmitted,
   CTX_NON_PORT_KEYS,
   NODE_FS_ALLOWLIST,
   PROCESS_ENV_ALLOWLIST,
@@ -56,8 +56,19 @@ import {
   INTERNAL_HOSTNAME_PATTERNS,
   CONNECTOR_ARTIFACT_BORDER_FLOOR,
   CONNECTOR_KNOWN_FINDINGS_FLOOR,
+  checkKindRoles,
+  checkAgentKindRoles,
 } from "./lib/conformance-rules.mjs";
 import { stripComments } from "../audit/lib/strip-comments.mjs";
+// The assistant validator the dedicated assistant check and ci-validate-agents use
+// (a mirror of the product's assistant schema). The reusable workflow's sparse
+// checkout fetches this file, so the import resolves in an extension repository.
+import {
+  ASSISTANT_EXECUTOR_EXCLUSION_MESSAGE,
+  hasAssistantBlock,
+  hasConnectorExecutorBlock,
+  validateAssistantConfig,
+} from "../audit/connector-access-config-gate.mjs";
 
 export const CONFORMANCE_GATE_VERSION = "0.1.0";
 
@@ -234,13 +245,17 @@ function checkImports(pkgDir, pkg, rules, relFiles) {
         // SDK declares, EXACTLY — the host serves it (host-shared-primitives-
         // contract.md); a subpath of it is no such module and is refused below.
         if (spec === rules.hostDesignPrimitivesModule) continue;
+        // The host-served read-only dashboard composition (cinatra#3092,
+        // cinatra#3828): the SDK's specifier EXACTLY, as the inventory admits
+        // it; its base package and every other subpath are refused below.
+        if (spec === rules.hostDashboardCompositionModule) continue;
         // Any other @cinatra-ai/* package: cross-extension or undeclared
         // first-party coupling — the two public SDK entrypoints are the
         // ONLY first-party code dependency an extension may have.
         findings.push({
           rule: "imports.non-sdk-first-party",
           file: rel,
-          detail: `imports "${spec}" — the only first-party package(s) an extension may depend on are @cinatra-ai/sdk-extensions and @cinatra-ai/sdk-ui (and the host-served module "${rules.hostDesignPrimitivesModule}", exactly).`,
+          detail: `imports "${spec}" — the only first-party package(s) an extension may depend on are @cinatra-ai/sdk-extensions and @cinatra-ai/sdk-ui (and the host-served modules "${rules.hostDesignPrimitivesModule}" and "${rules.hostDashboardCompositionModule}", exactly).`,
         });
         continue;
       }
@@ -325,7 +340,7 @@ function checkManifest(pkgDir, pkg, rules) {
       });
     }
   } else if (kind === "agent") {
-    findings.push(...checkAgentManifest(pkgDir));
+    findings.push(...checkAgentManifest(pkgDir, pkg));
   }
   // kind === "workflow" | "skill": metadata-only, no rule (#979 addendum).
 
@@ -569,11 +584,20 @@ function checkArtifactUi(pkgDir, pkg, rules) {
       detail: `cinatra.artifact.ui.abiVersion must be exactly ${rules.artifactUiAbiVersion} (got ${JSON.stringify(ui.abiVersion)}).`,
     });
   }
-  if (ui.sdkAbiRange !== rules.artifactUiSdkAbiRange) {
+  // cinatra#5131: the host only checks that the declared range ADMITS the
+  // present SDK ABI (`isSdkAbiRangeSatisfied`), so a minor step of the ABI must
+  // not turn every package into a finding. Same semantics as the host; a
+  // missing / empty / non-string value is a finding too (schema: min(1)).
+  const declaredRange = ui.sdkAbiRange;
+  if (
+    typeof declaredRange !== "string" ||
+    declaredRange.trim() === "" ||
+    !isSdkAbiRangeAdmitted(rules.sdkAbiVersion, declaredRange)
+  ) {
     findings.push({
       rule: "manifest.artifact-ui-sdk-abi-range",
       file,
-      detail: `cinatra.artifact.ui.sdkAbiRange must be the GENERATED value "${rules.artifactUiSdkAbiRange}" (computed from the canonical SDK ABI — never hand-written); got ${JSON.stringify(ui.sdkAbiRange)}.`,
+      detail: `cinatra.artifact.ui.sdkAbiRange ${JSON.stringify(declaredRange)} does not admit the SDK ABI ${rules.sdkAbiVersion} (a missing value, a range form the host does not accept, or a range that excludes this ABI; for example "${rules.artifactUiSdkAbiRange}").`,
     });
   }
   const renderers = ui.renderers;
@@ -1488,61 +1512,161 @@ function checkWebhooksDeclaration(pkg) {
   return findings;
 }
 
-function checkAgentManifest(pkgDir) {
-  const findings = [];
-  const materializedAgentJson = join(pkgDir, "agent.json");
-  if (existsSync(materializedAgentJson)) {
-    // Materialized mode (core CI over extensions/cinatra-ai/<slug>): the
-    // build pipeline has written the root agent.json payload — assert its
-    // format version.
+// The definition of an agent extension is cinatra/oas.json, the only file the
+// product reads (#4920). The check judges the PUBLISHED files, because that is
+// what the product installs: npm's own packlist (`npm pack --dry-run`), or, only
+// when the dry run cannot run, the `files` heuristic the logo check uses
+// (isInScope: without a `files` list it counts src/ and cinatra/ only, so a root
+// agent.json then counts as not published). The dry-run failure itself is
+// reported once, by checkPacklist.
+//   - A published cinatra/oas.json must parse (the materializer refuses a
+//     tarball without it: packages/agents/src/materialize-agent-package.ts; the
+//     install compiles it). One in the checkout that is not published is
+//     reported as such unless the package is a valid published assistant.
+//   - A published old cinatra/agent.json or root agent.json without a published
+//     cinatra/oas.json fails with the file to move. An old file that is not
+//     published is ignored: the product never sees it.
+//   - The other agent form is a config-only assistant: cinatra/config.json with
+//     an `assistant` block. The product reads the PUBLISHED cinatra/config.json
+//     of every agent package (src/lib/assistant-declaration-host.ts,
+//     packages/sdk-extensions/src/assistant-declaration.ts), and so does this
+//     check: a published config that cannot be read or parsed is refused (own
+//     lines); an assistant block (hasAssistantBlock) gets the product's file and
+//     block schema (validateAssistantConfig); an assistant block beside a
+//     non-null `access` block is refused (the assistant/executor exclusion,
+//     hasConnectorExecutorBlock). A config that is not published is not judged,
+//     with one exception: when it parses and declares an assistant block, it
+//     fails as unpublished, because its author meant an assistant the product
+//     would never see. An unpublished config that does not parse is ignored.
+// Not checked here: the platform-scope rule (an assistant installs only at
+// platform scope) is a property of the install request, not of the package; the
+// install gate (assertAssistantInstallConstraints) enforces it.
+const OLD_AGENT_DEFINITIONS = ["cinatra/agent.json", "agent.json"];
+
+// Whether `rel` ships in the published package: npm's packlist, or the `files`
+// heuristic when the dry run is unavailable (the same rule as checkDeclaredLogo).
+function publishedFiles(pkgDir, pkg) {
+  const { files: packed } = resolvePacklist(pkgDir);
+  return {
+    viaDryRun: packed !== null,
+    isPublished: (rel) =>
+      packed === null ? existsSync(join(pkgDir, rel)) && isInScope(rel, pkg.files) : packed.includes(rel),
+  };
+}
+
+const notPublishedHow = (viaDryRun) =>
+  viaDryRun ? " (per `npm pack --dry-run`)" : ' (per the "files" allowlist; `npm pack --dry-run` was unavailable)';
+
+function checkAgentManifest(pkgDir, pkg) {
+  const published = publishedFiles(pkgDir, pkg);
+  const config = checkAgentConfig(pkgDir, pkg, published);
+  const oasRel = "cinatra/oas.json";
+  if (published.isPublished(oasRel)) {
     try {
-      const parsed = JSON.parse(readFileSync(materializedAgentJson, "utf8"));
-      if (parsed.formatVersion !== AGENT_JSON_FORMAT_VERSION) {
-        findings.push({
-          rule: "manifest.agent-json-format-version",
-          file: "agent.json",
-          detail: `materialized root agent.json must declare formatVersion:${AGENT_JSON_FORMAT_VERSION} (got ${JSON.stringify(parsed.formatVersion)}).`,
-        });
-      }
+      JSON.parse(readFileSync(join(pkgDir, oasRel), "utf8"));
+      return config.findings;
     } catch (err) {
-      findings.push({
-        rule: "manifest.agent-json-invalid",
-        file: "agent.json",
-        detail: `not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
-      });
+      return [
+        {
+          rule: "manifest.agent-oas-invalid-json",
+          file: oasRel,
+          detail: `not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+        },
+        ...config.findings,
+      ];
     }
-    return findings;
   }
-  // Pre-materialization mode (a standalone agent-extension repo's own CI):
-  // there is no root agent.json yet — that's HOST build output, not authored
-  // source. The authored proxy is cinatra/oas.json; require it to exist and
-  // parse, and note the formatVersion:2 check is host-materialization-time
-  // only.
-  const oasPath = join(pkgDir, "cinatra", "oas.json");
-  if (!existsSync(oasPath)) {
-    findings.push({
+  const old = OLD_AGENT_DEFINITIONS.filter((rel) => published.isPublished(rel));
+  if (old.length > 0) {
+    return [
+      {
+        rule: "manifest.agent-missing-oas",
+        file: oasRel,
+        detail: `move ${old.join(" and ")} to cinatra/oas.json: the product reads only cinatra/oas.json and does not load ${old.join(" or ")}.`,
+      },
+      ...config.findings,
+    ];
+  }
+  // A config-only assistant (clean when valid and published), or a config that
+  // does not parse: its own findings.
+  if (config.assistant || config.findings.length > 0) return config.findings;
+  if (existsSync(join(pkgDir, oasRel))) {
+    return [
+      {
+        rule: "manifest.agent-oas-unpublished",
+        file: oasRel,
+        detail:
+          `cinatra/oas.json exists but is not published${notPublishedHow(published.viaDryRun)}; ` +
+          `add "cinatra" to package.json "files" and make sure no .npmignore excludes it.`,
+      },
+    ];
+  }
+  return [
+    {
       rule: "manifest.agent-missing-oas",
-      file: "cinatra/oas.json",
-      detail: "agent extensions must ship cinatra/oas.json (the source the host materializes into the root agent.json formatVersion:2 payload at build time).",
-    });
-    return findings;
+      file: oasRel,
+      detail: "agent extensions must ship cinatra/oas.json, the agent's one definition file, or declare an assistant in cinatra/config.json.",
+    },
+  ];
+}
+
+// Returns { assistant: whether cinatra/config.json declares an assistant block,
+// findings }.
+function checkAgentConfig(pkgDir, pkg, published) {
+  const rel = "cinatra/config.json";
+  const configPath = join(pkgDir, rel);
+  if (!existsSync(configPath)) return { assistant: false, findings: [] };
+  if (!published.isPublished(rel)) {
+    // The product never reads it. Only a parseable assistant declaration counts.
+    let unpublished;
+    try {
+      unpublished = JSON.parse(readFileSync(configPath, "utf8"));
+    } catch {
+      return { assistant: false, findings: [] };
+    }
+    if (!hasAssistantBlock(unpublished)) return { assistant: false, findings: [] };
+    return {
+      assistant: true,
+      findings: [
+        {
+          rule: "manifest.agent-assistant-config-unpublished",
+          file: rel,
+          detail:
+            `cinatra/config.json declares the assistant but does not ship in the published package${notPublishedHow(published.viaDryRun)}` +
+            `; add "cinatra" to package.json "files" and make sure no .npmignore excludes it.`,
+        },
+      ],
+    };
   }
+  let config;
   try {
-    JSON.parse(readFileSync(oasPath, "utf8"));
+    config = JSON.parse(readFileSync(configPath, "utf8"));
   } catch (err) {
+    return {
+      assistant: false,
+      findings: [
+        {
+          rule: "manifest.agent-assistant-config-invalid",
+          file: rel,
+          detail: `not valid JSON: ${err instanceof Error ? err.message : String(err)} (the product reads this file of every agent package and refuses the install).`,
+        },
+      ],
+    };
+  }
+  if (!hasAssistantBlock(config)) return { assistant: false, findings: [] };
+  const findings = [];
+  const errors = validateAssistantConfig(config, pkg.name);
+  if (errors.length > 0) {
     findings.push({
-      rule: "manifest.agent-oas-invalid-json",
-      file: "cinatra/oas.json",
-      detail: `not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+      rule: "manifest.agent-assistant-config-invalid",
+      file: rel,
+      detail: `the assistant declaration is invalid: ${errors.join("; ")}.`,
     });
   }
-  findings.push({
-    rule: "manifest.agent-json-format-version-deferred",
-    file: "agent.json",
-    severity: "info",
-    detail: "no materialized root agent.json in this checkout (pre-materialization mode) — the formatVersion:2 check runs at core CI time over the materialized tree instead.",
-  });
-  return findings;
+  if (hasConnectorExecutorBlock(config)) {
+    findings.push({ rule: "manifest.agent-assistant-executor-exclusive", file: rel, detail: `cinatra/config.json ${ASSISTANT_EXECUTOR_EXCLUSION_MESSAGE}.` });
+  }
+  return { assistant: true, findings };
 }
 
 // ---------------------------------------------------------------------------
@@ -2129,6 +2253,22 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false }) {
     ...checkPacklist(packageDir, pkg),
     ...checkHygiene(packageDir, hygieneScope),
     ...checkFsAndEnvBans(pkg, inScopeSource),
+    // cinatra#3828: the kind role rules, over this package's manifest and its
+    // published files: npm's own list (`resolvePacklist`, glob semantics), not
+    // the `isInScope` heuristic. If `npm pack` fails, `checkPacklist` reports
+    // that once and the role rules read the heuristic list instead.
+    // Symlinks are not read (as the core checks: whether the product takes
+    // one depends on its target).
+    ...checkKindRoles(pkg, (resolvePacklist(packageDir).files ?? inScope).filter((rel) => {
+      try {
+        return lstatSync(join(packageDir, rel)).isFile();
+      } catch {
+        return false;
+      }
+    })),
+    // cinatra#3828, second step: the agent role rule (an agent declares no
+    // host-run code in its manifest). It reads the manifest only.
+    ...checkAgentKindRoles(pkg),
   ];
   // cinatra#3821 class 5: floored findings are reported as known (strict fails them).
   // A floor entry of this package with no finding is a note here, never a

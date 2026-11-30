@@ -79,7 +79,12 @@ type GateModule = {
   GENERATED_PATHS: Set<string>;
   keyOf: (finding: Finding) => string;
   violationsOf: (findings: Finding[], keys: Set<string>) => Finding[];
-  scanRepository: (input: { repoRoot: string; baselinePath?: string; ports?: boolean }) => {
+  scanRepository: (input: {
+    repoRoot: string;
+    baselinePath?: string;
+    ports?: boolean;
+    declaredTypeIds?: Map<string, string[]>;
+  }) => {
     findings: Finding[];
     violations: Finding[];
     stale: string[];
@@ -100,6 +105,7 @@ type GateModule = {
   }) => { status: string; ok: boolean; lines: string[]; ref?: string; growth?: string[] };
   staleVerdict: (stale: string[]) => { ok: boolean; lines: string[] };
   KNOWN_RULES: Set<string>;
+  RETIRED_RULES: Set<string>;
   rulesListDefects: (doc: unknown, opts?: { requireList?: boolean }) => string[];
   packStepWordRuns: (packs: Iterable<string>) => Set<string>;
   kindCrossesBorder: (kind: string, runs: Set<string>) => string | null;
@@ -523,6 +529,86 @@ describe("core/extension border — the pack universe is durable", () => {
   });
 });
 
+// cinatra#4531: `pack-type-id-in-core` reads the object type ids the pinned extensions DECLARE in
+// their manifests, so it holds for an extension of any package name and any namespace. On a tree
+// without the declared reading the first case fails by assertion (no finding, no throw).
+describe("core/extension border — pack-type-id-in-core reads the declared type ids", () => {
+  const KIND_TABLE = 'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n';
+  const fixture = (manifests: Record<string, unknown>, files: Record<string, string>) => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-declared-types-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    spawnSync("git", ["init", "-q"], { cwd: root });
+    const lock = JSON.stringify({ packages: Object.keys(manifests).map((packageName) => ({ packageName })) });
+    put("cinatra-required-extensions.lock.json", lock);
+    put("cinatra-dev-extensions.lock.json", lock);
+    for (const [name, manifest] of Object.entries(manifests)) {
+      if (manifest) put(`extensions/${name.replace(/^@/, "")}/package.json`, JSON.stringify({ name, ...(manifest as object) }));
+    }
+    put("packages/agents/src/synthetic-kind-table.ts", KIND_TABLE);
+    for (const [f, text] of Object.entries(files)) put(f, text);
+    const baselinePath = path.join(root, "ledger.json");
+    writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+    return { root, baselinePath };
+  };
+  const declares = (...types: string[]) => ({ cinatra: { artifact: { objectTypes: types.map((type) => ({ type })) } } });
+
+  it("a core string equal to a declared id is a finding under any package name and namespace, each place once", () => {
+    const { root, baselinePath } = fixture(
+      { "@example-org/quill-ledger-artifact": declares("@example-org/quill-ledger:invoice"), "@cinatra-ai/zephyr-artifacts": declares("@cinatra-ai/zephyr:card") },
+      {
+        "src/lib/route.ts":
+          'export const T = "@example-org/quill-ledger:invoice";\n' +
+          "export const U = `@example-org/quill-ledger:invoice`;\n" +
+          '// "@example-org/quill-ledger:invoice" in a comment is not code\n' +
+          'export const V = "see @example-org/quill-ledger:invoice";\n' +
+          'export const W = "@cinatra-ai/zephyr:card";\n',
+      },
+    );
+    try {
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      expect(r.violations.filter((f) => f.rule === "pack-type-id-in-core").map((f) => `${f.file}:${f.line} ${f.detail}`).sort()).toEqual([
+        "src/lib/route.ts:1 @example-org/quill-ledger:invoice",
+        "src/lib/route.ts:2 @example-org/quill-ledger:invoice (occurrence 2)",
+        "src/lib/route.ts:5 @cinatra-ai/zephyr:card",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("JSX text equal to a declared id is a finding, also under a namespace the text reading knows", () => {
+    const { root, baselinePath } = fixture(
+      { "@cinatra-ai/zephyr-artifacts": declares("@cinatra-ai/zephyr:card") },
+      { "src/app/panel.tsx": "export function Panel() {\n  return <p>@cinatra-ai/zephyr:card</p>;\n}\n" },
+    );
+    try {
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      expect(r.violations.filter((f) => f.rule === "pack-type-id-in-core").map((f) => `${f.file}:${f.line} ${f.detail}`)).toEqual([
+        "src/app/panel.tsx:2 @cinatra-ai/zephyr:card",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("a locked package without a readable manifest fails closed", () => {
+    const { root, baselinePath } = fixture(
+      { "@example-org/quill-ledger-artifact": declares("@example-org/quill-ledger:invoice"), "@example-org/absent-connector": null },
+      { "src/lib/route.ts": 'export const T = "plain";\n' },
+    );
+    try {
+      expect(() => gate.scanRepository({ repoRoot: root, baselinePath, ports: false })).toThrow(
+        /cannot read the declared object type ids .*@example-org\/absent-connector/,
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("core/extension border — the writer drops a spent entry", () => {
   const REASON = "standing debt recorded in a fixture, kept file by file";
   const exampleEntry = () => ({
@@ -890,9 +976,9 @@ describe("core/extension border — pack-step-kind-in-core", () => {
       mkdirSync(path.join(root, "packages", "agents", "src"), { recursive: true });
       const baselinePath = path.join(root, "ledger.json");
       writeFileSync(baselinePath, JSON.stringify(withRules(ALL(), [kindEntry()])));
-      expect(() => gate.scanRepository({ repoRoot: root, baselinePath, ports: false })).toThrow(/no step-screen kind table/);
+      expect(() => gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() })).toThrow(/no step-screen kind table/);
       writeFileSync(path.join(root, TABLE_FILE), table(["list-picker", "acme-invoice-approval"]));
-      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
       expect(r.stale).toEqual([`pack-step-kind-in-core::${KIND_KEY}`]);
       expect(gate.staleVerdict(r.stale).ok).toBe(false);
       expect(r.violations.map((f) => f.detail)).toEqual(["acme-invoice-approval (@cinatra-ai/acme-invoice-agent)"]);
@@ -1094,7 +1180,7 @@ describe("core/extension border — pack-step-kind-in-core reads the syntax tree
       const baselinePath = path.join(root, "ledger.json");
       const entries = [{ rule: "pack-step-kind-in-core", key: LEDGER_KEY, reason: "fixture" }];
       writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries }));
-      return { repoRoot: root, baselinePath, ports: false };
+      return { repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map<string, string[]>() };
     };
 
     it("keeps the kind's row live after the pack is unpinned, and stale once the kind is gone", () => {
@@ -1179,6 +1265,27 @@ describe("core/extension border — only a truly new rule may seed (the migratio
     );
     expect(r.ok).toBe(false);
     expect(r.growth).toEqual([`a rule of the base is gone at the head (the rule set is append-only): ${RETIRED}`]);
+  });
+
+  // cinatra#5060: the word-based rules are retired on purpose. A base that
+  // still ratchets one of them does not fail the head; a head that names one
+  // is an unknown rule.
+  it("a retired rule the base still ratchets is no failure at the head, and the head cannot name it", () => {
+    const WORD_RULE = "registry-word-in-core";
+    expect(gate.RETIRED_RULES.has(WORD_RULE)).toBe(true);
+    expect(gate.KNOWN_RULES.has(WORD_RULE)).toBe(false);
+    const all = [...gate.KNOWN_RULES];
+    const r = run(
+      { [FLOOR]: { rules: [...all, WORD_RULE], entries: [e(A, "a1"), e(WORD_RULE, "w1")] } },
+      { [FLOOR]: { rules: all, entries: [e(A, "a1")] } },
+    );
+    expect(r.ok).toBe(true);
+    expect(gate.rulesListDefects({ rules: [...all, WORD_RULE], entries: [] })).toEqual([
+      `unknown rule in \`rules\`: ${WORD_RULE}`,
+    ]);
+    expect(gate.baselineDefects({ rules: all, entries: [e(WORD_RULE, "w1")] })).toContain(
+      `unknown rule: ${WORD_RULE}::src/lib/x.ts::w1`,
+    );
   });
 
   it("a renamed rule whose rows are re-seeded under the new name fails", () => {
@@ -1401,6 +1508,1158 @@ describe("core/extension border — unbounded-port-member", () => {
       expect(list).toEqual(["jobs.enqueue", "mcp.callPrimitive", "objects.write", "settings.set"].map((d) => `${file}::${d}`));
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(list);
+    }, 60_000);
+  });
+});
+
+// cinatra#4531: `pack-slug-in-core`. A string literal token in core whose WHOLE value is a locked
+// pack's leaf (the name without its scope) names that pack. The file is read with the TypeScript
+// parser; only a leaf with a canonical kind suffix is read. Every case compares the whole list of
+// details; a missing function or a throw shows as a line of the list, so on a tree without the rule
+// a case fails by assertion.
+describe("core/extension border — pack-slug-in-core", () => {
+  const RULE = "pack-slug-in-core";
+  type Leaves = { scanPackLeafLiterals?: (input: { file: string; text: string; packs: Set<string> }) => Finding[] };
+  const LEAF_PACKS = new Set([
+    "@example-org/quill-ledger-connector",
+    "@example-org/tide-planner-agent",
+    "@example-org/sample-assistant",
+    "@example-org/report",
+  ]);
+  const leaves = (text: string, file = "src/lib/x.tsx"): string[] => {
+    const run = (gate as unknown as Leaves).scanPackLeafLiterals;
+    if (!run) return ["not a function"];
+    try {
+      return run({ file, text, packs: LEAF_PACKS }).filter((f) => f.rule === RULE).map((f) => `${f.line} ${f.detail}`);
+    } catch (e) {
+      return [`threw: ${(e as Error).message}`];
+    }
+  };
+  const QUILL = "quill-ledger-connector (@example-org/quill-ledger-connector)";
+
+  it("reports a literal whose whole value is a leaf, in each quote form", () => {
+    expect(leaves('const a = "quill-ledger-connector";\nconst b = \'quill-ledger-connector\';\nconst c = `quill-ledger-connector`;\n')).toEqual([
+      `1 ${QUILL}`,
+      `2 ${QUILL} (occurrence 2)`,
+      `3 ${QUILL} (occurrence 3)`,
+    ]);
+  });
+
+  it("does not read a comment, a regular expression or a template part glued to a substitution; a scoped name is read", () => {
+    const text = [
+      '// "quill-ledger-connector"',
+      '/* "quill-ledger-connector" */',
+      "const a = `${value /*",
+      '  "quill-ledger-connector"',
+      "*/}`;",
+      "const b = /quill-ledger-connector/;",
+      'const c = "/connectors/x/quill-ledger-connector/setup";',
+      'const d = "?q=quill-ledger-connector";',
+      "const e = `quill-ledger-connector${suffix}`;",
+      'const f = "@example-org/quill-ledger-connector";',
+      'const g = "quill-ledger-connector";',
+    ].join("\n");
+    // A path (line 7), a query value (line 8) and the leaf of a scoped name (line 10) are parts and are read.
+    expect(leaves(text)).toEqual([`7 ${QUILL}`, `8 ${QUILL} (occurrence 2)`, `10 ${QUILL} (occurrence 3)`, `11 ${QUILL} (occurrence 4)`]);
+  });
+
+  it("reports a JSX attribute value equal to a leaf", () => {
+    expect(leaves('export const C = () => <Card slug="tide-planner-agent" />;\n')).toEqual([
+      "1 tide-planner-agent (@example-org/tide-planner-agent)",
+    ]);
+  });
+
+  it("reports JSX text whose trimmed whole text is a leaf, and no leaf inside a sentence", () => {
+    const text = [
+      "export const C = () => (",
+      "  <div>",
+      "    <code>tide-planner-agent</code>",
+      "    <p>install tide-planner-agent now</p>",
+      "    <span>",
+      "      quill-ledger-connector",
+      "    </span>",
+      "  </div>",
+      ");",
+    ].join("\n");
+    expect(leaves(text)).toEqual(["3 tide-planner-agent (@example-org/tide-planner-agent)", `6 ${QUILL}`]);
+  });
+
+  it("reports a whole-value string in every place the tree holds one", () => {
+    const text = [
+      'const a = { "quill-ledger-connector": 1 };',
+      'const b = { ["quill-ledger-connector"]: 1 };',
+      'import x from "quill-ledger-connector";',
+      'enum E { A = "quill-ledger-connector" }',
+      'type T = "quill-ledger-connector";',
+      "type U = `quill-ledger-connector`;",
+      'export const C = () => <Card slug={"quill-ledger-connector"} />;',
+    ].join("\n");
+    expect(leaves(text).map((l) => l.split(" ")[0])).toEqual(["1", "2", "3", "4", "5", "6", "7"]);
+  });
+
+  it("reports a leaf that is one part of a path or a query, also in the literal spans of a template", () => {
+    const text = [
+      'const a = "/connectors/example-org/quill-ledger-connector/setup";',
+      'const b = "quill-ledger-connector/index";',
+      'const c = "./quill-ledger-connector";',
+      'const d = "?q=quill-ledger-connector";',
+      'const e = "a=quill-ledger-connector&b=1";',
+      'const f = "#quill-ledger-connector";',
+      'const j = "/x/@example-org/tide-planner-agent";',
+    ].join("\n");
+    expect(leaves(text).map((l) => l.split(" ")[0])).toEqual(["1", "2", "3", "4", "5", "6", "7"]);
+  });
+
+  it("does not read a leaf joined to other characters or glued to a substitution; a leaf after a scope part is read", () => {
+    const text = [
+      "const a = `quill-ledger-connector-${n}`;",
+      "const b = `/x/quill-ledger-connector${q}`;",
+      "const c = `${p}quill-ledger-connector/y`;",
+      'const d = "quill-ledger-connector.json";',
+      'const e = "quill-ledger-connector:x";',
+      'const f = "quill-ledger-connector-v2";',
+      'const g = "use quill-ledger-connector now";',
+      'const h = "@example-org/quill-ledger-connector";',
+      'const i = "@example-org/quill-ledger-connector/sub";',
+      'const j = "/x/tide-planner-agent";',
+    ].join("\n");
+    // `"<leaf>:x"` (line 5) is a type id's pack part since the `:` separator (cinatra#4531 review 1 of #4961).
+    expect(leaves(text)).toEqual([`5 ${QUILL}`, `8 ${QUILL} (occurrence 2)`, `9 ${QUILL} (occurrence 3)`, "10 tide-planner-agent (@example-org/tide-planner-agent)"]);
+  });
+
+  it("reports a leaf before a version range, before a type id, in a comma list and after an at sign", () => {
+    const text = [
+      'const a = "@example-org/quill-ledger-connector@^1.2.0";',
+      'const b = "quill-ledger-connector@1.2.0";',
+      'const c = "someone@quill-ledger-connector";',
+      'const d = "@example-org/quill-ledger-connector:invoice";',
+      'const e = "@example-org/report, @example-org/quill-ledger-connector";',
+      'const f = "@example-org/report@1.0.0";',
+      'const g = "use quill-ledger-connector now";',
+    ].join("\n");
+    expect(leaves(text).map((l) => l.split(" ")[0])).toEqual(["1", "2", "3", "4", "5"]);
+  });
+
+  it("a test helper or stub under a tests folder is out of the scan", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-tests-tree-"));
+    try {
+      for (const f of ["packages/x/tests/__stubs__/server-only.ts", "packages/x/tests/setup.ts", "packages/x/src/a.ts", "src/app/x/test/route.ts"]) {
+        mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+        writeFileSync(path.join(root, f), 'export const A = "quill-ledger-connector";\n');
+      }
+      const files = ["packages", "src"].flatMap((r) => gate.walkProductFiles(path.join(root, r), [], root)).map((f) => path.relative(root, f).split(path.sep).join("/"));
+      expect(files.sort()).toEqual(["packages/x/src/a.ts", "src/app/x/test/route.ts"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reads the assistant suffix of an agent package, and no leaf without a kind suffix", () => {
+    expect(leaves('const a = "report";\nconst b = "sample-assistant";\n')).toEqual(["2 sample-assistant (@example-org/sample-assistant)"]);
+  });
+
+  it("does not read a declaration file (.d.ts, .d.mts, .d.cts) or a template with a substitution", () => {
+    const text = 'type Connector = "quill-ledger-connector";\nconst a = `/x/${b}/quill-ledger-connector`;\n';
+    expect(["src/lib/x.mts", "src/lib/x.d.ts", "src/lib/x.d.mts", "src/lib/x.d.cts"].map((f) => leaves(text, f).join("|"))).toEqual([`1 ${QUILL}`, "", "", ""]);
+  });
+
+  it("a file the parser cannot read fails closed with its name", () => {
+    expect(leaves('const a = "quill-ledger-connector";\nconst = ;\n', "src/lib/broken.ts")).toEqual([
+      expect.stringMatching(/^threw: \[core-extension-border\] .*src\/lib\/broken\.ts/),
+    ]);
+  });
+
+  it("a file under the design fixture tree is out of the scan, like every fixture", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-fixture-tree-"));
+    try {
+      for (const f of ["src/app/design-fixtures/conformance/seed-data.ts", "src/lib/a.ts"]) {
+        mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+        writeFileSync(path.join(root, f), 'export const A = "quill-ledger-connector";\n');
+      }
+      const files = gate.walkProductFiles(path.join(root, "src"), [], root).map((f) => path.relative(root, f).split(path.sep).join("/"));
+      expect(files).toEqual(["src/lib/a.ts"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reports a leaf that is one part of a path or a query in a real template literal without a substitution", () => {
+    const text = [
+      "const a = `/connectors/example-org/quill-ledger-connector/setup`;",
+      "const b = `?q=quill-ledger-connector`;",
+      "const c = `@example-org/quill-ledger-connector@^1.2.0`;",
+      "const d = `quill-ledger-connector.json`;",
+    ].join("\n");
+    expect(leaves(text)).toEqual([`1 ${QUILL}`, `2 ${QUILL} (occurrence 2)`, `3 ${QUILL} (occurrence 3)`]);
+  });
+
+  it("a stub under a __stubs__ folder that is not under a tests folder is out of the scan of this rule", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-stubs-tree-"));
+    try {
+      for (const f of ["packages/x/src/__stubs__/server-only.ts", "packages/x/src/a.ts"]) {
+        mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+        writeFileSync(path.join(root, f), 'export const A = "quill-ledger-connector";\n');
+      }
+      const found = gate
+        .walkProductFiles(path.join(root, "packages"), [], root)
+        .map((f) => path.relative(root, f).split(path.sep).join("/"))
+        .sort()
+        .flatMap((file) => leaves(readFileSync(path.join(root, file), "utf8"), file).map((l) => `${file} ${l}`));
+      expect(found).toEqual([`packages/x/src/a.ts 1 ${QUILL}`]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not read a fixture module or a test helper module in a product folder; the SDK fixture contract is read", () => {
+    const text = 'export const A = "quill-ledger-connector";\n';
+    const files = [
+      "packages/chat/src/renderable-views/fixtures.ts",
+      "packages/agent-ui-protocol/src/conformance-fixtures.ts",
+      "packages/org-write-kernel/src/testing.ts",
+      "packages/sdk-extensions/src/dev-fixtures.ts",
+      "src/lib/x.ts",
+    ];
+    expect(files.map((f) => leaves(text, f).join("|"))).toEqual(["", "", "", `1 ${QUILL}`, `1 ${QUILL}`]);
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = `src/lib/example-module.ts::${QUILL}`;
+    const e = (key: string) => ({ rule: RULE, key, reason: "a standing leaf recorded in a fixture ledger" });
+    const growth = (base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+    it("the base guard refuses a new entry of the rule and lets a shrink pass", () => {
+      const grew = growth([e(KEY)], [e(KEY), e(`${KEY} (occurrence 2)`)]);
+      expect(grew.ok).toBe(false);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY} (occurrence 2)`]);
+      expect(growth([e(KEY), e(`${KEY} (occurrence 2)`)], [e(KEY)]).ok).toBe(true);
+    });
+    it("the real tree: every finding of the rule is recorded, and nothing else is", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      expect(found.length).toBeGreaterThan(0);
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
+    }, 60_000);
+  });
+});
+
+// cinatra#4873, stage 1: `single-package-declaration-reader`. A module of core value-imports a
+// per-primitive declaration array (an export whose name ends `PrimitiveMetadata`) of a workspace
+// package from outside that package. The package of a specifier is decided from facts: a relative
+// path, a tsconfig path alias, or a workspace package name. Every case compares the whole list of
+// details; a missing function or a throw shows as a line of the list, so on a tree without the rule
+// a case fails by assertion.
+describe("core/extension border — single-package-declaration-reader", () => {
+  const RULE = "single-package-declaration-reader";
+  type Readers = {
+    scanSinglePackageDeclarationReaders?: (input: {
+      file: string;
+      text: string;
+      workspaceDirs: Map<string, string>;
+      aliases: { pattern: string; target: string }[];
+    }) => Finding[];
+  };
+  const DIRS = new Map([
+    ["@example-org/quill-primitives", "packages/quill-primitives"],
+    ["@example-org/tide-runtime", "packages/tide-runtime"],
+  ]);
+  const ALIASES = [
+    { pattern: "@/*", target: "src/*" },
+    { pattern: "@example-org/quill-primitives/declarations", target: "packages/quill-primitives/src/declarations.ts" },
+  ];
+  const readers = (text: string, file = "src/lib/reader.ts"): string[] => {
+    const run = (gate as unknown as Readers).scanSinglePackageDeclarationReaders;
+    if (!run) return ["not a function"];
+    try {
+      return run({ file, text, workspaceDirs: DIRS, aliases: ALIASES })
+        .filter((f) => f.rule === RULE)
+        .map((f) => `${f.line} ${f.detail}`);
+    } catch (e) {
+      return [`threw: ${(e as Error).message}`];
+    }
+  };
+  const QUILL = "quillPrimitiveMetadata (@example-org/quill-primitives)";
+
+  it("reports a value import of another workspace package's array from src/, also renamed", () => {
+    const text = [
+      'import { quillPrimitiveMetadata } from "@example-org/quill-primitives";',
+      'import { quillPrimitiveMetadata as declared } from "@example-org/quill-primitives/sub";',
+      'import { tidePrimitiveMetadata, runTide } from "@example-org/tide-runtime";',
+    ].join("\n");
+    expect(readers(text)).toEqual([`1 ${QUILL}`, `2 ${QUILL} (occurrence 2)`, "3 tidePrimitiveMetadata (@example-org/tide-runtime)"]);
+  });
+
+  it("reports the same import from a module of another core package", () => {
+    expect(readers('import { quillPrimitiveMetadata } from "@example-org/quill-primitives";\n', "packages/tide-runtime/src/reader.ts")).toEqual([`1 ${QUILL}`]);
+  });
+
+  it("does not report a type-only import, neither `import type` nor an inline `type` specifier", () => {
+    const text = [
+      'import type { quillPrimitiveMetadata } from "@example-org/quill-primitives";',
+      'import { type QuillPrimitiveMetadata, type quillPrimitiveMetadata as q } from "@example-org/quill-primitives";',
+      'import { type QuillPrimitiveMetadata as Q, quillPrimitiveMetadata } from "@example-org/quill-primitives";',
+    ].join("\n");
+    expect(readers(text)).toEqual([`3 ${QUILL}`]);
+  });
+
+  it("allows an import inside the declaring package: relative or by the package's own name", () => {
+    const file = "packages/quill-primitives/src/registry/register.ts";
+    const text = [
+      'import { quillPrimitiveMetadata } from "../declarations";',
+      'import { quillPrimitiveMetadata as again } from "./local";',
+      'import { quillPrimitiveMetadata as self } from "@example-org/quill-primitives";',
+      'import { quillPrimitiveMetadata as aliased } from "@example-org/quill-primitives/declarations";',
+    ].join("\n");
+    expect(readers(text, file)).toEqual([]);
+  });
+
+  it("a relative path that leaves the package names the package it reaches", () => {
+    const text = 'import { quillPrimitiveMetadata } from "../../../quill-primitives/src/declarations";\n';
+    expect(readers(text, "packages/tide-runtime/src/x/reader.ts")).toEqual([`1 ${QUILL}`]);
+  });
+
+  it("resolves a path alias: inside src/ it is allowed, from a package it names src/, and an alias into a package names that package", () => {
+    const text = 'import { appPrimitiveMetadata } from "@/lib/declarations";\n';
+    expect(readers(text, "src/lib/reader.ts")).toEqual([]);
+    expect(readers(text, "packages/tide-runtime/src/reader.ts")).toEqual(["1 appPrimitiveMetadata (src/)"]);
+    expect(readers('import { quillPrimitiveMetadata } from "@example-org/quill-primitives/declarations";\n')).toEqual([`1 ${QUILL}`]);
+  });
+
+  // A package's own root directory is a path of that package: `..` from `packages/x/src/` is `packages/x`.
+  const rootReaders = (text: string, file: string): string[] => {
+    const run = (gate as unknown as Readers).scanSinglePackageDeclarationReaders;
+    if (!run) return ["not a function"];
+    const dirs = new Map([
+      ["@example-org/x", "packages/x"],
+      ["@example-org/y", "packages/y"],
+    ]);
+    const aliases = [{ pattern: "@example-org/x-root", target: "packages/x" }];
+    try {
+      return run({ file, text, workspaceDirs: dirs, aliases })
+        .filter((f) => f.rule === RULE)
+        .map((f) => `${f.line} ${f.detail}`);
+    } catch (e) {
+      return [`threw: ${(e as Error).message}`];
+    }
+  };
+
+  it("allows an import of the package's own root directory: from `..` and from `../index`", () => {
+    const file = "packages/x/src/reader.ts";
+    expect(rootReaders('import { fooPrimitiveMetadata } from "..";\n', file)).toEqual([]);
+    expect(rootReaders('import { fooPrimitiveMetadata } from "../index";\n', file)).toEqual([]);
+  });
+
+  it("reports an import of another package's root directory", () => {
+    expect(rootReaders('import { fooPrimitiveMetadata } from "../../y";\n', "packages/x/src/reader.ts")).toEqual([
+      "1 fooPrimitiveMetadata (@example-org/y)",
+    ]);
+  });
+
+  it("an exact path alias that targets a package directory names that package", () => {
+    const text = 'import { fooPrimitiveMetadata } from "@example-org/x-root";\n';
+    expect(rootReaders(text, "packages/x/src/reader.ts")).toEqual([]);
+    expect(rootReaders(text, "src/lib/reader.ts")).toEqual(["1 fooPrimitiveMetadata (@example-org/x)"]);
+  });
+
+  it("a bare specifier that is no workspace package is another package", () => {
+    expect(readers('import { remotePrimitiveMetadata } from "@other-scope/remote/deep";\n')).toEqual([
+      "1 remotePrimitiveMetadata (@other-scope/remote)",
+    ]);
+  });
+
+  it("reads only an imported name that ends with PrimitiveMetadata, whatever the local name", () => {
+    const text = [
+      'import { quillPrimitiveMetadataList, quillMetadata } from "@example-org/quill-primitives";',
+      'import { quillPrimitiveMetadata as list } from "@example-org/quill-primitives";',
+      'import { list as quillPrimitiveMetadata } from "@example-org/quill-primitives";',
+    ].join("\n");
+    expect(readers(text)).toEqual([`2 ${QUILL}`]);
+  });
+
+  it("stage 1 does not read a re-export, a namespace or default import, a dynamic import or a require", () => {
+    const text = [
+      'export { quillPrimitiveMetadata } from "@example-org/quill-primitives";',
+      'import * as quill from "@example-org/quill-primitives";',
+      'import quillPrimitiveMetadata from "@example-org/quill-primitives";',
+      'const m = await import("@example-org/quill-primitives");',
+      'const r = require("@example-org/quill-primitives").quillPrimitiveMetadata;',
+      "export const all = [quill.quillPrimitiveMetadata, m, r];",
+    ].join("\n");
+    expect(readers(text, "src/lib/reader.mts")).toEqual([]);
+  });
+
+  it("does not read a declaration file, and reads a TSX and a JS module", () => {
+    const text = 'import { quillPrimitiveMetadata } from "@example-org/quill-primitives";\n';
+    expect(["src/lib/x.d.ts", "src/lib/x.d.mts", "src/app/x.tsx", "src/lib/x.mjs"].map((f) => readers(text, f).join("|"))).toEqual(["", "", `1 ${QUILL}`, `1 ${QUILL}`]);
+  });
+
+  // The fixture and test helper modules are named as for `pack-slug-in-core` (one predicate for both
+  // rules): `fixtures.<ext>`, `conformance-fixtures.<ext>`, `testing.<ext>`; `dev-fixtures.ts` is read.
+  describe("a value import of another package's array inside a module named …", () => {
+    const text = 'import { fooPrimitiveMetadata } from "@example-org/quill-primitives";\n';
+    it.each(["fixtures.ts", "conformance-fixtures.ts", "testing.ts"])("%s is not reported", (name) => {
+      expect(readers(text, `packages/tide-runtime/src/${name}`)).toEqual([]);
+    });
+    it.each(["dev-fixtures.ts", "reader.ts"])("%s is reported", (name) => {
+      expect(readers(text, `packages/tide-runtime/src/${name}`)).toEqual(["1 fooPrimitiveMetadata (@example-org/quill-primitives)"]);
+    });
+  });
+
+  it("a file the parser cannot read fails closed with its name", () => {
+    expect(readers('import { quillPrimitiveMetadata } from "@example-org/quill-primitives";\nconst = ;\n', "src/lib/broken.ts")).toEqual([
+      expect.stringMatching(/^threw: \[core-extension-border\] .*src\/lib\/broken\.ts/),
+    ]);
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = `src/lib/reader.ts::${QUILL}`;
+    const e = (key: string) => ({ rule: RULE, key, reason: "a standing declaration reader recorded in a fixture ledger" });
+    const growth = (base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("the base guard refuses a new entry of the rule and lets a shrink pass", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const grew = growth([e(KEY)], [e(KEY), e(`${KEY} (occurrence 2)`)]);
+      expect(grew.ok).toBe(false);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY} (occurrence 2)`]);
+      expect(growth([e(KEY), e(`${KEY} (occurrence 2)`)], [e(KEY)]).ok).toBe(true);
+    });
+
+    it("a fixture tree: the reader in src/ is a violation, the registering module is not, and an entry whose import is gone is stale", () => {
+      const root = mkdtempSync(path.join(tmpdir(), "declaration-reader-"));
+      const put = (f: string, text: string) => {
+        mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+        writeFileSync(path.join(root, f), text);
+      };
+      try {
+        spawnSync("git", ["init", "-q"], { cwd: root });
+        const lock = JSON.stringify({ packages: [{ packageName: "@example-org/sample-agent" }] });
+        put("cinatra-required-extensions.lock.json", lock);
+        put("cinatra-dev-extensions.lock.json", lock);
+        put(
+          "packages/agents/src/synthetic-kind-table.ts",
+          'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+        );
+        put("packages/quill-primitives/package.json", JSON.stringify({ name: "@example-org/quill-primitives" }));
+        put("packages/quill-primitives/src/declarations.ts", "export const quillPrimitiveMetadata = [] as const;\n");
+        put("packages/quill-primitives/src/register.ts", 'import { quillPrimitiveMetadata } from "./declarations";\nexport const n = quillPrimitiveMetadata.length;\n');
+        put("src/lib/reader.ts", 'import { quillPrimitiveMetadata } from "@example-org/quill-primitives";\nexport const n = quillPrimitiveMetadata.length;\n');
+        const baselinePath = path.join(root, "ledger.json");
+        const STALE = `src/lib/gone.ts::${QUILL}`;
+        writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [e(STALE)] }));
+        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
+        expect(r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`)).toEqual([`src/lib/reader.ts:1 ${QUILL}`]);
+        expect(r.stale).toEqual([`${RULE}::${STALE}`]);
+        expect(gate.staleVerdict(r.stale).ok).toBe(false);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it("the real tree: every finding of the rule is recorded, and nothing else is", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
+      expect(doc.rules).toContain(RULE);
+    }, 60_000);
+  });
+});
+
+// cinatra#4531, stage 2: `pack-slug-in-core-template-span`. The literal text spans of a template with
+// a substitution (head, middle, tail; cooked) are read with the stage 1 test, under their own rule id so
+// that the base guard seeds the wider reading once and stage 1's entries stay shrink-only. A span is a
+// fragment: a part counts only when a separator of the rule or the outer end of the whole template
+// bounds it on both sides, never a substitution. Every case compares the whole list of details; on a
+// tree without the reading a case fails by assertion.
+describe("core/extension border — pack-slug-in-core-template-span", () => {
+  const RULE = "pack-slug-in-core-template-span";
+  type Leaves = { scanPackLeafLiterals?: (input: { file: string; text: string; packs: Set<string> }) => Finding[] };
+  const SPAN_PACKS = new Set(["@example-org/quill-ledger-connector", "@example-org/tide-planner-agent"]);
+  const spans = (text: string, file = "src/lib/x.tsx"): string[] => {
+    const run = (gate as unknown as Leaves).scanPackLeafLiterals;
+    if (!run) return ["not a function"];
+    try {
+      return run({ file, text, packs: SPAN_PACKS }).filter((f) => f.rule === RULE).map((f) => `${f.line} ${f.detail}`);
+    } catch (e) {
+      return [`threw: ${(e as Error).message}`];
+    }
+  };
+  const QUILL = "quill-ledger-connector (@example-org/quill-ledger-connector)";
+  const TIDE = "tide-planner-agent (@example-org/tide-planner-agent)";
+
+  it("reports a leaf bounded by separators in the head, a middle and the tail of a template", () => {
+    const text = [
+      "const a = `/api/${x}/quill-ledger-connector/run`;",
+      "const b = `quill-ledger-connector/${x}`;",
+      "const c = `/a/${x}/tide-planner-agent/${y}/b`;",
+      "const d = `?q=quill-ledger-connector&n=${n}`;",
+      "const e = `${x}/@example-org/quill-ledger-connector@^1.0.0`;",
+    ].join("\n");
+    expect(spans(text)).toEqual([`1 ${QUILL}`, `2 ${QUILL} (occurrence 2)`, `3 ${TIDE}`, `4 ${QUILL} (occurrence 3)`, `5 ${QUILL} (occurrence 4)`]);
+  });
+
+  it("does not read a part that touches a substitution (a stated limit); the bounded part beside it is read", () => {
+    const text = [
+      "const a = `${x}quill-ledger-connector`;",
+      "const b = `quill-ledger-connector${x}`;",
+      "const c = `/x/${a}quill-ledger-connector/y`;",
+      "const d = `/x/quill-ledger-connector${b}`;",
+      "const e = `${p}-quill-ledger-connector/x`;",
+      "const f = `quill-ledger-connector-${n}`;",
+      "const g = `/a/${x}tide-planner-agent${y}/b`;",
+      "const h = `${x}/quill-ledger-connector/${y}`;",
+    ].join("\n");
+    expect(spans(text)).toEqual([`8 ${QUILL}`]);
+  });
+
+  it("reads a tagged template, a template literal type and the cooked text of an escape", () => {
+    const text = [
+      "const a = sql`/x/${id}/quill-ledger-connector/`;",
+      "type T = `/x/${string}/tide-planner-agent`;",
+      "const c = `/x/${id}/quill\\u002Dledger-connector`;",
+    ].join("\n");
+    expect(spans(text)).toEqual([`1 ${QUILL}`, `2 ${TIDE}`, `3 ${QUILL} (occurrence 2)`]);
+  });
+
+  it("does not report a span under the stage 1 rule, and reads no declaration file", () => {
+    const text = "const a = `/x/${b}/quill-ledger-connector`;\n";
+    const run = (gate as unknown as Leaves).scanPackLeafLiterals;
+    const rules = run ? run({ file: "src/lib/x.ts", text, packs: SPAN_PACKS }).map((f) => f.rule) : ["not a function"];
+    expect(rules).toEqual([RULE]);
+    expect(["src/lib/x.ts", "src/lib/x.d.ts"].map((f) => spans(text, f).join("|"))).toEqual([`1 ${QUILL}`, ""]);
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = `src/lib/example-module.ts::${QUILL}`;
+    const e = (key: string, rule = RULE) => ({ rule, key, reason: "a standing leaf recorded in a fixture ledger" });
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then shrink-only; stage 1 never grows", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [e(KEY)], [e(KEY), e(`${KEY} (occurrence 2)`)]);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY} (occurrence 2)`]);
+      expect(growth(withoutRule, [], [e(KEY, "pack-slug-in-core")]).growth).toEqual([`new entry: pack-slug-in-core::${KEY}`]);
+    });
+
+    it("a fixture tree: a span finding outside the ledger is a violation, and an entry whose span is gone is stale", () => {
+      const root = mkdtempSync(path.join(tmpdir(), "border-template-span-"));
+      const put = (f: string, text: string) => {
+        mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+        writeFileSync(path.join(root, f), text);
+      };
+      try {
+        spawnSync("git", ["init", "-q"], { cwd: root });
+        const lock = JSON.stringify({ packages: [{ packageName: "@example-org/quill-ledger-connector" }] });
+        put("cinatra-required-extensions.lock.json", lock);
+        put("cinatra-dev-extensions.lock.json", lock);
+        put(
+          "packages/agents/src/synthetic-kind-table.ts",
+          'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+        );
+        put("src/lib/route.ts", "export const url = (id: string) => `/api/${id}/quill-ledger-connector/run`;\n");
+        const baselinePath = path.join(root, "ledger.json");
+        const STALE = `src/lib/gone.ts::${QUILL}`;
+        writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [e(STALE)] }));
+        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
+        expect(r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`)).toEqual([`src/lib/route.ts:1 ${QUILL}`]);
+        expect(r.stale).toEqual([`${RULE}::${STALE}`]);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it("the real tree: every finding of the rule is recorded, and nothing else is", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      expect(doc.rules).toContain(RULE);
+      expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
+    }, 60_000);
+  });
+});
+
+// cinatra#4531, stage 3: `pack-slug-in-core-regex`. The pattern of a regular expression literal is read
+// under its own rule id, so that the base guard seeds the reading once and the entries of stages 1 and 2
+// stay shrink-only. A leaf counts where it stands as a whole name (no letter, digit, `-` or `_` beside
+// it; a backslash before a `-` is removed first). Every case compares the whole list of details; on a
+// tree without the reading a case fails by assertion.
+describe("core/extension border — pack-slug-in-core-regex", () => {
+  const RULE = "pack-slug-in-core-regex";
+  type Leaves = { scanPackLeafLiterals?: (input: { file: string; text: string; packs: Set<string> }) => Finding[] };
+  const REGEX_PACKS = new Set(["@example-org/quill-ledger-connector", "@example-org/tide-planner-agent"]);
+  const regexes = (text: string, file = "src/lib/x.ts"): string[] => {
+    const run = (gate as unknown as Leaves).scanPackLeafLiterals;
+    if (!run) return ["not a function"];
+    try {
+      return run({ file, text, packs: REGEX_PACKS }).filter((f) => f.rule === RULE).map((f) => `${f.line} ${f.detail}`);
+    } catch (e) {
+      return [`threw: ${(e as Error).message}`];
+    }
+  };
+  const QUILL = "quill-ledger-connector (@example-org/quill-ledger-connector)";
+  const TIDE = "tide-planner-agent (@example-org/tide-planner-agent)";
+
+  it("reports a leaf that stands as a whole name in the pattern, an escaped hyphen and a word-boundary escape included", () => {
+    const text = [
+      "const a = /^\\/api\\/quill-ledger-connector\\//;",
+      "const b = /^quill\\-ledger\\-connector$/;",
+      "const c = /\\btide-planner-agent\\b/i;",
+      "const d = /^@example-org\\/quill-ledger-connector(?:@.+)?$/;",
+      "if (/(tide-planner-agent|quill-ledger-connector)/.test(x)) run();",
+    ].join("\n");
+    expect(regexes(text)).toEqual([
+      `1 ${QUILL}`,
+      `2 ${QUILL} (occurrence 2)`,
+      `3 ${TIDE}`,
+      `4 ${QUILL} (occurrence 3)`,
+      `5 ${TIDE} (occurrence 2)`,
+      `5 ${QUILL} (occurrence 4)`,
+    ]);
+  });
+
+  it("does not report a leaf joined to a name character or a name split by regular expression syntax (a stated limit); the bounded leaf beside them is read", () => {
+    const text = [
+      "const a = /xquill-ledger-connector/;",
+      "const b = /quill-ledger-connector-v2/;",
+      "const c = /quill-ledger-connector_x/;",
+      "const d = /9tide-planner-agent/;",
+      "const e = /quill-ledger-(connector|agent)/;",
+      "const f = /quill[-]ledger-connector/;",
+      "const g = /TIDE-PLANNER-AGENT/i;",
+      "const h = /\\\\btide-planner-agent/;",
+      "const i = n / 2 / 3;",
+      "const j = /^\\/quill-ledger-connector\\/(?:quill-ledger-connector-v2)?$/;",
+    ].join("\n");
+    expect(regexes(text)).toEqual([`10 ${QUILL}`]);
+  });
+
+  it("treats any Unicode letter or digit as a name character on both sides of the leaf, and still reads a leaf bounded by a space or a regular expression escape", () => {
+    const text = [
+      "const a = /équill-ledger-connector/;",
+      "const b = /quill-ledger-connectoré/;",
+      "const c = /Ωquill-ledger-connector/;",
+      "const d = /quill-ledger-connector\u0663/;",
+      "const e = /\u{1D400}quill-ledger-connector/u;",
+      "const f = / quill-ledger-connector /;",
+      "const g = /\\bquill-ledger-connector\\b/;",
+    ].join("\n");
+    expect(regexes(text)).toEqual([`6 ${QUILL}`, `7 ${QUILL} (occurrence 2)`]);
+  });
+
+  it("leaves strings and `new RegExp(...)` to stage 1, and reads no declaration or fixture module", () => {
+    const text = 'const a = new RegExp("quill-ledger-connector");\nconst b = /\\/quill-ledger-connector\\//;\n';
+    const run = (gate as unknown as Leaves).scanPackLeafLiterals;
+    const rules = run ? run({ file: "src/lib/x.ts", text, packs: REGEX_PACKS }).map((f) => `${f.line} ${f.rule}`) : ["not a function"];
+    expect(rules).toEqual(["1 pack-slug-in-core", `2 ${RULE}`]);
+    expect(["src/lib/x.ts", "src/lib/x.d.ts", "src/lib/fixtures.ts"].map((f) => regexes(text, f).join("|"))).toEqual([`2 ${QUILL}`, "", ""]);
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = `src/lib/example-module.ts::${QUILL}`;
+    const e = (key: string, rule = RULE) => ({ rule, key, reason: "a standing leaf recorded in a fixture ledger" });
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then shrink-only; stages 1 and 2 never grow", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [e(KEY)], [e(KEY), e(`${KEY} (occurrence 2)`)]);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY} (occurrence 2)`]);
+      expect(growth(withoutRule, [], [e(KEY, "pack-slug-in-core")]).growth).toEqual([`new entry: pack-slug-in-core::${KEY}`]);
+      expect(growth(withoutRule, [], [e(KEY, "pack-slug-in-core-template-span")]).growth).toEqual([
+        `new entry: pack-slug-in-core-template-span::${KEY}`,
+      ]);
+    });
+
+    it("a fixture tree: a regular expression finding outside the ledger is a violation, and an entry whose literal is gone is stale", () => {
+      const root = mkdtempSync(path.join(tmpdir(), "border-regex-"));
+      const put = (f: string, text: string) => {
+        mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+        writeFileSync(path.join(root, f), text);
+      };
+      try {
+        spawnSync("git", ["init", "-q"], { cwd: root });
+        const lock = JSON.stringify({ packages: [{ packageName: "@example-org/quill-ledger-connector" }] });
+        put("cinatra-required-extensions.lock.json", lock);
+        put("cinatra-dev-extensions.lock.json", lock);
+        put(
+          "packages/agents/src/synthetic-kind-table.ts",
+          'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+        );
+        put("src/lib/route.ts", "export const isPack = (p: string) => /^\\/api\\/quill-ledger-connector\\//.test(p);\n");
+        const baselinePath = path.join(root, "ledger.json");
+        const STALE = `src/lib/gone.ts::${QUILL}`;
+        writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [e(STALE)] }));
+        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
+        expect(r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`)).toEqual([`src/lib/route.ts:1 ${QUILL}`]);
+        expect(r.stale).toEqual([`${RULE}::${STALE}`]);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it("the real tree: every finding of the rule is recorded, and nothing else is", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      expect(doc.rules).toContain(RULE);
+      expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
+    }, 60_000);
+  });
+});
+
+// cinatra#4531, stage 4: `pack-slug-in-core-json`. Core's own `.json` files in src/ and packages/ are
+// read with `JSON.parse` (a tsconfig through TypeScript's config reader); every string value and every
+// object key is judged as stage 1 judges a string. A file that does not parse is a finding ("form not
+// read yet"). Every case compares the whole list of details; on a tree without the reading a case fails
+// by assertion.
+describe("core/extension border — pack-slug-in-core-json", () => {
+  const RULE = "pack-slug-in-core-json";
+  type Json = { scanPackLeafJson?: (input: { file: string; text: string; packs: Set<string> }) => Finding[] };
+  const JSON_PACKS = new Set(["@example-org/quill-ledger-connector", "@example-org/tide-planner-agent"]);
+  const SCOPED = [...JSON_PACKS][0];
+  const jsonLeaves = (text: string, file = "packages/x/package.json"): string[] => {
+    const run = (gate as unknown as Json).scanPackLeafJson;
+    if (!run) return ["not a function"];
+    try {
+      return run({ file, text, packs: JSON_PACKS }).map((f) => `${f.rule} ${f.line} ${f.detail}`);
+    } catch (e) {
+      return [`threw: ${(e as Error).message}`];
+    }
+  };
+  const QUILL = "quill-ledger-connector (@example-org/quill-ledger-connector)";
+  const TIDE = "tide-planner-agent (@example-org/tide-planner-agent)";
+
+  it("reports a leaf in a string value or an object key at any depth, with the JSON Pointer of the token", () => {
+    const text = JSON.stringify({
+      name: "x",
+      dependencies: { [SCOPED]: "workspace:*" },
+      routes: [{ path: "/api/quill-ledger-connector/run" }, "tide-planner-agent"],
+      nested: { a: { b: ["?q=quill-ledger-connector"] } },
+    });
+    expect(jsonLeaves(text)).toEqual([
+      `${RULE} 1 ${QUILL} at /dependencies/@example-org~1quill-ledger-connector (key)`,
+      `${RULE} 1 ${QUILL} at /routes/0/path`,
+      `${RULE} 1 ${TIDE} at /routes/1`,
+      `${RULE} 1 ${QUILL} at /nested/a/b/0`,
+    ]);
+  });
+
+  it("does not report a leaf joined to other characters, a number, a boolean or an ordinary word", () => {
+    const text = JSON.stringify({
+      a: "quill-ledger-connector-v2",
+      b: "use quill-ledger-connector now",
+      c: 42,
+      d: true,
+      e: null,
+      "quill-ledger-connector.json": "x",
+    });
+    expect(jsonLeaves(text)).toEqual([]);
+  });
+
+  it("reads a tsconfig with comments and trailing commas, a file with a byte order mark, and reports a file that does not parse", () => {
+    const tsconfig = '{\n  // a comment\n  "compilerOptions": { "paths": { "x": ["../quill-ledger-connector/src"], }, },\n}\n';
+    expect(jsonLeaves(tsconfig, "packages/x/tsconfig.build.json")).toEqual([
+      `${RULE} 1 ${QUILL} at /compilerOptions/paths/x/0`,
+    ]);
+    expect(jsonLeaves('﻿{"a":"tide-planner-agent"}', "src/lib/x.json")).toEqual([`${RULE} 1 ${TIDE} at /a`]);
+    const broken = jsonLeaves('{ "a": "quill-ledger-connector", }', "src/lib/x.json");
+    expect(broken.length).toBe(1);
+    expect(broken[0]).toMatch(new RegExp(`^${RULE} 1 form not read yet \\(the file does not parse as JSON: `));
+  });
+
+  it("names a JSON file of core's own by its name: no test, spec or fixture file", () => {
+    const accept = (gate as unknown as { isProductJsonFile?: (n: string) => boolean }).isProductJsonFile;
+    const names = ["package.json", "tsconfig.json", "x.schema.json", "x.test.json", "x.spec.json", "x.fixture.json", "x.stories.json", "fixtures.json", "conformance-fixtures.json", "testing.json", "vitest.aliases.json", "vite.config.json", "x.ts"];
+    expect(accept ? names.filter((n) => accept(n)) : ["not a function"]).toEqual(["package.json", "tsconfig.json", "x.schema.json"]);
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = `src/lib/example.json::${QUILL} at /a`;
+    const e = (key: string, rule = RULE) => ({ rule, key, reason: "a standing leaf recorded in a fixture ledger" });
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then shrink-only; stages 1 to 3 never grow", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [e(KEY)], [e(KEY), e(`${KEY} (occurrence 2)`)]);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY} (occurrence 2)`]);
+      for (const other of ["pack-slug-in-core", "pack-slug-in-core-template-span", "pack-slug-in-core-regex"]) {
+        expect(growth(withoutRule, [], [e(KEY, other)]).growth).toEqual([`new entry: ${other}::${KEY}`]);
+      }
+    });
+
+    it("a fixture tree: a JSON finding outside the ledger is a violation, a broken file is reported, the excluded places are not read, and an entry whose value is gone is stale", () => {
+      const root = mkdtempSync(path.join(tmpdir(), "border-json-"));
+      const put = (f: string, text: string) => {
+        mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+        writeFileSync(path.join(root, f), text);
+      };
+      try {
+        spawnSync("git", ["init", "-q"], { cwd: root });
+        const lock = JSON.stringify({ packages: [{ packageName: SCOPED }] });
+        put("cinatra-required-extensions.lock.json", lock);
+        put("cinatra-dev-extensions.lock.json", lock);
+        put(
+          "packages/agents/src/synthetic-kind-table.ts",
+          'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+        );
+        const ref = JSON.stringify({ dependencies: { [SCOPED]: "^1.0.0" } });
+        put("packages/agents/package.json", ref);
+        put("src/lib/broken.json", "{ not json");
+        put("src/lib/authz/__generated__/inventory.json", ref);
+        put("src/lib/__tests__/x.json", ref);
+        put("src/lib/x.fixture.json", ref);
+        put("root-config.json", ref);
+        const baselinePath = path.join(root, "ledger.json");
+        const STALE = `src/lib/gone.json::${QUILL} at /a`;
+        writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [e(STALE)] }));
+        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
+        const v = r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`).sort();
+        expect(v.length).toBe(2);
+        expect(v[0]).toBe(`packages/agents/package.json:1 ${QUILL} at /dependencies/@example-org~1quill-ledger-connector (key)`);
+        expect(v[1]).toMatch(/^src\/lib\/broken\.json:1 form not read yet \(the file does not parse as JSON: /);
+        expect(r.stale).toEqual([`${RULE}::${STALE}`]);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it("the real tree: every finding of the rule is recorded, and nothing else is", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      expect(doc.rules).toContain(RULE);
+      expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
+    }, 60_000);
+  });
+});
+
+// cinatra#4531, stage 5: `pack-slug-in-core-root-json`. Core's own `.json` files that are direct
+// children of the repository root are read with stage 4's reading under their own rule id. The set
+// read is the directory listing minus the exact names in ROOT_JSON_EXCLUDED_FILES; package.json's pack
+// lists and tsconfig.json's generated alias map are left out by exact JSON Pointer. On a tree without
+// the reading every case fails by assertion.
+describe("core/extension border — pack-slug-in-core-root-json", () => {
+  const RULE = "pack-slug-in-core-root-json";
+  const SCOPED = "@example-org/quill-ledger-connector";
+  const QUILL = "quill-ledger-connector (@example-org/quill-ledger-connector)";
+  type Root = { ROOT_JSON_EXCLUDED_FILES?: Map<string, string>; ROOT_JSON_EXCLUDED_POINTERS?: Map<string, string[]> };
+  const e = (key: string, rule = RULE) => ({ rule, key, reason: "a standing leaf recorded in a fixture ledger" });
+
+  // A fixture tree with the pack named in a lock, a kind table (the gate fails closed without one)
+  // and the given root files; returns the rule's findings as `file:line detail`, sorted.
+  const rootFindings = (files: Record<string, string>): string[] => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-root-json-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      // Both locks name the pack (a key and a value would be findings if they were read).
+      const lock = JSON.stringify({ packages: [{ packageName: SCOPED, repo: "example-org/quill-ledger-connector" }] });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      put(
+        "packages/agents/src/synthetic-kind-table.ts",
+        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+      );
+      for (const [f, text] of Object.entries(files)) put(f, text);
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
+      return r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`).sort();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const ref = JSON.stringify({ dependencies: { [SCOPED]: "^1.0.0" }, routes: ["/api/quill-ledger-connector/run"] });
+  const refFindings = (file: string) => [
+    `${file}:1 ${QUILL} at /dependencies/@example-org~1quill-ledger-connector (key)`,
+    `${file}:1 ${QUILL} at /routes/0`,
+  ];
+
+  it("reports a leaf in a root file's value or key, and nothing in a neutral root file", () => {
+    const neutral = JSON.stringify({ extends: ["config:recommended"], labels: ["deps"] });
+    expect(rootFindings({ "components.json": ref, "renovate.json": neutral })).toEqual(refFindings("components.json"));
+  });
+
+  it("does not read the exactly named excluded files, and reads a file whose name only resembles one", () => {
+    const excluded = (gate as unknown as Root).ROOT_JSON_EXCLUDED_FILES;
+    expect(excluded ? [...excluded.keys()].sort() : ["not a map"]).toEqual([
+      "cinatra-dev-extensions.lock.json",
+      "cinatra-required-extensions.lock.json",
+      "design-select.json",
+    ]);
+    // The two locks are written by the fixture itself; they name the pack and are not read.
+    const got = rootFindings({
+      "design-select.json": ref,
+      "old-cinatra-dev-extensions.lock.json": ref,
+    });
+    expect(got).toEqual(refFindings("old-cinatra-dev-extensions.lock.json"));
+  });
+
+  it("does not read package.json's three pack lists nor tsconfig.json's alias map, and reads the rest of both files", () => {
+    const pointers = (gate as unknown as Root).ROOT_JSON_EXCLUDED_POINTERS;
+    expect(pointers ? Object.fromEntries(pointers) : "not a map").toEqual({
+      "package.json": ["/cinatra/extensions", "/cinatra/systemExtensions", "/cinatra/devExtensions"],
+      "tsconfig.json": ["/compilerOptions/paths"],
+    });
+    const pkg = JSON.stringify({
+      name: "host",
+      dependencies: { [SCOPED]: "workspace:*" },
+      cinatra: {
+        extensions: [SCOPED],
+        systemExtensions: [SCOPED],
+        devExtensions: { [SCOPED]: { source: "quill-ledger-connector" } },
+        installProfiles: { base: [SCOPED] },
+      },
+    });
+    const tsconfig =
+      '{\n  // comments, as tsc reads them\n  "compilerOptions": {\n' +
+      '    "paths": { "@example-org/quill-ledger-connector": ["./extensions/quill-ledger-connector/src"] },\n' +
+      '    "types": ["quill-ledger-connector"],\n  },\n}\n';
+    expect(rootFindings({ "package.json": pkg, "tsconfig.json": tsconfig })).toEqual([
+      `package.json:1 ${QUILL} at /cinatra/installProfiles/base/0`,
+      `package.json:1 ${QUILL} at /dependencies/@example-org~1quill-ledger-connector (key)`,
+      `tsconfig.json:1 ${QUILL} at /compilerOptions/types/0`,
+    ]);
+    // The pointers bind one file each: the same places in another root file are read.
+    expect(rootFindings({ "tsconfig.build.json": tsconfig })).toEqual([
+      `tsconfig.build.json:1 ${QUILL} at /compilerOptions/paths/@example-org~1quill-ledger-connector (key)`,
+      `tsconfig.build.json:1 ${QUILL} at /compilerOptions/paths/@example-org~1quill-ledger-connector/0`,
+      `tsconfig.build.json:1 ${QUILL} at /compilerOptions/types/0`,
+    ]);
+  });
+
+  it("reports a root file that does not parse, and a root JSON file with comments that is not a tsconfig/jsconfig", () => {
+    const got = rootFindings({ "knip.json": "{ not json", ".mcp.json": '{\n  // a comment\n  "a": "x"\n}\n' });
+    expect(got.length).toBe(2);
+    expect(got[0]).toMatch(/^\.mcp\.json:1 form not read yet \(the file does not parse as JSON: /);
+    expect(got[1]).toMatch(/^knip\.json:1 form not read yet \(the file does not parse as JSON: /);
+  });
+
+  it("reads a new root file by default and no file in a subdirectory outside src/ and packages/", () => {
+    const got = rootFindings({
+      "brand-new-settings.json": ref,
+      "config/x.json": ref,
+      "scripts/x.json": ref,
+      ".github/x.json": ref,
+      "x.test.json": ref,
+    });
+    expect(got).toEqual(refFindings("brand-new-settings.json"));
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = `package.json::${QUILL} at /a`;
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then shrink-only; stage 4 never grows", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [e(KEY)], [e(KEY), e(`${KEY} (occurrence 2)`)]);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY} (occurrence 2)`]);
+      const other = "pack-slug-in-core-json";
+      expect(growth(withoutRule, [], [e(KEY, other)]).growth).toEqual([`new entry: ${other}::${KEY}`]);
+    });
+
+    it("the real tree: every finding of the rule is recorded, and nothing else is", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      expect(doc.rules).toContain(RULE);
+      expect(found.length).toBeGreaterThan(0);
+      expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
+    }, 60_000);
+  });
+});
+
+// cinatra#4531, stage 6: `pack-slug-in-core-config-json`. Core's own `.json` files under the root
+// directory config/, at any depth, are read with stage 4's reading under their own rule id. The set
+// read is the directory walk at run time minus the exact paths in CONFIG_JSON_EXCLUDED_FILES (the build
+// config manifest). On a tree without the reading every case fails by assertion.
+describe("core/extension border — pack-slug-in-core-config-json", () => {
+  const RULE = "pack-slug-in-core-config-json";
+  const SCOPED = "@example-org/quill-ledger-connector";
+  const QUILL = "quill-ledger-connector (@example-org/quill-ledger-connector)";
+  const MANIFEST = "config/build-config.manifest.json";
+  type Config = { CONFIG_JSON_EXCLUDED_FILES?: Map<string, string> };
+  const e = (key: string, rule = RULE) => ({ rule, key, reason: "a standing leaf recorded in a fixture ledger" });
+
+  // A fixture tree with the pack named in a lock, a kind table (the gate fails closed without one)
+  // and the given files; returns the rule's findings as `file:line detail`, sorted.
+  const configFindings = (files: Record<string, string>): string[] => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-config-json-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const lock = JSON.stringify({ packages: [{ packageName: SCOPED }] });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      put(
+        "packages/agents/src/synthetic-kind-table.ts",
+        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+      );
+      for (const [f, text] of Object.entries(files)) put(f, text);
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
+      return r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`).sort();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const ref = JSON.stringify({ dependencies: { [SCOPED]: "^1.0.0" }, routes: ["/api/quill-ledger-connector/run"] });
+  const refFindings = (file: string) => [
+    `${file}:1 ${QUILL} at /dependencies/@example-org~1quill-ledger-connector (key)`,
+    `${file}:1 ${QUILL} at /routes/0`,
+  ];
+
+  it("reports a leaf in a config file's value or key, and nothing in a neutral config file", () => {
+    const neutral = JSON.stringify({ note: "core's own settings", callers: [{ file: "src/lib/x.ts", calls: 2 }] });
+    expect(configFindings({ "config/ledger.json": ref, "config/neutral.json": neutral })).toEqual(refFindings("config/ledger.json"));
+  });
+
+  it("does not read the build config manifest by its exact path, and reads a file of the same name elsewhere under config/", () => {
+    const excluded = (gate as unknown as Config).CONFIG_JSON_EXCLUDED_FILES;
+    expect(excluded ? [...excluded.keys()] : ["not a map"]).toEqual([MANIFEST]);
+    const manifest = JSON.stringify({
+      "//": [`${SCOPED} is generated into tsconfig.json`],
+      tsconfigPaths: [{ alias: SCOPED, target: "./extensions/example-org/quill-ledger-connector/src/index.ts" }],
+      nextServerExternalPackages: [{ comment: SCOPED }, { package: SCOPED }],
+    });
+    expect(configFindings({ [MANIFEST]: manifest, "config/other/build-config.manifest.json": ref })).toEqual(
+      refFindings("config/other/build-config.manifest.json"),
+    );
+  });
+
+  it("reports a config file that does not parse", () => {
+    const got = configFindings({ "config/broken.json": "{ not json" });
+    expect(got.length).toBe(1);
+    expect(got[0]).toMatch(/^config\/broken\.json:1 form not read yet \(the file does not parse as JSON: /);
+  });
+
+  it("reads a nested config subdirectory and a new config file by default, through the name filter and the directory skips", () => {
+    const got = configFindings({
+      "config/upgrade/deep/matrix.json": ref,
+      "config/brand-new-settings.json": ref,
+      "config/x.test.json": ref,
+      "config/__fixtures__/x.json": ref,
+    });
+    expect(got).toEqual([...refFindings("config/brand-new-settings.json"), ...refFindings("config/upgrade/deep/matrix.json")]);
+  });
+
+  it("reads no other root subdirectory and no root file under this rule, only config/", () => {
+    const got = configFindings({
+      "config/x.json": ref,
+      "scripts/x.json": ref,
+      ".github/x.json": ref,
+      "docker/x.json": ref,
+      "configs/x.json": ref,
+      "components.json": ref,
+    });
+    expect(got).toEqual(refFindings("config/x.json"));
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = `config/ledger.json::${QUILL} at /a`;
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then shrink-only; stage 5 never grows", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [e(KEY)], [e(KEY), e(`${KEY} (occurrence 2)`)]);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY} (occurrence 2)`]);
+      const other = "pack-slug-in-core-root-json";
+      expect(growth(withoutRule, [], [e(KEY, other)]).growth).toEqual([`new entry: ${other}::${KEY}`]);
+    });
+
+    it("the real tree: every finding of the rule is recorded, nothing else is, and the manifest is not read", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      expect(doc.rules).toContain(RULE);
+      expect(found.every((k) => k.startsWith("config/") && !k.startsWith(`${MANIFEST}::`))).toBe(true);
+      expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
     }, 60_000);
   });
 });

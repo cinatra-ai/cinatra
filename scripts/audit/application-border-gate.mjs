@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Application border gate — classes 1, 2 and 3 (cinatra#3821).
+// Application border gate — classes 1 and 3 (cinatra#3821).
 //
 // THE RULE. The application offers the same roads to every extension. What an
 // artifact holds is the work of the agent extension whose flow creates it; a
@@ -20,13 +20,12 @@
 //     keyingKindOf and skips exactly a literal G1 classifies as an object type
 //     in a keying position, so the partition is G1's definition and cannot
 //     drift from it; a literal G1 counts is still refused by G1.
-//   CLASS 2 (`names`)  — a module whose path carries, as a whole sub-token of
-//     a directory or file segment (split on non-alphanumerics and camelCase,
-//     the vendor gate's subTokens), a word of the FROZEN DOMAIN_TOKENS set. The
-//     segments read are those after `src/`; for a package, its directory name
-//     plus those after `packages/<name>/src/`. Key `<file> :: name :: <token>`,
-//     with the number of segments.
-//   CLASS 3 (`ceilings`) — every module on the class 1 or class 2 floor
+//   CLASS 2 (`names`) was a module whose path carried a word of a hand-kept
+//     word list. It was removed (cinatra#5060): an extension may have any
+//     name, so a list of words cannot be the border. The domain modules that
+//     list found are tracked by their clean-up issues (cinatra#4513 to
+//     cinatra#4530), not by a check.
+//   CLASS 3 (`ceilings`) — every module on the class 1 floor
 //     carries a CEILING: its count of top-level value declarations (the names
 //     of top-level functions, classes and variables, exported or not). A count
 //     above the ceiling is refused; a count below it is a stale entry. A fix
@@ -48,9 +47,7 @@
 //   - documents (`.md`);
 //   - class 1 only: the owner-ruled DATA_CONTRACT_ID_ALLOWLIST ids, reported
 //     apart exactly as the instance-coupling ban reports them (the one place
-//     owner rulings on such ids live — no second exception list);
-//   - class 2 only: SANCTIONED_MODULES, exact paths, each with its reason,
-//     growing only by a reviewed change to this gate.
+//     owner rulings on such ids live — no second exception list).
 //
 // THE FLOOR (application-border-gate.baseline.json) only shrinks, with the
 // mechanics of the sibling gates: a new key or a grown count fails; a key whose
@@ -59,10 +56,10 @@
 // fails closed on a flag-like or unresolvable reference and refuses a committed
 // floor that grew against the base (no constraint when the base holds no
 // floor). ONE growth is admitted, by `--write-baseline` and by the base guard:
-// a new class 1 key (and the class 3 ceiling its module then needs) whose file
-// is BYTE-IDENTICAL at the base reference — the code did not change, only the
-// vocabulary did (an extension newly claiming an id the application already
-// spells). Every entry names its `owner`, the extension that will own the
+// a new class 1 key (and the class 3 ceiling its module then needs)
+// whose file is BYTE-IDENTICAL at the base reference — the code did not
+// change, only the vocabulary did (an extension newly claiming an id the
+// application already spells). Every entry names its `owner`, the extension that will own the
 // code; `--write-baseline` writes a new entry with owner UNASSIGNED and the
 // check fails on any UNASSIGNED or empty owner.
 //
@@ -77,7 +74,6 @@ import { execFileSync } from "node:child_process";
 import { join, dirname, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import tsDefault from "typescript";
-import { subTokens } from "./vendor-token-core-gate.mjs";
 import {
   PERMANENT_EXEMPT_FILES,
   DATA_CONTRACT_ID_ALLOWLIST,
@@ -93,7 +89,6 @@ import {
   loadClaimedTypeVocabulary,
   namespaceOf,
 } from "./lib/claimed-type-vocabulary.mjs";
-
 const ts = tsDefault;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
@@ -101,41 +96,8 @@ const BASELINE_REL = "scripts/audit/application-border-gate.baseline.json";
 const BASELINE_PATH = join(REPO_ROOT, BASELINE_REL);
 const TAG = "[application-border-gate]";
 
-export const SECTIONS = Object.freeze(["types", "names", "ceilings"]);
+export const SECTIONS = Object.freeze(["types", "ceilings"]);
 export const UNASSIGNED_OWNER = "UNASSIGNED";
-
-/**
- * The FROZEN, REVIEWED domain words of class 2. Each names one domain the
- * application must not be written for. Vendor words stay the vendor-token
- * gate's frozen set (none is here), so one path segment is counted by one gate.
- * Growing or shrinking this set is a reviewed change to this gate and its tests.
- */
-export const DOMAIN_TOKENS = Object.freeze([
-  "appointment",
-  "blog",
-  "campaign",
-  "campaigns",
-  "cms",
-  "crm",
-  "email",
-  "icp",
-  "mail",
-  "newsletter",
-  "outreach",
-  "playbook",
-  "podcast",
-  "portfolio",
-  "prospecting",
-  "social",
-]);
-
-/** Class 2 sanctioned modules: exact paths, each with its written reason. */
-export const SANCTIONED_MODULES = new Map([
-  [
-    "src/lib/org-invitation-email.ts",
-    "the platform's own member-invitation mail, written for no artifact type, agent or connector",
-  ],
-]);
 
 const CODE_FILE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const TEST_PATH_RE =
@@ -158,25 +120,6 @@ export function isExemptFile(rel) {
 export function isInScope(rel) {
   if (!CODE_FILE_RE.test(rel)) return false;
   return rel.startsWith("src/") || /^packages\/[^/]+\/src\//.test(rel);
-}
-
-/** The path segments class 2 reads (after `src/`; a package's directory name plus those after its `src/`). */
-export function classTwoSegments(rel) {
-  const pkg = rel.match(/^packages\/([^/]+)\/src\/(.+)$/);
-  if (pkg) return [pkg[1], ...pkg[2].split("/")];
-  if (rel.startsWith("src/")) return rel.slice(4).split("/");
-  return [];
-}
-
-/** Domain tokens in a path, with the number of segments carrying each (whole sub-tokens only). */
-export function domainTokenHits(rel, tokens = DOMAIN_TOKENS) {
-  const hits = new Map();
-  const segments = classTwoSegments(rel).map((seg) => new Set(subTokens(seg)));
-  for (const token of tokens) {
-    const n = segments.filter((set) => set.has(token)).length;
-    if (n > 0) hits.set(token, n);
-  }
-  return hits;
 }
 
 function scriptKindOf(rel) {
@@ -208,6 +151,23 @@ export function countTopLevelValueNames(text, rel) {
     }
   }
   return names.size;
+}
+
+/** Is `rel` byte-identical in the worktree and at `ref`? */
+export function fileUnchangedAtRef(repoRoot, ref, rel) {
+  let atRef;
+  try {
+    atRef = execFileSync("git", ["show", `${ref}:${rel}`], {
+      cwd: repoRoot,
+      stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  } catch {
+    return false;
+  }
+  const path = join(repoRoot, rel);
+  if (!existsSync(path)) return false;
+  return Buffer.compare(atRef, readFileSync(path)) === 0;
 }
 
 /** Is `value` a class 1 id: a claimed id, or the id shape under a claimed namespace? */
@@ -278,8 +238,8 @@ export function listScanFiles(repoRoot = REPO_ROOT) {
 }
 
 /**
- * Scan the application for classes 1, 2 and 3. Returns
- * { types: {key: count}, names: {key: count}, ceilings: {file: count}, vocabulary }.
+ * Scan the application for classes 1 and 3. Returns
+ * { types: {key: count}, ceilings: {file: count}, vocabulary }.
  * Options (injectable for tests): `files` (repo-relative), `vocabulary`
  * (default: derived from `repoRoot`'s materialized tree — throws
  * ClaimedTypeVocabularyError when absent), `allowlist`, `allowlistHits`.
@@ -290,19 +250,12 @@ export function scanApplicationBorder(repoRoot = REPO_ROOT, options = {}) {
   const allowlist = options.allowlist ?? DATA_CONTRACT_ID_ALLOWLIST;
   const allowlistHits = options.allowlistHits;
   const types = {};
-  const names = {};
   const ceilings = {};
   for (const rel of [...files].sort()) {
     if (!isInScope(rel) || isExemptFile(rel)) continue;
     // Scan the worktree truth: a file deleted but still in the index is gone.
     if (!existsSync(join(repoRoot, rel))) continue;
     let onFloor = false;
-    if (!SANCTIONED_MODULES.has(rel)) {
-      for (const [token, n] of domainTokenHits(rel)) {
-        names[`${rel} :: name :: ${token}`] = n;
-        onFloor = true;
-      }
-    }
     const text = readFileSync(join(repoRoot, rel), "utf8");
     for (const [id, n] of typeIdLiterals(rel, text, vocabulary, { allowlist, allowlistHits })) {
       types[`${rel} :: type :: ${id}`] = n;
@@ -310,7 +263,7 @@ export function scanApplicationBorder(repoRoot = REPO_ROOT, options = {}) {
     }
     if (onFloor) ceilings[rel] = countTopLevelValueNames(text, rel);
   }
-  return { types, names, ceilings, vocabulary };
+  return { types, ceilings, vocabulary };
 }
 
 /** Keys whose CURRENT count exceeds the baseline count, or are entirely new. */
@@ -360,12 +313,12 @@ export function countProblems(doc) {
 }
 
 /**
- * The vocabulary-born admission: a NEW `types` key (absent from `previousDoc`),
- * or the NEW ceiling its module then needs, whose file is byte-identical at the
- * base. A key already on the previous floor is never admitted to grow.
+ * The vocabulary-born admission: a NEW `types` key (absent from
+ * `previousDoc`), or the NEW ceiling its module then needs, whose file is
+ * byte-identical at the base. A key already on the previous floor is never
+ * admitted to grow.
  */
 function admittedGrowth(section, key, previousDoc, isUnchangedAtBase) {
-  if (section === "names") return false;
   if (Object.prototype.hasOwnProperty.call(previousDoc?.[section] ?? {}, key)) return false;
   return isUnchangedAtBase(fileOfKey(key));
 }
@@ -400,23 +353,6 @@ export function baseGrowth(baseDoc, committedDoc, { isUnchangedAtBase }) {
     }
   }
   return grown.sort();
-}
-
-/** Is `rel` byte-identical in the worktree and at `ref`? */
-export function fileUnchangedAtRef(repoRoot, ref, rel) {
-  let atRef;
-  try {
-    atRef = execFileSync("git", ["show", `${ref}:${rel}`], {
-      cwd: repoRoot,
-      stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: 64 * 1024 * 1024,
-    });
-  } catch {
-    return false;
-  }
-  const path = join(repoRoot, rel);
-  if (!existsSync(path)) return false;
-  return Buffer.compare(atRef, readFileSync(path)) === 0;
 }
 
 /** Why a base reference cannot be used (flag-like, unresolvable), or null. */
@@ -465,8 +401,8 @@ export function writeBaselineDoc(committedDoc, live, { isUnchangedAtBase }) {
   const doc = {
     note:
       "Application border floor (cinatra#3821): application code (src/ and packages/*/src) written for one artifact type, " +
-      "agent or connector. types = a claimed object type id spelled in application code (class 1); names = a module named " +
-      "for one domain (class 2); ceilings = the top-level value declarations of each listed module (class 3). Each entry " +
+      "agent or connector. types = a claimed object type id spelled in application code (class 1); " +
+      "ceilings = the top-level value declarations of each listed module (class 3). Each entry " +
       "names its owner, the extension that will own the code. SHRINK-ONLY: regenerate with " +
       "`node scripts/audit/application-border-gate.mjs --write-baseline` (it refuses growth). See " +
       "scripts/audit/extension-coupling-gates.md.",
@@ -488,7 +424,6 @@ function summarize(live, allowlistHits) {
   return (
     `class 1: ${Object.keys(live.types).length} type-id entr(ies) in ${files(live.types)} file(s) ` +
     `[data-contract allowlisted (reported apart, not counted): ${allowlisted}]; ` +
-    `class 2: ${Object.keys(live.names).length} name entr(ies) in ${files(live.names)} file(s); ` +
     `class 3: ${Object.keys(live.ceilings).length} ceiling(s); ` +
     `vocabulary: ${live.vocabulary.ids.size} claimed id(s) under ${live.vocabulary.namespaces.size} namespace(s) ` +
     `from ${live.vocabulary.extensionCount} extension package(s)`

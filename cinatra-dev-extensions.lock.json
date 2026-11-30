@@ -20,7 +20,7 @@
     {
       "packageName": "@cinatra-ai/apollo-prospecting-agent",
       "repo": "cinatra-ai/apollo-prospecting-agent",
-      "resolvedSha": "8db7cc5e48a58cf58c8a09158f6059a904d0f3c9"
+      "resolvedSha": "be061d1d6344983b1360726993d894a6d07be6a0"
     },
     {
       "packageName": "@cinatra-ai/blog-connector",
@@ -75,7 +75,7 @@
     {
       "packageName": "@cinatra-ai/blog-linkedin-publish-agent",
       "repo": "cinatra-ai/blog-linkedin-publish-agent",
-      "resolvedSha": "11753d6c4590e05ab0291e2c5309ba0239a50619"
+      "resolvedSha": "51c3e612f891d97e3a2e72b026334ca802875757"
     },
     {
       "packageName": "@cinatra-ai/blog-linkedin-writer-agent",
@@ -105,7 +105,7 @@
     {
       "packageName": "@cinatra-ai/blog-wordpress-publish-agent",
       "repo": "cinatra-ai/blog-wordpress-publish-agent",
-      "resolvedSha": "0736d876a74fe9ee29b9a16a52304303d7f96610"
+      "resolvedSha": "298a227437bb0953f10b2cc3567421f3dee029cc"
     },
     {
       "packageName": "@cinatra-ai/blog-writing-skill",
@@ -250,7 +250,7 @@
     {
       "packageName": "@cinatra-ai/google-appointment-schedules-connector",
       "repo": "cinatra-ai/google-appointment-schedules-connector",
-      "resolvedSha": "90a0724dc84909dab985f9f618f8782422e05004"
+      "resolvedSha": "f7a559f346e11aa26b690ff48dc9926882ca5031"
     },
     {
       "packageName": "@cinatra-ai/google-calendar-connector",
@@ -430,7 +430,7 @@
     {
       "packageName": "@cinatra-ai/wordpress-agent",
       "repo": "cinatra-ai/wordpress-agent",
-      "resolvedSha": "b04d467bcf1433337e0f46fc5a9908f914aead84"
+      "resolvedSha": "53f641b0b447912fe2739a6032a441c2eba02a3c"
     },
     {
       "packageName": "@cinatra-ai/wordpress-assistant-connector",

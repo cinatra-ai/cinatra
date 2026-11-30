@@ -2,8 +2,7 @@
 //
 // Every class of the gate has its own describe block, written red first:
 //   T-A1 class 1 — a claimed object type id spelled in application code;
-//   T-A2 class 2 — a module named for one domain (acceptance case one, the
-//        module form: a module that stores the published words of a CMS page);
+//   T-A2 class 2 is removed (cinatra#5060): a module's name is no finding;
 //   T-A3 class 3 — growth of a module already on the floor (acceptance case
 //        one, the growth form);
 //   T-A4 the floor mechanics (stale entry, refused growth, the base guard, the
@@ -13,6 +12,19 @@
 //
 // Fixture trees live under a temporary directory and use an owner outside the
 // organisation's shape (`@example-org/...`); they are removed after the suite.
+//
+// The tests below pass on the tree before cinatra#5060 and with it (the change
+// keeps what they read and drops the class 2 data), so each is declared for the
+// red-first check.
+// red-first-pin: counts top-level value declarations only (functions, classes, variables; not types)
+// red-first-pin: a new top-level function that stores the published words grows the ceiling, and the check refuses it
+// red-first-pin: a module not on class 1 carries no ceiling
+// red-first-pin: the vocabulary-born admission holds only for a file byte-identical at the base
+// red-first-pin: a count that is not a non-negative integer fails (it would hide growth)
+// red-first-pin: the CMS snapshot capture left the class 3 ceilings with its module (cinatra#3862)
+// On the tree before the change, the class 2 section is absent from a floor
+// document, so reading it fails with a TypeError before the assertion.
+// red-first-expect: Cannot convert undefined or null to object
 
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
@@ -20,12 +32,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  DOMAIN_TOKENS,
-  SANCTIONED_MODULES,
   SECTIONS,
   UNASSIGNED_OWNER,
   isExemptFile,
-  domainTokenHits,
   countTopLevelValueNames,
   scanApplicationBorder,
   diffGrown,
@@ -43,7 +52,6 @@ import {
   loadClaimedTypeVocabulary,
 } from "../lib/claimed-type-vocabulary.mjs";
 import { discoverExtensionDirs } from "../extension-produces-deps-gate.mjs";
-
 const REPO_ROOT = join(import.meta.dirname, "..", "..", "..");
 const BASELINE_PATH = join(import.meta.dirname, "..", "application-border-gate.baseline.json");
 
@@ -84,7 +92,10 @@ function codeFiles(files) {
 
 function scanFixture(files, options = {}) {
   const root = makeTree(files);
-  return scanApplicationBorder(root, { files: codeFiles(files), ...options });
+  // `domainWords: []` is read only by a scan that still has the word class (the tree before
+  // cinatra#5060 reads the words from the SDK files, which a fixture tree lacks); the scan
+  // without that class ignores it.
+  return scanApplicationBorder(root, { files: codeFiles(files), domainWords: [], ...options });
 }
 
 describe("T-A1 class 1 — a claimed object type id spelled in application code", () => {
@@ -152,44 +163,16 @@ describe("T-A1 class 1 — a claimed object type id spelled in application code"
   });
 });
 
-describe("T-A2 class 2 — a module named for one domain (acceptance case one, the module form)", () => {
-  it("a new module that stores the published words of a CMS page is a new `name :: cms` key, and the check refuses it", () => {
-    const before = scanFixture({ "src/lib/artifacts/page-snapshot.ts": "export const a = 1;\n" });
-    const after = scanFixture({
-      "src/lib/artifacts/page-snapshot.ts": "export const a = 1;\n",
+describe("T-A2 class 2 is removed (cinatra#5060) — a module's name is no finding", () => {
+  it("a module whose path names a domain yields no key and no ceiling, and the scan has no names section", () => {
+    const live = scanFixture({
       "src/lib/artifacts/cms-published-words.ts":
         "export function storePublishedWords(pageId: string, words: string) { return { pageId, words }; }\n",
+      "packages/trigger-email-send/src/mcp/handlers.ts": "export const a = 1;\n",
     });
-    expect(after.names["src/lib/artifacts/cms-published-words.ts :: name :: cms"]).toBe(1);
-    expect(diffGrown(before.names, after.names)).toEqual([
-      "src/lib/artifacts/cms-published-words.ts :: name :: cms (0 -> 1)",
-    ]);
-  });
-
-  it("the sanctioned member-invitation mail yields no key", () => {
-    expect(SANCTIONED_MODULES.has("src/lib/org-invitation-email.ts")).toBe(true);
-    const live = scanFixture({ "src/lib/org-invitation-email.ts": "export const a = 1;\n" });
-    expect(Object.keys(live.names)).toEqual([]);
-  });
-
-  it("a camelCase file is split into whole sub-tokens (cmsPublishedWords is a hit)", () => {
-    expect(domainTokenHits("src/lib/cmsPublishedWords.ts").get("cms")).toBe(1);
-  });
-
-  it("a word that only contains a token is not a hit (emailer-core is not email)", () => {
-    expect(domainTokenHits("src/lib/emailer-core.ts").size).toBe(0);
-  });
-
-  it("a package reads its directory name and the segments after its src", () => {
-    const hits = domainTokenHits("packages/trigger-email-send/src/mcp/handlers.ts");
-    expect(hits.get("email")).toBe(1);
-    expect(domainTokenHits("packages/agents/src/lib/tools.ts").size).toBe(0);
-  });
-
-  it("the frozen token set holds no vendor word (one path segment is counted by one gate)", () => {
-    for (const vendor of ["wordpress", "wp", "drupal", "linkedin", "github", "youtube", "resend", "google", "twenty", "apollo"]) {
-      expect(DOMAIN_TOKENS).not.toContain(vendor);
-    }
+    expect(live.names).toBeUndefined();
+    expect(live.types).toEqual({});
+    expect(live.ceilings).toEqual({});
   });
 });
 
@@ -200,22 +183,23 @@ describe("T-A3 class 3 — growth of a module on the floor (acceptance case one,
     `  return save(input);`,
     `}`,
     `const helper = () => 1;`,
+    `export const kind = "@example-org/widget:card";`,
     `export class SnapshotReader {}`,
     `export interface Shape { id: string }`,
     `export type Kind = "a";`,
     "",
   ].join("\n");
-  const path = "src/lib/artifacts/cms-snapshot-writer.ts";
+  const path = "src/lib/artifacts/widget-snapshot-writer.ts";
 
   it("counts top-level value declarations only (functions, classes, variables; not types)", () => {
-    expect(countTopLevelValueNames(source, path)).toBe(3);
+    expect(countTopLevelValueNames(source, path)).toBe(4);
   });
 
   it("a new top-level function that stores the published words grows the ceiling, and the check refuses it", () => {
     const before = scanFixture({ [path]: source });
     const after = scanFixture({ [path]: source + "export function storePublishedWords() {}\n" });
-    expect(before.ceilings[path]).toBe(3);
-    expect(diffGrown(before.ceilings, after.ceilings)).toEqual([`${path} (3 -> 4)`]);
+    expect(before.ceilings[path]).toBe(4);
+    expect(diffGrown(before.ceilings, after.ceilings)).toEqual([`${path} (4 -> 5)`]);
   });
 
   it("a line added inside an existing function leaves the ceiling unchanged", () => {
@@ -226,8 +210,8 @@ describe("T-A3 class 3 — growth of a module on the floor (acceptance case one,
     expect(diffGrown(before.ceilings, after.ceilings)).toEqual([]);
   });
 
-  it("a module on neither class 1 nor class 2 carries no ceiling", () => {
-    const live = scanFixture({ "src/lib/snapshot-writer.ts": source });
+  it("a module not on class 1 carries no ceiling", () => {
+    const live = scanFixture({ "src/lib/snapshot-writer.ts": source.replace(/^export const kind = .*$/m, "") });
     expect(live.ceilings).toEqual({});
   });
 });
@@ -235,7 +219,6 @@ describe("T-A3 class 3 — growth of a module on the floor (acceptance case one,
 describe("T-A4 the floor mechanics", () => {
   const doc = (types, owner = "@example-org/widget-agent") => ({
     types: Object.fromEntries(Object.entries(types).map(([k, count]) => [k, { count, owner }])),
-    names: {},
     ceilings: {},
   });
 
@@ -247,13 +230,13 @@ describe("T-A4 the floor mechanics", () => {
 
   it("--write-baseline refuses a grown floor", () => {
     const committed = doc({ "a.ts :: type :: @example-org/widget:card": 1 });
-    const live = { types: { "a.ts :: type :: @example-org/widget:card": 2 }, names: {}, ceilings: {} };
+    const live = { types: { "a.ts :: type :: @example-org/widget:card": 2 }, ceilings: {} };
     expect(() => writeBaselineDoc(committed, live, { isUnchangedAtBase: () => false })).toThrow(/GROWN/);
   });
 
   it("--write-baseline writes a shrunk floor, keeps the owners and names a new entry UNASSIGNED on introduction", () => {
     const committed = doc({ "a.ts :: type :: @example-org/widget:card": 2 });
-    const live = { types: { "a.ts :: type :: @example-org/widget:card": 1 }, names: {}, ceilings: {} };
+    const live = { types: { "a.ts :: type :: @example-org/widget:card": 1 }, ceilings: {} };
     const written = writeBaselineDoc(committed, live, { isUnchangedAtBase: () => false });
     expect(written.types["a.ts :: type :: @example-org/widget:card"]).toEqual({ count: 1, owner: "@example-org/widget-agent" });
     const fresh = writeBaselineDoc(null, live, { isUnchangedAtBase: () => false });
@@ -277,17 +260,13 @@ describe("T-A4 the floor mechanics", () => {
     const base = doc({});
     const committed = {
       types: { "b.ts :: type :: @example-org/widget:card": { count: 1, owner: "x" } },
-      names: { "b.ts :: name :: cms": { count: 1, owner: "x" } },
       ceilings: { "b.ts": { count: 2, owner: "x" } },
     };
-    // unchanged file: the new type key and its ceiling are admitted; a name key never is
-    expect(baseGrowth(base, committed, { isUnchangedAtBase: (f) => f === "b.ts" })).toEqual([
-      "names: b.ts :: name :: cms (0 -> 1)",
-    ]);
+    // unchanged file: the new type key and its ceiling are admitted
+    expect(baseGrowth(base, committed, { isUnchangedAtBase: (f) => f === "b.ts" })).toEqual([]);
     // changed file: nothing is admitted
     expect(baseGrowth(base, committed, { isUnchangedAtBase: () => false })).toEqual([
       "ceilings: b.ts (0 -> 2)",
-      "names: b.ts :: name :: cms (0 -> 1)",
       "types: b.ts :: type :: @example-org/widget:card (0 -> 1)",
     ]);
   });
@@ -295,33 +274,30 @@ describe("T-A4 the floor mechanics", () => {
   it("the vocabulary-born admission covers only a NEW key: a key already on the floor never grows", () => {
     const base = {
       types: { "b.ts :: type :: @example-org/widget:card": { count: 1, owner: "x" } },
-      names: {},
-      ceilings: { "b.ts": { count: 2, owner: "x" } },
+        ceilings: { "b.ts": { count: 2, owner: "x" } },
     };
     const committed = {
       types: { "b.ts :: type :: @example-org/widget:card": { count: 2, owner: "x" } },
-      names: {},
-      ceilings: { "b.ts": { count: 3, owner: "x" } },
+        ceilings: { "b.ts": { count: 3, owner: "x" } },
     };
     expect(baseGrowth(base, committed, { isUnchangedAtBase: () => true })).toEqual([
       "ceilings: b.ts (2 -> 3)",
       "types: b.ts :: type :: @example-org/widget:card (1 -> 2)",
     ]);
-    const live = { types: { "b.ts :: type :: @example-org/widget:card": 2 }, names: {}, ceilings: { "b.ts": 3 } };
+    const live = { types: { "b.ts :: type :: @example-org/widget:card": 2 }, ceilings: { "b.ts": 3 } };
     expect(() => writeBaselineDoc(base, live, { isUnchangedAtBase: () => true })).toThrow(/GROWN/);
   });
 
   it("a count that is not a non-negative integer fails (it would hide growth)", () => {
     const bad = {
       types: { "a.ts :: type :: @example-org/widget:card": { count: "invalid", owner: "x" } },
-      names: { "a.ts :: name :: cms": { count: -1, owner: "x" } },
       ceilings: { "a.ts": { owner: "x" } },
     };
-    expect(countProblems(bad)).toHaveLength(3);
+    expect(countProblems(bad)).toHaveLength(2);
     expect(countProblems(doc({ "a.ts :: type :: @example-org/widget:card": 1 }))).toEqual([]);
     expect(baseGrowth(doc({}), bad, { isUnchangedAtBase: () => false }).join("\n")).toMatch(/committed floor: .*invalid count/);
     expect(baseGrowth(bad, doc({}), { isUnchangedAtBase: () => false }).join("\n")).toMatch(/base floor: .*invalid count/);
-    const live = { types: {}, names: {}, ceilings: {} };
+    const live = { types: {}, ceilings: {} };
     expect(() => writeBaselineDoc(bad, live, { isUnchangedAtBase: () => false })).toThrow(/invalid counts/);
   });
 
@@ -389,7 +365,7 @@ describe("test of record: the application border floor over the real tree", () =
     console.log(`[application-border-gate test of record] scan took ${Date.now() - started} ms`);
   }, 120_000);
 
-  for (const section of ["types", "names", "ceilings"]) {
+  for (const section of ["types", "ceilings"]) {
     it(`${section}: no new finding (a new key or a grown count fails, naming it)`, () => {
       expect(diffGrown(sectionCounts(committed, section), live[section])).toEqual([]);
     });
@@ -399,8 +375,9 @@ describe("test of record: the application border floor over the real tree", () =
     });
   }
 
-  it("the sections are exactly the three classes", () => {
-    expect(SECTIONS).toEqual(["types", "names", "ceilings"]);
+  it("the sections are exactly classes 1 and 3 (class 2 is removed, cinatra#5060)", () => {
+    expect(SECTIONS).toEqual(["types", "ceilings"]);
+    expect(committed.names).toBeUndefined();
   });
 
   it("every floor entry names the extension that will own the code", () => {
@@ -411,14 +388,13 @@ describe("test of record: the application border floor over the real tree", () =
     expect(countProblems(committed)).toEqual([]);
   });
 
-  it("the CMS snapshot capture left the class 2 floor and the class 3 ceilings with its module (cinatra#3862)", () => {
+  it("the CMS snapshot capture left the class 3 ceilings with its module (cinatra#3862)", () => {
     // Built from parts so that this file does not name the retired module
     // (src/lib/__tests__/cms-snapshot-writer-retired-3862.test.ts reads the JS,
     // TS and JSON files under src/, packages/, scripts/ and config/, except
     // inside directories named node_modules, .next, dist, build, coverage or
     // .turbo).
     const writer = "src/lib/artifacts/" + "cms-content-snapshot" + "-capture.ts";
-    expect(committed.names[`${writer} :: name :: cms`]).toBeUndefined();
     expect(committed.ceilings[writer]).toBeUndefined();
   });
 

@@ -22,7 +22,67 @@
 // pack name in a test fixture is the fixture doing its job, and a pack name in
 // a generated map is crossing (2). The materialized extensions/ tree is never
 // walked: it is a pack's own source, checked out read-only at a committed pin
-// (scripts/ci/sync-dev-extensions.mjs), not host code.
+// (scripts/ci/sync-dev-extensions.mjs), not host code. Only the manifest of each
+// locked package is read there, for the declared type ids below.
+//
+// DECLARED TYPE IDS (cinatra#4531, rule `pack-type-id-in-core`): besides the text reading of type
+// ids under a lock-derived namespace, the rule reads the object type ids the pinned extensions
+// declare in their manifests (`cinatra.artifact.objectTypes[].type`, loadDeclaredTypeIds), so it
+// holds for an extension of any package name and any namespace. A whole string token of core
+// product code (a string literal, a template literal without a substitution, JSX text) whose value
+// equals a declared id is a finding; an id the text reading already reads is left to it, so a place
+// is reported once. A locked package without a readable manifest fails closed. Stated limits: JSON,
+// the literal spans of a template with a substitution and regular expressions are not read for
+// declared ids (main holds no declared id in them today), and an id is matched whole, never as a
+// part of a longer text.
+//
+// JSON (cinatra#4531, stage 4, rule `pack-slug-in-core-json`): core's own `.json` files in the
+// same directories with the same directory exclusions (so the generated inventories under
+// GENERATED_PATHS, src/lib/authz/__generated__ and src/lib/object-history/__generated__, and the
+// design fixture tree are not read), minus test, spec and fixture files by name. Every string value
+// and every object key is read after `JSON.parse` (a tsconfig/jsconfig through TypeScript's config
+// reader), never by text match; a file that does not parse is a finding ("form not read yet"). No
+// lockfile stands in these directories: the two extension locks and pnpm-lock.yaml are at the
+// repository root, outside this stage's scan (stage 5 below reads the root files). Stated limits: a
+// JSON file outside src/ and packages/ (imported or not), a number or boolean, and a key written twice in one
+// object (only the last is read) are not read.
+//
+// ROOT JSON (cinatra#4531, stage 5, rule `pack-slug-in-core-root-json`): core's own `.json` files
+// that are DIRECT children of the repository root, read with the same reading (scanPackLeafJson)
+// and the same name filter (isProductJsonFile). The set read is the directory listing at run time
+// minus the exact file names in ROOT_JSON_EXCLUDED_FILES, so a new root JSON file is read by
+// default. Not read, by exact name: the two extension locks (their job is to name packs; crossing
+// (1)) and design-select.json (the untracked plan scripts/ci/design-select.mjs writes in CI). Not
+// read, by exact JSON Pointer (ROOT_JSON_EXCLUDED_POINTERS): package.json's /cinatra/extensions,
+// /cinatra/systemExtensions and /cinatra/devExtensions (the declared pack lists the locks follow)
+// and tsconfig.json's /compilerOptions/paths (the region scripts/config/generate-build-config.mjs
+// writes from config/build-config.manifest.json; crossing (2)); the rest of both files is read. A
+// root file that does not parse is a finding ("form not read yet"); so is a `.json` file with
+// comments other than a tsconfig/jsconfig. Stated limits: a symlinked root file, a `.jsonc` or
+// `.json5` file, and deliberate evasion (a leaf joined to other characters, a slug built from
+// pieces, a pack named inside an excluded pointer or an excluded file) are not read. Next stage:
+// JSON in other root directories (config/ is read by stage 6 below; scripts/, .github/ and the rest).
+//
+// CONFIG JSON (cinatra#4531, stage 6, rule `pack-slug-in-core-config-json`): core's own `.json` files
+// under the root directory config/, at any depth, read with the same reading (scanPackLeafJson,
+// unchanged), the same name filter (isProductJsonFile) and the same directory walk (walkProductFiles,
+// so SKIP_DIRS holds there too). The set read is the walk at run time minus the exact repo-relative
+// paths in CONFIG_JSON_EXCLUDED_FILES, so a new JSON file under config/ is read by default, and so is a
+// file of an excluded file's base name in another directory. Not read, by exact path:
+// config/build-config.manifest.json, the hand-kept input of scripts/config/generate-build-config.mjs:
+// its lists name packs for the generator (crossing (2)) and its comment and annotation fields may name
+// packs; reading it is a next stage. A config/ file that does not parse is a finding ("form not read
+// yet"). Stated limits: a symlinked file or directory, a `.jsonc` or `.json5` file, and deliberate
+// evasion (a leaf joined to other characters, a slug built from pieces, a pack named inside the excluded
+// file) are not read. Next stage: config/build-config.manifest.json (its non-generator, non-comment
+// positions), and JSON in the other root directories that hold tracked `.json` files today: scripts/
+// (145), migrations/ (86), tests/ (41), public/ (15), .github/ (7), docker/ (7).
+//
+// RETIRED WORD RULES (cinatra#5060): the five `registry-word-in-core*` rules matched host job
+// names, capability ids, capability id arguments and capability constants against a list of border
+// words. An extension may have any name, so a list of words cannot be the border; the rules and their
+// ledger entries are removed. They stand in RETIRED_RULES, so a base ledger that still ratchets them
+// does not fail the append-only rule check below.
 //
 // COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
 // preserved). A comment that names a pack to explain a gap states knowledge; it
@@ -57,11 +117,12 @@
 //   CORE_EXTENSION_BORDER_BASE=<ref> node scripts/ci/core-extension-border-gate.mjs  # also fail if the ledger GREW vs <ref>
 
 import { readFileSync, writeFileSync, readdirSync, existsSync, statSync, realpathSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, join, relative, sep, posix } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import ts from "typescript";
 import { compareFloorWithBase, readFileAtBase, reportFloorGuard } from "../audit/lib/floor-base-guard.mjs";
+import { readArtifactClaimIds } from "../audit/extension-produces-deps-gate.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = join(__dirname, "..", "..");
@@ -99,6 +160,8 @@ export const SKIP_DIRS = new Set([
   "build",
   "coverage",
   "__tests__",
+  "tests",
+  "__stubs__",
   "__mocks__",
   "__fixtures__",
   "__snapshots__",
@@ -109,32 +172,57 @@ export const SKIP_DIRS = new Set([
  *  crossing. */
 export const HOST_RESERVED_PACKAGE = "@cinatra-ai/host";
 
-/** The materializer-owned generated maps — crossing (2). Skipped by exact path
- *  so no other directory can shelter under the name. */
-export const GENERATED_PATHS = new Set(["src/lib/generated"]);
+/** The materializer-owned generated maps — crossing (2) — and the generated inventories that
+ *  record source files by path, extension files included, written by their own build scripts
+ *  (scripts/build-authz-inventory.mjs, scripts/build-write-surface-inventory.mjs; cinatra#4531).
+ *  Skipped by exact path so no other directory can shelter under the name. */
+export const GENERATED_PATHS = new Set(["src/lib/generated", "src/lib/authz/__generated__", "src/lib/object-history/__generated__"]);
+
+/** The design fixture tree (cinatra#4531): the routes and seeded kits the design conformance
+ *  suite renders. They are fixtures, out of the scan like every fixture, skipped by exact path. */
+export const FIXTURE_PATHS = new Set(["src/app/design-fixtures"]);
+
+/** The file names no reading takes, whatever the extension: tests, specs, fixtures, stories and
+ *  the test runner's own configuration. One predicate, so a reading added later cannot lack one. */
+export function isTestOrToolingName(name) {
+  if (/\.(test|spec)\./.test(name)) return true;
+  if (/\.fixture\./.test(name) || /\.stories\./.test(name)) return true;
+  return /^vitest\./.test(name) || /^vite\.config\./.test(name);
+}
 
 export function isProductFile(name) {
-  if (/\.(test|spec)\./.test(name)) return false;
-  if (/\.fixture\./.test(name) || /\.stories\./.test(name)) return false;
+  if (isTestOrToolingName(name)) return false;
   if (name.endsWith(".d.ts")) return false;
-  if (/^vitest\./.test(name) || /^vite\.config\./.test(name)) return false;
   const dot = name.lastIndexOf(".");
   return dot >= 0 && SOURCE_EXTENSIONS.has(name.slice(dot));
 }
 
-/** Walk one directory for product source files (absolute paths). */
-export function walkProductFiles(dir, acc = [], repoRoot = null) {
+/** `pack-slug-in-core-json` (cinatra#4531, stage 4): a JSON file of core's own, by name: it ends
+ *  `.json` and is not a test, spec, story or fixture file (the name exclusions of isProductFile and of
+ *  FIXTURE_OR_TEST_HELPER_MODULE_RE). */
+export function isProductJsonFile(name) {
+  if (!name.endsWith(".json")) return false;
+  if (isTestOrToolingName(name)) return false;
+  // The fixture and test helper names the leaf rules leave out (FIXTURE_OR_TEST_HELPER_MODULE_RE), as JSON.
+  if (/^(?:fixtures|conformance-fixtures|testing)\.json$/.test(name)) return false;
+  return true;
+}
+
+/** Walk one directory for product source files (absolute paths). `accept` decides a file by its
+ *  name (isProductFile by default; isProductJsonFile for the JSON reading of stage 4). */
+export function walkProductFiles(dir, acc = [], repoRoot = null, accept = isProductFile) {
   if (!existsSync(dir)) return acc;
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (SKIP_DIRS.has(entry.name)) continue;
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (repoRoot && GENERATED_PATHS.has(relative(repoRoot, full).split(sep).join("/"))) continue;
-      walkProductFiles(full, acc, repoRoot);
+      const relDir = repoRoot ? relative(repoRoot, full).split(sep).join("/") : null;
+      if (relDir && (GENERATED_PATHS.has(relDir) || FIXTURE_PATHS.has(relDir))) continue;
+      walkProductFiles(full, acc, repoRoot, accept);
       continue;
     }
     if (!entry.isFile()) continue;
-    if (!isProductFile(entry.name)) continue;
+    if (!accept(entry.name)) continue;
     acc.push(full);
   }
   return acc;
@@ -244,6 +332,8 @@ export function keyOf(f) {
 
 const TABLE_LITERAL_RE = /ext_cinatra_ai_[a-z0-9_]+/g;
 const TYPE_ID_RE = /["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*):([A-Za-z0-9._/-]+)["'`]/g;
+/** TYPE_ID_RE's shape as one whole token value, without the quotes. */
+const TYPE_ID_TOKEN_RE = /^(@cinatra-ai\/[a-z0-9][a-z0-9.-]*):([A-Za-z0-9._/-]+)$/;
 const BRANCH_RE = /[!=]==\s*["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*)["'`]/g;
 const BRANCH_REVERSED_RE = /["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*)["'`]\s*[!=]==/g;
 const BRANCH_CASE_RE = /\bcase\s+["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*)["'`]\s*:/g;
@@ -704,6 +794,479 @@ export function scanStepScreenKindTables({ file, text, packs }) {
   return { findings, tables: declarations.length };
 }
 
+/** The canonical package suffixes of the extension kinds, as the naming rule accepts them
+ *  (packages/extensions/src/__tests__/naming-conformance.test.ts, isAllowedDirShapeForKind):
+ *  `-agent` or `-assistant`, `-connector`, `-artifact` or `-artifacts`, `-skill`, `-workflow`. */
+const KIND_SUFFIX_RE = /-(agent|assistant|connector|artifacts?|skill|workflow)$/;
+
+/** `pack-slug-in-core` (cinatra#4531): the leaf of every pack (its package name without the
+ *  scope), mapped to the package(s) that carry it. Derived from the pack universe, never
+ *  hand-listed. Only a leaf that ends in a canonical kind suffix is read, so a one-word or
+ *  generic leaf cannot make an ordinary word a finding. */
+export function packLeafNames(packs) {
+  const leaves = new Map();
+  for (const p of packs) {
+    const leaf = String(p).replace(/^@[^/]+\//, "");
+    if (!KIND_SUFFIX_RE.test(leaf)) continue;
+    leaves.set(leaf, [...(leaves.get(leaf) ?? []), String(p)].sort());
+  }
+  return leaves;
+}
+
+/** The leaves among the parts of one token value (cinatra#4531): the value split on the characters
+ *  that separate the parts of a package reference as the product writes and parses it, each part
+ *  trimmed: `/ ? # = &` of a path or URL, `@` before a version range (`@scope/<leaf>@^1.0.0`,
+ *  packages/extensions/src/required-in-prod.ts), `:` before a type in a type id (`@scope/<leaf>:x`,
+ *  packages/objects/src/claims.ts) and `,` in a list (src/lib/extension-auto-update.ts). The leaf
+ *  of a scoped name (`@scope/<leaf>`) is a part too. */
+const PATH_PART_SEPARATORS = /[/?#=&@:,]/;
+export function leafParts(value, leaves) {
+  return value
+    .split(PATH_PART_SEPARATORS)
+    .map((part) => part.trim())
+    .filter((part) => leaves.has(part));
+}
+
+/** `pack-slug-in-core` (cinatra#4531): a string token whose value, or one of its parts, is a pack's
+ *  leaf. The file is read with the TypeScript parser: a `StringLiteral` (a JSX attribute value is
+ *  one), a `NoSubstitutionTemplateLiteral`, or a `JsxText` trimmed. The literal spans of a template
+ *  with a substitution are read under their own rule (PACK_LEAF_TEMPLATE_SPAN_RULE, stage 2), and the
+ *  pattern of a regular expression literal under PACK_LEAF_REGEX_RULE (stage 3). Comments and escapes are the parser's business.
+ *  A declaration file (`.d.ts`, `.d.mts`, `.d.cts`) and a fixture or test helper module
+ *  (FIXTURE_OR_TEST_HELPER_MODULE_RE) are not read. A file the parser cannot read fails closed. */
+export const DECLARATION_FILE_RE = /\.d\.[cm]?ts$/;
+/** The fixture and test helper modules that stand in product folders (cinatra#4531): fixtures are
+ *  outside the scan (docs/internals/contracts/core-extension-border.md), and these modules are named
+ *  so in the tree: `fixtures.<ext>` (packages/chat/src/renderable-views/fixtures.ts),
+ *  `conformance-fixtures.<ext>` (packages/agent-ui-protocol/src/conformance-fixtures.ts) and the
+ *  test fakes `testing.<ext>` (packages/org-write-kernel/src/testing.ts, exported as "./testing").
+ *  `pack-slug-in-core` and `single-package-declaration-reader` do not read them (one predicate for
+ *  both). `dev-fixtures.ts` is the SDK's fixture contract and is read. */
+export const FIXTURE_OR_TEST_HELPER_MODULE_RE = /(?:^|\/)(?:fixtures|conformance-fixtures|testing)\.[cm]?[jt]sx?$/;
+/** `pack-slug-in-core-template-span` (cinatra#4531, stage 2): the literal text spans of a template
+ *  with a substitution (`TemplateHead`, `TemplateMiddle`, `TemplateTail`, cooked), in an expression,
+ *  a tagged template or a template literal type. Its own rule id, because the base guard never lets
+ *  a rule it already ratchets gain an entry: stage 1's entries stay shrink-only, and this reading is
+ *  seeded once as a new rule. */
+export const PACK_LEAF_TEMPLATE_SPAN_RULE = "pack-slug-in-core-template-span";
+
+/** The leaves among the parts of one literal span of a template (cinatra#4531, stage 2). A span is a
+ *  FRAGMENT: its edge that touches a substitution may continue into the substituted value, so a part
+ *  counts only when it is bounded on both sides by a separator of the rule or by the outer end of the
+ *  whole template. The first part of a middle or tail span (after `}`) and the last part of a head or
+ *  middle span (before `${`) touch a substitution and are not read; a leaf joined to a substitution
+ *  (`${x}<leaf>`, `<leaf>${x}`) is a stated limit. */
+export function templateSpanLeafParts(value, kind, leaves) {
+  const parts = value.split(PATH_PART_SEPARATORS);
+  const touchesLeft = kind === ts.SyntaxKind.TemplateMiddle || kind === ts.SyntaxKind.TemplateTail;
+  const touchesRight = kind === ts.SyntaxKind.TemplateHead || kind === ts.SyntaxKind.TemplateMiddle;
+  const end = parts.length - (touchesRight ? 1 : 0);
+  return parts
+    .slice(touchesLeft ? 1 : 0, end)
+    .map((part) => part.trim())
+    .filter((part) => leaves.has(part));
+}
+
+function isTemplateSpanLiteral(n) {
+  return n.kind === ts.SyntaxKind.TemplateHead || n.kind === ts.SyntaxKind.TemplateMiddle || n.kind === ts.SyntaxKind.TemplateTail;
+}
+
+/** `pack-slug-in-core-regex` (cinatra#4531, stage 3): a regular expression literal whose pattern
+ *  names a pack's leaf. Its own rule id, for the same reason as stage 2: the base guard seeds the new
+ *  reading once, and the entries of stages 1 and 2 stay shrink-only. */
+export const PACK_LEAF_REGEX_RULE = "pack-slug-in-core-regex";
+
+/** A character that continues a name: any Unicode letter or digit, `-` or `_`. */
+const NAME_CHAR_RE = /^[\p{L}\p{N}_-]/u;
+
+/** The leaves that a regular expression literal names (cinatra#4531, stage 3). `literal` is the
+ *  token text (`/pattern/flags`); only the pattern is read, the flags are not. A backslash directly
+ *  before a `-` is removed (`foo\-connector` reads as `foo-connector`); nothing else is unescaped.
+ *  A leaf counts at each place where it occurs as a whole name: the character before it and the
+ *  character after it (if any) do not continue a name. A letter written as a regular expression
+ *  escape (`\b`, `\s`, `\w`: one backslash before it) is syntax, not a name character, so
+ *  `/\b<leaf>\b/` is read. Stated limit: no character-class, alternation, group or case-folding
+ *  reasoning, so a name split by regular expression syntax (`foo-(connector|agent)`,
+ *  `foo[-]connector`) or written in another case under the `i` flag is not found. */
+export function regexLiteralLeaves(literal, leaves) {
+  const close = literal.lastIndexOf("/");
+  const pattern = literal.slice(1, close > 0 ? close : literal.length).replace(/\\-/g, "-");
+  const continuesName = (i) => {
+    if (i < 0 || i >= pattern.length) return false;
+    // the whole code point at i (the low half of a pair reaches back one unit)
+    const ch = String.fromCodePoint(pattern.codePointAt(i >= 1 && /[\uDC00-\uDFFF]/.test(pattern[i]) && /[\uD800-\uDBFF]/.test(pattern[i - 1]) ? i - 1 : i));
+    if (!NAME_CHAR_RE.test(ch)) return false;
+    const escapeLetter = /[A-Za-z]/.test(pattern[i]) && pattern[i - 1] === "\\" && pattern[i - 2] !== "\\";
+    return !escapeLetter;
+  };
+  const found = [];
+  for (const leaf of leaves.keys()) {
+    for (let at = pattern.indexOf(leaf); at !== -1; at = pattern.indexOf(leaf, at + 1)) {
+      if (!continuesName(at - 1) && !continuesName(at + leaf.length)) found.push({ at, leaf });
+    }
+  }
+  return found.sort((a, b) => a.at - b.at || a.leaf.localeCompare(b.leaf)).map((f) => f.leaf);
+}
+
+/** The parsed file a literal rule reads, or null for a file no literal rule reads (a declaration
+ *  file, a fixture or test helper module). A file the parser cannot read fails closed. */
+function parseLiteralRuleFile(file, text) {
+  if (DECLARATION_FILE_RE.test(file) || FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return null;
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file));
+  const broken = (sf.parseDiagnostics ?? [])[0];
+  if (broken) {
+    throw new Error(
+      `[core-extension-border] ${file} does not parse (${compact(ts.flattenDiagnosticMessageText(broken.messageText, " "))}) — ` +
+        "the leaf rule fails closed rather than skipping the file",
+    );
+  }
+  return sf;
+}
+
+/** The whole string tokens of one core file (cinatra#4531, tool names): every `StringLiteral` (a JSX
+ *  attribute value and a quoted property name are ones), `NoSubstitutionTemplateLiteral` and
+ *  `JsxText` trimmed, as `{ value, line }`. The same files, parser and exclusions as
+ *  scanPackLeafLiterals. The literal spans of a template with a substitution, regular expressions
+ *  and identifiers are not tokens of this reading. */
+export function exactStringLiterals({ file, text }) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const out = [];
+  walk(sf, (n) => {
+    let value = null;
+    const jsxText = ts.isJsxText(n);
+    if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) value = n.text;
+    else if (jsxText) value = n.text.trim();
+    if (value) out.push({ value, jsxText, line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1 });
+  });
+  return out;
+}
+
+/** `pack-type-id-in-core`, the declared reading (cinatra#4531): a whole string token (exactStringLiterals:
+ *  a `StringLiteral`, a template literal without a substitution, JSX text trimmed) whose value EQUALS an
+ *  object type id a pinned extension declares in its manifest (`declaredTypeIds`, loadDeclaredTypeIds),
+ *  under any package name and any namespace. An id the text reading of scanTextForCrossings already
+ *  reads (its namespace is a lock-derived pack namespace) is left to that reading, so a place is
+ *  reported once; an id under the host's reserved namespace or a workspace package's namespace is not
+ *  a pack's, as in that reading. Same rule id: the base guard refuses a new entry of the rule. */
+export function scanDeclaredTypeIds({ file, text, declaredTypeIds, packs, workspacePackages }) {
+  if (!declaredTypeIds || declaredTypeIds.size === 0 || !text.includes(":")) return [];
+  const namespaces = packTypeNamespaces(packs, workspacePackages);
+  const out = [];
+  const counts = new Map();
+  for (const { value, jsxText, line } of exactStringLiterals({ file, text })) {
+    const owners = declaredTypeIds.get(value);
+    if (!owners) continue;
+    const ns = value.slice(0, value.indexOf(":"));
+    if (ns === HOST_RESERVED_PACKAGE || workspacePackages.has(ns)) continue;
+    // The text reading's own test: TYPE_ID_RE's shape on the whole token, under a lock-derived namespace.
+    // That reading needs a quote on both sides, so it never reads JSX text: JSX text is always read here.
+    if (!jsxText && TYPE_ID_TOKEN_RE.test(value) && namespaces.has(ns)) continue;
+    out.push(
+      finding(
+        "pack-type-id-in-core",
+        file,
+        line,
+        occurrenceDetail(counts, "pack-type-id-in-core", value),
+        `core hard-codes a type id declared by ${owners.join(", ")}; the calling extension names its type, never this tree`,
+      ),
+    );
+  }
+  return out;
+}
+
+export function scanPackLeafLiterals({ file, text, packs }) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const leaves = packLeafNames(packs);
+  const out = [];
+  const counts = new Map();
+  walk(sf, (n) => {
+    let found = [];
+    let rule = "pack-slug-in-core";
+    if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) found = leafParts(n.text, leaves);
+    else if (ts.isJsxText(n)) found = leafParts(n.text.trim(), leaves);
+    else if (isTemplateSpanLiteral(n)) {
+      rule = PACK_LEAF_TEMPLATE_SPAN_RULE;
+      found = templateSpanLeafParts(n.text, n.kind, leaves);
+    } else if (n.kind === ts.SyntaxKind.RegularExpressionLiteral) {
+      rule = PACK_LEAF_REGEX_RULE;
+      found = regexLiteralLeaves(n.text, leaves);
+    }
+    for (const leaf of found) {
+      const owners = leaves.get(leaf);
+      out.push(
+        finding(
+          rule,
+          file,
+          sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1,
+          occurrenceDetail(counts, rule, `${leaf} (${owners.join(", ")})`),
+          `core names the pack ${owners.join(", ")} by its unscoped name; behaviour follows a declaration, never a pack's name`,
+        ),
+      );
+    }
+  });
+  return out;
+}
+
+/** `pack-slug-in-core-json` (cinatra#4531, stage 4): a JSON file of core's own (isProductJsonFile,
+ *  in the directories the rule walks) whose string values or object keys name a pack's leaf. Its own
+ *  rule id, for the same reason as stages 2 and 3: the base guard seeds the new reading once, and the
+ *  entries of stages 1 to 3 stay shrink-only. */
+export const PACK_LEAF_JSON_RULE = "pack-slug-in-core-json";
+
+/** `pack-slug-in-core-root-json` (cinatra#4531, stage 5): the same reading over core's own `.json`
+ *  files that are direct children of the repository root. Its own rule id, so the base guard seeds
+ *  it once and the entries of stages 1 to 4 stay shrink-only. */
+export const PACK_LEAF_ROOT_JSON_RULE = "pack-slug-in-core-root-json";
+
+/** Root files stage 5 does not read, by EXACT name (no pattern, so no other file shelters here). */
+export const ROOT_JSON_EXCLUDED_FILES = new Map([
+  ["cinatra-required-extensions.lock.json", "the prod extension lock: its job is to name packs (crossing (1), written by update-required-extension-lock)"],
+  ["cinatra-dev-extensions.lock.json", "the dev extension lock: its job is to name packs (crossing (1), written by update-dev-extension-lock)"],
+  ["design-select.json", "the untracked design suite plan scripts/ci/design-select.mjs --out writes in CI (gitignored), not a source file"],
+]);
+
+/** Places inside a root file stage 5 does not read, by EXACT JSON Pointer; the rest of the file is read. */
+export const ROOT_JSON_EXCLUDED_POINTERS = new Map([
+  // The declared pack lists: their job is to name packs; the lock equality gate keeps them equal to the locks.
+  ["package.json", ["/cinatra/extensions", "/cinatra/systemExtensions", "/cinatra/devExtensions"]],
+  // The alias map scripts/config/generate-build-config.mjs writes from config/build-config.manifest.json (crossing (2)).
+  ["tsconfig.json", ["/compilerOptions/paths"]],
+]);
+
+/** The root JSON files stage 5 reads: the directory listing at run time (plain files only), through
+ *  isProductJsonFile, minus ROOT_JSON_EXCLUDED_FILES. A new root JSON file is read by default. */
+export function rootJsonFiles(repoRoot) {
+  return readdirSync(repoRoot, { withFileTypes: true })
+    .filter((e) => e.isFile() && isProductJsonFile(e.name) && !ROOT_JSON_EXCLUDED_FILES.has(e.name))
+    .map((e) => e.name)
+    .sort();
+}
+
+/** `pack-slug-in-core-config-json` (cinatra#4531, stage 6): the same reading over core's own `.json`
+ *  files under the root directory config/, at any depth. Its own rule id, so the base guard seeds it
+ *  once and the entries of stages 1 to 5 stay shrink-only. */
+export const PACK_LEAF_CONFIG_JSON_RULE = "pack-slug-in-core-config-json";
+
+/** The root directory stage 6 walks. */
+export const CONFIG_JSON_DIR = "config";
+
+/** config/ files stage 6 does not read, by EXACT repo-relative path (no pattern, so no other file
+ *  shelters here; the same base name in another directory is read). */
+export const CONFIG_JSON_EXCLUDED_FILES = new Map([
+  [
+    "config/build-config.manifest.json",
+    "the hand-kept input of scripts/config/generate-build-config.mjs: its lists name packs for the generator (crossing (2)) and its comment and annotation fields may name packs; reading it is a next stage",
+  ],
+]);
+
+/** The config/ JSON files stage 6 reads (repo-relative, sorted): the directory walk at run time
+ *  (walkProductFiles with isProductJsonFile), minus CONFIG_JSON_EXCLUDED_FILES. A new one is read by default. */
+export function configJsonFiles(repoRoot) {
+  return walkProductFiles(join(repoRoot, CONFIG_JSON_DIR), [], repoRoot, isProductJsonFile)
+    .map((abs) => relative(repoRoot, abs).split(sep).join("/"))
+    .filter((file) => !CONFIG_JSON_EXCLUDED_FILES.has(file))
+    .sort();
+}
+
+/** A TypeScript or JavaScript project config, which tsc reads with comments and trailing commas. */
+const PROJECT_CONFIG_JSON_RE = /(?:^|\/)[tj]sconfig(?:\.[^/]*)?\.json$/;
+
+/** The JSON Pointer (RFC 6901) of one token: `~` as `~0`, `/` as `~1`; the root is "". */
+function jsonPointer(path) {
+  return path.map((p) => `/${String(p).replace(/~/g, "~0").replace(/\//g, "~1")}`).join("");
+}
+
+/** The leaves that one JSON file names (cinatra#4531, stage 4). The file is read with `JSON.parse`;
+ *  a `tsconfig*.json` or `jsconfig*.json` with TypeScript's own config reader
+ *  (`ts.parseConfigFileTextToJson`), which accepts comments and trailing commas as tsc does. Every
+ *  string value (in an object or an array, at any depth) and every object key is split and judged
+ *  as stage 1 judges a string (leafParts). A finding's detail is the leaf with its package and the
+ *  JSON Pointer of the token, `<leaf> (<package>) at /dependencies/@scope~1<leaf> (key)` for a key;
+ *  the line is 1 (the parse gives no positions; the pointer is the place). A file that does not
+ *  parse is a finding of the rule, `form not read yet (...)`, never skipped. Stated limits: numbers,
+ *  booleans and null are not read; of a key written twice in one object only the last is read (as
+ *  `JSON.parse` keeps it); a leaf joined to other characters inside a value is not a part.
+ *  `rule` and `excludedPointers` are for stage 5 (the root files): its findings carry its own rule
+ *  id, and an object member whose JSON Pointer is named exactly is not read (its key nor its value). */
+export function scanPackLeafJson({ file, text, packs, rule = PACK_LEAF_JSON_RULE, excludedPointers = [] }) {
+  const skip = new Set(excludedPointers);
+  const leaves = packLeafNames(packs);
+  let doc;
+  let unread = null;
+  text = text.replace(/^\uFEFF/, ""); // a byte order mark, as Node's own JSON loading drops it
+  if (PROJECT_CONFIG_JSON_RE.test(file)) {
+    const r = ts.parseConfigFileTextToJson(file, text);
+    if (r.error) unread = compact(ts.flattenDiagnosticMessageText(r.error.messageText, " "));
+    else doc = r.config;
+  } else {
+    try {
+      doc = JSON.parse(text);
+    } catch (e) {
+      unread = compact(e.message);
+    }
+  }
+  if (unread !== null) {
+    return [
+      finding(
+        rule,
+        file,
+        1,
+        `form not read yet (the file does not parse as JSON: ${unread})`,
+        "the leaf rule cannot read this JSON file; it fails closed rather than skipping the file",
+      ),
+    ];
+  }
+  const out = [];
+  const counts = new Map();
+  const report = (value, path, isKey) => {
+    for (const leaf of leafParts(value, leaves)) {
+      const owners = leaves.get(leaf);
+      out.push(
+        finding(
+          rule,
+          file,
+          1,
+          occurrenceDetail(counts, rule, `${leaf} (${owners.join(", ")}) at ${jsonPointer(path) || "/"}${isKey ? " (key)" : ""}`),
+          `core names the pack ${owners.join(", ")} by its unscoped name; behaviour follows a declaration, never a pack's name`,
+        ),
+      );
+    }
+  };
+  const visit = (v, path) => {
+    if (typeof v === "string") report(v, path, false);
+    else if (Array.isArray(v)) v.forEach((x, i) => visit(x, [...path, i]));
+    else if (v !== null && typeof v === "object") {
+      for (const [k, x] of Object.entries(v)) {
+        if (skip.has(jsonPointer([...path, k]))) continue; // an exactly named excluded place (stage 5)
+        report(k, [...path, k], true);
+        visit(x, [...path, k]);
+      }
+    }
+  };
+  visit(doc, []);
+  return out;
+}
+
+/** `single-package-declaration-reader` (cinatra#4873, stage 1): the name of a per-primitive
+ *  declaration array, as a workspace package exports it (`<x>PrimitiveMetadata`). */
+export const PRIMITIVE_METADATA_NAME_RE = /PrimitiveMetadata$/;
+
+/** The workspace package that holds a repo-relative path (cinatra#4873): `packages/<dir>` for the
+ *  package directory itself or a path inside it (a trailing slash is not a segment), else the path's
+ *  first segment (`src` for the application; `packages` for the directory `packages` alone; `..` for
+ *  a path that leaves the repository, which is no package's path). */
+export function ownerOfPath(path) {
+  const parts = posix.normalize(path).replace(/\/+$/, "").split("/");
+  if (parts[0] === "packages" && parts.length >= 2) return `packages/${parts[1]}`;
+  return parts[0];
+}
+
+/** The package an import specifier names (cinatra#4873), as an owner key of `ownerOfPath`, decided
+ *  from facts the tree states:
+ *  - a relative specifier (`./x`, `../x`) is resolved against the importing file; the owner of the
+ *    resolved path is the package (so it stays in the importing file's own package unless the path
+ *    leaves it);
+ *  - a specifier that a path alias of the product's tsconfig.json matches (`@/*` -> `./src/*`) is
+ *    resolved through the alias's first target, an exact pattern before the wildcard pattern with
+ *    the longest prefix, as the compiler matches them; the owner of that path is the package;
+ *  - a bare specifier whose package name (`@scope/name` or `name`, before any subpath) is a workspace
+ *    package (`workspaceDirs`, read from `packages/<dir>/package.json`) is that package's directory;
+ *  - any other bare specifier is a package of its own, `npm:<name>`, never the importer's.
+ *  `aliases` is a list of `{ pattern, target }` with repo-relative targets; a `*` in the pattern is
+ *  carried into the target. */
+export function specifierOwner(specifier, file, { workspaceDirs = new Map(), aliases = [] } = {}) {
+  if (specifier.startsWith("./") || specifier.startsWith("../") || specifier === "." || specifier === "..") {
+    return ownerOfPath(posix.join(posix.dirname(file), specifier));
+  }
+  // As the compiler matches `paths`: an exact pattern first, else the wildcard pattern with the
+  // longest prefix before its `*`.
+  const exact = aliases.find((a) => !a.pattern.includes("*") && a.pattern === specifier);
+  if (exact) return ownerOfPath(exact.target);
+  let best = null;
+  for (const a of aliases) {
+    const star = a.pattern.indexOf("*");
+    if (star < 0) continue;
+    const head = a.pattern.slice(0, star);
+    const tail = a.pattern.slice(star + 1);
+    if (specifier.length < head.length + tail.length || !specifier.startsWith(head) || !specifier.endsWith(tail)) continue;
+    if (!best || head.length > best.head.length) best = { head, tail, target: a.target };
+  }
+  if (best) {
+    // A `paths` target holds at most one `*` (the compiler refuses more): the matched middle
+    // takes its place.
+    const middle = specifier.slice(best.head.length, specifier.length - best.tail.length);
+    const at = best.target.indexOf("*");
+    return ownerOfPath(at < 0 ? best.target : best.target.slice(0, at) + middle + best.target.slice(at + 1));
+  }
+  const segs = specifier.split("/");
+  const name = specifier.startsWith("@") ? segs.slice(0, 2).join("/") : segs[0];
+  if (workspaceDirs.has(name)) return workspaceDirs.get(name);
+  return `npm:${name}`;
+}
+
+/** The path aliases of the product's tsconfig.json (`compilerOptions.paths`), each with its FIRST
+ *  target made repo-relative (cinatra#4873). A tree without a tsconfig.json has none (a fixture tree);
+ *  a tsconfig.json that cannot be read fails closed. */
+export function productPathAliases(repoRoot) {
+  if (!existsSync(join(repoRoot, "tsconfig.json"))) return [];
+  const options = productCompilerOptions(repoRoot);
+  const base = options.baseUrl ?? options.pathsBasePath ?? repoRoot;
+  return Object.entries(options.paths ?? {})
+    .filter(([, targets]) => Array.isArray(targets) && targets.length > 0)
+    .map(([pattern, targets]) => ({ pattern, target: relative(repoRoot, join(base, targets[0])).split(sep).join("/") }));
+}
+
+/** `single-package-declaration-reader` (cinatra#4873, stage 1): a module of core VALUE-imports a
+ *  per-primitive declaration array of a workspace package from outside that package. Read with the
+ *  TypeScript parser: every static import declaration `import { X } from "<specifier>"` (also
+ *  `import { X as Y }`) whose imported name ends with `PrimitiveMetadata`, unless the import is
+ *  type-only (`import type { … }` or an inline `type X`). The package of the specifier
+ *  (`specifierOwner`) is compared with the package of the importing file (`ownerOfPath`): the same
+ *  package is the registering side and is allowed; `src/` or another package is a finding. A
+ *  declaration file is not read (it imports nothing at run time), and neither is a fixture or test
+ *  helper module (FIXTURE_OR_TEST_HELPER_MODULE_RE, as for the leaf rule). A file the parser cannot
+ *  read fails closed. The detail is the imported name with the declaring package. */
+export function scanSinglePackageDeclarationReaders({ file, text, workspaceDirs = new Map(), aliases = [] }) {
+  if (DECLARATION_FILE_RE.test(file) || FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return [];
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file));
+  const broken = (sf.parseDiagnostics ?? [])[0];
+  if (broken) {
+    throw new Error(
+      `[core-extension-border] ${file} does not parse (${compact(ts.flattenDiagnosticMessageText(broken.messageText, " "))}) — ` +
+        "the declaration reader rule fails closed rather than skipping the file",
+    );
+  }
+  const own = ownerOfPath(file);
+  const names = new Map([...workspaceDirs].map(([name, dir]) => [dir, name]));
+  const label = (owner) => names.get(owner) ?? (owner.startsWith("npm:") ? owner.slice(4) : `${owner}/`);
+  const out = [];
+  const counts = new Map();
+  for (const stmt of sf.statements) {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
+    const clause = stmt.importClause;
+    if (!clause || clause.isTypeOnly || !clause.namedBindings || !ts.isNamedImports(clause.namedBindings)) continue;
+    const owner = specifierOwner(stmt.moduleSpecifier.text, file, { workspaceDirs, aliases });
+    if (owner === own) continue;
+    for (const el of clause.namedBindings.elements) {
+      if (el.isTypeOnly) continue;
+      const imported = (el.propertyName ?? el.name).text;
+      if (!PRIMITIVE_METADATA_NAME_RE.test(imported)) continue;
+      out.push(
+        finding(
+          "single-package-declaration-reader",
+          file,
+          sf.getLineAndCharacterOfPosition(el.getStart(sf)).line + 1,
+          occurrenceDetail(counts, "single-package-declaration-reader", `${imported} (${label(owner)})`),
+          `core reads the declarations of one package (${label(owner)}) outside that package; a host reader takes declarations from the registry or the manifests it iterates`,
+        ),
+      );
+    }
+  }
+  return out;
+}
+
 const KIND_KEY_RE = /^(.*?)::(.+?) \((@[^()]+)\)(?: \(occurrence (\d+)\))?$/;
 
 /** A kind finding keeps the detail its ledger entry recorded while every
@@ -1009,11 +1572,16 @@ export function loadPackUniverse(repoRoot, baselineEntries = []) {
   }
   // A pack the ledger already names stays in the universe even after it leaves
   // a lock. Acquisition membership changes; a recorded crossing may not become
-  // invisible because the pack it names was unpinned.
+  // invisible because the pack it names was unpinned. The host's own reserved
+  // namespace is never a pack, also when a ledger key holds a host capability id.
   for (const e of baselineEntries) {
-    for (const m of String(e?.key ?? "").matchAll(/(@cinatra-ai\/[a-z0-9][a-z0-9.-]*)/g)) packs.add(m[1]);
+    for (const m of String(e?.key ?? "").matchAll(/(@cinatra-ai\/[a-z0-9][a-z0-9.-]*)/g)) {
+      if (m[1] !== HOST_RESERVED_PACKAGE) packs.add(m[1]);
+    }
   }
   const workspacePackages = new Set();
+  // The directory of each workspace package (cinatra#4873), from the same manifests.
+  const workspaceDirs = new Map();
   const pkgDir = join(repoRoot, "packages");
   if (existsSync(pkgDir)) {
     for (const d of readdirSync(pkgDir, { withFileTypes: true })) {
@@ -1022,14 +1590,56 @@ export function loadPackUniverse(repoRoot, baselineEntries = []) {
       if (!existsSync(manifest)) continue;
       try {
         const name = JSON.parse(readFileSync(manifest, "utf8")).name;
-        if (name) workspacePackages.add(name);
+        if (name) {
+          workspacePackages.add(name);
+          workspaceDirs.set(name, `packages/${d.name}`);
+        }
       } catch {
         /* unreadable manifest — the package simply does not shield a name */
       }
     }
   }
   for (const w of workspacePackages) packs.delete(w);
-  return { packs, workspacePackages };
+  return { packs, workspacePackages, workspaceDirs };
+}
+
+/** The object type ids the pinned extensions declare (cinatra#4531): every well-formed
+ *  `cinatra.artifact.objectTypes[].type` of the manifest of each package the two locks name, read
+ *  from the materialized tree at `extensions/<scope without @>/<name>/package.json` (the shape the
+ *  pinned sync writes), as Map<type id, declaring package names (sorted)>. Nothing is listed by
+ *  hand and nothing is asked of an extension: the names are the manifests' own. FAIL CLOSED: a lock
+ *  package without a readable manifest, or a tree that yields no declared id, throws, because an
+ *  empty map would turn the declared reading off without saying so. */
+export function loadDeclaredTypeIds(repoRoot) {
+  const names = new Set();
+  for (const lock of ["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"]) {
+    const p = join(repoRoot, lock);
+    if (!existsSync(p)) continue;
+    for (const row of JSON.parse(readFileSync(p, "utf8")).packages ?? []) {
+      if (row?.packageName) names.add(String(row.packageName));
+    }
+  }
+  const ids = new Map();
+  const missing = [];
+  for (const name of [...names].sort()) {
+    let manifest;
+    try {
+      manifest = JSON.parse(readFileSync(join(repoRoot, "extensions", name.replace(/^@/, ""), "package.json"), "utf8"));
+    } catch {
+      missing.push(name);
+      continue;
+    }
+    for (const id of readArtifactClaimIds(manifest)) ids.set(id, [...(ids.get(id) ?? []), name].sort());
+  }
+  if (names.size === 0 || missing.length || ids.size === 0) {
+    throw new Error(
+      `[core-extension-border] cannot read the declared object type ids (${names.size} locked packages, ` +
+        `${missing.length} without a readable manifest under extensions/${missing.length ? `: ${missing.slice(0, 5).join(", ")}` : ""}, ` +
+        `${ids.size} declared ids) — clone the extension tree first (scripts/ci/sync-dev-extensions.mjs --pinned; ` +
+        "CI: the clone-extensions action); the gate fails closed rather than scanning with the declared reading off",
+    );
+  }
+  return ids;
 }
 
 export const KNOWN_RULES = new Set([
@@ -1042,6 +1652,24 @@ export const KNOWN_RULES = new Set([
   "pack-shaped-core-domain",
   "pack-step-kind-in-core",
   "unbounded-port-member",
+  "pack-slug-in-core",
+  "pack-slug-in-core-template-span",
+  "pack-slug-in-core-regex",
+  "pack-slug-in-core-json",
+  "pack-slug-in-core-root-json",
+  "pack-slug-in-core-config-json",
+  "single-package-declaration-reader",
+]);
+
+/** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
+ *  still ratchets one of them is no "rule gone at the head" failure; a head ledger entry or `rules`
+ *  item that names one is still an unknown rule. Retiring a rule is a change to this set only. */
+export const RETIRED_RULES = new Set([
+  "registry-word-in-core",
+  "registry-word-in-core-capability-id",
+  "registry-word-in-core-capability-argument",
+  "registry-word-in-core-capability-constant",
+  "registry-word-in-core-capability-local-constant",
 ]);
 
 /** The ledger's `rules` list (cinatra#4852): the rules it ratchets. When it
@@ -1172,11 +1800,13 @@ export function baselineGrowth(previousDoc, currentDoc) {
   // The rule set is APPEND-ONLY against the base: every rule the base ratchets
   // must still be known at the head, in this script's KNOWN_RULES and in the
   // head ledger's `rules` list, or a rename (old rows dropped, new ones seeded)
-  // would reset the floor. A rule is retired only by a change to this guard.
+  // would reset the floor. A rule is retired only by a change to this guard
+  // (RETIRED_RULES).
   const ratcheted = ledgerRules(previousDoc);
   const headList = Array.isArray(currentDoc?.rules) ? currentDoc.rules : null;
   const grown = [];
   for (const r of ratcheted) {
+    if (RETIRED_RULES.has(r)) continue;
     if (!KNOWN_RULES.has(r) || (headList && !headList.includes(r))) {
       grown.push(`a rule of the base is gone at the head (the rule set is append-only): ${r}`);
     }
@@ -1235,9 +1865,17 @@ export function violationsOf(findings, baselineKeys) {
 
 /** Every crossing in the tree, the ones outside the baseline, and the baseline
  *  entries whose crossing is gone. */
-export function scanRepository({ repoRoot = DEFAULT_REPO_ROOT, baselinePath = DEFAULT_BASELINE, ports = true } = {}) {
+export function scanRepository({
+  repoRoot = DEFAULT_REPO_ROOT,
+  baselinePath = DEFAULT_BASELINE,
+  ports = true,
+  declaredTypeIds = null,
+} = {}) {
   const baseline = readBaseline(baselinePath);
-  const { packs, workspacePackages } = loadPackUniverse(repoRoot, baseline.entries);
+  const { packs, workspacePackages, workspaceDirs } = loadPackUniverse(repoRoot, baseline.entries);
+  // `declaredTypeIds` is passed only for a fixture tree with no materialized extensions; the real run never sets it.
+  const typeIds = declaredTypeIds ?? loadDeclaredTypeIds(repoRoot);
+  const aliases = productPathAliases(repoRoot);
   const findings = [];
   let kindTables = 0;
 
@@ -1246,11 +1884,42 @@ export function scanRepository({ repoRoot = DEFAULT_REPO_ROOT, baselinePath = DE
       const file = relative(repoRoot, abs).split(sep).join("/");
       const text = readFileSync(abs, "utf8");
       findings.push(...scanTextForCrossings({ file, text, packs, workspacePackages }));
+      findings.push(...scanDeclaredTypeIds({ file, text, declaredTypeIds: typeIds, packs, workspacePackages }));
       findings.push(...scanScopedToolAdmissions({ file, text, packs }));
+      findings.push(...scanPackLeafLiterals({ file, text, packs }));
+      findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
       const kinds = scanStepScreenKindTables({ file, text, packs });
       findings.push(...kinds.findings);
       kindTables += kinds.tables;
     }
+    // cinatra#4531, stage 4: core's own JSON files in the same directories, same exclusions.
+    for (const abs of walkProductFiles(join(repoRoot, root), [], repoRoot, isProductJsonFile)) {
+      const file = relative(repoRoot, abs).split(sep).join("/");
+      findings.push(...scanPackLeafJson({ file, text: readFileSync(abs, "utf8"), packs }));
+    }
+  }
+  // cinatra#4531, stage 5: core's own JSON files at the repository root, minus the exact exclusions.
+  for (const file of rootJsonFiles(repoRoot)) {
+    findings.push(
+      ...scanPackLeafJson({
+        file,
+        text: readFileSync(join(repoRoot, file), "utf8"),
+        packs,
+        rule: PACK_LEAF_ROOT_JSON_RULE,
+        excludedPointers: ROOT_JSON_EXCLUDED_POINTERS.get(file) ?? [],
+      }),
+    );
+  }
+  // cinatra#4531, stage 6: core's own JSON files under config/, minus the exact excluded paths.
+  for (const file of configJsonFiles(repoRoot)) {
+    findings.push(
+      ...scanPackLeafJson({
+        file,
+        text: readFileSync(join(repoRoot, file), "utf8"),
+        packs,
+        rule: PACK_LEAF_CONFIG_JSON_RULE,
+      }),
+    );
   }
   keepRecordedKindDetails(findings, baseline.entries);
   // FAIL CLOSED (cinatra#4852): a tree whose product code holds no step-screen

@@ -393,7 +393,9 @@ function writeJson(path, value) {
 /** The tool-owner class (cinatra#4874), empty: a fixture baseline that does
  *  not name it gets it, so the produced-artifact tests stay about their own
  *  classes. */
-const EMPTY_TOOL_CLASSES = { undeclaredToolOwnerDeps: {} };
+const EMPTY_TOOL_CLASSES = {
+  undeclaredToolOwnerDeps: {},
+};
 
 /** A minimal repo root: extensions/<vendor>/<name>, the authz inventory
  *  (empty unless given) and the baseline location. */
@@ -1246,4 +1248,73 @@ test("the gate decides owners from the inventory and its code names no pack and 
   const toolNames = new Set(inventory.primitives.map((p) => p.primitiveName));
   assert.deepEqual(literals.filter((l) => toolNames.has(l)), []);
   assert.deepEqual(literals.filter((l) => /^@[\w-]+\/[\w-]+$/.test(l)), []);
+});
+
+// ---------------------------------------------------------------------------
+// A pack's own register_ctx row (cinatra#4895) belongs to that pack.
+// ---------------------------------------------------------------------------
+
+/** A pack that registers its own tools. */
+const wordOwnerPkg = {
+  name: "@example-org/acme-connector",
+  version: "0.1.0",
+  cinatra: {
+    apiVersion: "cinatra.ai/v1",
+    kind: "connector",
+    dependencies: [],
+  },
+};
+
+const wordOwnerEdge = {
+  packageName: "@example-org/acme-connector",
+  edgeType: "runtime",
+  versionConstraint: { kind: "semver-range", range: "*" },
+  requirement: "required",
+  kind: "connector",
+};
+
+const wordConsumerPkg = (consumes, deps = []) => ({
+  name: "@example-org/widget-agent",
+  version: "0.1.0",
+  cinatra: { apiVersion: "cinatra.ai/v1", kind: "agent", dependencies: deps, consumes },
+});
+
+test("live: a pack's own register_ctx row is owned by that pack", () => {
+  // The real shape on main: a pack tool with an mcp row and a register_ctx
+  // row, both under the pack's directory, whose path and name carry its word.
+  const inventory = {
+    primitives: [
+      { primitiveName: "acme_send", file: "extensions/example-org/acme-connector/src/mcp/module.ts", line: 1, road: "mcp" },
+      { primitiveName: "acme_send", file: "extensions/example-org/acme-connector/src/register.ts", line: 2, road: "register_ctx" },
+      { primitiveName: "acme_only_ctx", file: "extensions/example-org/acme-connector/src/register.ts", line: 3, road: "register_ctx" },
+    ],
+  };
+  const make = (deps) =>
+    makeFixtureRoot({
+      extensions: {
+        "widget-agent": { packageJson: wordConsumerPkg([consume("acme_send"), consume("acme_only_ctx")], deps) },
+        "acme-connector": { packageJson: wordOwnerPkg },
+      },
+      baseline: NO_PRODUCES_FINDINGS,
+      inventory,
+    });
+  const undeclared = make([]);
+  const declared = make([wordOwnerEdge]);
+  try {
+    // Without the dependency: the tool-owner rule names the pack (not core,
+    // not "owner not recorded").
+    const res = runGate(undeclared);
+    assert.equal(res.status, 1, res.out);
+    assert.match(res.out, /\[undeclaredToolOwnerDeps\] NEW @example-org\/widget-agent :: acme_only_ctx — .*registered by @example-org\/acme-connector \(extensions\/example-org\/acme-connector\/src\/register\.ts\)/);
+    assert.match(res.out, /\[undeclaredToolOwnerDeps\] NEW @example-org\/widget-agent :: acme_send — .*registered by @example-org\/acme-connector/);
+    assert.doesNotMatch(res.out, /owner not recorded/);
+    assert.doesNotMatch(res.out, /more than one owner/);
+    // With the dependency declared: green.
+    const ok = runGate(declared);
+    assert.equal(ok.status, 0, ok.out);
+    assert.match(ok.out, /0 undeclaredToolOwnerDeps;/);
+  } finally {
+    rmSync(undeclared, { recursive: true, force: true });
+    rmSync(declared, { recursive: true, force: true });
+  }
 });

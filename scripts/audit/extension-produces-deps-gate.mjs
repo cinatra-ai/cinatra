@@ -176,7 +176,7 @@ const BASELINE_NOTE =
   "version-controlled record; NOT diffed by the gate. The tool-owner class (cinatra#4874) maps consumer -> tool -> reason: " +
   "`undeclaredToolOwnerDeps` = a tool the consumer declares in package.json cinatra.consumes whose owner (per the " +
   "authz inventory) is another pack that is not in its cinatra.dependencies (or is declared optional/peer for a " +
-  "required use). Its entries fail on NEW and on STALE and " +
+  "required use). The entries of the tool class fail on NEW and on STALE and " +
   "only shrink against the base branch. These are CURRENT tolerated misses; the gate fails on " +
   "NEW/GROWN entries. Regenerate the data with " +
   "`node scripts/audit/extension-produces-deps-gate.mjs --write-baseline` — every data entry should only ever " +
@@ -515,7 +515,8 @@ export const INVENTORY_REL = "src/lib/authz/__generated__/inventory.json";
  *     slashes (`extensions/<scope>/<pack>`), to the pack's package name.
  *
  * A file under `extensions/<scope>/<pack>/` is owned by that pack; any other
- * file is core. Returns `{ owners, problems }`: `owners` maps a primitive to
+ * file is core, whatever the row's road (`mcp`, `passthrough`, `register_ctx`).
+ * Returns `{ owners, problems }`: `owners` maps a primitive to
  * `{ kind: "core" | "pack" | "unknown", pack?, file?, reason? }`; `problems`
  * lists what the reader could not read (a hard failure, never skipped).
  */
@@ -781,7 +782,8 @@ function nameMap() {
   return Object.create(null);
 }
 
-/** The tool findings of one pack, from its declared `cinatra.consumes`. */
+/** The tool findings of one pack: the tool-owner rule from its declared
+ *  `cinatra.consumes`. */
 function scanPackTools({ packageJson, owners }) {
   const name = packageJson.name;
   const { uses, malformed: shapeProblems } = collectConsumedTools(packageJson);
@@ -902,7 +904,16 @@ function scan() {
     for (const cls of TOOL_CLASSES) Object.assign(toolFindings[cls], res.findings[cls]);
   }
   for (const cls of TOOL_CLASSES) toolFindings[cls] = sortToolMap(toolFindings[cls]);
-  return { findings, reasons, malformed, extensionCount: manifests.length, edgeCount, toolFindings, toolUseCount, notRecorded };
+  return {
+    findings,
+    reasons,
+    malformed,
+    extensionCount: manifests.length,
+    edgeCount,
+    toolFindings,
+    toolUseCount,
+    notRecorded,
+  };
 }
 
 function reasonFor(reasons, cls, pkg, key) {
@@ -925,11 +936,12 @@ function main() {
     console.error(`[extension-produces-deps] scanner error: ${err?.stack ?? err}`);
     process.exit(2);
   }
-  const { findings, reasons, malformed, extensionCount, edgeCount, toolFindings, toolUseCount, notRecorded } = result;
+  const { findings, reasons, malformed, extensionCount, edgeCount, toolFindings, toolUseCount, notRecorded } =
+    result;
   const totals = Object.fromEntries(FINDING_CLASSES.map((c) => [c, countPairs(findings[c])]));
   const toolTotals = Object.fromEntries(TOOL_CLASSES.map((c) => [c, toolPairs(toolFindings[c]).size]));
   const toolSummary =
-    TOOL_CLASSES.map((c) => `${toolTotals[c]} ${c}`).join(", ") +
+    TOOL_CLASSES.map((c) => `${toolTotals[c]} ${c}`).join("; ") +
     `; ${notRecorded.length} declared uses whose owner is not recorded (not judged, ${INVENTORY_COMPLETION_ISSUE})`;
   // Printed on every run, so a use the rule cannot judge yet stays visible.
   const printNotRecorded = () => {
@@ -1113,7 +1125,7 @@ function main() {
   }
   if (toolLines.length > 0) {
     console.error(
-      `[extension-produces-deps] FAIL — the tool-owner list ${BASELINE_REL} does not match the scan ` +
+      `[extension-produces-deps] FAIL — the tool lists of ${BASELINE_REL} do not match the scan ` +
         `(a pack's declared use of another pack's tool needs that pack in its cinatra.dependencies):`,
     );
     for (const line of toolLines) console.error(`  - ${line}`);

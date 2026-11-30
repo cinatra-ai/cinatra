@@ -18,11 +18,14 @@ fix it, each one anchored in a contract this repository already carries.
 
 `scripts/ci/core-extension-border-gate.mjs` scans the product code under `src/` and
 `packages/` and reports each crossing with its file, its line and the rule it breaks.
-Tests, mocks, fixtures, generated maps and type declarations are outside the scan: a
+Tests (also test helpers and stubs under `tests/` and `__stubs__/`), mocks, fixtures (the
+`src/app/design-fixtures` tree included), generated maps and inventories, and type declarations
+are outside the scan: a
 pack name in a fixture is the fixture doing its job, and a pack name in a generated
 map is the materializer crossing. Comments are masked before every scan, so a comment
 that names a pack to explain a gap states knowledge without encoding it. The
-materialized `extensions/` tree is never walked; it is a pack's own source at a pin.
+materialized `extensions/` tree is never walked; it is a pack's own source at a pin. Only the
+manifest of each locked package is read there, for the declared type ids (below).
 
 `scripts/ci/core-extension-border-baseline.json` is the shrink-only ledger of the
 crossings that stood when the gate landed. Each entry names one file and one detail
@@ -48,6 +51,126 @@ stem as well as the package name, and a restatement in core is not invisible mer
 because the namespace is spelled shorter than the package. And a pack the ledger already
 names stays in the universe after it leaves a lock, so a recorded crossing cannot be
 silenced by unpinning the pack it names.
+
+`pack-type-id-in-core` also reads the object type ids the pinned extensions DECLARE
+(cinatra#4531): every `cinatra.artifact.objectTypes[].type` in the manifest of each package
+the two locks name, read from the materialized tree. A whole string token of core product
+code (a string literal, a template literal without a substitution, JSX text) whose value
+equals a declared id is a finding, whatever the package name or namespace of the extension
+that declares it. An id whose namespace the lock-derived reading above already covers is left
+to that reading, so each place is reported once. A locked package without a readable
+manifest, or a tree that yields no declared id, fails the gate closed. JSON, the literal
+spans of a template with a substitution and regular expressions are not read for declared
+ids: main holds none in them today.
+
+### `pack-slug-in-core`, `pack-slug-in-core-template-span`, `pack-slug-in-core-regex`, `pack-slug-in-core-json`, `pack-slug-in-core-root-json` and `pack-slug-in-core-config-json` (cinatra#4531)
+
+A pack is also named by its unscoped name, its leaf: `@cinatra-ai/openai-connector` is
+`openai-connector`. Stage 1 of the rule reads the TypeScript and JavaScript source files of the
+product tree (`.ts` `.tsx` `.mts` `.cts` `.js` `.jsx` `.mjs` `.cjs`) with the TypeScript parser and
+takes the text of every string token: a `StringLiteral` in any quote (a JSX attribute value such
+as `slug="openai-connector"` is one), a template literal without a substitution, and JSX text
+trimmed. A declaration file (`.d.ts`, `.d.mts`, `.d.cts`) is not read, and neither is a fixture
+or test helper module that stands in a product folder, by the names these modules have in the tree:
+`fixtures.<ext>`, `conformance-fixtures.<ext>` and `testing.<ext>` (`dev-fixtures.ts`, the SDK's
+fixture contract, is read). Each text is split on the
+characters that separate the parts of a package reference as the product writes and parses it,
+and each part is trimmed: `/ ? # = &` of a path or URL; `@` before a version range
+(`@cinatra-ai/openai-connector@^0.1.0`, parsed by `packages/extensions/src/required-in-prod.ts`);
+`:` before the type of a type id (`@cinatra-ai/<pack>:<type>`, parsed by
+`packages/objects/src/claims.ts`); and `,` in a list of package names (parsed by
+`src/lib/extension-auto-update.ts`). Whitespace is not a separator. Every part equal to a leaf is a
+finding: the whole value `"openai-connector"`, `"/connectors/cinatra-ai/openai-connector/setup"`,
+`"?q=openai-connector"`, `"openai-connector/index"`, and the leaf of a scoped name,
+`"@cinatra-ai/openai-connector"` or `"@cinatra-ai/openai-connector/register"`, in a string or an
+import specifier. One string can so be a finding of two rules, each recorded in its own ledger
+entry: a scoped pack name is also a `pack-package-name-branch` finding, and a type id whose
+namespace is the full package name is also a `pack-type-id-in-core` finding. Comments, regular
+expressions and escapes are the parser's: a comment and a regular expression literal are not
+string tokens and are not read by stage 1 (stage 3 reads a regular expression literal, below). A file that does not parse fails the check with its name. The
+vocabulary is the leaves of the pack universe above (the two committed locks, plus a pack the
+ledger names); the check names no pack itself. A finding's detail is the leaf with its package,
+`openai-connector (@cinatra-ai/openai-connector)`, and a repeated leaf in one file carries its
+occurrence, as in the other text rules.
+
+So that an ordinary word is never a finding, only a leaf that ends in a canonical kind suffix
+is read, the suffixes the naming rule accepts
+(`packages/extensions/src/__tests__/naming-conformance.test.ts`): `-agent`, `-assistant`,
+`-connector`, `-artifact`, `-artifacts`, `-skill`, `-workflow`.
+
+Stage 2 adds one position: the literal text spans of a template literal WITH a substitution, as
+the parser gives them (the head, each middle and the tail, cooked), in an expression, a tagged
+template or a template literal type. Its findings are recorded under their own rule id,
+`pack-slug-in-core-template-span`, with the same detail and occurrence count: the ledger's base
+guard never lets a rule it already ratchets gain an entry, so the wider reading enters as a new rule
+seeded once, and the stage 1 entries stay shrink-only. Each span is split and judged as above, with
+one difference: a span is a fragment, and its edge next to a substitution may continue into the
+substituted value. A part of a span counts only when a separator of the rule or the outer end of
+the whole template bounds it on both sides, never a substitution: `` `/api/${id}/openai-connector/run` ``
+is a finding, `` `${prefix}openai-connector` `` and `` `openai-connector${suffix}` `` are not (a leaf
+joined to a substitution is a stated limit). The tree held no finding of this position when it
+landed, so the rule is seeded with no entry.
+
+Stage 3 adds one position: the pattern of a regular expression literal (the parser's
+`RegularExpressionLiteral`, the text between the slashes; the flags are not read), in the same
+files with the same exclusions. Its findings are recorded under their own rule id,
+`pack-slug-in-core-regex`, with the same detail and occurrence count, seeded once by the base guard
+as stage 2 was. A backslash directly before a `-` is removed first (`openai\-connector` reads as
+`openai-connector`); nothing else is unescaped. A leaf is a finding at each place where it stands as
+a whole name: the character before it and the character after it (if any) are not a name
+character, that is a Unicode letter or digit (any script, so `é`, `Ω` and `٣` count), `-` or `_`,
+where a letter written as a regular expression escape (`\b`, `\s`: one backslash before it) is
+syntax, not a name character. `/^\/api\/openai-connector\//`,
+`/\bopenai-connector\b/` and `/^@cinatra-ai\/openai-connector$/` are findings;
+`/xopenai-connector/`, `/éopenai-connector/` and `/openai-connector-v2/` are not. A `new RegExp("…")` argument is a string
+and stays stage 1's. Stated limit: there is no character-class, alternation, group or case-folding
+reasoning, so a name split by regular expression syntax (`openai-(connector|agent)`,
+`openai[-]connector`) or written in another case under the `i` flag is not found. The tree held no
+finding of this position when it landed, so the rule is seeded with no entry.
+
+Stage 4 reads core's own JSON files under its own rule id, `pack-slug-in-core-json`: every `.json`
+file in `src/` and `packages/`, with the same directory exclusions (the generated inventories under
+`src/lib/authz/__generated__` and `src/lib/object-history/__generated__` and the design fixture
+tree are not read) and no test, spec or fixture file by name. A file is read with `JSON.parse`; a
+`tsconfig*.json` or `jsconfig*.json` with TypeScript's config reader, which accepts comments and
+trailing commas as tsc does. Every string value and every object key, at any depth, is split and
+judged as stage 1 judges a string. A finding's detail carries the JSON Pointer of the token,
+`openai-connector (@cinatra-ai/openai-connector) at /dependencies/@cinatra-ai~1openai-connector (key)`.
+A file that does not parse is a finding, `form not read yet (...)`, never skipped. No lockfile
+stands in these directories (the extension locks and `pnpm-lock.yaml` are at the repository root).
+Stated limits: a number, a boolean, and the earlier copy of a key written twice in one object are
+not read. The tree held no finding of this position when it landed, so the rule is seeded with no
+entry.
+
+Stage 5 reads core's own JSON files at the repository root under its own rule id,
+`pack-slug-in-core-root-json`, with stage 4's reading and name filter: every `.json` file that is a
+direct child of the root, from the directory listing at run time, so a new root JSON file is read by
+default. Not read, by exact file name: `cinatra-required-extensions.lock.json` and
+`cinatra-dev-extensions.lock.json` (their job is to name packs) and `design-select.json` (the
+untracked plan the design selection job writes). Not read, by exact JSON Pointer: `package.json`'s
+`/cinatra/extensions`, `/cinatra/systemExtensions` and `/cinatra/devExtensions` (the declared pack
+lists) and `tsconfig.json`'s `/compilerOptions/paths` (written by
+`scripts/config/generate-build-config.mjs`); the rest of both files is read. A root `.json` file with
+comments, other than a tsconfig/jsconfig, does not parse and is a finding. It landed with twelve
+entries in `package.json`: eleven root dependency edges on artifact packs and the vendored
+skill-creator bundle's `matchWhen.agent_id`.
+
+Stage 6 reads core's own JSON files under the root directory `config/`, at any depth, under its own
+rule id, `pack-slug-in-core-config-json`, with stage 4's reading, name filter and directory walk.
+The set read is the walk at run time minus exact repo-relative paths, so a new JSON file under
+`config/` is read by default, and so is a file of an excluded base name in another directory. Not
+read, by exact path: `config/build-config.manifest.json`, the hand-kept input of
+`scripts/config/generate-build-config.mjs`: its lists name packs for the generator (crossing (2)) and
+its comment and annotation fields may name packs; reading it is a next stage. It landed with one
+entry: the embedded skill that `config/skill-packaging-legacy-exceptions.json` names by its pack.
+
+Not read in this stage (next stages, tracked in the issue): stylesheets, YAML,
+`config/build-config.manifest.json`, JSON in root directories other than `src/`, `packages/` and
+`config/` (`scripts/`, `migrations/`, `tests/`, `public/`, `.github/`, `docker/`),
+Markdown and other run-time text files; JSX element and attribute names; a leaf inside a sentence or joined to other characters (`"use <leaf> now"`,
+`"<leaf>-v2"`, `"<leaf>.json"`) or to a substitution (`` `${x}<leaf>` ``). Not part of this rule yet: the
+role-suffix stem (`blog-content` of `blog-content-skill`) and a tool or table name under a pack's
+stem.
 
 ### `unbounded-port-member` (cinatra#4872)
 
@@ -84,6 +207,51 @@ a `Map`, or found through an index signature on the context is not walked, and m
 the TypeScript library are skipped. The rule cannot tell a tunnel from a key-value store: `set<T>(key:
 string, value: T)` is reported and recorded in the ledger. Hiding a tunnel on purpose behind
 such a form is not blocked by this check.
+
+### `single-package-declaration-reader` (cinatra#4873, stage 1)
+
+A host reader of declarations takes them from the registry or from the manifests it iterates. A
+module of core that value-imports one workspace package's per-primitive declaration array serves
+that one package's domain. Stage 1 of the rule reads every product source file of the scan above
+(a declaration file `.d.ts`, `.d.mts`, `.d.cts` imports nothing at run time and is not read, and
+neither is a fixture or test helper module that stands in a product folder, by the names these
+modules have in the tree, as for `pack-slug-in-core`: `fixtures.<ext>`, `conformance-fixtures.<ext>`
+and `testing.<ext>`; `dev-fixtures.ts`, the SDK's fixture contract, is read) with
+the TypeScript parser and takes each static import declaration with named imports,
+`import { X } from "<specifier>"` and `import { X as Y } from "<specifier>"`. A named import is a
+finding when the imported name (not the local name) ends with `PrimitiveMetadata`, the import is
+not type-only (neither `import type { … }` nor an inline `type X`), and the package of the
+specifier is not the package of the importing file. An import inside the declaring package is the
+registering side and is allowed.
+
+The package of a file is the directory `packages/<dir>` that holds it, or `src/` for the
+application. The package of a specifier is decided from facts the tree states: a relative specifier
+is resolved against the importing file and the package of the resolved path counts (so it stays
+in the file's own package unless the path leaves it); a specifier that a path alias of the root
+`tsconfig.json` matches is resolved through the alias's first target, an exact pattern before the
+wildcard pattern with the longest prefix, as the compiler matches them (`@/x` is `src/`); a bare
+specifier whose package name is a workspace package (the `name` of a `packages/<dir>/package.json`)
+is that package; any other bare specifier is a package of its own. The rule names no package and no
+primitive. A finding's detail is the imported name with the declaring package,
+`xPrimitiveMetadata (@cinatra-ai/x)` (a workspace package's name, `src/`, or the bare package
+name), and a repeated name in one file carries its occurrence. A file that does not parse fails the
+check with its name. On the day the rule landed it had no finding, so its ledger holds no entry.
+
+Not read in this stage (next stages, tracked in the issue): a re-export
+(`export { xPrimitiveMetadata } from "…"`), a namespace import used by member access
+(`import * as m` then `m.xPrimitiveMetadata`), a default import, a dynamic `import()`, `require`,
+and an array re-exported under a name that does not end with `PrimitiveMetadata`. A reader that hides the import on
+purpose behind one of these forms is not blocked by this stage.
+
+### Retired word rules (cinatra#5060)
+
+The five `registry-word-in-core*` rules (host job names, host capability ids, capability id
+arguments, exported and local capability constants) matched names against a list of border words.
+They are removed: an extension may have any name, so a list of words cannot be the border. Their
+ledger entries are gone and the rule ids stand in `RETIRED_RULES` of the gate, so a base ledger that
+still ratchets them does not fail; a head ledger cannot name them. The vendor and domain modules
+those words found in core (for example `src/lib/blog`) are tracked by their clean-up issues
+(cinatra#4513 to cinatra#4530), not by a check.
 
 ## What the gate does not see
 

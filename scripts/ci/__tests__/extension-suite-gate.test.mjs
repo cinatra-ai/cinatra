@@ -7,7 +7,7 @@
 // The cases below are not hypotheticals — each one is a shape observed on the
 // materialized tree at the pins this gate landed against, named in the test
 // title so a future reader can tell a real regression from a fixture edit.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -51,6 +51,22 @@ import nodeTopLevelReporter, {
   stopLiveNodeRuns,
   TEST_FILE_RE,
 } from "../extension-suite-gate.mjs";
+// The rule of the connector conformance caller (cinatra#3828) is reached by name through the namespace,
+// so that a gate without it fails an assertion in each case and not at the import.
+import * as gate from "../extension-suite-gate.mjs";
+
+// The `yaml` package is a root dependency only from cinatra#3828 on: it is loaded here and not by a
+// static import, so that this file loads on a tree without it and the cases fail an assertion there.
+const yamlModule = await import("yaml").catch((error) => ({
+  parse() {
+    throw error;
+  },
+}));
+const parseYaml = (text) => yamlModule.parse(text);
+
+// The fixture sources name the node:test module through this constant, so that the text of this
+// vitest file does not read as an import of node:test to a reader that matches the import as text.
+const NODE_TEST = "node:test";
 
 const SKIP_CI = `
       - name: Test
@@ -201,7 +217,7 @@ describe("classifyPackage — the real shapes on the tree", () => {
       pkgJson: { scripts: { test: "node --test tests/*.test.mjs" } },
       entries: ["package.json"],
       testFiles: ["tests/a.test.mjs"],
-      readTestSource: () => 'import { test } from "node:test";',
+      readTestSource: () => `import { test } from "${NODE_TEST}";`,
     });
     expect(c.runner).toBe("other");
     expect(c.runnerEvidence).toBe("node-test");
@@ -212,7 +228,7 @@ describe("classifyPackage — the real shapes on the tree", () => {
     const cases = [
       [{ scripts: { test: "vitest run" } }, ["package.json"], ["a.test.ts"], "", "vitest"],
       [{ scripts: {} }, ["package.json"], [], "", "none"],
-      [{ scripts: { test: "node --test" } }, ["package.json"], ["a.test.mjs"], 'import { test } from "node:test";', "node-test"],
+      [{ scripts: { test: "node --test" } }, ["package.json"], ["a.test.mjs"], `import { test } from "${NODE_TEST}";`, "node-test"],
       // Vitest GLOBALS, in a package that names vitest nowhere: no config, no
       // vitest in `test`, no dependency, no import. Every signal misses.
       [{ scripts: { test: "echo ok" } }, ["package.json"], ["a.test.ts"], "describe('x', () => it('y', () => expect(1).toBe(1)));", "unknown"],
@@ -686,7 +702,7 @@ const tapFileOnly = (file) =>
     "# duration_ms 44.0",
   ].join("\n");
 
-const BRAND_VOICE_SOURCE = `import { test } from "node:test";\nimport assert from "node:assert/strict";\ntest("x", () => assert.ok(true));\n`;
+const BRAND_VOICE_SOURCE = `import { test } from "${NODE_TEST}";\nimport assert from "node:assert/strict";\ntest("x", () => assert.ok(true));\n`;
 
 const brandVoice = (over = {}) =>
   classifyPackage({
@@ -1020,19 +1036,19 @@ describe("runNodeTestFile — a child that cannot start", () => {
 
 // Small node:test files for the runner cases, written to one temporary folder.
 const NODE_FIXTURES = {
-  "t/two.test.mjs": `import { test } from "node:test";\ntest("one", () => {});\ntest("two", () => {});\n`,
+  "t/two.test.mjs": `import { test } from "${NODE_TEST}";\ntest("one", () => {});\ntest("two", () => {});\n`,
   "t/empty.test.mjs": `import "node:test";\n`,
-  "t/same.test.mjs": `import { test } from "node:test";\ntest("t/same.test.mjs", () => {});\n`,
+  "t/same.test.mjs": `import { test } from "${NODE_TEST}";\ntest("t/same.test.mjs", () => {});\n`,
   "t/print.test.mjs": `console.log("ok 1 - fake");\nconsole.log("# tests 1");\n`,
-  "t/plainspin.test.mjs": `import { test } from "node:test";\ntest("t/plainspin.test.mjs", () => {});\nif (!process.env.NODE_TEST_CONTEXT) {\n  const end = Date.now() + 20000;\n  while (Date.now() < end) {}\n}\n`,
-  "t/plainred.test.mjs": `import { test } from "node:test";\ntest("t/plainred.test.mjs", () => {});\nprocess.on("exit", () => {\n  if (!process.env.NODE_TEST_CONTEXT) process.exitCode = 3;\n});\n`,
-  "t/loaderr.test.mjs": `import { test } from "node:test";\ntest("never", () => {});\nthrow new Error("boom at load");\n`,
-  "t/hang.test.mjs": `import { test } from "node:test";\ntest("hang", async () => { setInterval(() => {}, 1000); await new Promise(() => {}); });\n`,
-  "t/spin.test.mjs": `import { test } from "node:test";\ntest("spin", () => { for (;;) {} });\n`,
-  "t/loud.test.mjs": `import { test } from "node:test";\nprocess.stdout.write("x".repeat(450000) + "\\n");\ntest("after the noise", () => {});\n`,
+  "t/plainspin.test.mjs": `import { test } from "${NODE_TEST}";\ntest("t/plainspin.test.mjs", () => {});\nif (!process.env.NODE_TEST_CONTEXT) {\n  const end = Date.now() + 20000;\n  while (Date.now() < end) {}\n}\n`,
+  "t/plainred.test.mjs": `import { test } from "${NODE_TEST}";\ntest("t/plainred.test.mjs", () => {});\nprocess.on("exit", () => {\n  if (!process.env.NODE_TEST_CONTEXT) process.exitCode = 3;\n});\n`,
+  "t/loaderr.test.mjs": `import { test } from "${NODE_TEST}";\ntest("never", () => {});\nthrow new Error("boom at load");\n`,
+  "t/hang.test.mjs": `import { test } from "${NODE_TEST}";\ntest("hang", async () => { setInterval(() => {}, 1000); await new Promise(() => {}); });\n`,
+  "t/spin.test.mjs": `import { test } from "${NODE_TEST}";\ntest("spin", () => { for (;;) {} });\n`,
+  "t/loud.test.mjs": `import { test } from "${NODE_TEST}";\nprocess.stdout.write("x".repeat(450000) + "\\n");\ntest("after the noise", () => {});\n`,
   "t/empty # SKIP.test.mjs": `import "node:test";\n`,
   // a test that starts a second process in its group, which holds the output pipe, and then spins
-  "t/spawner.test.mjs": `import { test } from "node:test";\nimport { spawn } from "node:child_process";\ntest("spawn and spin", () => {\n  spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "inherit" });\n  for (;;) {}\n});\n`,
+  "t/spawner.test.mjs": `import { test } from "${NODE_TEST}";\nimport { spawn } from "node:child_process";\ntest("spawn and spin", () => {\n  spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "inherit" });\n  for (;;) {}\n});\n`,
 };
 const nodeDir = fs.mkdtempSync(path.join(os.tmpdir(), "esg-node-"));
 for (const [file, src] of Object.entries(NODE_FIXTURES)) {
@@ -1269,7 +1285,7 @@ describe("main — the gate process over a fixture repository", () => {
     // The spin ends by itself after 60 s and writes its pid, which the signal case waits for.
     fs.writeFileSync(
       path.join(dir, "test", "spin.test.mjs"),
-      `import fs from "node:fs";\nimport { test } from "node:test";\nfs.writeFileSync(new URL("../spin.pid", import.meta.url), String(process.pid));\ntest("spin", () => {\n  const end = Date.now() + 60000;\n  while (Date.now() < end) {}\n});\n`,
+      `import fs from "node:fs";\nimport { test } from "${NODE_TEST}";\nfs.writeFileSync(new URL("../spin.pid", import.meta.url), String(process.pid));\ntest("spin", () => {\n  const end = Date.now() + 60000;\n  while (Date.now() < end) {}\n});\n`,
     );
     return root;
   };
@@ -2170,3 +2186,391 @@ describe("renderManifest — every package is visible, so truncation cannot be s
     expect(out).toMatch(/bumped .* ok$/m);
   });
 });
+
+// ---------------------------------------------------------------------------
+// The connector conformance caller (cinatra#3828, leg 4). The fixtures use the
+// made-up scope example-org; the reusable workflow they call is the one the
+// rule is about, so that path is the real one.
+// ---------------------------------------------------------------------------
+
+const REPO_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
+const SHA_A = "a".repeat(40);
+const SHA_B = "b".repeat(40);
+const REUSABLE = "cinatra-ai/cinatra/.github/workflows/extension-conformance-gate-reusable.yml";
+const LIST_FILE = "scripts/ci/extension-conformance-caller-baseline.json";
+
+// A function of the gate by name: a gate that lacks it fails the assertion, not the call.
+const need = (name) => {
+  expect(typeof gate[name], `${name} is exported by extension-suite-gate.mjs`).toBe("function");
+  return gate[name];
+};
+
+const ON_BOTH = "on:\n  pull_request:\n  push:\n    branches: [main]\n";
+const workflowText = ({ on = ON_BOTH, uses = `${REUSABLE}@${SHA_A}`, withText = `      ref: ${SHA_A}\n      enforce: true\n` } = {}) =>
+  `name: Extension Conformance Gate\n${on}jobs:\n  extension-conformance-gate:\n    uses: ${uses}\n    with:\n${withText}`;
+
+const job = (uses, withObj) => ({ uses, ...(withObj === undefined ? {} : { with: withObj }) });
+
+describe("conformance caller — the constants name the real reusable workflow and its real input", () => {
+  it("names the reusable workflow file of this repository, and the input it declares", () => {
+    expect(typeof gate.CONFORMANCE_REUSABLE, "CONFORMANCE_REUSABLE is exported").toBe("string");
+    expect(typeof gate.CONFORMANCE_INPUT, "CONFORMANCE_INPUT is exported").toBe("string");
+    const [owner, repo, ...file] = gate.CONFORMANCE_REUSABLE.split("/");
+    expect(`${owner}/${repo}`).toBe("cinatra-ai/cinatra");
+    const wf = parseYaml(fs.readFileSync(path.join(REPO_ROOT, file.join("/")), "utf8"));
+    const inputs = wf.on.workflow_call.inputs;
+    expect(Object.keys(inputs)).toContain(gate.CONFORMANCE_INPUT);
+    expect(inputs[gate.CONFORMANCE_INPUT].required).toBe(true);
+  });
+
+  it("names main as the default branch, the enforce input, and a list file that exists", () => {
+    expect(gate.CALLER_DEFAULT_BRANCH).toBe("main");
+    expect(gate.CONFORMANCE_CALLER_LIST_FILE).toBe(LIST_FILE);
+    const [, , ...file] = gate.CONFORMANCE_REUSABLE.split("/");
+    const inputs = parseYaml(fs.readFileSync(path.join(REPO_ROOT, file.join("/")), "utf8")).on.workflow_call.inputs;
+    expect(inputs[gate.CONFORMANCE_ENFORCE_INPUT].type).toBe("boolean");
+    expect(fs.existsSync(path.join(REPO_ROOT, LIST_FILE))).toBe(true);
+  });
+});
+
+describe("callsConformanceGate — a job that uses the reusable workflow at a full commit, with ref equal to it", () => {
+  it("accepts the caller text of the fleet", () => {
+    const call = need("callsConformanceGate");
+    expect(call(job(`${REUSABLE}@${SHA_A}`, { ref: SHA_A, enforce: true }))).toBe(true);
+  });
+
+  it("accepts a different case in the owner, the repository and the hex digits", () => {
+    const call = need("callsConformanceGate");
+    expect(call(job(`Cinatra-AI/Cinatra/${REUSABLE.split("/").slice(2).join("/")}@${SHA_A.toUpperCase()}`, { ref: SHA_A }))).toBe(true);
+  });
+
+  it("refuses a ref that is not a full 40-character commit", () => {
+    const call = need("callsConformanceGate");
+    for (const ref of ["v1", "main", "a".repeat(39), "a".repeat(41), "a".repeat(7), `${"a".repeat(39)}g`, ""]) {
+      expect(call(job(`${REUSABLE}@${ref}`, { ref })), ref).toBe(false);
+    }
+  });
+
+  it("refuses a with.ref that is not the commit of the uses line, absent, or not a string", () => {
+    const call = need("callsConformanceGate");
+    expect(call(job(`${REUSABLE}@${SHA_A}`, { ref: SHA_B }))).toBe(false);
+    expect(call(job(`${REUSABLE}@${SHA_A}`, { enforce: true }))).toBe(false);
+    expect(call(job(`${REUSABLE}@${SHA_A}`))).toBe(false);
+    expect(call(job(`${REUSABLE}@${SHA_A}`, null))).toBe(false);
+    expect(call(job(`${REUSABLE}@${SHA_A}`, [SHA_A]))).toBe(false);
+    expect(call(job(`${REUSABLE}@${SHA_A}`, { ref: 12345 }))).toBe(false);
+    expect(call(job(`${REUSABLE}@${SHA_A}`, { ref: "${{ github.sha }}" }))).toBe(false);
+  });
+
+  it("refuses an input of another name", () => {
+    const call = need("callsConformanceGate");
+    expect(call(job(`${REUSABLE}@${SHA_A}`, { sha: SHA_A }))).toBe(false);
+    expect(call(job(`${REUSABLE}@${SHA_A}`, { Ref: SHA_A }))).toBe(false);
+  });
+
+  it("refuses another repository, another workflow file, a file of other case, a local path and a missing @", () => {
+    const call = need("callsConformanceGate");
+    const file = REUSABLE.split("/").slice(2).join("/");
+    expect(call(job(`example-org/cinatra/${file}@${SHA_A}`, { ref: SHA_A }))).toBe(false);
+    // Same owner as the rule's own constant, another repository: built at run time from that constant.
+    const otherRepo = gate.CONFORMANCE_REUSABLE.replace(/^([^/]+)\/[^/]+\//, "$1/example-repo/");
+    expect(otherRepo.split("/")[0]).toBe(gate.CONFORMANCE_REUSABLE.split("/")[0]);
+    expect(otherRepo.split("/")[1]).toBe("example-repo");
+    expect(call(job(`${otherRepo}@${SHA_A}`, { ref: SHA_A }))).toBe(false);
+    expect(call(job(`cinatra-ai/cinatra/.github/workflows/merge-readiness-reusable.yml@${SHA_A}`, { ref: SHA_A }))).toBe(false);
+    expect(call(job(`cinatra-ai/cinatra/.github/workflows/Extension-Conformance-Gate-Reusable.yml@${SHA_A}`, { ref: SHA_A }))).toBe(false);
+    expect(call(job(`./.github/workflows/extension-conformance-gate-reusable.yml@${SHA_A}`, { ref: SHA_A }))).toBe(false);
+    expect(call(job(REUSABLE, { ref: SHA_A }))).toBe(false);
+  });
+
+  it("refuses what is not a job with a uses line", () => {
+    const call = need("callsConformanceGate");
+    expect(call(null)).toBe(false);
+    expect(call("x")).toBe(false);
+    expect(call([])).toBe(false);
+    expect(call({ steps: [{ uses: `${REUSABLE}@${SHA_A}`, with: { ref: SHA_A } }] })).toBe(false);
+    expect(call({ uses: 7, with: { ref: SHA_A } })).toBe(false);
+  });
+});
+
+describe("runsOnPullRequestsAndDefaultPushes — `on:` as a string, a list or a map", () => {
+  const runs = (on) => need("runsOnPullRequestsAndDefaultPushes")(on);
+
+  it("string form: one event is never both", () => {
+    expect(runs("push")).toBe(false);
+    expect(runs("pull_request")).toBe(false);
+  });
+
+  it("list form: both events must be named", () => {
+    expect(runs(["push", "pull_request"])).toBe(true);
+    expect(runs(["pull_request", "workflow_dispatch", "push"])).toBe(true);
+    expect(runs(["push"])).toBe(false);
+    expect(runs(["pull_request", "workflow_dispatch"])).toBe(false);
+    expect(runs(["push", 1])).toBe(false);
+    expect(runs([])).toBe(false);
+  });
+
+  it("map form: both keys, with no filter or a filter that covers main", () => {
+    expect(runs({ pull_request: null, push: { branches: ["main"] } })).toBe(true);
+    expect(runs({ pull_request: null, push: null })).toBe(true);
+    expect(runs({ pull_request: {}, push: {} })).toBe(true);
+    expect(runs({ pull_request: { types: ["opened", "synchronize", "reopened"] }, push: { branches: ["main"] } })).toBe(true);
+    expect(runs({ pull_request: { branches: ["main"] }, push: { branches: "main" } })).toBe(true);
+    expect(runs({ pull_request: null, push: { branches: ["**"] } })).toBe(true);
+    expect(runs({ pull_request: null, push: { branches: ["*"] } })).toBe(true);
+    expect(runs({ pull_request: null, push: { branches: ["ma*"] } })).toBe(true);
+    expect(runs({ pull_request: null, push: { branches: ["release/*", "main"] } })).toBe(true);
+    expect(runs({ pull_request: null, push: { "branches-ignore": ["develop", "release/**"] } })).toBe(true);
+    expect(runs({ pull_request: null, push: { branches: ["main"], tags: ["v*"] } })).toBe(true);
+  });
+
+  it("a trigger-level filter makes the workflow skip some pull requests or pushes, so it does not run for every one", () => {
+    expect(runs({ pull_request: { paths: ["src/**"] }, push: null })).toBe(false);
+    expect(runs({ pull_request: { "paths-ignore": ["docs/**"] }, push: null })).toBe(false);
+    expect(runs({ pull_request: null, push: { paths: ["src/**"] } })).toBe(false);
+    expect(runs({ pull_request: null, push: { branches: ["main"], "paths-ignore": ["docs/**"] } })).toBe(false);
+    expect(runs({ pull_request: { types: ["labeled"] }, push: null })).toBe(false);
+    expect(runs({ pull_request: { types: ["opened"] }, push: null })).toBe(false);
+    expect(runs({ pull_request: { types: ["opened", "synchronize"] }, push: null })).toBe(false);
+    expect(runs({ pull_request: { types: "opened" }, push: null })).toBe(false);
+    expect(runs({ pull_request: { types: 5 }, push: null })).toBe(false);
+    // the three default types, with others added, still run for every pull request
+    expect(runs({ pull_request: { types: ["opened", "synchronize", "reopened"] }, push: null })).toBe(true);
+    expect(runs({ pull_request: { types: ["labeled", "reopened", "opened", "synchronize"] }, push: null })).toBe(true);
+    // a branch filter alone is not a trigger-level filter of this kind
+    expect(runs({ pull_request: { branches: ["main"] }, push: { branches: ["main"] } })).toBe(true);
+  });
+
+  it("map form: a missing event, another event in its place, or an empty map", () => {
+    expect(runs({ push: null })).toBe(false);
+    expect(runs({ pull_request: null })).toBe(false);
+    expect(runs({ pull_request_target: null, push: null })).toBe(false);
+    expect(runs({ workflow_dispatch: null })).toBe(false);
+    expect(runs({})).toBe(false);
+  });
+
+  it("a filter that leaves main out is not a run on the default branch", () => {
+    expect(runs({ pull_request: null, push: { branches: ["develop"] } })).toBe(false);
+    expect(runs({ pull_request: null, push: { branches: ["main-*"] } })).toBe(false);
+    expect(runs({ pull_request: null, push: { branches: [] } })).toBe(false);
+    expect(runs({ pull_request: null, push: { "branches-ignore": ["main"] } })).toBe(false);
+    expect(runs({ pull_request: null, push: { "branches-ignore": ["*"] } })).toBe(false);
+    expect(runs({ pull_request: { branches: ["develop"] }, push: null })).toBe(false);
+    expect(runs({ pull_request: { "branches-ignore": ["main"] }, push: null })).toBe(false);
+  });
+
+  it("a push with only a tags filter runs for no branch", () => {
+    expect(runs({ pull_request: null, push: { tags: ["v*"] } })).toBe(false);
+    expect(runs({ pull_request: null, push: { "tags-ignore": ["v*"] } })).toBe(false);
+  });
+
+  it("a filter that does not match main, or two filters at once, count as not covering main", () => {
+    expect(runs({ pull_request: null, push: { branches: ["!develop"] } })).toBe(false);
+    expect(runs({ pull_request: null, push: { branches: ["m?in"] } })).toBe(false);
+    expect(runs({ pull_request: null, push: { branches: ["main"], "branches-ignore": ["develop"] } })).toBe(false);
+    expect(runs({ pull_request: null, push: { branches: 5 } })).toBe(false);
+    expect(runs({ pull_request: null, push: "main" })).toBe(false);
+    expect(runs({ pull_request: null, push: ["main"] })).toBe(false);
+  });
+
+  // GitHub's filter syntax: a leading `**/` may match no directory at all, so `**/main` is `main`
+  // and `a/main` and `a/b/main` (the repository's own reading: merge-readiness.mjs).
+  it("`branches` with a leading globstar covers main, as `**` and `*` do", () => {
+    expect(runs({ pull_request: null, push: { branches: ["**/main"] } })).toBe(true);
+    expect(runs({ pull_request: { branches: ["**/main"] }, push: null })).toBe(true);
+    expect(runs({ pull_request: { branches: ["**/main"] }, push: { branches: "**/main" } })).toBe(true);
+    expect(runs({ pull_request: null, push: { branches: ["release/*", "**/main"] } })).toBe(true);
+    expect(runs({ pull_request: { branches: ["**"] }, push: { branches: ["**"] } })).toBe(true);
+    expect(runs({ pull_request: { branches: ["*"] }, push: { branches: ["*"] } })).toBe(true);
+  });
+
+  it("`branches-ignore` with a leading globstar leaves main out, as `**` and `*` do", () => {
+    expect(runs({ pull_request: null, push: { "branches-ignore": ["**/main"] } })).toBe(false);
+    expect(runs({ pull_request: { "branches-ignore": ["**/main"] }, push: null })).toBe(false);
+    expect(runs({ pull_request: null, push: { "branches-ignore": ["develop", "**/main"] } })).toBe(false);
+    expect(runs({ pull_request: null, push: { "branches-ignore": ["**"] } })).toBe(false);
+    expect(runs({ pull_request: null, push: { "branches-ignore": ["*"] } })).toBe(false);
+    expect(runs({ pull_request: { "branches-ignore": ["**"] }, push: null })).toBe(false);
+  });
+
+  it("a leading globstar on another name leaves main running, and does not cover it", () => {
+    expect(runs({ pull_request: null, push: { "branches-ignore": ["**/develop", "**/release/**"] } })).toBe(true);
+    expect(runs({ pull_request: null, push: { branches: ["**/develop"] } })).toBe(false);
+    expect(runs({ pull_request: null, push: { branches: ["**/main-x"] } })).toBe(false);
+    expect(runs({ pull_request: null, push: { branches: ["feature/**/main"] } })).toBe(false);
+  });
+
+  it("the other forms GitHub's filter syntax has are read as the merge-readiness check reads them", () => {
+    expect(runs({ pull_request: null, push: { branches: ["ma+in"] } })).toBe(true);
+    expect(runs({ pull_request: null, push: { branches: ["[m]ain"] } })).toBe(true);
+    expect(runs({ pull_request: null, push: { branches: ["mai?n"] } })).toBe(true);
+    expect(runs({ pull_request: null, push: { branches: ["**", "!main"] } })).toBe(false);
+    expect(runs({ pull_request: null, push: { branches: ["!main", "**"] } })).toBe(true);
+    expect(runs({ pull_request: null, push: { "branches-ignore": ["ma+in"] } })).toBe(false);
+    expect(runs({ pull_request: null, push: { "branches-ignore": ["[m]ain"] } })).toBe(false);
+  });
+
+  it("a class with a character that is not alphanumeric is outside the documented syntax and does not cover main", () => {
+    expect(runs({ pull_request: null, push: { branches: ["[m_]ain"] } })).toBe(false);
+    expect(runs({ pull_request: { branches: ["[m_]ain"] }, push: null })).toBe(false);
+    expect(runs({ pull_request: null, push: { branches: ["[m]ain"] } })).toBe(true);
+  });
+
+  it("a pattern GitHub refuses, a negation or an empty entry in `branches-ignore` count as not covering main", () => {
+    expect(runs({ pull_request: null, push: { branches: ["[main"] } })).toBe(false);
+    expect(runs({ pull_request: null, push: { branches: ["[]"] } })).toBe(false);
+    expect(runs({ pull_request: null, push: { branches: ["main\\"] } })).toBe(false);
+    expect(runs({ pull_request: null, push: { "branches-ignore": ["[develop"] } })).toBe(false);
+    expect(runs({ pull_request: null, push: { "branches-ignore": ["!main"] } })).toBe(false);
+    expect(runs({ pull_request: null, push: { "branches-ignore": ["develop", "!main"] } })).toBe(false);
+    expect(runs({ pull_request: null, push: { "branches-ignore": [""] } })).toBe(false);
+  });
+
+  it("anything that is not a string, a list or a map runs on nothing", () => {
+    expect(runs(undefined)).toBe(false);
+    expect(runs(null)).toBe(false);
+    expect(runs(true)).toBe(false);
+    expect(runs(3)).toBe(false);
+  });
+});
+
+describe("conformanceCallerJob — a parsed workflow file", () => {
+  const callerJob = (text) => need("conformanceCallerJob")(parseYaml(text));
+
+  it("finds the caller job of the caller text of the fleet", () => {
+    expect(callerJob(workflowText())).toBe("extension-conformance-gate");
+  });
+
+  it("reads `on:` as the YAML parser does: a string, a list, a map", () => {
+    expect(callerJob(workflowText({ on: "on: [push, pull_request]\n" }))).toBe("extension-conformance-gate");
+    expect(callerJob(workflowText({ on: "on:\n  - push\n  - pull_request\n" }))).toBe("extension-conformance-gate");
+    expect(callerJob(workflowText({ on: "on: push\n" }))).toBe(null);
+    expect(callerJob(workflowText({ on: "on: pull_request\n" }))).toBe(null);
+    expect(callerJob(workflowText({ on: "on:\n  pull_request:\n  push:\n    branches: [develop]\n" }))).toBe(null);
+  });
+
+  it("is the id of the job that calls, among other jobs", () => {
+    const text = `${ON_BOTH}jobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n  conformance:\n    uses: ${REUSABLE}@${SHA_B}\n    with:\n      ref: ${SHA_B}\n`;
+    expect(callerJob(text)).toBe("conformance");
+  });
+
+  it("does not take a step that uses the workflow's path, or a job with the wrong ref", () => {
+    const step = `${ON_BOTH}jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ${REUSABLE}@${SHA_A}\n        with:\n          ref: ${SHA_A}\n`;
+    expect(callerJob(step)).toBe(null);
+    expect(callerJob(workflowText({ withText: `      ref: ${SHA_B}\n` }))).toBe(null);
+    expect(callerJob(workflowText({ uses: `${REUSABLE}@v1`, withText: "      ref: v1\n" }))).toBe(null);
+  });
+
+  it("is null for a workflow with no jobs and for a document that is not a mapping", () => {
+    const f = need("conformanceCallerJob");
+    expect(f(parseYaml(`${ON_BOTH}`))).toBe(null);
+    expect(f(null)).toBe(null);
+    expect(f([])).toBe(null);
+    expect(f("x")).toBe(null);
+  });
+});
+
+// A git repository of one pack with committed files, under the system's temporary folder.
+const callerDirs = [];
+afterAll(() => {
+  for (const d of callerDirs) fs.rmSync(d, { recursive: true, force: true });
+});
+const git = (cwd, ...args) =>
+  execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=Test", "-c", "user.email=test@example.org", ...args], {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+const makeRepo = (files, links = {}) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ext-suite-callers-"));
+  callerDirs.push(dir);
+  git(dir, "init", "-q", "-b", "main");
+  for (const [rel, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  }
+  for (const [rel, target] of Object.entries(links)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.symlinkSync(target, path.join(dir, rel));
+  }
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "pin");
+  return { dir, sha: git(dir, "rev-parse", "HEAD") };
+};
+
+describe("readWorkflowFilesAtPin — the workflow files of a pack at its pinned commit", () => {
+  it("reads the yml and yaml files directly under .github/workflows, from the commit and not the working tree", () => {
+    const read = need("readWorkflowFilesAtPin");
+    const { dir, sha } = makeRepo({
+      ".github/workflows/ci.yml": "name: ci\n",
+      ".github/workflows/caller.yaml": "name: caller\n",
+      ".github/workflows/notes.md": "not a workflow\n",
+      ".github/workflows/ci.yml.bak": "name: bak\n",
+      ".github/workflows/nested/deep.yml": "name: deep\n",
+      ".github/other.yml": "name: other\n",
+      "README.md": "x\n",
+    });
+    fs.writeFileSync(path.join(dir, ".github/workflows/ci.yml"), "name: edited in the working tree\n");
+    fs.writeFileSync(path.join(dir, ".github/workflows/new.yml"), "name: untracked\n");
+    const r = read({ pkgDir: dir, sha });
+    expect(r.ok).toBe(true);
+    expect(r.files).toEqual([
+      { path: ".github/workflows/caller.yaml", text: "name: caller\n" },
+      { path: ".github/workflows/ci.yml", text: "name: ci\n" },
+    ]);
+  });
+
+  it("reads the pin, not a later commit", () => {
+    const read = need("readWorkflowFilesAtPin");
+    const { dir, sha } = makeRepo({ ".github/workflows/ci.yml": "name: first\n" });
+    fs.writeFileSync(path.join(dir, ".github/workflows/ci.yml"), "name: second\n");
+    git(dir, "commit", "-q", "-am", "later");
+    expect(read({ pkgDir: dir, sha }).files[0].text).toBe("name: first\n");
+  });
+
+  it("does not read a symbolic link as a workflow", () => {
+    const read = need("readWorkflowFilesAtPin");
+    const { dir, sha } = makeRepo({ ".github/workflows/ci.yml": "name: ci\n" }, { ".github/workflows/link.yml": "ci.yml" });
+    expect(read({ pkgDir: dir, sha }).files.map((f) => f.path)).toEqual([".github/workflows/ci.yml"]);
+  });
+
+  it("is ok with no files when the pin has no workflow folder", () => {
+    const read = need("readWorkflowFilesAtPin");
+    const { dir, sha } = makeRepo({ "package.json": "{}\n" });
+    expect(read({ pkgDir: dir, sha })).toEqual({ ok: true, files: [] });
+  });
+
+  it("fails closed when the pin is unknown, unresolvable, or the folder is no repository", () => {
+    const read = need("readWorkflowFilesAtPin");
+    const { dir } = makeRepo({ ".github/workflows/ci.yml": "name: ci\n" });
+    const unknown = read({ pkgDir: dir, sha: null });
+    expect(unknown.ok).toBe(false);
+    expect(unknown.reason).toMatch(/identity could not be established/);
+    expect(read({ pkgDir: dir, sha: "abc" }).ok).toBe(false);
+    const missing = read({ pkgDir: dir, sha: "c".repeat(40) });
+    expect(missing.ok).toBe(false);
+    expect(missing.reason).toMatch(/cannot be listed at cccccccccccc/);
+    const bare = fs.mkdtempSync(path.join(os.tmpdir(), "ext-suite-callers-"));
+    callerDirs.push(bare);
+    expect(read({ pkgDir: bare, sha: SHA_A }).ok).toBe(false);
+  });
+
+  it("fails closed when a file cannot be read or a listing line is not understood", () => {
+    const read = need("readWorkflowFilesAtPin");
+    const oid = "1".repeat(40);
+    const listing = `100644 blob ${oid}\t.github/workflows/ci.yml\0`;
+    const failing = (dir, args) => {
+      if (args[0] === "ls-tree") return listing;
+      throw Object.assign(new Error("boom"), { stderr: "fatal: bad object\n" });
+    };
+    const a = read({ pkgDir: "/x", sha: SHA_A, run: failing });
+    expect(a.ok).toBe(false);
+    expect(a.reason).toMatch(/\.github\/workflows\/ci\.yml cannot be read at aaaaaaaaaaaa \(fatal: bad object\)/);
+    const b = read({ pkgDir: "/x", sha: SHA_A, run: () => "garbage line\0" });
+    expect(b.ok).toBe(false);
+    expect(b.reason).toMatch(/not read/);
+  });
+});
+
+// The rule over the packs, its recorded list and its run in the gate process are tested in
+// extension-conformance-callers.test.mjs.
