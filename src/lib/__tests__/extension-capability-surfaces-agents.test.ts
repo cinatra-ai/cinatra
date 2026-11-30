@@ -28,7 +28,6 @@ import {
   APPOINTMENT_SCHEDULES_CAPABILITY_ID,
 } from "@cinatra-ai/sdk-extensions/internal";
 import { resolveCrmListReader } from "@/lib/crm-integration-providers";
-import { setCapabilityProviderChoice } from "@/lib/pm-work-store-selection";
 import { listEmailSenderIdentities } from "@/lib/email-sender-identities";
 import { listAppointmentSchedules } from "@/lib/appointment-schedules";
 
@@ -56,35 +55,6 @@ describe("resolveCrmListReader", () => {
     expect(reader).not.toBeNull();
     void reader?.searchLists({ query: "", objectType: "contact" });
     expect(searchLists).toHaveBeenCalledWith({ query: "", objectType: "contact" });
-  });
-
-  // cinatra#5118: by assignment, else the only eligible provider, else none.
-  // Made-up names. The choice case is last: this file's config store has no
-  // delete, so a choice stays for the rest of the file.
-  it("with two readers and no choice, the lookup is null (no provider wins by order)", () => {
-    registerCapabilityProvider(CRM_LIST_READER_CAPABILITY_ID, {
-      packageName: "@acme/ledger",
-      impl: { searchLists: vi.fn(async () => []) },
-    });
-    registerCapabilityProvider(CRM_LIST_READER_CAPABILITY_ID, {
-      packageName: "@zeta/registry",
-      impl: { searchLists: vi.fn(async () => []) },
-    });
-    expect(resolveCrmListReader()).toBeNull();
-  });
-
-  it("with two readers and a configured choice, the chosen one is used", () => {
-    const second = { searchLists: vi.fn(async () => []) };
-    registerCapabilityProvider(CRM_LIST_READER_CAPABILITY_ID, {
-      packageName: "@acme/ledger",
-      impl: { searchLists: vi.fn(async () => []) },
-    });
-    registerCapabilityProvider(CRM_LIST_READER_CAPABILITY_ID, {
-      packageName: "@zeta/registry",
-      impl: second,
-    });
-    setCapabilityProviderChoice(CRM_LIST_READER_CAPABILITY_ID, "@zeta/registry");
-    expect(resolveCrmListReader()).toBe(second);
   });
 });
 

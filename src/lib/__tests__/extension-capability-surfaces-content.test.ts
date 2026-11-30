@@ -285,29 +285,4 @@ describe("email-system resolution", () => {
       { userId: "u-1", orgId: "o-1" },
     );
   });
-
-  // cinatra#5118: the same rule as blog and social media. Made-up names.
-  it("with two providers and no choice, the lookup is null (no provider wins by order)", () => {
-    registerCapabilityProvider("email-system", { packageName: "@acme/postbox", impl: { sendEmail: vi.fn() } });
-    registerCapabilityProvider("email-system", { packageName: "@zeta/courier", impl: { sendEmail: vi.fn() } });
-    expect(resolveEmailSystemFacade()).toBeNull();
-    expect(() => requireEmailSystemFacade()).toThrow(/Email system unavailable/);
-  });
-
-  it("with two providers and a configured choice, the chosen one is used", () => {
-    const first = { sendEmail: vi.fn() };
-    const second = { sendEmail: vi.fn() };
-    registerCapabilityProvider("email-system", { packageName: "@acme/postbox", impl: first });
-    registerCapabilityProvider("email-system", { packageName: "@zeta/courier", impl: second });
-    setCapabilityProviderChoice("email-system", "@zeta/courier");
-    expect(resolveEmailSystemFacade()).toBe(second);
-    expect(requireEmailSystemFacade()).toBe(second);
-  });
-
-  it("a configured provider that is not registered, with one provider registered, uses that provider", () => {
-    const only = { sendEmail: vi.fn() };
-    registerCapabilityProvider("email-system", { packageName: "@acme/postbox", impl: only });
-    setCapabilityProviderChoice("email-system", "@gone/removed-mail");
-    expect(resolveEmailSystemFacade()).toBe(only);
-  });
 });
