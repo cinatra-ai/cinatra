@@ -28,13 +28,30 @@
  * When S3 reconciles the catalog + pricing (the Gemini 3.5-only train and the
  * full price sweep), `KNOWN_DB_PRICED_MODELS` shrinks toward empty.
  */
-import { describe, it, expect } from "vitest";
+import { afterAll, beforeAll, describe, it, expect } from "vitest";
 import {
   ALLOWED_MODEL_IDS,
   LLM_PROVIDERS,
-  BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS,
 } from "../llm-provider-policy";
 import { LLM_PRICING } from "@cinatra-ai/metric-cost-api/pricing";
+import {
+  generatedLlmProviderDeclarationEntries,
+  recordLlmProviderDeclarations,
+} from "./helpers/activated-llm-provider-declarations";
+
+// cinatra#5115: core keeps no hand-written copy. The build-known declarations
+// are the generated map (written from the connectors' manifests at build time);
+// ALLOWED_MODEL_IDS answers from the declarations the host records at
+// activation, so this file records them as the host does.
+const GENERATED = await generatedLlmProviderDeclarationEntries();
+const BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS = Object.fromEntries(
+  GENERATED.map((e) => [e.declaration.provider, e.declaration]),
+);
+let clearDeclarations: () => void = () => {};
+beforeAll(() => {
+  clearDeclarations = recordLlmProviderDeclarations(GENERATED);
+});
+afterAll(() => clearDeclarations());
 
 // Declared model ids that currently have NO hardcoded `LLM_PRICING` fallback
 // and are priced from the DB (LiteLLM sync) at runtime. Reconciled by S3.

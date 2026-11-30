@@ -12,7 +12,7 @@
  * Run: cd packages/agents && pnpm exec vitest run \
  *      src/__tests__/llm-provider-policy.test.ts
  */
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   ALLOWED_MODEL_IDS,
@@ -21,6 +21,16 @@ import {
   providersForCapability,
   describeCapabilityRequirement,
 } from "../llm-provider-policy";
+import { recordGeneratedLlmProviderDeclarations } from "./helpers/activated-llm-provider-declarations";
+
+// cinatra#5115: the readers answer from the ACTIVATED declarations, so this file
+// records every declaration of the generated map first (the installation where
+// every provider connector is active).
+let clearDeclarations: () => void = () => {};
+beforeAll(async () => {
+  clearDeclarations = await recordGeneratedLlmProviderDeclarations();
+});
+afterAll(() => clearDeclarations());
 
 describe("DEFAULT_OPENAI_MODEL_ID", () => {
   it('is "gpt-5.5"', () => {

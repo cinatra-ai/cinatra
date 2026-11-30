@@ -6,7 +6,7 @@
 // branch algebra — they cannot drift). Only the adapter-availability PROBE is
 // injected; `@cinatra-ai/agents` is delegated to the real policy subpath so the
 // capability matrix under test is the production one (no hand-rolled duplicate).
-import { describe, it, expect, vi } from "vitest";
+import { afterAll, beforeAll, describe, it, expect, vi } from "vitest";
 
 // Load the real LLM policy (matrix + wording) without pulling the heavy agents
 // barrel: the dispatch resolver imports its matrix from "@cinatra-ai/agents".
@@ -29,6 +29,40 @@ import {
   LlmProviderNotConfiguredError,
 } from "@/lib/agent-llm-preflight";
 import type { LlmProvider } from "@cinatra-ai/agents";
+import {
+  madeUpLlmProviderDeclaration,
+  recordLlmProviderDeclarations,
+} from "../../../packages/agents/src/__tests__/helpers/activated-llm-provider-declarations";
+
+// cinatra#5115: the capability matrix is the ACTIVATED declarations. In
+// production a provider connector records its declaration when it registers its
+// adapter, whether or not it is configured; the probe below says which providers
+// are configured. This is a core test: it must pass with only the required
+// extensions present, so it records made-up declarations (test data; no read of
+// the extensions folder or the generated map) with exactly the facts the
+// assertions need: media_input only on gemini (model "gemini-3.5-flash", the
+// model MEDIA_TRANSCRIPT prefers) and native_mcp on openai and anthropic.
+let clearLlmProviderDeclarations: () => void = () => {};
+beforeAll(() => {
+  clearLlmProviderDeclarations = recordLlmProviderDeclarations([
+    {
+      packageName: "made-up-openai-provider",
+      declaration: madeUpLlmProviderDeclaration("openai", { native_mcp: "native" }),
+    },
+    {
+      packageName: "made-up-anthropic-provider",
+      declaration: madeUpLlmProviderDeclaration("anthropic", { native_mcp: "native" }),
+    },
+    {
+      packageName: "made-up-gemini-provider",
+      declaration: madeUpLlmProviderDeclaration("gemini", {
+        media_input: true,
+        models: ["gemini-3.5-flash"],
+      }),
+    },
+  ]);
+});
+afterAll(() => clearLlmProviderDeclarations());
 
 /** Build an availability probe from an explicit set of available providers. */
 function probeFor(...available: LlmProvider[]) {
