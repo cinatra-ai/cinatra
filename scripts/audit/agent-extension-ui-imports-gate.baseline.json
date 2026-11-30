@@ -1,16 +1,6 @@
 {
   "note": "Agent extension UI imports gate (cinatra#4532): per agent, skill or workflow package, each code file with each UI package it imports or re-exports (`<path> -> <specifier>`), a multiset that may only shrink. Shrink it with `node scripts/audit/agent-extension-ui-imports-gate.mjs --write-baseline` once an import leaves the package.",
   "items": {
-    "@cinatra-ai/blog-linkedin-publish-agent": {
-      "count": 5,
-      "items": [
-        "src/components/ui/label.tsx -> react",
-        "src/components/ui/textarea.tsx -> react",
-        "src/renderers/draft-review.tsx -> @cinatra-ai/design-primitives",
-        "src/renderers/draft-review.tsx -> @cinatra-ai/sdk-ui/field-renderer-props",
-        "src/renderers/draft-review.tsx -> react"
-      ]
-    },
     "@cinatra-ai/blog-pipeline-agent": {
       "count": 1,
       "items": [

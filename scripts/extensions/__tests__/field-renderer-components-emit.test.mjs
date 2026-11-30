@@ -15,21 +15,15 @@ import { emitFieldRendererComponents } from "../generate-extension-manifest.mjs"
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "../../..");
 const COMMITTED = join(REPO_ROOT, "src/lib/generated/field-renderer-components.ts");
 
-// The migrated S8/M3 claimant entries (cinatra#1625) — blog-linkedin-publish-agent
-// + list-curator-agent (the retiring auditor claimant left this set with the
-// cinatra#1796 teardown; blog-wordpress-publish-agent left it with cinatra#3650,
-// and its pinned pack declares no field renderer at all) —
+// The migrated S8/M3 claimant entries (cinatra#1625) — list-curator-agent (the
+// retiring auditor claimant left this set with the cinatra#1796 teardown;
+// blog-wordpress-publish-agent left it with cinatra#3650 and
+// blog-linkedin-publish-agent with cinatra#4150, and their pinned packs declare
+// no field renderer at all) —
 // in the generator's bindingId-sorted order. This mirrors what
 // generate-extension-manifest derives from the extensions'
 // cinatra.fieldRenderers[].component declarations. Append the next claimant here.
 const MIGRATED_ENTRIES = [
-  {
-    bindingId: "@cinatra-ai/blog-linkedin-publish-agent:draft-review",
-    packageName: "@cinatra-ai/blog-linkedin-publish-agent",
-    specifier: "@cinatra-ai/blog-linkedin-publish-agent/src/renderers/draft-review",
-    resolution: "guardedOptional",
-    propsApiVersion: 1,
-  },
   {
     bindingId: "@cinatra-ai/blog-pipeline-agent:idea-selection",
     packageName: "@cinatra-ai/blog-pipeline-agent",
