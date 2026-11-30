@@ -2050,9 +2050,6 @@
     "src/lib/__tests__/marketplace-detail-view.test.ts": {
       "@cinatra-ai/email-connector": 3
     },
-    "src/lib/__tests__/mcp-server-connector-schema-config-pin.test.ts": {
-      "@cinatra-ai/mcp-server-connector": 1
-    },
     "src/lib/__tests__/member-post-draft-writer-provider.test.ts": {
       "@cinatra-ai/linkedin-connector": 2
     },
@@ -2385,9 +2382,6 @@
       "@cinatra-ai/blog-post-artifact": 5,
       "@cinatra-ai/screenshot-artifact": 4,
       "@cinatra-ai/slide-deck-artifact": 4
-    },
-    "src/lib/artifacts/__tests__/seed-pack-email-legal-matcher.test.ts": {
-      "@cinatra-ai/contract-artifact": 4
     },
     "src/lib/artifacts/__tests__/seed-pack-gtm-matcher.test.ts": {
       "@cinatra-ai/brand-voice-artifact": 2,

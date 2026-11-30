@@ -30,7 +30,7 @@
     {
       "packageName": "@cinatra-ai/blog-draft-writer-agent",
       "repo": "cinatra-ai/blog-draft-writer-agent",
-      "resolvedSha": "67eaa50d5c95dbf1ea19480c03bca9dad6116418"
+      "resolvedSha": "83966ad0f20ceb179323640b37d701fab60530dc"
     },
     {
       "packageName": "@cinatra-ai/blog-idea-artifact",
@@ -60,7 +60,7 @@
     {
       "packageName": "@cinatra-ai/blog-image-generator-agent",
       "repo": "cinatra-ai/blog-image-generator-agent",
-      "resolvedSha": "81aa5bf1c9367dc029ec11660b2163ce62085b1b"
+      "resolvedSha": "d4d7e8df7bed42263c2959b113673ca4c7eaf92f"
     },
     {
       "packageName": "@cinatra-ai/blog-image-matcher-skill",
@@ -85,7 +85,7 @@
     {
       "packageName": "@cinatra-ai/blog-pipeline-agent",
       "repo": "cinatra-ai/blog-pipeline-agent",
-      "resolvedSha": "9b651d24907711b11fd7e4a127ad9af1abccf94f"
+      "resolvedSha": "0c041616398c6717008ffc76b538bc74a46133d7"
     },
     {
       "packageName": "@cinatra-ai/blog-post-artifact",

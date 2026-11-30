@@ -65,6 +65,7 @@ describe("the allowlist reader over this tree's own route", () => {
       "run_folder_list",
       "run_folder_read",
       "run_folder_write",
+      "run_refuse",
       "trigger_config_set",
     ]);
   });
