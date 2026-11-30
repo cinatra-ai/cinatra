@@ -72,12 +72,23 @@
 //       workspace's packages/sdk-ui) or under a node_modules folder is the same
 //       import and is matched too. Imports are read with the TypeScript parser:
 //       `import … from`, a side-effect `import`, `import type`, `export … from`,
-//       `import x = require(…)`, `import(…)` and `require(…)` with a literal
-//       argument (any quote form, a template without substitution included),
-//       and the `import(…)` type. A type-only import counts, as it does in the
+//       `import x = require(…)`, `import(…)`, `require(…)` and
+//       `module.require(…)` with a literal argument (any quote form, a template
+//       without substitution included), and the `import(…)` type. These are the
+//       forms the product's own module reader follows (`parseModuleImports` in
+//       src/lib/extension-package-store-core.ts, a TypeScript file a node
+//       script cannot import without type stripping), matched here form for
+//       form and pinned to it by a drift test. A type-only import counts, as it does in the
 //       extension import ban's census: it couples the package to the module and
 //       breaks when the export goes. A source file that does not parse is
-//       REFUSED by name. LIMITS: a specifier built at run time (a template with
+//       REFUSED by name. WHAT IS READ: every code-suffixed file (.ts .tsx .mts
+//       .cts .js .jsx .mjs .cjs) at any depth of the package, its tests and the
+//       walk's skipped folders excepted, EXCEPT the files of a skill bundle: in
+//       a kind:skill package, everything under a bundle directory (the
+//       `skills/<name>/` that holds a SKILL.md, grouped by the skill packaging
+//       gate's own `groupPackageBundles`) is ingested by the product as raw
+//       bytes (src/lib/skill-bundle-store.ts) and never executed or imported,
+//       so a code-suffixed template there is neither parsed nor judged. LIMITS: a specifier built at run time (a template with
 //       a substitution, a variable, string escapes) or a re-export through a
 //       module name of the package's own (a bundler alias) is deliberate
 //       disguise and is not followed. A pack that reaches the panels through a
@@ -120,6 +131,7 @@ import { stripComments } from "../audit/lib/strip-comments.mjs";
 import { compareFloorWithBase, reportFloorGuard } from "../audit/lib/floor-base-guard.mjs";
 import { readDevExtensionsConfig } from "../../packages/cli/src/cinatra-dev-extensions.mjs";
 import ts from "typescript";
+import { groupPackageBundles } from "../audit/skill-packaging-gate.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
@@ -211,10 +223,21 @@ function scriptKindOf(rel) {
 const isLiteralSpecifier = (node) => node !== undefined && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node));
 
 /**
+ * (g) A CommonJS require callee, exactly as the product's loader reads it: a
+ * bare `require` or the member call `module.require`.
+ */
+const isRequireCallee = (callee) =>
+  (ts.isIdentifier(callee) && callee.text === "require") ||
+  (ts.isPropertyAccessExpression(callee) &&
+    callee.name.text === "require" &&
+    ts.isIdentifier(callee.expression) &&
+    callee.expression.text === "module");
+
+/**
  * (g) Every module specifier a code file loads, read with the TypeScript
  * parser: import and export-from declarations (type-only included),
- * `import x = require(…)`, `import(…)` and `require(…)` calls with a literal
- * argument, and the `import(…)` type. Comments and strings are never read as
+ * `import x = require(…)`, `import(…)`, `require(…)` and `module.require(…)`
+ * calls with a literal argument, and the `import(…)` type. Comments and strings are never read as
  * an import. Throws when the file does not parse.
  */
 export function moduleSpecifiersOf(rel, text) {
@@ -237,7 +260,7 @@ export function moduleSpecifiersOf(rel, text) {
     } else if (
       ts.isCallExpression(node) &&
       (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        (ts.isIdentifier(node.expression) && node.expression.text === "require")) &&
+        isRequireCallee(node.expression)) &&
       isLiteralSpecifier(node.arguments[0])
     ) {
       specs.push(node.arguments[0].text);
@@ -552,7 +575,11 @@ export function scanBorder({ extRoot = EXT_ROOT, declaredRoot = declaredRootOf(e
   // ones, (g) judges all of them.
   for (const pkg of allPackages) {
     const selfRendering = SELF_RENDERING_KINDS.has(pkg.kind);
-    for (const rel of walkFiles(pkg.dir, pkg.dir, { io, unreadable: unreadableIn(pkg) })) {
+    const files = walkFiles(pkg.dir, pkg.dir, { io, unreadable: unreadableIn(pkg) });
+    // (g) A skill bundle's files are raw bytes to the product, never code.
+    const bundlePrefixes =
+      pkg.kind === "skill" ? groupPackageBundles(files).bundles.map((b) => `${b.relDir}/`) : [];
+    for (const rel of files) {
       if (!CODE_FILE_RE.test(rel)) continue;
       const abs = join(pkg.dir, rel);
       let source;
@@ -573,7 +600,7 @@ export function scanBorder({ extRoot = EXT_ROOT, declaredRoot = declaredRootOf(e
         const words = reviewControlWords(source);
         if (words.length > 0) reviewControls.push({ package: pkg.name, file: rel, words });
       }
-      if (!isPackageTestFile(rel)) {
+      if (!isPackageTestFile(rel) && !bundlePrefixes.some((prefix) => rel.startsWith(prefix))) {
         sharingFilesRead += 1;
         let specs;
         try {

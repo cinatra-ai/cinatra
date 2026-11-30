@@ -1626,6 +1626,107 @@ describe("self-rendering-extensions border gate — (g) reads every kind of exte
     );
   });
 
+  it("`module.require(…)` in a non-test CommonJS file is found, as the product's loader follows it", () => {
+    const dir = "example-org-member-require-connector";
+    const tree = makeTree(
+      [
+        {
+          dir,
+          kind: "connector",
+          files: {
+            "lib/loader.cjs": `module.exports = module.require("${PANELS}");\n`,
+            "lib/other.cjs": 'module.exports = module.require("@example-org/schema");\n',
+          },
+        },
+      ],
+      {},
+    );
+    const { status, stderr } = runGate(tree);
+    expect(status).toBe(1);
+    expect(findingLines(stderr)).toEqual([line(dir, "lib/loader.cjs")]);
+  });
+
+  it("every specifier the product's own module reader returns is also read by the rule (drift pin)", async () => {
+    const { parseModuleImports } = await import("../../../src/lib/extension-package-store-core.ts");
+    const source = [
+      'import a from "m-default";',
+      'import { b, type C } from "m-named";',
+      'import type { D } from "m-type";',
+      'import "m-bare";',
+      'export { e } from "m-export";',
+      'export type { F } from "m-export-type";',
+      'export * from "m-star";',
+      'import g = require("m-import-equals");',
+      'const h = require("m-require");',
+      'const i = module.require("m-member-require");',
+      "const j = import(`m-dynamic`);",
+      "export const k = `${require('m-in-template')}`;",
+      "",
+    ].join("\n");
+    for (const file of ["probe.ts", "probe.tsx", "probe.cjs", "probe.mjs"]) {
+      const productSpecs = parseModuleImports(source, file).map((imp) => imp.specifier);
+      expect(productSpecs.length, file).toBeGreaterThan(10);
+      const ruleSpecs = new Set(gate.moduleSpecifiersOf(file, source));
+      expect(productSpecs.filter((spec) => !ruleSpecs.has(spec)), file).toEqual([]);
+    }
+  });
+
+  it("a skill bundle's files are raw bytes to the product: a code-suffixed template there is neither parsed nor judged", () => {
+    const dir = "example-org-template-skill";
+    const tree = makeTree(
+      [
+        {
+          dir,
+          kind: "skill",
+          files: {
+            "skills/sample-template/SKILL.md": "---\nname: sample-template\ndescription: A sample.\n---\nUse templates/page.ts.\n",
+            "skills/sample-template/templates/page.ts": "export const value = {{VALUE}};\n",
+            "skills/sample-template/templates/panel.tsx": IMPORT,
+          },
+        },
+      ],
+      {},
+    );
+    const { status, stdout, stderr } = runGate(tree);
+    expect(stderr).toBe("");
+    expect(status).toBe(0);
+    expect(stdout).toContain("rule (g) read 1 package(s) of every kind, 0 source file(s)");
+  });
+
+  it("outside a skill bundle the rule still reads: a skill's own code, a stray SKILL.md folder and a non-skill package", () => {
+    const tree = makeTree(
+      [
+        {
+          dir: "example-org-mixed-skill",
+          kind: "skill",
+          files: {
+            "skills/sample-mixed/SKILL.md": "---\nname: sample-mixed\ndescription: A sample.\n---\n",
+            "skills/sample-mixed/templates/page.ts": "export const value = {{VALUE}};\n",
+            "register.mjs": IMPORT,
+            "stray/SKILL.md": "---\nname: stray\ndescription: A stray.\n---\n",
+            "stray/broken.ts": "export const value = {{VALUE}};\n",
+          },
+        },
+        {
+          dir: "example-org-bundled-connector",
+          kind: "connector",
+          files: {
+            "skills/sample-embedded/SKILL.md": "---\nname: sample-embedded\ndescription: A sample.\n---\n",
+            "skills/sample-embedded/panel.tsx": IMPORT,
+          },
+        },
+      ],
+      {},
+    );
+    const { status, stderr } = runGate(tree);
+    expect(status).toBe(1);
+    expect(findingLines(stderr).sort()).toEqual(
+      [line("example-org-bundled-connector", "skills/sample-embedded/panel.tsx"), line("example-org-mixed-skill", "register.mjs")].sort(),
+    );
+    expect(stderr).toContain("[self-rendering-border] REFUSED: example-org-mixed-skill/stray/broken.ts: does not parse (");
+    expect(stderr).not.toContain("templates/page.ts");
+  });
+
   it("the OK line says which rules read which kinds and how much rule (g) read", () => {
     const tree = makeTree(
       [
