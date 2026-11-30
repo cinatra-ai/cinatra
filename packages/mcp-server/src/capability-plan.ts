@@ -449,7 +449,34 @@ export type PlannedOutwardDeclaration = {
     | { readonly artifactId: string; readonly representationRevisionId: string }
     | typeof MALFORMED_OUTWARD_SUBJECT
     | null;
+  /**
+   * cinatra#4860: present only beside a readable subject, when the tool declares
+   * that the HOST fills its arguments from the released publish decision. The
+   * call then carries only the two subject fields.
+   */
+  readonly bind?: PlannedOutwardBind;
 };
+
+/**
+ * One bound source: a publish row the card draws, named by the row's input. A
+ * source without `field` is a text row's value; with `field`, it is that column
+ * of a list row, taken at the item's position in the decision's artifacts row.
+ */
+export type PlannedOutwardRowSource = { readonly input: string; readonly field?: string };
+
+/**
+ * What the host fills (cinatra#4860): `fromRow` maps a tool argument to the
+ * drawn row it is taken from; `revisionText` names the tool argument that
+ * receives the text of the item's pinned revision (null: none).
+ */
+export type PlannedOutwardBind = {
+  readonly fromRow: Readonly<Record<string, PlannedOutwardRowSource>>;
+  readonly revisionText: string | null;
+};
+
+/** The most arguments a bind may fill, and the longest name or input it may hold. */
+const OUTWARD_BIND_MAX_ARGUMENTS = 16;
+const OUTWARD_BIND_MAX_NAME = 256;
 
 /** The planned subject of an `outward` declaration whose subject is present but unreadable. */
 export const MALFORMED_OUTWARD_SUBJECT = "malformed" as const;
@@ -707,6 +734,11 @@ function readDeclarationIsMalformed(config: unknown): boolean {
  * `Subject` or `item`), a function or other non-plain object as `outward`, and
  * any accessor that throws read as outward with a malformed subject
  * (`MALFORMED_OUTWARD_SUBJECT`), never as no subject.
+ * cinatra#4860: the one other key is `bind`, read only beside a readable
+ * subject (`readDeclaredOutwardBind`); a `bind` without one, or one the reader
+ * cannot read, is a malformed subject too. Any key this reader does not know
+ * stays malformed, so a host that predates a key refuses the tool rather than
+ * ignoring what the key asks for.
  * Each property is read once.
  */
 export function readDeclaredOutward(config: unknown): PlannedOutwardDeclaration | null {
@@ -721,11 +753,15 @@ export function readDeclaredOutward(config: unknown): PlannedOutwardDeclaration 
   if (typeof outward !== "object" && typeof outward !== "function") return { subject: null };
   try {
     if (!isPlainObject(outward)) return { subject: MALFORMED_OUTWARD_SUBJECT };
-    if (Reflect.ownKeys(outward as object).some((key) => key !== "subject")) {
+    const keys = Reflect.ownKeys(outward as object);
+    if (keys.some((key) => key !== "subject" && key !== "bind")) {
       return { subject: MALFORMED_OUTWARD_SUBJECT };
     }
+    const declaresBind = keys.includes("bind");
     const subject: unknown = (outward as { subject?: unknown }).subject;
-    if (subject === undefined || subject === null) return { subject: null };
+    if (subject === undefined || subject === null) {
+      return declaresBind ? { subject: MALFORMED_OUTWARD_SUBJECT } : { subject: null };
+    }
     if (!isPlainObject(subject)) return { subject: MALFORMED_OUTWARD_SUBJECT };
     const artifactId: unknown = (subject as { artifactId?: unknown }).artifactId;
     const representationRevisionId: unknown = (subject as { representationRevisionId?: unknown })
@@ -733,10 +769,65 @@ export function readDeclaredOutward(config: unknown): PlannedOutwardDeclaration 
     if (!nonEmptyString(artifactId) || !nonEmptyString(representationRevisionId)) {
       return { subject: MALFORMED_OUTWARD_SUBJECT };
     }
-    return { subject: { artifactId, representationRevisionId } };
+    if (!declaresBind) return { subject: { artifactId, representationRevisionId } };
+    const bind = readDeclaredOutwardBind((outward as { bind?: unknown }).bind, [artifactId, representationRevisionId]);
+    if (bind === null) return { subject: MALFORMED_OUTWARD_SUBJECT };
+    return { subject: { artifactId, representationRevisionId }, bind };
   } catch {
     return { subject: MALFORMED_OUTWARD_SUBJECT };
   }
+}
+
+/**
+ * Read an outward declaration's `bind` (cinatra#4860), or null when it cannot be
+ * read. A plain object with only `fromRow` and `revisionText`, at least one
+ * argument in all. `fromRow` is a plain object whose every own key is a tool
+ * argument and whose every value is a plain object of exactly `{input}` (a text
+ * row's value) or `{input, field}` (a list row's column): nothing else names a
+ * value the publish card draws. `revisionText` is one argument name. No argument
+ * is a subject field or named twice. The result is a frozen copy.
+ */
+function readDeclaredOutwardBind(value: unknown, subjectFields: readonly string[]): PlannedOutwardBind | null {
+  const name = (v: unknown): v is string => nonEmptyString(v) && v.length <= OUTWARD_BIND_MAX_NAME;
+  if (!isPlainObject(value)) return null;
+  const keys = Reflect.ownKeys(value as object);
+  if (keys.some((key) => key !== "fromRow" && key !== "revisionText")) return null;
+  const used = new Set<string>(subjectFields);
+  const fromRow: Record<string, PlannedOutwardRowSource> = Object.create(null);
+  if (keys.includes("fromRow")) {
+    const map: unknown = (value as { fromRow?: unknown }).fromRow;
+    if (!isPlainObject(map)) return null;
+    const argumentNames = Reflect.ownKeys(map as object);
+    if (argumentNames.length > OUTWARD_BIND_MAX_ARGUMENTS) return null;
+    for (const argumentName of argumentNames) {
+      if (!name(argumentName) || used.has(argumentName)) return null;
+      const descriptor = Object.getOwnPropertyDescriptor(map, argumentName);
+      if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) return null;
+      const source: unknown = descriptor.value;
+      if (!isPlainObject(source)) return null;
+      const sourceKeys = Reflect.ownKeys(source as object);
+      const input: unknown = (source as { input?: unknown }).input;
+      if (!name(input)) return null;
+      if (sourceKeys.length === 1 && sourceKeys[0] === "input") {
+        fromRow[argumentName] = Object.freeze({ input });
+      } else if (sourceKeys.length === 2 && sourceKeys.includes("input") && sourceKeys.includes("field")) {
+        const field: unknown = (source as { field?: unknown }).field;
+        if (!name(field)) return null;
+        fromRow[argumentName] = Object.freeze({ input, field });
+      } else {
+        return null;
+      }
+      used.add(argumentName);
+    }
+  }
+  let revisionText: string | null = null;
+  if (keys.includes("revisionText")) {
+    const argumentName: unknown = (value as { revisionText?: unknown }).revisionText;
+    if (!name(argumentName) || used.has(argumentName)) return null;
+    revisionText = argumentName;
+  }
+  if (Object.keys(fromRow).length === 0 && revisionText === null) return null;
+  return Object.freeze({ fromRow: Object.freeze(fromRow), revisionText });
 }
 
 /** An object literal: its prototype is `Object.prototype` or `null`. */

@@ -873,3 +873,142 @@ describe("a publishing step visited twice in one attempt (cinatra#4150)", () => 
     expect(consumptions()).toEqual([]);
   });
 });
+
+// cinatra#4860: a tool that declares `outward.bind` gets its arguments from the released decision. The host reads the
+// decision the call's frame names through the consumption's own checks (run, attempt, bound source, the step's declared
+// tool, the decision node, the named decision, its status and organization), finds the one entry of its artifacts rows
+// that is the call's item, and takes each bound value from a row the card draws: a text row's value, or one column of a
+// list row at the item's position in that artifacts row. It uses nothing up. A made-up tool and made-up rows.
+describe("the values a bound outward call takes from the released decision (cinatra#4860)", () => {
+  const BOUND_TOOL = "example_bound_send";
+  const bound = structuredClone(graph);
+  bound.$referenced_components[SEND_STEP]!.metadata = { cinatra: { tools: [BOUND_TOOL], publishes: true } };
+  const boundSource = JSON.stringify(bound);
+  const boundSha = createHash("sha256").update(boundSource).digest("hex");
+  const boundProof = (stepId = SEND_STEP) => ({ ...proofFor(stepId), sourceSha256: boundSha, executedSourceSha256: boundSha,
+    declarationSourceSha256: boundSha });
+  const ITEM = { artifactId: "item-2", representationRevisionId: "rev-2" };
+  const ITEMS = [{ artifactId: "item-1", representationRevisionId: "rev-1" }, ITEM];
+  const ROWS = [
+    { label: "Heading", input: "title" },
+    { kind: "list", label: "People", input: "people", columns: [{ label: "Address", field: "address" }] },
+    { kind: "artifacts", label: "Items", input: "items" },
+  ];
+  const SURFACED = { title: "A plain heading", people: [{ address: "first@example.test" }, { address: "second@example.test" }],
+    items: ITEMS };
+  const FROM_ROW = { heading: { input: "title" }, target: { input: "people", field: "address" } };
+  const row = (surfaced: unknown = SURFACED, rows: unknown = ROWS, over: Row = {}) =>
+    decision({ surfacedValues: JSON.stringify(surfaced), declaredRows: JSON.stringify(rows), ...over });
+  const readInput = (over: Record<string, unknown> = {}) => ({ orgId: "org-1", runId: "run-1",
+    authority: { orgId: "org-1" }, proof: boundProof(), toolName: BOUND_TOOL, publishDecisionId: "decision-1",
+    subject: ITEM, fromRow: FROM_ROW, ...over });
+  async function readBound(input: unknown) {
+    const mod = await loadModule();
+    expect(mod).toHaveProperty("readBoundRunActionValues");
+    const read = (mod as unknown as { readBoundRunActionValues: (i: unknown) => Promise<unknown> }).readBoundRunActionValues;
+    return read(input);
+  }
+  const refusal = (input: unknown) => readBound(input).then(() => null, (e: unknown) => (e as { code?: unknown }).code);
+
+  beforeEach(() => {
+    h.tables.set(agentRunOutwardActionPolicies, [{ runId: "run-1", orgId: "org-1", executionAttemptId: "attempt-1",
+      policy: { ...policy, source: boundSource, sourceSha256: boundSha, executedSourceSha256: boundSha, declarationSourceSha256: boundSha } }]);
+    h.tables.set(agentRunPublishDecisions, [row()]);
+  });
+
+  // red-first-expect: expected { …(2), [Symbol(Symbol.toStringTag)]: '…' } to have property "readBoundRunActionValues"
+  it("takes a text row's value and a list row's column at the item's position, and uses nothing up", async () => {
+    const values = await readBound(readInput());
+    expect({ ...(values as object) }).toEqual({ heading: "A plain heading", target: "second@example.test" });
+    expect(Object.isFrozen(values)).toBe(true);
+    expect(consumptions()).toEqual([]);
+    expect(h.calls).toEqual(["guard:run.execute", "lock:run:update", "lock:binding:update", "lock:decision:update"]);
+  });
+
+  it("refuses an item that is not an entry of the decision's artifacts rows", async () => {
+    expect(await refusal(readInput({ subject: { artifactId: "item-2", representationRevisionId: "rev-9" } })))
+      .toBe("action_subject_not_released");
+    // An item named only in a text row or a list row is no entry of an artifacts row.
+    h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, items: [ITEMS[0]], title: ITEM.artifactId })]);
+    expect(await refusal(readInput())).toBe("action_subject_not_released");
+  });
+
+  it("refuses an item that is an entry twice, in one artifacts row or in two", async () => {
+    h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, items: [ITEM, ITEMS[0], ITEM],
+      people: [{ address: "a" }, { address: "b" }, { address: "c" }] })]);
+    expect(await refusal(readInput())).toBe("action_bound_item_duplicate");
+    // Two raw entries with the same ids beside the item shift no index silently either.
+    h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, items: [ITEMS[0], ITEMS[0], ITEM],
+      people: [{ address: "a" }, { address: "b" }, { address: "c" }] })]);
+    expect(await refusal(readInput())).toBe("action_bound_item_duplicate");
+    h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, more: [ITEM] },
+      [...ROWS, { kind: "artifacts", label: "More", input: "more" }])]);
+    expect(await refusal(readInput())).toBe("action_bound_item_duplicate");
+  });
+
+  it("refuses a list row that is shorter or longer than the artifacts row, or holds an entry that is not a record", async () => {
+    for (const people of [[{ address: "only@example.test" }], [{ address: "a" }, { address: "b" }, { address: "c" }],
+      [{ address: "a" }, "b"], "not a list"]) {
+      h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, people })]);
+      expect(await refusal(readInput()), JSON.stringify(people)).toBe("action_bound_list_mismatch");
+    }
+  });
+
+  it("refuses a source that is missing, empty, not drawn by the card or not declared", async () => {
+    const cases: Array<[unknown, unknown, Record<string, unknown>, string]> = [
+      // The surfaced value of the row is absent, or empty: the card draws nothing for it.
+      [{ ...SURFACED, title: undefined }, ROWS, FROM_ROW, "action_bound_source_missing"],
+      [{ ...SURFACED, title: "   " }, ROWS, FROM_ROW, "action_bound_source_missing"],
+      [{ ...SURFACED, people: [{ address: "a" }, { other: "b" }] }, ROWS, FROM_ROW, "action_bound_source_missing"],
+      // No declared row over the input.
+      [SURFACED, ROWS, { heading: { input: "nowhere" } }, "action_bound_source_missing"],
+      // An artifacts row, a column the list row does not draw, a text row read as a list and a list row read as text.
+      [SURFACED, ROWS, { heading: { input: "items" } }, "action_bound_source_not_drawn"],
+      [SURFACED, ROWS, { heading: { input: "items", field: "artifactId" } }, "action_bound_source_not_drawn"],
+      [SURFACED, ROWS, { heading: { input: "people", field: "name" } }, "action_bound_source_not_drawn"],
+      [SURFACED, ROWS, { heading: { input: "title", field: "address" } }, "action_bound_source_not_drawn"],
+      [SURFACED, ROWS, { heading: { input: "people" } }, "action_bound_source_not_drawn"],
+      // Two declared rows over one input.
+      [SURFACED, [...ROWS, { label: "Again", input: "title" }], FROM_ROW, "action_bound_source_ambiguous"],
+    ];
+    for (const [surfaced, rows, fromRow, code] of cases) {
+      h.tables.set(agentRunPublishDecisions, [row(surfaced, rows)]);
+      expect(await refusal(readInput({ fromRow })), JSON.stringify(fromRow)).toBe(code);
+    }
+  });
+
+  it("passes hostile drawn values on as plain text, and refuses an object where text is expected", async () => {
+    const long = "x".repeat(20000);
+    const hostile = `"quoted" \\ {"inject":true}\nsecond line\r\n<script>alert(1)</script> \${env} ${long}`;
+    h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, title: hostile,
+      people: [{ address: "a" }, { address: "x\"; DROP TABLE people; --\n" }] })]);
+    const values = await readBound(readInput());
+    expect({ ...(values as object) }).toEqual({ heading: hostile, target: "x\"; DROP TABLE people; --\n" });
+    for (const surfaced of [{ ...SURFACED, title: { toString: "A heading" } }, { ...SURFACED, title: ["A heading"] },
+      { ...SURFACED, people: [{ address: "a" }, { address: { nested: "b" } }] }]) {
+      h.tables.set(agentRunPublishDecisions, [row(surfaced)]);
+      expect(await refusal(readInput()), JSON.stringify(surfaced)).toBe("action_bound_value_not_text");
+    }
+  });
+
+  it("refuses with no decision named, and a parked or declined decision, before reading any row", async () => {
+    expect(await refusal(readInput({ publishDecisionId: undefined }))).toBe("action_bound_decision_missing");
+    h.tables.set(agentRunPublishDecisions, [row(SURFACED, ROWS, { status: "parked", decidedBy: null, decidedAt: null })]);
+    expect(await refusal(readInput())).toBe("action_person_decision_open");
+    h.tables.set(agentRunPublishDecisions, [row(SURFACED, ROWS, { status: "declined" })]);
+    expect(await refusal(readInput())).toBe("action_person_decision_not_affirmative");
+  });
+
+  it("refuses a decision of another run, step, attempt or organization", async () => {
+    for (const over of [{ runId: "run-2" }, { nodeId: OTHER_STEP }, { runGeneration: 1 }]) {
+      h.tables.set(agentRunPublishDecisions, [row(SURFACED, ROWS, over)]);
+      expect(await refusal(readInput()), JSON.stringify(over)).toBe("action_decision_binding_mismatch");
+    }
+    h.tables.set(agentRunPublishDecisions, [row(SURFACED, ROWS, { orgId: "org-2" })]);
+    expect(await refusal(readInput())).toBe("action_person_decision_invalid");
+    // A call of a step that does not declare the tool.
+    h.tables.set(agentRunPublishDecisions, [row()]);
+    expect(await refusal(readInput({ toolName: "example_other_send" }))).toBe("step_tool_not_declared");
+    expect(consumptions()).toEqual([]);
+  });
+});
