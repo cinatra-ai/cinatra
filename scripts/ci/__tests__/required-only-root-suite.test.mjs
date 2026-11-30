@@ -2,7 +2,7 @@
 // that cannot pass without the optional extensions only shrinks, names files
 // that exist, and the two-pass verdicts print the files to add or remove.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -210,5 +210,41 @@ describe("the candidate reading", () => {
       'const p = "/app/extensions/demo-scope/optional-pack/src/index.ts";',
     ].join("\n");
     expect(await loadsOptional("a.test.ts", text, optional)).toBe(false);
+  });
+});
+
+// Stage 3: each suite runs in its own job of build-image.yml, in parallel with
+// "Presence-degraded build", in a tree pruned the same way.
+describe("the workflow jobs", () => {
+  const workflow = readFileSync(new URL("../../../.github/workflows/build-image.yml", import.meta.url), "utf8");
+  const job = (id) => {
+    const blocks = workflow.slice(workflow.indexOf("\njobs:\n") + 7).split(/^  (?=[a-z0-9_-]+:\s*$)/m);
+    const block = blocks.find((b) => b.startsWith(`${id}:\n`));
+    expect(block, `missing workflow job ${id}`).toBeTruthy();
+    return block;
+  };
+  const header = (block, key) => block.match(new RegExp(`^    ${key}: (.+)$`, "m"))?.[1];
+  const runs = (block) => [...block.matchAll(/^        run: (.+)$/gm)].map((m) => m[1]);
+  const prune = [
+    "node scripts/ci/prune-extensions-to-required.mjs --out /tmp/pruned-extensions.txt",
+    "rm -rf extensions/cinatra-ai/media-feeds-connector",
+    "pnpm install --frozen-lockfile",
+    "node scripts/extensions/generate-extension-manifest.mjs",
+  ];
+  const build = job("presence-degraded-build");
+
+  it.each([
+    ["presence-degraded-root-suite", ""],
+    ["presence-degraded-agents-suite", " --suite agents"],
+  ])("%s prunes like the build job, then checks the list and runs both passes", (id, flag) => {
+    const block = job(id);
+    for (const key of ["needs", "if", "runs-on"]) expect(header(block, key), key).toBe(header(build, key));
+    expect(block).toMatch(/^          fetch-depth: 0$/m);
+    expect(runs(block)).toEqual([...prune, `node scripts/ci/required-only-root-suite.mjs --check${flag}`, `node scripts/ci/required-only-root-suite.mjs --run${flag}`]);
+    for (const line of prune) expect(runs(build), line).toContain(line);
+  });
+
+  it("the build job no longer runs the suites itself", () => {
+    expect(runs(build).filter((r) => r.includes("required-only-root-suite.mjs"))).toEqual([]);
   });
 });
