@@ -179,6 +179,53 @@ describe("recording on the live registerProvider path (made-up connectors)", () 
   });
 });
 
+// red-first-pin: a valid store block replaces the bundled record
+// (The replacement already held before the clear-on-every-path fix; this pins it.)
+describe("re-activation over an existing record (the store version replaces the bundled one without a teardown)", () => {
+  function warnings(packageName: string): number {
+    return warn.mock.calls.filter(
+      (args) =>
+        args.some((a) => typeof a === "string" && a.includes(packageName)) &&
+        args.some((a) => typeof a === "string" && /cinatra\.llmProvider not recorded/.test(a)),
+    ).length;
+  }
+
+  it("a store manifest without a block (null) clears the bundled record", async () => {
+    const s = await store();
+    activate(MATCHING, "openai");
+    expect(s.findActivatedLlmProviderDeclaration("openai")).toEqual(block("openai", "alpha-model"));
+    activate(MATCHING, "openai", { llmProviderDeclaration: null });
+    expect(s.findActivatedLlmProviderDeclaration("openai")).toBeUndefined();
+  });
+
+  it("a malformed store block clears the bundled record with one warning", async () => {
+    const s = await store();
+    activate(MATCHING, "openai");
+    expect(s.findActivatedLlmProviderDeclaration("openai")).toBeDefined();
+    activate(MATCHING, "openai", { llmProviderDeclaration: { abiVersion: 2, provider: "openai", models: 7 } });
+    expect(s.findActivatedLlmProviderDeclaration("openai")).toBeUndefined();
+    expect(warnings(MATCHING)).toBe(1);
+  });
+
+  it("a store block whose provider differs from the adapter clears the bundled record with one warning", async () => {
+    const s = await store();
+    activate(MATCHING, "openai");
+    expect(s.findActivatedLlmProviderDeclaration("openai")).toBeDefined();
+    activate(MATCHING, "openai", { llmProviderDeclaration: block("anthropic", "store-model") });
+    expect(s.findActivatedLlmProviderDeclaration("openai")).toBeUndefined();
+    expect(s.findActivatedLlmProviderDeclaration("anthropic")).toBeUndefined();
+    expect(warnings(MATCHING)).toBe(1);
+  });
+
+  it("a valid store block replaces the bundled record", async () => {
+    const s = await store();
+    activate(MATCHING, "openai");
+    expect(s.findActivatedLlmProviderDeclaration("openai")).toEqual(block("openai", "alpha-model"));
+    activate(MATCHING, "openai", { llmProviderDeclaration: block("openai", "store-model") });
+    expect(s.findActivatedLlmProviderDeclaration("openai")).toEqual(block("openai", "store-model"));
+  });
+});
+
 describe("the installation shapes of the pinned provider connectors (blocks read from the generated map)", () => {
   async function generatedBlock(packageName: string): Promise<unknown> {
     const { GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS } = (await vi.importActual(

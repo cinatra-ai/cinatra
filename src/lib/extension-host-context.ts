@@ -43,7 +43,10 @@ import { validateEnvOverrides, splitEnvOverridesByPort } from "@cinatra-ai/sdk-e
 // cinatra#5115: the tolerant reader of a connector's `cinatra.llmProvider` block,
 // and the process-wide store of the ACTIVATED declarations it feeds.
 import { parseLlmProvider } from "@cinatra-ai/sdk-extensions";
-import { recordActivatedLlmProviderDeclaration } from "@cinatra-ai/agents/llm-provider-policy";
+import {
+  recordActivatedLlmProviderDeclaration,
+  clearActivatedLlmProviderDeclarationForPackage,
+} from "@cinatra-ai/agents/llm-provider-policy";
 import { getAppRuntimeMode } from "@/lib/runtime-mode";
 import { assertPrimitiveDeclared, type ConsumesDeclaration } from "@/lib/extension-declared-consumes";
 import { registerExtensionMcpTool } from "@/lib/extension-mcp-registry";
@@ -733,6 +736,11 @@ function resolveProvidersEdgeBound(
  * Recorded only when the block parses AND names the provider the adapter itself
  * serves (`impl.providerId`). A malformed block or a provider mismatch records
  * nothing and logs one diagnostic; nothing here ever makes activation fail.
+ *
+ * The package's record always ends up as exactly what THIS registration yields:
+ * every path that records nothing CLEARS an earlier record. At boot the store
+ * version of a package replaces its bundled adapter without a teardown, so a
+ * store manifest without a (usable) block must not leave the bundled one behind.
  */
 function recordLlmProviderDeclarationOnAdapterRegister(
   packageName: string,
@@ -747,15 +755,20 @@ function recordLlmProviderDeclarationOnAdapterRegister(
     } else if (Object.prototype.hasOwnProperty.call(GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS, packageName)) {
       raw = GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS[packageName];
     }
-    if (raw === undefined || raw === null) return;
+    if (raw === undefined || raw === null) {
+      clearActivatedLlmProviderDeclarationForPackage(packageName);
+      return;
+    }
     const parsed = parseLlmProvider(raw);
     if (!parsed.ok) {
+      clearActivatedLlmProviderDeclarationForPackage(packageName);
       logger.warn(`cinatra.llmProvider not recorded: ${parsed.diagnostic}`);
       return;
     }
     const adapterProviderId =
       typeof impl === "object" && impl !== null ? (impl as { providerId?: unknown }).providerId : undefined;
     if (parsed.declaration.provider !== adapterProviderId) {
+      clearActivatedLlmProviderDeclarationForPackage(packageName);
       logger.warn(
         `cinatra.llmProvider not recorded: it declares provider "${parsed.declaration.provider}", ` +
           `but the registered LLM provider adapter serves ${JSON.stringify(adapterProviderId ?? null)}`,
@@ -764,6 +777,11 @@ function recordLlmProviderDeclarationOnAdapterRegister(
     }
     recordActivatedLlmProviderDeclaration(packageName, parsed.declaration);
   } catch (err) {
+    try {
+      clearActivatedLlmProviderDeclarationForPackage(packageName);
+    } catch {
+      // The clear is a Map delete; never let it make activation fail.
+    }
     logger.warn(`cinatra.llmProvider not recorded: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
