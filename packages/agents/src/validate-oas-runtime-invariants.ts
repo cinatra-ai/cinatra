@@ -135,7 +135,7 @@ import { SIDE_EFFECT_PATTERNS } from "./trigger-infer-side-effects";
 import {
   describeRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholdersInDocument,
-} from "./flow-environment-placeholders";
+} from "./oas-compiler";
 import {
   PLATFORM_SUPPLIED_FLOW_INPUTS,
   isExemptFromUnsatisfiableInputCheck,
