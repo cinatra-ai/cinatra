@@ -12,7 +12,7 @@
 // Saving stays with the appearance screen's existing PUT.
 //
 // Plain primitives on purpose: the drawing's final look is Phase 0 work in the
-// design repository and lands with the neutral pack (#4728).
+// design source and lands with the neutral pack (#4728).
 
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import type { Mode } from "@cinatra-ai/sdk-ui/use-mode";

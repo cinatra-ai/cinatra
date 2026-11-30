@@ -24,7 +24,23 @@ vi.mock("@/lib/database", () => ({
   deleteConnectorConfig: () => undefined,
 }));
 
-import { POST } from "@/app/api/admin/appearance/preview/route";
+type Route = typeof import("../route");
+
+/** The route, loaded inside a test: where the route module does not exist
+ *  yet, the file still loads and the test fails by an assertion that names
+ *  the route. */
+async function route(): Promise<Route> {
+  let loaded: Route | null = null;
+  let reason = "";
+  try {
+    loaded = await import("../route");
+  } catch (err) {
+    reason = ` (${String(err)})`;
+  }
+  expect(loaded, `src/app/api/admin/appearance/preview/route.ts exists${reason}`).not.toBeNull();
+  return loaded!;
+}
+const POST = async (...args: Parameters<Route["POST"]>) => (await route()).POST(...args);
 import { validateOperatorTheme } from "@/lib/theme/validate-overrides";
 
 const admin: ActorContext = {
