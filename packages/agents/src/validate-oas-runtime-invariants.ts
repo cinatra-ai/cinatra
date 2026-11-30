@@ -130,12 +130,10 @@ import {
   ARTIFACT_PAGE_CAPTURE_TOOL,
   AGENTS_PASSTHROUGH_URL_MARKER,
   readArtifactReviewTargetsInput,
-} from "./artifact-binding";
-import { SIDE_EFFECT_PATTERNS } from "./trigger-infer-side-effects";
-import {
   describeRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholdersInDocument,
-} from "./oas-compiler";
+} from "./artifact-binding";
+import { SIDE_EFFECT_PATTERNS } from "./trigger-infer-side-effects";
 import {
   PLATFORM_SUPPLIED_FLOW_INPUTS,
   isExemptFromUnsatisfiableInputCheck,
