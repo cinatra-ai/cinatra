@@ -1270,7 +1270,6 @@ describe("core/extension border — only a truly new rule may seed (the migratio
   // cinatra#5060: the word-based rules are retired on purpose. A base that
   // still ratchets one of them does not fail the head; a head that names one
   // is an unknown rule.
-  // red-first-expect: Cannot read properties of undefined (reading 'has')
   it("a retired rule the base still ratchets is no failure at the head, and the head cannot name it", () => {
     const WORD_RULE = "registry-word-in-core";
     expect(gate.RETIRED_RULES.has(WORD_RULE)).toBe(true);
