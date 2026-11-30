@@ -21,7 +21,6 @@ import { toast } from "@/lib/cinatra-toast";
 import { UndoToastHost } from "@/components/data-safety/undo-toast";
 import { ThemeProvider } from "next-themes";
 import { MODE_THEME_PROVIDER_PROPS } from "@/lib/mode";
-import { LegacyModeClasses } from "@/components/legacy-mode-classes";
 import { AuthUIProvider } from "@daveyplate/better-auth-ui";
 import { ImpersonationBanner } from "@cinatra-ai/permissions";
 import { authClient } from "@/lib/auth-client";
@@ -49,10 +48,9 @@ export function Providers({
   return (
     // Mode and theme are two axes (cinatra#4727): next-themes owns the MODE only
     // and writes it as `data-mode` on the root; the theme pack is `data-theme`,
-    // set by the layout. <LegacyModeClasses> keeps `.cinatra` / `.dark` on the
-    // root in step with the mode until #4728 migrates the selectors.
+    // set by the layout (cinatra#4728). No class on the root follows the mode
+    // any more: the token blocks and the structural rules read the attributes.
     <ThemeProvider {...MODE_THEME_PROVIDER_PROPS} disableTransitionOnChange>
-    <LegacyModeClasses />
     <FieldRendererInit />
     <TooltipProvider>
     <SearchProvider>

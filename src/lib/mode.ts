@@ -3,25 +3,60 @@
 // Light or dark is the MODE. Which look paints it is the THEME PACK. The
 // document root carries both: `data-mode="light|dark"`, written by next-themes
 // from the person's stored preference (light, dark or system), and
-// `data-theme="<pack>"`, a build-time constant until #4730 reads it from the
-// instance. The one pack today is `retro`, the current look.
+// `data-theme="<pack>"`, written by the server layout (cinatra#4728): the
+// person's stored pack, else the instance's stored pack, else the default.
 //
-// TRANSITION. The palette blocks in the design package (`.cinatra`, `.dark`),
-// the structural rules in globals.css and hundreds of `dark:` utilities still
-// key on the legacy root classes. Until #4728 migrates those selectors the
-// classes stay on the root, in step with the mode: `cinatra` for light, `dark`
-// for dark. Nothing a person sees changes in this phase.
+// Two packs ship (cinatra#4728): `neutral`, the default, and `retro`, the
+// earlier look. The token blocks in the design package key on the two root
+// attributes; the application no longer sets the legacy classes `.cinatra` and
+// `.dark` on the root.
 //
 // This module is plain TypeScript with no React, so the server layout can
-// import the constants and the inline scripts below.
+// import the constants and the inline script below.
 
 import type { ThemeProviderProps } from "next-themes";
 import type { Mode } from "@cinatra-ai/sdk-ui/use-mode";
 
 export type { Mode };
 
-/** The pack that paints the current look. The only pack until #4728. */
-export const CURRENT_THEME_PACK = "retro";
+/** The packs the application ships, the default first. */
+export const THEME_PACK_IDS = ["neutral", "retro"] as const;
+
+/** The pack a root carries when nobody chose one (cinatra#4728). */
+export const DEFAULT_THEME_PACK = "neutral";
+
+/** The cookie that holds a person's own pack choice. A cookie, not local
+ *  storage, so the server renders the chosen pack on the first paint. */
+export const THEME_PACK_COOKIE = "cinatra-theme-pack";
+
+/** One year: a person's pack choice outlives a session, like the stored mode. */
+const THEME_PACK_COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
+
+/**
+ * The `document.cookie` string that stores a person's pack choice, or clears it
+ * when the choice is `null` (the instance's pack applies again).
+ */
+export function themePackCookie(choice: (typeof THEME_PACK_IDS)[number] | null): string {
+  return choice
+    ? `${THEME_PACK_COOKIE}=${choice}; path=/; max-age=${THEME_PACK_COOKIE_MAX_AGE}; samesite=lax`
+    : `${THEME_PACK_COOKIE}=; path=/; max-age=0; samesite=lax`;
+}
+
+/** True when the value names a pack the application ships. */
+export function isShippedThemePack(value: unknown): value is (typeof THEME_PACK_IDS)[number] {
+  return typeof value === "string" && (THEME_PACK_IDS as readonly string[]).includes(value);
+}
+
+/**
+ * The pack the root carries: the person's choice when it names a shipped pack,
+ * else the instance's stored pack, else the default. An unknown value at any
+ * step is passed over, so a stale cookie never leaves the page unstyled.
+ */
+export function resolveThemePack(personChoice: string | null | undefined, instancePack: string | null | undefined): string {
+  if (isShippedThemePack(personChoice)) return personChoice;
+  if (isShippedThemePack(instancePack)) return instancePack;
+  return DEFAULT_THEME_PACK;
+}
 
 /** The two mode values the provider may write on the root. */
 export const MODES: readonly Mode[] = ["light", "dark"];
@@ -31,12 +66,6 @@ export const MODE_STORAGE_KEY = "theme";
 
 /** The stored value the application wrote for light before this change. */
 export const LEGACY_LIGHT_PREFERENCE = "cinatra";
-
-/** The root class each mode keeps during the transition (see the header). */
-export const LEGACY_MODE_CLASS: Readonly<Record<Mode, string>> = {
-  light: "cinatra",
-  dark: "dark",
-};
 
 /**
  * The next-themes props that make the provider own the mode axis only:
@@ -69,24 +98,3 @@ export function migrateStoredModePreference(stored: string | null): string | nul
 export const STORED_MODE_MIGRATION_SCRIPT =
   `(function(){try{var k=${JSON.stringify(MODE_STORAGE_KEY)},v=localStorage.getItem(k);` +
   `if(v===${JSON.stringify(LEGACY_LIGHT_PREFERENCE)})localStorage.setItem(k,"light")}catch(e){}})()`;
-
-/** The legacy root classes for a mode: the one to add and the one to drop. */
-export function applyLegacyModeClasses(
-  root: { classList: { add(...names: string[]): void; remove(...names: string[]): void } },
-  mode: Mode,
-): void {
-  root.classList.remove(LEGACY_MODE_CLASS.light, LEGACY_MODE_CLASS.dark);
-  root.classList.add(LEGACY_MODE_CLASS[mode]);
-}
-
-/**
- * Inline script rendered right after next-themes' script: reads the
- * `data-mode` the provider's script just wrote and paints the legacy class
- * before first paint, so the palette blocks that still key on `.cinatra` and
- * `.dark` apply from the first frame. The effect in `LegacyModeClasses` keeps
- * the class in step after hydration; both do what `applyLegacyModeClasses` does.
- */
-export const LEGACY_MODE_CLASS_SYNC_SCRIPT =
-  `(function(){var r=document.documentElement,d=r.getAttribute("data-mode")==="dark";` +
-  `r.classList.remove(${JSON.stringify(LEGACY_MODE_CLASS.light)},${JSON.stringify(LEGACY_MODE_CLASS.dark)});` +
-  `r.classList.add(d?${JSON.stringify(LEGACY_MODE_CLASS.dark)}:${JSON.stringify(LEGACY_MODE_CLASS.light)})})()`;

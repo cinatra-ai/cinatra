@@ -89,6 +89,16 @@
   background-repeat: no-repeat;
 }
 
+/* The neutral pack draws the divider as one hairline (`divider-style:
+   hairline`, cinatra#4728); the etched paired line above is the retro look.
+   Every root that is not retro takes the hairline, as it takes the neutral
+   tokens. */
+:root:not([data-theme="retro"]) .divider-etched,
+:root:not([data-theme="retro"]) .divider-etched-after::after {
+  height: 1px;
+  background: var(--line);
+}
+
 /* Radius utilities — semantic shorthands for the radius scale. */
 .rounded-card    { border-radius: var(--r-card); }
 .rounded-panel   { border-radius: var(--r-panel); }

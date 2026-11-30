@@ -10,9 +10,11 @@
 // validator, the renderer, the route handler and the admin screen share it.
 
 import type { Mode } from "@cinatra-ai/sdk-ui/use-mode";
+import { DEFAULT_THEME_PACK, THEME_PACK_IDS } from "@/lib/mode";
 
-/** The packs an instance may run. `retro` is the current look (src/lib/mode.ts). */
-export const THEME_PACKS = ["retro"] as const;
+/** The packs an instance may run: `neutral` (the default) and `retro`, the
+ *  earlier look (cinatra#4728, src/lib/mode.ts). */
+export const THEME_PACKS = THEME_PACK_IDS;
 export type ThemePack = (typeof THEME_PACKS)[number];
 
 /** Token name -> CSS value, as the operator wrote it. */
@@ -46,7 +48,7 @@ export type OverrideScope = (typeof OVERRIDE_SCOPES)[number];
 
 export const MODES_FOR_VALIDATION: readonly Mode[] = ["light", "dark"];
 
-export function emptyOperatorTheme(pack: ThemePack = "retro"): OperatorThemeSet {
+export function emptyOperatorTheme(pack: ThemePack = DEFAULT_THEME_PACK): OperatorThemeSet {
   return { pack, overrides: { shared: {}, light: {}, dark: {} }, branding: {} };
 }
 

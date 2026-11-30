@@ -6,8 +6,9 @@
 @import "tw-animate-css";
 
 /* THE ONE TOKEN SOURCE (cinatra#4726). Every token the application reads is
-   declared once, in the design package: the `:root` defaults, the `.cinatra`
-   and `.dark` palettes and the Tailwind `@theme inline` registrations. This
+   declared once, in the design package: the `:root` defaults, the two packs
+   (neutral, the default, and retro, cinatra#4728) in both modes, and the
+   Tailwind `@theme inline` registrations. This
    stylesheet imports those two files and declares no token of its own;
    `scripts/design/check-token-source.mjs` fails on a second declaration of the
    same property in the same scope here. The import is relative because the
@@ -17,23 +18,32 @@
 @import "../../packages/design/src/theme.css";
 
 /* The `dark:` variant reads the MODE axis (cinatra#4727): `data-mode="dark"`
-   on the root, written by the theme provider. The legacy `.dark` class stays
-   in the selector during the transition; it is kept in step with the mode
-   (src/components/legacy-mode-classes.tsx) and #4728 removes it. */
+   on the root, written by the theme provider. The application no longer sets
+   the `.dark` class on the root (cinatra#4728). The class stays in the variant
+   for one frame only: the review island's body carries it as its palette
+   class when the host names a dark palette
+   (src/app/lifecycle/review-island/island-color-scheme.ts). */
 @custom-variant dark (&:is(.dark *, [data-mode="dark"] *));
 
 /* =====================================================================
-   CINATRA THEME: structural rules.
-   Activates when <html class="cinatra">: the legacy light-mode class, kept in
-   step with `data-mode="light"` until #4728 (cinatra#4727). The
-   palette itself (`:root`, `.cinatra`, `.dark`) and the Tailwind
-   registrations (`@theme inline`) are declared ONCE, in
-   the design package (imported above); this file keeps only the rules that
-   draw the application with those tokens.
+   THE LIGHT-MODE RULES (cinatra#4728): structural rules that draw the
+   application with the tokens in light mode. They applied under the legacy
+   root class `.cinatra`; the root now carries `data-mode` and `data-theme`
+   instead. Each rule names its scope in one of two forms, both of which keep
+   the specificity the `.cinatra` prefix had (0,1,0), so no rule changes rank:
+
+     :is(.cinatra, :where(:root:not([data-mode="dark"])))
+         light mode, any pack;
+     :is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"])))
+         light mode, the retro pack only (its typography).
+
+   `.cinatra` stays in each list for the review island's light frame. The
+   palette itself and the Tailwind registrations are declared once, in the
+   design package (imported above); this file keeps only the rules.
    ===================================================================== */
 
 /* Body font */
-.cinatra body {
+:is(.cinatra, :where(:root:not([data-mode="dark"]))) body {
   font-family: var(--font-sans);
 }
 
@@ -42,13 +52,13 @@
    typography end-to-end (Archivo italic 800 28px), and the global font-family
    rule would otherwise win on specificity (0,1,1) over the utility class
    chain. h2 and h3 continue to inherit Archivo via this rule. */
-.cinatra h2,
-.cinatra h3 {
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) h2,
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) h3 {
   font-family: var(--font-archivo), var(--font-geist), ui-sans-serif, sans-serif;
 }
 
 /* Section kicker — flat terminal label, no pill */
-.cinatra .section-kicker {
+:is(.cinatra, :where(:root:not([data-mode="dark"]))) .section-kicker {
   background: transparent;
   border: 0;
   padding: 0;
@@ -63,18 +73,18 @@
 }
 
 /* Soft panel */
-.cinatra .soft-panel {
+:is(.cinatra, :where(:root:not([data-mode="dark"]))) .soft-panel {
   background: var(--surface);
   border: 1px solid var(--line);
 }
 
 /* Ink button — canonical desaturated indigo (--primary). */
-.cinatra .ink-button {
+:is(.cinatra, :where(:root:not([data-mode="dark"]))) .ink-button {
   background: var(--primary);
   color: var(--primary-foreground);
   box-shadow: var(--cinatra-shadow-soft);
 }
-.cinatra .ink-button:hover {
+:is(.cinatra, :where(:root:not([data-mode="dark"]))) .ink-button:hover {
   /* 10% darker indigo on hover — derived from --primary via color-mix so a
      future palette change cascades without touching this rule. */
   background: color-mix(in srgb, var(--primary) 88%, black);
@@ -113,6 +123,26 @@
       var(--line-strong) 6px,
       var(--line-strong) 7px);
   background-repeat: no-repeat;
+}
+
+/* THE NEUTRAL PACK'S DIVIDER AND TABLE (cinatra#4728). The neutral contract
+   sets `divider-style: hairline` and `table-band: flat`: the etched paired
+   line above is the retro look, and the neutral pack draws the same divider as
+   one hairline. The alternate-row ground of `TableBody` is retro's band; the
+   neutral pack's rows carry no ground and are told apart by their lines. The
+   selector matches every root that is not retro, so an unknown pack falls back
+   to the neutral rules as it falls back to the neutral tokens. These rules sit
+   outside the cascade layers, so they win over the utilities they replace. */
+:root:not([data-theme="retro"]) .divider-etched {
+  height: 1px;
+  background: var(--line);
+}
+:root:not([data-theme="retro"]) .divider-etched-after::after {
+  height: 1px;
+  background: var(--line);
+}
+:root:not([data-theme="retro"]) [data-slot="table-body"] > tr:nth-child(even) {
+  background: transparent;
 }
 
 /* Liner-notes utility.
@@ -158,17 +188,17 @@
 }
 
 /* Outline buttons (button or asChild link) — white instead of page background */
-.cinatra .bg-background[data-slot="button"],
-.cinatra [data-slot="button"].bg-background {
+:is(.cinatra, :where(:root:not([data-mode="dark"]))) .bg-background[data-slot="button"],
+:is(.cinatra, :where(:root:not([data-mode="dark"]))) [data-slot="button"].bg-background {
   background: var(--surface-strong);
 }
-.cinatra .bg-background[data-slot="button"]:hover,
-.cinatra [data-slot="button"].bg-background:hover {
+:is(.cinatra, :where(:root:not([data-mode="dark"]))) .bg-background[data-slot="button"]:hover,
+:is(.cinatra, :where(:root:not([data-mode="dark"]))) [data-slot="button"].bg-background:hover {
   background: var(--surface-muted);
 }
 
 /* Badge */
-.cinatra .badge {
+:is(.cinatra, :where(:root:not([data-mode="dark"]))) .badge {
   border: 1px solid var(--line);
   background: var(--surface-muted);
   color: var(--foreground);
@@ -178,22 +208,22 @@
 /* Inputs — white surface, remove inner highlight.
    Inputs/textareas inside an InputGroup are excluded; the InputGroup wrapper
    owns one continuous surface across the addon and the input instead. */
-.cinatra input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([data-slot="input-group-control"]),
-.cinatra select,
-.cinatra textarea:not([data-slot="input-group-control"]),
-.cinatra [data-slot="input-group"],
-.cinatra [data-slot="select-trigger"] {
+:is(.cinatra, :where(:root:not([data-mode="dark"]))) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([data-slot="input-group-control"]),
+:is(.cinatra, :where(:root:not([data-mode="dark"]))) select,
+:is(.cinatra, :where(:root:not([data-mode="dark"]))) textarea:not([data-slot="input-group-control"]),
+:is(.cinatra, :where(:root:not([data-mode="dark"]))) [data-slot="input-group"],
+:is(.cinatra, :where(:root:not([data-mode="dark"]))) [data-slot="select-trigger"] {
   background: var(--surface-strong);
   box-shadow: none;
 }
 
 /* Sidebar header logo + wordmark — burgundy brand mark */
-.cinatra [data-slot="sidebar-header"] a {
+:is(.cinatra, :where(:root:not([data-mode="dark"]))) [data-slot="sidebar-header"] a {
   color: var(--logo-color);
 }
 
 /* Sidebar brand wordmark */
-.cinatra .sidebar-brand {
+:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .sidebar-brand {
   font-family: var(--font-archivo), sans-serif;
   font-weight: 600;
   font-size: 20px;
@@ -607,7 +637,7 @@ body {
   background: rgba(15, 23, 42, 0.14);
 }
 
-.dark ::selection {
+:is(.dark, :where([data-mode="dark"])) ::selection {
   background: rgba(255, 255, 255, 0.18);
 }
 
@@ -622,7 +652,7 @@ body {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
 }
 
-.dark .badge {
+:is(.dark, :where([data-mode="dark"])) .badge {
   border: 1px solid oklch(1 0 0 / 10%);
   background: oklch(0.22 0.04 260);
   color: oklch(0.84 0.03 255);
@@ -679,10 +709,10 @@ textarea:not([data-slot="input-group-control"]) {
 /* Dark mode: drop the Nova glass highlight — a bright white line at the top
    of a dark control reads as a defect rather than a gloss. Mirrors the .badge
    light/dark pattern. */
-.dark input:not([data-slot="input-group-control"]),
-.dark select,
-.dark textarea:not([data-slot="input-group-control"]),
-.dark [data-slot="input-group"] {
+:is(.dark, :where([data-mode="dark"])) input:not([data-slot="input-group-control"]),
+:is(.dark, :where([data-mode="dark"])) select,
+:is(.dark, :where([data-mode="dark"])) textarea:not([data-slot="input-group-control"]),
+:is(.dark, :where([data-mode="dark"])) [data-slot="input-group"] {
   box-shadow: none;
 }
 
