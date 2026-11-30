@@ -458,6 +458,16 @@
       "timeoutMinutes": 5
     },
     {
+      "context": "Presence-degraded agents unit suite (required-only universe)",
+      "app": "github-actions",
+      "workflow": ".github/workflows/build-image.yml",
+      "paths": [
+        "**"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 61
+    },
+    {
       "context": "Presence-degraded build (required-only universe)",
       "app": "github-actions",
       "workflow": ".github/workflows/build-image.yml",
@@ -465,7 +475,37 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": 102
+      "timeoutMinutes": 34
+    },
+    {
+      "context": "Presence-degraded root unit suite (required-only universe)",
+      "app": "github-actions",
+      "workflow": ".github/workflows/build-image.yml",
+      "paths": [
+        "**"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 5
+    },
+    {
+      "context": "Presence-degraded root unit suite, shard 1 of 2 (required-only universe)",
+      "app": "github-actions",
+      "workflow": ".github/workflows/build-image.yml",
+      "paths": [
+        "**"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 45
+    },
+    {
+      "context": "Presence-degraded root unit suite, shard 2 of 2 (required-only universe)",
+      "app": "github-actions",
+      "workflow": ".github/workflows/build-image.yml",
+      "paths": [
+        "**"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 45
     },
     {
       "context": "proof",

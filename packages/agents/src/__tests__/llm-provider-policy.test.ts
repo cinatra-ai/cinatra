@@ -6,13 +6,13 @@
  * /configuration/llm default-model pickers and the persisted
  * openai-connection store (which all route their fallbacks through the
  * constant) cannot silently drift to another default, and asserts the
- * constant stays a member of the canonical ALLOWED_MODEL_IDS.openai
- * allowlist.
+ * constant stays a member of the allowlist of the openai connector (a
+ * required extension).
  *
  * Run: cd packages/agents && pnpm exec vitest run \
  *      src/__tests__/llm-provider-policy.test.ts
  */
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   ALLOWED_MODEL_IDS,
@@ -21,14 +21,37 @@ import {
   providersForCapability,
   describeCapabilityRequirement,
 } from "../llm-provider-policy";
+import {
+  madeUpLlmProviderCatalog,
+  recordLlmProviderDeclarations,
+  requiredGeneratedLlmProviderDeclarationEntries,
+} from "./helpers/activated-llm-provider-declarations";
+
+// cinatra#5115: the readers answer from the ACTIVATED declarations. This is a
+// core test that must pass with only the required extensions present, so it
+// records made-up declarations (one per provider id, made-up package and model
+// names) with the facts the matrix assertions need: media_input on gemini only,
+// native_mcp on openai and anthropic, function_tools on all three.
+let clearDeclarations: () => void = () => {};
+beforeAll(() => {
+  clearDeclarations = recordLlmProviderDeclarations(madeUpLlmProviderCatalog());
+});
+afterAll(() => clearDeclarations());
 
 describe("DEFAULT_OPENAI_MODEL_ID", () => {
   it('is "gpt-5.5"', () => {
     expect(DEFAULT_OPENAI_MODEL_ID).toBe("gpt-5.5");
   });
 
-  it("is a member of ALLOWED_MODEL_IDS.openai", () => {
-    expect(ALLOWED_MODEL_IDS.openai).toContain(DEFAULT_OPENAI_MODEL_ID);
+  // The openai connector is a REQUIRED extension, so its declaration is in the
+  // generated map in every installation; core's default must be one of its models.
+  // red-first-pin: is a member of the required openai connector's allowlist
+  it("is a member of the required openai connector's allowlist", async () => {
+    const openai = (await requiredGeneratedLlmProviderDeclarationEntries()).filter(
+      (e) => e.declaration.provider === "openai",
+    );
+    expect(openai).toHaveLength(1);
+    expect(openai[0].declaration.models.allowed).toContain(DEFAULT_OPENAI_MODEL_ID);
   });
 });
 
@@ -49,6 +72,13 @@ describe("capability matrix", () => {
       "anthropic",
       "gemini",
     ]);
+  });
+
+  // red-first-pin: ALLOWED_MODEL_IDS answers the models of the active declarations
+  it("ALLOWED_MODEL_IDS answers the models of the active declarations", () => {
+    expect(ALLOWED_MODEL_IDS.openai).toEqual(["made-up-openai-model", "made-up-openai-model-mini"]);
+    expect(ALLOWED_MODEL_IDS.anthropic).toEqual(["made-up-anthropic-model", "made-up-anthropic-model-lite"]);
+    expect(ALLOWED_MODEL_IDS.gemini).toEqual(["made-up-gemini-model"]);
   });
 
   it("native_mcp → openai | anthropic (gemini excluded)", () => {

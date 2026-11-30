@@ -361,6 +361,14 @@ describe("legacy exception ledger", () => {
     expect(ledger.exceptions).toEqual([]);
   });
 
+  it("the embeddedSkills ratchet is EMPTY — no pinned non-skill pack ships a SKILL.md (cinatra#4524)", () => {
+    // The ledger's note declares an empty `embeddedSkills` array the proof the
+    // separation rule holds org-wide. The last entry went stale when the agent
+    // folded its embedded skill into its own configuration; `--strict` reported
+    // it. A NEW embedded skill fails CI, store install and publish instead.
+    expect(ledger.embeddedSkills).toEqual([]);
+  });
+
   it("waives ONLY the recorded (package, code) pairs (synthetic entry — the committed ledger is empty)", () => {
     const violations = [
       { code: "package-suffix", message: "m" },
