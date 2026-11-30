@@ -122,7 +122,7 @@ vi.mock("@cinatra-ai/agents/run-window-conversation-store", () => ({
 }));
 
 vi.mock("@/lib/assistant-runtime/cinatra-assistant-config", () => ({
-  buildCinatraAssistantRuntimeConfig: () => ({
+  getCinatraAssistantRuntimeConfig: async () => ({
     ...state.config,
     systemSkillId: state.config.skillIds[0],
     fallbackPersona: "persona",

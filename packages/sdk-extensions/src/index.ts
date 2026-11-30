@@ -45,6 +45,7 @@ export type {
   HostRuntimePort,
   HostDevInstanceIsolation,
   HostCapabilitiesPort,
+  HostChosenCapabilityProvider,
   HostTelemetryPort,
   HostUsageEvent,
   HostLlmUsageEvent,

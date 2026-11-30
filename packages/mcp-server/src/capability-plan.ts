@@ -235,13 +235,14 @@ const CORE_EXACT = {
   dashboards_cube_chart: "read",
 
   // The assistant add flow for appointment schedules (cinatra#2368 acceptance
-  // item 3). The core registers ONE bridge under this name because the flow
-  // needs the invoking-user identity the host holds; without a declaration
-  // here the evaluator refuses it as "undeclared", so the primitive is
-  // registered, dispatchable, and yet never offered to the model at all. The
-  // live acceptance round caught exactly that: asked to use the tool, the
-  // assistant answered from guesswork, contradicting itself across turns,
-  // because the tool was absent from its surface.
+  // item 3). The tool is registered by its connector's own MCP module
+  // (cinatra#4527; before that by a core bridge). A manifest-discovered
+  // connector module registers on the host's registration pass WITHOUT a
+  // provenance stamp, so the planner reads the primitive as host-owned and
+  // takes its class from THIS table, the same as `gmail_aliases_list` and
+  // `linkedin_accounts_list` above. Without this declaration the evaluator
+  // refuses the tool as "undeclared" and the assistant is never offered it
+  // (`appointment_schedule_list`, which has no line here, is not offered).
   //
   // `dispatch` is the honest class of the three on offer: the primitive hands
   // work to a path that runs under the invoking person's OWN Google

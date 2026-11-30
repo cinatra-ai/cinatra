@@ -84,3 +84,21 @@ export function buildCinatraAssistantRuntimeConfig(): AssistantRuntimeConfig {
     maxToolRounds: 24,
   });
 }
+
+/**
+ * THE ONE SEAM through which every caller obtains the Cinatra assistant's
+ * runtime config (cinatra#1927). No module other than this one calls
+ * `buildCinatraAssistantRuntimeConfig()` (pinned by
+ * cinatra-assistant-runtime-config-seam.test.ts).
+ *
+ * Today it returns exactly what the in-code builder returns: a NEW object per
+ * call, the same skill ids in the same order, the same persona. It is async
+ * already, so the next step can make the skill list come from the assistant
+ * package's declared skill dependencies (an async read, falling back to
+ * `CINATRA_ASSISTANT_SKILL_BUNDLE`) inside this function, without touching the
+ * call sites again. It takes no parameter: one caller must never get a
+ * narrower world than another (cinatra#3487).
+ */
+export async function getCinatraAssistantRuntimeConfig(): Promise<AssistantRuntimeConfig> {
+  return buildCinatraAssistantRuntimeConfig();
+}
