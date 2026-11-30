@@ -16,11 +16,6 @@
  *
  *   pnpm exec vitest run src/lib/__tests__/extension-scoped-tools-bounded-artifact-reads.test.ts
  */
-// red-first-pin: the single content read answers as before, and a refused single read still fails the call
-// red-first-pin: a walk of a type the caller does not declare is refused as the single call is
-// red-first-pin: a text that is not JSON is refused as a malformed list, and nothing is read
-// red-first-pin: JSON text that is not a list is refused as a malformed list, and nothing is read
-// red-first-pin: naming both artifactId and references as text is still refused
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const TYPE = "@fixture-scope/fixture-note-artifact:note";
