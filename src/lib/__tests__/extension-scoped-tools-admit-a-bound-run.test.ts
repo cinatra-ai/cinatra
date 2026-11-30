@@ -28,6 +28,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const query = vi.fn();
 const getAgentPackage = vi.fn();
 const loadDeclaredToolModule = vi.fn();
+const getObjectById = vi.fn();
+const readAgentRunById = vi.fn();
 
 vi.mock("@/lib/db/pooled", async () => ({
   ...await vi.importActual<typeof import("@/lib/db/pooled")>("@/lib/db/pooled"),
@@ -63,6 +65,19 @@ vi.mock("@/lib/extension-tool-module-loader", async (importOriginal) => ({
 vi.mock("@/lib/extension-tool-origin", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/extension-tool-origin")>()),
   resolveExtensionToolOrigin: async () => ({ kind: "parent" }),
+}));
+
+// THE OBJECTS PORT'S OWN READS (cinatra#5107): the port is the real one; only the
+// object row, the run rows it walks for the lineage and its audit sink are stubbed.
+vi.mock("@/lib/objects-store", () => ({
+  getObjectById: (...a: unknown[]) => getObjectById(...a),
+}));
+vi.mock("@cinatra-ai/agents", () => ({
+  readAgentRunById: (...a: unknown[]) => readAgentRunById(...a),
+}));
+vi.mock("@/lib/authz/audit", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/authz/audit")>()),
+  logAuditEvent: async () => {},
 }));
 
 /** The run row as the passthrough hands it over, pinned to its own version. */
@@ -105,6 +120,7 @@ describe("the names the passthrough admits", () => {
       "artifacts_list",
       "extension_data",
       "extension_tool",
+      "objects_read",
     ]);
   });
 
@@ -361,5 +377,136 @@ describe("dispatchExtensionScopedTool — a module's own refusal (cinatra#3847)"
     expect(outcome.error).toBe(
       "the tool call failed on an unexpected error; the failure is logged on the server",
     );
+  });
+});
+
+describe("dispatchExtensionScopedTool — objects_read (cinatra#5107)", () => {
+  const PACK = "@fixture-scope/fixture-reader-pack";
+  const TYPE = "@fixture-scope/fixture-artifacts:bundle";
+  const OTHER_TYPE = "@fixture-scope/fixture-artifacts:other";
+  const ACTOR = {
+    principalType: "HumanUser",
+    principalId: "user-1",
+    organizationId: "org-1",
+  } as never;
+  const OUTSIDE = /^extension_tool: objects\.read: obj-1 is not an object of this run or of a run it descends from$/;
+
+  beforeEach(() => {
+    query.mockReset();
+    getAgentPackage.mockReset();
+    getObjectById.mockReset();
+    readAgentRunById.mockReset();
+    query.mockResolvedValue({ rows: [{ package_name: PACK }] });
+    getAgentPackage.mockResolvedValue({ manifest: { cinatra: { kind: "agent" } } });
+    getObjectById.mockResolvedValue({
+      id: "obj-1",
+      type: TYPE,
+      data: { items: [{ id: "i-1" }] },
+      runId: RUN.id,
+      orgId: RUN.orgId,
+    });
+    readAgentRunById.mockResolvedValue({ orgId: RUN.orgId, parentRunId: null });
+  });
+
+  async function read(input: Record<string, unknown>, actor: unknown = ACTOR) {
+    const { dispatchExtensionScopedTool } = await import("@/lib/extension-scoped-tools");
+    return dispatchExtensionScopedTool({
+      tool: "objects_read",
+      input,
+      run: RUN,
+      ...(actor ? { actor: actor as never } : {}),
+    });
+  }
+
+  it("answers an object of the run's own lineage with its id, type and data", async () => {
+    const outcome = await read({ objectId: "obj-1", objectType: TYPE });
+    expect(outcome).toEqual({
+      ok: true,
+      result: { objectId: "obj-1", type: TYPE, data: { items: [{ id: "i-1" }] } },
+    });
+    // Read in the run's own organisation, under the run's actor; no request field names either.
+    expect(getObjectById).toHaveBeenCalledWith("obj-1", { orgId: RUN.orgId }, ACTOR);
+  });
+
+  it("answers an object of an ancestor run", async () => {
+    getObjectById.mockResolvedValue({ id: "obj-1", type: TYPE, data: {}, runId: "run-0", orgId: RUN.orgId });
+    readAgentRunById.mockImplementation(async (id: string) =>
+      id === RUN.id ? { orgId: RUN.orgId, parentRunId: "run-0" } : { orgId: RUN.orgId, parentRunId: null },
+    );
+    const outcome = await read({ objectId: "obj-1" });
+    expect(outcome).toEqual({ ok: true, result: { objectId: "obj-1", type: TYPE, data: {} } });
+  });
+
+  it("refuses an object outside the run's lineage with the port's sentence", async () => {
+    getObjectById.mockResolvedValue({ id: "obj-1", type: TYPE, data: {}, runId: "run-other", orgId: RUN.orgId });
+    const outcome = await read({ objectId: "obj-1" });
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.status).toBe(403);
+    expect(outcome.error).toMatch(OUTSIDE);
+  });
+
+  it("refuses an object of another organisation, and a missing one, in the same sentence", async () => {
+    getObjectById.mockResolvedValue({ id: "obj-1", type: TYPE, data: {}, runId: RUN.id, orgId: "org-2" });
+    const other = await read({ objectId: "obj-1" });
+    getObjectById.mockResolvedValue(null);
+    const missing = await read({ objectId: "obj-1" });
+    for (const outcome of [other, missing]) {
+      expect(outcome.ok).toBe(false);
+      if (outcome.ok) return;
+      expect(outcome.status).toBe(403);
+      expect(outcome.error).toMatch(OUTSIDE);
+    }
+  });
+
+  it("refuses an object of another type than the one the caller names, without its data", async () => {
+    const outcome = await read({ objectId: "obj-1", objectType: OTHER_TYPE });
+    expect(outcome).toEqual({
+      ok: false,
+      status: 403,
+      error: `objects_read: obj-1 is not an object of the type ${OTHER_TYPE}`,
+    });
+  });
+
+  for (const bad of [42, "", "   ", null, ["x"]]) {
+    it(`refuses a type field it cannot read (${JSON.stringify(bad)}), and reads nothing`, async () => {
+      const outcome = await read({ objectId: "obj-1", objectType: bad });
+      expect(outcome).toEqual({
+        ok: false,
+        status: 403,
+        error: "objects_read: `objectType` must name an object type",
+      });
+      expect(getObjectById).not.toHaveBeenCalled();
+    });
+  }
+
+  for (const bad of [undefined, "", "  ", 7, { id: "obj-1" }]) {
+    it(`refuses an object id it cannot read (${JSON.stringify(bad)}), and reads nothing`, async () => {
+      const outcome = await read(bad === undefined ? {} : { objectId: bad });
+      expect(outcome.ok).toBe(false);
+      if (outcome.ok) return;
+      expect(outcome.status).toBe(403);
+      expect(outcome.error).toBe("extension_tool: objects.read: `objectId` must be a non-empty string");
+      expect(getObjectById).not.toHaveBeenCalled();
+    });
+  }
+
+  it("refuses a run that carries no actor context, and reads nothing", async () => {
+    const outcome = await read({ objectId: "obj-1" }, null);
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.status).toBe(403);
+    expect(outcome.error).toMatch(/^extension_tool: objects\.read: the run carries no actor context/);
+    expect(getObjectById).not.toHaveBeenCalled();
+  });
+
+  it("refuses a run of a package that is no agent, and reads nothing", async () => {
+    getAgentPackage.mockResolvedValue({ manifest: { cinatra: { kind: "connector" } } });
+    const outcome = await read({ objectId: "obj-1" });
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.status).toBe(403);
+    expect(outcome.error).toMatch(/^extension_tool: objects\.read: .* is no agent package/);
+    expect(getObjectById).not.toHaveBeenCalled();
   });
 });
