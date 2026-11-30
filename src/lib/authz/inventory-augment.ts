@@ -661,6 +661,9 @@ export const PASSTHROUGH_TOOL_CLASSIFICATIONS: Record<string, PassthroughToolCla
   extension_data:          { resourceType: "agent_run", action: "execute", status: "passthrough_route" },
   extension_tool:          { resourceType: "agent_run", action: "execute", status: "passthrough_route" },
   objects_classify: viaHostHandler("objects_classify"),
+  // The route's own scoped read (extension-scoped-tools.ts → extension-objects-port.ts):
+  // one object of the proven run's lineage, as a module's objects port reads it.
+  objects_read:            { resourceType: "object",    action: "read",    status: "passthrough_route" },
   objects_save: viaHostHandler("objects_save"),
   objects_update: viaHostHandler("objects_update"),
   run_folder_list:         { resourceType: "agent_run", action: "read",    status: "passthrough_route" },

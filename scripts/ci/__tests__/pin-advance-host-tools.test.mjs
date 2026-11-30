@@ -59,6 +59,7 @@ describe("the allowlist reader over this tree's own route", () => {
       "extension_data",
       "extension_tool",
       "objects_classify",
+      "objects_read",
       "objects_save",
       "objects_update",
       "run_folder_list",

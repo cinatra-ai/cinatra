@@ -1251,6 +1251,12 @@
       "line": 14
     },
     {
+      "primitiveName": "objects_read",
+      "file": "src/lib/extension-scoped-tools.ts",
+      "road": "passthrough",
+      "line": 79
+    },
+    {
       "primitiveName": "objects_save",
       "file": "packages/objects/src/mcp/registry.ts",
       "road": "mcp",
@@ -1482,7 +1488,7 @@
       "primitiveName": "run_refuse",
       "file": "src/lib/extension-scoped-tools.ts",
       "road": "passthrough",
-      "line": 77
+      "line": 82
     },
     {
       "primitiveName": "schedule_proposal_render",
