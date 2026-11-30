@@ -19,7 +19,12 @@
  */
 import { z } from "zod";
 
-import { ALLOWED_MODEL_IDS, OasCinatraLlmSchema } from "./llm-provider-policy";
+import {
+  OasCinatraLlmSchema,
+  allowedModelIdsFor,
+  declarationSatisfiesCapability,
+  findActivatedLlmProviderDeclaration,
+} from "./llm-provider-policy";
 import type { LlmProvider } from "./llm-provider-policy";
 import { validateOasFlowStructural } from "./oas-compiler";
 import { scanOasForRuntimeInvariantFindings } from "./validate-oas-runtime-invariants";
@@ -474,9 +479,14 @@ export function scanOasForLlmBridgeWiring(parsed: Record<string, unknown>): Revi
 //   OAS-LLM-001  structural failure inside metadata.cinatra.llm (Zod-detected:
 //                unknown provider, unknown capability, .strict() rejection,
 //                type mismatch)
-//   OAS-LLM-002  preferredModel not in ALLOWED_MODEL_IDS[preferredProvider]
+//   OAS-LLM-002  preferredModel not in the preferred provider's activated
+//                `models.allowed` (skipped when that provider has no activated
+//                declaration: its connector is not active)
 //   OAS-LLM-003  preferredModel set without preferredProvider
-//   OAS-LLM-004  capabilityRequired:"media_input" without preferredProvider:"gemini"
+//   (media input) capabilityRequired:"media_input" without a preferredProvider, or
+//                with one whose activated declaration does not declare
+//                media_input (no finding when that provider has no activated
+//                declaration)
 //
 // Zod-level violations are normalized to OAS-LLM-001 via normalizeLlmZodIssue
 // so callers never see raw Zod issue shapes.
@@ -547,10 +557,14 @@ export function scanOasForLlmMetadata(parsed: Record<string, unknown>): ReviewFi
     });
   }
 
-  // OAS-LLM-002 — preferredModel not in ALLOWED_MODEL_IDS[preferredProvider].
+  // OAS-LLM-002 — preferredModel not in the preferred provider's activated
+  // `models.allowed` (cinatra#5115). A provider with NO activated declaration
+  // (its connector is not active in this process) is not checked here: the
+  // agent is accepted at validation and dispatch refuses it while the provider
+  // stays unavailable.
   if (preferredModel && preferredProvider) {
-    const allowed = ALLOWED_MODEL_IDS[preferredProvider];
-    if (!allowed.includes(preferredModel)) {
+    const allowed = allowedModelIdsFor(preferredProvider);
+    if (allowed && !allowed.includes(preferredModel)) {
       findings.push({
         code: "OAS-LLM-002",
         severity: "blocker",
@@ -561,12 +575,23 @@ export function scanOasForLlmMetadata(parsed: Record<string, unknown>): ReviewFi
     }
   }
 
-  // OAS-LLM-004 — capabilityRequired:"media_input" only valid with preferredProvider:"gemini".
-  if (capabilityRequired === "media_input" && preferredProvider !== "gemini") {
+  // The media input finding: capabilityRequired:"media_input" requires a preferredProvider
+  // whose activated declaration declares media_input (cinatra#5115). A named
+  // provider with NO activated declaration (its connector is not active) gets
+  // no finding, as OAS-LLM-002 skips it. No named provider → finding.
+  const mediaProviderDeclaration = preferredProvider
+    ? findActivatedLlmProviderDeclaration(preferredProvider)
+    : undefined;
+  if (
+    capabilityRequired === "media_input" &&
+    (!preferredProvider ||
+      (mediaProviderDeclaration !== undefined &&
+        !declarationSatisfiesCapability(mediaProviderDeclaration, "media_input")))
+  ) {
     findings.push({
       code: "OAS-LLM-004",
       severity: "blocker",
-      message: `metadata.cinatra.llm.capabilityRequired "media_input" requires preferredProvider "gemini" (got ${JSON.stringify(preferredProvider)})`,
+      message: `metadata.cinatra.llm.capabilityRequired "media_input" requires a preferredProvider whose LLM connector declares media_input (got ${JSON.stringify(preferredProvider)})`,
       location: "metadata.cinatra.llm.capabilityRequired",
       source: "deterministic",
     });

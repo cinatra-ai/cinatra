@@ -4,10 +4,12 @@
  *
  * Two things are locked here:
  *
- *   1. The build-known declaration catalog preserves the capability matrix
- *      and projects the current model allowlists and defaults. The S3 Gemini
- *      train (#1714) advances the text/media catalog to 3.5 Flash only; the
- *      cross-repository parity gate lives in gemini-model-train.test.ts.
+ *   1. The declarations the connectors ship (the generated map, recorded here
+ *      as the host records them at activation, cinatra#5115) preserve the
+ *      capability matrix and project the current model allowlists and
+ *      defaults. The S3 Gemini train (#1714) advances the text/media catalog
+ *      to 3.5 Flash only; the cross-repository parity gate lives in
+ *      gemini-model-train.test.ts.
  *
  *   2. FAIL-CLOSED live resolver: the effective (live) resolver = declaration ∩
  *      activated surface ∩ adapter readiness; any absent factor forces false —
@@ -17,11 +19,10 @@
  * Run: cd packages/agents && pnpm exec vitest run \
  *      src/__tests__/llm-provider-declaration.test.ts
  */
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   ALLOWED_MODEL_IDS,
-  BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS,
   DEFAULT_OPENAI_MODEL_ID,
   LLM_CAPABILITIES,
   LLM_PROVIDER_ABI_VERSION,
@@ -31,8 +32,27 @@ import {
   declarationSatisfiesCapability,
   resolveEffectiveProviderCapability,
   type EffectiveCapabilityFactors,
+  type LlmProvider,
   type LlmProviderDeclaration,
+  findActivatedLlmProviderDeclaration,
 } from "../llm-provider-policy";
+import {
+  generatedLlmProviderDeclarationEntries,
+  recordLlmProviderDeclarations,
+} from "./helpers/activated-llm-provider-declarations";
+
+// cinatra#5115: core keeps no hand-written copy. The declarations the provider
+// connectors ship (the generated map, by provider) are recorded as the host
+// records them when each connector activates; the readers answer from them.
+const ENTRIES = await generatedLlmProviderDeclarationEntries();
+const DECLARATIONS = Object.fromEntries(
+  ENTRIES.map(({ declaration }) => [declaration.provider, declaration]),
+) as Record<LlmProvider, LlmProviderDeclaration>;
+let clearDeclarations: () => void = () => {};
+beforeAll(() => {
+  clearDeclarations = recordLlmProviderDeclarations(ENTRIES);
+});
+afterAll(() => clearDeclarations());
 
 // Capabilities stay at the S1 contract; model expectations include the S3 train.
 const HISTORICAL_CAPABILITY_MATRIX: Record<string, Record<string, boolean>> = {
@@ -68,10 +88,10 @@ const EXPECTED_DEFAULTS: Record<string, string> = {
   gemini: "gemini-3.5-flash",
 };
 
-describe("build-known declaration catalog", () => {
+describe("the declarations the provider connectors ship", () => {
   it("every provider has a schema-valid declaration at the current ABI", () => {
     for (const provider of LLM_PROVIDERS) {
-      const decl = BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS[provider];
+      const decl = DECLARATIONS[provider];
       expect(decl).toBeDefined();
       expect(decl.abiVersion).toBe(LLM_PROVIDER_ABI_VERSION);
       expect(decl.provider).toBe(provider);
@@ -85,7 +105,7 @@ describe("build-known declaration catalog", () => {
       for (const capability of LLM_CAPABILITIES) {
         expect(
           declarationSatisfiesCapability(
-            BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS[provider],
+            DECLARATIONS[provider],
             capability,
           ),
         ).toBe(HISTORICAL_CAPABILITY_MATRIX[provider][capability]);
@@ -95,7 +115,7 @@ describe("build-known declaration catalog", () => {
 
   it("projects the current model allowlists and defaults, including the S3 Gemini train", () => {
     for (const provider of LLM_PROVIDERS) {
-      const decl = BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS[provider];
+      const decl = DECLARATIONS[provider];
       expect(decl.models.allowed).toEqual(EXPECTED_ALLOWED_MODEL_IDS[provider]);
       expect(decl.models.default).toBe(EXPECTED_DEFAULTS[provider]);
       // The default is always a member of its own allowlist.
@@ -127,9 +147,25 @@ describe("derived llm-provider-policy exports agree with the current catalog", (
   });
 });
 
+describe("core keeps no hand-written copy (cinatra#5115)", () => {
+  it("with no declaration recorded, no provider satisfies any capability or declares a model", () => {
+    clearDeclarations();
+    try {
+      for (const provider of LLM_PROVIDERS) {
+        for (const capability of LLM_CAPABILITIES) {
+          expect(canProviderSatisfyCapability(provider, capability)).toBe(false);
+        }
+        expect(ALLOWED_MODEL_IDS[provider]).toEqual([]);
+      }
+    } finally {
+      clearDeclarations = recordLlmProviderDeclarations(ENTRIES);
+    }
+  });
+});
+
 describe("native_mcp status is fail-closed", () => {
   it("only status 'native' satisfies native_mcp; 'unsupported' and 'dormant' do not", () => {
-    const base: LlmProviderDeclaration = BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS.openai;
+    const base: LlmProviderDeclaration = DECLARATIONS.openai;
 
     const native: LlmProviderDeclaration = {
       ...base,
@@ -154,7 +190,7 @@ describe("native_mcp status is fail-closed", () => {
 
 describe("fail-closed live resolver (declaration ∩ surface ∩ adapter)", () => {
   const readyOpenai: EffectiveCapabilityFactors = {
-    declaration: BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS.openai,
+    declaration: DECLARATIONS.openai,
     surfaceActivated: true,
     adapterReady: true,
   };
@@ -162,7 +198,7 @@ describe("fail-closed live resolver (declaration ∩ surface ∩ adapter)", () =
   it("all factors present → equals the declaration answer", () => {
     for (const capability of LLM_CAPABILITIES) {
       expect(resolveEffectiveProviderCapability(readyOpenai, capability)).toBe(
-        declarationSatisfiesCapability(BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS.openai, capability),
+        declarationSatisfiesCapability(DECLARATIONS.openai, capability),
       );
     }
   });
@@ -195,7 +231,7 @@ describe("fail-closed live resolver (declaration ∩ surface ∩ adapter)", () =
     // Gemini declares native_mcp unsupported: even fully active + ready it can
     // never acquire native_mcp through the live resolver.
     const gemini: EffectiveCapabilityFactors = {
-      declaration: BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS.gemini,
+      declaration: DECLARATIONS.gemini,
       surfaceActivated: true,
       adapterReady: true,
     };
@@ -206,23 +242,23 @@ describe("fail-closed live resolver (declaration ∩ surface ∩ adapter)", () =
 
 describe("declaration schema fails closed on malformed manifest blocks", () => {
   it("rejects an unknown top-level key (.strict)", () => {
-    const decl = { ...BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS.openai, bogus: 1 };
+    const decl = { ...DECLARATIONS.openai, bogus: 1 };
     expect(() => LlmProviderDeclarationSchema.parse(decl)).toThrow();
   });
 
   it("rejects a wrong ABI version", () => {
-    const decl = { ...BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS.openai, abiVersion: 99 };
+    const decl = { ...DECLARATIONS.openai, abiVersion: 99 };
     expect(() => LlmProviderDeclarationSchema.parse(decl)).toThrow();
   });
 
   it("rejects a default outside the allowlist", () => {
-    const base = BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS.openai;
+    const base = DECLARATIONS.openai;
     const decl = { ...base, models: { default: "not-in-list", allowed: base.models.allowed } };
     expect(() => LlmProviderDeclarationSchema.parse(decl)).toThrow();
   });
 
   it("rejects an unknown native_mcp status", () => {
-    const base = BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS.openai;
+    const base = DECLARATIONS.openai;
     const decl = {
       ...base,
       capabilities: { ...base.capabilities, native_mcp: { status: "maybe" } },
@@ -231,9 +267,9 @@ describe("declaration schema fails closed on malformed manifest blocks", () => {
   });
 });
 
-describe("the build-known catalog is DEEP-frozen (capability truth is immutable)", () => {
+describe("an activated declaration is DEEP-frozen (capability truth is immutable)", () => {
   it("nested capability + model mutation is refused at every depth", () => {
-    const gemini = BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS.gemini;
+    const gemini = findActivatedLlmProviderDeclaration("gemini")!;
     expect(Object.isFrozen(gemini)).toBe(true);
     expect(Object.isFrozen(gemini.capabilities)).toBe(true);
     expect(Object.isFrozen(gemini.capabilities.native_mcp)).toBe(true);
