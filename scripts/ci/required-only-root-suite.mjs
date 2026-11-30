@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Core's unit suites with only the required extensions present (cinatra#5058).
 //
-// The job "Presence-degraded build" (build-image.yml) removes every extension
-// outside `cinatra.extensions` and regenerates the maps. This script then runs
+// The jobs "Presence-degraded root unit suite" and "Presence-degraded agents
+// unit suite" (build-image.yml) each remove every extension outside
+// `cinatra.extensions` and regenerate the maps. This script then runs
 // one of core's unit suites there (`--suite`, default `root`; see SUITES), each
 // with the exact command its required job runs on the full tree, with the files
 // of that suite's ONE list excluded:
