@@ -652,5 +652,8 @@ export const PASSTHROUGH_TOOL_CLASSIFICATIONS: Record<string, PassthroughToolCla
   run_folder_list:         { resourceType: "agent_run", action: "read",    status: "passthrough_route" },
   run_folder_read:         { resourceType: "agent_run", action: "read",    status: "passthrough_route" },
   run_folder_write:        { resourceType: "agent_run", action: "update",  status: "passthrough_route" },
+  // A flow step's stated refusal (extension-scoped-tools.ts): it reads and writes
+  // nothing and acts only inside the bound run's execution, as extension_tool does.
+  run_refuse:              { resourceType: "agent_run", action: "execute", status: "passthrough_route" },
   trigger_config_set: viaHostHandler("trigger_config_set"),
 };

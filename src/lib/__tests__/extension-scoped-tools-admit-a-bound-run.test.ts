@@ -121,6 +121,7 @@ describe("the names the passthrough admits", () => {
       "extension_data",
       "extension_tool",
       "objects_read",
+      "run_refuse",
     ]);
   });
 
@@ -508,5 +509,85 @@ describe("dispatchExtensionScopedTool — objects_read (cinatra#5107)", () => {
     expect(outcome.status).toBe(403);
     expect(outcome.error).toMatch(/^extension_tool: objects\.read: .* is no agent package/);
     expect(getObjectById).not.toHaveBeenCalled();
+  });
+});
+
+describe("dispatchExtensionScopedTool — a flow step's stated refusal (cinatra#5107)", () => {
+  const PACK = "@fixture-scope/fixture-tool-pack";
+  // The module road's comparison: a module declared under the same name as the
+  // step tool, so the two answers can be compared as they are.
+  const DECLARED = { name: "run_refuse", module: "./cinatra/tools/fixture-refuse.mjs" };
+  const SENTENCE = "fixture refusal: the outside system did not take the change";
+
+  beforeEach(() => {
+    query.mockReset();
+    getAgentPackage.mockReset();
+    loadDeclaredToolModule.mockReset();
+    query.mockResolvedValue({ rows: [{ package_name: PACK }] });
+    getAgentPackage.mockResolvedValue({ manifest: { cinatra: { tools: [DECLARED] } } });
+  });
+
+  /** The module road: the declared module throws a named refusal with `sentence`. */
+  async function moduleRefusing(sentence: unknown) {
+    loadDeclaredToolModule.mockResolvedValue({
+      extensionTool: async () => {
+        throw Object.assign(new Error(), { name: "ExtensionToolCallRefusal", message: sentence });
+      },
+    });
+    const { dispatchExtensionScopedTool } = await import("@/lib/extension-scoped-tools");
+    return dispatchExtensionScopedTool({
+      tool: "extension_tool",
+      input: { name: DECLARED.name, input: {} },
+      run: RUN,
+    });
+  }
+
+  /** The step road: the flow step calls the stated-refusal tool with `sentence`. */
+  async function stepRefusing(sentence: unknown) {
+    loadDeclaredToolModule.mockReset();
+    const { dispatchExtensionScopedTool } = await import("@/lib/extension-scoped-tools");
+    const outcome = await dispatchExtensionScopedTool({
+      tool: "run_refuse",
+      input: { sentence },
+      run: RUN,
+    });
+    // It runs no module and reads no table.
+    expect(loadDeclaredToolModule).not.toHaveBeenCalled();
+    return outcome;
+  }
+
+  it("answers the step's sentence exactly as a module's named refusal with that sentence", async () => {
+    const fromModule = await moduleRefusing(SENTENCE);
+    const fromStep = await stepRefusing(SENTENCE);
+    expect(fromStep).toEqual(fromModule);
+    expect(fromStep.ok).toBe(false);
+    if (fromStep.ok) return;
+    expect(fromStep.status).toBe(403);
+    expect(fromStep.error).toContain(SENTENCE);
+  });
+
+  it("answers a sentence outside the bounds as the module road does, never repeating it", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const sentence of ["fixture refusal\nat the second line", "x".repeat(401), "", undefined]) {
+      const fromModule = await moduleRefusing(sentence);
+      const fromStep = await stepRefusing(sentence);
+      expect(fromStep, String(sentence)).toEqual(fromModule);
+      expect(fromStep.ok).toBe(false);
+      if (fromStep.ok) return;
+      expect(fromStep.status).toBe(500);
+      if (typeof sentence === "string" && sentence !== "") expect(fromStep.error).not.toContain(sentence);
+    }
+  });
+
+  // red-first-pin: refuses a run whose template is bound to no package, as every scoped tool
+  it("refuses a run whose template is bound to no package, as every scoped tool", async () => {
+    query.mockResolvedValue({ rows: [{ package_name: null }] });
+    const outcome = await stepRefusing(SENTENCE);
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.status).toBe(403);
+    expect(outcome.error).toMatch(REFUSED_UNRESOLVED);
+    expect(outcome.error).not.toContain(SENTENCE);
   });
 });
