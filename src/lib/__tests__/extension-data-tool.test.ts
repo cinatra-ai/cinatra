@@ -15,6 +15,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildExtensionDataStatement,
+  EXTENSION_DATA_MAX_IN_TEXT_LENGTH,
   EXTENSION_DATA_MAX_LIMIT,
   ExtensionDataRefusal,
   runExtensionDataOperation,
@@ -1805,6 +1806,78 @@ describe("one of these values, through the set filter (cinatra#5107)", () => {
           row: { id: "c1", item_id: { in: ["i1"] } },
           conflictKeys: ["id"],
         }),
+      ),
+    ).toBe("in-filter-not-a-value");
+  });
+
+  // red-first-expect: needs a list of 1 to 1000 values
+  it("compiles the list handed as JSON TEXT exactly as the array form, auditing the parsed list", () => {
+    const select = (ids: unknown, ranks: unknown) =>
+      buildSet({
+        operation: "select",
+        table: "claims",
+        columns: ["item_id"],
+        where: { state: "active", item_id: { in: ids }, rank: { in: ranks } },
+      });
+    const fromText = select(JSON.stringify(["i1", "i2", 'i"3']), "[1, 2]");
+    const fromArray = select(["i1", "i2", 'i"3'], [1, 2]);
+    expect(fromText.text).toBe(fromArray.text);
+    expect(fromText.values).toEqual(["org-s", "active", ["i1", "i2", 'i"3'], [1, 2]]);
+    expect(fromText.values).toEqual(fromArray.values);
+    expect(fromText.rowKeys).toEqual({
+      state: "active",
+      item_id: { in: ["i1", "i2", 'i"3'] },
+      rank: { in: [1, 2] },
+    });
+    const w = buildSet({
+      operation: "updateWhere",
+      table: "claims",
+      set: { state: "done" },
+      expect: { state: { in: '["active","held"]' } },
+    });
+    expect(w.text).toContain('"state" = ANY($3)');
+    expect(w.values).toEqual(["done", "org-s", ["active", "held"]]);
+  });
+
+  // red-first-pin: refuses text that is not JSON, not an array, breaks an array rule or is over-long
+  it("refuses text that is not JSON, not an array, breaks an array rule or is over-long", () => {
+    const tooMany = JSON.stringify(Array.from({ length: 1001 }, (_, i) => `i${i}`));
+    const overLong = JSON.stringify(["x".repeat(EXTENSION_DATA_MAX_IN_TEXT_LENGTH)]);
+    for (const text of [
+      "not json",
+      "[\"i1\",",
+      '{"a":1}',
+      "42",
+      '"i1"',
+      "[]",
+      tooMany,
+      '["i1", null]',
+      '["i1", {"in": ["i2"]}]',
+      overLong,
+    ]) {
+      expect(
+        refusedWith(() =>
+          buildSet({ operation: "select", table: "claims", where: { item_id: { in: text } } }),
+        ),
+      ).toBe("in-filter-invalid");
+    }
+    expect(
+      refusedWith(() =>
+        buildSet({ operation: "select", table: "claims", where: { note: { in: '["x"]' } } }),
+      ),
+    ).toBe("in-filter-not-on-jsonb");
+    expect(
+      refusedWith(() =>
+        buildSet({ operation: "select", table: "claims", where: { org_id: { in: '["o"]' } } }),
+      ),
+    ).toBe("organisation-is-the-hosts");
+  });
+
+  // red-first-pin: refuses the text form in a value position too
+  it("refuses the text form in a value position too", () => {
+    expect(
+      refusedWith(() =>
+        buildSet({ operation: "insert", table: "claims", values: { item_id: { in: '["i1"]' } } }),
       ),
     ).toBe("in-filter-not-a-value");
   });

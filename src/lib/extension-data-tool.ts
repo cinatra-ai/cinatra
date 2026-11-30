@@ -105,7 +105,10 @@ import "server-only";
 // more: 1 to 1000 entries, each a text, a finite number or a boolean (no null,
 // no object, no marker), on a declared column that is not jsonb, through the
 // same declared-column check, compiled to `col = ANY($n)` with the whole list
-// as ONE bound parameter. It only narrows: the organisation and scope floors
+// as ONE bound parameter. A flow step can only fill placeholders inside text,
+// so the list may also arrive as JSON text, `{ in: "[\"a\",\"b\"]" }`: the
+// host parses it strictly (refusing a text over a size bound before parsing)
+// and validates the parsed list exactly as the array form. It only narrows: the organisation and scope floors
 // and the select's row limit stand exactly as for equality. In a VALUE
 // position it is refused, as the time filters are.
 
@@ -237,6 +240,13 @@ function timeMarkerKey(value: unknown): TimeMarkerKey | null {
  * refused wherever it is not admitted — the rule the other markers follow.
  */
 export const EXTENSION_DATA_MAX_IN_VALUES = 1000;
+
+/**
+ * THE TEXT FORM's size bound: a flow step fills placeholders only inside text,
+ * so `{ in: "<JSON array text>" }` is accepted too. A text longer than 1000
+ * entries of a generous 512 characters each is refused BEFORE it is parsed.
+ */
+export const EXTENSION_DATA_MAX_IN_TEXT_LENGTH = EXTENSION_DATA_MAX_IN_VALUES * 512;
 
 /** Whether a caller's value is the set filter's shape (valid or not). */
 function isInMarker(value: unknown): value is { in: unknown } {
@@ -544,11 +554,14 @@ export function buildExtensionDataStatement(input: {
     if (key === "afterNow") return `${qi(column)} > ${p(hostNow().toISOString())}`;
     return null;
   };
+  /** The validated list of each set filter, the text form already parsed. */
+  const inLists = new WeakMap<object, unknown[]>();
   /**
    * Validate a caller FILTER that is the set filter; false for any other. The
    * list is 1 to EXTENSION_DATA_MAX_IN_VALUES scalars of the kinds equality
    * takes — text, a finite number, a boolean. An empty list would match nothing
    * and is almost always a caller's mistake, so it is refused, not answered.
+   * A string is the TEXT form: parsed as JSON, then validated the same way.
    */
   const checkInFilter = (column: string, value: unknown, role: string): boolean => {
     if (!isInMarker(value)) return false;
@@ -560,7 +573,24 @@ export function buildExtensionDataStatement(input: {
           `"${column}" (${role})`,
       );
     }
-    const list = value.in;
+    let list: unknown = value.in;
+    if (typeof list === "string") {
+      if (list.length > EXTENSION_DATA_MAX_IN_TEXT_LENGTH) {
+        throw new ExtensionDataRefusal(
+          "in-filter-invalid",
+          `extension_data: \`{ in: "<JSON text>" }\` on "${column}" (${role}) is longer than ` +
+            `${EXTENSION_DATA_MAX_IN_TEXT_LENGTH} characters`,
+        );
+      }
+      try {
+        list = JSON.parse(list);
+      } catch {
+        throw new ExtensionDataRefusal(
+          "in-filter-invalid",
+          `extension_data: \`{ in: "<JSON text>" }\` on "${column}" (${role}) is not valid JSON`,
+        );
+      }
+    }
     if (!Array.isArray(list) || list.length < 1 || list.length > EXTENSION_DATA_MAX_IN_VALUES) {
       throw new ExtensionDataRefusal(
         "in-filter-invalid",
@@ -581,11 +611,16 @@ export function buildExtensionDataStatement(input: {
         );
       }
     }
+    inLists.set(value, [...list]);
     return true;
   };
   /** The predicate a validated set filter compiles to: ONE bound list, or null. */
-  const inPredicate = (column: string, value: unknown): string | null =>
-    isInMarker(value) ? `${qi(column)} = ANY(${p([...(value.in as unknown[])])})` : null;
+  const inPredicate = (column: string, value: unknown): string | null => {
+    if (!isInMarker(value)) return null;
+    const list = inLists.get(value);
+    if (!list) throw new Error("[extension-data-tool] set filter compiled before it was validated");
+    return `${qi(column)} = ANY(${p([...list])})`;
+  };
   const rowKeys: Record<string, unknown> = {};
   /**
    * One equality predicate for the CONDITIONAL operations. A null is matched
@@ -637,7 +672,8 @@ export function buildExtensionDataStatement(input: {
     if (isBoundScopeMarker(value)) return `${qi(column)} = ${p(boundScopeValueFor(column))}`;
     const time = timePredicate(column, value);
     if (time !== null) return time;
-    rowKeys[column] = value;
+    // The audit records the PARSED list for a set filter, never its raw text.
+    rowKeys[column] = isInMarker(value) ? { in: [...(inLists.get(value) ?? [])] } : value;
     return inPredicate(column, value) ?? equality(column, value);
   };
   const plainEq = (column: string, value: unknown) => `${qi(column)} = ${p(value)}`;
