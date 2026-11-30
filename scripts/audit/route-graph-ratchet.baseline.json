@@ -12,31 +12,31 @@
       "from": 1345,
       "to": 1346,
       "reason": "Issue 5115 (a): the LLM provider catalog is read from each connector's own cinatra.llmProvider block instead of a hand-kept copy in core. The blocks are carried by the generator into one import-free generated leaf, src/lib/generated/llm-provider-declarations.ts, which the server-only policy leaf packages/agents/src/llm-provider-policy.ts imports. That adds exactly one core module to every locked route that already reached the policy leaf; no other module is added. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions present: +1 on each route.",
-      "pr": 0
+      "pr": 5132
     },
     "/api/llm-bridge": {
       "from": 1355,
       "to": 1356,
       "reason": "Issue 5115 (a): the LLM provider catalog is read from each connector's own cinatra.llmProvider block instead of a hand-kept copy in core. The blocks are carried by the generator into one import-free generated leaf, src/lib/generated/llm-provider-declarations.ts, which the server-only policy leaf packages/agents/src/llm-provider-policy.ts imports. That adds exactly one core module to every locked route that already reached the policy leaf; no other module is added. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions present: +1 on each route.",
-      "pr": 0
+      "pr": 5132
     },
     "/api/mcp": {
       "from": 1337,
       "to": 1338,
       "reason": "Issue 5115 (a): the LLM provider catalog is read from each connector's own cinatra.llmProvider block instead of a hand-kept copy in core. The blocks are carried by the generator into one import-free generated leaf, src/lib/generated/llm-provider-declarations.ts, which the server-only policy leaf packages/agents/src/llm-provider-policy.ts imports. That adds exactly one core module to every locked route that already reached the policy leaf; no other module is added. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions present: +1 on each route.",
-      "pr": 0
+      "pr": 5132
     },
     "/chat": {
       "from": 1442,
       "to": 1443,
       "reason": "Issue 5115 (a): the LLM provider catalog is read from each connector's own cinatra.llmProvider block instead of a hand-kept copy in core. The blocks are carried by the generator into one import-free generated leaf, src/lib/generated/llm-provider-declarations.ts, which the server-only policy leaf packages/agents/src/llm-provider-policy.ts imports. That adds exactly one core module to every locked route that already reached the policy leaf; no other module is added. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions present: +1 on each route.",
-      "pr": 0
+      "pr": 5132
     },
     "/sign-in": {
       "from": 165,
       "to": 166,
       "reason": "Issue 5115 (a): the LLM provider catalog is read from each connector's own cinatra.llmProvider block instead of a hand-kept copy in core. The blocks are carried by the generator into one import-free generated leaf, src/lib/generated/llm-provider-declarations.ts, which the server-only policy leaf packages/agents/src/llm-provider-policy.ts imports. That adds exactly one core module to every locked route that already reached the policy leaf; no other module is added. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions present: +1 on each route.",
-      "pr": 0
+      "pr": 5132
     }
   }
 }
