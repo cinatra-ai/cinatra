@@ -183,6 +183,8 @@ describe("cinatra#3035 — objects_save refuses every `_shape` but the campaigns
 
 // The outreach agent at the commit core pins sends the website, the call to
 // action and the sender name as three separate fields, not as `setupJson`.
+// The combined field was read before this change too; this case passes before and with it.
+// red-first-pin: still reads the combined setupJson field when no separate field is sent
 describe("the campaigns context shape reads the fields the pinned flow sends", () => {
   const FIELD_ORDER = [
     "cinatra_agent_run_id",
