@@ -465,7 +465,7 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": 34
+      "timeoutMinutes": 66
     },
     {
       "context": "proof",
