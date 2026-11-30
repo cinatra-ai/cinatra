@@ -266,7 +266,9 @@ export function loadLiveRules(sdkRepoRoot) {
   }
   // Mirror `generateArtifactUiSdkAbiRange` (leaf): caret over maj.min.patch of
   // the canonical SDK ABI. The generation RULE is one line — drift here can only
-  // produce a false CI signal, never a security gap.
+  // produce a false CI signal, never a security gap. This value is the
+  // range a scaffold or doc generator writes; the gate does NOT demand it
+  // (it asks `isSdkAbiRangeAdmitted`, below).
   const abiTriple = /^(\d+)\.(\d+)\.(\d+)/.exec(sdkAbiVersion ?? "");
   if (!abiTriple) {
     return { ok: false, missing: [], derivationFailed: "cinatra.sdkAbiVersion" };
@@ -283,6 +285,9 @@ export function loadLiveRules(sdkRepoRoot) {
     artifactUiAbiVersion,
     artifactUiRegistryItemTypes: new Set(artifactUiRegistryItemTypes),
     artifactUiSdkAbiRange,
+    // The present SDK ABI (X.Y.Z), for the "does the declared range admit it"
+    // check of `cinatra.artifact.ui.sdkAbiRange` (cinatra#5131).
+    sdkAbiVersion,
     artifactCreatingRoads,
     hostDesignPrimitivesModule,
     hostDashboardCompositionModule,
@@ -295,6 +300,60 @@ export function loadLiveRules(sdkRepoRoot) {
     sdkExtensionsExports: Object.keys(sdkExtensionsPkg.exports ?? {}),
     sdkUiExports: Object.keys(sdkUiPkg.exports ?? {}),
   };
+}
+
+/**
+ * Does the declared SDK ABI range ADMIT the host ABI? (cinatra#5131)
+ *
+ * MIRRORS the host function `isSdkAbiRangeSatisfied` (with its helpers
+ * `rangeBounds`, `parseSemverTriple`, `cmpTriple`) in
+ * packages/sdk-extensions/src/register.ts. The checker runs on bare `node`
+ * and cannot import that TypeScript module, so the logic is copied here: a
+ * change to the host function needs the SAME change here, and a row in the
+ * `HOST_RANGE_PARITY` table of the conformance-gate test.
+ *
+ * Accepted forms (as in the host): exact `X.Y.Z`, bare/x-range `X` / `X.Y` /
+ * `X.x` / `X.Y.x` (`x`, `X` or `*` as the wildcard), caret `^X[.Y[.Z]]`,
+ * tilde `~X[.Y[.Z]]`, `>=X[.Y[.Z]]` and `=X[.Y[.Z]]`. Major must be >= 1.
+ * Everything else (`<`, `>`, `<=`, `||`, hyphen ranges, pre-release) is
+ * rejected. Absent / "" / "*" count as unpinned (admitted), exactly like the
+ * host; the artifact-ui rule additionally requires a non-empty string.
+ */
+export function isSdkAbiRangeAdmitted(hostAbi, range) {
+  const triple = (v) => {
+    const m = String(v).trim().match(/^(\d+)\.(\d+)\.(\d+)/);
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+  };
+  const cmp = (a, b) => {
+    for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
+    return 0;
+  };
+  const bounds = (r) => {
+    const m = r.match(/^(\^|~|>=|=)?\s*(\d+)(?:\.(\d+|x|X|\*))?(?:\.(\d+|x|X|\*))?$/);
+    if (!m) return null;
+    const op = m[1] ?? "=";
+    const maj = Number(m[2]);
+    if (maj < 1) return null; // major-0 ABI semantics differ — fail closed
+    const isWild = (t) => t === undefined || /^[xX*]$/.test(t);
+    const min = isWild(m[3]) ? null : Number(m[3]);
+    const pat = isWild(m[4]) ? null : Number(m[4]);
+    const lower = [maj, min ?? 0, pat ?? 0];
+    if (op === ">=") return { lower, upper: null };
+    if (op === "^") return { lower, upper: [maj + 1, 0, 0] };
+    if (op === "~") return { lower, upper: min === null ? [maj + 1, 0, 0] : [maj, min + 1, 0] };
+    if (min === null) return { lower, upper: [maj + 1, 0, 0] };
+    if (pat === null) return { lower, upper: [maj, min + 1, 0] };
+    return { lower, upper: [maj, min, pat + 1] };
+  };
+  const r = (range ?? "").trim();
+  if (r === "" || r === "*") return true;
+  const host = triple(hostAbi);
+  if (!host) return false;
+  const b = bounds(r);
+  if (!b) return false;
+  if (cmp(host, b.lower) < 0) return false;
+  if (b.upper && cmp(host, b.upper) >= 0) return false;
+  return true;
 }
 
 /**

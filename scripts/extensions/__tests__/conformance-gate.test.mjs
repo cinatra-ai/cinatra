@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, copyFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -689,21 +689,19 @@ describe("conformance-gate — cinatra.artifact.ui (fail-closed at publish)", ()
     rmSync(pkgDir, { recursive: true, force: true });
   });
 
-  it("flags a hand-written sdkAbiRange that is not the generated value", () => {
+  it("accepts a hand-written sdkAbiRange that admits the present SDK ABI (^2) — the gate no longer pins the exact generated string", () => {
     const ui = { ...validUiBlock(), sdkAbiRange: "^2" };
     const pkgDir = writeFixture(artifactUiFixture({ ui }));
     const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
-    expect(result.conform).toBe(false);
-    expect(result.blocking.some((f) => f.rule === "manifest.artifact-ui-sdk-abi-range")).toBe(true);
+    expect(result.blocking.some((f) => f.rule === "manifest.artifact-ui-sdk-abi-range")).toBe(false);
     rmSync(pkgDir, { recursive: true, force: true });
   });
 
-  it("flags a host-SATISFIABLE but non-canonical range at the gate (publish pins the exact generated value; the host tolerates it)", () => {
+  it("accepts a host-satisfiable, non-canonical range (^2.0.0) — the host only checks that the range admits the ABI", () => {
     const ui = { ...validUiBlock(), sdkAbiRange: "^2.0.0" };
     const pkgDir = writeFixture(artifactUiFixture({ ui }));
     const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
-    expect(result.conform).toBe(false);
-    expect(result.blocking.some((f) => f.rule === "manifest.artifact-ui-sdk-abi-range")).toBe(true);
+    expect(result.blocking.some((f) => f.rule === "manifest.artifact-ui-sdk-abi-range")).toBe(false);
     rmSync(pkgDir, { recursive: true, force: true });
   });
 
@@ -2410,5 +2408,143 @@ describe("cinatra#3867 — the floor of the known older findings of connectors",
     expect(result.known).toEqual([]);
     expect(result.notes ?? []).toEqual([]);
     rmSync(pkgDir, { recursive: true, force: true });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// cinatra#5131 — cinatra.artifact.ui.sdkAbiRange: the gate asks whether the
+// declared range ADMITS the present SDK ABI (same semantics as the host), not
+// whether it equals one generated string.
+// ---------------------------------------------------------------------------
+
+// Parity table. `isSdkAbiRangeAdmitted` mirrors the HOST function
+// `isSdkAbiRangeSatisfied` (+ its helper `rangeBounds`) in
+// packages/sdk-extensions/src/register.ts. The expected values below were
+// derived by reading that function: a change there needs the same change in
+// the rules library and a row here.
+const HOST_RANGE_PARITY = [
+  // [hostAbi, range, expected]
+  ["2.6.0", "^2.5.0", true],
+  ["2.6.0", "^2.6.0", true],
+  ["2.6.0", "^2", true],
+  ["2.6.0", "^2.x", true],
+  ["2.6.0", "^2.*", true],
+  ["2.6.0", "^2.5.x", true],
+  ["2.6.0", "^2.7.0", false],
+  ["2.6.0", "^3.0.0", false],
+  ["2.6.0", "^1.9.0", false],
+  ["2.0.0", "^2.5.0", false],
+  ["2.6.0", "~2.6.0", true],
+  ["2.6.0", "~2.6", true],
+  ["2.6.0", "~2", true],
+  ["2.6.0", "~2.5.0", false],
+  ["2.6.0", ">=2.6.0", true],
+  ["2.6.0", ">=2.5", true],
+  ["2.6.0", ">=1", true],
+  ["2.6.0", ">=2.7.0", false],
+  ["2.6.0", "2.6.0", true],
+  ["2.6.0", "2.6.1", false],
+  ["2.6.0", "2.6", true],
+  ["2.6.0", "2.6.x", true],
+  ["2.6.0", "2.5", false],
+  ["2.6.0", "2.x", true],
+  ["2.6.0", "2", true],
+  ["2.6.0", "3", false],
+  ["2.6.0", "=2.6.0", true],
+  ["2.6.0", "^ 2.5.0", true],
+  ["2.6.0", "  ^2.5.0  ", true],
+  // major 0 is rejected by the host (different caret semantics)
+  ["2.6.0", "^0.5.0", false],
+  ["2.6.0", "0.6.0", false],
+  // forms the host does NOT accept
+  ["2.6.0", "not-a-range", false],
+  ["2.6.0", ">2.5.0", false],
+  ["2.6.0", "<3", false],
+  ["2.6.0", "<=2.6.0", false],
+  ["2.6.0", "^2.5.0 || ^3", false],
+  ["2.6.0", "^2.5.0 <3", false],
+  ["2.6.0", "2.5.0 - 2.7.0", false],
+  ["2.6.0", "^2.5.0-beta.1", false],
+  ["2.6.0", "v2.5.0", false],
+  ["2.6.0", "^2.5.0.1", false],
+  ["2.6.0", "latest", false],
+  // unpinned forms the host treats as compatible
+  ["2.6.0", "", true],
+  ["2.6.0", "*", true],
+  ["2.6.0", null, true],
+  ["2.6.0", undefined, true],
+  // a host ABI that does not parse fails closed
+  ["garbage", "^2", false],
+  ["garbage", "*", true],
+];
+
+describe("conformance-rules — isSdkAbiRangeAdmitted mirrors the host isSdkAbiRangeSatisfied (cinatra#5131)", () => {
+  it("returns the host function's verdict for every row of the parity table", () => {
+    const fn = conformanceRules.isSdkAbiRangeAdmitted;
+    expect(typeof fn).toBe("function");
+    const actual = HOST_RANGE_PARITY.map(([abi, range]) => fn(abi, range));
+    const expected = HOST_RANGE_PARITY.map(([, , want]) => want);
+    expect(actual).toEqual(expected);
+  });
+});
+
+// A copy of the live SDK sources the rules derive from, with the SDK ABI
+// version moved to `abi` — so the gate runs against an ABI other than the
+// present one without touching the repository.
+function sdkRootAtAbi(abi) {
+  const root = mkdtempSync(join(tmpdir(), "conformance-sdk-root-"));
+  const rels = [
+    "packages/sdk-extensions/src/host-context.ts",
+    "packages/sdk-extensions/src/artifact-contract.ts",
+    "packages/sdk-extensions/src/chat-views-contract.ts",
+    "packages/sdk-extensions/src/llm-provider-contract.ts",
+    "packages/sdk-extensions/src/access-config.ts",
+    "packages/sdk-extensions/src/artifact-client-bundle.ts",
+    "packages/sdk-ui/package.json",
+  ];
+  for (const rel of rels) {
+    mkdirSync(dirname(join(root, rel)), { recursive: true });
+    copyFileSync(join(REPO_ROOT, rel), join(root, rel));
+  }
+  const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "packages/sdk-extensions/package.json"), "utf8"));
+  pkg.cinatra.sdkAbiVersion = abi;
+  writeFileSync(join(root, "packages/sdk-extensions/package.json"), JSON.stringify(pkg, null, 2));
+  return root;
+}
+
+describe("conformance-gate — cinatra.artifact.ui.sdkAbiRange must ADMIT the SDK ABI (cinatra#5131)", () => {
+  const ABI = "2.6.0";
+  const RULE = "manifest.artifact-ui-sdk-abi-range";
+  const cases = [
+    ["^2.5.0", true],
+    ["^2.6.0", true],
+    ["^2", true],
+    ["^2.7.0", false],
+    ["^3.0.0", false],
+    ["^1.9.0", false],
+    ["not-a-range", false],
+    [undefined, false],
+    ["", false],
+  ];
+  it("with SDK ABI 2.6.0, passes exactly the ranges that admit it and names the ABI in the finding", () => {
+    const sdkRoot = sdkRootAtAbi(ABI);
+    const actual = [];
+    for (const [range] of cases) {
+      const ui = { ...validUiBlock() };
+      if (range === undefined) delete ui.sdkAbiRange;
+      else ui.sdkAbiRange = range;
+      const pkgDir = writeFixture(artifactUiFixture({ ui }));
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot });
+      expect(result.infra).toBe(false);
+      const found = result.blocking.filter((f) => f.rule === RULE);
+      actual.push({
+        range,
+        findings: found.length,
+        namesAbi: found.every((f) => f.detail.includes(`does not admit the SDK ABI ${ABI}`)),
+      });
+      rmSync(pkgDir, { recursive: true, force: true });
+    }
+    rmSync(sdkRoot, { recursive: true, force: true });
+    expect(actual).toEqual(cases.map(([range, ok]) => ({ range, findings: ok ? 0 : 1, namesAbi: true })));
   });
 });
