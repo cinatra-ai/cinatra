@@ -155,7 +155,7 @@ describe("resolveSchemaConfigInitialValues — fail-closed", () => {
 // SEAM PIN — the setup route actually threads the resolver into the setup
 // shape it renders. Rendering the RSC page in a unit test would need the whole
 // auth/DB/registry graph, so this pins the seam at the source level instead
-// (a source-level pin, like the other seam pins in this suite).
+// (same pin-test convention as mcp-server-connector-schema-config-pin.test.ts).
 // If any later change drops the `initialValues` thread, this goes red.
 //
 // The seam has TWO source hops since cinatra#3214 collapsed the two gated

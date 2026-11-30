@@ -2,6 +2,10 @@
 // (createServer / deleteServer) to the package the generated manifest shows
 // declaring BOTH ids in its configSchema. Core names no extension: this proves
 // the discovery on a made-up manifest, so it needs no real extension installed.
+//
+// The discovery itself is unchanged; these two cases pass before and with the change.
+// red-first-pin: binds both write actions to the package whose configSchema names both ids
+// red-first-pin: binds nothing to a package that names only one write id, or has no configSchema
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
