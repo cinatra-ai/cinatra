@@ -273,7 +273,6 @@ describe("the person's affirmative decision for the run's action, used once", ()
   it("consumes the released decision of exactly this run, step and action once, in one guarded transaction", async () => {
     await loadModule();
     const result = await consume(input());
-    // red-first-expect: expected { …(5) } to deeply equal { …(6) }
     expect(result).toEqual({ consumptionKey: "publish_decision:decision-1", decisionId: "decision-1", decidedBy: "user-7",
       stepId: SEND_STEP, decisionNodeId: SEND_STEP, action });
     expect(consumptions()).toEqual([expect.objectContaining({ gateId: "publish_decision:decision-1", runId: "run-1",
@@ -545,7 +544,6 @@ describe("the call's item and revision are among the items the released decision
     await loadModule();
     const result = await consume(input({ subject: RELEASED }));
     expect(result).toMatchObject({ consumptionKey: "publish_decision:decision-1" });
-    // red-first-expect: expected [ { …(7) } ] to deeply equal [ ObjectContaining{…} ]
     expect(consumptions()).toEqual([expect.objectContaining({
       toolIdentity: { ...action, decisionNodeId: SEND_STEP, subject: RELEASED } })]);
     await expect(consume(input({ subject: { artifactId: "post-2", representationRevisionId: "revision-C" } })))
@@ -554,7 +552,6 @@ describe("the call's item and revision are among the items the released decision
 
   it("refuses another revision of the released item, and consumes nothing: the released revision still goes through", async () => {
     await loadModule();
-    // red-first-expect: promise resolved "{ …(5) }" instead of rejecting
     await expect(consume(input({ subject: { ...RELEASED, representationRevisionId: "revision-B" } })))
       .rejects.toMatchObject({ code: "action_subject_not_released" });
     expect(consumptions()).toEqual([]);
@@ -567,7 +564,6 @@ describe("the call's item and revision are among the items the released decision
     await loadModule();
     for (const subject of [{ artifactId: "post-3", representationRevisionId: "revision-A" },
       { artifactId: "post-1", representationRevisionId: "revision-C" }]) {
-      // red-first-expect: promise resolved "{ …(5) }" instead of rejecting
       await expect(consume(input({ subject }))).rejects.toMatchObject({ code: "action_subject_not_released" });
     }
     expect(consumptions()).toEqual([]);
@@ -587,7 +583,6 @@ describe("the call's item and revision are among the items the released decision
     ];
     for (const over of cases) {
       h.tables.set(agentRunPublishDecisions, [releasedDecision(over)]);
-      // red-first-expect: promise resolved "{ …(5) }" instead of rejecting
       await expect(consume(input({ subject: RELEASED }))).rejects.toMatchObject({ code: "action_subject_not_released" });
     }
     expect(consumptions()).toEqual([]);
@@ -596,7 +591,6 @@ describe("the call's item and revision are among the items the released decision
   it("refuses a subject whose item or revision is absent or not a string, before any transaction", async () => {
     await loadModule();
     for (const subject of [{ artifactId: "post-1" }, { representationRevisionId: "revision-A" }, {}]) {
-      // red-first-expect: promise resolved "{ …(5) }" instead of rejecting
       await expect(consume(input({ subject }))).rejects.toMatchObject({ code: "action_subject_missing" });
     }
     for (const subject of [{ artifactId: 7, representationRevisionId: "revision-A" }, { ...RELEASED, artifactId: "" },
@@ -660,7 +654,6 @@ describe("a tool step nested in a subflow is covered by its top-level publishing
     await loadModule();
     const call = bindOutreach(outreachGraph());
     h.tables.set(agentRunPublishDecisions, [decision({ nodeId: OUTREACH_NODE })]);
-    // red-first-expect: action_person_decision_missing
     const result = await consume(call);
     expect(result).toMatchObject({ consumptionKey: "publish_decision:decision-1", decisionId: "decision-1",
       stepId: OUTREACH_STEP, decisionNodeId: OUTREACH_NODE });
@@ -675,7 +668,6 @@ describe("a tool step nested in a subflow is covered by its top-level publishing
     const call = bindOutreach(outreachGraph());
     for (const nodeId of [OUTREACH_STEP, "drafts_flow"]) {
       h.tables.set(agentRunPublishDecisions, [decision({ nodeId })]);
-      // red-first-expect: promise resolved "{ …(5) }" instead of rejecting
       await expect(consume(call)).rejects.toMatchObject({ code: "action_person_decision_missing" });
     }
     expect(consumptions()).toEqual([]);
@@ -686,7 +678,6 @@ describe("a tool step nested in a subflow is covered by its top-level publishing
     h.tables.set(agentRunPublishDecisions, [decision({ nodeId: OUTREACH_NODE })]);
     const orphan = outreachGraph();
     orphan.nodes = orphan.nodes.filter((n) => n.$component_ref !== OUTREACH_NODE);
-    // red-first-expect: to match object { Object (code) }
     await expect(consume(bindOutreach(orphan))).rejects.toMatchObject({ code: "action_decision_node_unresolved" });
     const twice = outreachGraph();
     twice.$referenced_components.drafts_flow!.subflow = { $component_ref: "email-delivery-subflow" };
@@ -700,7 +691,6 @@ describe("a tool step nested in a subflow is covered by its top-level publishing
     for (const publishes of [undefined, false, "true"]) {
       const doc = outreachGraph();
       doc.$referenced_components[OUTREACH_NODE]!.metadata = publishes === undefined ? {} : { cinatra: { publishes } };
-      // red-first-expect: to match object { Object (code) }
       await expect(consume(bindOutreach(doc))).rejects.toMatchObject({ code: "action_decision_node_not_publishing" });
     }
     expect(consumptions()).toEqual([]);
@@ -709,7 +699,6 @@ describe("a tool step nested in a subflow is covered by its top-level publishing
 
 describe("the reader of a tool step's top-level publishing node (findPublishingAncestor)", () => {
   it("resolves a nested step to its top-level publishing node, a publishing node to itself, and a step outside any publishing node to none", () => {
-    // red-first-expect: is not a function
     expect(findPublishingAncestor(outreachGraph(), OUTREACH_STEP)).toEqual({ kind: "resolved", nodeId: OUTREACH_NODE });
     const doc = outreachGraph();
     doc.$referenced_components[OUTREACH_NODE] = { ...structuredClone(bridgeStep), id: OUTREACH_NODE, name: OUTREACH_NODE,
