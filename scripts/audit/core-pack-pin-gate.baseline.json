@@ -2383,9 +2383,6 @@
       "@cinatra-ai/screenshot-artifact": 4,
       "@cinatra-ai/slide-deck-artifact": 4
     },
-    "src/lib/artifacts/__tests__/seed-pack-email-legal-matcher.test.ts": {
-      "@cinatra-ai/contract-artifact": 4
-    },
     "src/lib/artifacts/__tests__/seed-pack-gtm-matcher.test.ts": {
       "@cinatra-ai/brand-voice-artifact": 2,
       "@cinatra-ai/competitive-analysis-artifact": 2,

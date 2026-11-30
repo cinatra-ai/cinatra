@@ -1,7 +1,19 @@
 /**
- * Email + Legal pack target-aware matcher integration test.
+ * Matcher runtime: target-aware arbitration between two candidates whose
+ * accepted MIME types overlap (cinatra#3118, cinatra#4853).
  *
- *   npx vitest run src/lib/artifacts/__tests__/seed-pack-email-legal-matcher.test.ts
+ * Both candidates are made-up manifests, so the test needs no extension
+ * installed: one owns its matcher bundle itself, the other through a declared
+ * matcher-skill edge. The runtime is unchanged; these cases pass before and
+ * with the change (the facts of the pack that used to stand in here are now
+ * proved in that pack's own repository).
+ * red-first-pin: text/markdown upload + target=markdown-plain → both classified, only markdown-plain asserts
+ * red-first-pin: text/plain upload + target=markdown-plain → only markdown-plain classified (pdf-markdown excludes text/plain)
+ * red-first-pin: application/pdf upload + target=pdf-markdown → only pdf-markdown classified (markdown-plain excludes pdf)
+ * red-first-pin: text/markdown upload + ALL candidates return matches:false → NO draft asserts (floor preserved)
+ * red-first-pin: threshold gate: matches:true, confidence:0.5 < 0.7 → NO draft asserts
+ *
+ *   npx vitest run src/lib/artifacts/__tests__/matcher-mime-overlap-arbitration.test.ts
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -102,24 +114,36 @@ import {
   buildArtifactMatcherActorContext,
 } from "../matcher-runtime";
 
-import { contractArtifactManifest } from "../../../../extensions/cinatra-ai/contract-artifact/src/index";
+type CandidateManifest = {
+  accepts: { file?: { mimeTypes: string[] } };
+  skills?: { matchers?: string[] };
+  matcherConfidenceThreshold?: number;
+};
 
-// email-body-artifact was RETIRED from the dev-extension set (cinatra#1454), so
-// its markdown/plain matcher-based seed artifact no longer exists to import. This
-// integration test exercises the matcher RUNTIME's multi-candidate arbitration
-// (a markdown upload matches two candidates; text/plain narrows to one; pdf to
-// the other) with fully mocked I/O — it needs two candidate manifests with the
-// right MIME overlap, not a specific installed extension. This synthetic
-// markdown+plain fixture stands in for the second candidate, preserving the exact
-// arbitration coverage without depending on a retired extension.
-const markdownPlainArtifactManifest: typeof contractArtifactManifest = {
+// This integration test exercises the matcher RUNTIME's multi-candidate
+// arbitration (a markdown upload matches two candidates; text/plain narrows to
+// one; pdf to the other) with fully mocked I/O — it needs two candidate
+// manifests with the right MIME overlap, not a specific installed extension.
+// The markdown+plain candidate owns its matcher bundle (package-owned anchor).
+const markdownPlainArtifactManifest: CandidateManifest = {
   accepts: { file: { mimeTypes: ["text/markdown", "text/plain"] } },
   skills: {
-    matchers: ["@cinatra-ai/fixture-markdown-plain-artifact:markdown-plain-matcher"],
+    matchers: ["@example-vendor/markdown-plain-artifact:markdown-plain-matcher"],
   },
   matcherConfidenceThreshold: 0.7,
 };
-const MARKDOWN_PLAIN_PKG = "@cinatra-ai/fixture-markdown-plain-artifact";
+const MARKDOWN_PLAIN_PKG = "@example-vendor/markdown-plain-artifact";
+
+// The pdf+markdown candidate's matcher bundle is owned by a separate skill
+// package (the extracted provider edge, cinatra#2090 S3).
+const pdfMarkdownArtifactManifest: CandidateManifest = {
+  accepts: { file: { mimeTypes: ["text/markdown", "application/pdf"] } },
+  skills: {
+    matchers: ["@example-vendor/pdf-markdown-matcher-skill:pdf-markdown-matcher"],
+  },
+  matcherConfidenceThreshold: 0.7,
+};
+const PDF_MARKDOWN_PKG = "@example-vendor/pdf-markdown-artifact";
 
 const PAYLOAD = {
   orgId: "org-a",
@@ -130,17 +154,17 @@ const ACTOR = buildArtifactMatcherActorContext({ orgId: "org-a" });
 
 type PackDef = {
   pkgName: string;
-  manifest: typeof contractArtifactManifest;
+  manifest: CandidateManifest;
 };
 const PACK_DEFS: PackDef[] = [
   { pkgName: MARKDOWN_PLAIN_PKG, manifest: markdownPlainArtifactManifest },
-  { pkgName: "@cinatra-ai/contract-artifact", manifest: contractArtifactManifest },
+  { pkgName: PDF_MARKDOWN_PKG, manifest: pdfMarkdownArtifactManifest },
 ];
 
 function stageAuthoritative(mime: string) {
   runPgMock.mockReturnValueOnce([
     {
-      rows: [{ digest: "sha", mime, storage_key: "k", origin_kind: "upload", object_type: "@cinatra-ai/email-body-artifact:artifact", classifier_signals: null }],
+      rows: [{ digest: "sha", mime, storage_key: "k", origin_kind: "upload", object_type: "@example-vendor/uploaded-artifact:artifact", classifier_signals: null }],
       rowCount: 1,
     },
   ]);
@@ -244,7 +268,7 @@ function targetAwareLlmMock(targetPkg: string) {
   );
 }
 
-describe("Email+Legal pack — target-aware matcher integration", () => {
+describe("matcher runtime — target-aware arbitration across overlapping MIME types", () => {
   beforeEach(() => {
     runPgMock.mockReset();
     registerAllObjectTypesMock.mockReset();
@@ -269,7 +293,7 @@ describe("Email+Legal pack — target-aware matcher integration", () => {
     registerAllAsSkills();
     targetAwareLlmMock(MARKDOWN_PLAIN_PKG);
     await runArtifactMatch(PAYLOAD, { actorContext: ACTOR });
-    // text/markdown matches BOTH the markdown+plain fixture + contract — two
+    // text/markdown matches BOTH made-up candidates — two
     // candidates, ONE batched call (cinatra#3118).
     expect(runLlmMock).toHaveBeenCalledTimes(1);
     expect(rosterFromPrompt(runLlmMock.mock.calls[0][0].user as string)).toHaveLength(2);
@@ -282,7 +306,7 @@ describe("Email+Legal pack — target-aware matcher integration", () => {
     );
   });
 
-  it("text/plain upload + target=markdown-plain → only markdown-plain classified (contract excludes text/plain)", async () => {
+  it("text/plain upload + target=markdown-plain → only markdown-plain classified (pdf-markdown excludes text/plain)", async () => {
     stageAuthoritative("text/plain");
     registerAllAsArtifactDefs();
     registerAllAsSkills();
@@ -292,17 +316,17 @@ describe("Email+Legal pack — target-aware matcher integration", () => {
     expect(assertSemanticTypeMock).toHaveBeenCalledTimes(1);
   });
 
-  it("application/pdf upload + target=contract → only contract classified (markdown-plain excludes pdf)", async () => {
+  it("application/pdf upload + target=pdf-markdown → only pdf-markdown classified (markdown-plain excludes pdf)", async () => {
     stageAuthoritative("application/pdf");
     registerAllAsArtifactDefs();
     registerAllAsSkills();
-    targetAwareLlmMock("@cinatra-ai/contract-artifact");
+    targetAwareLlmMock(PDF_MARKDOWN_PKG);
     await runArtifactMatch(PAYLOAD, { actorContext: ACTOR });
     expect(runLlmMock).toHaveBeenCalledTimes(1);
     expect(assertSemanticTypeMock).toHaveBeenCalledTimes(1);
     expect(assertSemanticTypeMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        extension: "@cinatra-ai/contract-artifact",
+        extension: PDF_MARKDOWN_PKG,
       }),
     );
   });
