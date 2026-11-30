@@ -75,6 +75,11 @@ import {
   type PublishRowsMap,
 } from "./publish-decision-card";
 import { checkRegenerateDeclaration } from "./verdaccio/package-contract";
+import {
+  describeRefusedEnvironmentPlaceholders,
+  findRefusedEnvironmentPlaceholders,
+  findRefusedEnvironmentPlaceholdersInDocument,
+} from "./flow-environment-placeholders";
 
 // ---------------------------------------------------------------------------
 // OAS Flow compiler
@@ -1922,6 +1927,24 @@ export async function compileOasAgentJson(opts: {
     return {
       ok: false,
       error: `OAS source at ${oasSourcePath} is malformed JSON: ${(err as Error).message}`,
+    };
+  }
+
+  // cinatra#5062: the flow service fills only {{CINATRA_BASE_URL}} and refuses
+  // any other environment placeholder. Refuse it here too, before anything is
+  // derived, so the ZIP import, the registry install and the publish (all of
+  // which compile first) never take such a flow. Both the raw text (what the
+  // loader reads) and the decoded document are read.
+  const refusedPlaceholders = [
+    ...new Set([
+      ...findRefusedEnvironmentPlaceholders(raw),
+      ...findRefusedEnvironmentPlaceholdersInDocument(parsed),
+    ]),
+  ];
+  if (refusedPlaceholders.length > 0) {
+    return {
+      ok: false,
+      error: `ENV_PLACEHOLDER_REFUSED: ${describeRefusedEnvironmentPlaceholders(opts.packageName, refusedPlaceholders)}`,
     };
   }
 
