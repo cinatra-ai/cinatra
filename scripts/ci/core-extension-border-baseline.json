@@ -901,11 +901,6 @@
       "reason": "The Google OAuth provider registration looks up its descriptor by the connector's unscoped package name. It stood in core when this rule landed (cinatra#4531)."
     },
     {
-      "rule": "pack-slug-in-core-config-json",
-      "key": "config/skill-packaging-legacy-exceptions.json::media-transcript-agent (@cinatra-ai/media-transcript-agent) at /embeddedSkills/0",
-      "reason": "The skill-packaging ratchet names the one embedded skill a non-skill pack still ships, by its package name; the same debt the skill-legacy-exception entry records, and it leaves when the skill is extracted into its own package. It stood in core when this rule landed (cinatra#4531, stage 6)."
-    },
-    {
       "rule": "pack-slug-in-core-root-json",
       "key": "package.json::audio-artifact (@cinatra-ai/audio-artifact) at /dependencies/@cinatra-ai~1audio-artifact (key)",
       "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed (cinatra#4531, stage 5)."
@@ -1134,11 +1129,6 @@
       "rule": "pack-type-id-in-core",
       "key": "src/lib/trigger-email-send-use-cases.ts::@cinatra-ai/email:body",
       "reason": "standing debt: the send use cases name pack-declared type ids to read the objects they assemble."
-    },
-    {
-      "rule": "skill-legacy-exception",
-      "key": "config/skill-packaging-legacy-exceptions.json::embeddedSkills :: @cinatra-ai/media-transcript-agent :: skills/transcribe-media/SKILL.md",
-      "reason": "The one embedded skill that shipped before the packaging separation rule. The list is a ratchet for that pre-existing debt and empties as the skill is extracted into its own package."
     },
     {
       "rule": "unbounded-port-member",
