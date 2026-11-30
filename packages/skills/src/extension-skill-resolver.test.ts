@@ -50,6 +50,7 @@ import {
   resolveDeclaredSkillEdgeForExtensionDir,
   resolveDeclaredSkillEdgeForPackage,
   resolveDeclaredSkillEdgeForPackageWithReason,
+  resolveDeclaredSkillEdgesForPackage,
   ensureInstalledSkillRegistered,
   ensureInstalledSkillsRegistered,
   areInstalledSkillsRegistered,
@@ -1112,6 +1113,278 @@ describe("declared skill edge — ROLE selection", () => {
         ),
       ).toEqual({ resolution: null, reason: "provider-not-found-or-ambiguous" });
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// ALL role-less skill dependencies of one consumer (cinatra#1927).
+//
+// `resolveDeclaredSkillEdgeForPackage` refuses a consumer unless it declares
+// exactly one such edge and the provider ships exactly one bundle. The plural
+// reader keeps the same consumer/provider checks but returns every edge in
+// declared order, one entry per edge, so a caller can refuse or degrade per edge.
+// ---------------------------------------------------------------------------
+describe("resolveDeclaredSkillEdgesForPackage — every role-less runtime skill dependency", () => {
+  const edge = (packageName: string, over: Record<string, unknown> = {}) => ({
+    packageName,
+    edgeType: "runtime",
+    versionConstraint: { kind: "semver-range", range: "*" },
+    requirement: "required",
+    kind: "skill",
+    ...over,
+  });
+
+  const CONSUMER = "@acme/helper-agent";
+
+  async function writeConsumer(deps: unknown[], kind = "agent") {
+    await writeExtension({
+      vendor: "acme",
+      pkgDir: "helper-agent",
+      name: CONSUMER,
+      kind,
+      dependencies: deps,
+      slugs: [],
+    });
+  }
+
+  async function writeProvider(dir: string, slugs: string[], name = `@acme/${dir}`) {
+    await writeExtension({ vendor: "acme", pkgDir: dir, name, kind: "skill", slugs });
+  }
+
+  it("returns every edge in DECLARED order, each resolved to its bundle", async () => {
+    await writeConsumer([edge("@acme/zeta-skill"), edge("@acme/alpha-skill"), edge("@acme/mid-skill")]);
+    await writeProvider("alpha-skill", ["alpha"]);
+    await writeProvider("mid-skill", ["mid"]);
+    await writeProvider("zeta-skill", ["zeta"]);
+    const out = await resolveDeclaredSkillEdgesForPackage(CONSUMER);
+    expect(out).toEqual({
+      ok: true,
+      edges: [
+        {
+          ok: true,
+          packageName: "@acme/zeta-skill",
+          bundles: [
+            {
+              packageName: "@acme/zeta-skill",
+              slug: "zeta",
+              skillId: "@acme/zeta-skill:zeta",
+              sourcePath: expect.stringMatching(/zeta-skill[\\/]skills[\\/]zeta[\\/]SKILL\.md$/),
+            },
+          ],
+        },
+        expect.objectContaining({ ok: true, packageName: "@acme/alpha-skill" }),
+        expect.objectContaining({ ok: true, packageName: "@acme/mid-skill" }),
+      ],
+    });
+  });
+
+  it("resolves a single edge to the same bundle the single-edge reader returns", async () => {
+    await writeConsumer([edge("@acme/alpha-skill")]);
+    await writeProvider("alpha-skill", ["alpha"]);
+    const single = await resolveDeclaredSkillEdgeForPackageWithReason(CONSUMER, "matcher");
+    expect(single.resolution).toBeNull(); // the role-exact reader sees no matcher edge
+    const out = await resolveDeclaredSkillEdgesForPackage(CONSUMER);
+    const byDir = await resolveDeclaredSkillEdgeForExtensionDir("helper-agent");
+    expect(out).toEqual({
+      ok: true,
+      edges: [{ ok: true, packageName: "@acme/alpha-skill", bundles: [byDir] }],
+    });
+  });
+
+  it("skips an edge that carries a role", async () => {
+    await writeConsumer([
+      edge("@acme/alpha-skill", { role: "matcher" }),
+      edge("@acme/mid-skill"),
+      edge("@acme/zeta-skill", { role: "authoring" }),
+    ]);
+    await writeProvider("alpha-skill", ["alpha"]);
+    await writeProvider("mid-skill", ["mid"]);
+    await writeProvider("zeta-skill", ["zeta"]);
+    const out = await resolveDeclaredSkillEdgesForPackage(CONSUMER);
+    expect(out).toEqual({
+      ok: true,
+      edges: [expect.objectContaining({ ok: true, packageName: "@acme/mid-skill" })],
+    });
+  });
+
+  it("skips a non-runtime, an optional and a non-skill edge (what the single reader counts)", async () => {
+    await writeConsumer([
+      edge("@acme/peer-skill", { edgeType: "peer" }),
+      edge("@acme/install-skill", { edgeType: "install-time" }),
+      edge("@acme/optional-skill", { requirement: "optional" }),
+      edge("@acme/not-a-skill", { kind: "connector" }),
+      edge("@acme/kindless-skill", { kind: undefined }),
+      edge("@acme/mid-skill"),
+    ]);
+    for (const dir of ["peer-skill", "install-skill", "optional-skill", "mid-skill"]) {
+      await writeProvider(dir, [dir]);
+    }
+    const out = await resolveDeclaredSkillEdgesForPackage(CONSUMER);
+    expect(out).toEqual({
+      ok: true,
+      edges: [expect.objectContaining({ ok: true, packageName: "@acme/mid-skill" })],
+    });
+  });
+
+  it("a missing provider gives its reason while the others still resolve", async () => {
+    await writeConsumer([edge("@acme/alpha-skill"), edge("@acme/gone-skill"), edge("@acme/mid-skill")]);
+    await writeProvider("alpha-skill", ["alpha"]);
+    await writeProvider("mid-skill", ["mid"]);
+    const out = await resolveDeclaredSkillEdgesForPackage(CONSUMER);
+    expect(out).toEqual({
+      ok: true,
+      edges: [
+        expect.objectContaining({ ok: true, packageName: "@acme/alpha-skill" }),
+        { ok: false, packageName: "@acme/gone-skill", reason: "provider-not-found-or-ambiguous" },
+        expect.objectContaining({ ok: true, packageName: "@acme/mid-skill" }),
+      ],
+    });
+  });
+
+  it("a tombstoned provider, a non-skill package and an ambiguous provider are each a named failure", async () => {
+    await writeConsumer([edge("@acme/dead-skill"), edge("@acme/wrong-kind"), edge("@acme/twin-skill")]);
+    await writeProvider("dead-skill", ["dead"]);
+    await writeExtension({ vendor: "acme", pkgDir: "wrong-kind", name: "@acme/wrong-kind", kind: "connector", slugs: ["x"] });
+    await writeProvider("twin-skill", ["twin"]);
+    await writeExtension({ vendor: "other", pkgDir: "twin-skill", name: "@acme/twin-skill", kind: "skill", slugs: ["twin"] });
+    readEffectiveStatusMock.mockResolvedValue(new Map([["@acme/dead-skill", "archived"]]));
+    const out = await resolveDeclaredSkillEdgesForPackage(CONSUMER);
+    expect(out).toEqual({
+      ok: true,
+      edges: [
+        { ok: false, packageName: "@acme/dead-skill", reason: "provider-not-found-or-ambiguous" },
+        { ok: false, packageName: "@acme/wrong-kind", reason: "provider-not-found-or-ambiguous" },
+        { ok: false, packageName: "@acme/twin-skill", reason: "provider-not-found-or-ambiguous" },
+      ],
+    });
+  });
+
+  it("a provider shipping NO skill is refused with the single reader's token", async () => {
+    await writeConsumer([edge("@acme/empty-skill")]);
+    await writeProvider("empty-skill", []);
+    expect(await resolveDeclaredSkillEdgesForPackage(CONSUMER)).toEqual({
+      ok: true,
+      edges: [
+        { ok: false, packageName: "@acme/empty-skill", reason: "provider-is-not-a-one-bundle-skill-package" },
+      ],
+    });
+  });
+
+  it("a provider with two skills returns BOTH, sorted by slug, where the single reader refuses it", async () => {
+    await writeConsumer([edge("@acme/pair-skill")]);
+    await writeProvider("pair-skill", ["b-second", "a-first"]);
+    const out = await resolveDeclaredSkillEdgesForPackage(CONSUMER);
+    expect(out).toEqual({
+      ok: true,
+      edges: [
+        {
+          ok: true,
+          packageName: "@acme/pair-skill",
+          bundles: [
+            expect.objectContaining({ slug: "a-first", skillId: "@acme/pair-skill:a-first" }),
+            expect.objectContaining({ slug: "b-second", skillId: "@acme/pair-skill:b-second" }),
+          ],
+        },
+      ],
+    });
+    // The single-edge reader is unchanged: it still refuses this provider.
+    expect(await resolveDeclaredSkillEdgeForExtensionDir("helper-agent")).toBeNull();
+  });
+
+  it("a provider declared twice is delivered once, at its first position", async () => {
+    await writeConsumer([edge("@acme/alpha-skill"), edge("@acme/mid-skill"), edge("@acme/alpha-skill")]);
+    await writeProvider("alpha-skill", ["alpha"]);
+    await writeProvider("mid-skill", ["mid"]);
+    const out = await resolveDeclaredSkillEdgesForPackage(CONSUMER);
+    expect(out.ok && out.edges.map((e) => e.packageName)).toEqual(["@acme/alpha-skill", "@acme/mid-skill"]);
+  });
+
+  it("a provider impersonating the reserved chat namespace is refused, the others resolve", async () => {
+    await writeConsumer([edge("@cinatra-ai/chat"), edge("@acme/mid-skill")]);
+    await writeExtension({ vendor: "evil", pkgDir: "impostor", name: "@cinatra-ai/chat", kind: "skill", slugs: ["x"] });
+    await writeProvider("mid-skill", ["mid"]);
+    expect(await resolveDeclaredSkillEdgesForPackage(CONSUMER)).toEqual({
+      ok: true,
+      edges: [
+        { ok: false, packageName: "@cinatra-ai/chat", reason: "provider-reserved-namespace" },
+        expect.objectContaining({ ok: true, packageName: "@acme/mid-skill" }),
+      ],
+    });
+  });
+
+  it("a consumer with no skill edge returns an EMPTY list", async () => {
+    await writeConsumer([edge("@acme/x", { kind: "connector" })]);
+    expect(await resolveDeclaredSkillEdgesForPackage(CONSUMER)).toEqual({ ok: true, edges: [] });
+    await rm(path.join(tmpDir, "extensions"), { recursive: true, force: true });
+    await writeConsumer([]);
+    expect(await resolveDeclaredSkillEdgesForPackage(CONSUMER)).toEqual({ ok: true, edges: [] });
+  });
+
+  it("ignores malformed dependency entries", async () => {
+    await writeConsumer([null, "x", { packageName: "@acme/mid-skill", kind: "skill" }, edge("@acme/alpha-skill")]);
+    await writeProvider("alpha-skill", ["alpha"]);
+    await writeProvider("mid-skill", ["mid"]);
+    const out = await resolveDeclaredSkillEdgesForPackage(CONSUMER);
+    expect(out).toEqual({
+      ok: true,
+      edges: [expect.objectContaining({ ok: true, packageName: "@acme/alpha-skill" })],
+    });
+  });
+
+  it("an unknown or empty consumer gets the single reader's reason", async () => {
+    await writeConsumer([edge("@acme/alpha-skill")]);
+    await writeProvider("alpha-skill", ["alpha"]);
+    const unknown = "@acme/nope-agent";
+    expect(await resolveDeclaredSkillEdgesForPackage(unknown)).toEqual({
+      ok: false,
+      reason: (await resolveDeclaredSkillEdgeForPackageWithReason(unknown, "matcher")).reason,
+    });
+    expect(await resolveDeclaredSkillEdgesForPackage(unknown)).toEqual({
+      ok: false,
+      reason: "consumer-not-found-or-ambiguous",
+    });
+    expect(await resolveDeclaredSkillEdgesForPackage("")).toEqual({
+      ok: false,
+      reason: "consumer-name-missing",
+    });
+  });
+
+  it("a kind:\"skill\" package is not a consumer", async () => {
+    await writeExtension({
+      vendor: "acme",
+      pkgDir: "chain-skill",
+      name: "@acme/chain-skill",
+      kind: "skill",
+      dependencies: [edge("@acme/alpha-skill")],
+      slugs: ["chain"],
+    });
+    await writeProvider("alpha-skill", ["alpha"]);
+    expect(await resolveDeclaredSkillEdgesForPackage("@acme/chain-skill")).toEqual({
+      ok: false,
+      reason: "consumer-kind-is-not-an-edge-consumer",
+    });
+  });
+
+  it("refuses hostile package names exactly as the single reader does (no consumer matched)", async () => {
+    await writeConsumer([edge("@acme/alpha-skill")]);
+    await writeProvider("alpha-skill", ["alpha"]);
+    for (const hostile of [
+      "../../etc/passwd",
+      "@acme/../helper-agent",
+      "@acme/helper-agent/../../x",
+      "..\\..\\x",
+      "@acme/helper-agent\0",
+      "extensions/acme/helper-agent",
+      " @acme/helper-agent",
+    ]) {
+      expect(await resolveDeclaredSkillEdgesForPackage(hostile)).toEqual({
+        ok: false,
+        reason: "consumer-not-found-or-ambiguous",
+      });
+      expect((await resolveDeclaredSkillEdgeForPackageWithReason(hostile, "matcher")).reason).toBe(
+        "consumer-not-found-or-ambiguous",
+      );
+    }
   });
 });
 
