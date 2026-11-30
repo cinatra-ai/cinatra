@@ -2,7 +2,7 @@ import { clsx, type ClassValue } from "clsx";
 import { extendTailwindMerge } from "tailwind-merge";
 
 /**
- * The `@cinatra-ai/design` type-scale utilities that tailwind-merge must know
+ * The design package's type-scale utilities that tailwind-merge must know
  * by their class group. Its default config classifies an unknown `text-*`
  * class as a text COLOR, so a plain `twMerge("text-badge-xs", "text-foreground")`
  * keeps only the color and silently drops the size (cinatra#886, hazard 1).

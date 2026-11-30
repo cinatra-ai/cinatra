@@ -1,4 +1,4 @@
-// The application's `cn` knows the `@cinatra-ai/design` type tokens
+// The application's `cn` knows the design package's type tokens
 // (cinatra#886, step 2).
 //
 // tailwind-merge's default config classifies an unknown `text-*` class as a
@@ -37,6 +37,14 @@ function sdkGroup(source: string, group: string): string[] {
   return [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
 }
 
+/** The app's class-group table, read inside a test: where src/lib/utils.ts
+ *  does not export it yet, the file still loads and the test fails by an
+ *  assertion that names the export. */
+function appGroups(): typeof TYPE_TOKEN_CLASS_GROUPS {
+  expect(TYPE_TOKEN_CLASS_GROUPS, "src/lib/utils.ts exports TYPE_TOKEN_CLASS_GROUPS").toBeDefined();
+  return TYPE_TOKEN_CLASS_GROUPS;
+}
+
 describe("app cn: the type tokens are registered with tailwind-merge", () => {
   it("documents the hazard: the plain twMerge drops a type token next to a color", () => {
     expect(twMerge("text-badge-xs", "text-red-500")).toBe("text-red-500");
@@ -47,50 +55,48 @@ describe("app cn: the type tokens are registered with tailwind-merge", () => {
     expect(cn("text-red-500", "text-badge-xs")).toBe("text-red-500 text-badge-xs");
   });
 
-  it.each(TYPE_TOKEN_CLASS_GROUPS["font-size"])(
-    "%s survives a color and yields to a later font size, in the app and SDK cn alike",
-    (token) => {
+  it("every font-size token survives a color and yields to a later font size, in the app and SDK cn alike", () => {
+    for (const token of appGroups()["font-size"]) {
       for (const merge of [cn, sdkCn]) {
         expect(merge(token, "text-muted-foreground")).toBe(`${token} text-muted-foreground`);
         expect(merge(token, "text-xs")).toBe("text-xs");
         expect(merge("text-xs", token)).toBe(token);
       }
-    },
-  );
+    }
+  });
 
-  it.each(TYPE_TOKEN_CLASS_GROUPS.tracking)(
-    "%s yields to a later tracking and survives everything else, in the app and SDK cn alike",
-    (token) => {
+  it("every tracking token yields to a later tracking and survives everything else, in the app and SDK cn alike", () => {
+    for (const token of appGroups().tracking) {
       for (const merge of [cn, sdkCn]) {
         expect(merge(token, "tracking-tight")).toBe("tracking-tight");
         expect(merge("tracking-tight", token)).toBe(token);
         expect(merge(token, "text-xs uppercase")).toBe(`${token} text-xs uppercase`);
       }
-    },
-  );
+    }
+  });
 });
 
 describe("app cn: the class-group table mirrors the SDK's", () => {
   const sdkSource = readRepoFile(SDK_UTILS_REL);
 
   it("registers exactly the font sizes the SDK registers", () => {
-    expect(TYPE_TOKEN_CLASS_GROUPS["font-size"]).toEqual(sdkGroup(sdkSource, "font-size"));
+    expect(appGroups()["font-size"]).toEqual(sdkGroup(sdkSource, "font-size"));
   });
 
   it("registers exactly the trackings the SDK registers", () => {
-    expect(TYPE_TOKEN_CLASS_GROUPS.tracking).toEqual(sdkGroup(sdkSource, "tracking"));
+    expect(appGroups().tracking).toEqual(sdkGroup(sdkSource, "tracking"));
   });
 
   it("registers no group the SDK does not", () => {
     const sdkGroups = [...sdkSource.matchAll(/^\s{6}("?[a-z-]+"?):\s*\[/gm)].map((m) =>
       m[1].replace(/"/g, ""),
     );
-    expect(Object.keys(TYPE_TOKEN_CLASS_GROUPS).sort()).toEqual(sdkGroups.sort());
+    expect(Object.keys(appGroups()).sort()).toEqual(sdkGroups.sort());
   });
 
   it("every registered token is a utility the design theme declares", () => {
     const theme = readRepoFile(THEME_REL);
-    for (const token of [...TYPE_TOKEN_CLASS_GROUPS["font-size"], ...TYPE_TOKEN_CLASS_GROUPS.tracking]) {
+    for (const token of [...appGroups()["font-size"], ...appGroups().tracking]) {
       expect(theme, `${THEME_REL} declares --${token}`).toMatch(new RegExp(`^\\s*--${token}:`, "m"));
     }
   });
