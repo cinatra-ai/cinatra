@@ -16,10 +16,9 @@
       ]
     },
     "@cinatra-ai/blog-draft-writer-agent": {
-      "count": 3,
+      "count": 2,
       "items": [
         ".npmrc",
-        "cinatra/tools/brand-voice-text.mjs",
         "extension-kind-gate.mjs"
       ]
     },
@@ -31,10 +30,9 @@
       ]
     },
     "@cinatra-ai/blog-image-generator-agent": {
-      "count": 3,
+      "count": 2,
       "items": [
         ".npmrc",
-        "cinatra/tools/brand-voice-text.mjs",
         "extension-kind-gate.mjs"
       ]
     },
@@ -62,15 +60,12 @@
       ]
     },
     "@cinatra-ai/blog-pipeline-agent": {
-      "count": 8,
+      "count": 5,
       "items": [
         ".npmrc",
-        "cinatra/tools/brand-voice-text.mjs",
         "cinatra/tools/stored-ideas.mjs",
         "extension-kind-gate.mjs",
         "renderer-binding-gate.mjs",
-        "src/lib/blog/stored-ideas-gate-runner.ts",
-        "src/lib/blog/stored-ideas-gate.ts",
         "src/renderers/idea-selection.ts"
       ]
     },
@@ -240,22 +235,9 @@
     }
   },
   "toolDeclarations": {
-    "@cinatra-ai/blog-draft-writer-agent": {
-      "count": 1,
-      "items": [
-        "brand_voice_text"
-      ]
-    },
-    "@cinatra-ai/blog-image-generator-agent": {
-      "count": 1,
-      "items": [
-        "brand_voice_text"
-      ]
-    },
     "@cinatra-ai/blog-pipeline-agent": {
-      "count": 2,
+      "count": 1,
       "items": [
-        "brand_voice_text",
         "stored_ideas"
       ]
     },
@@ -287,27 +269,12 @@
     }
   },
   "extensionToolSteps": {
-    "@cinatra-ai/blog-draft-writer-agent :: cinatra/oas.json": {
-      "count": 1,
-      "items": [
-        "read_brand_voice -> brand_voice_text"
-      ]
-    },
-    "@cinatra-ai/blog-image-generator-agent :: cinatra/oas.json": {
-      "count": 1,
-      "items": [
-        "read_brand_voice -> brand_voice_text"
-      ]
-    },
     "@cinatra-ai/blog-pipeline-agent :: cinatra/oas.json": {
-      "count": 7,
+      "count": 4,
       "items": [
-        "blog-draft-writer-agent__read_brand_voice -> brand_voice_text",
-        "blog-image-generator-agent__read_brand_voice -> brand_voice_text",
         "complete_relation -> stored_ideas",
         "gather_linkedin_review -> stored_ideas",
         "prepare_ideas -> stored_ideas",
-        "read_brand_voice -> brand_voice_text",
         "reserve_idea -> stored_ideas"
       ]
     },
@@ -398,25 +365,10 @@
     }
   },
   "nonContentFileLines": {
-    "@cinatra-ai/blog-draft-writer-agent": {
-      "count": 1,
-      "items": [
-        "cinatra/tools/brand-voice-text.mjs: 238"
-      ]
-    },
-    "@cinatra-ai/blog-image-generator-agent": {
-      "count": 1,
-      "items": [
-        "cinatra/tools/brand-voice-text.mjs: 238"
-      ]
-    },
     "@cinatra-ai/blog-pipeline-agent": {
-      "count": 5,
+      "count": 2,
       "items": [
-        "cinatra/tools/brand-voice-text.mjs: 238",
         "cinatra/tools/stored-ideas.mjs: 430",
-        "src/lib/blog/stored-ideas-gate-runner.ts: 268",
-        "src/lib/blog/stored-ideas-gate.ts: 353",
         "src/renderers/idea-selection.ts: 407"
       ]
     },
@@ -458,25 +410,10 @@
   },
   "primitiveCopies": {},
   "nonContentFileDigests": {
-    "@cinatra-ai/blog-draft-writer-agent": {
-      "count": 1,
-      "items": [
-        "cinatra/tools/brand-voice-text.mjs: sha256:4c3c2946166ad3a827b813a07c0458d581bd242138ea07098c139c057e609cc5"
-      ]
-    },
-    "@cinatra-ai/blog-image-generator-agent": {
-      "count": 1,
-      "items": [
-        "cinatra/tools/brand-voice-text.mjs: sha256:4c3c2946166ad3a827b813a07c0458d581bd242138ea07098c139c057e609cc5"
-      ]
-    },
     "@cinatra-ai/blog-pipeline-agent": {
-      "count": 5,
+      "count": 2,
       "items": [
-        "cinatra/tools/brand-voice-text.mjs: sha256:4c3c2946166ad3a827b813a07c0458d581bd242138ea07098c139c057e609cc5",
         "cinatra/tools/stored-ideas.mjs: sha256:0fa816c7c5601aa534b8cb090ae1c93811b6a7cda930c33beeba82c3402bd561",
-        "src/lib/blog/stored-ideas-gate-runner.ts: sha256:6c4adb12b7a6634c20a37261926851f61fc0478aec8d17e718826c957fc545a1",
-        "src/lib/blog/stored-ideas-gate.ts: sha256:4c40d6794d47921b394a57abb01dfeeddb5aecc0304492c0f0df12e9f98ca592",
         "src/renderers/idea-selection.ts: sha256:7e6316730381e4811ce7e186ba39d4b315d47f4b430b8873c0e3e8b15e79812a"
       ]
     },
