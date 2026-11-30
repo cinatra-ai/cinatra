@@ -26,14 +26,16 @@ import {
 // seed the agent_templates row DIRECTLY from cinatra/oas.json +
 // the validated package.json#cinatra block. No materialized `agent.json`
 // formatVersion:2 payload is read, synthesized, or re-parsed on the install path.
-import { buildAgentTemplateInstallSeed } from "./build-agent-template-seed";
+import {
+  agentPackageDependencyColumns,
+  agentPackageUpdatePatch,
+  buildAgentTemplateInstallSeed,
+} from "./build-agent-template-seed";
 import { createLocalAgentTemplateVersion } from "./import-export-actions";
 import {
   updateAgentTemplate,
   readAgentTemplateByPackageName,
   createAgentVersion,
-  type CompiledStep,
-  type ApprovalPolicy,
 } from "./store";
 import { serializeArtifactBindingDeclaration } from "./artifact-binding";
 import type { CompiledAgentOas, SiblingLifecycleReading } from "./oas-compiler";
@@ -436,31 +438,12 @@ async function _installAgentFromPackageImpl(
     // `parseManifestDependencyEdges` with no kind) are NOT projected here — the
     // legacy `agentDependencies` map already carries those, so dual-read gating
     // is preserved for an artifact that only declares the legacy vocabulary.
-    const connectorDependencies: Record<string, { range: string; requirement: "required" | "optional" }> =
-      Object.fromEntries(
-        dependencyEdges
-          .filter((e) => e.kind === "connector")
-          .map((e) => [
-            e.packageName,
-            { range: versionConstraintToRange(e.versionConstraint), requirement: e.requirement },
-          ]),
-      );
-    const agentDependencies: Record<
-      string,
-      string | { range: string; requirement: "required" | "optional" }
-    > = {
-      ...legacyAgentDependencies,
-      ...Object.fromEntries(
-        dependencyEdges
-          .filter((e) => e.kind === "agent")
-          .map((e) => [
-            e.packageName,
-            e.requirement === "optional"
-              ? { range: versionConstraintToRange(e.versionConstraint), requirement: "optional" as const }
-              : versionConstraintToRange(e.versionConstraint),
-          ]),
-      ),
-    };
+    // cinatra#4903: one projection, shared with the boot refresh of a bundled agent.
+    const { connectorDependencies, agentDependencies } = agentPackageDependencyColumns(
+      dependencyEdges,
+      legacyAgentDependencies,
+      versionConstraintToRange,
+    );
 
     // TYPED-PRODUCTION PREFLIGHT (cinatra#1788, epic #1785): the manifest
     // `cinatra.produces` contract is the ONLY path for typed agent output.
@@ -622,76 +605,28 @@ async function _installAgentFromPackageImpl(
         // the WHERE of every statement the update issues, all inside one
         // transaction. The resolution in the inert window above is only a fast
         // path — a row adopted between then and now still refuses HERE.
+        // The field list (agentPackageUpdatePatch, shared with the boot refresh
+        // of a bundled agent, cinatra#4903) mirrors the seed above. Org + owner
+        // tier follow the install target on re-install too, or the audit row
+        // written by installRegistryPackageAtScope and this DB row diverge for
+        // any reader of agent_templates.owner_level / owner_id. org_id rides the
+        // same rule (cinatra#847): re-installing a still-NULL-org row (e.g. a
+        // boot-seeded template a user installs) must stamp it, or the org-scoped
+        // /agents "Installed agents" card keeps excluding it; cinatra#2616 also
+        // RECORDS the claim on an adopted org-less row, so an anchor-only
+        // marketplace update no longer leaves the name unclaimed.
         const updated = await updateAgentTemplate(
           existing.id,
-          {
-            name: seed.name,
-            description: seed.description ?? undefined,
-            sourceNl: seed.sourceNl,
-            compiledPlan: seed.compiledPlan as CompiledStep[] | undefined,
-            inputSchema: seed.inputSchema,
-            outputSchema: seed.outputSchema ?? undefined,
-            approvalPolicy: seed.approvalPolicy as ApprovalPolicy | undefined,
-            type,
-            taskSpec: seed.taskSpec ?? undefined,
-            lgGraphCode,
-            lgGraphId,
-            executionProvider: (executionProvider as "openai" | "anthropic" | "gemini" | "langgraph" | "wayflow" | "default" | null) ?? undefined,
-            // cinatra#2047 D-1: re-project the compiled manifest LIFECYCLE
-            // declaration on every (re)install. Passed EXPLICITLY (never omitted) so
-            // a version that DROPS the block clears the column instead of leaving a
-            // stale repairCapable behind.
-            lifecycleConfig: seed.lifecycleConfig,
-            // cinatra#2498: re-project the OAS compiler's own binding-presence
-            // result on every (re)install, exactly as lifecycleConfig does — a
-            // version that DROPS its last binding must flip the column back to
-            // false, not leave a stale true behind. packageVersion rides the SAME
-            // update (below), not a separate call, so the two land ATOMICALLY:
-            // the run-completion materializer only trusts has_artifact_bindings
-            // when it's read alongside a package_version that still matches the
-            // reading run's own pin (codex round-2 finding) — a window where one
-            // column reflects the new version and the other the old would let a
-            // concurrently-completing run of the OLD version see a package_version
-            // match paired with the NEW version's (wrong) flag.
-            hasArtifactBindings: seed.hasArtifactBindings,
-            // cinatra#3208: the executed declaration re-projects on every
-            // (re)install for the same reason and under the same atomicity
-            // rule — it rides THIS update, alongside packageVersion, never a
-            // separate write, so a concurrently-completing run of the OLD
-            // version can never see a matching package_version paired with the
-            // NEW version's bindings.
-            artifactBindings: seed.artifactBindings,
-            // cinatra#4150: re-projected on every (re)install, so a version
-            // that drops its last declaration clears the list.
-            publishingSteps: seed.publishingSteps,
-            publishRows: seed.publishRows,
-            // cinatra#4903: the row remembers the digest of the flow this
-            // install leaves on it, written in this update's transaction.
-            recordSeededFlowDigest: true,
+          agentPackageUpdatePatch({
+            seed,
             packageVersion: extracted.packageVersion,
-            agentDependencies:
-              Object.keys(agentDependencies).length > 0 ? agentDependencies : undefined,
-            connectorDependencies:
-              Object.keys(connectorDependencies).length > 0 ? connectorDependencies : undefined,
-            hitlScreens: seed.hitlScreens ?? undefined,
+            agentDependencies,
+            connectorDependencies,
             status: input.status ?? (existing.status as "draft" | "published" | "active"),
-            // Org + owner tier must follow the install target on re-install too.
-            // Otherwise the audit row written by installRegistryPackageAtScope says
-            // targetScope: { level: "team", id: "team-X" } while this DB row keeps
-            // the prior owner_level / owner_id, producing an auth-vs-state divergence
-            // for any downstream reader (e.g. enforceResourceAccess) that consults
-            // agent_templates.owner_level / owner_id.
-            // org_id rides the same rule (cinatra#847): the freshSeed persists it,
-            // so re-installing a still-NULL-org row (e.g. a boot-seeded template a
-            // user installs) must stamp org_id here or the org-scoped /agents
-            // "Installed agents" card keeps excluding it. undefined leaves the
-            // column unchanged. cinatra#2616 additionally RECORDS the claim on an
-            // adopted org-less row, so an anchor-only marketplace update no longer
-            // leaves the name unclaimed for the next organization to take.
             orgId: effectiveOrgId,
             ownerLevel: input.ownerLevel,
             ownerId: input.ownerId,
-          },
+          }),
           claim,
         );
         // A null result is a REFUSAL, not a shrug: the row moved or was removed

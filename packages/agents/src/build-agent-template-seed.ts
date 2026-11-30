@@ -11,6 +11,7 @@ import {
 import { serializeArtifactBindingDeclaration } from "./artifact-binding";
 import type { AgentPackageManifest } from "./verdaccio/package-contract";
 import { agentPackageLgGraphIdSchema } from "./verdaccio/package-contract";
+import type { ApprovalPolicy, CompiledStep, CreateAgentTemplateInput } from "./store";
 
 // ---------------------------------------------------------------------------
 // build-agent-template-seed
@@ -337,5 +338,121 @@ export async function buildAgentTemplateInstallSeed(input: {
     publishRows: compiled.publishRows,
     snapshot,
     contentHash,
+  };
+}
+
+/** One dependency edge as `parseManifestDependencyEdges` returns it (the fields the projection reads). */
+type ProjectedDependencyEdge = {
+  kind?: string;
+  packageName: string;
+  requirement: "required" | "optional";
+  versionConstraint: unknown;
+};
+
+type DependencyRange = string | { range: string; requirement: "required" | "optional" };
+
+/**
+ * RUNTIME-GATE PROJECTION (cinatra#1056, #1058) of the canonical
+ * `cinatra.dependencies` edges onto the two template columns, shared by the
+ * package install and the boot refresh of a bundled agent (cinatra#4903):
+ * `kind: "connector"` edges become connector_dependencies, each with its
+ * requirement; `kind: "agent"` edges merge into agent_dependencies over the
+ * legacy map (a REQUIRED edge as a bare range string, an OPTIONAL edge as
+ * `{ range, requirement: "optional" }`). Kind-less edges are not projected:
+ * the legacy map already carries them.
+ */
+export function agentPackageDependencyColumns<TEdge extends ProjectedDependencyEdge>(
+  edges: readonly TEdge[],
+  legacyAgentDependencies: Record<string, string>,
+  versionConstraintToRange: (versionConstraint: TEdge["versionConstraint"]) => string,
+): {
+  agentDependencies: Record<string, DependencyRange>;
+  connectorDependencies: Record<string, { range: string; requirement: "required" | "optional" }>;
+} {
+  return {
+    connectorDependencies: Object.fromEntries(
+      edges
+        .filter((e) => e.kind === "connector")
+        .map((e) => [e.packageName, { range: versionConstraintToRange(e.versionConstraint), requirement: e.requirement }]),
+    ),
+    agentDependencies: {
+      ...legacyAgentDependencies,
+      ...Object.fromEntries(
+        edges
+          .filter((e) => e.kind === "agent")
+          .map((e) => [
+            e.packageName,
+            e.requirement === "optional"
+              ? { range: versionConstraintToRange(e.versionConstraint), requirement: "optional" as const }
+              : versionConstraintToRange(e.versionConstraint),
+          ]),
+      ),
+    },
+  };
+}
+
+/**
+ * THE PATCH the package install's UPDATE branch writes onto an existing
+ * template row (install-from-package.ts), shared with the boot refresh of a
+ * bundled agent (cinatra#4903) so both overwrite exactly the same columns.
+ *
+ * Overwritten from the package: name, sourceNl, compiledPlan, inputSchema,
+ * approvalPolicy, type, lgGraphCode, lgGraphId, lifecycleConfig,
+ * hasArtifactBindings, artifactBindings, publishingSteps, publishRows,
+ * hitlScreens, packageVersion and the seeded flow digest. Overwritten only
+ * when the package declares a value (otherwise left as stored): description,
+ * outputSchema, taskSpec, executionProvider, agentDependencies,
+ * connectorDependencies. status, orgId, ownerLevel and ownerId are the
+ * caller's (undefined leaves the column). Never written here: triggerMode,
+ * gatedSteps, agentAuthPolicy, ioSpec, hitlRequired, origin, creatorId.
+ *
+ * lifecycleConfig, hasArtifactBindings, artifactBindings and publishingSteps
+ * are passed explicitly (never omitted), so a version that drops a declaration
+ * clears the column (cinatra#2047, #2498, #3208, #4150). The binding columns
+ * ride the same write as packageVersion, so a run of the old version never
+ * reads a matching package_version paired with the new version's bindings.
+ */
+export function agentPackageUpdatePatch(input: {
+  seed: AgentTemplateInstallSeed;
+  packageVersion: string;
+  agentDependencies: Record<string, DependencyRange>;
+  connectorDependencies: Record<string, { range: string; requirement: "required" | "optional" }>;
+  status: "draft" | "published" | "active";
+  orgId: string | undefined;
+  ownerLevel: CreateAgentTemplateInput["ownerLevel"];
+  ownerId: string | undefined;
+}): Partial<CreateAgentTemplateInput> {
+  const { seed } = input;
+  return {
+    name: seed.name,
+    description: seed.description ?? undefined,
+    sourceNl: seed.sourceNl,
+    compiledPlan: seed.compiledPlan as CompiledStep[] | undefined,
+    inputSchema: seed.inputSchema,
+    outputSchema: seed.outputSchema ?? undefined,
+    approvalPolicy: seed.approvalPolicy as ApprovalPolicy | undefined,
+    type: seed.type,
+    taskSpec: seed.taskSpec ?? undefined,
+    lgGraphCode: seed.lgGraphCode,
+    lgGraphId: seed.lgGraphId,
+    executionProvider: seed.executionProvider ?? undefined,
+    lifecycleConfig: seed.lifecycleConfig,
+    hasArtifactBindings: seed.hasArtifactBindings,
+    artifactBindings: seed.artifactBindings,
+    publishingSteps: seed.publishingSteps,
+    publishRows: seed.publishRows,
+    // cinatra#4903: the row remembers the digest of the flow this write leaves on it, in the same transaction.
+    recordSeededFlowDigest: true,
+    packageVersion: input.packageVersion,
+    agentDependencies:
+      Object.keys(input.agentDependencies).length > 0 ? input.agentDependencies : undefined,
+    connectorDependencies:
+      Object.keys(input.connectorDependencies).length > 0 ? input.connectorDependencies : undefined,
+    hitlScreens: seed.hitlScreens ?? undefined,
+    status: input.status,
+    // Org + owner tier follow the install target on a reinstall (cinatra#847, #2616); undefined leaves them.
+    orgId: input.orgId,
+    ownerLevel: input.ownerLevel,
+    ownerId: input.ownerId,
   };
 }

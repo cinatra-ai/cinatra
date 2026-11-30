@@ -45,6 +45,11 @@ vi.mock("../store", () => ({
   updateAgentTemplate: (id: string, patch: Record<string, unknown>, claim?: unknown) =>
     updateAgentTemplate(id, patch, claim),
 }));
+// cinatra#4903: the existing-row refresh reads the raw row; here it finds none, so these cases stay on the kept-row
+// road they pin (the refresh itself is pinned in seeded-flow-refresh-at-boot-4903.test.ts).
+vi.mock("../db", () => ({
+  db: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }) },
+}));
 vi.mock("../import-export-actions", () => ({
   createLocalAgentTemplateVersion: (input: { seed: Record<string, unknown> }) =>
     createLocalAgentTemplateVersion(input),

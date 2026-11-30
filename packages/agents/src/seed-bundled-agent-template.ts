@@ -33,17 +33,24 @@
 // tenant already owns is ADOPTED and never overwritten, and two concurrent boots
 // race to exactly one insert.
 //
-// IDEMPOTENT: a package that already has a row is left completely alone (no
-// re-compile, no write) — this seeds what is missing, it does not reconcile what
-// is there. One exception (cinatra#4264 A1b): a row that stores a
-// `regenerate` list has it checked against the image's CURRENT flow. A list
-// that flow no longer honours is QUARANTINED: removed from the stored column
-// (every other lifecycle key kept), under the row's own claim, and the boot
-// reports the package. Nothing from the image is written onto the row.
+// AN EXISTING ROW (cinatra#4903, owner decision "1356 A"). The row is
+// REFRESHED to the image's flow only when the flow it stores is still the one
+// the seed or an install wrote (its `seeded_flow_digest` matches the stored
+// flow) and the image's flow or version differs; see `refreshUntouchedFlow`.
+// An edited flow, a tenant or locally created row, a newer stored version and
+// a row whose origin cannot be judged are kept, each with one log line.
+// Otherwise nothing is written. One more check (cinatra#4264 A1b): a kept row
+// that stores a `regenerate` list has it checked against the image's CURRENT
+// flow. A list that flow no longer honours is QUARANTINED: removed from the
+// stored column (every other lifecycle key kept), under the row's own claim,
+// and the boot reports the package.
 
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { eq } from "drizzle-orm";
+import semver from "semver";
 import { parsePackageId } from "@cinatra-ai/registries";
 
 import {
@@ -52,16 +59,44 @@ import {
   claimOfAuthorizedTemplate,
 } from "./agent-template-identity";
 import { assertStoredRegenerateHonoured } from "./retained-regenerate";
-import { buildAgentTemplateInstallSeed } from "./build-agent-template-seed";
+import {
+  agentPackageDependencyColumns,
+  agentPackageUpdatePatch,
+  buildAgentTemplateInstallSeed,
+  type AgentTemplateInstallSeed,
+} from "./build-agent-template-seed";
 import { createLocalAgentTemplateVersion } from "./import-export-actions";
-import { readAgentTemplateByPackageName, updateAgentTemplate } from "./store";
+import {
+  _runAgentTemplateUpdate,
+  createAgentVersion,
+  readAgentTemplateByPackageName,
+  updateAgentTemplate,
+  type AgentTemplateRecord,
+  type CreateAgentTemplateInput,
+} from "./store";
+import { digestOfStoredFlow, flowColumnsOfPatch } from "./store-template-versions";
+import { db } from "./db";
+import { agentTemplates } from "./schema";
 import { normalizeLifecycle, serializeLifecycleConfig } from "@/lib/lifecycle/lifecycle-policy";
-import { parseAgentPackageManifestForInstall } from "./verdaccio/package-contract";
+import { shadowUpsertObject } from "@/lib/objects-dual-write";
+import { AGENT_TEMPLATE_TYPE_ID } from "./agent-builder-ids";
+import {
+  parseAgentPackageManifestForInstall,
+  type AgentPackageManifest,
+} from "./verdaccio/package-contract";
 
 /** What the seeder did for one package. Never a throw for "nothing to do". */
 export type BundledAgentTemplateSeedOutcome =
-  /** A row for this package name already existed — untouched. */
+  /** A row for this package name already existed and was kept as stored (each reason is logged). */
   | { readonly outcome: "exists" }
+  /** An untouched existing row took the image's newer flow (cinatra#4903). */
+  | {
+      readonly outcome: "refreshed";
+      readonly templateId: string;
+      readonly versionId: string;
+      readonly fromVersion: string | null;
+      readonly toVersion: string;
+    }
   /** The image ships no compilable package tree for this name under the seed. */
   | { readonly outcome: "absent"; readonly reason: string }
   /** A row was created from the image's own OAS bytes. */
@@ -131,6 +166,245 @@ async function readJsonIfPresent(path: string): Promise<unknown | null> {
 }
 
 /**
+ * The image's package tree for one name, through the SAME checks an install
+ * runs before any write: the manifest contract parse, then the install seed
+ * derivation (the OAS compile and the install-findings scan with its
+ * placeholder and model-step refusals). A refusal THROWS; a name the seed does
+ * not carry returns `absent`.
+ */
+async function readBundledPackage(input: {
+  packageName: string;
+  packageVersion: string;
+  seedDir: string;
+}): Promise<
+  | { absent: string }
+  | { rawManifest: unknown; manifest: AgentPackageManifest; seed: AgentTemplateInstallSeed }
+> {
+  const packageDir = bundledAgentPackageDir(input.seedDir, input.packageName);
+  if (packageDir === null) return { absent: `"${input.packageName}" is not a scoped package name` };
+  const rawManifest = await readJsonIfPresent(join(packageDir, "package.json"));
+  if (rawManifest === null) return { absent: `no package.json under ${packageDir}` };
+  // Fail-closed metadata contract, the SAME parse the install path runs first:
+  // a missing/invalid `cinatra` block throws a structured contract violation
+  // naming the package and the exact fields.
+  const manifest = parseAgentPackageManifestForInstall(rawManifest, input.packageName);
+  // The install path's own derivation, over the image's own OAS bytes. A
+  // package with no compilable `cinatra/oas.json` throws here — BEFORE any DB
+  // write — exactly as it does at install.
+  const seed = await buildAgentTemplateInstallSeed({
+    extractedTempDir: packageDir,
+    packageName: input.packageName,
+    packageVersion: input.packageVersion,
+    manifest,
+  });
+  return { rawManifest, manifest, seed };
+}
+
+type TemplateRow = typeof agentTemplates.$inferSelect;
+
+/**
+ * cinatra#4903: only a row the platform install road itself wrote for this
+ * package is ever refreshed. A digest is no proof of origin (the shared
+ * creation path sets it for every caller), so the row must also carry no
+ * owner (no organization, owner tier, owner id or creator: never a tenant's
+ * or a person's row), no publish or import origin (never a locally authored
+ * row published under this name), and a package version (every install
+ * writes one; a locally created row has none).
+ */
+function isPlatformInstallRow(row: TemplateRow): boolean {
+  return (
+    row.orgId === null &&
+    row.ownerLevel === null &&
+    row.ownerId === null &&
+    row.creatorId === null &&
+    (row.origin ?? null) === null &&
+    typeof row.packageVersion === "string" &&
+    row.packageVersion.length > 0
+  );
+}
+
+/** The digest of the flow a row stores, or null when a flow column cannot be read. */
+function storedFlowDigestOrNull(row: TemplateRow): string | null {
+  try {
+    return digestOfStoredFlow(row);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Apply `patch` (and the version row, when given) to the template row in ONE
+ * transaction, under the global extension-lifecycle lock the install takes,
+ * only when the row — read again in that transaction under a row lock
+ * (SELECT ... FOR UPDATE) — still passes `stillAsRead`. Two instances that
+ * boot at once both reach here; the second waits on the row lock, then sees
+ * the row the first one wrote, fails `stillAsRead` and writes nothing. The
+ * update runs through the store's own update core under the instance
+ * operator's claim, as the install's update branch does.
+ */
+async function writeUnderRowLock(
+  templateId: string,
+  patch: Partial<CreateAgentTemplateInput>,
+  version: { id: string; contentHash: string; snapshot: Record<string, unknown> } | null,
+  stillAsRead: (row: TemplateRow) => boolean,
+): Promise<AgentTemplateRecord | null> {
+  const { withGlobalExtensionLifecycleLock } = await import("./materialize-agent-package");
+  const record = await withGlobalExtensionLifecycleLock(() =>
+    db.transaction(async (tx) => {
+      const [locked] = await tx.select().from(agentTemplates).where(eq(agentTemplates.id, templateId)).for("update");
+      if (!locked || !stillAsRead(locked)) return null;
+      const updated = await _runAgentTemplateUpdate(tx, templateId, patch, PLATFORM_IDENTITY_CLAIM);
+      if (!updated) return null;
+      if (version) await createAgentVersion({ ...version, templateId }, tx);
+      return updated;
+    }),
+  );
+  if (record) {
+    // As the store's update does: the objects mirror follows only a committed write.
+    shadowUpsertObject({
+      id: record.id,
+      type: AGENT_TEMPLATE_TYPE_ID,
+      data: { ...record, createdAt: record.createdAt.toISOString(), updatedAt: record.updatedAt.toISOString() },
+      orgId: record.orgId ?? null,
+      createdBy: record.creatorId ?? null,
+    });
+  }
+  return record;
+}
+
+/**
+ * cinatra#4903 (owner decision "1356 A"): bring an existing row to the
+ * image's flow when, and only when, the flow it stores is untouched.
+ *
+ * - Not this package's platform install row (`isPlatformInstallRow`): kept.
+ * - Stored version newer than the image's (both valid semver): kept, as the
+ *   development boot (`ensure-agent-package.ts`) holds a downgrade back.
+ * - Digest present and different from the stored flow: edited here, kept.
+ * - Digest NULL (written before the column existed): untouched only when the
+ *   stored flow equals the flow of the package version it was installed with.
+ *   Only the image's own version is available at boot, so this is judged only
+ *   when the stored version IS the image's version: a match writes the digest
+ *   (nothing else differs), a mismatch keeps the row. A row stored at another
+ *   version cannot be judged and is kept.
+ * - Digest present and equal (untouched): when the image's flow or version
+ *   differs, the row takes the image's flow through the install's update patch
+ *   and a new agent_versions row, with the new digest, in one transaction;
+ *   when nothing differs nothing is written. A newer flow the install checks
+ *   refuse is not taken.
+ */
+async function refreshUntouchedFlow(input: {
+  packageName: string;
+  packageVersion: string;
+  seedDir: string;
+}): Promise<{ templateId: string; versionId: string; fromVersion: string | null } | null> {
+  const [raw] = await db.select().from(agentTemplates).where(eq(agentTemplates.packageName, input.packageName)).limit(1);
+  if (!raw) return null;
+  const subject = `[seed-bundled-agent-template] ${input.packageName}`;
+  if (!isPlatformInstallRow(raw)) {
+    console.info(`${subject}: the flow is not refreshed: the row is not this package's platform install row.`);
+    return null;
+  }
+  const storedVersion = raw.packageVersion;
+  if (
+    storedVersion !== null &&
+    semver.valid(storedVersion) !== null &&
+    semver.valid(input.packageVersion) !== null &&
+    semver.gt(storedVersion, input.packageVersion)
+  ) {
+    console.warn(
+      `${subject}: the flow is not refreshed: the stored v${storedVersion} is newer than the image's ` +
+        `v${input.packageVersion} (a downgrade is held back).`,
+    );
+    return null;
+  }
+  const storedDigest = storedFlowDigestOrNull(raw);
+  const recorded = raw.seededFlowDigest ?? null;
+  if (storedDigest === null) {
+    console.warn(`${subject}: the flow is not refreshed: the stored flow cannot be read, so it could not be judged.`);
+    return null;
+  }
+  if (recorded !== null && recorded !== storedDigest) {
+    console.info(`${subject}: the flow is not refreshed: it was edited on this installation.`);
+    return null;
+  }
+  if (recorded === null && storedVersion !== input.packageVersion) {
+    console.warn(
+      `${subject}: the flow is not refreshed: the row has no seeded flow digest and its flow (v${storedVersion}) ` +
+        "could not be judged against the version it was installed with; a reinstall records it.",
+    );
+    return null;
+  }
+
+  let image: Awaited<ReturnType<typeof readBundledPackage>>;
+  let dependencyColumns: ReturnType<typeof agentPackageDependencyColumns>;
+  try {
+    image = await readBundledPackage(input);
+    if ("absent" in image) return null;
+    // The install's dependency projection over the same manifest (dynamic: a static cycle otherwise).
+    const { parseManifestDependencyEdges, versionConstraintToRange } = await import(
+      "@cinatra-ai/extensions/manifest-dependencies"
+    );
+    dependencyColumns = agentPackageDependencyColumns(
+      parseManifestDependencyEdges(image.rawManifest, { packageName: input.packageName }).edges,
+      (image.manifest.cinatra as { agentDependencies?: Record<string, string> }).agentDependencies ?? {},
+      versionConstraintToRange,
+    );
+  } catch (err) {
+    console.warn(
+      `${subject}: the flow is not refreshed: the image's v${input.packageVersion} was refused by the install ` +
+        `checks, the stored flow stays: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return null;
+  }
+
+  const patch = agentPackageUpdatePatch({
+    seed: image.seed,
+    packageVersion: input.packageVersion,
+    ...dependencyColumns,
+    status: raw.status as "draft" | "published" | "active",
+    // The instance operator's install: no organization or owner to record, as a platform install passes none.
+    orgId: undefined,
+    ownerLevel: undefined,
+    ownerId: undefined,
+  });
+  // The flow the update would leave on the row (columns the patch leaves unchanged included).
+  const nextDigest = digestOfStoredFlow({ ...raw, ...flowColumnsOfPatch(patch) });
+  const stillAsRead = (row: TemplateRow) =>
+    isPlatformInstallRow(row) &&
+    (row.seededFlowDigest ?? null) === recorded &&
+    row.packageVersion === storedVersion &&
+    storedFlowDigestOrNull(row) === storedDigest;
+
+  if (recorded === null) {
+    if (nextDigest !== storedDigest) {
+      console.info(
+        `${subject}: the flow is not refreshed: it differs from the flow of v${storedVersion}, the version it was ` +
+          "installed with, so it counts as edited.",
+      );
+      return null;
+    }
+    // Untouched and nothing differs: record the digest only.
+    await writeUnderRowLock(raw.id, { recordSeededFlowDigest: true }, null, stillAsRead);
+    return null;
+  }
+  if (nextDigest === storedDigest && storedVersion === input.packageVersion) return null;
+
+  const versionId = randomUUID();
+  const written = await writeUnderRowLock(
+    raw.id,
+    patch,
+    { id: versionId, contentHash: image.seed.contentHash, snapshot: image.seed.snapshot },
+    stillAsRead,
+  );
+  if (!written) {
+    console.info(`${subject}: the flow is not refreshed: the row changed during this boot.`);
+    return null;
+  }
+  console.info(`${subject}: the untouched flow was refreshed from v${storedVersion} to v${input.packageVersion}.`);
+  return { templateId: raw.id, versionId, fromVersion: storedVersion };
+}
+
+/**
  * Ensure the agent_templates row the chat's run resolver reads exists for one
  * image-shipped agent package.
  *
@@ -146,9 +420,13 @@ export async function ensureBundledAgentTemplateRecord(input: {
 }): Promise<BundledAgentTemplateSeedOutcome> {
   const existing = await readAgentTemplateByPackageName(input.packageName);
   if (existing) {
+    // cinatra#4903: an untouched platform row takes the image's newer flow
+    // (its lifecycle declaration included, from the same package).
+    const refreshed = await refreshUntouchedFlow(input);
+    if (refreshed) return { outcome: "refreshed", ...refreshed, toVersion: input.packageVersion };
     // cinatra#4264 A1b (reviews 1 and 2): image v2 may reconcile new runtime
     // bytes without a step the row's stored list (written from image v1)
-    // names. The row is never re-seeded from the image (a tenant row is never
+    // names. A kept row is not re-seeded from the image (a tenant row is never
     // overwritten by this seeder), but a stale list is ENFORCED, not only
     // logged: it is removed from the stored column (quarantined), so no
     // regenerate path reads a list the mounted flow cannot honour, and the
@@ -175,29 +453,9 @@ export async function ensureBundledAgentTemplateRecord(input: {
     return { outcome: "exists" };
   }
 
-  const packageDir = bundledAgentPackageDir(input.seedDir, input.packageName);
-  if (packageDir === null) {
-    return { outcome: "absent", reason: `"${input.packageName}" is not a scoped package name` };
-  }
-  const rawManifest = await readJsonIfPresent(join(packageDir, "package.json"));
-  if (rawManifest === null) {
-    return { outcome: "absent", reason: `no package.json under ${packageDir}` };
-  }
-
-  // Fail-closed metadata contract, the SAME parse the install path runs first:
-  // a missing/invalid `cinatra` block throws a structured contract violation
-  // naming the package and the exact fields.
-  const manifest = parseAgentPackageManifestForInstall(rawManifest, input.packageName);
-
-  // The install path's own derivation, over the image's own OAS bytes. A
-  // package with no compilable `cinatra/oas.json` throws here — BEFORE any DB
-  // write — exactly as it does at install.
-  const seed = await buildAgentTemplateInstallSeed({
-    extractedTempDir: packageDir,
-    packageName: input.packageName,
-    packageVersion: input.packageVersion,
-    manifest,
-  });
+  const image = await readBundledPackage(input);
+  if ("absent" in image) return { outcome: "absent", reason: image.absent };
+  const { seed } = image;
 
   const claimed = await claimAgentTemplateIdentity(
     { packageName: input.packageName, claim: PLATFORM_IDENTITY_CLAIM },

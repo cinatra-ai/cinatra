@@ -307,10 +307,11 @@ function propertyCounts(key: string, files: string[]): Record<string, number> {
 
 /** Template WRITERS: each `hasArtifactBindings:` here is a write of a template row or seed. */
 const TEMPLATE_WRITERS: Record<string, number> = {
-  "packages/agents/src/build-agent-template-seed.ts": 1,
+  // cinatra#4903: the seed, and the install's update patch (shared with the boot refresh).
+  "packages/agents/src/build-agent-template-seed.ts": 2,
   "packages/agents/src/import-agent-core.ts": 2,
   "packages/agents/src/import-export-actions.ts": 1,
-  "packages/agents/src/install-from-package.ts": 3,
+  "packages/agents/src/install-from-package.ts": 2,
   "packages/agents/src/seed-bundled-agent-template.ts": 1,
   "packages/agents/src/store-template-versions.ts": 2,
 };

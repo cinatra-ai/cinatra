@@ -487,6 +487,26 @@ export function digestOfStoredFlow(
   });
 }
 
+// cinatra#4903: the flow columns (those digestOfStoredFlow reads) a template
+// update patch writes, serialized as the stored row holds them; a column the
+// patch leaves undefined is absent (unchanged). The store's update writes these
+// values, and the boot refresh of a bundled agent reads the flow a patch leaves
+// on a row from the same function, so the two cannot drift apart.
+export function flowColumnsOfPatch(patch: Partial<CreateAgentTemplateInput>) {
+  const columns: Partial<Pick<typeof agentTemplates.$inferSelect, "sourceNl" | "compiledPlan" | "inputSchema" | "outputSchema" | "approvalPolicy" | "type" | "taskSpec" | "lgGraphCode" | "lgGraphId">> = {};
+  if (patch.sourceNl !== undefined) columns.sourceNl = patch.sourceNl;
+  if (patch.compiledPlan !== undefined) columns.compiledPlan = JSON.stringify(patch.compiledPlan);
+  if (patch.inputSchema !== undefined) columns.inputSchema = JSON.stringify(patch.inputSchema);
+  if (patch.outputSchema !== undefined) columns.outputSchema = patch.outputSchema ? JSON.stringify(patch.outputSchema) : null;
+  if (patch.approvalPolicy !== undefined) columns.approvalPolicy = JSON.stringify(patch.approvalPolicy);
+  if (patch.type !== undefined) columns.type = patch.type;
+  if (patch.taskSpec !== undefined) columns.taskSpec = patch.taskSpec ?? null;
+  // lgGraphCode / lgGraphId: `null` clears, omit leaves unchanged.
+  if (patch.lgGraphCode !== undefined) columns.lgGraphCode = patch.lgGraphCode ?? null;
+  if (patch.lgGraphId !== undefined) columns.lgGraphId = patch.lgGraphId ?? null;
+  return columns;
+}
+
 export function serializeTemplate(input: CreateAgentTemplateInput) {
   // derive packageName when callers omit it. The DB column
   // is NOT NULL, so a literal null would crash on

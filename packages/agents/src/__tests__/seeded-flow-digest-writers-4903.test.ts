@@ -75,8 +75,27 @@ const memory = vi.hoisted(() => {
       }),
     }),
   });
+  // cinatra#4903 step 2: the boot reads the raw row by package name before it decides on a refresh.
+  const rowsNamedIn = (condition: unknown) => {
+    const strings = new Set<unknown>();
+    const seen = new Set<unknown>();
+    const stack: unknown[] = [condition];
+    while (stack.length > 0) {
+      const value = stack.pop();
+      if (typeof value === "string") strings.add(value);
+      if (!value || typeof value !== "object" || seen.has(value)) continue;
+      seen.add(value);
+      for (const child of Object.values(value as Record<string, unknown>)) stack.push(child);
+    }
+    return [...table.values()].filter((row) => strings.has(row.packageName));
+  };
   const db = {
     ...executor("db"),
+    select: () => ({
+      from: () => ({
+        where: (condition: unknown) => ({ limit: async (n: number) => rowsNamedIn(condition).slice(0, n).map((r) => ({ ...r })) }),
+      }),
+    }),
     transaction: async (fn: (tx: ReturnType<typeof executor>) => Promise<unknown>) => {
       transactions += 1;
       return fn(executor(`transaction ${transactions}`));

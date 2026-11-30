@@ -466,7 +466,7 @@ export type CreateAgentRunInput = {
 // agent_templates row work rather than given a module of its own, which would
 // add a node to every locked route graph. Re-exported here (grouped with the
 // other seam re-exports above) so every ./store importer stays unchanged.
-import { serializeTemplate, deserializeTemplate, digestOfStoredFlow } from "./store-template-versions";
+import { serializeTemplate, deserializeTemplate, digestOfStoredFlow, flowColumnsOfPatch } from "./store-template-versions";
 export { deserializeTemplate };
 // ---------------------------------------------------------------------------
 // CRUD — agent_templates
@@ -851,20 +851,11 @@ export async function _runAgentTemplateUpdate(
 
   if (patch.name !== undefined) updates.name = patch.name;
   if (patch.description !== undefined) updates.description = patch.description ?? null;
-  if (patch.sourceNl !== undefined) updates.sourceNl = patch.sourceNl;
-  if (patch.compiledPlan !== undefined) updates.compiledPlan = JSON.stringify(patch.compiledPlan);
-  if (patch.inputSchema !== undefined) updates.inputSchema = JSON.stringify(patch.inputSchema);
-  if (patch.outputSchema !== undefined)
-    updates.outputSchema = patch.outputSchema ? JSON.stringify(patch.outputSchema) : null;
-  if (patch.approvalPolicy !== undefined) updates.approvalPolicy = JSON.stringify(patch.approvalPolicy);
+  // The flow columns (sourceNl, compiledPlan, schemas, approvalPolicy, type, taskSpec, lgGraph*), cinatra#4903.
+  Object.assign(updates, flowColumnsOfPatch(patch));
   if (patch.status !== undefined) updates.status = patch.status;
   if (patch.orgId !== undefined) updates.orgId = patch.orgId ?? null;
   if (patch.creatorId !== undefined) updates.creatorId = patch.creatorId ?? null;
-  if (patch.type !== undefined) updates.type = patch.type;
-  if (patch.taskSpec !== undefined) updates.taskSpec = patch.taskSpec ?? null;
-  // lgGraphCode / lgGraphId patchable. Use `null` to clear; omit to leave unchanged.
-  if (patch.lgGraphCode !== undefined) updates.lgGraphCode = patch.lgGraphCode ?? null;
-  if (patch.lgGraphId !== undefined) updates.lgGraphId = patch.lgGraphId ?? null;
   // These two fields were originally create-only.
   // Without these branches, updateAgentTemplate silently dropped patches, so
   // administrators could not flip an existing template to execution_provider='langgraph'.
@@ -1457,16 +1448,18 @@ export async function updateAgentTemplatePackageVersion(
 
 export async function createAgentVersion(
   input: CreateAgentVersionInput,
+  // cinatra#4903: a caller's transaction, so the version row commits with the template write it records.
+  exec: AgentTemplateWriteExecutor = db,
 ): Promise<AgentVersionRecord> {
   // Auto-compute version number as max(existing)+1 for this templateId
-  const [maxResult] = await db
+  const [maxResult] = await exec
     .select({ maxVersion: max(agentVersions.versionNumber) })
     .from(agentVersions)
     .where(eq(agentVersions.templateId, input.templateId));
 
   const nextVersion = (maxResult?.maxVersion ?? 0) + 1;
 
-  const [row] = await db
+  const [row] = await exec
     .insert(agentVersions)
     .values({
       id: input.id,
