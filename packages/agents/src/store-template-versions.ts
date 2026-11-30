@@ -21,7 +21,7 @@ import type { ExtensionOrigin, ConnectorDependencyMap, AgentDependencyMap } from
 import type { GatedStep } from "./trigger-infer-side-effects";
 import { derivePackageName } from "./agent-template-identity";
 import { parseAuthPolicySafe } from "./agent-run-serde";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import semver from "semver";
 import { db } from "./db";
 import { agentTemplates, agentTemplateVersions } from "./schema";
@@ -451,6 +451,42 @@ function describeMinorChange(
 // deserializeTemplate, so every existing ./store importer is unchanged.
 
 
+// cinatra#4903: the digest of a flow. Canonical, so the same flow always gives
+// the same digest: a JSON text is parsed first, object keys are sorted, array
+// order is kept, and the canonical text is hashed (sha256, hex). Reformatting
+// or reordering keys does not change it; any changed value or array order does.
+export function digestOfFlow(flow: unknown): string {
+  const canonical = (value: unknown): string => {
+    if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+    if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).filter((key) => record[key] !== undefined).sort();
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonical(record[key])}`).join(",")}}`;
+  };
+  return createHash("sha256").update(canonical(typeof flow === "string" ? JSON.parse(flow) : flow)).digest("hex");
+}
+
+// cinatra#4903: the digest of the flow an agent_templates row stores, read from
+// the row's own column values (the JSON-as-text columns parsed). The seed and the
+// package install write it to `seeded_flow_digest` in the same write as these
+// columns; an edit on the instance (agent_update, a recompile) changes the
+// columns and leaves the digest, so the two no longer match.
+export function digestOfStoredFlow(
+  row: Pick<typeof agentTemplates.$inferSelect, "sourceNl" | "compiledPlan" | "inputSchema" | "outputSchema" | "approvalPolicy" | "type" | "taskSpec" | "lgGraphCode" | "lgGraphId">,
+): string {
+  return digestOfFlow({
+    sourceNl: row.sourceNl,
+    compiledPlan: JSON.parse(row.compiledPlan),
+    inputSchema: JSON.parse(row.inputSchema),
+    outputSchema: row.outputSchema === null ? null : JSON.parse(row.outputSchema),
+    approvalPolicy: JSON.parse(row.approvalPolicy),
+    type: row.type,
+    taskSpec: row.taskSpec ?? null,
+    lgGraphCode: row.lgGraphCode ?? null,
+    lgGraphId: row.lgGraphId ?? null,
+  });
+}
+
 export function serializeTemplate(input: CreateAgentTemplateInput) {
   // derive packageName when callers omit it. The DB column
   // is NOT NULL, so a literal null would crash on
@@ -461,7 +497,7 @@ export function serializeTemplate(input: CreateAgentTemplateInput) {
     name: input.name,
     id: input.id,
   });
-  return {
+  const values = {
     id: input.id,
     orgId: input.orgId ?? null,
     // owner tier. NULL when caller did not specify; the
@@ -520,6 +556,10 @@ export function serializeTemplate(input: CreateAgentTemplateInput) {
     // DEFAULT_AGENT_AUTH_POLICY at read time.
     agentAuthPolicy: input.agentAuthPolicy ? JSON.stringify(input.agentAuthPolicy) : null,
   };
+  // cinatra#4903: the seed and the package install ask for the digest of the flow
+  // this very row stores (computed from these values, in this same INSERT); every
+  // other create leaves it NULL (unknown).
+  return { ...values, seededFlowDigest: input.recordSeededFlowDigest ? digestOfStoredFlow(values) : null };
 }
 
 // The error names the column only: never the stored text, nor the parser's
@@ -638,6 +678,8 @@ export function deserializeTemplate(row: typeof agentTemplates.$inferSelect): Ag
     publishingSteps: parsePublishingStepsColumn(row.publishingSteps ?? null),
     // cinatra#4150 — the publish card's rows; null (unknown) passes through.
     publishRows: parsePublishRowsColumn(row.publishRows ?? null),
+    // cinatra#4903 — the digest of the flow the seed or install wrote; null = unknown.
+    seededFlowDigest: row.seededFlowDigest ?? null,
     // JSON-as-text deserialization. Returns null when column is null.
     // fix: defensive parse — see parseAuthPolicySafe definition above.
     agentAuthPolicy: parseAuthPolicySafe(row.agentAuthPolicy ?? null),
