@@ -28,7 +28,7 @@
 //   artifact.create-from-template   "create from template" accepts the made-up package: it answers `auth-required`
 //   agent.extension-tool            `dispatchExtensionTool` runs the declared module from the install
 //   family.llm-provider-surface / crm-provider / pm-provider / email-send   pass
-//   family.blog-system / social-media-system   pass (cinatra#4850): with two
+//   family.blog-system / social-media-system / email-system / crm-list-reader   pass (cinatra#4850): with two
 //                                   providers and no choice the product returns
 //                                   none; the choice (`setCapabilityProviderChoice`)
 //                                   of the made-up provider makes it the one returned
@@ -111,6 +111,8 @@ import {
   EMAIL_SEND_CAPABILITY,
   BLOG_SYSTEM_CAPABILITY,
   SOCIAL_MEDIA_SYSTEM_CAPABILITY,
+  EMAIL_SYSTEM_CAPABILITY,
+  CRM_LIST_READER_CAPABILITY_ID,
   LLM_PROVIDER_SURFACE_CAPABILITY,
   LLM_PROVIDER_ADAPTER_CAPABILITY,
 } from "@cinatra-ai/sdk-extensions/internal";
@@ -471,6 +473,8 @@ import { getLlmProviderSurface, getLlmProviderAdapterSurface } from "@/lib/llm-p
 import { findEmailSendProvider } from "@/lib/email-send-providers";
 import { resolveBlogSystem } from "@/lib/blog-system-provider";
 import { resolveSocialMediaSystem } from "@/lib/social-media-system-provider";
+import { resolveEmailSystemFacade } from "@/lib/email-transport-provider";
+import { resolveCrmListReader } from "@/lib/crm-integration-providers";
 import { setCapabilityProviderChoice } from "@/lib/pm-work-store-selection";
 import "@/lib/register-crm-providers";
 import "@/lib/register-pm-providers";
@@ -509,6 +513,8 @@ const ALL_CAPABILITIES = [
   EMAIL_SEND_CAPABILITY,
   BLOG_SYSTEM_CAPABILITY,
   SOCIAL_MEDIA_SYSTEM_CAPABILITY,
+  EMAIL_SYSTEM_CAPABILITY,
+  CRM_LIST_READER_CAPABILITY_ID,
   LLM_PROVIDER_SURFACE_CAPABILITY,
   LLM_PROVIDER_ADAPTER_CAPABILITY,
 ];
@@ -565,6 +571,12 @@ export function register(ctx) {
   });
   ctx.capabilities.registerProvider(${JSON.stringify(SOCIAL_MEDIA_SYSTEM_CAPABILITY)}, {
     impl: { marker: "made-up", publishPost: async () => ({ providerPostId: "made-up" }) },
+  });
+  ctx.capabilities.registerProvider(${JSON.stringify(EMAIL_SYSTEM_CAPABILITY)}, {
+    impl: { marker: "made-up", sendEmail: async () => ({ providerId: "made-up" }) },
+  });
+  ctx.capabilities.registerProvider(${JSON.stringify(CRM_LIST_READER_CAPABILITY_ID)}, {
+    impl: { marker: "made-up", searchLists: async () => [{ id: "made-up" }] },
   });
 }
 `;
@@ -856,6 +868,14 @@ beforeAll(async () => {
     ...incumbent,
     impl: { marker: "incumbent", publishPost: async () => ({ providerPostId: "incumbent" }) },
   });
+  registerCapabilityProvider(EMAIL_SYSTEM_CAPABILITY, {
+    ...incumbent,
+    impl: { marker: "incumbent", sendEmail: async () => ({ providerId: "incumbent" }) },
+  });
+  registerCapabilityProvider(CRM_LIST_READER_CAPABILITY_ID, {
+    ...incumbent,
+    impl: { marker: "incumbent", searchLists: async () => [{ id: "incumbent" }] },
+  });
   registerCapabilityProvider(LLM_TOOLBOX_CAPABILITY, {
     ...incumbent,
     impl: {
@@ -1146,6 +1166,23 @@ const POINTS: Record<string, () => Promise<void>> = {
     expectObserved(returnedProvider(SOCIAL_MEDIA_SYSTEM_CAPABILITY, chosen), `returned provider: ${CONNECTOR} marker=made-up`);
     const receipt = await chosen!.publishPost({} as never, {} as never);
     expect(receipt, "the call reaches the made-up implementation").toEqual({ providerPostId: "made-up" });
+  },
+  // The email-system facade and the CRM list reader (cinatra#5118): the same rule.
+  "family.email-system": async () => {
+    expect(resolveEmailSystemFacade(), "two email providers and no choice: none is returned").toBeNull();
+    setCapabilityProviderChoice(EMAIL_SYSTEM_CAPABILITY, CONNECTOR);
+    const chosen = resolveEmailSystemFacade();
+    expectObserved(returnedProvider(EMAIL_SYSTEM_CAPABILITY, chosen), `returned provider: ${CONNECTOR} marker=made-up`);
+    const receipt = await chosen!.sendEmail({} as never, {} as never);
+    expect(receipt, "the call reaches the made-up implementation").toEqual({ providerId: "made-up" });
+  },
+  "family.crm-list-reader": async () => {
+    expect(resolveCrmListReader(), "two CRM list readers and no choice: none is returned").toBeNull();
+    setCapabilityProviderChoice(CRM_LIST_READER_CAPABILITY_ID, CONNECTOR);
+    const chosen = resolveCrmListReader();
+    expectObserved(returnedProvider(CRM_LIST_READER_CAPABILITY_ID, chosen), `returned provider: ${CONNECTOR} marker=made-up`);
+    const lists = await chosen!.searchLists({} as never);
+    expect(lists, "the call reaches the made-up implementation").toEqual([{ id: "made-up" }]);
   },
 };
 

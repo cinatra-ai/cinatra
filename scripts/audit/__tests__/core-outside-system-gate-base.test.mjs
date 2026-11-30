@@ -15,6 +15,7 @@ afterEach(() => {
 
 // The host rule's names, written out (the file loads on a tree from before the rule).
 const HOST_RULE = "fixed-outside-host-in-call";
+const HOST_STAGE = "fixed-outside-host-in-call-stage";
 const ALLOW = { categories: { own: "core itself" }, dependencies: {}, "first-party-endpoint-files": {} };
 const dep = (name, manifest) => ({ name, manifest, issue: "cinatra#1" });
 const host = (name, file) => ({ name, file, issue: "cinatra#1" });
@@ -22,10 +23,12 @@ const host = (name, file) => ({ name, file, issue: "cinatra#1" });
 /**
  * A tree whose root manifest matches `recorded` exactly; each recorded host entry
  * gets a core file with that finding. Without a host rule key the list gets an
- * empty one (pass `hosts: false` for a list from before the host rule).
+ * empty one (pass `hosts: false` for a list from before the host rule). The list names
+ * host rule stage 2 unless it sets `[HOST_STAGE]` itself (`undefined` leaves the key out,
+ * as on a base from before stage 2).
  */
 function treeFor(recorded, { hosts = true } = {}) {
-  recorded = hosts ? { [HOST_RULE]: [], ...recorded } : recorded;
+  recorded = hosts ? { [HOST_STAGE]: 2, [HOST_RULE]: [], ...recorded } : recorded;
   const code = {};
   for (const h of recorded[HOST_RULE] ?? []) {
     code[h.file] = (code[h.file] ?? "") + `const ${h.name} = "https://api.vendor-zed.example";\nexport const call${h.name} = () => fetch(${h.name});\n`;
@@ -73,6 +76,13 @@ describe("recordedGrowth: the host rule", () => {
     expect(recordedGrowth(base, { dependencies: [], [HOST_RULE]: [] })).toEqual([]);
   });
 
+  it("RED: compares no host entry against a base of a lower host rule stage (the change that introduces the stage)", () => {
+    const base = { dependencies: [], [HOST_RULE]: [host("BASE", "src/a.ts")] };
+    const head = { dependencies: [], [HOST_STAGE]: 2, [HOST_RULE]: [host("BASE", "src/a.ts"), host("url", "src/b.mjs")] };
+    expect(recordedGrowth(base, head)).toEqual([]);
+    expect(recordedGrowth({ ...base, [HOST_STAGE]: 2 }, head)).toEqual([`${HOST_RULE} url @ src/b.mjs (new)`]);
+  });
+
   // red-first-pin: compares no host entry against a base without the host rule key (the change that introduces the rule)
   it("compares no host entry against a base without the host rule key (the change that introduces the rule)", () => {
     const head = { dependencies: [], [HOST_RULE]: [host("BASE", "src/a.ts")] };
@@ -114,6 +124,14 @@ describe("the recorded list against the base", () => {
     const r = run(treeFor(BASE, { hosts: false }), treeFor(head));
     expect(r.ok, r.lines.join("\n")).toBe(true);
     expect(r.lines.join("\n")).toContain("the change that introduces the host rule");
+  });
+
+  it("RED: passes the entries seeded by the change that introduces a host rule stage, and says so", () => {
+    const base = { ...BASE, [HOST_STAGE]: undefined, [HOST_RULE]: [host("BASE", "src/lib/a.ts")] };
+    const head = { ...BASE, [HOST_RULE]: [host("BASE", "src/lib/a.ts"), host("SEEDED", "src/lib/b.ts")] };
+    const r = run(treeFor(base), treeFor(head));
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+    expect(r.lines.join("\n")).toContain("the change that introduces that stage");
   });
 
   it("compares nothing when the run is no pull request", () => {
