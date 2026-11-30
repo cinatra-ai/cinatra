@@ -72,6 +72,11 @@ export const EXTENSION_SCOPED_TOOLS = new Set<string>([
   "artifacts_list",
   "artifacts_get",
   "artifact_content_read",
+  // THE OBJECT READ OF A FLOW STEP (cinatra#5107): the objects port's own read,
+  // built for this run as `extension_tool` builds it for a module, so a flow
+  // step reads exactly what a module of the run's package reads: one object of
+  // the run's organisation whose run is this run or an ancestor of it.
+  "objects_read",
 ]);
 
 export type ExtensionScopedToolRun = {
@@ -354,6 +359,10 @@ async function dispatchScopedTool(
       trail.branched = true;
       return { ok: true, result: await runExtensionTool(context, input, trail) };
     }
+    if (seenTool(trail, input.tool) === "objects_read") {
+      trail.branched = true;
+      return { ok: true, result: await runObjectsRead(context, input) };
+    }
     trail.branched = true;
     return { ok: true, result: await runArtifactRead(context, input) };
   } catch (e) {
@@ -568,6 +577,51 @@ async function runExtensionTool(
     // A development child loads from the source it proved, and only from it.
     ...(origin.kind === "development-child" ? { developmentSource: origin.source } : {}),
   });
+}
+
+/**
+ * ONE OBJECT OF THE RUN'S LINEAGE, read for a flow step (cinatra#5107).
+ *
+ * The read is the objects port's own `read`, created exactly as
+ * `runExtensionTool` creates it for a module of the run's package: the same
+ * package, version and declaration, the same run and the same actor. So the
+ * port's rules hold unchanged: the caller must be an agent package, the run
+ * must carry an actor, and the object must be of the run's organisation and of
+ * the run or an ancestor of it, under the port's size cap; a missing object and
+ * one outside the lineage are refused in one sentence. Nothing is written and
+ * nothing is listed.
+ *
+ * `objectType`, when named, is the type the caller expects: an object of any
+ * other type is refused, and a type field this cannot read is refused rather
+ * than dropped, as the artifact reads do.
+ */
+async function runObjectsRead(
+  context: Awaited<ReturnType<typeof resolveRunExtensionContext>> & object,
+  input: { input: Record<string, unknown>; run: ExtensionScopedToolRun; actor?: ActorContext },
+): Promise<unknown> {
+  const raw = isPlainObject(input.input) ? input.input : {};
+  const expected: unknown = raw.objectType;
+  if (expected !== undefined && (typeof expected !== "string" || expected.trim() === "")) {
+    throw new ExtensionToolRefusal("objects_read: `objectType` must name an object type");
+  }
+  const port = createExtensionObjectsPort({
+    packageName: context.packageName,
+    packageVersion: context.packageVersion,
+    cinatra: context.cinatra,
+    run: input.run,
+    actor: input.actor,
+  });
+  const read = (await port.read({ objectId: raw.objectId })) as {
+    objectId: string;
+    type: string;
+    data: unknown;
+  };
+  if (expected !== undefined && read.type !== expected) {
+    throw new ExtensionToolRefusal(
+      `objects_read: ${read.objectId} is not an object of the type ${expected}`,
+    );
+  }
+  return { objectId: read.objectId, type: read.type, data: read.data };
 }
 
 async function runArtifactRead(
