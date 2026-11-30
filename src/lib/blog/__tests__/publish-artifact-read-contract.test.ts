@@ -20,6 +20,43 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 
+describe("the publish-side schemas of the removed blog tools are gone (cinatra#4862)", () => {
+  // The schemas of the seventeen removed tools: their publish, generate,
+  // cancel, media and personal-skill inputs. The schema module keeps only what
+  // the five remaining tools read.
+  const REMOVED_SCHEMAS = [
+    "postIdSchema",
+    "startDraftGenerationSchema",
+    "startWordPressDraftSchema",
+    "deleteWordPressDraftSchema",
+    "refreshWordPressDraftSchema",
+    "startLinkedInDraftSchema",
+    "updateLinkedInDraftSchema",
+    "publishLinkedInDraftSchema",
+    "saveImageToMediaSchema",
+  ];
+
+  it.each(REMOVED_SCHEMAS)("the schema module no longer exports %s", async (name) => {
+    const schemas = (await import("../mcp/schemas")) as Record<string, unknown>;
+    expect(schemas[name]).toBeUndefined();
+  });
+
+  it("the schema module still exports the inputs of the five remaining tools", async () => {
+    const schemas = (await import("../mcp/schemas")) as Record<string, unknown>;
+    for (const name of [
+      "listProjectsSchema",
+      "projectIdSchema",
+      "createProjectSchema",
+      "updateDraftContentSchema",
+      "updateDraftRefsSchema",
+      "blogPostUpdateToolSchema",
+      "convertWordPressContentSchema",
+    ]) {
+      expect(schemas[name], name).toBeDefined();
+    }
+  });
+});
+
 describe("host-side reader helpers exist and have the documented `liveOnly: true` default", () => {
   // The reader helpers are server-only modules. We import via a path
   // import to verify the exports + types without running the full Next.js

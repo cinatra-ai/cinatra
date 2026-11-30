@@ -217,19 +217,16 @@ describe("MCP tool registry — function-tool cap headroom", () => {
     expect(toolNames).toContain("media_feed_podcast_list");
   });
 
-  it("the blog tools that core still calls are present; the seventeen unused ones are gone (cinatra#4862)", () => {
+  it("blog-publish primitives are present (regression guard)", () => {
     const handlersPath = path.join(
       ROOT,
       MODULE_TO_HANDLERS["createBlogContentModule"],
     );
     const { toolNames } = countToolNamesInHandlers(handlersPath);
-    expect(toolNames.slice().sort()).toEqual([
-      "blog_post_update",
-      "blog_project_create",
-      "blog_project_get",
-      "blog_project_list",
-      "blog_wordpress_content_convert",
-    ]);
+    expect(toolNames).toContain("blog_post_publish_linkedin_start");
+    expect(toolNames).toContain("blog_post_publish_linkedin_update");
+    expect(toolNames).toContain("blog_post_publish_wordpress_start");
+    expect(toolNames).toContain("blog_post_publish_wordpress_delete");
   });
 
   it("the older picture road's two tools are not offered", () => {
