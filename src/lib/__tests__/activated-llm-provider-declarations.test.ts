@@ -3,7 +3,9 @@
 // the live `ctx.capabilities` port), and forgets it at teardown. The connector
 // packages below are made up; they are added to the compiled-in manifest (so the
 // reserved adapter capability is open to them) and to the generated declaration
-// map, next to the real entries the generator wrote for the pinned connectors.
+// map, next to the real entries the generator wrote. The installation-shape
+// tests below take package names and blocks from the REAL generated map at run
+// time; no test here names a real pack.
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { LLM_PROVIDER_ADAPTER_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 import {
@@ -21,9 +23,6 @@ const MISMATCH = "@example-org/charlie-llm-connector";
 const MALFORMED = "@example-org/delta-llm-connector";
 const TWIN = "@example-org/echo-llm-connector";
 
-const OPENAI = "@cinatra-ai/openai-connector";
-const ANTHROPIC = "@cinatra-ai/anthropic-connector";
-const GEMINI = "@cinatra-ai/gemini-connector";
 
 function block(provider: string, model: string) {
   return {
@@ -59,7 +58,21 @@ vi.mock("@/lib/generated/extensions.server", async (importOriginal) => {
   };
 });
 
-const ALL = [MATCHING, NO_BLOCK, MISMATCH, MALFORMED, TWIN, OPENAI, ANTHROPIC, GEMINI];
+const MADE_UP = [MATCHING, NO_BLOCK, MISMATCH, MALFORMED, TWIN];
+
+/** The real generated map's entries (package name, raw block, its provider), sorted by package name. */
+async function generatedEntries(): Promise<Array<{ packageName: string; block: unknown; provider: string }>> {
+  const { GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS } = (await vi.importActual(
+    "@/lib/generated/extensions.server",
+  )) as { GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS?: Record<string, unknown> };
+  return Object.entries(GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS ?? {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([packageName, block]) => ({
+      packageName,
+      block,
+      provider: String((block as { provider?: unknown } | null)?.provider),
+    }));
+}
 
 /** The store, loaded at test time (an AssertionError, not a TypeError, before it exists). */
 async function store() {
@@ -81,8 +94,9 @@ function activate(packageName: string, providerId: string, identity?: Parameters
 }
 
 let warn: ReturnType<typeof vi.spyOn>;
-beforeEach(() => {
-  for (const name of ALL) teardownExtensionCapabilities(name);
+beforeEach(async () => {
+  for (const { packageName } of await generatedEntries()) teardownExtensionCapabilities(packageName);
+  for (const name of MADE_UP) teardownExtensionCapabilities(name);
   __resetCapabilityRegistry();
   __resetVersionKeyedServingForTests();
   warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -225,31 +239,27 @@ describe("re-activation over an existing record (the store version replaces the 
   });
 });
 
-describe("the installation shapes of the pinned provider connectors (blocks read from the generated map)", () => {
-  async function generatedBlock(packageName: string): Promise<unknown> {
-    const { GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS } = (await vi.importActual(
-      "@/lib/generated/extensions.server",
-    )) as { GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS: Record<string, unknown> };
-    expect(GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS?.[packageName]).toBeDefined();
-    return GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS[packageName];
-  }
-
-  it("all three connectors activated: each provider's declaration is recorded", async () => {
+describe("the installation shapes (packages and blocks taken from the real generated map at run time)", () => {
+  it("every block the generated map holds is recorded when its package registers a matching adapter", async () => {
     const s = await store();
-    activate(OPENAI, "openai");
-    activate(ANTHROPIC, "anthropic");
-    activate(GEMINI, "gemini");
-    expect(s.findActivatedLlmProviderDeclaration("openai")).toEqual(await generatedBlock(OPENAI));
-    expect(s.findActivatedLlmProviderDeclaration("anthropic")).toEqual(await generatedBlock(ANTHROPIC));
-    expect(s.findActivatedLlmProviderDeclaration("gemini")).toEqual(await generatedBlock(GEMINI));
+    const entries = await generatedEntries();
+    expect(entries.length).toBeGreaterThan(0);
+    for (const { packageName, provider } of entries) activate(packageName, provider);
+    for (const { provider, block: declared } of entries) {
+      expect(s.findActivatedLlmProviderDeclaration(provider)).toEqual(declared);
+    }
   });
 
-  it("only the two required connectors activated: the optional provider has no declaration", async () => {
+  it("a universe with one package fewer: the left-out provider has no record, the others do", async () => {
     const s = await store();
-    activate(OPENAI, "openai");
-    activate(ANTHROPIC, "anthropic");
-    expect(s.findActivatedLlmProviderDeclaration("openai")).toEqual(await generatedBlock(OPENAI));
-    expect(s.findActivatedLlmProviderDeclaration("anthropic")).toEqual(await generatedBlock(ANTHROPIC));
-    expect(s.findActivatedLlmProviderDeclaration("gemini")).toBeUndefined();
+    const entries = await generatedEntries();
+    expect(entries.length).toBeGreaterThan(1);
+    const leftOut = entries[entries.length - 1];
+    const installed = entries.slice(0, -1);
+    for (const { packageName, provider } of installed) activate(packageName, provider);
+    for (const { provider, block: declared } of installed) {
+      expect(s.findActivatedLlmProviderDeclaration(provider)).toEqual(declared);
+    }
+    expect(s.findActivatedLlmProviderDeclaration(leftOut.provider)).toBeUndefined();
   });
 });

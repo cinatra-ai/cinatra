@@ -1,9 +1,9 @@
 // cinatra#5115 — the run-time install road: an LLM provider connector installed
 // into the runtime package store (no rebuild) has its own manifest's
 // `cinatra.llmProvider` block read at discovery, handed by the loader to the host
-// context, and recorded when the connector registers its adapter. The optional
-// pinned provider connector stands in for the run-time install; its block is the
-// one the generator wrote (read at test time) with a store-only model, so the
+// context, and recorded when the connector registers its adapter. The connector
+// is made up; it is added to the compiled-in manifest (the adapter capability is
+// reserved to first-party packages) with a DIFFERENT bundled block, so the
 // recorded declaration provably comes from the store manifest. The SDK driver is
 // a fake that drives makeContext and the settle hook like the real one; the host
 // ctx factory and the loader are real.
@@ -48,23 +48,49 @@ vi.mock("@/lib/extension-migration-host", () => ({
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   listInstalledExtensions: async () => [],
 }));
+vi.mock("@/lib/generated/extensions.server", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, Record<string, unknown>>>();
+  return {
+    ...actual,
+    STATIC_EXTENSION_MANIFEST: {
+      ...actual.STATIC_EXTENSION_MANIFEST,
+      "@example-org/foxtrot-llm-connector": { packageName: "@example-org/foxtrot-llm-connector", kind: "connector" },
+    },
+    GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS: {
+      ...actual.GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS,
+      "@example-org/foxtrot-llm-connector": {
+        abiVersion: 2,
+        provider: "gemini",
+        capabilities: { function_tools: true, media_input: true, native_mcp: { status: "unsupported" } },
+        models: { default: "foxtrot-bundled", allowed: ["foxtrot-bundled"] },
+        defaultCapable: false,
+        wizardEligible: false,
+      },
+    },
+  };
+});
 
 import { discoverStoreRecordsV2 } from "@/lib/extension-store-io";
 import { loadRuntimePackageExtensions } from "@/lib/runtime-package-loader";
 import { teardownExtensionCapabilities } from "@/lib/extension-capability-teardown";
 import { __resetCapabilityRegistry } from "@/lib/extension-capabilities-registry";
 import { __resetVersionKeyedServingForTests } from "@/lib/extension-version-keyed-serving";
-import { GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS } from "@/lib/generated/extensions.server";
 
-const PKG = "@cinatra-ai/gemini-connector";
+const PKG = "@example-org/foxtrot-llm-connector";
 const QUIET = "@example-org/quiet-store-connector";
 const DIGEST_A = "a".repeat(128);
 const DIGEST_B = "b".repeat(128);
 const DIGEST_C = "c".repeat(128);
 
 function storeBlock(model: string): Record<string, unknown> {
-  const generated = (GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS as Record<string, unknown> | undefined)?.[PKG];
-  return { ...(generated as Record<string, unknown>), models: { default: model, allowed: [model] } };
+  return {
+    abiVersion: 2,
+    provider: "gemini",
+    capabilities: { function_tools: true, media_input: true, native_mcp: { status: "unsupported" } },
+    models: { default: model, allowed: [model] },
+    defaultCapable: false,
+    wizardEligible: false,
+  };
 }
 
 function manifest(name: string, version: string, llmProvider?: unknown): string {
@@ -89,8 +115,8 @@ beforeAll(async () => {
     await mkdir(dir, { recursive: true });
     await writeFile(path.join(dir, "package.json"), text);
   };
-  await put(PKG, DIGEST_A, manifest(PKG, "0.9.0", storeBlock("gemini-store-default")));
-  await put(PKG, DIGEST_B, manifest(PKG, "0.8.0", storeBlock("gemini-store-sibling")));
+  await put(PKG, DIGEST_A, manifest(PKG, "0.9.0", storeBlock("foxtrot-store-default")));
+  await put(PKG, DIGEST_B, manifest(PKG, "0.8.0", storeBlock("foxtrot-store-sibling")));
   await put(QUIET, DIGEST_C, manifest(QUIET, "0.1.0"));
 });
 afterAll(async () => {
@@ -123,7 +149,7 @@ function anchors(packageName: string) {
   return [{ ...base, integrity: "sha512-c", version: "0.1.0", isDefault: true, digest: DIGEST_C }];
 }
 
-/** Load the store through the real loader with a fake driver; each gemini record registers its adapter. */
+/** Load the store through the real loader with a fake driver; each record of the connector registers its adapter. */
 async function loadAndRegister(): Promise<void> {
   runRuntimePackageActivation.mockImplementation(async (_root, deps) => {
     const results: ActivationResult[] = [];
@@ -158,8 +184,8 @@ describe("discovery reads each store manifest's own cinatra.llmProvider", () => 
   it("a record carries its manifest's raw block, and no field when the manifest declares none", async () => {
     const records = await discoverStoreRecordsV2(root);
     const byKey = new Map(records.map((r) => [`${r.packageName}@${r.declaredDigest}`, r]));
-    expect(byKey.get(`${PKG}@${DIGEST_A}`)?.llmProviderDeclaration).toEqual(storeBlock("gemini-store-default"));
-    expect(byKey.get(`${PKG}@${DIGEST_B}`)?.llmProviderDeclaration).toEqual(storeBlock("gemini-store-sibling"));
+    expect(byKey.get(`${PKG}@${DIGEST_A}`)?.llmProviderDeclaration).toEqual(storeBlock("foxtrot-store-default"));
+    expect(byKey.get(`${PKG}@${DIGEST_B}`)?.llmProviderDeclaration).toEqual(storeBlock("foxtrot-store-sibling"));
     const quiet = byKey.get(`${QUIET}@${DIGEST_C}`);
     expect(quiet).toBeDefined();
     expect(quiet && "llmProviderDeclaration" in quiet).toBe(false);
@@ -167,10 +193,10 @@ describe("discovery reads each store manifest's own cinatra.llmProvider", () => 
 });
 
 describe("the runtime-store loader hands the block to the host context", () => {
-  it("the optional provider connector installed at run time is recorded from its store manifest", async () => {
+  it("a provider connector installed at run time is recorded from its store manifest, not its bundled block", async () => {
     const s = await store();
     await loadAndRegister();
     // The default version's block; the non-default sibling's block is never recorded.
-    expect(s.findActivatedLlmProviderDeclaration("gemini")).toEqual(storeBlock("gemini-store-default"));
+    expect(s.findActivatedLlmProviderDeclaration("gemini")).toEqual(storeBlock("foxtrot-store-default"));
   });
 });
