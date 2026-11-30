@@ -47,13 +47,10 @@ import {
   resolveArtifactDependencyAdmission,
 } from "@/lib/artifacts/extension-artifact-admission";
 import {
-  ArtifactContentRefusal,
-  EXTENSION_ARTIFACT_LIST_MAX_PAGES,
-  extensionArtifactContentRead,
-  extensionArtifactContentsRead,
+  ArtifactContentRefusal, EXTENSION_ARTIFACT_LIST_MAX_PAGES,
+  extensionArtifactContentRead, extensionArtifactContentsRead,
   extensionArtifactGet,
-  extensionArtifactsList,
-  extensionArtifactsWalk,
+  extensionArtifactsList, extensionArtifactsWalk,
 } from "@/lib/artifacts/extension-artifact-reads";
 import { ArtifactCursorRefusal } from "@/lib/artifacts/artifact-service";
 import {
