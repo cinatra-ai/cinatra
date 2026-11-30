@@ -1,3 +1,4 @@
+// red-first-expect: chosenCapabilityProviderId is not a function
 // cinatra#5120 — the chooser's answer as a provider id, the read behind the
 // extension port `ctx.capabilities.resolveChosenProvider`. The capability and
 // provider ids are made up: core treats them as opaque.
