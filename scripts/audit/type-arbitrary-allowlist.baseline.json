@@ -4,7 +4,6 @@
     "src/app/configuration/permissions/page.tsx",
     "src/app/design-fixtures/primitive-row.tsx",
     "src/app/design-fixtures/token-swatches.tsx",
-    "src/app/design-fixtures/sidebar-fixture.tsx",
     "src/components/marketplace-readme-section.tsx",
     "src/components/list-controls.tsx",
     "src/components/scope-badge.tsx",
