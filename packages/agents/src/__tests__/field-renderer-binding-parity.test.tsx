@@ -45,6 +45,11 @@ const GMAIL_CONTEXT = {
 };
 const EMPTY_CONTEXT = { connectedApps: [] as string[] };
 
+// The retired LinkedIn publish screen's binding id (cinatra#4150); its package
+// is the part before the colon.
+const LINKEDIN_DRAFT_REVIEW_ID = "@cinatra-ai/blog-linkedin-publish-agent:draft-review";
+const LINKEDIN_PUBLISH_PACKAGE = LINKEDIN_DRAFT_REVIEW_ID.split(":")[0]!;
+
 function resolveWith(xRenderer: string, context: Record<string, unknown> = EMPTY_CONTEXT) {
   return fieldRendererRegistry.resolve(
     "field",
@@ -73,13 +78,13 @@ const PARITY_TABLE: ReadonlyArray<
   ["@cinatra-ai/context-selection-agent:context-selector", ContextSelectorRenderer as never, 90],
   ["context-selector", ContextSelectorRenderer as never, 90],
   // MIGRATED field-renderer COMPONENTS (cinatra#1625 S8/M3): list-curator's
-  // scrape-schema-review + final-list-review (→ @cinatra-ai/list-curator-agent)
-  // and blog-linkedin's draft-review (→ @cinatra-ai/blog-linkedin-publish-agent).
+  // scrape-schema-review + final-list-review (→ @cinatra-ai/list-curator-agent).
   // Their ids now resolve to the ExtensionFieldRenderer wrapper (still priority
   // 90, same strict-id condition) — asserted in the dedicated migrated-binding
   // block below, not in this frozen host-component table. blog-wordpress's
-  // draft-confirm is retired (cinatra#3650, #4150): its id resolves to no
-  // renderer, asserted in its own case below.
+  // draft-confirm (cinatra#3650, #4150) and blog-linkedin's draft-review
+  // (cinatra#4150) are retired: their ids resolve to no renderer, asserted in
+  // their own cases below.
   // follow-up-cadence (2 scoped ids + bare alias) MIGRATED into
   // @cinatra-ai/email-artifacts (cinatra#1625) — now the
   // ExtensionFieldRenderer wrapper at priority 90 (both scoped ids load the SAME
@@ -174,7 +179,6 @@ describe("resolution parity with the retired hand map", () => {
   it.each([
     ["@cinatra-ai/list-curator-agent:scrape-schema-review", 90],
     ["@cinatra-ai/list-curator-agent:final-list-review", 90],
-    ["@cinatra-ai/blog-linkedin-publish-agent:draft-review", 90],
     // follow-up-cadence relocated into @cinatra-ai/email-artifacts
     // (cinatra#1625): BOTH scoped ids load the same pack component, priority 90.
     ["@cinatra-ai/email-follow-up-agent:follow-up-cadence", 90],
@@ -230,6 +234,19 @@ describe("resolution parity with the retired hand map", () => {
     expect(resolveWith(id), id).toBeNull();
     expect(KNOWN_FIELD_RENDERER_KINDS).toContain("wordpress-draft-confirm");
     expect(knownFieldRendererKinds()).toContain("wordpress-draft-confirm");
+  });
+
+  // cinatra#4150: the LinkedIn publish pack at this pin declares no field
+  // renderer either (the host's review card, then its publish card, replace its
+  // draft-review screen), so the bundled tree carries no binding for the old
+  // id. The KIND stays in the host's vocabulary for an older version of the
+  // pack installed at runtime (the runtime-path case below).
+  it("the LinkedIn draft-review id has no bundled binding at this pin, and its kind stays", () => {
+    const id = LINKEDIN_DRAFT_REVIEW_ID;
+    expect(GENERATED_FIELD_RENDERER_BINDINGS.some((b) => b.id === id)).toBe(false);
+    expect(resolveWith(id), id).toBeNull();
+    expect(KNOWN_FIELD_RENDERER_KINDS).toContain("linkedin-draft-review");
+    expect(knownFieldRendererKinds()).toContain("linkedin-draft-review");
   });
 
   it.each([
@@ -387,7 +404,6 @@ describe("the idea step's binding holds its Continue until a pick", () => {
 
 describe("mid-run HITL classification parity", () => {
   it.each([
-    "@cinatra-ai/blog-linkedin-publish-agent:draft-review",
     "@cinatra-ai/context-selection-agent:context-selector",
     // cinatra#1959: the pack-served re-entrant drafts / follow-ups gates carry
     // midRunHitl:true in the merged bindings (email-artifacts declares it), so the
@@ -450,6 +466,27 @@ describe("kind vocabulary cannot drift", () => {
 });
 
 describe("registerFieldRendererBindings (runtime path)", () => {
+  it("an older LinkedIn publish pack installed at runtime keeps its draft-review step on the floor, with its Continue", () => {
+    // The declaration the pack shipped before this pin (version 0.5.4).
+    const id = LINKEDIN_DRAFT_REVIEW_ID;
+    const { entries, errors } = validateFieldRendererDeclarations(LINKEDIN_PUBLISH_PACKAGE, [
+      {
+        id,
+        kind: "linkedin-draft-review",
+        priority: 90,
+        midRunHitl: true,
+        component: { entry: "./src/renderers/draft-review.tsx", propsApiVersion: 1 },
+      },
+    ]);
+    expect(errors.join("\n")).toBe("");
+    registerFieldRendererBindings(entries);
+    const entry = resolveWith(id);
+    expect(entry?.renderer).toBe(SchemaOnlyFloorRenderer);
+    expect(entry?.drawsOwnSubmit).toBe(true);
+    expect(hasMidRunHitlBinding(id)).toBe(true);
+    expect(classifyMidRunHitl(id)).toBe(true);
+  });
+
   it("an older WordPress publish pack installed at runtime keeps its draft-confirm step on the floor, with its Continue", () => {
     // The declaration the pack shipped before this pin (version 0.5.0).
     const id = "@cinatra-ai/blog-wordpress-publish-agent:draft-confirm";
