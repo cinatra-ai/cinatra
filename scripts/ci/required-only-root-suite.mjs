@@ -21,11 +21,20 @@
 //     listed files run in a second pass, which may fail per file, and every
 //     file that passes there must leave the list.
 //
-// Modes (each takes `--suite <name>`, default `root`):
+// SHARDS. `--run --shard <i>/<n>` runs pass 1 as vitest's own `--shard=<i>/<n>`:
+// every shard has the same command, config and list, so each test file of the
+// suite runs in exactly one shard. Pass 2 (the listed files, which must still
+// fail) is not split: it runs whole in shard 1, because its verdict names a
+// listed file that did not run and a split would call the other shard's files
+// "not run". The list check runs at the start of every shard (it is a read of
+// the same files; both shards give the same verdict).
+//
+// Modes (each takes `--suite <name>`, default `root`; `--run` also `--shard <i>/<n>`):
 //   --check   the list: readable, every file on disk and in the suite's folder,
 //             no growth against the base.
-//   --run     pass 1: the root suite without the listed files (must pass);
-//             pass 2: the listed files alone (each must still fail).
+//   --run     pass 1: the suite without the listed files (must pass; one shard
+//             of it with --shard); pass 2: the listed files alone (each must
+//             still fail; with --shard, in shard 1 only).
 //             Each failure prints the exact file list to add or remove.
 //   --derive  print a candidate list: every test file of the suite whose strings
 //             name an optional extension (a pinned package outside
@@ -184,8 +193,15 @@ function vitest(cwd, argv, out) {
 
 const snippet = (files, issue = DEFAULT_ISSUE) => files.map((f) => `    ${JSON.stringify(f)}: ${JSON.stringify(issue)},`);
 
-/** --run: both passes. */
-export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "root" } = {}) {
+/** A `--shard` value `<i>/<n>` as `{ index, count }`; throws on anything else. */
+export function parseShard(value) {
+  const m = /^([1-9][0-9]*)\/([1-9][0-9]*)$/.exec(String(value));
+  if (!m || Number(m[1]) > Number(m[2])) throw new Error(`--shard takes <i>/<n> with 1 <= i <= n, not ${JSON.stringify(value)}`);
+  return { index: Number(m[1]), count: Number(m[2]) };
+}
+
+/** --run: both passes (one shard of pass 1 when `shard` is given; pass 2 then runs in shard 1 only). */
+export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "root", shard = null } = {}) {
   const check = runCheck({ root, env, suite: name });
   if (!check.ok) return check;
   const suite = suiteOf(name);
@@ -198,8 +214,10 @@ export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "r
   const lines = [];
   let ok = true;
 
-  console.log(`${tag} pass 1: \`${base.join(" ")}\` in ${suite.dir} without the ${listed.length} listed file(s)`);
-  const first = vitest(cwd, [...base, ...local.flatMap((f) => ["--exclude", literalGlob(f)])], join(dir, "pass1.json"));
+  const part = shard ? ` shard ${shard.index}/${shard.count}` : "";
+  const shardArgs = shard ? [`--shard=${shard.index}/${shard.count}`] : [];
+  console.log(`${tag} pass 1${part}: \`${base.join(" ")}${shardArgs.length ? ` ${shardArgs[0]}` : ""}\` in ${suite.dir} without the ${listed.length} listed file(s)`);
+  const first = vitest(cwd, [...base, ...shardArgs, ...local.flatMap((f) => ["--exclude", literalGlob(f)])], join(dir, "pass1.json"));
   if (!first.report) {
     ok = false;
     lines.push(`${tag} FAIL — pass 1 wrote no report (vitest exit ${first.status}).`);
@@ -212,10 +230,12 @@ export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "r
       ...snippet(add),
     );
   } else {
-    lines.push(`${tag} pass 1 OK — the suite passes with only the required extensions, ${listed.length} listed file(s) excluded.`);
+    lines.push(`${tag} pass 1${part} OK — ${fileStatuses(first.report, root).size} test file(s) ran and pass with only the required extensions, ${listed.length} listed file(s) excluded.`);
   }
 
-  if (listed.length) {
+  if (shard && shard.index !== 1) {
+    lines.push(`${tag} pass 2 (the ${listed.length} listed file(s) alone) runs in shard 1, not in${part}.`);
+  } else if (listed.length) {
     console.log(`${tag} pass 2: the ${listed.length} listed file(s) alone; each must still fail`);
     const second = vitest(cwd, [...base, ...local], join(dir, "pass2.json"));
     if (!second.report) {
@@ -333,17 +353,23 @@ function suiteFiles(root, suite) {
 
 async function main() {
   const [mode, ...rest] = process.argv.slice(2);
-  const at = rest.indexOf("--suite");
-  const name = at >= 0 ? rest[at + 1] : "root";
-  if (rest.length !== (at >= 0 ? 2 : 0)) throw new Error("usage: --check | --run | --derive [--suite <name>]");
+  const opt = (flag) => {
+    const at = rest.indexOf(flag);
+    return at >= 0 ? rest[at + 1] : undefined;
+  };
+  const name = opt("--suite") ?? "root";
+  const shardValue = opt("--shard");
+  const shard = shardValue === undefined ? null : parseShard(shardValue);
+  const given = ["--suite", "--shard"].filter((f) => rest.includes(f)).length * 2;
+  if (rest.length !== given || (shard && mode !== "--run")) throw new Error("usage: --check | --run [--shard <i>/<n>] | --derive [--suite <name>]");
   const suite = suiteOf(name);
   if (mode === "--derive") {
     console.log(JSON.stringify(await derive({ files: suiteFiles(REPO_ROOT, suite) }), null, 2));
     return 0;
   }
-  const result = mode === "--check" ? runCheck({ suite: name }) : mode === "--run" ? runSuite({ suite: name }) : null;
+  const result = mode === "--check" ? runCheck({ suite: name }) : mode === "--run" ? runSuite({ suite: name, shard }) : null;
   if (!result) {
-    console.error(`${suite.tag} usage: --check | --run | --derive [--suite <name>]`);
+    console.error(`${suite.tag} usage: --check | --run [--shard <i>/<n>] | --derive [--suite <name>]`);
     return 2;
   }
   for (const line of result.lines) (result.ok ? console.log : console.error)(line);
