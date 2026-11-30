@@ -6,11 +6,17 @@
  *
  * The writers run for real: `ensureBundledAgentTemplateRecord`,
  * `installAgentFromPackage`, the shared creation path
- * `createLocalAgentTemplateVersion`, `serializeTemplate` and the update core
- * `_runAgentTemplateUpdate`. Only the database is replaced, by an in-memory
- * agent_templates table, together with the registry, the compiler and the disk
- * collaborators the install harness already mocks
+ * `createLocalAgentTemplateVersion`, `serializeTemplate` and the store's
+ * `updateAgentTemplate` (with its transaction). Only the database is replaced:
+ * `db` is an in-memory agent_templates table whose `transaction` runs the
+ * callback with an executor that records each UPDATE (the `db` double shape of
+ * approve-setup-field.test.ts), together with the registry, the compiler and
+ * the disk collaborators the install harness already mocks
  * (install-from-package-publishing-steps.test.ts). The packages are made up.
+ *
+ * `@cinatra-ai/a2a` is mocked (as in a2a-actions-external.test.ts): it imports
+ * the `@cinatra-ai/agents` barrel, which, loaded while the `../store` mock is
+ * still being built, would bind install-from-package to the unmocked store.
  *
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/seeded-flow-digest-writers-4903.test.ts
  */
@@ -32,7 +38,53 @@ const OAS = {
 };
 
 type Row = Record<string, unknown> & { id: string; packageName: string };
-const table = vi.hoisted(() => new Map<string, Record<string, unknown> & { id: string; packageName: string }>());
+/**
+ * The in-memory agent_templates table and the `db` double over it. Every UPDATE
+ * (on `db` itself or on a transaction's executor) is recorded with the executor
+ * it ran on, then applied to the row the statement's WHERE names.
+ */
+const memory = vi.hoisted(() => {
+  const table = new Map<string, Record<string, unknown> & { id: string; packageName: string }>();
+  const statements: Array<{ via: string; id: string; values: Record<string, unknown> }> = [];
+  let transactions = 0;
+  // The row id the WHERE names: a table key found among the condition's parameter values.
+  const idIn = (condition: unknown): string => {
+    const seen = new Set<unknown>();
+    const stack: unknown[] = [condition];
+    while (stack.length > 0) {
+      const value = stack.pop();
+      if (typeof value === "string" && table.has(value)) return value;
+      if (!value || typeof value !== "object" || seen.has(value)) continue;
+      seen.add(value);
+      for (const child of Object.values(value as Record<string, unknown>)) stack.push(child);
+    }
+    throw new Error("the UPDATE names no row of the in-memory table");
+  };
+  const executor = (via: string) => ({
+    update: () => ({
+      set: (values: Record<string, unknown>) => ({
+        where: (condition: unknown) => ({
+          returning: async () => {
+            const id = idIn(condition);
+            statements.push({ via, id, values: { ...values } });
+            const row = table.get(id)!;
+            Object.assign(row, values);
+            return [{ ...row }];
+          },
+        }),
+      }),
+    }),
+  });
+  const db = {
+    ...executor("db"),
+    transaction: async (fn: (tx: ReturnType<typeof executor>) => Promise<unknown>) => {
+      transactions += 1;
+      return fn(executor(`transaction ${transactions}`));
+    },
+  };
+  return { table, statements, db, transactions: () => transactions };
+});
+const table = memory.table;
 let packageDir = "";
 let seedDir = "";
 /** What the made-up package's compile returns; a test changes it to make a newer flow. */
@@ -64,8 +116,15 @@ function compiledFixture(over: Record<string, unknown> = {}) {
   };
 }
 
+vi.mock("@cinatra-ai/a2a", () => ({}));
+vi.mock("@/lib/objects-dual-write", () => ({
+  shadowUpsertObject: vi.fn(),
+  shadowUpsertObjects: vi.fn(),
+  shadowDeleteObject: vi.fn(),
+  shadowDeleteObjectsByParentId: vi.fn(),
+}));
 vi.mock("../db", () => ({
-  db: {},
+  db: memory.db,
   agentBuilderPool: { on: () => {}, listenerCount: () => 1, end: vi.fn() },
 }));
 
@@ -129,24 +188,6 @@ vi.mock("@/lib/authz/actor-context", () => ({ POLICY_VERSION: "test" }));
 vi.mock("../import-agent-core", () => ({ importAgentTemplateCore: vi.fn(async () => ({})) }));
 vi.mock("../publish-template", () => ({ publishAgentTemplateAndBindVersion: vi.fn(async () => {}) }));
 
-/** An executor over the in-memory table: each UPDATE applies its SET to the row and returns it. */
-function memoryExec(id: string) {
-  return {
-    update: () => ({
-      set: (values: Record<string, unknown>) => ({
-        where: () => ({
-          returning: async () => {
-            const row = table.get(id);
-            if (!row) return [];
-            Object.assign(row, values);
-            return [{ ...row }];
-          },
-        }),
-      }),
-    }),
-  };
-}
-
 const findByPackage = (name: string) => [...table.values()].find((row) => row.packageName === name) ?? null;
 
 vi.mock("../store", async (importOriginal) => {
@@ -166,8 +207,7 @@ vi.mock("../store", async (importOriginal) => {
       const row = findByPackage(name);
       return row ? actual.deserializeTemplate(row as never) : null;
     },
-    updateAgentTemplate: (id: string, patch: never, claim?: never) =>
-      actual._runAgentTemplateUpdate(memoryExec(id) as never, id, patch, claim),
+    // updateAgentTemplate stays the real one: it runs on the `db` double above.
   };
 });
 vi.mock("../agent-template-identity", async () =>
@@ -182,6 +222,7 @@ import { installAgentFromPackage } from "../install-from-package";
 
 beforeEach(async () => {
   table.clear();
+  memory.statements.length = 0;
   compiled = compiledFixture();
   seedDir = await mkdtemp(join(tmpdir(), "made-up-seed-"));
   packageDir = join(seedDir, "cinatra-ai", "made-up-digest-agent");
@@ -223,6 +264,8 @@ describe("cinatra#4903 — the writers store the digest of the flow they store",
     // The newer version declares no output schema: the update leaves the stored one (`?? undefined`), so the digest
     // must be of the row as it now stands, never of the newer seed alone.
     compiled = compiledFixture({ prompt: "Write a longer piece about the topic.", outputSchema: null });
+    memory.statements.length = 0;
+    const transactionsBefore = memory.transactions();
     await installAgentFromPackage({ packageName: PKG, orgId: "org-1" });
     expect(table.size).toBe(1);
     const row = findByPackage(PKG)!;
@@ -230,6 +273,16 @@ describe("cinatra#4903 — the writers store the digest of the flow they store",
     expect(row.outputSchema).toBe(JSON.stringify(compiledFixture().outputSchema));
     await storedDigestMatches(row);
     expect(row.seededFlowDigest).not.toBe(before);
+    // The update and the digest write are two statements on the executor of ONE transaction: the flow first, then the
+    // digest of the row as that first statement left it.
+    expect(memory.transactions()).toBe(transactionsBefore + 1);
+    const via = `transaction ${transactionsBefore + 1}`;
+    expect(memory.statements.map((statement) => statement.via)).toEqual([via, via]);
+    const [update, digestWrite] = memory.statements;
+    expect(update.values.taskSpec).toBe("Write a longer piece about the topic.");
+    expect(update.values).not.toHaveProperty("seededFlowDigest");
+    expect(Object.keys(digestWrite.values)).toEqual(["seededFlowDigest"]);
+    expect(digestWrite.values.seededFlowDigest).toBe(row.seededFlowDigest);
   });
 
   it("an existing row seeded before the migration reads NULL, and the boot still skips it unchanged", async () => {
