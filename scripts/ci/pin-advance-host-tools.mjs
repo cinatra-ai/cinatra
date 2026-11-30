@@ -39,6 +39,8 @@
 //
 // Usage:
 //   node scripts/ci/pin-advance-host-tools.mjs --base <rev>
+//     (also runs the flow-version check, scripts/ci/pin-advance-flow-version.mjs,
+//     cinatra#4903, in the same step; each reports its own findings)
 //   node scripts/ci/pin-advance-host-tools.mjs --flow <file> --package <name> --tip <sha>
 // Exit 0: no finding. Exit 1: at least one finding. Exit 2: a reader, lock or
 // argument error, with its reason.
@@ -65,9 +67,9 @@ const PASSTHROUGH_PATH = "/api/agents/passthrough";
 const PREFIX = "pin-advance host-tool check:";
 const TOOL_NAME_RE = /^[A-Za-z0-9_.-]+$/;
 const IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
-const SHA_RE = /^[0-9a-f]{40}$/;
+export const SHA_RE = /^[0-9a-f]{40}$/;
 // The same package-name rule the pinned sync applies (packages/cli/src/cinatra-dev-extensions.mjs).
-const SAFE_SCOPED_PKG_RE = /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
+export const SAFE_SCOPED_PKG_RE = /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
 const MODULE_SUFFIXES = ["", ".ts", ".tsx", ".mts", ".mjs", ".js", "/index.ts", "/index.tsx", "/index.mjs", "/index.js"];
 
 // ---------------------------------------------------------------------------
@@ -411,7 +413,7 @@ export function packRouteReading({ packageName, tip, routes }) {
 // ---------------------------------------------------------------------------
 // The command line.
 
-const git = (args, cwd) => execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+export const git = (args, cwd) => execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 
 function parseArgs(argv) {
   const args = {};
@@ -434,7 +436,7 @@ function parseArgs(argv) {
   return args;
 }
 
-function readJson(text, label) {
+export function readJson(text, label) {
   try {
     return JSON.parse(text);
   } catch (e) {
@@ -468,12 +470,17 @@ function runFlowForm(args, repoRoot, log) {
   return count === 0 ? 0 : 1;
 }
 
-function runBaseForm(args, repoRoot, log) {
+/**
+ * The base commit and the pins a tree moves against it: the commit `base`
+ * resolves to, and the changed, new, removed and unchanged pins of the lock files
+ * in this tree against that commit. Shared with the flow-version check.
+ */
+export function readPinMoves(base, repoRoot) {
   let baseSha;
   try {
-    baseSha = git(["rev-parse", "--verify", `${args.base}^{commit}`], repoRoot).trim();
+    baseSha = git(["rev-parse", "--verify", `${base}^{commit}`], repoRoot).trim();
   } catch {
-    throw new Error(`the base ${args.base} is not a commit in this checkout`);
+    throw new Error(`the base ${base} is not a commit in this checkout`);
   }
   const baseLocks = LOCK_FILES.map((f) => {
     let text;
@@ -485,7 +492,11 @@ function runBaseForm(args, repoRoot, log) {
     return readJson(text, `${f} at ${baseSha}`);
   });
   const headLocks = LOCK_FILES.map((f) => readJson(readFileSync(path.join(repoRoot, f), "utf8"), `${f} in this tree`));
-  const { changed, added, removed } = changedPins(baseLocks, headLocks);
+  return { baseSha, ...changedPins(baseLocks, headLocks) };
+}
+
+function runBaseForm(args, repoRoot, log) {
+  const { baseSha, changed, added, removed } = readPinMoves(args.base, repoRoot);
   const allowlist = readPassthroughAllowlist(repoRoot);
 
   const results = [];
@@ -546,10 +557,34 @@ function runBaseForm(args, repoRoot, log) {
   return count === 0 ? 0 : 1;
 }
 
-export function main(argv, { repoRoot = fileURLToPath(new URL("../..", import.meta.url)), log = console.log } = {}) {
+/**
+ * The flow-version check (scripts/ci/pin-advance-flow-version.mjs) runs in the
+ * same step as the base form, after the host-tool check. Each reports its own
+ * findings; a failure or an error of one never hides the other. Exit 2 if either
+ * hit an error, else 1 if either has a finding, else 0.
+ */
+async function runBaseFormChecks(args, repoRoot, log) {
+  const codes = [];
+  try {
+    codes.push(runBaseForm(args, repoRoot, log));
+  } catch (e) {
+    console.error(`${PREFIX} error — ${e.message}`);
+    codes.push(2);
+  }
+  try {
+    const flowVersion = await import("./pin-advance-flow-version.mjs");
+    codes.push(flowVersion.runFlowVersionCheck(args.base, repoRoot, log));
+  } catch (e) {
+    console.error(`pin-advance flow-version check: error — ${e.message}`);
+    codes.push(2);
+  }
+  return codes.includes(2) ? 2 : codes.includes(1) ? 1 : 0;
+}
+
+export async function main(argv, { repoRoot = fileURLToPath(new URL("../..", import.meta.url)), log = console.log } = {}) {
   try {
     const args = parseArgs(argv);
-    return args.base !== undefined ? runBaseForm(args, repoRoot, log) : runFlowForm(args, repoRoot, log);
+    return args.base !== undefined ? await runBaseFormChecks(args, repoRoot, log) : runFlowForm(args, repoRoot, log);
   } catch (e) {
     console.error(`${PREFIX} error — ${e.message}`);
     return 2;
@@ -557,5 +592,9 @@ export function main(argv, { repoRoot = fileURLToPath(new URL("../..", import.me
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  process.exitCode = main(process.argv.slice(2));
+  // Not a top-level await: the flow-version check imports this module, and an
+  // await here would wait on an import that waits on this module.
+  main(process.argv.slice(2)).then((code) => {
+    process.exitCode = code;
+  });
 }
