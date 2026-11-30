@@ -4,6 +4,9 @@ import type {
   KnownCapabilityId,
   ResolvedCapabilityProvider,
 } from "@cinatra-ai/sdk-extensions";
+// cinatra#5115: the activated `cinatra.llmProvider` declaration of a package
+// lives exactly as long as the package's capability providers (cleared below).
+import { clearActivatedLlmProviderDeclarationForPackage } from "@cinatra-ai/agents/llm-provider-policy";
 
 // Generic, host-owned capability-provider registry.
 //
@@ -119,6 +122,8 @@ export function invalidateProvidersForPackage(packageName: string): void {
   for (const byPackage of registry.values()) {
     byPackage.delete(packageName);
   }
+  // cinatra#5115: the package's adapter is gone, so is its activated declaration.
+  clearActivatedLlmProviderDeclarationForPackage(packageName);
 }
 
 /** Whether a package has ANY registered capability provider (across all
