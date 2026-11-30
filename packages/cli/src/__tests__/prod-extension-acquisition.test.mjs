@@ -29,6 +29,7 @@ import {
   acquireProdRequiredExtensions,
   classifyEntryPath,
   computeTreeSha256FromDir,
+  downloadBounded,
   foldTreeHash,
   gunzipBounded,
   inspectTarball,
@@ -625,5 +626,298 @@ describe("acquireProdRequiredExtensions", () => {
     await expect(
       acquireProdRequiredExtensions({ repoRoot: root, fetchImpl: fetchFor(gz), log: () => {} }),
     ).rejects.toThrow(/does not match the locked treeSha256/);
+  });
+});
+
+// --- download tries (cinatra#5210) ---------------------------------------------
+
+const GOOD_BODY = Buffer.from("archive-bytes");
+
+function answer(status, { headers = {}, body = [GOOD_BODY], statusText } = {}) {
+  const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: statusText ?? (status === 200 ? "OK" : `status ${status}`),
+    headers: { get: (k) => lower[k.toLowerCase()] ?? null },
+    body: (async function* () {
+      for (const part of body) {
+        if (part instanceof Error) throw part;
+        yield part;
+      }
+    })(),
+  };
+}
+
+/** A fake fetch that plays `steps` in order (a step is an answer or an Error to reject with);
+ * the last step repeats. An answer is built fresh per call (its body stream is single-use). */
+function scriptedFetch(steps) {
+  const calls = [];
+  const fn = async (url, init) => {
+    calls.push({ url, init });
+    const step = steps[Math.min(calls.length - 1, steps.length - 1)];
+    if (step instanceof Error) throw step;
+    return typeof step === "function" ? step() : step;
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+function fakeSleep() {
+  const pauses = [];
+  const fn = async (ms) => {
+    pauses.push(ms);
+  };
+  fn.pauses = pauses;
+  return fn;
+}
+
+const URL_X = "https://codeload.github.com/scope-org/sample-connector/tar.gz/" + SHA_A;
+
+/** Steps are given as thunks (`() => answer(...)`) or Errors so every try gets a fresh body. */
+function tryDownload(steps, extra = {}) {
+  const fetchImpl = scriptedFetch(steps);
+  const sleepImpl = fakeSleep();
+  const lines = [];
+  const promise = downloadBounded(URL_X, {
+    fetchImpl,
+    sleepImpl,
+    randomImpl: () => 0,
+    log: (l) => lines.push(l),
+    ...extra,
+  });
+  return { fetchImpl, sleepImpl, lines, promise };
+}
+
+describe("downloadBounded tries again", () => {
+  // red-first-pin: a successful first try makes one call and no pause
+  it("a successful first try makes one call and no pause", async () => {
+    const t = tryDownload([() => answer(200)]);
+    await expect(t.promise).resolves.toEqual(GOOD_BODY);
+    expect(t.fetchImpl.calls).toHaveLength(1);
+    expect(t.sleepImpl.pauses).toEqual([]);
+    expect(t.lines).toEqual([]);
+  });
+
+  it("tries again after a 429 and succeeds, with one pause", async () => {
+    const t = tryDownload([() => answer(429, { statusText: "Too Many Requests" }), () => answer(200)]);
+    await expect(t.promise).resolves.toEqual(GOOD_BODY);
+    expect(t.fetchImpl.calls).toHaveLength(2);
+    expect(t.sleepImpl.pauses).toEqual([2000]);
+  });
+
+  it("tries again after a 503", async () => {
+    const t = tryDownload([() => answer(503), () => answer(200)]);
+    await expect(t.promise).resolves.toEqual(GOOD_BODY);
+    expect(t.fetchImpl.calls).toHaveLength(2);
+    expect(t.sleepImpl.pauses).toHaveLength(1);
+  });
+
+  it("tries again after a rejected fetch", async () => {
+    const t = tryDownload([new Error("socket hang up"), () => answer(200)]);
+    await expect(t.promise).resolves.toEqual(GOOD_BODY);
+    expect(t.fetchImpl.calls).toHaveLength(2);
+    expect(t.sleepImpl.pauses).toHaveLength(1);
+  });
+
+  it("tries again after a body stream that breaks, without keeping the partial bytes", async () => {
+    const t = tryDownload([
+      () => answer(200, { body: [Buffer.from("partial"), new Error("read ECONNRESET")] }),
+      () => answer(200),
+    ]);
+    await expect(t.promise).resolves.toEqual(GOOD_BODY);
+    expect(t.fetchImpl.calls).toHaveLength(2);
+    expect(t.sleepImpl.pauses).toHaveLength(1);
+  });
+
+  it("pauses grow 2 s, 4 s, 8 s, 16 s (spread added on top)", async () => {
+    const t = tryDownload([() => answer(500), () => answer(500), () => answer(500), () => answer(500), () => answer(200)], {
+      randomImpl: () => 0.5,
+    });
+    await expect(t.promise).resolves.toEqual(GOOD_BODY);
+    expect(t.sleepImpl.pauses).toEqual([2250, 4500, 9000, 18000]);
+  });
+
+  it("sends the same URL and options on each try and no credentials", async () => {
+    const t = tryDownload([() => answer(429), () => answer(200)]);
+    await t.promise;
+    const [a, b] = t.fetchImpl.calls;
+    expect(b.url).toBe(a.url);
+    expect(Object.keys(b.init).sort()).toEqual(["redirect", "signal"]);
+    expect(b.init.redirect).toBe("follow");
+  });
+
+  it("honours Retry-After in seconds", async () => {
+    const t = tryDownload([() => answer(429, { headers: { "Retry-After": "7" } }), () => answer(200)]);
+    await t.promise;
+    expect(t.sleepImpl.pauses).toEqual([7000]);
+  });
+
+  it("caps a large Retry-After at 60 s", async () => {
+    const t = tryDownload([() => answer(429, { headers: { "Retry-After": "3600" } }), () => answer(200)]);
+    await t.promise;
+    expect(t.sleepImpl.pauses).toEqual([60000]);
+  });
+
+  it("honours Retry-After as an HTTP date", async () => {
+    const now = Date.parse("2026-11-30T17:53:00Z");
+    const t = tryDownload(
+      [() => answer(503, { headers: { "Retry-After": "Mon, 30 Nov 2026 17:53:09 GMT" } }), () => answer(200)],
+      { nowImpl: () => now },
+    );
+    await t.promise;
+    expect(t.sleepImpl.pauses).toEqual([9000]);
+  });
+
+  it("ignores a Retry-After it cannot read and uses the growing pause", async () => {
+    const t = tryDownload([() => answer(429, { headers: { "Retry-After": "soon" } }), () => answer(200)]);
+    await t.promise;
+    expect(t.sleepImpl.pauses).toEqual([2000]);
+  });
+
+  it("fails after five 429s with the last status and exactly four pauses", async () => {
+    const t = tryDownload([() => answer(429, { statusText: "Too Many Requests" })]);
+    await expect(t.promise).rejects.toThrow(
+      `[prod-extension-acquisition] fetch ${URL_X} failed: HTTP 429 Too Many Requests (gave up after 5 tries)`,
+    );
+    expect(t.fetchImpl.calls).toHaveLength(5);
+    expect(t.sleepImpl.pauses).toHaveLength(4);
+  });
+
+  it("fails after five rejected fetches naming the last error", async () => {
+    const t = tryDownload([new Error("getaddrinfo EAI_AGAIN")]);
+    await expect(t.promise).rejects.toThrow(/fetch .* failed: getaddrinfo EAI_AGAIN \(gave up after 5 tries\)/);
+    expect(t.sleepImpl.pauses).toHaveLength(4);
+  });
+
+  it("stops when the shared pause budget is used up", async () => {
+    const budget = { remainingMs: 70_000 };
+    const t = tryDownload([() => answer(429, { headers: { "Retry-After": "60" } })], { retryBudget: budget });
+    await expect(t.promise).rejects.toThrow(/HTTP 429/);
+    expect(t.sleepImpl.pauses).toEqual([60000, 10000]);
+    expect(t.fetchImpl.calls).toHaveLength(3);
+  });
+
+  // red-first-pin: does not try again after a %i
+  it.each([
+    [404, "Not Found"],
+    [401, "Unauthorized"],
+    [403, "Forbidden"],
+    [400, "Bad Request"],
+    [410, "Gone"],
+  ])("does not try again after a %i", async (status, statusText) => {
+    const t = tryDownload([() => answer(status, { statusText }), () => answer(200)]);
+    await expect(t.promise).rejects.toThrow(`fetch ${URL_X} failed: HTTP ${status} ${statusText}`);
+    expect(t.fetchImpl.calls).toHaveLength(1);
+    expect(t.sleepImpl.pauses).toEqual([]);
+  });
+
+  // red-first-pin: does not try again after a timeout
+  it("does not try again after a timeout",async () => {
+    const timeout = Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+    const t = tryDownload([timeout, () => answer(200)]);
+    await expect(t.promise).rejects.toThrow(/failed: The operation was aborted due to timeout/);
+    expect(t.fetchImpl.calls).toHaveLength(1);
+    expect(t.sleepImpl.pauses).toEqual([]);
+  });
+
+  // red-first-pin: does not try again when the size bound is exceeded
+  it("does not try again when the size bound is exceeded",async () => {
+    const t = tryDownload([() => answer(200, { body: [Buffer.alloc(50)] }), () => answer(200)], { maxBytes: 10 });
+    await expect(t.promise).rejects.toThrow(/download exceeds the 10-byte bound/);
+    expect(t.fetchImpl.calls).toHaveLength(1);
+    expect(t.sleepImpl.pauses).toEqual([]);
+  });
+
+  // red-first-pin: does not try again when the declared size is over the bound
+  it("does not try again when the declared size is over the bound",async () => {
+    const t = tryDownload([() => answer(200, { headers: { "Content-Length": "50" } }), () => answer(200)], {
+      maxBytes: 10,
+    });
+    await expect(t.promise).rejects.toThrow(/declared size 50 exceeds/);
+    expect(t.fetchImpl.calls).toHaveLength(1);
+    expect(t.sleepImpl.pauses).toEqual([]);
+  });
+
+  it("prints one line per retry naming the package, the try, the status and the pause", async () => {
+    const t = tryDownload(
+      [
+        () => answer(429, { statusText: "Too Many Requests" }),
+        () => answer(503, { statusText: "Service Unavailable" }),
+        () => answer(200),
+      ],
+      { label: "@scope/sample-connector@0.1.0" },
+    );
+    await t.promise;
+    expect(t.lines).toEqual([
+      "  - @scope/sample-connector@0.1.0: HTTP 429 Too Many Requests; try 2 of 5 after a pause of 2 s…",
+      "  - @scope/sample-connector@0.1.0: HTTP 503 Service Unavailable; try 3 of 5 after a pause of 4 s…",
+    ]);
+  });
+});
+
+describe("acquireProdRequiredExtensions download tries", () => {
+  it("tries a 429 again and installs, naming the package in the retry line", async () => {
+    const gz = await goodArchive();
+    const root = await workspaceWithLock(gz);
+    const sleepImpl = fakeSleep();
+    const lines = [];
+    let n = 0;
+    const r = await acquireProdRequiredExtensions({
+      repoRoot: root,
+      fetchImpl: async (...args) => {
+        n += 1;
+        return n === 1 ? answer(429, { statusText: "Too Many Requests" }) : fetchFor(gz)(...args);
+      },
+      sleepImpl,
+      log: (l) => lines.push(l),
+    });
+    expect(r.results[0].action).toBe("downloaded");
+    expect(n).toBe(2);
+    expect(sleepImpl.pauses).toHaveLength(1);
+    expect(lines.some((l) => l.includes("@scope/sample-connector@0.1.0") && l.includes("HTTP 429"))).toBe(true);
+  });
+
+  // red-first-pin: does not try again after a checksum mismatch
+  it("does not try again after a checksum mismatch",async () => {
+    const gz = await goodArchive();
+    const root = await workspaceWithLock(gz);
+    const tampered = await goodArchive({ extra: [{ path: `sample-connector-${SHA_A}/extra.txt`, body: "x" }] });
+    const sleepImpl = fakeSleep();
+    let n = 0;
+    await expect(
+      acquireProdRequiredExtensions({
+        repoRoot: root,
+        fetchImpl: async (...args) => {
+          n += 1;
+          return fetchFor(tampered)(...args);
+        },
+        sleepImpl,
+        log: () => {},
+      }),
+    ).rejects.toThrow(/tree hash mismatch/);
+    expect(n).toBe(1);
+    expect(sleepImpl.pauses).toEqual([]);
+  });
+
+  // red-first-pin: does not try again when the archive does not unpack
+  it("does not try again when the archive does not unpack",async () => {
+    const gz = await goodArchive();
+    const root = await workspaceWithLock(gz);
+    const sleepImpl = fakeSleep();
+    let n = 0;
+    await expect(
+      acquireProdRequiredExtensions({
+        repoRoot: root,
+        fetchImpl: async (...args) => {
+          n += 1;
+          return fetchFor(Buffer.from("not a gzip archive"))(...args);
+        },
+        sleepImpl,
+        log: () => {},
+      }),
+    ).rejects.toThrow(/gunzip failed/);
+    expect(n).toBe(1);
+    expect(sleepImpl.pauses).toEqual([]);
   });
 });
