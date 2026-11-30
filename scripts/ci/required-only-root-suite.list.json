@@ -49,7 +49,6 @@
     "src/lib/__tests__/extension-roles.test.ts": "cinatra#4853",
     "src/lib/__tests__/external-mcp-managed-endpoint-containment-2015.test.ts": "cinatra#4853",
     "src/lib/__tests__/in-admin-cms-egress-guard.test.ts": "cinatra#4853",
-    "src/lib/__tests__/mcp-server-connector-schema-config-pin.test.ts": "cinatra#4853",
     "src/lib/__tests__/register-blog-providers-capability-bridge.test.ts": "cinatra#4853",
     "src/lib/__tests__/saved-drafts-tool-resolves-3089.test.ts": "cinatra#4853",
     "src/lib/__tests__/schema-config-generated-map-sync.test.ts": "cinatra#4853",

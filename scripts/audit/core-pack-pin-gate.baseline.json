@@ -2050,9 +2050,6 @@
     "src/lib/__tests__/marketplace-detail-view.test.ts": {
       "@cinatra-ai/email-connector": 3
     },
-    "src/lib/__tests__/mcp-server-connector-schema-config-pin.test.ts": {
-      "@cinatra-ai/mcp-server-connector": 1
-    },
     "src/lib/__tests__/member-post-draft-writer-provider.test.ts": {
       "@cinatra-ai/linkedin-connector": 2
     },
