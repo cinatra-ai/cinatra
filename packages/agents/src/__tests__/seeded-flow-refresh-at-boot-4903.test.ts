@@ -253,7 +253,7 @@ async function writePackage(version: string, oas: Record<string, unknown> = OAS)
   );
 }
 
-/** Seed the row through the image's own create branch at v1.0.0, then ship v1.1.0 with a newer prompt. */
+/** Seed the row through the image's own create branch at 1.0.0, then ship 1.1.0 with a newer prompt. */
 async function seedThenShipNewer(): Promise<Record<string, unknown> & { id: string }> {
   expect((await boot("1.0.0")).outcome).toBe("created");
   await writePackage("1.1.0");
@@ -319,7 +319,7 @@ describe("cinatra#4903 — boot refreshes an untouched bundled flow, and only th
     // is added; no write reaches any other table).
     expect(oldVersions.every((o) => JSON.stringify(versions().get(o.id)) === JSON.stringify(o))).toBe(true);
     expect(memory.writes.every((write) => write.table === "agent_templates" || write.kind === "insert")).toBe(true);
-    expect(logs).toEqual([`[seed-bundled-agent-template] ${PKG}: the untouched flow was refreshed from v1.0.0 to v1.1.0.`]);
+    expect(logs).toEqual([`[seed-bundled-agent-template] ${PKG}: the untouched flow was refreshed from version 1.0.0 to version 1.1.0.`]);
   });
 
   // red-first-pin: an untouched row with the same flow and version is not written, and nothing is logged
@@ -394,7 +394,7 @@ describe("cinatra#4903 — boot refreshes an untouched bundled flow, and only th
     expect(findByPackage(PKG)!.seededFlowDigest).toBeNull();
     expect(memory.writes).toEqual([]);
     expect(logs).toEqual([
-      `[seed-bundled-agent-template] ${PKG}: the flow is not refreshed: it differs from the flow of v1.0.0, the ` +
+      `[seed-bundled-agent-template] ${PKG}: the flow is not refreshed: it differs from the flow of version 1.0.0, the ` +
         "version it was installed with, so it counts as edited.",
     ]);
   });
@@ -409,7 +409,7 @@ describe("cinatra#4903 — boot refreshes an untouched bundled flow, and only th
     expect(row.packageVersion).toBe("1.0.0");
     expect(memory.writes).toEqual([]);
     expect(logs).toHaveLength(1);
-    expect(logs[0]).toContain(`${PKG}: the flow is not refreshed: the image's v1.1.0 was refused by the install checks`);
+    expect(logs[0]).toContain(`${PKG}: the flow is not refreshed: the image's version 1.1.0 was refused by the install checks`);
     expect(logs[0]).toContain("{{MADE_UP_PRIVATE_KEY}}");
   });
 
@@ -444,8 +444,8 @@ describe("cinatra#4903 — boot refreshes an untouched bundled flow, and only th
     expect(findByPackage(PKG)!.taskSpec).toBe("Write about the topic.");
     expect(memory.writes).toEqual([]);
     expect(logs).toEqual([
-      `[seed-bundled-agent-template] ${PKG}: the flow is not refreshed: the stored v1.1.0 is newer than the image's ` +
-        "v1.0.0 (a downgrade is held back).",
+      `[seed-bundled-agent-template] ${PKG}: the flow is not refreshed: the stored version 1.1.0 is newer than the image's ` +
+        "version 1.0.0 (a downgrade is held back).",
     ]);
   });
 

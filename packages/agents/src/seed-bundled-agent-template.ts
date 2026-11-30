@@ -312,8 +312,8 @@ async function refreshUntouchedFlow(input: {
     semver.gt(storedVersion, input.packageVersion)
   ) {
     console.warn(
-      `${subject}: the flow is not refreshed: the stored v${storedVersion} is newer than the image's ` +
-        `v${input.packageVersion} (a downgrade is held back).`,
+      `${subject}: the flow is not refreshed: the stored version ${storedVersion} is newer than the image's ` +
+        `version ${input.packageVersion} (a downgrade is held back).`,
     );
     return null;
   }
@@ -329,7 +329,7 @@ async function refreshUntouchedFlow(input: {
   }
   if (recorded === null && storedVersion !== input.packageVersion) {
     console.warn(
-      `${subject}: the flow is not refreshed: the row has no seeded flow digest and its flow (v${storedVersion}) ` +
+      `${subject}: the flow is not refreshed: the row has no seeded flow digest and its flow (version ${storedVersion}) ` +
         "could not be judged against the version it was installed with; a reinstall records it.",
     );
     return null;
@@ -351,7 +351,7 @@ async function refreshUntouchedFlow(input: {
     );
   } catch (err) {
     console.warn(
-      `${subject}: the flow is not refreshed: the image's v${input.packageVersion} was refused by the install ` +
+      `${subject}: the flow is not refreshed: the image's version ${input.packageVersion} was refused by the install ` +
         `checks, the stored flow stays: ${err instanceof Error ? err.message : String(err)}`,
     );
     return null;
@@ -378,7 +378,7 @@ async function refreshUntouchedFlow(input: {
   if (recorded === null) {
     if (nextDigest !== storedDigest) {
       console.info(
-        `${subject}: the flow is not refreshed: it differs from the flow of v${storedVersion}, the version it was ` +
+        `${subject}: the flow is not refreshed: it differs from the flow of version ${storedVersion}, the version it was ` +
           "installed with, so it counts as edited.",
       );
       return null;
@@ -400,7 +400,7 @@ async function refreshUntouchedFlow(input: {
     console.info(`${subject}: the flow is not refreshed: the row changed during this boot.`);
     return null;
   }
-  console.info(`${subject}: the untouched flow was refreshed from v${storedVersion} to v${input.packageVersion}.`);
+  console.info(`${subject}: the untouched flow was refreshed from version ${storedVersion} to version ${input.packageVersion}.`);
   return { templateId: raw.id, versionId, fromVersion: storedVersion };
 }
 
