@@ -27,10 +27,13 @@ vi.mock("@/lib/postgres-sync", () => ({
   runPostgresQueriesSync: vi.fn(() => [{ rows: [] }]),
 }));
 
-import { validateExecuteToolCall } from "@/lib/external-mcp/catalog-tool-allowlist";
+// The module is loaded inside each test (red-first: on main the import fails in
+// the test, not at file load).
+const load = async () => await import("@/lib/external-mcp/catalog-tool-allowlist");
 
 describe("catalog-tool-allowlist — Layer B catalog allowlist", () => {
-  it("rejects calls to unknown servers", () => {
+  it("rejects calls to unknown servers", async () => {
+    const { validateExecuteToolCall } = await load();
     const verdict = validateExecuteToolCall({
       serverId: "definitely-not-a-real-server-id",
       jsonRpc: {
