@@ -35,8 +35,6 @@
     "src/app/design-fixtures/conformance/__tests__/gate-field-fixtures.test.tsx": "cinatra#4853",
     "src/components/ui/__tests__/checkbox-call-site-readings-4297.test.ts": "cinatra#5058",
     "src/lib/__tests__/agent-run-connector-instance-pin-4220.test.ts": "cinatra#4853",
-    "src/lib/__tests__/appointment-schedule-primitive-ownership.test.ts": "cinatra#4853",
-    "src/lib/__tests__/appointment-schedule-tool-road-egress.test.ts": "cinatra#4853",
     "src/lib/__tests__/assistant-widget-handles.test.ts": "cinatra#4853",
     "src/lib/__tests__/auth-route-guard-public-paths.test.ts": "cinatra#4853",
     "src/lib/__tests__/connector-dispatch-route.test.ts": "cinatra#4853",
