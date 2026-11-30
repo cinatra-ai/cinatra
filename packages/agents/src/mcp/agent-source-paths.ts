@@ -113,7 +113,7 @@ export function resolveAgentRootDirForRead(packageSlug: string): string | null {
   return resolved && "rootDir" in resolved ? resolved.rootDir : null;
 }
 
-export function resolveAgentJsonPathForWrite(packageSlug: string): {
+export function resolveAgentOasPathForWrite(packageSlug: string): {
   dir: string;
   path: string;
   relPath: string;
