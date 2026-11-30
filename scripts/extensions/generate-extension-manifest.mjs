@@ -148,6 +148,25 @@ export function emitConsumesDeclarations(records) {
     .join("\n");
 }
 
+// The RAW `cinatra.llmProvider` block of one manifest (cinatra#5115), carried
+// UNVALIDATED (a malformed value included), or `undefined` when the manifest
+// declares none. The host parses it with the SDK's `parseLlmProvider` when the
+// connector registers its LLM provider adapter, and records the declaration of
+// the ACTIVATED connector (src/lib/extension-host-context.ts).
+export function llmProviderDeclarationOf(cin) {
+  if (!isObj(cin) || !Object.prototype.hasOwnProperty.call(cin, "llmProvider")) return undefined;
+  return cin.llmProvider;
+}
+
+// The generated `package → raw cinatra.llmProvider` map body: only the records
+// that declare the block are listed (one line each, in record order).
+export function emitLlmProviderDeclarations(records) {
+  return records
+    .filter((r) => r.llmProviderDeclaration !== undefined)
+    .map((r) => `  ${JSON.stringify(r.packageName)}: ${JSON.stringify(r.llmProviderDeclaration)},`)
+    .join("\n");
+}
+
 // Resolve `cinatra.displayName` (trimmed, non-empty) or null.
 export function resolveDisplayName(cin) {
   return typeof cin.displayName === "string" && cin.displayName.trim().length > 0
@@ -1848,6 +1867,10 @@ export async function buildManifest() {
       // core-side map (GENERATED_EXTENSION_CONSUMES_DECLARATIONS), never on the
       // SDK record type; the host parses it at call time.
       consumesDeclaration: consumesDeclarationOf(cin),
+      // RAW `cinatra.llmProvider` pass-through (cinatra#5115) — emitted as its
+      // own core-side map (GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS), never
+      // on the SDK record type; the host parses it when the adapter registers.
+      llmProviderDeclaration: llmProviderDeclarationOf(cin),
     };
   });
   records.sort((a, b) => a.packageName.localeCompare(b.packageName));
@@ -2841,6 +2864,12 @@ function emitServer(records, connectorEntryModules, connectorMcpModules, connect
     `// it does not name (src/lib/extension-declared-consumes.ts).\n` +
     `export const GENERATED_EXTENSION_CONSUMES_DECLARATIONS: Record<string, { readonly consumes?: unknown }> = {\n` +
     `${emitConsumesDeclarations(records)}\n};\n\n` +
+    `// package → its RAW cinatra.llmProvider block (only packages that declare\n` +
+    `// one), cinatra#5115. The host parses it with parseLlmProvider when the\n` +
+    `// package registers its LLM provider adapter and records the declaration of\n` +
+    `// the activated connector (src/lib/extension-host-context.ts).\n` +
+    `export const GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS: Record<string, unknown> = {\n` +
+    `${emitLlmProviderDeclarations(records)}\n};\n\n` +
     `// Every loader-map entry below carries the generator-owned presence\n` +
     `// classification: resolution "required" (cinatra.systemExtensions member —\n` +
     `// unguarded import, absence fails loudly) | "guardedOptional" (loader\n` +

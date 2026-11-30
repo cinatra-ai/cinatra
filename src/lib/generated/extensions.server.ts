@@ -258,6 +258,16 @@ export const GENERATED_EXTENSION_CONSUMES_DECLARATIONS: Record<string, { readonl
   "@cinatra-ai/zip-artifact": {},
 };
 
+// package → its RAW cinatra.llmProvider block (only packages that declare
+// one), cinatra#5115. The host parses it with parseLlmProvider when the
+// package registers its LLM provider adapter and records the declaration of
+// the activated connector (src/lib/extension-host-context.ts).
+export const GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS: Record<string, unknown> = {
+  "@cinatra-ai/anthropic-connector": {"abiVersion":2,"provider":"anthropic","capabilities":{"function_tools":true,"media_input":false,"native_mcp":{"status":"native","approval":"unsupported"}},"models":{"default":"claude-sonnet-4-6","allowed":["claude-sonnet-4-6","claude-opus-4-7","claude-3-7-sonnet-latest","claude-3-5-haiku-latest"]},"defaultCapable":true,"wizardEligible":true},
+  "@cinatra-ai/gemini-connector": {"abiVersion":2,"provider":"gemini","capabilities":{"function_tools":true,"media_input":true,"native_mcp":{"status":"unsupported"}},"models":{"default":"gemini-3.5-flash","allowed":["gemini-3.5-flash"]},"defaultCapable":true,"wizardEligible":false},
+  "@cinatra-ai/openai-connector": {"abiVersion":2,"provider":"openai","capabilities":{"function_tools":true,"media_input":false,"native_mcp":{"status":"native","approval":"approval_required"}},"models":{"default":"gpt-5.5","allowed":["gpt-5.5","gpt-5.4","gpt-5.4-mini","gpt-5","gpt-5-mini","gpt-4.1","gpt-4.1-mini","gpt-4o","gpt-4o-mini"]},"defaultCapable":true,"wizardEligible":true},
+};
+
 // Every loader-map entry below carries the generator-owned presence
 // classification: resolution "required" (cinatra.systemExtensions member —
 // unguarded import, absence fails loudly) | "guardedOptional" (loader
