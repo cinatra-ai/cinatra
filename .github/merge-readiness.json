@@ -485,7 +485,27 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": 57
+      "timeoutMinutes": 5
+    },
+    {
+      "context": "Presence-degraded root unit suite, shard 1 of 2 (required-only universe)",
+      "app": "github-actions",
+      "workflow": ".github/workflows/build-image.yml",
+      "paths": [
+        "**"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 45
+    },
+    {
+      "context": "Presence-degraded root unit suite, shard 2 of 2 (required-only universe)",
+      "app": "github-actions",
+      "workflow": ".github/workflows/build-image.yml",
+      "paths": [
+        "**"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 45
     },
     {
       "context": "proof",
