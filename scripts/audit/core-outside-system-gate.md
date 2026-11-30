@@ -5,7 +5,7 @@ Check: `scripts/audit/core-outside-system-gate.mjs` (cinatra#5059, part of cinat
 Two rules:
 
 - the dependency rule: core depends on no vendor SDK;
-- the host rule (`fixed-outside-host-in-call`, stage 1): core writes no fixed outside URL
+- the host rule (`fixed-outside-host-in-call`, stage 2): core writes no fixed outside URL
   into a network call.
 
 ## The dependency rule
@@ -22,7 +22,7 @@ its manifest and the issue that removes it. The record can only shrink.
 | File | Holds |
 |---|---|
 | `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files`: a file mapped to its reason (the host rule). |
-| `core-outside-system-gate.recorded.json` | `dependencies`: `{ name, manifest, issue }`. `fixed-outside-host-in-call`: `{ file, name, issue }`. |
+| `core-outside-system-gate.recorded.json` | `dependencies`: `{ name, manifest, issue }`. `fixed-outside-host-in-call`: `{ file, name, issue }`. `fixed-outside-host-in-call-stage`: the stage of the host rule the script reads (`HOST_RULE_STAGE`, now 2). |
 
 The recorded dependencies today:
 
@@ -49,7 +49,7 @@ The recorded dependencies today:
     named, a recorded entry without name, manifest or issue, an entry recorded twice, an
     entry that is both recorded and allowed) fails.
 
-## The host rule: `fixed-outside-host-in-call` (stage 1)
+## The host rule: `fixed-outside-host-in-call` (stage 2)
 
 Talking to an outside system is connector work, so a network call in core takes no fixed
 outside URL. The check names no host and holds no list of vendors or words. A URL is
@@ -69,14 +69,18 @@ not match the source text with regular expressions.
   `mock(s)` and `fixture(s)` folders, declarations, `src/lib/generated/**`, and a file whose
   first statement is the `"use client"` directive (browser code).
 - **Call positions.**
-  - the first argument of `fetch`, or of a same-file alias `const x = fetch` /
-    `const x = a ?? fetch`;
+  - the first argument of `fetch` or `globalThis.fetch`, or of a same-file alias:
+    `const x = fetch` / `const x = a ?? fetch`, the same with `globalThis.fetch`, and
+    (stage 2) a parameter or destructured field whose default is the global fetch
+    (`{ fetchImpl = globalThis.fetch } = {}`, `fetchImpl: typeof fetch = fetch`). An alias is
+    matched by its name in the file;
   - the first argument of `https.request`, `https.get`, `http.request`, `http.get`;
   - the argument of the `new URL(...)` that is the direct argument of
     `new StreamableHTTPClientTransport(...)`;
   - one wrapper hop: a function declared in core that passes its first parameter straight
-    into one of the calls above (for example `fetchWithTimeout`). Its call sites are call
-    positions too, matched by the declared or imported name.
+    into one of the calls above (for example `fetchWithTimeout`, or, since stage 2, a
+    download helper that calls its injected `fetchImpl` whose default is the global fetch).
+    Its call sites are call positions too, matched by the declared or imported name.
 - **URL forms.**
   - a string literal;
   - a template whose head (the text before the first substitution) holds the scheme and
@@ -111,13 +115,22 @@ An endpoint file that does not exist fails. Adding a file is a reviewed change.
 
 | File | Name | Issue |
 |---|---|---|
+| `packages/cli/src/prod-extension-acquisition.mjs` | `url` (the archive download, through `downloadBounded`; stage 2) | cinatra#5070 |
 | `packages/llm/src/tools/anthropic-custom-skills-client.ts` | `ANTHROPIC_API_BASE` (five calls) | cinatra#4525 |
 | `packages/metric-cost-api/src/litellm-sync.ts` | `LITELLM_PRICES_URL` | cinatra#5066 |
-| `src/app/configuration/network/actions.ts` | `REMOTE_REGISTRY_URL` (a copy of the registry endpoint outside its endpoint file) | cinatra#5059 |
+| `src/app/configuration/network/actions.ts` | `REMOTE_REGISTRY_URL` (a copy of the registry endpoint outside its endpoint file) | cinatra#5105 |
 
 ### Next stage / stated limits of the host rule
 
-- a URL returned by a function;
+- a template whose head ends right at the host, with no slash after it (no such call on
+  main when stage 2 landed);
+- `fetch(new URL("https://..."))` (on main only with relative paths when stage 2 landed);
+- a named import of `request` or `get` from `node:http(s)`;
+- a wrapper imported under another name; a wrapper that wraps its parameter before the
+  call;
+- a URL returned by a function (the archive address built by the skill store's GitHub
+  client, cinatra#5069);
+- a recorded constant pointed at another host keeps its entry;
 - a URL in a config object, or an environment default, read elsewhere;
 - a host an SDK defaults to (the dependency rule's job);
 - child-process arguments;
@@ -147,6 +160,13 @@ Special cases:
 - If the base's recorded list has no `fixed-outside-host-in-call` key, this is the change
   that introduces the host rule, and those entries are not compared. The key is required on
   the head, so once on main it cannot be dropped.
+- If the base's recorded list names a lower host rule stage than the head
+  (`fixed-outside-host-in-call-stage`; a list without the key is stage 1), this is the
+  change that introduces the head's stage: the reader reads more places and its findings
+  are seeded, so the host entries are not compared on that run. The head's stage must equal
+  `HOST_RULE_STAGE` in the script, so raising it is a change to the reader that the review
+  sees. Stated limit: an unrelated entry added in the same change is not refused by the
+  guard; the review of that change sees it.
 
 The allow list is not guarded against the base. A dependency of core's own, or an endpoint
 file, is added in the pull request that needs it, and the reviewer sees it there.
