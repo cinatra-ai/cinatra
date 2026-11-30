@@ -4,12 +4,13 @@
  *
  * Two things are locked here:
  *
- *   1. The declarations the connectors ship (the generated map, recorded here
- *      as the host records them at activation, cinatra#5115) preserve the
- *      capability matrix and project the current model allowlists and
- *      defaults. The S3 Gemini train (#1714) advances the text/media catalog
- *      to 3.5 Flash only; the cross-repository parity gate lives in
- *      gemini-model-train.test.ts.
+ *   1. Recorded declarations (made-up ones here, recorded as the host records
+ *      a connector's block at activation, cinatra#5115) project the capability
+ *      matrix and the model allowlists and defaults through every reader. This
+ *      is a core test that must pass with only the required extensions
+ *      present; what each real provider connector declares is proven in that
+ *      connector's repository (cinatra#4853). The cross-repository parity gate
+ *      of the S3 Gemini train lives in gemini-model-train.test.ts.
  *
  *   2. FAIL-CLOSED live resolver: the effective (live) resolver = declaration ∩
  *      activated surface ∩ adapter readiness; any absent factor forces false —
@@ -37,14 +38,16 @@ import {
   findActivatedLlmProviderDeclaration,
 } from "../llm-provider-policy";
 import {
-  generatedLlmProviderDeclarationEntries,
+  madeUpLlmProviderCatalog,
   recordLlmProviderDeclarations,
+  requiredGeneratedLlmProviderDeclarationEntries,
 } from "./helpers/activated-llm-provider-declarations";
 
-// cinatra#5115: core keeps no hand-written copy. The declarations the provider
-// connectors ship (the generated map, by provider) are recorded as the host
-// records them when each connector activates; the readers answer from them.
-const ENTRIES = await generatedLlmProviderDeclarationEntries();
+// cinatra#5115: core keeps no hand-written copy. Made-up declarations (one per
+// provider id; made-up package and model names; no read of the extensions folder
+// or the generated map) are recorded as the host records a connector's block
+// when it activates; the readers answer from them.
+const ENTRIES = madeUpLlmProviderCatalog();
 const DECLARATIONS = Object.fromEntries(
   ENTRIES.map(({ declaration }) => [declaration.provider, declaration]),
 ) as Record<LlmProvider, LlmProviderDeclaration>;
@@ -54,7 +57,7 @@ beforeAll(() => {
 });
 afterAll(() => clearDeclarations());
 
-// Capabilities stay at the S1 contract; model expectations include the S3 train.
+// The made-up declarations carry the S1 capability contract.
 const HISTORICAL_CAPABILITY_MATRIX: Record<string, Record<string, boolean>> = {
   openai: { media_input: false, function_tools: true, native_mcp: true },
   anthropic: { media_input: false, function_tools: true, native_mcp: true },
@@ -62,33 +65,18 @@ const HISTORICAL_CAPABILITY_MATRIX: Record<string, Record<string, boolean>> = {
 };
 
 const EXPECTED_ALLOWED_MODEL_IDS: Record<string, readonly string[]> = {
-  openai: [
-    "gpt-5.5",
-    "gpt-5.4",
-    "gpt-5.4-mini",
-    "gpt-5",
-    "gpt-5-mini",
-    "gpt-4.1",
-    "gpt-4.1-mini",
-    "gpt-4o",
-    "gpt-4o-mini",
-  ],
-  anthropic: [
-    "claude-sonnet-4-6",
-    "claude-opus-4-7",
-    "claude-3-7-sonnet-latest",
-    "claude-3-5-haiku-latest",
-  ],
-  gemini: ["gemini-3.5-flash"],
+  openai: ["made-up-openai-model", "made-up-openai-model-mini"],
+  anthropic: ["made-up-anthropic-model", "made-up-anthropic-model-lite"],
+  gemini: ["made-up-gemini-model"],
 };
 
 const EXPECTED_DEFAULTS: Record<string, string> = {
-  openai: "gpt-5.5",
-  anthropic: "claude-sonnet-4-6",
-  gemini: "gemini-3.5-flash",
+  openai: "made-up-openai-model",
+  anthropic: "made-up-anthropic-model",
+  gemini: "made-up-gemini-model",
 };
 
-describe("the declarations the provider connectors ship", () => {
+describe("the recorded declarations", () => {
   it("every provider has a schema-valid declaration at the current ABI", () => {
     for (const provider of LLM_PROVIDERS) {
       const decl = DECLARATIONS[provider];
@@ -113,7 +101,8 @@ describe("the declarations the provider connectors ship", () => {
     }
   });
 
-  it("projects the current model allowlists and defaults, including the S3 Gemini train", () => {
+  // red-first-pin: projects the recorded model allowlists and defaults
+  it("projects the recorded model allowlists and defaults", () => {
     for (const provider of LLM_PROVIDERS) {
       const decl = DECLARATIONS[provider];
       expect(decl.models.allowed).toEqual(EXPECTED_ALLOWED_MODEL_IDS[provider]);
@@ -141,9 +130,16 @@ describe("derived llm-provider-policy exports agree with the current catalog", (
     }
   });
 
-  it('DEFAULT_OPENAI_MODEL_ID stays "gpt-5.5" and is a member of the openai allowlist', () => {
+  // The openai connector is a REQUIRED extension, so its declaration is in the
+  // generated map in every installation; core's default must be one of its models.
+  // red-first-pin: DEFAULT_OPENAI_MODEL_ID stays "gpt-5.5" and is a member of the required openai connector's allowlist
+  it('DEFAULT_OPENAI_MODEL_ID stays "gpt-5.5" and is a member of the required openai connector\'s allowlist', async () => {
     expect(DEFAULT_OPENAI_MODEL_ID).toBe("gpt-5.5");
-    expect(ALLOWED_MODEL_IDS.openai).toContain(DEFAULT_OPENAI_MODEL_ID);
+    const openai = (await requiredGeneratedLlmProviderDeclarationEntries()).filter(
+      (e) => e.declaration.provider === "openai",
+    );
+    expect(openai).toHaveLength(1);
+    expect(openai[0].declaration.models.allowed).toContain(DEFAULT_OPENAI_MODEL_ID);
   });
 });
 

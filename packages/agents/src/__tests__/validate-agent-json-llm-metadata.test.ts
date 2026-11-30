@@ -10,8 +10,8 @@
  *                whose activated declaration declares media_input
  *
  * cinatra#5115: the checks answer from the ACTIVATED declarations; this file
- * records every declaration of the generated map first (every provider
- * connector active). The installation shapes are covered in
+ * records made-up declarations for all three provider ids first (every
+ * provider connector active). The installation shapes are covered in
  * validate-agent-json-llm-activated.test.ts.
  *
  * Run: cd packages/agents && pnpm exec vitest run \
@@ -24,11 +24,32 @@ import {
   validateOasAgentJson,
   type ReviewFinding,
 } from "../validate-agent-json";
-import { recordGeneratedLlmProviderDeclarations } from "./helpers/activated-llm-provider-declarations";
+import {
+  madeUpLlmProviderDeclaration,
+  recordLlmProviderDeclarations,
+} from "./helpers/activated-llm-provider-declarations";
 
+// A core test: it must pass with only the required extensions present, so it
+// records made-up declarations (made-up package names; no read of the extensions
+// folder or the generated map) with exactly the models the fixtures name:
+// gemini declares media_input and "gemini-3.5-flash", anthropic
+// "claude-sonnet-4-6", openai "gpt-5".
 let clearDeclarations: () => void = () => {};
-beforeAll(async () => {
-  clearDeclarations = await recordGeneratedLlmProviderDeclarations();
+beforeAll(() => {
+  clearDeclarations = recordLlmProviderDeclarations([
+    {
+      packageName: "@example-org/made-up-openai-llm-connector",
+      declaration: madeUpLlmProviderDeclaration("openai", { native_mcp: "native", models: ["gpt-5"] }),
+    },
+    {
+      packageName: "@example-org/made-up-anthropic-llm-connector",
+      declaration: madeUpLlmProviderDeclaration("anthropic", { native_mcp: "native", models: ["claude-sonnet-4-6"] }),
+    },
+    {
+      packageName: "@example-org/made-up-gemini-llm-connector",
+      declaration: madeUpLlmProviderDeclaration("gemini", { media_input: true, models: ["gemini-3.5-flash"] }),
+    },
+  ]);
 });
 afterAll(() => clearDeclarations());
 

@@ -3,8 +3,11 @@
  * the declarations the host recorded when each provider connector ACTIVATED.
  * Core keeps no hand-written copy.
  *
- * Three installation shapes, each with package names and blocks taken from the
- * generated map at run time (no pack is named here):
+ * Three installation shapes, each with made-up declarations under made-up
+ * package names (test data; no read of the extensions folder or the generated
+ * map, so the file passes with only the required extensions present; what each
+ * real provider connector declares is proven in its own repository,
+ * cinatra#4853):
  *   - every declaration active;
  *   - all but one active (the one that declares media_input is left out);
  *   - that one arriving later.
@@ -28,7 +31,7 @@ import {
 } from "../llm-provider-policy";
 import { scanOasForLlmMetadata } from "../validate-agent-json";
 import {
-  generatedLlmProviderDeclarationEntries,
+  madeUpLlmProviderCatalog,
   madeUpLlmProviderDeclaration,
   recordLlmProviderDeclarations,
   type LlmProviderDeclarationEntry,
@@ -89,7 +92,7 @@ async function shapes(): Promise<{
   later: LlmProviderDeclarationEntry;
   rest: LlmProviderDeclarationEntry[];
 }> {
-  const all = await generatedLlmProviderDeclarationEntries();
+  const all = madeUpLlmProviderCatalog();
   const later = all.find((e) => declarationSatisfiesCapability(e.declaration, "media_input"));
   expect(later).toBeDefined();
   return { all, later: later!, rest: all.filter((e) => e !== later) };
@@ -222,8 +225,8 @@ describe("agent JSON validation — the media input rule", () => {
     expect(mediaInputFindings({ capabilityRequired: "media_input" })).toBe(1);
   });
 
-  // red-first-pin: the connectors' own declarations give each provider the same finding as before
-  it("the connectors' own declarations give each provider the same finding as before", async () => {
+  // red-first-pin: every active declaration gives its provider the media input finding it calls for
+  it("every active declaration gives its provider the media input finding it calls for", async () => {
     const { all } = await shapes();
     expectNothingActive();
     record(all);
