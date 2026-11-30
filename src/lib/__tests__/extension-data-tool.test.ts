@@ -1810,7 +1810,6 @@ describe("one of these values, through the set filter (cinatra#5107)", () => {
     ).toBe("in-filter-not-a-value");
   });
 
-  // red-first-expect: needs a list of 1 to 1000 values
   it("compiles the list handed as JSON TEXT exactly as the array form, auditing the parsed list", () => {
     const select = (ids: unknown, ranks: unknown) =>
       buildSet({
@@ -1839,7 +1838,6 @@ describe("one of these values, through the set filter (cinatra#5107)", () => {
     expect(w.values).toEqual(["done", "org-s", ["active", "held"]]);
   });
 
-  // red-first-pin: refuses text that is not JSON, not an array, breaks an array rule or is over-long
   it("refuses text that is not JSON, not an array, breaks an array rule or is over-long", () => {
     const tooMany = JSON.stringify(Array.from({ length: 1001 }, (_, i) => `i${i}`));
     const overLong = JSON.stringify(["x".repeat(EXTENSION_DATA_MAX_IN_TEXT_LENGTH)]);
@@ -1873,7 +1871,6 @@ describe("one of these values, through the set filter (cinatra#5107)", () => {
     ).toBe("organisation-is-the-hosts");
   });
 
-  // red-first-pin: refuses the text form in a value position too
   it("refuses the text form in a value position too", () => {
     expect(
       refusedWith(() =>
