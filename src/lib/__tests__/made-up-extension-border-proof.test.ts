@@ -28,8 +28,11 @@
 //   artifact.create-from-template   "create from template" accepts the made-up package: it answers `auth-required`
 //   agent.extension-tool            `dispatchExtensionTool` runs the declared module from the install
 //   family.llm-provider-surface / crm-provider / pm-provider / email-send   pass
-//   family.llm-provider-adapter     expected failure, cinatra#4525
-//   family.blog-system / social-media-system   expected failure, cinatra#4850
+//   family.blog-system / social-media-system   pass (cinatra#4850): with two
+//                                   providers and no choice the product returns
+//                                   none; the choice (`setCapabilityProviderChoice`)
+//                                   of the made-up provider makes it the one returned
+//   family.llm-provider-adapter     expected failure, cinatra#5116 (the admin grant)
 //
 // NEXT STAGE (left out of this stage; each is proven by the tests of its own fix):
 //   - connector.jobs-worker (ctx.jobs.registerWorker reaching the job dispatcher):
@@ -72,6 +75,11 @@
 //   - the deployment registry configuration (environment): the public registry
 //     URL the real trust classifier reads.
 //   - the audit writer (`logAuditEvent`): a database write.
+//   - the connector-config store (`@/lib/database`): the suite-wide in-memory
+//     stand-in every test file gets through the vitest alias
+//     (tests/__stubs__/database.ts). It holds the capability provider choice;
+//     the real `getCapabilityProviderChoice` / `setCapabilityProviderChoice`
+//     run over it.
 //   - the session read (`getAuthSession` / `getActorContext`): no signed-in
 //     session. Where a consumer takes an actor argument, the point passes the
 //     actor a session of an organization member would produce.
@@ -161,9 +169,7 @@ const SYSTEM_OWNED = (() => {
 // ---------------------------------------------------------------------------
 // BEGIN EXPECTED-FAILURES
 const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
-  "family.llm-provider-adapter": "cinatra#4525",
-  "family.blog-system": "cinatra#4850",
-  "family.social-media-system": "cinatra#4850",
+  "family.llm-provider-adapter": "cinatra#5116",
 };
 // END EXPECTED-FAILURES
 
@@ -175,10 +181,6 @@ const EXPECTED_FAILURE_REASONS: Readonly<Record<string, RegExp>> = {
   // The ctx.capabilities port throws its own guard message: the made-up package
   // is not a first-party host-build extension (src/lib/extension-host-context.ts).
   "family.llm-provider-adapter": /not a first-party host-build extension\) may not register the host-internal system capability/,
-  // The singleton consumers return the incumbent provider: the pattern matches
-  // the returned value (the incumbent's package name and marker).
-  "family.blog-system": new RegExp(`returned provider: ${INCUMBENT} marker=incumbent`),
-  "family.social-media-system": new RegExp(`returned provider: ${INCUMBENT} marker=incumbent`),
 };
 
 const THIS_FILE = fileURLToPath(import.meta.url);
@@ -469,6 +471,7 @@ import { getLlmProviderSurface, getLlmProviderAdapterSurface } from "@/lib/llm-p
 import { findEmailSendProvider } from "@/lib/email-send-providers";
 import { resolveBlogSystem } from "@/lib/blog-system-provider";
 import { resolveSocialMediaSystem } from "@/lib/social-media-system-provider";
+import { setCapabilityProviderChoice } from "@/lib/pm-work-store-selection";
 import "@/lib/register-crm-providers";
 import "@/lib/register-pm-providers";
 import { lookupCrmProvider, lookupPmProvider } from "@cinatra-ai/sdk-extensions";
@@ -557,11 +560,11 @@ export function register(ctx) {
   ctx.capabilities.registerProvider(${JSON.stringify(BLOG_SYSTEM_CAPABILITY)}, {
     impl: {
       marker: "made-up",
-      buildDraftPayload: () => ({}), materializeBlogImage: async () => null, getWordPressContentConverter: () => null,
+      buildDraftPayload: async () => ({ builtBy: "made-up" }), materializeBlogImage: async () => null, getWordPressContentConverter: () => null,
     },
   });
   ctx.capabilities.registerProvider(${JSON.stringify(SOCIAL_MEDIA_SYSTEM_CAPABILITY)}, {
-    impl: { marker: "made-up", publishPost: async () => ({}) },
+    impl: { marker: "made-up", publishPost: async () => ({ providerPostId: "made-up" }) },
   });
 }
 `;
@@ -847,11 +850,11 @@ beforeAll(async () => {
   const incumbent = { packageName: INCUMBENT };
   registerCapabilityProvider(BLOG_SYSTEM_CAPABILITY, {
     ...incumbent,
-    impl: { marker: "incumbent", buildDraftPayload: () => ({}), materializeBlogImage: async () => null, getWordPressContentConverter: () => null },
+    impl: { marker: "incumbent", buildDraftPayload: async () => ({ builtBy: "incumbent" }), materializeBlogImage: async () => null, getWordPressContentConverter: () => null },
   });
   registerCapabilityProvider(SOCIAL_MEDIA_SYSTEM_CAPABILITY, {
     ...incumbent,
-    impl: { marker: "incumbent", publishPost: async () => ({}) },
+    impl: { marker: "incumbent", publishPost: async () => ({ providerPostId: "incumbent" }) },
   });
   registerCapabilityProvider(LLM_TOOLBOX_CAPABILITY, {
     ...incumbent,
@@ -1124,14 +1127,25 @@ const POINTS: Record<string, () => Promise<void>> = {
   "family.email-send": async () => {
     expectEachResolvesToItself((id) => findEmailSendProvider(id), (p) => p.definition.connectorId, "email send");
   },
+  // The singleton families (cinatra#4850, the owner's rule): with the incumbent
+  // and the made-up provider registered and no choice, the product returns none
+  // (no provider wins by order); the product's own choice of the made-up
+  // provider makes it the one returned, and a call through it reaches it.
   "family.blog-system": async () => {
-    expectObserved(returnedProvider(BLOG_SYSTEM_CAPABILITY, resolveBlogSystem()), `returned provider: ${CONNECTOR} marker=made-up`);
+    expect(resolveBlogSystem(), "two blog providers and no choice: none is returned").toBeNull();
+    setCapabilityProviderChoice(BLOG_SYSTEM_CAPABILITY, CONNECTOR);
+    const chosen = resolveBlogSystem();
+    expectObserved(returnedProvider(BLOG_SYSTEM_CAPABILITY, chosen), `returned provider: ${CONNECTOR} marker=made-up`);
+    const built = await chosen!.buildDraftPayload({} as never, {} as never);
+    expect(built, "the call reaches the made-up implementation").toEqual({ builtBy: "made-up" });
   },
   "family.social-media-system": async () => {
-    expectObserved(
-      returnedProvider(SOCIAL_MEDIA_SYSTEM_CAPABILITY, resolveSocialMediaSystem()),
-      `returned provider: ${CONNECTOR} marker=made-up`,
-    );
+    expect(resolveSocialMediaSystem(), "two social media providers and no choice: none is returned").toBeNull();
+    setCapabilityProviderChoice(SOCIAL_MEDIA_SYSTEM_CAPABILITY, CONNECTOR);
+    const chosen = resolveSocialMediaSystem();
+    expectObserved(returnedProvider(SOCIAL_MEDIA_SYSTEM_CAPABILITY, chosen), `returned provider: ${CONNECTOR} marker=made-up`);
+    const receipt = await chosen!.publishPost({} as never, {} as never);
+    expect(receipt, "the call reaches the made-up implementation").toEqual({ providerPostId: "made-up" });
   },
 };
 
