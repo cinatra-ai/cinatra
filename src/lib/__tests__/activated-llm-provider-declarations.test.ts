@@ -179,7 +179,6 @@ describe("recording on the live registerProvider path (made-up connectors)", () 
   });
 });
 
-// red-first-pin: a valid store block replaces the bundled record
 // (The replacement already held before the clear-on-every-path fix; this pins it.)
 describe("re-activation over an existing record (the store version replaces the bundled one without a teardown)", () => {
   function warnings(packageName: string): number {
