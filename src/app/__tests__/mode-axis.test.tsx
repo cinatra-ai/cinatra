@@ -30,6 +30,7 @@ import {
   applyLegacyModeClasses,
   migrateStoredModePreference,
 } from "../../lib/mode";
+import { themePackOf } from "@/lib/theme/render-operator-theme";
 
 const ROOT = path.resolve(__dirname, "../../..");
 const root = () => document.documentElement;
@@ -212,7 +213,10 @@ describe("the root carries both attributes", () => {
   it("`data-mode` from the provider and `data-theme` from the layout, the pack being `retro`", async () => {
     expect(CURRENT_THEME_PACK).toBe("retro");
     const layout = readFileSync(path.join(ROOT, "src/app/layout.tsx"), "utf8");
-    expect(layout).toMatch(/<html[\s\S]*?data-theme=\{CURRENT_THEME_PACK\}[\s\S]*?>/);
+    // Since #4730 the layout reads the pack from the instance's stored set and
+    // falls back to the constant: `themePackOf(null)` is `CURRENT_THEME_PACK`.
+    expect(layout).toMatch(/<html[\s\S]*?data-theme=\{themePackOf\(operatorTheme\)\}[\s\S]*?>/);
+    expect(themePackOf(null)).toBe(CURRENT_THEME_PACK);
     expect(layout).toContain("STORED_MODE_MIGRATION_SCRIPT");
     await boot("dark");
     expect(root().getAttribute("data-mode")).toBe("dark");

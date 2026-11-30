@@ -14,7 +14,10 @@ import { evaluateSetupGate, type SetupGateState } from "@/lib/setup-wizard";
 import { getUserAccentColor } from "@/lib/accent-color-store";
 import type { ExtensionAccent } from "@/lib/extension-accent";
 import { Providers } from "@/app/providers";
-import { CURRENT_THEME_PACK, STORED_MODE_MIGRATION_SCRIPT } from "@/lib/mode";
+import { STORED_MODE_MIGRATION_SCRIPT } from "@/lib/mode";
+import { BrandingProvider } from "@/components/branding-slot";
+import { readOperatorTheme } from "@/lib/theme/operator-theme-store";
+import { OPERATOR_THEME_STYLE_ID, renderOperatorThemeCss, themePackOf } from "@/lib/theme/render-operator-theme";
 import "./globals.css";
 // drizzle-cube styles + Cinatra --dc-* overrides live inside
 // `@cinatra-ai/dashboards` (the only package that declares drizzle-cube as
@@ -62,14 +65,27 @@ const jetbrainsMono = JetBrains_Mono({
   display: "swap",
 });
 
-export const metadata: Metadata = {
-  title: {
-    default: "Cinatra",
-    template: "%s | Cinatra",
-  },
-  description:
-    "Cinatra is The Open Source Agentic Teams Workspace. Orchestrate agents, workflows, data, content, connectors, and analytics from one shared workspace.",
+const DESCRIPTION =
+  "Cinatra is The Open Source Agentic Teams Workspace. Orchestrate agents, workflows, data, content, connectors, and analytics from one shared workspace.";
+
+/** The title as shipped. Tests read the template string from this source. */
+const DEFAULT_TITLE: Metadata["title"] = {
+  default: "Cinatra",
+  template: "%s | Cinatra",
 };
+
+/**
+ * The title carries the operator's product name when the branding slot holds
+ * one (cinatra#4730); the Cinatra name otherwise. The read is the same cached,
+ * never-throwing store read the layout body uses.
+ */
+export async function generateMetadata(): Promise<Metadata> {
+  const name = readOperatorTheme()?.branding.name;
+  return {
+    title: name ? { default: name, template: `%s | ${name}` } : DEFAULT_TITLE,
+    description: DESCRIPTION,
+  };
+}
 
 export default async function RootLayout({
   children,
@@ -243,20 +259,31 @@ export default async function RootLayout({
   const setupGateIndeterminate = setupGate === "indeterminate";
   const googleEnabled = Boolean(googleOAuthSettings.clientId && googleOAuthSettings.clientSecret);
 
+  // The operator layer (cinatra#4730): the instance's validated override set,
+  // read once per request from the cached connector-config store (null when
+  // nothing is stored or the row does not pass the validator). Its CSS is
+  // rendered inline in <head> before first paint; with no override the style
+  // element is absent and the document is unchanged.
+  const operatorTheme = readOperatorTheme();
+  const operatorThemeCss = renderOperatorThemeCss(operatorTheme);
+
   return (
     <html
       lang="en"
       className={`${inter.variable} ${manrope.variable} ${geist.variable} ${archivo.variable} ${jetbrainsMono.variable}`}
       // The theme pack axis (cinatra#4727). The mode axis, `data-mode`, is
-      // written by the provider in <Providers>; the pack is a constant until
-      // #4730 reads it from the instance.
-      data-theme={CURRENT_THEME_PACK}
+      // written by the provider in <Providers>; the pack is the instance's
+      // stored one (cinatra#4730), or the build-time constant when none is.
+      data-theme={themePackOf(operatorTheme)}
       suppressHydrationWarning
     >
       <head>
         {/* A stored `cinatra` preference reads as `light` (cinatra#4727). This
             runs before next-themes' own inline script reads the key. */}
         <script dangerouslySetInnerHTML={{ __html: STORED_MODE_MIGRATION_SCRIPT }} />
+        {operatorThemeCss ? (
+          <style id={OPERATOR_THEME_STYLE_ID} dangerouslySetInnerHTML={{ __html: operatorThemeCss }} />
+        ) : null}
       </head>
       <body>
         {/* The viewer's platform-admin standing, published to the whole client
@@ -266,6 +293,7 @@ export default async function RootLayout({
             non-admin. Discoverability only — the server-side gates on
             `/configuration` (S1, #2700) remain the boundary. */}
         <ViewerAdminProvider value={isAdmin}>
+        <BrandingProvider value={operatorTheme?.branding ?? {}}>
         <Providers googleEnabled={googleEnabled} signUpEnabled={signUpEnabled}>
           <CrumbEpochProvider value={crumbEpoch}>
           <AppShell
@@ -285,6 +313,7 @@ export default async function RootLayout({
           </AppShell>
           </CrumbEpochProvider>
         </Providers>
+        </BrandingProvider>
         </ViewerAdminProvider>
       </body>
     </html>
