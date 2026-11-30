@@ -8,7 +8,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 
-import { BrandingProvider, BrandingSlot, BuiltWithCinatra, brandingIsCustomised } from "@/components/branding-slot";
+import { BrandingProvider, BrandingSlot, BuiltWithCinatra, brandingIsCustomised } from "../branding-slot";
 
 afterEach(cleanup);
 

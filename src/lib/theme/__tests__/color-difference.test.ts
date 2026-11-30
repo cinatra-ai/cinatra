@@ -8,7 +8,7 @@
 import { describe, expect, it } from "vitest";
 
 import { parseCssColor } from "@/lib/color-contrast";
-import { deltaE2000, rgbToLab } from "@/lib/theme/color-difference";
+import { deltaE2000, rgbToLab } from "../color-difference";
 
 const rgb = (css: string) => parseCssColor(css)!;
 

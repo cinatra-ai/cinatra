@@ -9,8 +9,8 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { emptyOperatorTheme } from "@/lib/theme/operator-theme";
-import { PINNED_TOKEN_NAMES, RAW_TOKEN_NAMES, tokenKind } from "@/lib/theme/theme-pack-values";
+import { emptyOperatorTheme } from "../operator-theme";
+import { PINNED_TOKEN_NAMES, RAW_TOKEN_NAMES, tokenKind } from "../theme-pack-values";
 import {
   FOCUS_RING_PAIRS,
   NON_TEXT_PAIRS,
@@ -22,7 +22,7 @@ import {
   validateOperatorTheme,
   valueProblem,
   type Refusal,
-} from "@/lib/theme/validate-overrides";
+} from "../validate-overrides";
 
 const candidate = (overrides: Partial<Record<"shared" | "light" | "dark", Record<string, string>>>, branding = {}) => ({
   pack: "retro",

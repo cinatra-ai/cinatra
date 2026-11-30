@@ -5,9 +5,9 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { appearanceRows, appearanceSummary, formatMeasured } from "@/lib/theme/appearance-view-model";
-import { emptyOperatorTheme, type OperatorThemeSet } from "@/lib/theme/operator-theme";
-import { measureOperatorTheme, validateOperatorTheme } from "@/lib/theme/validate-overrides";
+import { appearanceRows, appearanceSummary, formatMeasured } from "../appearance-view-model";
+import { emptyOperatorTheme, type OperatorThemeSet } from "../operator-theme";
+import { measureOperatorTheme, validateOperatorTheme } from "../validate-overrides";
 
 const stored: OperatorThemeSet = {
   pack: "retro",

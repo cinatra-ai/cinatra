@@ -30,7 +30,7 @@ import {
   applyLegacyModeClasses,
   migrateStoredModePreference,
 } from "../../lib/mode";
-import { themePackOf } from "@/lib/theme/render-operator-theme";
+import { themePackOf } from "../../lib/theme/render-operator-theme";
 
 const ROOT = path.resolve(__dirname, "../../..");
 const root = () => document.documentElement;

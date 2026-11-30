@@ -16,8 +16,8 @@ import {
   clearOperatorTheme,
   readOperatorTheme,
   writeOperatorTheme,
-} from "@/lib/theme/operator-theme-store";
-import { emptyOperatorTheme, type OperatorThemeSet } from "@/lib/theme/operator-theme";
+} from "../operator-theme-store";
+import { emptyOperatorTheme, type OperatorThemeSet } from "../operator-theme";
 
 const valid: OperatorThemeSet = {
   pack: "retro",

@@ -6,12 +6,12 @@
 import { describe, expect, it } from "vitest";
 
 import { CURRENT_THEME_PACK } from "@/lib/mode";
-import { emptyOperatorTheme, type OperatorThemeSet } from "@/lib/theme/operator-theme";
+import { emptyOperatorTheme, type OperatorThemeSet } from "../operator-theme";
 import {
   OPERATOR_THEME_STYLE_ID,
   renderOperatorThemeCss,
   themePackOf,
-} from "@/lib/theme/render-operator-theme";
+} from "../render-operator-theme";
 
 describe("renderOperatorThemeCss", () => {
   it("renders nothing when no override is set, so the page is unchanged", () => {

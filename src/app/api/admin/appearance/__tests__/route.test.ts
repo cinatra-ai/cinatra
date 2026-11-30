@@ -28,7 +28,25 @@ vi.mock("@/lib/database", () => ({
   },
 }));
 
-import { DELETE, GET, PUT } from "@/app/api/admin/appearance/route";
+type Route = typeof import("../route");
+
+/** The route, loaded inside a test: where the route module does not exist
+ *  yet, the file still loads and the test fails by an assertion that names
+ *  the route. */
+async function route(): Promise<Route> {
+  let loaded: Route | null = null;
+  let reason = "";
+  try {
+    loaded = await import("../route");
+  } catch (err) {
+    reason = ` (${String(err)})`;
+  }
+  expect(loaded, `src/app/api/admin/appearance/route.ts exists${reason}`).not.toBeNull();
+  return loaded!;
+}
+const DELETE = async (...args: Parameters<Route["DELETE"]>) => (await route()).DELETE(...args);
+const GET = async (...args: Parameters<Route["GET"]>) => (await route()).GET(...args);
+const PUT = async (...args: Parameters<Route["PUT"]>) => (await route()).PUT(...args);
 
 const admin: ActorContext = {
   principalType: "HumanUser",

@@ -19,7 +19,7 @@ export const metadata: Metadata = { title: "Appearance" };
  *
  * Minimal on purpose: the controls and the table are the ones the drawing
  * shows, in the existing primitives; the drawing's final look is Phase 0 work
- * in the design repository and lands with the neutral pack (#4728).
+ * in the design source and lands with the neutral pack (#4728).
  */
 export default async function AppearancePage() {
   await requireAdminSession();
