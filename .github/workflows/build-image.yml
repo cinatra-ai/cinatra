@@ -5008,8 +5008,11 @@ jobs:
     # self-hosted classes (17) + this job's longest measured post-install build
     # phase over the 26 most recent runs, 8m42s rounded up to 9, + the margin.
     # cinatra#5058: + 30 for the root unit suite (15 measured in "Perpetual core
-    # invariants", doubled as there for a loaded pool) + 2 for the listed files.
-    timeout-minutes: 66
+    # invariants", doubled as there for a loaded pool) + 2 for the listed files;
+    # + 34 for the packages/agents unit suite (its step in "Typecheck and unit
+    # tests" measured 16m43s at worst, rounded up to 17, doubled the same way)
+    # + 2 for its listed files.
+    timeout-minutes: 102
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -5087,6 +5090,16 @@ jobs:
 
       - name: Root unit suite with only the required extensions (listed files must still fail)
         run: node scripts/ci/required-only-root-suite.mjs --run
+
+      # cinatra#5058 stage 2: the same for the packages/agents unit suite (the
+      # command of `pnpm test` in packages/agents, as "Typecheck and unit tests"
+      # runs it), with its own list,
+      # scripts/ci/required-only-agents-suite.list.json, under the same rules.
+      - name: Required-only agents test list (shrink-only, every file on disk)
+        run: node scripts/ci/required-only-root-suite.mjs --check --suite agents
+
+      - name: Agents unit suite with only the required extensions (listed files must still fail)
+        run: node scripts/ci/required-only-root-suite.mjs --run --suite agents
 
       - name: Add CI build swap (default-runner only)
         # Same 12G step + rationale as the RBAC-e2e job's swap step above

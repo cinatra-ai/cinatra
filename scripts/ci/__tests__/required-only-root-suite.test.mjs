@@ -9,9 +9,10 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 // The module is loaded inside each test: before this change it does not exist, and each test
 // then fails with the text the red-first marker above names.
-let LIST_REL, REPO_ROOT, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, parseList, runCheck;
+let LIST_REL, REPO_ROOT, SCRIPT_REL, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, parseList, runCheck, suiteOf, suitePath, testArgv;
 const load = async () => {
-  ({ LIST_REL, REPO_ROOT, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, parseList, runCheck } = await import("../required-only-root-suite.mjs"));
+  ({ LIST_REL, REPO_ROOT, SCRIPT_REL, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, parseList, runCheck, suiteOf, suitePath, testArgv } =
+    await import("../required-only-root-suite.mjs"));
 };
 
 const dirs = [];
@@ -100,6 +101,76 @@ describe("the list check", () => {
     await load();
     const r = runCheck({ root: REPO_ROOT, env: {} });
     expect(r.ok, r.lines.join("\n")).toBe(true);
+  });
+});
+
+describe("the packages/agents suite", () => {
+  const AGENTS_LIST = "scripts/ci/required-only-agents-suite.list.json";
+  const T = "packages/agents/src/__tests__/a.test.ts";
+  /** A repository whose base holds this script (with `scriptText`) and, optionally, the agents list. */
+  function agentsRepo(scriptText, baseFiles) {
+    const root = repo([]);
+    write(root, T, "export {};\n");
+    write(root, SCRIPT_REL, scriptText);
+    if (baseFiles) write(root, AGENTS_LIST, listDoc(baseFiles));
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base 2");
+    return root;
+  }
+
+  it("reads its own list, in packages/agents", async () => {
+    await load();
+    expect(suiteOf("agents")).toMatchObject({ list: AGENTS_LIST, dir: "packages/agents", script: "test" });
+    expect(() => suiteOf("other")).toThrow(/unknown suite/);
+  });
+
+  it("a base whose script does not name the agents list is its introducing change", async () => {
+    await load();
+    const root = agentsRepo("// the stage-1 script, without the second list\n");
+    write(root, AGENTS_LIST, listDoc([T]));
+    const r = runCheck({ root, env: ENV, suite: "agents" });
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+    expect(r.lines.join("\n")).toMatch(/introducing change/);
+  });
+
+  it("a base whose script names the agents list but lacks the list fails closed", async () => {
+    await load();
+    const root = agentsRepo(`// reads ${AGENTS_LIST}\n`);
+    write(root, AGENTS_LIST, listDoc([T]));
+    expect(runCheck({ root, env: ENV, suite: "agents" }).ok).toBe(false);
+  });
+
+  it("fails an agents list that grew against the base", async () => {
+    await load();
+    const root = agentsRepo(`// reads ${AGENTS_LIST}\n`, []);
+    write(root, AGENTS_LIST, listDoc([T]));
+    const r = runCheck({ root, env: ENV, suite: "agents" });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toMatch(/GREW[\s\S]*\+ packages\/agents\/src\/__tests__\/a\.test\.ts/);
+  });
+
+  it("fails a listed file outside packages/agents", async () => {
+    await load();
+    const root = agentsRepo(`// reads ${AGENTS_LIST}\n`, ["src/a.test.ts"]);
+    const r = runCheck({ root, env: ENV, suite: "agents" });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toMatch(/outside packages\/agents\/[\s\S]*- src\/a\.test\.ts/);
+  });
+
+  it("runs the `test` script of packages/agents, on paths relative to that folder", async () => {
+    await load();
+    const s = suiteOf("agents");
+    expect(testArgv(REPO_ROOT, s)).toEqual(["vitest", "run"]);
+    expect(suitePath(s, T)).toBe("src/__tests__/a.test.ts");
+    expect(suitePath(s, "src/a.test.ts")).toBe(null);
+    expect(suitePath(suiteOf("root"), "src/a.test.ts")).toBe("src/a.test.ts");
+  });
+
+  it("the committed agents list is readable and every listed file is in packages/agents", async () => {
+    await load();
+    const r = runCheck({ root: REPO_ROOT, env: {}, suite: "agents" });
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+    for (const f of Object.keys(r.files)) expect(f.startsWith("packages/agents/"), f).toBe(true);
   });
 });
 
