@@ -5007,9 +5007,15 @@ jobs:
     # Long-pole build job: 31 = the measured worst setup phase on the
     # self-hosted classes (17) + this job's longest measured post-install build
     # phase over the 26 most recent runs, 8m42s rounded up to 9, + the margin.
-    timeout-minutes: 34
+    # cinatra#5058: + 30 for the root unit suite (15 measured in "Perpetual core
+    # invariants", doubled as there for a loaded pool) + 2 for the listed files.
+    timeout-minutes: 66
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history, as in the required root-suite job: tests of the root suite
+          # read pinned commits from git (cinatra#5058).
+          fetch-depth: 0
 
       - name: Set up pnpm
         uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
@@ -5068,6 +5074,19 @@ jobs:
           src/lib/__tests__/extension-degraded-consumers.test.ts
           src/lib/generated/__tests__/guarded-optional-loaders.test.ts
           src/lib/__tests__/connectors-readiness-fail-soft.test.ts
+
+      # cinatra#5058: core's ROOT UNIT suite (the command of `pnpm test:root`)
+      # with only the required extensions present. A core test that cannot pass
+      # without an optional extension stands in
+      # scripts/ci/required-only-root-suite.list.json with the issue that moves
+      # its proof into the extension. The list only shrinks against the base
+      # branch; a listed file that passes here must leave it (a second pass runs
+      # the listed files alone). A failure prints the files to add or remove.
+      - name: Required-only test list (shrink-only, every file on disk)
+        run: node scripts/ci/required-only-root-suite.mjs --check
+
+      - name: Root unit suite with only the required extensions (listed files must still fail)
+        run: node scripts/ci/required-only-root-suite.mjs --run
 
       - name: Add CI build swap (default-runner only)
         # Same 12G step + rationale as the RBAC-e2e job's swap step above

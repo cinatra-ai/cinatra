@@ -129,10 +129,11 @@ describe("social-media-system resolution", () => {
 });
 
 // cinatra#4850: a configured provider choice for the blog and social media
-// families. A choice that names a registered provider wins; otherwise the
-// lookup behaves exactly as before (first registered provider, or null) and
-// never throws for a new reason. Made-up provider names: the choice must work
-// for a provider of ANY name.
+// families. The owner's rule, the same as the platform mail chooser: a choice
+// that names a registered provider wins; otherwise the only registered
+// provider; otherwise (none, or several and no valid choice) null, the
+// existing "no provider" result. The first registered provider never wins by
+// order. Made-up provider names: the choice must work for a provider of ANY name.
 function blogImpl(tag: string) {
   return {
     buildDraftPayload: vi.fn(async () => ({ createPayload: { title: tag } })),
@@ -150,12 +151,11 @@ function socialImpl(tag: string) {
   };
 }
 
-// Two cases below cover today's behaviour; they pass before this change and
-// with it, so they are declared for the red-first check.
-// red-first-pin: with two providers and no choice, the first registered is used (today's behaviour)
-// red-first-pin: a failed choice read falls back to the first registered provider
+// Two cases below pass before the "only eligible provider" change and with it,
+// so they are declared for the red-first check.
+// red-first-pin: with one provider and no choice, that provider is used
+// red-first-pin: a configured provider that is not registered, with one provider registered, uses that provider
 describe("capability provider choice (blog-system, social-media-system)", () => {
-  // red-first-expect: is not a function
   it("with two blog providers and a configured choice, the chosen one is used", () => {
     const first = blogImpl("first");
     const second = blogImpl("second");
@@ -166,7 +166,6 @@ describe("capability provider choice (blog-system, social-media-system)", () => 
     expect(requireBlogSystem()).toBe(second);
   });
 
-  // red-first-expect: is not a function
   it("with two social media providers and a configured choice, the chosen one is used", async () => {
     const first = socialImpl("first");
     const second = socialImpl("second");
@@ -182,33 +181,48 @@ describe("capability provider choice (blog-system, social-media-system)", () => 
     expect(first.publishPost).not.toHaveBeenCalled();
   });
 
-  it("with two providers and no choice, the first registered is used (today's behaviour)", () => {
-    const blogFirst = blogImpl("first");
-    registerCapabilityProvider("blog-system", { packageName: "@acme/quill-blog", impl: blogFirst });
-    registerCapabilityProvider("blog-system", { packageName: "@zeta/inkwell", impl: blogImpl("b") });
-    const socialFirst = socialImpl("first");
-    registerCapabilityProvider("social-media-system", { packageName: "@acme/chirp", impl: socialFirst });
-    registerCapabilityProvider("social-media-system", { packageName: "@zeta/murmur", impl: socialImpl("b") });
-    expect(resolveBlogSystem()).toBe(blogFirst);
-    expect(requireBlogSystem()).toBe(blogFirst);
-    expect(resolveSocialMediaSystem()).toBe(socialFirst);
-    expect(requireSocialMediaSystem()).toBe(socialFirst);
+  it("with one provider and no choice, that provider is used", () => {
+    const blog = blogImpl("only");
+    registerCapabilityProvider("blog-system", { packageName: "@acme/quill-blog", impl: blog });
+    const social = socialImpl("only");
+    registerCapabilityProvider("social-media-system", { packageName: "@acme/chirp", impl: social });
+    expect(resolveBlogSystem()).toBe(blog);
+    expect(resolveSocialMediaSystem()).toBe(social);
   });
 
-  // red-first-expect: is not a function
-  it("a configured provider that is not registered falls back to the first registered", () => {
-    const blogFirst = blogImpl("first");
-    registerCapabilityProvider("blog-system", { packageName: "@acme/quill-blog", impl: blogFirst });
+  it("with two providers and no choice, the lookup is null (no provider wins by order)", () => {
+    registerCapabilityProvider("blog-system", { packageName: "@acme/quill-blog", impl: blogImpl("first") });
+    registerCapabilityProvider("blog-system", { packageName: "@zeta/inkwell", impl: blogImpl("b") });
+    registerCapabilityProvider("social-media-system", { packageName: "@acme/chirp", impl: socialImpl("first") });
+    registerCapabilityProvider("social-media-system", { packageName: "@zeta/murmur", impl: socialImpl("b") });
+    expect(resolveBlogSystem()).toBeNull();
+    expect(resolveSocialMediaSystem()).toBeNull();
+    expect(() => requireBlogSystem()).toThrow(/Blog system unavailable/);
+    expect(() => requireSocialMediaSystem()).toThrow(/Social-media system unavailable/);
+  });
+
+  it("a configured provider that is not registered, with two providers registered, is null", () => {
+    registerCapabilityProvider("blog-system", { packageName: "@acme/quill-blog", impl: blogImpl("first") });
     registerCapabilityProvider("blog-system", { packageName: "@zeta/inkwell", impl: blogImpl("b") });
     setCapabilityProviderChoice("blog-system", "@gone/removed-blog");
-    const socialFirst = socialImpl("first");
-    registerCapabilityProvider("social-media-system", { packageName: "@acme/chirp", impl: socialFirst });
+    registerCapabilityProvider("social-media-system", { packageName: "@acme/chirp", impl: socialImpl("first") });
+    registerCapabilityProvider("social-media-system", { packageName: "@zeta/murmur", impl: socialImpl("b") });
     setCapabilityProviderChoice("social-media-system", "@gone/removed-social");
-    expect(resolveBlogSystem()).toBe(blogFirst);
-    expect(resolveSocialMediaSystem()).toBe(socialFirst);
+    expect(resolveBlogSystem()).toBeNull();
+    expect(resolveSocialMediaSystem()).toBeNull();
   });
 
-  // red-first-expect: is not a function
+  it("a configured provider that is not registered, with one provider registered, uses that provider", () => {
+    const blog = blogImpl("only");
+    registerCapabilityProvider("blog-system", { packageName: "@acme/quill-blog", impl: blog });
+    setCapabilityProviderChoice("blog-system", "@gone/removed-blog");
+    const social = socialImpl("only");
+    registerCapabilityProvider("social-media-system", { packageName: "@acme/chirp", impl: social });
+    setCapabilityProviderChoice("social-media-system", "@gone/removed-social");
+    expect(resolveBlogSystem()).toBe(blog);
+    expect(resolveSocialMediaSystem()).toBe(social);
+  });
+
   it("with nothing registered the lookup is null, also with a configured choice", () => {
     setCapabilityProviderChoice("blog-system", "@acme/quill-blog");
     setCapabilityProviderChoice("social-media-system", "@acme/chirp");
@@ -217,7 +231,6 @@ describe("capability provider choice (blog-system, social-media-system)", () => 
     expect(() => requireBlogSystem()).toThrow(/Blog system unavailable/);
   });
 
-  // red-first-expect: is not a function
   it("setting one capability's choice keeps another's, even from a stale snapshot", () => {
     const olderSnapshot = new Map(configStore);
     // Another process chooses the social media provider ...
@@ -230,8 +243,7 @@ describe("capability provider choice (blog-system, social-media-system)", () => 
     expect(getCapabilityProviderChoice("blog-system")).toBe("@acme/quill-blog");
   });
 
-  // red-first-expect: is not a function
-  it("clearing a choice restores today's behaviour", () => {
+  it("clearing a choice with two providers leaves no provider chosen", () => {
     const first = blogImpl("first");
     const second = blogImpl("second");
     registerCapabilityProvider("blog-system", { packageName: "@acme/quill-blog", impl: first });
@@ -240,15 +252,14 @@ describe("capability provider choice (blog-system, social-media-system)", () => 
     expect(resolveBlogSystem()).toBe(second);
     setCapabilityProviderChoice("blog-system", null);
     expect(getCapabilityProviderChoice("blog-system")).toBeNull();
-    expect(resolveBlogSystem()).toBe(first);
+    expect(resolveBlogSystem()).toBeNull();
   });
 
-  it("a failed choice read falls back to the first registered provider", () => {
-    const first = blogImpl("first");
-    registerCapabilityProvider("blog-system", { packageName: "@acme/quill-blog", impl: first });
+  it("a failed choice read with two providers counts as no choice: null, never a throw", () => {
+    registerCapabilityProvider("blog-system", { packageName: "@acme/quill-blog", impl: blogImpl("first") });
     registerCapabilityProvider("blog-system", { packageName: "@zeta/inkwell", impl: blogImpl("b") });
     failingReads.on = true;
-    expect(resolveBlogSystem()).toBe(first);
+    expect(resolveBlogSystem()).toBeNull();
   });
 });
 
