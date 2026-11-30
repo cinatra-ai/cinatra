@@ -29,10 +29,7 @@ import "server-only";
 //   - Disallowed `toolName` values return JSON-RPC error code `-32602`
 //     (INVALID_PARAMS per JSON-RPC 2.0 spec) with a structured message.
 
-import {
-  buildSingleExternalMcpTool,
-  getExternalMcpServerById,
-} from "@/lib/external-mcp-registry";
+import { getExternalMcpServerById } from "@/lib/external-mcp-registry";
 
 export type ExecuteToolProxyRequest = {
   /** External MCP server row id (e.g. "twenty-apple-workspace") */
@@ -118,30 +115,4 @@ export function validateExecuteToolCall(
   }
 
   return { ok: true, forwardedTo: row.serverUrl, toolName };
-}
-
-/**
- * Future hook — when an actual cinatra-side MCP route is added that proxies
- * Twenty's `/mcp`, this is the function it will call to validate +
- * forward. Today it just returns the validate verdict; the LLM provider's
- * native MCP injection (via buildSingleExternalMcpTool) does the forwarding.
- *
- * @internal
- */
-export async function _futureProxyForward(
-  request: ExecuteToolProxyRequest,
-): Promise<ExecuteToolProxyResult> {
-  const verdict = validateExecuteToolCall(request);
-  if (!verdict.ok) return verdict;
-  // Resolve the server tool to ensure the row is still authorized for this
-  // actor (Layer A access guard).
-  const tool = await buildSingleExternalMcpTool(request.serverId);
-  if (!tool) {
-    return {
-      ok: false,
-      code: -32600,
-      message: `external MCP server "${request.serverId}" is not reachable for this actor`,
-    };
-  }
-  return verdict;
 }

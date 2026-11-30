@@ -1,3 +1,4 @@
+// red-first-expect: Cannot find package '@/lib/external-mcp/catalog-tool-allowlist'
 import { describe, it, expect, vi } from "vitest";
 
 // Raw-MCP-exposure proofs.
@@ -9,7 +10,7 @@ import { describe, it, expect, vi } from "vitest";
 //
 // RELOCATED HOST-SIDE (cinatra#172 Stage H1): this test lived in
 // `@cinatra-ai/twenty-connector` (`src/__tests__/raw-mcp-exposure.test.ts`)
-// but exercises HOST proxy logic — `twenty-execute-tool-proxy` is host code
+// but exercises HOST proxy logic — `catalog-tool-allowlist` is host code
 // whose only runtime importer is the host route — and its `@/` import was the
 // connector's last test-only hostInternal edge in the extension-import-ban
 // baseline. The connector's vitest config had EXCLUDED the file (it could not
@@ -26,9 +27,9 @@ vi.mock("@/lib/postgres-sync", () => ({
   runPostgresQueriesSync: vi.fn(() => [{ rows: [] }]),
 }));
 
-import { validateExecuteToolCall } from "@/lib/external-mcp/twenty-execute-tool-proxy";
+import { validateExecuteToolCall } from "@/lib/external-mcp/catalog-tool-allowlist";
 
-describe("twenty-execute-tool-proxy — Layer B catalog allowlist", () => {
+describe("catalog-tool-allowlist — Layer B catalog allowlist", () => {
   it("rejects calls to unknown servers", () => {
     const verdict = validateExecuteToolCall({
       serverId: "definitely-not-a-real-server-id",

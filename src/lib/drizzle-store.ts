@@ -1573,7 +1573,7 @@ END $$`,
     // Two-layer toolName enforcement.
     // allowed_tools: native MCP tools allowlist (filters tools/list visible to the LLM provider).
     // allowed_catalog_tools: workspace-catalog tools reachable via `execute_tool({toolName})`
-    //   (filters the Twenty MCP proxy in src/lib/external-mcp/twenty-execute-tool-proxy.ts).
+    //   (filters the Twenty MCP proxy in src/lib/external-mcp/catalog-tool-allowlist.ts).
     // Both NULL = "no filter, pass everything authorized" (legacy behavior preserved for
     // rows created before this migration).
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."external_mcp_servers" ADD COLUMN IF NOT EXISTS allowed_tools text[]` },
