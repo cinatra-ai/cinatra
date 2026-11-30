@@ -281,7 +281,6 @@ describe("the outward declaration's bind (cinatra#4860)", () => {
       // An own key of that name, as a parsed declaration carries it.
       const fromRow = JSON.parse(`{"${reserved}": {"input": "title"}}`) as Record<string, unknown>;
       expect(Object.keys(fromRow)).toEqual([reserved]);
-      // red-first-expect: __proto__: expected { subject: { …(2) }, bind: { …(2) } } to deeply equal { subject: 'malformed' }
       expect(bound({ fromRow }), reserved).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
       expect(bound({ revisionText: reserved }), reserved).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
     }
