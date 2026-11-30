@@ -1,3 +1,4 @@
+// red-first-expect: resolveDeclaredSkillEdgesForPackage is not a function
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
