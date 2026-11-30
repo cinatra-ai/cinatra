@@ -32,9 +32,9 @@ function isBlogSystemProvider(impl: unknown): impl is BlogSystemProvider {
   );
 }
 
-/** The live blog-system facade, or null when no provider is registered. A
- *  configured choice (pm-work-store-selection) picks among several; otherwise
- *  the first registered provider is used. */
+/** The live blog-system facade: the configured choice (pm-work-store-selection)
+ *  among several providers, else the only registered provider, else null (no
+ *  provider, or several and no valid choice). */
 export function resolveBlogSystem(): BlogSystemProvider | null {
   return chooseCapabilityProvider(BLOG_SYSTEM_CAPABILITY, isBlogSystemProvider);
 }
@@ -44,8 +44,8 @@ export function requireBlogSystem(): BlogSystemProvider {
   const provider = resolveBlogSystem();
   if (!provider) {
     throw new Error(
-      "Blog system unavailable — the blog connector extension is not installed/active. " +
-        "Install/activate it to build blog drafts or materialize blog images.",
+      "Blog system unavailable — no blog connector extension is installed/active, or several are " +
+        "and none is chosen. Install/activate one (or choose one) to build blog drafts or materialize blog images.",
     );
   }
   return provider;
