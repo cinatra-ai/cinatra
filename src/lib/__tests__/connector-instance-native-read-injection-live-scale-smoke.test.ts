@@ -366,3 +366,13 @@ describe.skipIf(!LIVE)(
     );
   },
 );
+
+// Runs without the live fixture: this file's provider facts come from the
+// generated map, because the host model keeps no hand-written copy (cinatra#5115).
+describe("provider facts of the live smoke harness", () => {
+  it("come from the connectors' generated declarations, not from a copy in the host model", async () => {
+    const policy: Record<string, unknown> = await import("@cinatra-ai/agents/llm-provider-policy");
+    expect(Object.keys(policy)).not.toContain("BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS");
+    expect(Object.keys(BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS).length).toBeGreaterThan(0);
+  });
+});
