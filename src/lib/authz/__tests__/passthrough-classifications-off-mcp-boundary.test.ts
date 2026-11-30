@@ -30,6 +30,16 @@ describe("passthrough classifications stay off the MCP boundary", () => {
     expect(map?.[PASSTHROUGH_ONLY]?.status).toBe("passthrough_route");
   });
 
+  it("classifies the stated-refusal tool as a step of the bound run, enforced at the route (cinatra#5107)", () => {
+    const map = (augmentModule as Record<string, unknown>).PASSTHROUGH_TOOL_CLASSIFICATIONS as
+      | Record<string, unknown>
+      | undefined;
+    // It reads and writes no resource: it acts inside the run's execution, as extension_tool does.
+    expect(map?.run_refuse).toEqual({ resourceType: "agent_run", action: "execute", status: "passthrough_route" });
+    expect(map?.run_refuse).toEqual(map?.extension_tool);
+    expect(lookupPrimitiveClassification("run_refuse")).toBeUndefined();
+  });
+
   it("gives that name no host classification at the MCP boundary", async () => {
     const map = (augmentModule as Record<string, unknown>).PASSTHROUGH_TOOL_CLASSIFICATIONS as
       | Record<string, unknown>

@@ -33,7 +33,7 @@ import {
 import { parseDeclaredTables } from "@cinatra-ai/sdk-extensions/manifest";
 import {
   ExtensionToolRefusal,
-  dispatchExtensionTool,
+  dispatchExtensionTool, statedStepRefusal,
   type ExtensionToolPorts,
 } from "@/lib/extension-tool-dispatch";
 import { ExtensionToolModuleRefusal } from "@/lib/extension-tool-module-loader";
@@ -72,6 +72,9 @@ export const EXTENSION_SCOPED_TOOLS = new Set<string>([
   "artifacts_list",
   "artifacts_get",
   "artifact_content_read",
+  // A flow step's stated refusal (cinatra#5107): the run fails with the step's
+  // one sentence, answered exactly as a module's named refusal is.
+  "run_refuse",
 ]);
 
 export type ExtensionScopedToolRun = {
@@ -354,6 +357,10 @@ async function dispatchScopedTool(
       trail.branched = true;
       return { ok: true, result: await runExtensionTool(context, input, trail) };
     }
+    if (seenTool(trail, input.tool) === "run_refuse") {
+      trail.branched = true;
+      throw runRefusal(context, input);
+    }
     trail.branched = true;
     return { ok: true, result: await runArtifactRead(context, input) };
   } catch (e) {
@@ -567,6 +574,25 @@ async function runExtensionTool(
     ...(origin.kind === "child" ? { install: origin.install } : {}),
     // A development child loads from the source it proved, and only from it.
     ...(origin.kind === "development-child" ? { developmentSource: origin.source } : {}),
+  });
+}
+
+/**
+ * THE RUN FAILS WITH THE STEP'S SENTENCE (cinatra#5107). The tool reads nothing
+ * and writes nothing: it is the refusal a module declared as `run_refuse` gives
+ * for the same sentence, thrown to the dispatch's classifier like every refusal.
+ * So the answer (403 and the sentence, or the fixed failure for a sentence
+ * outside the bounds) and the run that fails on it are those of a module's own.
+ */
+function runRefusal(
+  context: Awaited<ReturnType<typeof resolveRunExtensionContext>> & object,
+  input: { input: Record<string, unknown> },
+): Error {
+  const sentence: unknown = isPlainObject(input.input) ? input.input.sentence : undefined;
+  return statedStepRefusal(sentence, {
+    packageName: context.packageName,
+    packageVersion: context.packageVersion,
+    toolName: "run_refuse",
   });
 }
 
