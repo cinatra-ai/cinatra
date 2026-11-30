@@ -25,6 +25,7 @@ import type {
   ExtensionHostContext,
   HostLoggerPort,
   HostRuntimePort,
+  HostChosenCapabilityProvider,
   HostDevInstanceIsolation,
   HostPortName,
   HostUsageEvent,
@@ -52,6 +53,7 @@ import { assertPrimitiveDeclared, type ConsumesDeclaration } from "@/lib/extensi
 import { registerExtensionMcpTool } from "@/lib/extension-mcp-registry";
 import { deleteConnectorConfig, readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
 import { devFixtureProvenanceKey } from "@/lib/extension-fixture-provenance";
+import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
 import {
   registerCapabilityProvider,
   resolveCapabilityProviders,
@@ -815,7 +817,21 @@ function makeCapabilities(
       // fail-closed (torn retention throws; no pins = the global set unchanged).
       return resolveProvidersEdgeBound(packageName, identity, capability);
     },
+    resolveChosenProvider: (capability) => resolveChosenProviderFor(packageName, capability),
   };
+}
+
+/**
+ * `ctx.capabilities.resolveChosenProvider` (cinatra#5120): the core chooser's
+ * answer for a capability (`chosenCapabilityProviderId`, the same rule the
+ * host's own facades use), as a provider id only. A capability this package
+ * may not resolve on the port answers "none", as `resolveProviders` answers [].
+ */
+function resolveChosenProviderFor(packageName: string, capability: string): HostChosenCapabilityProvider {
+  if (typeof capability !== "string" || isReservedSystemCapabilityDeniedFor(packageName, capability)) {
+    return { kind: "none" };
+  }
+  return chosenCapabilityProviderId(capability);
 }
 
 // ---------------------------------------------------------------------------
@@ -1524,6 +1540,7 @@ export function createExtensionProbeHostContext(
       // pre-verify must resolve what the real activation would.
       return resolveProvidersEdgeBound(packageName, identity, capability);
     },
+    resolveChosenProvider: (capability) => resolveChosenProviderFor(packageName, capability),
   };
   const probeObjects: ExtensionHostContext["objects"] = granted.has("objects")
     ? {
