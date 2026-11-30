@@ -21,10 +21,6 @@
 // deliberately does not scan.
 
 import { assistantConfigSchema, type AssistantConfig } from "@/lib/assistant-config";
-import {
-  buildAssistantRuntimeConfig,
-  type AssistantRuntimeConfig,
-} from "./ports";
 
 // ---------------------------------------------------------------------------
 // WordPress authoring assistant
@@ -71,16 +67,6 @@ export const wordpressAssistantConfig: AssistantConfig = assistantConfigSchema.p
   modelPrefs: {},
 });
 
-/**
- * The runtime config the generalized assistant runtime consumes for the
- * WordPress assistant. Built from the same sidecar the registration persists, so
- * the in-code build and the persisted-config resolution (via `assistant_user_id`)
- * agree.
- */
-export function buildWordpressAssistantRuntimeConfig(): AssistantRuntimeConfig {
-  return buildAssistantRuntimeConfig(wordpressAssistantConfig);
-}
-
 // ---------------------------------------------------------------------------
 // Drupal authoring assistant
 // ---------------------------------------------------------------------------
@@ -125,13 +111,3 @@ export const drupalAssistantConfig: AssistantConfig = assistantConfigSchema.pars
   allowedAgents: [],
   modelPrefs: {},
 });
-
-/**
- * The runtime config the generalized assistant runtime consumes for the Drupal
- * assistant. Built from the same sidecar the registration persists, so the
- * in-code build and the persisted-config resolution (via `assistant_user_id`)
- * agree.
- */
-export function buildDrupalAssistantRuntimeConfig(): AssistantRuntimeConfig {
-  return buildAssistantRuntimeConfig(drupalAssistantConfig);
-}
