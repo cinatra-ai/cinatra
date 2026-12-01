@@ -138,6 +138,45 @@ export function hasCapabilityProvidersForPackage(packageName: string): boolean {
   return false;
 }
 
+// ---------------------------------------------------------------------------
+// cinatra#5075 — extension job workers (`ctx.jobs.registerWorker`), keyed by the
+// full namespaced job name `<package name>/<local name>`. Co-located here (as the
+// signed-activated marker and the serving record are) so no new route-reachable
+// module is added. Held on a `Symbol.for` globalThis slot: the job dispatcher
+// (`background-jobs.ts`) reads it structurally, never importing this module.
+// A re-activation replaces a package's entries; the capability teardown removes
+// them.
+// ---------------------------------------------------------------------------
+
+export const EXTENSION_JOB_WORKERS_KEY = Symbol.for("@cinatra-ai/host:extension-job-workers");
+
+export type ExtensionJobWorker = {
+  readonly packageName: string;
+  readonly handler: (payload: unknown) => Promise<void>;
+};
+
+function extensionJobWorkers(): Map<string, ExtensionJobWorker> {
+  const holder = globalThis as unknown as Record<symbol, Map<string, ExtensionJobWorker> | undefined>;
+  return (holder[EXTENSION_JOB_WORKERS_KEY] ??= new Map<string, ExtensionJobWorker>());
+}
+
+export function registerExtensionJobWorker(fullJobName: string, worker: ExtensionJobWorker): void {
+  extensionJobWorkers().set(fullJobName, worker);
+}
+
+/** Remove every job worker a package registered; returns the removed job names. */
+export function invalidateJobWorkersForPackage(packageName: string): string[] {
+  const workers = extensionJobWorkers();
+  const removed: string[] = [];
+  for (const [name, worker] of workers) {
+    if (worker.packageName === packageName) {
+      workers.delete(name);
+      removed.push(name);
+    }
+  }
+  return removed;
+}
+
 /**
  * A read-only diagnostic snapshot of the registered providers (capability id +
  * owning packageName only — never the opaque `impl`). For the operator
