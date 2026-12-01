@@ -1,4 +1,3 @@
-// red-first-expect: is not a function
 /**
  * cinatra#4903 step 1 — the digest of a flow, and the row codec that stores it.
  *
@@ -119,6 +118,57 @@ describe("cinatra#4903 — serializeTemplate stores the digest of the flow it wr
   it("any other create stores NULL (unknown)", async () => {
     const { serializeTemplate } = await codec();
     expect(serializeTemplate(INPUT)).toHaveProperty("seededFlowDigest", null);
+  });
+});
+
+describe("cinatra#4903 — the digested column set", () => {
+  const stored = async (over: Record<string, unknown> = {}) => {
+    const { serializeTemplate } = await codec();
+    return { ...serializeTemplate({ ...INPUT, executionProvider: "wayflow" }), ...over };
+  };
+
+  for (const [column, value] of [
+    ["name", "Renamed"],
+    ["description", "Described."],
+    ["executionProvider", "anthropic"],
+    ["hitlScreens", JSON.stringify(["made-up-screen"])],
+    ["publishingSteps", JSON.stringify(["made-up-node"])],
+    ["publishRows", JSON.stringify({ "made-up-node": [{ label: "Title" }] })],
+    ["hasArtifactBindings", true],
+    ["artifactBindings", JSON.stringify({ outputs: [{ name: "draft" }] })],
+  ] as const) {
+    it(`a changed ${column} changes the digest`, async () => {
+      const { digestOfStoredFlow } = await codec();
+      expect(digestOfStoredFlow((await stored({ [column]: value })) as never)).not.toBe(
+        digestOfStoredFlow((await stored()) as never),
+      );
+    });
+  }
+
+  // red-first-pin: lifecycleConfig, agentDependencies, connectorDependencies and packageVersion are outside it
+  it("lifecycleConfig, agentDependencies, connectorDependencies and packageVersion are outside it", async () => {
+    const { digestOfStoredFlow } = await codec();
+    const base = digestOfStoredFlow((await stored()) as never);
+    expect(digestOfStoredFlow((await stored({ lifecycleConfig: '{"repairCapable":true}' })) as never)).toBe(base);
+    expect(digestOfStoredFlow((await stored({ agentDependencies: '{"@made-up/a":"^1.0.0"}' })) as never)).toBe(base);
+    expect(digestOfStoredFlow((await stored({ connectorDependencies: '{"@made-up/c":{"range":"^1.0.0"}}' })) as never)).toBe(base);
+    expect(digestOfStoredFlow((await stored({ packageVersion: "9.9.9" })) as never)).toBe(base);
+  });
+
+  it("null, a missing key, an empty object and an empty list give the same digest; publishingSteps is a set", async () => {
+    const { digestOfStoredFlow } = await codec();
+    const base: Record<string, unknown> = await stored({ description: null, hitlScreens: null, publishingSteps: null, publishRows: null });
+    const missing = { ...base };
+    for (const key of ["description", "hitlScreens", "publishingSteps", "publishRows"]) delete missing[key];
+    const empty = { ...base, hitlScreens: "[]", publishingSteps: "[]", publishRows: "{}" };
+    expect(digestOfStoredFlow(missing as never)).toBe(digestOfStoredFlow(base as never));
+    expect(digestOfStoredFlow(empty as never)).toBe(digestOfStoredFlow(base as never));
+    expect(digestOfStoredFlow({ ...base, publishingSteps: '["b","a"]' } as never)).toBe(
+      digestOfStoredFlow({ ...base, publishingSteps: '["a","b"]' } as never),
+    );
+    expect(digestOfStoredFlow({ ...base, hitlScreens: '["b","a"]' } as never)).not.toBe(
+      digestOfStoredFlow({ ...base, hitlScreens: '["a","b"]' } as never),
+    );
   });
 });
 
