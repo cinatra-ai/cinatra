@@ -30,7 +30,7 @@ const REASON = "outward_effect_requires_recorded_decision";
 // An invented tool name outside the rule's name list.
 const DECLARED_TOOL = "example_outward_tool";
 
-// The 21 names of the rule's list, as its census test names them.
+// The 20 names of the rule's list, as its census test names them.
 const LISTED_NAMES = [
   "email_outreach_send_test_start",
   "email_outreach_send_initial_start",
@@ -43,7 +43,6 @@ const LISTED_NAMES = [
   "permissions_members_invite",
   "social_media_publish",
   "linkedin_post_publish",
-  "blog_post_publish_linkedin_publish",
   "agent_registry_publish",
   "agent_source_publish",
   "artifact_source_publish",
@@ -171,7 +170,7 @@ describe("a tool whose registration declares that it acts outward, on an agent r
   });
 
   describe("holds every tool of the name list whatever the declaration says", () => {
-    it("keeps exactly the 21 names of the list", () => {
+    it("keeps exactly the 20 names of the list", () => {
       expect([...boundary.OUTWARD_EFFECT_TOOL_NAMES].sort()).toEqual([...LISTED_NAMES].sort());
     });
 

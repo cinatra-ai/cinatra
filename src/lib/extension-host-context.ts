@@ -1194,14 +1194,75 @@ function makeObjects(
 // loud rather than silently no-op.
 // ---------------------------------------------------------------------------
 
+// cinatra#5249: a package may pass scheduling values only. Every other key of
+// `enqueueBackgroundJob`'s options is refused by name: `actorContext` and
+// `inheritActorContext` would let the package choose the job's actor; `jobId`,
+// `skipWorker` and `overwriteIfStale` are host bootstrap/dedup controls. The
+// actor is the one the host already knows for the calling frame (the
+// auto-attribution cascade in `enqueueBackgroundJob`).
+const EXTENSION_JOB_OPTION_KEYS: ReadonlySet<string> = new Set(["delay", "attempts", "backoff", "priority"]);
+
+function extensionJobOptions(packageName: string, opts: Record<string, unknown> | undefined): Record<string, unknown> {
+  const allowed: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(opts ?? {})) {
+    if (!EXTENSION_JOB_OPTION_KEYS.has(key)) {
+      throw new Error(
+        `[ExtensionHostContext] ${packageName}: ctx.jobs.enqueue option "${key}" is not allowed — a package may ` +
+          `pass only delay, attempts, backoff and priority; the host attaches the job's actor.`,
+      );
+    }
+    allowed[key] = value;
+  }
+  return extensionJobPlainData(packageName, "options", allowed) as Record<string, unknown>;
+}
+
+// cinatra#5249: the package's value is read ONCE, through JSON, and only that
+// plain copy is handed on. An own `toJSON`, a getter or a Proxy therefore cannot
+// put different data (a forged `__actorContext`) on the queue's wire than the
+// host checked. A value that JSON cannot carry (a cycle, a BigInt) is refused.
+function extensionJobPlainData(packageName: string, what: string, value: unknown): unknown {
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(value);
+  } catch (err) {
+    throw new Error(
+      `[ExtensionHostContext] ${packageName}: ctx.jobs.enqueue ${what} cannot be serialised as JSON ` +
+        `(${err instanceof Error ? err.message : String(err)}).`,
+    );
+  }
+  return text === undefined ? undefined : JSON.parse(text);
+}
+
+// cinatra#5249: the payload is plain JSON data and a plain object (undefined
+// stays `{}` as before; null, an array or a primitive is refused). A top-level
+// `__actorContext` is refused: the host attaches the job's actor. Nested
+// occurrences are inert data.
+function extensionJobPayload(packageName: string, payload: unknown): Record<string, unknown> {
+  const data = extensionJobPlainData(packageName, "payload", payload === undefined ? {} : payload);
+  if (data === null || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error(
+      `[ExtensionHostContext] ${packageName}: ctx.jobs.enqueue payload must be a plain JSON object.`,
+    );
+  }
+  if (Object.prototype.hasOwnProperty.call(data, "__actorContext")) {
+    throw new Error(
+      `[ExtensionHostContext] ${packageName}: ctx.jobs.enqueue payload key "__actorContext" is not allowed — ` +
+        `the host attaches the job's actor.`,
+    );
+  }
+  return data as Record<string, unknown>;
+}
+
 function makeJobs(packageName: string): ExtensionHostContext["jobs"] {
   return {
     enqueue: async (jobName, payload, opts) => {
+      const data = extensionJobPayload(packageName, payload);
+      const options = extensionJobOptions(packageName, opts);
       const { enqueueBackgroundJob } = await import("@/lib/background-jobs");
       const id = await enqueueBackgroundJob(
         jobName as Parameters<typeof enqueueBackgroundJob>[0],
-        (payload ?? {}) as Record<string, unknown>,
-        opts as Parameters<typeof enqueueBackgroundJob>[2],
+        data,
+        options as Parameters<typeof enqueueBackgroundJob>[2],
       );
       return { id };
     },
@@ -1767,9 +1828,10 @@ export function createNonDefaultVersionHostContext(
 import type { ActionJson } from "@cinatra-ai/sdk-extensions";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
-import { assertRunStepToolAllowed, consumeRunActionDecision, readCurrentRunStepToolPolicy, RunStepToolPolicyRefusal,
-  type RunActionDecisionConsumption, type RunActionSubject, type RunActionToolIdentity } from "@cinatra-ai/agents/store";
-import { HOST_PRIMITIVE_OWNER_PACKAGE } from "@cinatra-ai/mcp-server/capability-plan";
+import { assertRunStepToolAllowed, consumeRunActionDecision, readBoundRunActionValues, readCurrentRunStepToolPolicy,
+  RunStepToolPolicyRefusal, type RunActionDecisionConsumption, type RunActionSubject, type RunActionToolIdentity }
+  from "@cinatra-ai/agents/store";
+import { HOST_PRIMITIVE_OWNER_PACKAGE, type PlannedOutwardDeclaration } from "@cinatra-ai/mcp-server/capability-plan";
 import { isProxy } from "node:util/types";
 
 export class ArtifactActionCheckRefusal extends Error {
@@ -1864,9 +1926,13 @@ export function runActionRefusalClassCode(err: unknown): string | null {
  * `inner` (host only, set from the guarded call's wrapper, never from a request):
  * an extension module or connector wire call made inside an outer tool whose
  * name the step's declaration already admitted. Its source is still proven; its
- * own name is not the step's tool offer, so the offer check is not repeated. */
+ * own name is not the step's tool offer, so the offer check is not repeated.
+ * `outward` (host only): the tool's outward declaration as its registration
+ * was planned. When it declares `bind` (cinatra#4860), the host fills the
+ * call's arguments from the released decision (`fillBoundRunToolArguments`);
+ * a tool without `bind` is prepared exactly as before. */
 export async function prepareDeclaredRunToolArguments(toolName: string, args: unknown,
-  options?: { readonly inner?: true }): Promise<unknown> {
+  options?: { readonly inner?: true; readonly outward?: PlannedOutwardDeclaration | null }): Promise<unknown> {
   const frame = mcpRequestContextStorage.getStore();
   if (!frame?.runId) return args;
   // Capture before the first asynchronous source lookup; the effect and CHECK
@@ -1874,6 +1940,9 @@ export async function prepareDeclaredRunToolArguments(toolName: string, args: un
   // Absent MCP arguments are the empty argument object; every other value,
   // null included, is copied as it is or refused.
   const frozenArguments = immutableActionJson(args === undefined ? {} : args);
+  // cinatra#4860: a bound call carries the item and its revision and nothing
+  // else; anything more is refused here, before any store is read.
+  const bound = options?.outward?.bind ? readBoundCall(options.outward, frozenArguments) : null;
   const proof = parseVerifiedExecutedRunSource(frame.verifiedExecutedSource);
   if (!frame.orgId || !proof || proof.stepId !== frame.verifiedStepId) {
     throw new OutwardActionRefusal("action_executed_source_missing_or_stale");
@@ -1888,11 +1957,114 @@ export async function prepareDeclaredRunToolArguments(toolName: string, args: un
   } catch {
     throw new OutwardActionRefusal("action_executed_source_missing_or_stale");
   }
-  if (options?.inner === true) return frozenArguments;
-  assertRunStepToolAllowed({ policy,
-    contextId: proof.contextId, executedSourceSha256: proof.executedSourceSha256,
-    stepId: proof.stepId, toolName });
-  return frozenArguments;
+  if (options?.inner !== true) {
+    assertRunStepToolAllowed({ policy,
+      contextId: proof.contextId, executedSourceSha256: proof.executedSourceSha256,
+      stepId: proof.stepId, toolName });
+  }
+  if (bound === null) return frozenArguments;
+  return fillBoundRunToolArguments({ frame, proof, toolName, bound });
+}
+
+/** A bound call (cinatra#4860): the tool's declared subject fields and bind, and the call's item and revision. */
+type BoundRunCall = Readonly<{
+  fields: OutwardActionSubjectFields;
+  bind: NonNullable<PlannedOutwardDeclaration["bind"]>;
+  subject: RunActionSubject;
+}>;
+
+/** The bound call of a tool that declares `bind`: its frozen arguments must be an object of exactly the two subject
+ * fields, each a non-empty string (`readCallSubject`). Throws `action_bound_argument_refused` for any other argument
+ * (one with an undefined value included), and the subject refusals of `readCallSubject`. */
+function readBoundCall(outward: PlannedOutwardDeclaration, args: ActionJson): BoundRunCall {
+  const fields = outward.subject;
+  const bind = outward.bind;
+  if (!bind || !fields || typeof fields !== "object") throw new OutwardActionRefusal("action_subject_invalid");
+  const subject = readCallSubject(fields, args);
+  const allowed = new Set([fields.artifactId, fields.representationRevisionId]);
+  if (Object.keys(args as object).some((key) => !allowed.has(key))) {
+    throw new OutwardActionRefusal("action_bound_argument_refused");
+  }
+  return Object.freeze({ fields, bind, subject });
+}
+
+/**
+ * Fill a bound call's arguments (cinatra#4860), after the run's source and the step's tool were proven. In order:
+ *   1. the frame names its visit's decision (`verifiedPublishDecisionId`), else `action_bound_decision_missing`, and
+ *      carries the run's write authority, else `action_write_authority_missing`;
+ *   2. the run store reads that decision with the consumption's own checks and takes each `bind.fromRow` value from a
+ *      row the card draws (`readBoundRunActionValues`: its refusals pass on with their codes, any other failure is
+ *      `action_person_decision_unavailable`); each value must be text, else `action_bound_value_not_text`;
+ *   3. for `bind.revisionText`, the item's pinned revision is read through the one text reader of a representation:
+ *      `action_bound_revision_not_text` (not a text form), `action_bound_revision_cut_off` (longer than the cap),
+ *      `action_bound_revision_unreadable` (any other failure, or an answer for another item or revision);
+ *   4. the arguments are the item, its revision, the bound values and the revision text, copied once more as frozen
+ *      plain JSON (`immutableActionJson`, with its size cap).
+ * Nothing is consumed here: the boundary's consumption of the decision follows unchanged.
+ */
+async function fillBoundRunToolArguments(input: { frame: object; proof: VerifiedExecutedRunSource; toolName: string;
+  bound: BoundRunCall }): Promise<ActionJson> {
+  const { frame, proof, toolName, bound } = input;
+  const publishDecisionId = Object.getOwnPropertyDescriptor(frame, "verifiedPublishDecisionId")?.value;
+  if (typeof publishDecisionId !== "string" || publishDecisionId.length === 0) {
+    throw new OutwardActionRefusal("action_bound_decision_missing");
+  }
+  const authority = Object.getOwnPropertyDescriptor(frame, "orgWriteAuthority")?.value;
+  if (!authority || typeof authority !== "object") throw new OutwardActionRefusal("action_write_authority_missing");
+  const orgId = ownString(frame, "orgId");
+  const runId = ownString(frame, "runId");
+  if (!orgId || !runId) throw new OutwardActionRefusal("action_executed_source_missing_or_stale");
+  let values: unknown;
+  try {
+    values = await readBoundRunActionValues({ orgId, runId, authority: authority as OrgWriteAuthority, proof, toolName,
+      publishDecisionId, subject: bound.subject, fromRow: bound.bind.fromRow });
+  } catch (err) {
+    if (runActionRefusalClassCode(err)) throw err;
+    throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");
+  }
+  const names = Object.keys(bound.bind.fromRow);
+  if (!values || typeof values !== "object" || Object.keys(values).length !== names.length ||
+      names.some((name) => typeof Object.getOwnPropertyDescriptor(values, name)?.value !== "string")) {
+    throw new OutwardActionRefusal("action_bound_value_not_text");
+  }
+  const filled: Record<string, unknown> = Object.create(null);
+  filled[bound.fields.artifactId] = bound.subject.artifactId;
+  filled[bound.fields.representationRevisionId] = bound.subject.representationRevisionId;
+  for (const name of names) filled[name] = Object.getOwnPropertyDescriptor(values, name)!.value;
+  if (bound.bind.revisionText !== null) {
+    filled[bound.bind.revisionText] = await readBoundRevisionText(orgId, bound.subject);
+  }
+  const prepared = immutableActionJson(filled);
+  // The boundary's consumption of this call uses up the pair (decision, item), not the decision: the frozen arguments
+  // are recorded as filled, with the decision and item they were filled from (`checkOutwardRunAction`).
+  if (prepared && typeof prepared === "object") {
+    FILLED_BOUND_CALLS.set(prepared, Object.freeze({ publishDecisionId, subject: bound.subject }));
+  }
+  return prepared;
+}
+
+/** cinatra#4860: the frozen arguments of each call the host filled from a released decision, with that decision and
+ * the item. Only `fillBoundRunToolArguments` adds to it; held weakly, so it keeps no call's arguments alive. */
+const FILLED_BOUND_CALLS = new WeakMap<object, Readonly<{ publishDecisionId: string; subject: RunActionSubject }>>();
+
+/** The text of the item's pinned revision, read through the one reader of a representation's text (capped, text forms
+ * only, live revisions only, bound to the run's organization). A cut-off, non-text or failed read is refused. */
+async function readBoundRevisionText(orgId: string, subject: RunActionSubject): Promise<string> {
+  let read: { artifactId?: unknown; representationRevisionId?: unknown; text?: unknown; truncated?: unknown };
+  try {
+    const { readArtifactRepresentationText } = await import("@/lib/artifacts/artifact-representation-text");
+    read = await readArtifactRepresentationText({ orgId, artifactId: subject.artifactId,
+      representationRevisionId: subject.representationRevisionId });
+  } catch (err) {
+    const reason = err && typeof err === "object" ? Object.getOwnPropertyDescriptor(err, "reason")?.value : undefined;
+    throw new OutwardActionRefusal(reason === "not-text" ? "action_bound_revision_not_text" : "action_bound_revision_unreadable");
+  }
+  if (!read || read.artifactId !== subject.artifactId ||
+      read.representationRevisionId !== subject.representationRevisionId || typeof read.text !== "string") {
+    throw new OutwardActionRefusal("action_bound_revision_unreadable");
+  }
+  if (read.truncated !== false) throw new OutwardActionRefusal("action_bound_revision_cut_off");
+  return read.text;
 }
 
 // ---------------------------------------------------------------------------
@@ -1944,6 +2116,9 @@ export type CheckedOutwardRunAction = Readonly<{
    * runtime signed none. Passed to the consumption as it is, which applies the
    * rule for a call with and without one. */
   publishDecisionId: string | undefined;
+  /** cinatra#4860: the call's arguments are ones the host filled from the decision (a tool that declares `bind`), so
+   * its consumption uses up the pair (decision, item), one call per drawn item. */
+  perItem: boolean;
 }>;
 
 /** The names of a tool's two input fields that carry its item and revision (the
@@ -2047,8 +2222,16 @@ export function checkOutwardRunAction(input: {
   // The frame's verified decision of this visit, read once from its own data
   // property and handed on unchanged (the consumption refuses a malformed one).
   const publishDecisionId = Object.getOwnPropertyDescriptor(frame, "verifiedPublishDecisionId")?.value as string | undefined;
+  // cinatra#4860: arguments the host filled from a released decision are consumed per item. They must be for the
+  // decision this frame names and carry the item they were filled for, else the call is refused.
+  const filled = input.args && typeof input.args === "object" ? FILLED_BOUND_CALLS.get(input.args) : undefined;
+  if (filled && (filled.publishDecisionId !== publishDecisionId || !subject ||
+      subject.artifactId !== filled.subject.artifactId ||
+      subject.representationRevisionId !== filled.subject.representationRevisionId)) {
+    throw new OutwardActionRefusal("action_bound_argument_refused");
+  }
   return Object.freeze({ orgId, runId, authority: authority as OrgWriteAuthority, proof, action, ownerIdentity, subject,
-    publishDecisionId });
+    publishDecisionId, perItem: filled !== undefined });
 }
 
 /**
@@ -2072,7 +2255,7 @@ export async function consumeOutwardRunAction(checked: CheckedOutwardRunAction):
   try {
     return await consumeRunActionDecision({ orgId: checked.orgId, runId: checked.runId,
       authority: checked.authority, proof: checked.proof, action, subject: checked.subject,
-      publishDecisionId: checked.publishDecisionId });
+      publishDecisionId: checked.publishDecisionId, ...(checked.perItem ? { perItem: true } : {}) });
   } catch (err) {
     if (runActionRefusalClassCode(err)) throw err;
     throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");

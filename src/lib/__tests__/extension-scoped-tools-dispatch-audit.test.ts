@@ -672,3 +672,73 @@ describe("a stalled audit sink", () => {
     expect(lines(error, LATE_LINE)).toBe(1);
   });
 });
+
+/**
+ * A FLOW STEP'S STATED REFUSAL IS AUDITED AS A MODULE'S (cinatra#5145). A call
+ * of `run_refuse` writes the `extension_tool.dispatch` event a module declared
+ * under that name writes when it refuses with the same sentence: the same
+ * actor, run, package fields and fixed reason word, never the sentence. A
+ * write that fails leaves the refusal as it is.
+ */
+describe("the audit event of a flow step's stated refusal", () => {
+  const SENTENCE = "fixture refusal: the outside system did not take the change";
+  const REFUSE_TOOL = { name: "run_refuse", module: "./cinatra/tools/fixture-refuse.mjs" };
+
+  beforeEach(() => {
+    query.mockReset().mockResolvedValue({ rows: [{ package_name: PARENT }] });
+    getAgentPackage
+      .mockReset()
+      .mockResolvedValue({ manifest: { cinatra: { ...PARENT_CINATRA, tools: [REFUSE_TOOL] } } });
+    resolveExtensionToolOrigin.mockReset().mockResolvedValue({ kind: "parent" });
+    loadDeclaredToolModule.mockReset().mockResolvedValue({
+      extensionTool: async () => {
+        throw Object.assign(new Error(), { name: "ExtensionToolCallRefusal", message: SENTENCE });
+      },
+    });
+    logAuditEvent.mockReset().mockResolvedValue(undefined);
+  });
+
+  async function stepRefusing(sentence: unknown) {
+    const { dispatchExtensionScopedTool } = await import("@/lib/extension-scoped-tools");
+    return dispatchExtensionScopedTool({ tool: "run_refuse", input: { sentence }, run: RUN });
+  }
+
+  it("writes the event a module's refusal with the same sentence writes, without the sentence", async () => {
+    const fromModule = await call(REFUSE_TOOL.name);
+    expect(fromModule).toMatchObject({ ok: false, status: 403 });
+    const [moduleEvent] = await settledEvents(1);
+    logAuditEvent.mockClear();
+
+    const fromStep = await stepRefusing(SENTENCE);
+    expect(fromStep).toEqual(fromModule);
+    const [stepEvent] = await settledEvents(1);
+    expect(stepEvent).toEqual(moduleEvent);
+    expect(stepEvent).toMatchObject({
+      organizationId: RUN.orgId,
+      actorPrincipalId: RUN.runBy,
+      resourceType: "extension_tool",
+      resourceId: PARENT,
+      runId: RUN.id,
+      decision: "denied",
+      deniedCooldown: "record_every",
+    });
+    expect(stepEvent!.metadata).toEqual({
+      runPackage: PARENT,
+      codePackage: PARENT,
+      codeInstallId: null,
+      verifiedStepId: STEP,
+      reason: "refused",
+    });
+    expect(JSON.stringify(stepEvent)).not.toContain(SENTENCE);
+  });
+
+  it("keeps the refusal and its sentence when the audit write fails", async () => {
+    logAuditEvent.mockRejectedValue(new Error(LEAKY));
+    const outcome = await stepRefusing(SENTENCE);
+    expect(outcome).toMatchObject({ ok: false, status: 403 });
+    if (outcome.ok) return;
+    expect(outcome.error).toContain(SENTENCE);
+    expect(logAuditEvent).toHaveBeenCalledTimes(1);
+    expect(loadDeclaredToolModule).not.toHaveBeenCalled();
+  });
+});
