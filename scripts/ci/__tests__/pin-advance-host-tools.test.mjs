@@ -153,6 +153,153 @@ describe("collectPassthroughHostTools", () => {
   });
 });
 
+// The URL forms of a step that calls the passthrough route. A call reaches the route when the URL's path, without
+// its query, its fragment and its trailing slashes, ends at the route path; the base before it is the template
+// `{{CINATRA_BASE_URL}}`, an absolute address or nothing (the same reading the validator applies to the model
+// bridge route, packages/agents/src/validate-oas-runtime-invariants.ts, urlPathOf).
+const PLAIN_PASSTHROUGH_URL_FORMS = [
+  "{{CINATRA_BASE_URL}}/api/agents/passthrough",
+  "/api/agents/passthrough",
+  "https://host.example/api/agents/passthrough",
+  "  {{CINATRA_BASE_URL}}/api/agents/passthrough  ",
+];
+const EXTENDED_PASSTHROUGH_URL_FORMS = [
+  "{{CINATRA_BASE_URL}}/api/agents/passthrough/",
+  "{{CINATRA_BASE_URL}}/api/agents/passthrough?mode=a",
+  "{{CINATRA_BASE_URL}}/api/agents/passthrough/?mode=a",
+  "{{CINATRA_BASE_URL}}/api/agents/passthrough#part",
+  "{{CINATRA_BASE_URL}}/api/agents/passthrough?mode=a#part",
+  "https://host.example/api/agents/passthrough/",
+];
+const PASSTHROUGH_URL_FORMS = [...PLAIN_PASSTHROUGH_URL_FORMS, ...EXTENDED_PASSTHROUGH_URL_FORMS];
+// Forms that name another route; the check does not read them as a passthrough call.
+const OTHER_ROUTE_URL_FORMS = [
+  "{{CINATRA_BASE_URL}}/api/llm-bridge",
+  "{{CINATRA_BASE_URL}}/api/agents/passthrough-other",
+  "{{CINATRA_BASE_URL}}/api/agents/passthrough/status",
+  "{{CINATRA_BASE_URL}}/api/other?next=/api/agents/passthrough",
+  "{{CINATRA_BASE_URL}}/api/other#/api/agents/passthrough",
+];
+
+describe("collectPassthroughHostTools: the URL forms of a passthrough step", () => {
+  const stepAt = (url, data = { tool: "a_tool_the_host_does_not_carry", input: {} }) => ({
+    $referenced_components: { a: { ...passthroughNode("form_step", data), url } },
+  });
+
+  // red-first-pin: reads a step at the bare route, a relative path, an absolute address and with surrounding spaces
+  it("reads a step at the bare route, a relative path, an absolute address and with surrounding spaces", () => {
+    for (const url of PLAIN_PASSTHROUGH_URL_FORMS) {
+      expect(collectPassthroughHostTools(stepAt(url)), url).toEqual([
+        { nodeId: "form_step", tool: "a_tool_the_host_does_not_carry" },
+      ]);
+    }
+  });
+
+  for (const url of EXTENDED_PASSTHROUGH_URL_FORMS) {
+    it(`reads the step at ${JSON.stringify(url)}`, () => {
+      expect(collectPassthroughHostTools(stepAt(url))).toEqual([
+        { nodeId: "form_step", tool: "a_tool_the_host_does_not_carry" },
+      ]);
+    });
+  }
+
+  it("leaves a step at another route unread", () => {
+    for (const url of OTHER_ROUTE_URL_FORMS) {
+      expect(collectPassthroughHostTools(stepAt(url)), url).toEqual([]);
+    }
+  });
+
+  it("refuses an unlisted tool named by a step whose URL carries a query, a fragment or a trailing slash", () => {
+    const allowlist = readPassthroughAllowlist(REPO_ROOT);
+    for (const url of PASSTHROUGH_URL_FORMS) {
+      const calls = collectPassthroughHostTools(stepAt(url));
+      const result = hostToolFindings({ packageName: PACKAGE, tip: TIP, calls, allowlist });
+      expect(result.findings.map((f) => [f.nodeId, f.tool]), url).toEqual([["form_step", "a_tool_the_host_does_not_carry"]]);
+    }
+  });
+});
+
+describe("collectPassthroughHostTools: a step's data as JSON text", () => {
+  const stepWith = (data) => ({ $referenced_components: { a: passthroughNode("text_step", data) } });
+
+  it("reads a JSON object held in a string like object data", () => {
+    const text = JSON.stringify({ tool: "a_tool_the_host_does_not_carry", input: { name: "inner" } });
+    expect(collectPassthroughHostTools(stepWith(text))).toEqual([
+      { nodeId: "text_step", tool: "a_tool_the_host_does_not_carry" },
+    ]);
+    expect(collectPassthroughHostTools(stepWith(`  ${text}\n`))).toEqual([
+      { nodeId: "text_step", tool: "a_tool_the_host_does_not_carry" },
+    ]);
+  });
+
+  it("passes JSON text whose tool is on the allowlist and refuses JSON text whose tool is not", () => {
+    const allowlist = readPassthroughAllowlist(REPO_ROOT);
+    const findingsFor = (tool) =>
+      hostToolFindings({
+        packageName: PACKAGE,
+        tip: TIP,
+        calls: collectPassthroughHostTools(stepWith(JSON.stringify({ tool, input: {} }))),
+        allowlist,
+      });
+    const allowed = [...allowlist][0];
+    expect(findingsFor(allowed).findings).toEqual([]);
+    expect(findingsFor(allowed).tools).toEqual([allowed]);
+    expect(findingsFor("a_tool_the_host_does_not_carry").findings.map((f) => f.tool)).toEqual([
+      "a_tool_the_host_does_not_carry",
+    ]);
+  });
+
+  it("returns JSON text whose tool is a template as unreadable, naming the template", () => {
+    const [call] = collectPassthroughHostTools(stepWith(JSON.stringify({ tool: "{{ chosen_tool }}" })));
+    expect(call.tool).toBeNull();
+    expect(call.unreadable).toContain("template");
+  });
+
+  it("returns text that is not a JSON object as unreadable, naming the text form", () => {
+    for (const text of ["{{ payload }}", "not json", "[1, 2]", "\"objects_save\"", "7", "null", ""]) {
+      const [call] = collectPassthroughHostTools(stepWith(text));
+      expect(call.tool, text).toBeNull();
+      expect(call.unreadable, text).toContain("text that is not a JSON object");
+    }
+  });
+
+  it("does not read a second layer of JSON text: the product reads one", () => {
+    const twice = JSON.stringify(JSON.stringify({ tool: "objects_save" }));
+    const [call] = collectPassthroughHostTools(stepWith(twice));
+    expect(call.tool).toBeNull();
+    expect(call.unreadable).toContain("text that is not a JSON object");
+  });
+
+  it("the one-flow command line exits 1 on an unlisted tool in JSON text at a URL with a query, and 0 on an allowed one", () => {
+    const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "pin-advance-4968-")));
+    try {
+      const allowed = [...readPassthroughAllowlist(REPO_ROOT)][0];
+      const flowFor = (tool) => ({
+        $referenced_components: {
+          a: {
+            ...passthroughNode("cli_step", JSON.stringify({ tool, input: {} })),
+            url: "{{CINATRA_BASE_URL}}/api/agents/passthrough/?mode=a",
+          },
+        },
+      });
+      const run = (tool) => {
+        const file = path.join(dir, `${tool}.json`);
+        writeFileSync(file, JSON.stringify(flowFor(tool)));
+        return spawnSync(process.execPath, [SCRIPT, "--flow", file, "--package", PACKAGE, "--tip", TIP], {
+          cwd: REPO_ROOT,
+          encoding: "utf8",
+        });
+      };
+      const refused = run("a_tool_the_host_does_not_carry");
+      expect(refused.status).toBe(1);
+      expect(refused.stdout).toContain('node "cli_step" calls host tool "a_tool_the_host_does_not_carry"');
+      expect(run(allowed).status).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("hostToolFindings", () => {
   const allowlist = readPassthroughAllowlist(REPO_ROOT);
 
