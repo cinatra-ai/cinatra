@@ -76,6 +76,18 @@
 
 import { z } from "zod";
 
+import { readArtifactMaterializeForm } from "./artifact-materialize-list-form";
+
+// The list form's grammar (cinatra#5276) reaches the host through this
+// module's own entry, so the runtime shaper and the list filing read the
+// same function the collector below calls.
+export {
+  MAX_MATERIALIZE_LIST_MEMBERS,
+  materializeListMemberOutputId,
+  readArtifactMaterializeForm,
+  type ArtifactMaterializeForm,
+} from "./artifact-materialize-list-form";
+
 /**
  * Byte-mirror of `TEXT_AUTHORING_COMPATIBLE_MIMES` in
  * `src/lib/artifacts/artifact-authoring.ts` (which cannot be imported from
@@ -796,7 +808,10 @@ function walkPassthroughApiNodes(
  *     set is known — same fail-closed parity semantics as the EndNode
  *     bindings: an empty known set rejects; only null/unknown skips);
  *   - `input.content` / `input.title` must be present non-empty strings
- *     (flow-variable placeholders expected).
+ *     (flow-variable placeholders expected);
+ *   - a list-form call (cinatra#5276, `memberContentField` +
+ *     `memberTitleField`) follows `readArtifactMaterializeForm` and needs only
+ *     `input.content` (the list).
  */
 export function collectArtifactMaterializeNodesFromOasDocument(
   doc: Record<string, unknown>,
@@ -937,9 +952,15 @@ export function collectArtifactMaterializeNodesFromOasDocument(
     // carries no title: the artifact already has the one its creator gave it.
     // Without this the runtime accepts an append the compiler refuses, which
     // makes the road unreachable from a published package.
+    //
+    // THE LIST FORM (cinatra#5276): one grammar, read by the same function the
+    // runtime shaper calls. A list-form call carries the list in `content` and
+    // no title, append pair or projection of its own.
+    const form = readArtifactMaterializeForm(input);
+    for (const formError of form.errors) fieldError(formError.field, formError.message);
     const hasArtifactId = input.artifactId !== undefined;
     const hasBase = input.baseRepresentationRevisionId !== undefined;
-    if (hasArtifactId !== hasBase) {
+    if (form.form === "single" && hasArtifactId !== hasBase) {
       fieldError(
         hasArtifactId ? "baseRepresentationRevisionId" : "artifactId",
         "an append names the artifact it revises AND the revision it read — " +
@@ -947,9 +968,12 @@ export function collectArtifactMaterializeNodesFromOasDocument(
       );
     }
     const isAppend = hasArtifactId && hasBase;
-    const requiredStrings = isAppend
-      ? (["content", "artifactId", "baseRepresentationRevisionId"] as const)
-      : (["content", "title"] as const);
+    const requiredStrings =
+      form.form === "list"
+        ? (["content"] as const)
+        : isAppend
+          ? (["content", "artifactId", "baseRepresentationRevisionId"] as const)
+          : (["content", "title"] as const);
     for (const field of requiredStrings) {
       const value = input[field];
       if (typeof value !== "string" || value.length === 0) {

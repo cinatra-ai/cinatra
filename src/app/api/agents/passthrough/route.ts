@@ -27,6 +27,10 @@ import {
   type ShapedArtifactMaterializeInput,
 } from "./artifact-materialize-shaper";
 import {
+  shapeArtifactMaterializeListInput,
+  type ShapedArtifactMaterializeListInput,
+} from "@/lib/artifacts/artifact-materialize-list-shaper";
+import {
   shapeArtifactImageInput,
   type ShapedArtifactImageInput,
 } from "./artifact-image-shaper";
@@ -357,8 +361,10 @@ const TOOL_INPUT_SHAPERS: Record<string, InputShaper> = {
 // straight to {extension, content, declaredMime, title, node_id}
 // (+ optional contentJsonField parse-then-project). A shaper throw
 // surfaces as a 400 via the existing shaper-throw contract.
+// THE LIST FORM (cinatra#5276): a list-form call is shaped into `members` by
+// its own shaper; every other call takes the single-form shaper, unchanged.
 TOOL_INPUT_SHAPERS.artifact_materialize = (raw) =>
-  shapeArtifactMaterializeInput(raw);
+  shapeArtifactMaterializeListInput(raw) ?? shapeArtifactMaterializeInput(raw);
 
 // The image tool's seam shaper (cinatra#3032) — pure module in
 // ./artifact-image-shaper, same generic posture: flow variables wire straight to
@@ -647,14 +653,33 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       const { materializeToolArtifact } = await import(
         "@/lib/artifacts/run-artifact-materializer"
       );
-      const shaped = input as unknown as ShapedArtifactMaterializeInput;
+      const shaped = input as unknown as ShapedArtifactMaterializeInput &
+        Partial<Pick<ShapedArtifactMaterializeListInput, "members">>;
 
-      // THE SAME-ARTIFACT REVISION (cinatra#3030, item 0.30). A call that names
-      // an existing artifact AND the revision it read appends the next revision
-      // instead of creating a second artifact. A base another write has already
-      // built on is answered 409 — the caller re-reads and appends again; every
-      // other refusal keeps the 400 the create path uses.
-      if (
+      if (shaped.members !== undefined) {
+        // THE LIST FORM (cinatra#5276): the create below once per member, in
+        // order. A refused member answers with no targets, so no review opens.
+        const { materializeToolArtifactList } = await import("@/lib/artifacts/materialize-tool-artifact-list");
+        const listed = await materializeToolArtifactList({
+          runId: run.id, orgId: run.orgId, templateId: run.templateId, packageVersion: run.packageVersion,
+          createdBy: run.runBy, nodeId: shaped.nodeId, ...(verifiedStepId ? { verifiedStepId } : {}),
+          extension: shaped.extension, objectTypeId: shaped.objectTypeId, mime: shaped.declaredMime,
+          members: shaped.members,
+        });
+        if (!listed.ok) {
+          return NextResponse.json(
+            { error: listed.error, reason: listed.reason, ...(listed.memberIndex !== undefined ? { memberIndex: listed.memberIndex } : {}) },
+            { status: listed.reason === "publish_call_in_flight" ? 409 : 400 },
+          );
+        }
+        const targets = listed.artifacts.map(({ artifactId, representationRevisionId }) => ({ artifactId, representationRevisionId }));
+        result = { artifacts: listed.artifacts, reviewTargets: JSON.stringify(targets) };
+      } else if (
+        // THE SAME-ARTIFACT REVISION (cinatra#3030, item 0.30). A call that names
+        // an existing artifact AND the revision it read appends the next revision
+        // instead of creating a second artifact. A base another write has already
+        // built on is answered 409 — the caller re-reads and appends again; every
+        // other refusal keeps the 400 the create path uses.
         typeof shaped.artifactId === "string" &&
         typeof shaped.baseRepresentationRevisionId === "string"
       ) {
