@@ -227,6 +227,18 @@ describe("list_bind — the host step (cinatra#5278)", () => {
     });
   });
 
+  for (const blank of ["", "  \n "]) {
+    it(`refuses a required text that rendered blank (${JSON.stringify(blank)}), reads nothing and answers no list`, async () => {
+      const outcome = await bind({ ...INPUT, mustContain: { field: "text", text: blank } });
+      expect(outcome).toEqual({
+        ok: false,
+        status: 403,
+        error: "list_bind: input.mustContain.text is blank; a step that wants no text check leaves mustContain out",
+      });
+      expect(getObjectById).not.toHaveBeenCalled();
+    });
+  }
+
   it("refuses a member whose required text is missing", async () => {
     const outcome = await bind({ ...INPUT, mustContain: { field: "text", text: "absent-phrase" } });
     expect(outcome).toEqual({

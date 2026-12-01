@@ -275,15 +275,21 @@ describe("bindListByKey — refusals, each with no partial result", () => {
     });
   }
 
-  it("checks no text when the required text is blank", async () => {
-    const bind = await loadBind();
-    const result = bind(
-      [{ ref: "k-1" }, { ref: "k-2", text: 7 }],
-      AUTHORITY,
-      { ...OPTIONS, mustContain: { field: "text", text: "   " } },
-    );
-    expect(result.ok).toBe(true);
-  });
+  for (const blank of ["", "   \n\t "]) {
+    it(`refuses a blank required text (${JSON.stringify(blank)}), naming the option, with no partial result`, async () => {
+      const bind = await loadBind();
+      const result = bind(
+        [{ ref: "k-1", text: "anything" }, { ref: "k-2", text: "anything" }],
+        AUTHORITY,
+        { ...OPTIONS, mustContain: { field: "text", text: blank } },
+      );
+      expect(result).toMatchObject({ ok: false, code: "required_text_blank" });
+      expect(result).not.toHaveProperty("members");
+      if (result.ok) return;
+      expect(result.reason).toContain("mustContain");
+      expect(result.reason).toContain('"text"');
+    });
+  }
 });
 
 describe("bindListByKey — the caps", () => {

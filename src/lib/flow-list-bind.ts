@@ -17,8 +17,13 @@
 //      the authority entry lacks is removed from the member); its other fields
 //      pass through unchanged; no unmapped authority field is copied.
 //   6. `requireNonBlank` fields are checked on the result, after the overwrite.
-//   7. When `mustContain.text` is not blank, the member's `mustContain.field`
-//      is a string that contains it (the text trimmed).
+//   7. When `mustContain` is given, its text must not be blank (empty or only
+//      white space): a blank text is refused before anything else, never read
+//      as "no check". The member's `mustContain.field` is a string that
+//      contains the text (trimmed).
+//
+// The member's key field keeps the member's own value unless `fields` maps it
+// to the authority's key field.
 //
 // ORDER RULE: the answer lists the members in the order of the kept authority
 // entries, never in the order the model wrote them.
@@ -48,6 +53,7 @@ export type FlowListBindRefusalCode =
   | "member_key_twice"
   | "authority_without_member"
   | "required_field_blank"
+  | "required_text_blank"
   | "text_missing";
 
 export type FlowListBindResult =
@@ -108,6 +114,12 @@ export function bindListByKey(
   authorityList: unknown,
   options: FlowListBindOptions,
 ): FlowListBindResult {
+  if (options.mustContain && options.mustContain.text.trim() === "") {
+    return refuse(
+      "required_text_blank",
+      `the required text for the field "${options.mustContain.field}" (mustContain) is blank; a step that wants no text check leaves mustContain out`,
+    );
+  }
   const authority = readKeyedList(authorityList, "authority", options.authorityKey, options.maxEntries);
   if ("ok" in authority) return authority;
   const members = readKeyedList(memberList, "member", options.memberKey, options.maxEntries);
@@ -176,8 +188,8 @@ export function bindListByKey(
         return refuse("required_field_blank", `the member with the key "${key}" has a blank field "${field}"`);
       }
     }
-    const text = options.mustContain?.text.trim() ?? "";
-    if (options.mustContain && text !== "") {
+    if (options.mustContain) {
+      const text = options.mustContain.text.trim();
       const value = fields.get(options.mustContain.field);
       if (typeof value !== "string" || !value.includes(text)) {
         return refuse(

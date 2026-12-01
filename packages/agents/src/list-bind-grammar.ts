@@ -7,6 +7,12 @@
 // entry of the AUTHORITY list (a reviewed list) by key, and the authority's
 // mapped values overwrite the member's.
 //
+// Two rules a flow author must know. The member's key field keeps the member's
+// own value unless the flow maps it to the authority's key field in `fields`.
+// `mustContain` with a blank text (empty or only white space, after the flow
+// value is rendered) is refused, never read as "no check": a flow that wants no
+// text check leaves `mustContain` out.
+//
 // Every name comes from the step's declared input; this module knows no field
 // of any package. The compiler's collector (`collectListBindNodesFromOasDocument`)
 // and the host's dispatch (`src/lib/extension-scoped-tools.ts`) both call
@@ -193,10 +199,17 @@ export function readListBindInput(input: unknown): ListBindInputReading {
       if (typeof value.text !== "string") {
         errors.push({
           field: "mustContain.text",
-          message: `must be a string, such as a flow value "{{ name }}"; a blank text checks nothing (got ${JSON.stringify(value.text)})`,
+          message: `must be a string, such as a flow value "{{ name }}" (got ${JSON.stringify(value.text)})`,
+        });
+      } else if (value.text.trim() === "") {
+        // A literal blank in the flow file (compile time) or a flow value that
+        // rendered blank (run time): refused, never read as "no check".
+        errors.push({
+          field: "mustContain.text",
+          message: "is blank; a step that wants no text check leaves mustContain out",
         });
       }
-      if (isListBindFieldName(value.field) && typeof value.text === "string") {
+      if (isListBindFieldName(value.field) && typeof value.text === "string" && value.text.trim() !== "") {
         mustContain = { field: value.field, text: value.text };
       }
     }

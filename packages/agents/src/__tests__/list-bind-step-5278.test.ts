@@ -145,6 +145,13 @@ describe("oas-compiler — list_bind passthrough steps (cinatra#5278)", () => {
     expect(result.error).toContain("data.input.mustContain.caseless: is not an option of this step");
   });
 
+  it("refuses a literal blank required text in the flow file", async () => {
+    const result = await compile({ ...VALID_INPUT, mustContain: { field: "text", text: "  " } });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toContain("data.input.mustContain.text: is blank");
+  });
+
   it("refuses a templated field name, which no compile check could read", async () => {
     const result = await compile({ ...VALID_INPUT, memberKey: "{{ writtenRef }}" });
     expect(result.ok).toBe(false);
@@ -200,6 +207,8 @@ describe("readListBindInput — the one grammar (cinatra#5278)", () => {
     ["a field named twice", { ...VALID_INPUT, requireNonBlank: ["slot", "slot"] }, "requireNonBlank"],
     ["a non-list dropWhenBlank", { ...VALID_INPUT, dropWhenBlank: "slot" }, "dropWhenBlank"],
     ["a text that is not a string", { ...VALID_INPUT, mustContain: { field: "text", text: 1 } }, "mustContain.text"],
+    ["an empty text", { ...VALID_INPUT, mustContain: { field: "text", text: "" } }, "mustContain.text"],
+    ["a white-space text", { ...VALID_INPUT, mustContain: { field: "text", text: " \t " } }, "mustContain.text"],
     ["a missing member reference", { ...VALID_INPUT, member: undefined }, "member"],
   ];
   for (const [name, input, field] of bad) {
