@@ -59,6 +59,7 @@ import {
   assertRunStepToolAllowed,
   parseRunStepToolPolicy,
   withRunActionPolicyTransaction,
+  type RunActionPolicyTx,
 } from "./agent-run-serde";
 import {
   agentRunOutwardActionPolicies,
@@ -66,9 +67,10 @@ import {
   agentRuns,
   artifactReviewActionConsumptions,
 } from "./schema";
-import { CURRENT_ATTEMPT, decodeStoredPublishDecision, type PublishDecisionRow } from "./publish-decision-store";
+import { CURRENT_ATTEMPT, decodeStoredPublishDecision, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
 import { findPublishingAncestor } from "./validate-oas-runtime-invariants";
-import { publishRowKind } from "./publish-decision-card";
+import { PUBLISH_LIST_ROW_ITEMS_MAX, drawnPublishText, isDrawnPublishRecord, publishRowKind,
+  type PublishListRowDeclaration, type PublishRowDeclaration } from "./publish-decision-card";
 import { normalizeReviewTargets } from "@/lib/artifacts/artifact-review-target";
 
 /** The tool that would act and the loaded extension version that owns it (the loaded identity's fields). */
@@ -183,6 +185,78 @@ function readDecisionNode(source: string, stepId: string): string {
 }
 
 /**
+ * The call's own decision, read and checked inside the caller's guarded transaction: the run still runs under the
+ * proof's attempt, context and bound source; the proof's step declares the tool; the decision node is the step's
+ * top-level publishing ancestor; the decision is the one the call names (`bound`), else the node's only one, in the run's
+ * current attempt; it reads released, names the person who decided it and belongs to the run's organization. The rows
+ * read are locked in the order run, binding, decision. Throws the refusals `consumeRunActionDecision` documents for these
+ * checks. One function for the consumption and for the bound-value read below (cinatra#4860), so the two never differ.
+ */
+async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; runId: string;
+  proof: VerifiedExecutedRunSource; toolName: string; bound: string | undefined }):
+  Promise<{ decision: PublishDecisionRow; decisionNodeId: string }> {
+  const { orgId, runId, proof: p, toolName, bound } = input;
+  const [run] = await tx.select().from(agentRuns)
+    .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId))).for("update");
+  if (!run || run.id !== runId || run.orgId !== orgId || run.status !== "running" || !run.executionAttemptId ||
+      run.executionAttemptId !== p.executionAttemptId || run.a2aContextId !== p.contextId) {
+    refuse("action_run_source_stale");
+  }
+  const [binding] = await tx.select().from(agentRunOutwardActionPolicies)
+    .where(and(eq(agentRunOutwardActionPolicies.runId, runId), eq(agentRunOutwardActionPolicies.orgId, orgId)))
+    .for("update");
+  if (!binding || binding.runId !== runId || binding.orgId !== orgId ||
+      binding.executionAttemptId !== run.executionAttemptId) refuse("action_run_source_stale");
+  const policy = parseRunStepToolPolicy(binding.policy);
+  if (policy.contextId !== p.contextId || policy.sourceSha256 !== p.sourceSha256 ||
+      policy.executedSourceSha256 !== p.executedSourceSha256 ||
+      policy.declarationSourceSha256 !== p.declarationSourceSha256) refuse("action_run_source_stale");
+  const reading = assertRunStepToolAllowed({ policy, contextId: p.contextId,
+    executedSourceSha256: p.executedSourceSha256, stepId: p.stepId, toolName });
+  if (reading.kind !== "declared") refuse("action_decision_step_undeclared");
+  const decisionNodeId = readDecisionNode(policy.source, p.stepId);
+
+  // Every decision of exactly that node in the run's current attempt, newest first as the database orders them: the
+  // store's own current-attempt predicate (a row with no generation, written by an older node, is current until a
+  // reset stamps it) and the store's order (created_at, then id, both descending), at the database's full timestamp
+  // precision. All of them are locked.
+  const rows = (await tx.select().from(agentRunPublishDecisions)
+    .where(and(eq(agentRunPublishDecisions.runId, runId), eq(agentRunPublishDecisions.nodeId, decisionNodeId),
+      CURRENT_ATTEMPT))
+    .orderBy(desc(agentRunPublishDecisions.createdAt), desc(agentRunPublishDecisions.id))
+    .for("update")).filter((r) => r.runId === runId && r.nodeId === decisionNodeId);
+  // The decision of the call's own visit: the one it names, else the node's only one. A named decision that is not
+  // one of these rows (another run, step or attempt, or none at all) is a mismatch. With no name and more than one
+  // decision the call's visit cannot be told, whatever their statuses are, so it is refused before any status is
+  // read: the status answers below are given only for a decision that is not ambiguous.
+  let stored: (typeof rows)[number];
+  if (bound !== undefined) {
+    const named = rows.find((r) => r.id === bound);
+    if (!named) return refuse("action_decision_binding_mismatch");
+    stored = named;
+  } else {
+    if (rows.length === 0) return refuse("action_person_decision_missing");
+    if (rows.length > 1) return refuse("action_decision_binding_missing");
+    stored = rows[0]!;
+  }
+  // The locked row is read through the store's own decoder: a row the store cannot read (an unknown status,
+  // unreadable surfaced values or declared rows) is refused with a fixed code and none of its stored text.
+  let decision: PublishDecisionRow;
+  try {
+    decision = decodeStoredPublishDecision(stored);
+  } catch {
+    return refuse("action_person_decision_invalid");
+  }
+  if (decision.status === "parked") refuse("action_person_decision_open");
+  if (decision.status !== "released") refuse("action_person_decision_not_affirmative");
+  if (decision.orgId !== orgId || !fieldValid(decision.decidedBy) || !(decision.decidedAt instanceof Date) ||
+      !Number.isFinite(decision.decidedAt.getTime()) || !fieldValid(decision.id)) {
+    refuse("action_person_decision_invalid");
+  }
+  return { decision, decisionNodeId };
+}
+
+/**
  * Check the person's recorded, affirmative decision for exactly this run, step and action, and record its single
  * consumption, in one transaction. Returns the consumption; throws a RunStepToolPolicyRefusal otherwise:
  *
@@ -223,63 +297,8 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
   const p = proof as VerifiedExecutedRunSource;
   try {
     return await withRunActionPolicyTransaction({ orgId, runId, authority: input.authority }, async (tx) => {
-      const [run] = await tx.select().from(agentRuns)
-        .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId))).for("update");
-      if (!run || run.id !== runId || run.orgId !== orgId || run.status !== "running" || !run.executionAttemptId ||
-          run.executionAttemptId !== p.executionAttemptId || run.a2aContextId !== p.contextId) {
-        refuse("action_run_source_stale");
-      }
-      const [binding] = await tx.select().from(agentRunOutwardActionPolicies)
-        .where(and(eq(agentRunOutwardActionPolicies.runId, runId), eq(agentRunOutwardActionPolicies.orgId, orgId)))
-        .for("update");
-      if (!binding || binding.runId !== runId || binding.orgId !== orgId ||
-          binding.executionAttemptId !== run.executionAttemptId) refuse("action_run_source_stale");
-      const policy = parseRunStepToolPolicy(binding.policy);
-      if (policy.contextId !== p.contextId || policy.sourceSha256 !== p.sourceSha256 ||
-          policy.executedSourceSha256 !== p.executedSourceSha256 ||
-          policy.declarationSourceSha256 !== p.declarationSourceSha256) refuse("action_run_source_stale");
-      const reading = assertRunStepToolAllowed({ policy, contextId: p.contextId,
-        executedSourceSha256: p.executedSourceSha256, stepId: p.stepId, toolName: action.toolName });
-      if (reading.kind !== "declared") refuse("action_decision_step_undeclared");
-      const decisionNodeId = readDecisionNode(policy.source, p.stepId);
-
-      // Every decision of exactly that node in the run's current attempt, newest first as the database orders them: the
-      // store's own current-attempt predicate (a row with no generation, written by an older node, is current until a
-      // reset stamps it) and the store's order (created_at, then id, both descending), at the database's full timestamp
-      // precision. All of them are locked.
-      const rows = (await tx.select().from(agentRunPublishDecisions)
-        .where(and(eq(agentRunPublishDecisions.runId, runId), eq(agentRunPublishDecisions.nodeId, decisionNodeId),
-          CURRENT_ATTEMPT))
-        .orderBy(desc(agentRunPublishDecisions.createdAt), desc(agentRunPublishDecisions.id))
-        .for("update")).filter((r) => r.runId === runId && r.nodeId === decisionNodeId);
-      // The decision of the call's own visit: the one it names, else the node's only one. A named decision that is not
-      // one of these rows (another run, step or attempt, or none at all) is a mismatch. With no name and more than one
-      // decision the call's visit cannot be told, whatever their statuses are, so it is refused before any status is
-      // read: the status answers below are given only for a decision that is not ambiguous.
-      let stored: (typeof rows)[number];
-      if (bound !== undefined) {
-        const named = rows.find((r) => r.id === bound);
-        if (!named) return refuse("action_decision_binding_mismatch");
-        stored = named;
-      } else {
-        if (rows.length === 0) return refuse("action_person_decision_missing");
-        if (rows.length > 1) return refuse("action_decision_binding_missing");
-        stored = rows[0]!;
-      }
-      // The locked row is read through the store's own decoder: a row the store cannot read (an unknown status,
-      // unreadable surfaced values or declared rows) is refused with a fixed code and none of its stored text.
-      let decision: PublishDecisionRow;
-      try {
-        decision = decodeStoredPublishDecision(stored);
-      } catch {
-        return refuse("action_person_decision_invalid");
-      }
-      if (decision.status === "parked") refuse("action_person_decision_open");
-      if (decision.status !== "released") refuse("action_person_decision_not_affirmative");
-      if (decision.orgId !== orgId || !fieldValid(decision.decidedBy) || !(decision.decidedAt instanceof Date) ||
-          !Number.isFinite(decision.decidedAt.getTime()) || !fieldValid(decision.id)) {
-        refuse("action_person_decision_invalid");
-      }
+      const { decision, decisionNodeId } = await readCallDecision(tx, { orgId, runId, proof: p,
+        toolName: action.toolName, bound });
       // The call acts on the item and revision the person released, compared under the decision row's lock, in the
       // transaction that marks the decision used: a refusal here consumes nothing.
       if (subject && !decisionReleasedSubject(decision, subject)) refuse("action_subject_not_released");
@@ -300,6 +319,182 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
   } catch (err) {
     if (err instanceof RunStepToolPolicyRefusal) throw err;
     // Fail closed with a fixed code: an org-write refusal or a store error never passes its text on.
+    throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The values a bound outward call takes from the released decision (cinatra#4860).
+//
+// A tool that declares `outward.bind` takes from the model only its item and revision; the host fills its other
+// arguments from what the person released. Each bound value is a value the publish card DRAWS to the person: a text
+// row's value, or one column of a list row taken at the item's position in the artifacts row that holds the item. A
+// member of an entry the card does not draw (an artifacts row's entry, a list column the row does not declare) is never
+// a source. The text is the card's own drawn form (`drawnPublishText`); every other value is refused, never converted.
+// ---------------------------------------------------------------------------
+
+/** One bound source as the tool declared it: a declared row's input, and for a list row the column's field. */
+export type RunActionBoundRowSource = { readonly input: string; readonly field?: string };
+
+export type ReadBoundRunActionValuesInput = {
+  readonly orgId: string;
+  readonly runId: string;
+  readonly authority: OrgWriteAuthority;
+  readonly proof: VerifiedExecutedRunSource;
+  /** The bound tool's name: the proof's step must declare it. */
+  readonly toolName: string;
+  /** The decision the call's frame names (required: a bound call never falls back to the node's only decision). */
+  readonly publishDecisionId: string | undefined;
+  /** The call's item and revision. */
+  readonly subject: RunActionSubject;
+  /** The tool argument each bound value goes to, and its source. */
+  readonly fromRow: Readonly<Record<string, RunActionBoundRowSource>>;
+};
+
+const ownValue = (o: object, k: string): unknown =>
+  Object.prototype.hasOwnProperty.call(o, k) ? (o as Record<string, unknown>)[k] : undefined;
+
+/** One frozen plain copy of the declared sources, each an `{input}` or `{input, field}` of valid names. */
+function readBoundSources(value: unknown): Array<[string, RunActionBoundRowSource]> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return refuse("action_decision_input_invalid");
+  const out: Array<[string, RunActionBoundRowSource]> = [];
+  for (const name of Object.keys(value)) {
+    const d = Object.getOwnPropertyDescriptor(value, name);
+    const source = d && "value" in d ? d.value : undefined;
+    if (!fieldValid(name) || !source || typeof source !== "object") return refuse("action_decision_input_invalid");
+    const input = Object.getOwnPropertyDescriptor(source, "input");
+    const field = Object.getOwnPropertyDescriptor(source, "field");
+    if (!input || !("value" in input) || !fieldValid(input.value)) return refuse("action_decision_input_invalid");
+    if (field && (!("value" in field) || (field.value !== undefined && !fieldValid(field.value)))) {
+      return refuse("action_decision_input_invalid");
+    }
+    out.push([name, Object.freeze(field?.value === undefined ? { input: input.value } : { input: input.value, field: field.value })]);
+  }
+  return out;
+}
+
+/** Where the item stands in the decision's artifacts rows: its position in the one row that holds it, that row's
+ *  length, and that row's input (the row the card's items answer, `publishRowItemsShown`, is asked about). Refused when
+ *  no row holds it, when it is an entry twice (in one row or in two), and when the row that holds it has two entries
+ *  with the same ids, since a list row's position would then be ambiguous. */
+function locateBoundItem(rows: readonly PublishRowDeclaration[], surfaced: Record<string, unknown>,
+  subject: RunActionSubject): { index: number; length: number; input: string } {
+  let found: { index: number; length: number; input: string } | null = null;
+  let matches = 0;
+  let duplicated = false;
+  for (const row of rows) {
+    if (publishRowKind(row) !== "artifacts" || !Object.prototype.hasOwnProperty.call(surfaced, row.input)) continue;
+    const raw = surfaced[row.input];
+    const targets = normalizeReviewTargets(raw);
+    if (!targets.ok || !Array.isArray(raw)) continue;
+    raw.forEach((entry, index) => {
+      const target = entry as { artifactId: string; representationRevisionId: string };
+      if (target.artifactId !== subject.artifactId || target.representationRevisionId !== subject.representationRevisionId) return;
+      matches += 1;
+      if (targets.targets.length !== raw.length) duplicated = true;
+      found = { index, length: raw.length, input: row.input };
+    });
+  }
+  if (matches === 0 || found === null) return refuse("action_subject_not_released");
+  if (matches > 1 || duplicated) return refuse("action_bound_item_duplicate");
+  return found;
+}
+
+/** The drawn text of one surfaced value, or the refusal: absent or empty (the card draws nothing) or not drawable. */
+function drawnValue(raw: unknown): string {
+  if (raw === undefined || raw === null) return refuse("action_bound_source_missing");
+  const text = drawnPublishText(raw);
+  if (text === null) return refuse("action_bound_value_not_text");
+  if (text.trim().length === 0) return refuse("action_bound_source_missing");
+  return text;
+}
+
+/**
+ * The bound values of a released decision, by tool argument (pure; exported for the read below). Throws:
+ *   - `action_subject_not_released` / `action_bound_item_duplicate`: see `locateBoundItem`;
+ *   - `action_bound_source_missing`: no declared row over the source's input, the surfaced value is absent, or the drawn
+ *     value is empty;
+ *   - `action_bound_source_ambiguous`: two declared rows over the source's input;
+ *   - `action_bound_source_not_drawn`: the row is an artifacts row, a text row named with a field, a list row named
+ *     without one, or a list row that does not declare the field as a column;
+ *   - `action_bound_list_mismatch`: the list row's value is not a list of records of the artifacts row's length, or the
+ *     item's position is past the records the card draws;
+ *   - `action_bound_value_not_text`: the value is not one the card draws as text (an object, a list).
+ */
+export function boundRunActionRowValues(decision: Pick<PublishDecisionRow, "declaredRows" | "surfacedValues">,
+  subject: RunActionSubject, fromRow: Readonly<Record<string, RunActionBoundRowSource>>): Readonly<Record<string, string>> {
+  const rows = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
+  const surfaced = decision.surfacedValues;
+  const item = locateBoundItem(rows, surfaced, subject);
+  const values: Record<string, string> = Object.create(null);
+  for (const [argumentName, source] of readBoundSources(fromRow)) {
+    const over = rows.filter((row) => row.input === source.input);
+    if (over.length === 0) refuse("action_bound_source_missing");
+    if (over.length > 1) refuse("action_bound_source_ambiguous");
+    const row = over[0]!;
+    const kind = publishRowKind(row);
+    if (kind === "text" && source.field === undefined) {
+      values[argumentName] = drawnValue(ownValue(surfaced, row.input));
+      continue;
+    }
+    if (kind !== "list" || source.field === undefined ||
+        !(row as PublishListRowDeclaration).columns.some((column) => column.field === source.field)) {
+      return refuse("action_bound_source_not_drawn");
+    }
+    const list = ownValue(surfaced, row.input);
+    if (list === undefined || list === null) return refuse("action_bound_source_missing");
+    // Every entry a record, so the item's position is the record the card draws at that position.
+    if (!Array.isArray(list) || !list.every(isDrawnPublishRecord) || list.length !== item.length ||
+        item.index >= PUBLISH_LIST_ROW_ITEMS_MAX) {
+      return refuse("action_bound_list_mismatch");
+    }
+    values[argumentName] = drawnValue(ownValue(list[item.index] as object, source.field));
+  }
+  return Object.freeze(values);
+}
+
+/**
+ * Read the bound values of a call of a bound outward tool: the decision the call's frame names, checked by the
+ * consumption's own checks (`readCallDecision`) inside one guarded transaction, then `boundRunActionRowValues`. It
+ * consumes nothing: the call's consumption afterwards is unchanged. Throws `action_bound_decision_missing` when the
+ * frame names no decision, `action_bound_item_not_drawn` when `publishRowItemsShown` answers that the card does
+ * not show the items of the item's row (for any of its reasons), `action_decision_input_invalid` / `action_subject_missing` / `action_subject_invalid` for a
+ * malformed input, every refusal of `readCallDecision` and `boundRunActionRowValues`, and
+ * `action_person_decision_unavailable` for a store failure.
+ */
+export async function readBoundRunActionValues(input: ReadBoundRunActionValuesInput): Promise<Readonly<Record<string, string>>> {
+  const orgId = input?.orgId;
+  const runId = input?.runId;
+  if (!fieldValid(orgId) || !fieldValid(runId) || !input.authority || !fieldValid(input.toolName)) {
+    refuse("action_decision_input_invalid");
+  }
+  const proof = parseVerifiedExecutedRunSource(input.proof);
+  if (!proof) refuse("action_decision_input_invalid");
+  const bound = input.publishDecisionId;
+  if (bound === undefined || bound === null) refuse("action_bound_decision_missing");
+  if (!fieldValid(bound)) refuse("action_decision_input_invalid");
+  const subject = readSubject(input.subject);
+  if (!subject) return refuse("action_subject_missing");
+  const fromRow = Object.fromEntries(readBoundSources(input.fromRow));
+  try {
+    return await withRunActionPolicyTransaction({ orgId, runId, authority: input.authority }, async (tx) => {
+      const { decision } = await readCallDecision(tx, { orgId, runId, proof: proof as VerifiedExecutedRunSource,
+        toolName: input.toolName, bound: bound as string });
+      // The item must be one the card DREW. The card, its island and the release action share one answer to "are the
+      // items of this row shown?" (`publishRowItemsShown`, cinatra#5203): the declared artifacts row, the decision of the
+      // run's organization, the frozen value a valid target list, and every target made by this run in its
+      // organization for that artifact. Asked here over the row that holds the item, in this transaction; a row not
+      // shown, for any of its reasons, refuses every item of the row. The rows are the decision's kept rows only (no
+      // template fallback), which is stricter than the card.
+      const rows = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
+      const located = locateBoundItem(rows, decision.surfacedValues, subject);
+      const shown = await publishRowItemsShown({ run: { id: runId, orgId }, decision, declared: rows,
+        input: located.input, executor: tx });
+      if (!shown.shown) refuse("action_bound_item_not_drawn");
+      return boundRunActionRowValues(decision, subject, fromRow);
+    });
+  } catch (err) {
+    if (err instanceof RunStepToolPolicyRefusal) throw err;
     throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");
   }
 }
