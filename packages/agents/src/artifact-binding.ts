@@ -88,6 +88,21 @@ export {
   type ArtifactMaterializeForm,
 } from "./artifact-materialize-list-form";
 
+import { LIST_BIND_TOOL, readListBindInput } from "./list-bind-grammar";
+
+// The list_bind step's grammar (cinatra#5278) reaches the host through this
+// module's own entry, so the host dispatch reads the same function the
+// collector below calls.
+export {
+  isListBindFieldName,
+  LIST_BIND_MAX_ENTRIES,
+  LIST_BIND_TOOL,
+  readListBindInput,
+  type ListBindInputReading,
+  type ListBindReference,
+  type ListBindSpec,
+} from "./list-bind-grammar";
+
 /**
  * Byte-mirror of `TEXT_AUTHORING_COMPATIBLE_MIMES` in
  * `src/lib/artifacts/artifact-authoring.ts` (which cannot be imported from
@@ -1029,6 +1044,36 @@ export function collectArtifactMaterializeNodesFromOasDocument(
   });
 
   return { nodes, errors };
+}
+
+/**
+ * Validate every `list_bind` passthrough ApiNode of an OAS document
+ * (cinatra#5278), top-level components and FlowNode subflows alike. The step's
+ * input is read by `readListBindInput`, the same grammar the host's dispatch
+ * reads, so an unknown option or a templated field name is refused here, at
+ * compile time. A data block that is a non-JSON string is refused by the
+ * materialize collector, which reads every passthrough node.
+ */
+export function collectListBindNodesFromOasDocument(doc: Record<string, unknown>): { errors: string[] } {
+  const errors: string[] = [];
+  walkPassthroughApiNodes(doc, (node, refKey, path) => {
+    const nodeId = typeof node.id === "string" && node.id.length > 0 ? node.id : refKey;
+    let data: unknown = node.data;
+    if (typeof data === "string") {
+      try {
+        data = JSON.parse(data);
+      } catch {
+        return;
+      }
+    }
+    if (!isPlainObject(data) || data.tool !== LIST_BIND_TOOL) return;
+    const reading = readListBindInput(data.input);
+    if (reading.ok) return;
+    for (const e of reading.errors) {
+      errors.push(`${path} (ApiNode "${nodeId}").data.input.${e.field}: ${e.message}`);
+    }
+  });
+  return { errors };
 }
 
 export type CollectedArtifactImageNode = {
