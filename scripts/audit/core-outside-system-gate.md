@@ -28,9 +28,6 @@ The recorded dependencies today:
 
 | Package | Manifest | Issue |
 |---|---|---|
-| `@anthropic-ai/sdk` | `packages/llm/package.json` | cinatra#4525 |
-| `@google/genai` | `packages/llm/package.json` | cinatra#4525 |
-| `openai` | `packages/llm/package.json` | cinatra#4525 |
 | `@nangohq/node` | `package.json` | cinatra#5067 |
 | `@nangohq/frontend` | `packages/sdk-ui/package.json` | cinatra#5067 |
 | `octokit` | `packages/skills/package.json` | cinatra#5069 |
@@ -116,7 +113,7 @@ An endpoint file that does not exist fails. Adding a file is a reviewed change.
 | File | Name | Issue |
 |---|---|---|
 | `packages/cli/src/prod-extension-acquisition.mjs` | `url` (the archive download, through `downloadBounded`; stage 2) | cinatra#5070 |
-| `packages/llm/src/tools/anthropic-custom-skills-client.ts` | `ANTHROPIC_API_BASE` (five calls) | cinatra#4525 |
+| `packages/llm/src/tools/anthropic-custom-skills-client.ts` | `ANTHROPIC_API_BASE` (five calls) | cinatra#5117 |
 | `packages/metric-cost-api/src/litellm-sync.ts` | `LITELLM_PRICES_URL` | cinatra#5066 |
 
 ### Next stage / stated limits of the host rule
