@@ -1194,14 +1194,37 @@ function makeObjects(
 // loud rather than silently no-op.
 // ---------------------------------------------------------------------------
 
+// cinatra#5249: a package may pass scheduling values only. Every other key of
+// `enqueueBackgroundJob`'s options is refused by name: `actorContext` and
+// `inheritActorContext` would let the package choose the job's actor; `jobId`,
+// `skipWorker` and `overwriteIfStale` are host bootstrap/dedup controls. The
+// actor is the one the host already knows for the calling frame (the
+// auto-attribution cascade in `enqueueBackgroundJob`).
+const EXTENSION_JOB_OPTION_KEYS: ReadonlySet<string> = new Set(["delay", "attempts", "backoff", "priority"]);
+
+function extensionJobOptions(packageName: string, opts: Record<string, unknown> | undefined): Record<string, unknown> {
+  const allowed: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(opts ?? {})) {
+    if (!EXTENSION_JOB_OPTION_KEYS.has(key)) {
+      throw new Error(
+        `[ExtensionHostContext] ${packageName}: ctx.jobs.enqueue option "${key}" is not allowed — a package may ` +
+          `pass only delay, attempts, backoff and priority; the host attaches the job's actor.`,
+      );
+    }
+    allowed[key] = value;
+  }
+  return allowed;
+}
+
 function makeJobs(packageName: string): ExtensionHostContext["jobs"] {
   return {
     enqueue: async (jobName, payload, opts) => {
+      const options = extensionJobOptions(packageName, opts);
       const { enqueueBackgroundJob } = await import("@/lib/background-jobs");
       const id = await enqueueBackgroundJob(
         jobName as Parameters<typeof enqueueBackgroundJob>[0],
         (payload ?? {}) as Record<string, unknown>,
-        opts as Parameters<typeof enqueueBackgroundJob>[2],
+        options as Parameters<typeof enqueueBackgroundJob>[2],
       );
       return { id };
     },
