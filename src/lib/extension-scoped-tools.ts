@@ -40,6 +40,8 @@ import { ExtensionToolModuleRefusal } from "@/lib/extension-tool-module-loader";
 import { ExtensionToolOriginRefusal, ORIGIN_CODES, resolveExtensionToolOrigin } from "@/lib/extension-tool-origin";
 import { INSTALL_BINDING_CODES } from "@/lib/extension-tool-install-binding";
 import { createExtensionObjectsPort } from "@/lib/extension-objects-port";
+import { LIST_BIND_MAX_ENTRIES, LIST_BIND_TOOL, readListBindInput, type ListBindReference } from "@cinatra-ai/agents/list-bind-grammar";
+import { bindListByKey } from "@/lib/flow-list-bind";
 import { attributionFields, type ExtensionToolAttribution } from "@/lib/extension-tool-attribution";
 import type { AuditEventInput } from "@/lib/authz/audit";
 import {
@@ -85,6 +87,11 @@ export const EXTENSION_SCOPED_TOOLS = new Set<string>([
   // whether an outward call used it. A read of the run's own record; it writes
   // and consumes nothing.
   "run_decision_items_used",
+  // ONE LIST BOUND TO ANOTHER BY A KEY (cinatra#5278): two objects of the run's
+  // lineage, each read exactly as `objects_read` reads one, and the pure binding
+  // of `flow-list-bind.ts`. Every name comes from the flow step; it writes nothing.
+  // Written as a literal (it is LIST_BIND_TOOL) so the source readers of this set read it.
+  "list_bind",
 ]);
 
 export type ExtensionScopedToolRun = {
@@ -375,6 +382,10 @@ async function dispatchScopedTool(
       trail.branched = true;
       return { ok: true, result: await runObjectsRead(context, input) };
     }
+    if (seenTool(trail, input.tool) === LIST_BIND_TOOL) {
+      trail.branched = true;
+      return { ok: true, result: await runListBind(context, input) };
+    }
     if (seenTool(trail, input.tool) === "run_refuse") {
       trail.branched = true;
       // The run package's own step refuses: its code is the run package's.
@@ -645,6 +656,62 @@ async function runObjectsRead(
     );
   }
   return { objectId: read.objectId, type: read.type, data: read.data };
+}
+
+/**
+ * ONE LIST BOUND TO ANOTHER BY A KEY, for a flow step (cinatra#5278).
+ *
+ * The step's input is read by the one grammar the compiler also reads
+ * (`readListBindInput`). Both objects are read through the objects port's own
+ * `read`, created exactly as `runObjectsRead` creates it, so the same run, actor,
+ * organisation, lineage and size rules hold for each. The binding itself is the
+ * pure `bindListByKey`; any refusal is the step's 403 sentence, and no partial
+ * list is answered. The answer is `{ members, dropped }` and nothing else.
+ */
+async function runListBind(
+  context: Awaited<ReturnType<typeof resolveRunExtensionContext>> & object,
+  input: { input: Record<string, unknown>; run: ExtensionScopedToolRun; actor?: ActorContext },
+): Promise<unknown> {
+  const reading = readListBindInput(input.input);
+  if (!reading.ok) {
+    throw new ExtensionToolRefusal(
+      `${LIST_BIND_TOOL}: ${reading.errors.map((e) => `input.${e.field} ${e.message}`).join("; ")}`,
+    );
+  }
+  const { spec } = reading;
+  const port = createExtensionObjectsPort({
+    packageName: context.packageName,
+    packageVersion: context.packageVersion,
+    cinatra: context.cinatra,
+    run: input.run,
+    actor: input.actor,
+  });
+  const listOf = async (side: "member" | "authority", ref: ListBindReference): Promise<unknown> => {
+    const read = (await port.read({ objectId: ref.objectId })) as { objectId: string; data: unknown };
+    let value: unknown = read.data;
+    for (const segment of ref.path) {
+      value = isPlainObject(value) && Object.prototype.hasOwnProperty.call(value, segment) ? value[segment] : undefined;
+    }
+    if (!Array.isArray(value)) {
+      throw new ExtensionToolRefusal(
+        `${LIST_BIND_TOOL}: the ${side} object ${read.objectId} holds no list at ${ref.path.join(".")}`,
+      );
+    }
+    return value;
+  };
+  const memberList = await listOf("member", spec.member);
+  const authorityList = await listOf("authority", spec.authority);
+  const bound = bindListByKey(memberList, authorityList, {
+    memberKey: spec.memberKey,
+    authorityKey: spec.authorityKey,
+    fields: spec.fields,
+    requireNonBlank: spec.requireNonBlank,
+    mustContain: spec.mustContain,
+    dropWhenBlank: spec.dropWhenBlank,
+    maxEntries: LIST_BIND_MAX_ENTRIES,
+  });
+  if (!bound.ok) throw new ExtensionToolRefusal(`${LIST_BIND_TOOL}: ${bound.reason}`);
+  return { members: bound.members, dropped: bound.dropped };
 }
 
 /**

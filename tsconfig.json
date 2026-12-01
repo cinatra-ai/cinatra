@@ -124,6 +124,7 @@
       "@cinatra-ai/agents/verdaccio/client": ["./packages/agents/src/verdaccio/client.ts"],
       "@cinatra-ai/agents/verdaccio/publish-metadata": ["./packages/agents/src/verdaccio/publish-metadata.ts"],
       "@cinatra-ai/agents/artifact-binding": ["./packages/agents/src/artifact-binding.ts"],
+      "@cinatra-ai/agents/list-bind-grammar": ["./packages/agents/src/list-bind-grammar.ts"],
       "@cinatra-ai/agents/run-stepper-steps": ["./packages/agents/src/run-stepper-steps.ts"],
       "@cinatra-ai/agents/hitl-conversation-panel": ["./packages/agents/src/hitl-conversation-panel.tsx"],
       "@cinatra-ai/connectors": ["./packages/connectors/src/index.ts"],

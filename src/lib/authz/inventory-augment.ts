@@ -644,6 +644,9 @@ export const PASSTHROUGH_TOOL_CLASSIFICATIONS: Record<string, PassthroughToolCla
   email_test_delivery_run_send: viaHostHandler("email_test_delivery_run_send"),
   extension_data:          { resourceType: "agent_run", action: "execute", status: "passthrough_route" },
   extension_tool:          { resourceType: "agent_run", action: "execute", status: "passthrough_route" },
+  // The route's own scoped binding (extension-scoped-tools.ts → flow-list-bind.ts):
+  // two objects of the proven run's lineage, each read as objects_read reads one; it writes nothing.
+  list_bind:               { resourceType: "object",    action: "read",    status: "passthrough_route" },
   objects_classify: viaHostHandler("objects_classify"),
   // The route's own scoped read (extension-scoped-tools.ts → extension-objects-port.ts):
   // one object of the proven run's lineage, as a module's objects port reads it.
