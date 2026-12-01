@@ -929,7 +929,6 @@ describe("the values a bound outward call takes from the released decision (cina
     h.revisionWhere = [];
   });
 
-  // red-first-expect: expected { …(2), [Symbol(Symbol.toStringTag)]: '…' } to have property "readBoundRunActionValues"
   it("takes a text row's value and a list row's column at the item's position, and uses nothing up", async () => {
     const values = await readBound(readInput());
     expect({ ...(values as object) }).toEqual({ heading: "A plain heading", target: "second@example.test" });
@@ -1054,5 +1053,104 @@ describe("the values a bound outward call takes from the released decision (cina
     h.tables.set(agentRunPublishDecisions, [row()]);
     expect(await refusal(readInput({ toolName: "example_other_send" }))).toBe("step_tool_not_declared");
     expect(consumptions()).toEqual([]);
+  });
+
+  // cinatra#4860, per-item single use: a call whose arguments the host filled from the decision (`perItem`) uses up the
+  // pair (decision, item). One released decision that drew N items lets exactly one such call per drawn item through.
+  describe("one bound call per drawn item (cinatra#4860)", () => {
+    const boundAction = { ...action, toolName: BOUND_TOOL };
+    const itemInput = (over: Record<string, unknown> = {}) => ({ ...input({ proof: boundProof(), action: boundAction }),
+      publishDecisionId: "decision-1", subject: ITEM, perItem: true, ...over });
+    const wholeInput = (over: Record<string, unknown> = {}) => ({ ...input({ proof: boundProof(), action: boundAction }),
+      publishDecisionId: "decision-1", ...over });
+    const itemKey = (item: { artifactId: string; representationRevisionId: string }) =>
+      `publish_decision:decision-1/item/${JSON.stringify([item.artifactId, item.representationRevisionId])}`;
+    const codeOf = (input: unknown) => consume(input).then(() => null, (e: unknown) => (e as { code?: unknown }).code);
+
+    // red-first-expect: expected 'action_person_decision_already_consum…' to be null
+    it("lets each drawn item through once: N items, N calls, each under its own key", async () => {
+      expect(await codeOf(itemInput({ subject: ITEMS[0] }))).toBeNull();
+      expect(await codeOf(itemInput({ subject: ITEMS[1] }))).toBeNull();
+      expect(consumptions().map((c) => c.gateId)).toEqual([itemKey(ITEMS[0]!), itemKey(ITEMS[1]!)]);
+      expect(consumptions()[1]!.toolIdentity).toEqual({ ...boundAction, decisionNodeId: SEND_STEP, subject: ITEMS[1],
+        perItem: true });
+    });
+
+    // red-first-expect: expected 'action_person_decision_already_consum…' to be 'action_bound_item_already_consumed' // Object.is equality
+    it("refuses a second call for the same item with its own code, and records nothing more", async () => {
+      await consume(itemInput());
+      expect(await codeOf(itemInput())).toBe("action_bound_item_already_consumed");
+      expect(consumptions().map((c) => c.gateId)).toEqual([itemKey(ITEM)]);
+      // The other drawn item still goes through once.
+      await consume(itemInput({ subject: ITEMS[0] }));
+      expect(await codeOf(itemInput({ subject: ITEMS[0] }))).toBe("action_bound_item_already_consumed");
+      expect(consumptions()).toHaveLength(2);
+    });
+
+    // red-first-expect: expected RunStepToolPolicyRefusal: action_person_d… { code: '…' } to match object { Object (code) }
+    it("of two parallel calls for one item exactly one commits; the primary key refuses the other", async () => {
+      let waiting = 0; let open!: () => void;
+      const both = new Promise<void>((resolve) => { open = resolve; });
+      h.barrier = { arrive: async () => { if (++waiting === 2) open(); await both; } };
+      const results = await Promise.allSettled([consume(itemInput()), consume(itemInput())]);
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      expect((results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason)
+        .toMatchObject({ code: "action_bound_item_already_consumed" });
+      expect(consumptions().map((c) => c.gateId)).toEqual([itemKey(ITEM)]);
+    });
+
+    // red-first-expect: expected RunStepToolPolicyRefusal: action_person_d… { code: '…' } to match object { Object (code) }
+    it("of two parallel calls for one item under the run row's lock, the second reads the first's row and is refused", async () => {
+      h.lockRuns = true;
+      const results = await Promise.allSettled([consume(itemInput()), consume(itemInput())]);
+      expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+      expect((results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason)
+        .toMatchObject({ code: "action_bound_item_already_consumed" });
+      expect(consumptions()).toHaveLength(1);
+    });
+
+    // red-first-expect: expected null to be 'action_bound_item_not_drawn' // Object.is equality
+    it("refuses an item the card did not draw, or not of this decision, in the transaction that would use it up", async () => {
+      h.revisions = [h.revisions[0]!, { ...h.revisions[1]!, createdByRunId: "run-other" }];
+      expect(await codeOf(itemInput())).toBe("action_bound_item_not_drawn");
+      h.revisions[1] = { ...h.revisions[1]!, createdByRunId: "run-1" };
+      expect(await codeOf(itemInput({ subject: { artifactId: "item-2", representationRevisionId: "rev-9" } })))
+        .toBe("action_subject_not_released");
+      expect(await codeOf(itemInput({ publishDecisionId: "decision-of-another-run" }))).toBe("action_decision_binding_mismatch");
+      h.tables.set(agentRunPublishDecisions, [row(SURFACED, ROWS, { runId: "run-2" })]);
+      expect(await codeOf(itemInput())).toBe("action_decision_binding_mismatch");
+      expect(consumptions()).toEqual([]);
+    });
+
+    // red-first-expect: expected null to be 'action_bound_decision_missing' // Object.is equality
+    it("refuses a per-item call that names no decision or no item, before any transaction", async () => {
+      expect(await codeOf(itemInput({ publishDecisionId: undefined }))).toBe("action_bound_decision_missing");
+      expect(await codeOf(itemInput({ subject: null }))).toBe("action_subject_missing");
+      expect(h.calls).toEqual([]);
+    });
+
+    // red-first-expect: expected [ 'publish_decision:decision-1' ] to deeply equal [ Array(1) ]
+    it("a decision used per item refuses a whole-decision call, and a decision used whole refuses every per-item call", async () => {
+      await consume(itemInput());
+      expect(await codeOf(wholeInput())).toBe("action_person_decision_already_consumed");
+      expect(await codeOf(wholeInput({ subject: ITEMS[0] }))).toBe("action_person_decision_already_consumed");
+      expect(consumptions().map((c) => c.gateId)).toEqual([itemKey(ITEM)]);
+      h.tables.set(artifactReviewActionConsumptions, []);
+      await consume(wholeInput());
+      expect(await codeOf(itemInput())).toBe("action_person_decision_already_consumed");
+      expect(await codeOf(itemInput({ subject: ITEMS[0] }))).toBe("action_person_decision_already_consumed");
+      expect(consumptions().map((c) => c.gateId)).toEqual(["publish_decision:decision-1"]);
+    });
+
+    // red-first-expect: expected 'action_person_decision_already_consum…' to be 'action_bound_item_already_consumed' // Object.is equality
+    it("a used item stays used: nothing gives it back, so a retry after a failed send is refused", async () => {
+      await consume(itemInput());
+      // The tool's send fails after the consumption committed. Nothing in the store releases the pair; a retry of the
+      // same item is refused, and only the items not yet used remain.
+      expect(await codeOf(itemInput())).toBe("action_bound_item_already_consumed");
+      expect((await consume(itemInput({ subject: ITEMS[0] }))).consumptionKey).toBe(itemKey(ITEMS[0]!));
+      const mod = await loadModule();
+      expect(Object.keys(mod).filter((name) => /release|unconsume|give/i.test(name))).toEqual([]);
+    });
   });
 });

@@ -88,8 +88,6 @@ afterAll(() => {
 });
 
 describe("an inner call of a bound outward tool is filled from the released decision", () => {
-  // Before the change the inner road prepares the call without the declaration, and the tool receives the two fields:
-  // red-first-expect: expected [ { itemId: 'item-2', …(1) } ] to deeply equal [ { itemId: 'item-2', …(3) } ]
   it("fills the call on a run frame with a released decision, and the tool receives exactly the filled arguments", async () => {
     expect(await inner({ ...ITEM })).toEqual({ sent: BOUND });
     expect(h.received).toEqual([{ itemId: "item-2", revisionId: "rev-2", heading: "A plain heading",
@@ -99,12 +97,19 @@ describe("an inner call of a bound outward tool is filled from the released deci
     expect(h.consume).toHaveBeenCalledTimes(1);
   });
 
-  // red-first-expect: expected 'null' to contain 'action_bound_argument_refused'
   it("refuses a call that carries an argument beside the item and its revision, and the tool does not run", async () => {
     const refused = await inner({ ...ITEM, heading: "The model's own heading" }).then(() => null, (e: unknown) => e);
     expect(String((refused as Error | null)?.message ?? null)).toContain("action_bound_argument_refused");
     expect(h.received).toEqual([]);
     expect(h.readBound).not.toHaveBeenCalled();
     expect(h.consume).not.toHaveBeenCalled();
+  });
+
+  // cinatra#4860: the inner road's consumption uses up the item, not the decision, as the transport's does.
+  // red-first-expect: expected { Object (orgId, runId, ...) } to match object { perItem: true, …(2) }
+  it("consumes the filled inner call per item, for the item it was filled for", async () => {
+    expect(await inner({ ...ITEM })).toEqual({ sent: BOUND });
+    expect(h.consume.mock.calls[0]![0]).toMatchObject({ perItem: true, publishDecisionId: "decision-1",
+      subject: { artifactId: "item-2", representationRevisionId: "rev-2" } });
   });
 });
