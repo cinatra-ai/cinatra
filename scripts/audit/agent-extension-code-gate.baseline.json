@@ -60,10 +60,9 @@
       ]
     },
     "@cinatra-ai/blog-pipeline-agent": {
-      "count": 5,
+      "count": 4,
       "items": [
         ".npmrc",
-        "cinatra/tools/stored-ideas.mjs",
         "extension-kind-gate.mjs",
         "renderer-binding-gate.mjs",
         "src/renderers/idea-selection.ts"
@@ -233,12 +232,6 @@
     }
   },
   "toolDeclarations": {
-    "@cinatra-ai/blog-pipeline-agent": {
-      "count": 1,
-      "items": [
-        "stored_ideas"
-      ]
-    },
     "@cinatra-ai/email-delivery-agent": {
       "count": 1,
       "items": [
@@ -260,15 +253,6 @@
     }
   },
   "extensionToolSteps": {
-    "@cinatra-ai/blog-pipeline-agent :: cinatra/oas.json": {
-      "count": 4,
-      "items": [
-        "complete_relation -> stored_ideas",
-        "gather_linkedin_review -> stored_ideas",
-        "prepare_ideas -> stored_ideas",
-        "reserve_idea -> stored_ideas"
-      ]
-    },
     "@cinatra-ai/email-delivery-agent :: cinatra/oas.json": {
       "count": 1,
       "items": [
@@ -350,9 +334,8 @@
   },
   "nonContentFileLines": {
     "@cinatra-ai/blog-pipeline-agent": {
-      "count": 2,
+      "count": 1,
       "items": [
-        "cinatra/tools/stored-ideas.mjs: 430",
         "src/renderers/idea-selection.ts: 407"
       ]
     },
@@ -388,9 +371,8 @@
   "primitiveCopies": {},
   "nonContentFileDigests": {
     "@cinatra-ai/blog-pipeline-agent": {
-      "count": 2,
+      "count": 1,
       "items": [
-        "cinatra/tools/stored-ideas.mjs: sha256:0fa816c7c5601aa534b8cb090ae1c93811b6a7cda930c33beeba82c3402bd561",
         "src/renderers/idea-selection.ts: sha256:7e6316730381e4811ce7e186ba39d4b315d47f4b430b8873c0e3e8b15e79812a"
       ]
     },
