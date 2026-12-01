@@ -259,19 +259,36 @@ describe.skipIf(!CAN_LOCK)("scripts/ci/design-build-host-lock.sh on a self-hoste
   );
 
   it(
-    "builds anyway, with a named line, when the wait ends without the lock",
+    "does not build, and fails with a named line, when the wait ends without the lock (cinatra#5270)",
     async () => {
       const w = workdir();
       const holder = await holdLock(w.lockFile);
-      const r = await runStep(w, "a", { DESIGN_BUILD_LOCK_WAIT_SECONDS: "1", FAKE_BUILD_EXIT: "3" });
-      expect(r.status).toBe(3);
-      expect(buildLog(w)).toEqual(["start a", "end a"]);
+      const r = await runStep(w, "a", { DESIGN_BUILD_LOCK_WAIT_SECONDS: "1", FAKE_BUILD_EXIT: "0" });
+      // Another build holds the lock, so a build now would overlap with it: none starts.
+      expect(buildLog(w)).toEqual([]);
+      expect(r.status).toBe(75);
       expect(r.stdout).toContain("design build host lock: held by another design build on this machine; waiting up to 1 s");
       expect(r.stdout).toMatch(
-        /^design build host lock: NOT TAKEN: the lock was not free after \d+ s; building without the lock$/m,
+        /^design build host lock: NOT BUILT: the lock was not free after \d+ s \(DESIGN_BUILD_LOCK_WAIT_SECONDS=1\); another design build on this machine holds it, so this job did not build; run the job again$/m,
       );
+      expect(r.stdout).not.toContain("building without the lock");
       expect(r.seconds).toBeLessThan(20);
       expect(holder.exitCode).toBeNull();
+    },
+    LOCK_CASE_TIMEOUT_MS,
+  );
+
+  it(
+    "takes the lock at once when the build that held it was killed: a dead holder leaves no stale lock",
+    async () => {
+      const w = workdir();
+      const holder = await holdLock(w.lockFile);
+      process.kill(-holder.pid, "SIGKILL");
+      await new Promise((resolve) => (holder.exitCode !== null || holder.signalCode !== null ? resolve() : holder.once("exit", resolve)));
+      const r = await runStep(w, "a", { DESIGN_BUILD_LOCK_WAIT_SECONDS: "1" });
+      expect(r.status).toBe(0);
+      expect(buildLog(w)).toEqual(["start a", "end a"]);
+      expect(r.stdout).toMatch(/^design build host lock: TAKEN after \d+ s; building$/m);
     },
     LOCK_CASE_TIMEOUT_MS,
   );
