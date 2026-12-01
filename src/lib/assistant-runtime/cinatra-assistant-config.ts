@@ -4,7 +4,8 @@
 // behave byte-for-byte like the pre-extraction `runChatTurn` on every covered
 // path (see cinatra-parity.test.ts).
 //
-// The sidecar values below are exactly the former hardcoded runner constants,
+// The sidecar values (in ./cinatra-assistant-sidecar, re-exported here) are
+// exactly the former hardcoded runner constants,
 // re-expressed as an `AssistantConfig` (validated against the P1 schema):
 //   - skillBundle       == the former CHAT_SKILL_SLUGS (order preserved;
 //                          chat-assistant-core is skillBundle[0] → the system skill)
@@ -17,60 +18,25 @@
 // first assistant agent" bootstrap persists a real `agent_templates` row, this
 // object is the config it seeds; until then it is the runtime's in-code default.
 
-import { assistantConfigSchema, type AssistantConfig } from "@/lib/assistant-config";
+import type { AssistantConfig } from "@/lib/assistant-config";
+import { BUILTIN_ASSISTANT_ALIAS } from "@/lib/assistant-registry-schema";
 import {
   buildAssistantRuntimeConfig,
   type AssistantRuntimeConfig,
 } from "./ports";
+import { cinatraAssistantConfig } from "./cinatra-assistant-sidecar";
 
-// The chat guidance is delivered as five consolidated router bundles (the
-// assistant-skills S3 fold, cinatra#2090): each slug below is the single
-// router SKILL.md of one successor `kind:"skill"` extension, and the absorbed
-// sub-skill bodies ride as `references/*.md` beside the router, read on demand
-// via the shell tool (one hop). The core skill (`chat-assistant-core`, first)
-// is the always-loaded system prompt. Order is load-bearing: skillBundle[0]
-// is the system skill. This IS the former `CHAT_SKILL_SLUGS`.
-//
-// SIZE CONTRACT (#2188 merge-safety): keep this bundle at 5 slugs — at most 7.
-// The typed injection contract caps the resolved set at 8 INCLUDING the
-// personal delta, so 5 + delta = 6 ≤ 8 never truncates; a bundle larger than
-// 7 would let the cap silently drop assistant skills again. Pinned by
-// cinatra-assistant-config.test.ts.
-export const CINATRA_ASSISTANT_SKILL_BUNDLE = [
-  "chat-assistant-core",
-  "chat-extension-authoring",
-  "chat-automation-authoring",
-  "company-research",
-  "blog-content",
-] as const;
-
-// The Cinatra assistant's persona / conversational identity. Byte-identical to
-// the former inline fallback in `loadSystemPrompt` — used only when the
-// `chat-assistant-core` SKILL.md body is unresolvable from both the catalog and
-// disk. The normal path still loads the live skill body verbatim.
-export const CINATRA_ASSISTANT_PERSONA = [
-  "You are the Cinatra AI assistant.",
-  "You help users orchestrate agents, workflows, data, and content across Cinatra, The Open Source Agentic Teams Workspace.",
-  "Be concise. Lead with answers. Use tables for data. Never repeat what the user said.",
-].join("\n");
+// The sidecar values (skill bundle, persona, validated config) live in a leaf
+// module that the boot registration imports without reaching this seam.
+export {
+  CINATRA_ASSISTANT_PERSONA,
+  CINATRA_ASSISTANT_SKILL_BUNDLE,
+  cinatraAssistantConfig,
+} from "./cinatra-assistant-sidecar";
 
 // The skill-id namespace for the Cinatra chat sub-skills (an auth-policy
 // boundary). Was the literal `@cinatra-ai/chat:` prefix in the runner.
 export const CINATRA_ASSISTANT_SKILL_NAMESPACE = "@cinatra-ai/chat";
-
-/**
- * The Cinatra assistant's validated sidecar. Parsed through the P1 schema so it
- * can never drift from the persisted contract (applies the same defaults a
- * stored row would get). Freezing it through the schema also asserts, at module
- * load, that the reference config is a VALID assistant sidecar.
- */
-export const cinatraAssistantConfig: AssistantConfig = assistantConfigSchema.parse({
-  persona: CINATRA_ASSISTANT_PERSONA,
-  skillBundle: [...CINATRA_ASSISTANT_SKILL_BUNDLE],
-  allowedTools: [],
-  allowedAgents: [],
-  modelPrefs: {},
-});
 
 /**
  * The runtime config the extracted runtime consumes for the Cinatra assistant —
@@ -79,10 +45,67 @@ export const cinatraAssistantConfig: AssistantConfig = assistantConfigSchema.par
  * constants exactly.
  */
 export function buildCinatraAssistantRuntimeConfig(): AssistantRuntimeConfig {
-  return buildAssistantRuntimeConfig(cinatraAssistantConfig, {
+  return buildCinatraRuntimeConfigFrom(cinatraAssistantConfig);
+}
+
+function buildCinatraRuntimeConfigFrom(config: AssistantConfig): AssistantRuntimeConfig {
+  return buildAssistantRuntimeConfig(config, {
     skillIdNamespace: CINATRA_ASSISTANT_SKILL_NAMESPACE,
     maxToolRounds: 24,
   });
+}
+
+// The bundle's size contract (see CINATRA_ASSISTANT_SKILL_BUNDLE), applied to
+// a declared list: more than 7 required
+// skills would let the injection cap (8 incl. the personal delta) silently
+// drop assistant skills.
+const MAX_DECLARED_ASSISTANT_SKILLS = 7;
+
+type DeclaredSkillSlugs = { ok: true; slugs: string[] } | { ok: false; log: string | null };
+
+/**
+ * The skill slugs the assistant's package declares, as skill dependencies, in
+ * declared order (cinatra#1927 step 3b). The package is named by the existing
+ * host constant; core names no skill package.
+ *
+ * Called only for a package core requires. `ok:false, log:null` is "the
+ * package is not installed", which stays silent. Every other refusal carries one log line. The
+ * resolver is loaded lazily, the way the artifact surfaces load it.
+ */
+async function readDeclaredAssistantSkillSlugs(): Promise<DeclaredSkillSlugs> {
+  const { resolveDeclaredSkillEdgesForPackage } = await import("@cinatra-ai/skills");
+  const outcome = await resolveDeclaredSkillEdgesForPackage(BUILTIN_ASSISTANT_ALIAS.packageName);
+  if (!outcome.ok) {
+    // The resolver joins "not found" and "ambiguous" in one token; both keep
+    // the in-code bundle, and the not-found case must stay silent.
+    if (outcome.reason === "consumer-not-found-or-ambiguous") return { ok: false, log: null };
+    return { ok: false, log: `assistant package: ${outcome.reason}` };
+  }
+  const failed = outcome.edges.flatMap((edge) => (edge.ok ? [] : [`${edge.packageName} (${edge.reason})`]));
+  if (failed.length > 0) return { ok: false, log: `failed skill dependencies: ${failed.join(", ")}` };
+
+  const skillIds = outcome.edges.flatMap((edge) => (edge.ok ? edge.bundles.map((b) => b.skillId) : []));
+  if (skillIds.length === 0) return { ok: false, log: "no declared skill dependency" };
+  if (skillIds.length > MAX_DECLARED_ASSISTANT_SKILLS) {
+    return { ok: false, log: `${skillIds.length} skills, more than ${MAX_DECLARED_ASSISTANT_SKILLS}` };
+  }
+  // The id is the resolver's own derived registration id, so stored
+  // assignments and the read rule keep their keys. Only ids under the
+  // assistant's namespace can be built (and read) as today's ids.
+  const prefix = `${CINATRA_ASSISTANT_SKILL_NAMESPACE}:`;
+  const foreign = skillIds.filter((id) => !id.startsWith(prefix) || id.length === prefix.length);
+  if (foreign.length > 0) return { ok: false, log: `skill ids outside ${prefix}: ${foreign.join(", ")}` };
+  return { ok: true, slugs: skillIds.map((id) => id.slice(prefix.length)) };
+}
+
+/**
+ * Is the assistant's package one that core itself requires (a host-declared
+ * system extension)? An in-memory answer: the set is read from the root
+ * package.json once, at the inventory module's load.
+ */
+async function isAssistantPackageRequiredByCore(): Promise<boolean> {
+  const { isSystemExtension } = await import("@cinatra-ai/extensions/system-extension-inventory");
+  return isSystemExtension(BUILTIN_ASSISTANT_ALIAS.packageName);
 }
 
 /**
@@ -91,14 +114,43 @@ export function buildCinatraAssistantRuntimeConfig(): AssistantRuntimeConfig {
  * `buildCinatraAssistantRuntimeConfig()` (pinned by
  * cinatra-assistant-runtime-config-seam.test.ts).
  *
- * Today it returns exactly what the in-code builder returns: a NEW object per
- * call, the same skill ids in the same order, the same persona. It is async
- * already, so the next step can make the skill list come from the assistant
- * package's declared skill dependencies (an async read, falling back to
- * `CINATRA_ASSISTANT_SKILL_BUNDLE`) inside this function, without touching the
- * call sites again. It takes no parameter: one caller must never get a
- * narrower world than another (cinatra#3487).
+ * The skill list comes from the skill packages the assistant's package
+ * declares as dependencies, when core requires that package (see
+ * `isAssistantPackageRequiredByCore`), it is installed and every one of them
+ * resolves: the resolved ids in declared order, the first is the system skill.
+ * Otherwise it is the in-code `CINATRA_ASSISTANT_SKILL_BUNDLE` as a whole,
+ * never a mix: silently when the package is not required or not installed,
+ * with one log line in every other case (a broken package must not take the
+ * assistant down nor run it with a partial skill list). Both are built by the
+ * same builder, so persona, namespace and tool rounds are the same, and every
+ * call returns a new object. A package core does not require costs one
+ * in-memory membership check; only a required one is resolved, and that is
+ * not cached (the resolver has no install/uninstall invalidation hook), so an
+ * install or uninstall shows at the next call. It takes no
+ * parameter: one caller must never get a narrower world than another
+ * (cinatra#3487).
  */
 export async function getCinatraAssistantRuntimeConfig(): Promise<AssistantRuntimeConfig> {
-  return buildCinatraAssistantRuntimeConfig();
+  let declared: DeclaredSkillSlugs;
+  try {
+    // TRUST FIRST, and cheap: a declared list is honoured only from the
+    // assistant package when core itself requires it, i.e. a member of the
+    // host-owned `cinatra.systemExtensions` set (read once per process; it is
+    // a subset of `cinatra.extensions`, which the required lock pins by commit
+    // and tree digest). A package that merely CALLS itself by that name (an
+    // upload, an unsigned agent package) is not in the set and is ignored, the
+    // same as "not installed": no disk scan, no database read, no log line
+    // (knowing that such a package IS installed would need the scan).
+    if (!(await isAssistantPackageRequiredByCore())) return buildCinatraAssistantRuntimeConfig();
+    declared = await readDeclaredAssistantSkillSlugs();
+  } catch (err) {
+    declared = { ok: false, log: `skill dependency read failed: ${(err as Error)?.message ?? String(err)}` };
+  }
+  if (!declared.ok) {
+    if (declared.log !== null) {
+      console.warn(`[cinatra-assistant] in-code skill bundle kept; ${declared.log}`);
+    }
+    return buildCinatraAssistantRuntimeConfig();
+  }
+  return buildCinatraRuntimeConfigFrom({ ...cinatraAssistantConfig, skillBundle: declared.slugs });
 }

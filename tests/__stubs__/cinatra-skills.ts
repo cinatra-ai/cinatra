@@ -91,3 +91,11 @@ export async function readSkillsCatalogSnapshot(): Promise<{
 }> {
   return { skillPackages: [], skills: [] };
 }
+
+// src/lib/assistant-runtime/cinatra-assistant-config.ts reads the assistant
+// package's declared skill dependencies through this (cinatra#1927). The stub
+// answers what every installation answers today: the package is not installed,
+// so the seam keeps the in-code skill bundle, silently.
+export async function resolveDeclaredSkillEdgesForPackage(): Promise<{ ok: false; reason: "consumer-not-found-or-ambiguous" }> {
+  return { ok: false, reason: "consumer-not-found-or-ambiguous" };
+}
