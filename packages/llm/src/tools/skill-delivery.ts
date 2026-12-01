@@ -114,7 +114,7 @@ export class OpenAiShellSkillDelivery implements SkillDeliveryAdapter {
       systemContext: "",
       exposure: mountedSkillIds.map((skillId) => ({
         skillId,
-        deliveryMode: "openai_shell" as const,
+        deliveryMode: "hosted_shell" as const,
         invocationAttributable: true,
       })),
     };
@@ -157,7 +157,7 @@ export class GeminiInlineSkillDelivery implements SkillDeliveryAdapter {
       systemContext,
       exposure: withContent.map((r) => ({
         skillId: r.id,
-        deliveryMode: "gemini_inline" as const,
+        deliveryMode: "system_prompt_inline" as const,
         invocationAttributable: false,
       })),
     };
@@ -318,7 +318,7 @@ export class AnthropicContainerSkillDelivery implements SkillDeliveryAdapter {
     // is NON-attributable at our boundary.
     const exposure: SkillExposureEntry[] = selected.map((r) => ({
       skillId: r.catalogSkillId,
-      deliveryMode: "anthropic_container" as const,
+      deliveryMode: "provider_container" as const,
       invocationAttributable: false,
     }));
 

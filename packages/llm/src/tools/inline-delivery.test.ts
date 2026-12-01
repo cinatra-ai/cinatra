@@ -144,7 +144,7 @@ describe("core-owned inline delivery", () => {
     expect(result.systemContext).toContain("GUIDE BODY");
     expect(result.systemContext).toContain("DEEP BODY");
     expect(result.exposure).toEqual([
-      { skillId: "router", deliveryMode: "gemini_inline", invocationAttributable: false },
+      { skillId: "router", deliveryMode: "system_prompt_inline", invocationAttributable: false },
     ]);
     expect(result.dropped).toEqual([]);
   });
