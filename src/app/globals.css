@@ -1499,16 +1499,11 @@ textarea:focus::placeholder {
 
    WHY IT IS A SCOPE ON THE SEAM AND NOT A CLASS ON THE PRIMITIVE — the same
    reason as the card chrome above. `card.tsx` is a design-registry primitive
-   vendored verbatim, modulo import rewriting, into extension packages held in
-   their own repositories, and
-   scripts/extensions/vendor-extension-primitives.mjs is a provenance gate over
-   every one of those copies: it fails the moment the host source and a
-   vendored copy differ by a byte. Spelling the corner in the primitive's class
-   string therefore drifts six extension repositories at once and cannot go
-   green until each has re-vendored and the pins in
-   cinatra-dev-extensions.lock.json have been raised — a cross-repository
-   transaction, which is the same mechanism that keeps the badge's "line
-   border" clause a recorded departure on this leg. A rule on the DOM seam
+   that extension packages in their own repositories once vendored verbatim,
+   modulo import rewriting; the provenance gate over those copies is retired
+   and the host now serves its primitives to them at run time. The corner stays
+   a rule on the DOM seam, as this leg wrote it, and the badge's "line
+   border" clause stays a recorded departure on this leg. A rule on the DOM seam
    reaches the host copy and every vendored copy alike, by containment, with no
    file the gate reads changed at all.
 
@@ -1559,14 +1554,11 @@ textarea:focus::placeholder {
 
    WHY IT IS A SCOPE ON THE SEAM AND NOT A CLASS ON THE PRIMITIVE — the same
    mechanism the card corner above is written against. `table.tsx` is a
-   design-registry primitive vendored verbatim, modulo import rewriting, into
-   apollo-connector (it enters that closure through `paginated-table`), and
-   scripts/extensions/vendor-extension-primitives.mjs --check is a provenance
-   gate over that copy: it fails the moment the host source and the vendored
-   copy differ by a byte, and it stays red until the extension repository has
-   re-vendored and cinatra-dev-extensions.lock.json has been raised to the new
-   sha. A rule on the DOM seam reaches the host copy and the vendored copy
-   alike, by containment, with no file the gate reads changed at all.
+   design-registry primitive that apollo-connector once vendored verbatim,
+   modulo import rewriting (it entered that closure through
+   `paginated-table`); the provenance gate over that copy is retired. A rule on
+   the DOM seam reaches the table by containment, with no primitive file
+   changed at all.
 
    IT SUPPLIES THE PRIMITIVE'S DEFAULT AND NOTHING ELSE. The selector requires
    the cell to still carry the primitive's own padding token — `p-2` on the

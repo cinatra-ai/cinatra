@@ -2449,15 +2449,12 @@ jobs:
 
       # Cinatra design-system shadcn registry (`@cinatra-ai`),
       # generated from src/components/ui + cn (the single source of truth).
-      # These gates keep the committed public/r and the vendored extension
-      # primitives from drifting from that source, and prove a clean standalone
-      # consumer can resolve + copy + import-rewrite + install registry items.
+      # These gates keep the committed public/r from drifting from that source,
+      # and prove a clean standalone consumer can resolve + copy + import-rewrite
+      # + install registry items.
       # PINNED shadcn CLI (never @latest).
       - name: Design-system registry drift gate (public/r == fresh build)
         run: node scripts/extensions/build-design-registry.mjs --check
-
-      - name: Vendored extension-primitive provenance gate
-        run: node scripts/extensions/vendor-extension-primitives.mjs --check
 
       # --full also installs the copied source's declared deps + `tsc --noEmit`s
       # it (proves "the copied source typechecks", not merely "files copied"), and
@@ -2483,7 +2480,6 @@ jobs:
           scripts/ci/__tests__/extension-pin-divergence-report.test.mjs
           scripts/ci/__tests__/resolve-prev-release-images.test.mjs
           scripts/extensions/__tests__/strip-comments.test.mjs
-          scripts/extensions/__tests__/vendor-extension-primitives.test.mjs
           packages/cli/src/__tests__
           packages/migrations/src
           src/lib/__tests__/extension-host-context.test.ts
