@@ -180,3 +180,105 @@ describe("cinatra#3035 — objects_save refuses every `_shape` but the campaigns
     expect(arg.input).not.toHaveProperty("_shape");
   });
 });
+
+// The outreach agent at the commit core pins sends the website, the call to
+// action and the sender name as three separate fields, not as `setupJson`.
+// The combined field was read before this change too; this case passes before and with it.
+// red-first-pin: still reads the combined setupJson field when no separate field is sent
+describe("the campaigns context shape reads the fields the pinned flow sends", () => {
+  const FIELD_ORDER = [
+    "cinatra_agent_run_id",
+    "name",
+    "senderName",
+    "callToAction",
+    "offeringCompanyWebsite",
+    "website",
+  ];
+
+  async function savedRawData(input: Record<string, unknown>) {
+    const res = await POST(req({ _shape: "email_outreach_context_setup", ...input }));
+    expect(res.status).toBe(200);
+    expect(h.objectsSave).toHaveBeenCalledTimes(1);
+    const arg = h.objectsSave.mock.calls[0]![0] as {
+      input: { typeHint: string; rawData: Record<string, unknown> };
+    };
+    expect(arg.input.typeHint).toBe("@cinatra-ai/campaigns:context");
+    expect(Object.keys(arg.input.rawData)).toEqual(FIELD_ORDER);
+    return arg.input.rawData;
+  }
+
+  it("saves the entered values from three separate fields", async () => {
+    const rawData = await savedRawData({
+      offeringCompanyWebsite: "https://www.acme.example/path",
+      callToAction: "Book a call",
+      senderName: "Ada",
+      cinatra_agent_run_id: RUN.id,
+    });
+    expect(rawData).toEqual({
+      cinatra_agent_run_id: RUN.id,
+      name: "Outreach — Acme",
+      senderName: "Ada",
+      callToAction: "Book a call",
+      offeringCompanyWebsite: "https://www.acme.example/path",
+      website: "https://www.acme.example/path",
+    });
+  });
+
+  it("still reads the combined setupJson field when no separate field is sent", async () => {
+    const rawData = await savedRawData({
+      setupJson: JSON.stringify({
+        offeringCompanyWebsite: "https://www.acme.example/path",
+        callToAction: "Book a call",
+        senderName: "Ada",
+      }),
+      cinatra_agent_run_id: RUN.id,
+    });
+    expect(rawData).toEqual({
+      cinatra_agent_run_id: RUN.id,
+      name: "Outreach — Acme",
+      senderName: "Ada",
+      callToAction: "Book a call",
+      offeringCompanyWebsite: "https://www.acme.example/path",
+      website: "https://www.acme.example/path",
+    });
+  });
+
+  it("prefers a separate field over setupJson, value by value", async () => {
+    const rawData = await savedRawData({
+      offeringCompanyWebsite: "https://www.acme.example/path",
+      callToAction: "Reply to this mail",
+      setupJson: JSON.stringify({
+        offeringCompanyWebsite: "https://www.other.example",
+        callToAction: "Book a call",
+        senderName: "From JSON",
+      }),
+      cinatra_agent_run_id: RUN.id,
+    });
+    expect(rawData).toMatchObject({
+      name: "Outreach — Acme",
+      offeringCompanyWebsite: "https://www.acme.example/path",
+      website: "https://www.acme.example/path",
+      callToAction: "Reply to this mail",
+      // No separate sender name was sent: the parsed setupJson supplies it.
+      senderName: "From JSON",
+    });
+  });
+
+  it("stores hostile text as plain text and changes nothing else", async () => {
+    const long = "x".repeat(20000);
+    const hostile = {
+      offeringCompanyWebsite: 'https://www.acme.example/"},{"name":"Evil',
+      callToAction: `{"typeHint":"x","rawData":{}} "quoted" ${long}`,
+      senderName: '"}; DROP TABLE objects; -- {{ }}',
+    };
+    const rawData = await savedRawData({ ...hostile, cinatra_agent_run_id: RUN.id });
+    expect(rawData).toEqual({
+      cinatra_agent_run_id: RUN.id,
+      name: "Outreach — Acme",
+      senderName: hostile.senderName,
+      callToAction: hostile.callToAction,
+      offeringCompanyWebsite: hostile.offeringCompanyWebsite,
+      website: hostile.offeringCompanyWebsite,
+    });
+  });
+});

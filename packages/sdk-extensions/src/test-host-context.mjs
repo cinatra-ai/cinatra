@@ -511,15 +511,21 @@ export function createTestHostContext(opts = {}) {
         return { id: inert ? "probe-noop" : `test-job-${recorder.jobsEnqueued.length}` };
       },
       // INERT (canary parity): the old probe's registerWorker was a noop. Author
-      // mode fail-louds (the host runs a STATIC dispatcher; registerWorker is
-      // unsupported — surface that to the author).
+      // mode applies the host's checks (cinatra#5075): a LOCAL job name —
+      // lowercase letters, digits, single hyphens, at most 64 — the host adds
+      // the package namespace; the handler is a function.
       registerWorker: inert
         ? () => {}
-        : () => {
-            throw new Error(
-              `[testHostContext] ${packageName}: ctx.jobs.registerWorker is not supported — the host runs a static ` +
-                `background-job dispatcher. Use ctx.jobs.enqueue against a host-recognised job name.`,
-            );
+        : (jobName, handler) => {
+            if (typeof jobName !== "string" || jobName.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(jobName)) {
+              throw new Error(
+                `[testHostContext] ${packageName}: ctx.jobs.registerWorker job name "${String(jobName)}" is not a ` +
+                  `local job name — use lowercase letters, digits and single hyphens (at most 64).`,
+              );
+            }
+            if (typeof handler !== "function") {
+              throw new Error(`[testHostContext] ${packageName}: ctx.jobs.registerWorker handler must be a function.`);
+            }
           },
     }),
     notifications: () => ({

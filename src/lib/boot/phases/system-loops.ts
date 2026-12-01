@@ -48,6 +48,12 @@ export function systemLoopPhases(): BootPhase[] {
           auditFrameAnomaly,
         });
         console.log("[background-jobs-system-frame] job-system runtime registered at boot");
+        // cinatra#5075 — the extension package-job dispatcher and its
+        // per-organisation check, by the same slot pattern (boot-only modules).
+        const { registerExtensionJobAccess } = await import("@/lib/extension-job-access");
+        registerExtensionJobAccess();
+        const { registerExtensionJobDispatch } = await import("@/lib/extension-job-dispatch");
+        registerExtensionJobDispatch();
       },
     },
     {

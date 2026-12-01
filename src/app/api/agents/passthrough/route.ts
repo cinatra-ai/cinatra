@@ -9,9 +9,9 @@ import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
 import { bindBridgeRunId } from "@/lib/authz/bridge-run-binding";
 import {
   verifyRunStepAttestation,
-  verifySourceBoundRunStep,
+  verifySourceBoundRunStep, verifyRunStepPublishDecision,
   RUN_RAW_SOURCE_HEADER, RUN_EXECUTED_SOURCE_HEADER, RUN_DECLARATION_SOURCE_HEADER, RUN_EXECUTION_ATTEMPT_HEADER,
-  RUN_STEP_NODE_HEADER,
+  RUN_STEP_NODE_HEADER, RUN_PUBLISH_DECISION_HEADER, RUN_PUBLISH_DECISION_ATTESTATION_HEADER,
   RUN_STEP_ATTESTATION_HEADER,
 } from "@/lib/agent-run-token";
 import {
@@ -22,10 +22,10 @@ import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { withActorContext } from "@cinatra-ai/llm/actor-context";
 import type { ActorContext } from "@/lib/authz/actor-context";
+import { shapeArtifactMaterializeInput, type ShapedArtifactMaterializeInput } from "./artifact-materialize-shaper";
 import {
-  shapeArtifactMaterializeInput,
-  type ShapedArtifactMaterializeInput,
-} from "./artifact-materialize-shaper";
+  shapeArtifactMaterializeListInput, type ShapedArtifactMaterializeListInput,
+} from "@/lib/artifacts/artifact-materialize-list-shaper";
 import {
   shapeArtifactImageInput,
   type ShapedArtifactImageInput,
@@ -298,14 +298,27 @@ const TOOL_INPUT_SHAPERS: Record<string, InputShaper> = {
         // surface in the response.
       }
     }
+    // The pinned outreach agent sends the three values as separate fields; the
+    // older flow sent them inside `setupJson`. A separate string field wins,
+    // value by value, and the parsed `setupJson` supplies the rest.
     const offeringCompanyWebsite =
-      typeof parsedSetup.offeringCompanyWebsite === "string"
-        ? parsedSetup.offeringCompanyWebsite
-        : "";
+      typeof raw.offeringCompanyWebsite === "string"
+        ? raw.offeringCompanyWebsite
+        : typeof parsedSetup.offeringCompanyWebsite === "string"
+          ? parsedSetup.offeringCompanyWebsite
+          : "";
     const callToAction =
-      typeof parsedSetup.callToAction === "string" ? parsedSetup.callToAction : "";
+      typeof raw.callToAction === "string"
+        ? raw.callToAction
+        : typeof parsedSetup.callToAction === "string"
+          ? parsedSetup.callToAction
+          : "";
     const senderName =
-      typeof parsedSetup.senderName === "string" ? parsedSetup.senderName : "";
+      typeof raw.senderName === "string"
+        ? raw.senderName
+        : typeof parsedSetup.senderName === "string"
+          ? parsedSetup.senderName
+          : "";
     // Derive `name` from offeringCompanyWebsite — mirrors the prompt's
     // "Outreach — <company name derived from offeringCompanyWebsite>" pattern.
     // Heuristic: strip scheme/path, take the registrable domain root.
@@ -344,8 +357,10 @@ const TOOL_INPUT_SHAPERS: Record<string, InputShaper> = {
 // straight to {extension, content, declaredMime, title, node_id}
 // (+ optional contentJsonField parse-then-project). A shaper throw
 // surfaces as a 400 via the existing shaper-throw contract.
+// THE LIST FORM (cinatra#5276): a list-form call is shaped into `members` by
+// its own shaper; every other call takes the single-form shaper, unchanged.
 TOOL_INPUT_SHAPERS.artifact_materialize = (raw) =>
-  shapeArtifactMaterializeInput(raw);
+  shapeArtifactMaterializeListInput(raw) ?? shapeArtifactMaterializeInput(raw);
 
 // The image tool's seam shaper (cinatra#3032) — pure module in
 // ./artifact-image-shaper, same generic posture: flow variables wire straight to
@@ -404,6 +419,15 @@ export async function POST(req: Request): Promise<Response> {
   } finally {
     for (const release of releases) await release();
   }
+}
+
+/** cinatra#4860: the one answer to a publish decision that does not verify (forged, malformed, expired, signed for
+ *  another run, step or attempt, sent without a source-bound pair, or not the decision the call claimed). */
+function publishDecisionInvalid(): Response {
+  return NextResponse.json(
+    { error: "The publish decision of this call could not be verified.", code: "publish_decision_invalid" },
+    { status: 403 },
+  );
 }
 
 async function handlePassthrough(req: Request, holdRelease: (release: () => Promise<void>) => void): Promise<Response> {
@@ -478,6 +502,13 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     }) ?? undefined;
 
   let verifiedExecutedSource: VerifiedExecutedRunSource | undefined;
+  // cinatra#4860: the publish decision the call was made under (`s3`), verified exactly as the model road verifies
+  // it: with the same helper, over the call's verified source-bound proof and its own `s2` value, so it is bound to
+  // this run's context, this step, this attempt and this source. A call that names one (either header) must carry a
+  // valid pair beside a source-bound pair; otherwise it is refused before any tool runs.
+  let verifiedPublishDecisionId: string | undefined;
+  const namesPublishDecision = req.headers.get(RUN_PUBLISH_DECISION_HEADER) !== null ||
+    req.headers.get(RUN_PUBLISH_DECISION_ATTESTATION_HEADER) !== null;
   if (req.headers.get(RUN_RAW_SOURCE_HEADER) !== null || req.headers.get(RUN_EXECUTED_SOURCE_HEADER) !== null ||
       req.headers.get(RUN_DECLARATION_SOURCE_HEADER) !== null || req.headers.get(RUN_EXECUTION_ATTEMPT_HEADER) !== null) {
     const attestation = verifySourceBoundRunStep({ key: attestKey && attestKey.trim() !== "" ? attestKey : null,
@@ -492,6 +523,17 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       verifiedExecutedSource = await verifyRunExecutedSource(agentRunId, sourceRun.orgId, attestation);
       verifiedStepId = verifiedExecutedSource.stepId;
     } catch { return NextResponse.json({ error: "Executing source could not be verified" }, { status: 403 }); }
+    if (namesPublishDecision) {
+      verifiedPublishDecisionId = verifyRunStepPublishDecision({
+        key: attestKey && attestKey.trim() !== "" ? attestKey : null, proof: attestation,
+        publishDecisionId: req.headers.get(RUN_PUBLISH_DECISION_HEADER),
+        attestation: req.headers.get(RUN_PUBLISH_DECISION_ATTESTATION_HEADER),
+        stepAttestation: req.headers.get(RUN_STEP_ATTESTATION_HEADER) }) ?? undefined;
+      if (verifiedPublishDecisionId === undefined) return publishDecisionInvalid();
+    }
+  } else if (namesPublishDecision) {
+    // A decision is signed only beside a source-bound pair; without one it cannot be proven.
+    return publishDecisionInvalid();
   }
 
   const shaper = TOOL_INPUT_SHAPERS[tool];
@@ -529,6 +571,17 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       { error: "This call waits for a publish decision.", code: "publish_not_released" },
       { status: 403 },
     );
+  }
+  // cinatra#4860: a call the check let through under a released decision is a publishing step's call. It must carry
+  // the verified decision of exactly that decision (fail closed); the claim taken above is released by POST.
+  if (publishCallClaim) {
+    if (verifiedPublishDecisionId === undefined) {
+      return NextResponse.json(
+        { error: "This publishing call carries no verified publish decision.", code: "publish_decision_missing" },
+        { status: 403 },
+      );
+    }
+    if (verifiedPublishDecisionId !== publishCallClaim.decisionId) return publishDecisionInvalid();
   }
   let actor: PrimitiveActorContext;
   let alsActorContext: ActorContext;
@@ -611,6 +664,8 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       ...(run.oboCeiling ? { oboCeiling: run.oboCeiling } : {}),
       ...(verifiedStepId ? { verifiedStepId } : {}),
       ...(verifiedExecutedSource ? { verifiedExecutedSource } : {}),
+      // cinatra#4860: the call's verified publish decision, only beside its proof (the model road's `pdc` claim).
+      ...(verifiedExecutedSource && verifiedPublishDecisionId ? { verifiedPublishDecisionId } : {}),
       ...(orgWriteAuthority ? { orgWriteAuthority } : {}),
       ...(publishCallClaim ? { publishCallClaim } : {}),
     }, async () => {
@@ -634,14 +689,33 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       const { materializeToolArtifact } = await import(
         "@/lib/artifacts/run-artifact-materializer"
       );
-      const shaped = input as unknown as ShapedArtifactMaterializeInput;
+      const shaped = input as unknown as ShapedArtifactMaterializeInput &
+        Partial<Pick<ShapedArtifactMaterializeListInput, "members">>;
 
-      // THE SAME-ARTIFACT REVISION (cinatra#3030, item 0.30). A call that names
-      // an existing artifact AND the revision it read appends the next revision
-      // instead of creating a second artifact. A base another write has already
-      // built on is answered 409 — the caller re-reads and appends again; every
-      // other refusal keeps the 400 the create path uses.
-      if (
+      if (shaped.members !== undefined) {
+        // THE LIST FORM (cinatra#5276): the create below once per member, in
+        // order. A refused member answers with no targets, so no review opens.
+        const { materializeToolArtifactList } = await import("@/lib/artifacts/materialize-tool-artifact-list");
+        const listed = await materializeToolArtifactList({
+          runId: run.id, orgId: run.orgId, templateId: run.templateId, packageVersion: run.packageVersion,
+          createdBy: run.runBy, nodeId: shaped.nodeId, ...(verifiedStepId ? { verifiedStepId } : {}),
+          extension: shaped.extension, objectTypeId: shaped.objectTypeId, mime: shaped.declaredMime,
+          members: shaped.members,
+        });
+        if (!listed.ok) {
+          return NextResponse.json(
+            { error: listed.error, reason: listed.reason, ...(listed.memberIndex !== undefined ? { memberIndex: listed.memberIndex } : {}) },
+            { status: listed.reason === "publish_call_in_flight" ? 409 : 400 },
+          );
+        }
+        const targets = listed.artifacts.map(({ artifactId, representationRevisionId }) => ({ artifactId, representationRevisionId }));
+        result = { artifacts: listed.artifacts, reviewTargets: JSON.stringify(targets) };
+      } else if (
+        // THE SAME-ARTIFACT REVISION (cinatra#3030, item 0.30). A call that names
+        // an existing artifact AND the revision it read appends the next revision
+        // instead of creating a second artifact. A base another write has already
+        // built on is answered 409 — the caller re-reads and appends again; every
+        // other refusal keeps the 400 the create path uses.
         typeof shaped.artifactId === "string" &&
         typeof shaped.baseRepresentationRevisionId === "string"
       ) {

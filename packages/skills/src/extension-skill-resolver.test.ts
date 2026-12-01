@@ -1,6 +1,5 @@
-// red-first-expect: resolveDeclaredSkillEdgesForPackage is not a function
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rm, symlink } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 
@@ -20,9 +19,12 @@ import os from "node:os";
 
 vi.mock("server-only", () => ({}));
 
-const { registerExtensionSkillMock, readEffectiveStatusMock } = vi.hoisted(() => ({
+const { registerExtensionSkillMock, readEffectiveStatusMock, installMount } = vi.hoisted(() => ({
   registerExtensionSkillMock: vi.fn(),
   readEffectiveStatusMock: vi.fn(),
+  // A test that needs a separate install mount sets `dir`; otherwise the
+  // install dir is the bundled root.
+  installMount: { dir: null as string | null },
 }));
 
 vi.mock("./register-extension-skill", () => ({
@@ -40,7 +42,7 @@ vi.mock("@cinatra-ai/extensions", () => ({
 // the install dir at the bundled cwd/extensions so dedup-by-realpath collapses
 // it with the cwd scan; the fixture is reached via cwd/extensions (we chdir).
 vi.mock("@cinatra-ai/agents/agent-runtime-mount", () => ({
-  resolveAgentRuntimeMountDir: () => path.join(process.cwd(), "extensions"),
+  resolveAgentRuntimeMountDir: () => installMount.dir ?? path.join(process.cwd(), "extensions"),
   resolveDevExtensionSourceRoot: () => path.join(process.cwd(), "extensions"),
 }));
 
@@ -71,8 +73,10 @@ async function writeExtension(input: {
   capabilities?: Record<string, string>;
   dependencies?: unknown[];
   slugs: string[];
+  /** The extension root to write into; the bundled root when unset. */
+  root?: string;
 }) {
-  const dir = path.join(tmpDir, "extensions", input.vendor, input.pkgDir);
+  const dir = path.join(input.root ?? path.join(tmpDir, "extensions"), input.vendor, input.pkgDir);
   await mkdir(dir, { recursive: true });
   await writeFile(
     path.join(dir, "package.json"),
@@ -104,6 +108,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  installMount.dir = null;
   process.chdir(origCwd);
   await rm(tmpDir, { recursive: true, force: true });
 });
@@ -1408,6 +1413,111 @@ describe("resolveDeclaredSkillEdgesForPackage — every role-less runtime skill 
         "consumer-not-found-or-ambiguous",
       );
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The consumer from the bundled root only (cinatra#1927 step 3c).
+//
+// With `{ consumerRoot: "bundled" }` only a package whose real dir lies under
+// `<cwd>/extensions` counts as the consumer: a copy of the same name in the
+// install mount neither resolves nor makes the bundled one ambiguous. Without
+// the option every scanned root counts, as before.
+// ---------------------------------------------------------------------------
+describe("resolveDeclaredSkillEdgesForPackage — consumer restricted to the bundled root", () => {
+  const edge = (packageName: string) => ({
+    packageName,
+    edgeType: "runtime",
+    versionConstraint: { kind: "semver-range", range: "*" },
+    requirement: "required",
+    kind: "skill",
+  });
+  const CONSUMER = "@made-up/root-agent";
+
+  async function writeConsumer(root: string | undefined, deps: unknown[]) {
+    await writeExtension({
+      vendor: "made-up",
+      pkgDir: "root-agent",
+      name: CONSUMER,
+      kind: "agent",
+      dependencies: deps,
+      slugs: [],
+      root,
+    });
+  }
+
+  async function writeProviders() {
+    for (const slug of ["alpha", "beta"]) {
+      await writeExtension({
+        vendor: "made-up",
+        pkgDir: `${slug}-skill`,
+        name: `@made-up/${slug}-skill`,
+        kind: "skill",
+        slugs: [slug],
+      });
+    }
+  }
+
+  async function useInstallMount(): Promise<string> {
+    const mount = path.join(tmpDir, "install-mount");
+    await mkdir(mount, { recursive: true });
+    installMount.dir = mount;
+    return mount;
+  }
+
+  const providersOf = (out: Awaited<ReturnType<typeof resolveDeclaredSkillEdgesForPackage>>) =>
+    out.ok ? out.edges.map((e) => e.packageName) : out.reason;
+
+  it("a bundled copy and an install-mount copy of one name: the bundled one is read", async () => {
+    const mount = await useInstallMount();
+    await writeConsumer(undefined, [edge("@made-up/alpha-skill"), edge("@made-up/beta-skill")]);
+    await writeConsumer(mount, [edge("@made-up/beta-skill")]);
+    await writeProviders();
+    const out = await resolveDeclaredSkillEdgesForPackage(CONSUMER, { consumerRoot: "bundled" });
+    expect(providersOf(out)).toEqual(["@made-up/alpha-skill", "@made-up/beta-skill"]);
+    expect(out.ok && out.edges.every((e) => e.ok)).toBe(true);
+  });
+
+  it("a copy only in the install mount: not found", async () => {
+    const mount = await useInstallMount();
+    await writeConsumer(mount, [edge("@made-up/alpha-skill")]);
+    await writeProviders();
+    expect(await resolveDeclaredSkillEdgesForPackage(CONSUMER, { consumerRoot: "bundled" })).toEqual({
+      ok: false,
+      reason: "consumer-not-found-or-ambiguous",
+    });
+  });
+
+  it("a bundled entry that is a symlink to the install-mount copy does not make that copy bundled", async () => {
+    // The real dir is compared: the copy lies in the install mount, whichever
+    // path reaches it.
+    const mount = await useInstallMount();
+    await writeConsumer(mount, [edge("@made-up/alpha-skill")]);
+    await mkdir(path.join(tmpDir, "extensions", "made-up"), { recursive: true });
+    await symlink(
+      path.join(mount, "made-up", "root-agent"),
+      path.join(tmpDir, "extensions", "made-up", "root-agent"),
+      "dir",
+    );
+    await writeProviders();
+    expect(await resolveDeclaredSkillEdgesForPackage(CONSUMER, { consumerRoot: "bundled" })).toEqual({
+      ok: false,
+      reason: "consumer-not-found-or-ambiguous",
+    });
+  });
+
+  // red-first-pin: without the restriction every root counts, as before: a mount-only copy resolves, two copies are ambiguous
+  it("without the restriction every root counts, as before: a mount-only copy resolves, two copies are ambiguous", async () => {
+    const mount = await useInstallMount();
+    await writeProviders();
+    await writeConsumer(mount, [edge("@made-up/beta-skill")]);
+    expect(providersOf(await resolveDeclaredSkillEdgesForPackage(CONSUMER))).toEqual(["@made-up/beta-skill"]);
+
+    await writeConsumer(undefined, [edge("@made-up/alpha-skill")]);
+    expect(await resolveDeclaredSkillEdgesForPackage(CONSUMER)).toEqual({
+      ok: false,
+      reason: "consumer-not-found-or-ambiguous",
+    });
   });
 });
 

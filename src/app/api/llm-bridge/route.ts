@@ -2374,14 +2374,14 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         if (exposures.length > 0) {
           recordSkillExposure({ runId, exposures });
         }
-        // invokedSkillIds are attributable OpenAI shell reads — installed
-        // catalog skills, always openai_shell.
+        // invokedSkillIds are attributable hosted shell reads — installed
+        // catalog skills, always hosted_shell.
         for (const skillId of result.invokedSkillIds ?? []) {
           incrementSkillInvocation({
             runId,
             skillId,
             skillKind: "installed",
-            deliveryMode: "openai_shell",
+            deliveryMode: "hosted_shell",
           });
         }
         // cinatra#2091 S4: a skill the contract RESOLVED but did not deliver
