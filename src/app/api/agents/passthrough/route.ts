@@ -298,14 +298,27 @@ const TOOL_INPUT_SHAPERS: Record<string, InputShaper> = {
         // surface in the response.
       }
     }
+    // The pinned outreach agent sends the three values as separate fields; the
+    // older flow sent them inside `setupJson`. A separate string field wins,
+    // value by value, and the parsed `setupJson` supplies the rest.
     const offeringCompanyWebsite =
-      typeof parsedSetup.offeringCompanyWebsite === "string"
-        ? parsedSetup.offeringCompanyWebsite
-        : "";
+      typeof raw.offeringCompanyWebsite === "string"
+        ? raw.offeringCompanyWebsite
+        : typeof parsedSetup.offeringCompanyWebsite === "string"
+          ? parsedSetup.offeringCompanyWebsite
+          : "";
     const callToAction =
-      typeof parsedSetup.callToAction === "string" ? parsedSetup.callToAction : "";
+      typeof raw.callToAction === "string"
+        ? raw.callToAction
+        : typeof parsedSetup.callToAction === "string"
+          ? parsedSetup.callToAction
+          : "";
     const senderName =
-      typeof parsedSetup.senderName === "string" ? parsedSetup.senderName : "";
+      typeof raw.senderName === "string"
+        ? raw.senderName
+        : typeof parsedSetup.senderName === "string"
+          ? parsedSetup.senderName
+          : "";
     // Derive `name` from offeringCompanyWebsite — mirrors the prompt's
     // "Outreach — <company name derived from offeringCompanyWebsite>" pattern.
     // Heuristic: strip scheme/path, take the registrable domain root.
