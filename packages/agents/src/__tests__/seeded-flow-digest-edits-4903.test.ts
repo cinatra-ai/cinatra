@@ -1,4 +1,3 @@
-// red-first-expect: is not a function
 /**
  * cinatra#4903 step 1 — an edit on the installation leaves the seeded flow
  * digest alone, so the stored flow no longer matches it.
@@ -173,7 +172,6 @@ describe("cinatra#4903 — instance edits do not touch seeded_flow_digest", () =
   for (const [column, input] of [
     ["name", { name: "Renamed on this installation" }],
     ["description", { description: "Described on this installation." }],
-    ["agentDependencies", { agentDependencies: { "@cinatra-ai/made-up-helper-agent": "^2.0.0" } }],
     ["executionProvider", { executionProvider: "anthropic" }],
   ] as const) {
     it(`after agent_update of only the ${column} the stored row no longer matches the stored digest`, async () => {

@@ -206,16 +206,19 @@ type TemplateRow = typeof agentTemplates.$inferSelect;
  * cinatra#4903: only a row the platform install road itself wrote for this
  * package is ever refreshed. A digest is no proof of origin (the shared
  * creation path sets it for every caller), so the row must also carry no
- * owner (no organization, owner tier, owner id or creator: never a tenant's
- * or a person's row), no publish or import origin (never a locally authored
- * row published under this name), and a package version (every install
- * writes one; a locally created row has none).
+ * owner id and no creator (never a tenant's or a person's row: every tenant
+ * install records its organization as the owner id), no publish or import
+ * origin (never a locally authored row published under this name), and a
+ * package version (every install writes one; a locally created row has none).
+ * The organization and the owner level are not read: on an instance with one
+ * organization, two boot steps anchor the seeded org-less row to it and leave
+ * the owner id empty (reconcile-template-org-ownership.ts, and the owner-level
+ * backfill in drizzle-store.ts), and such a row is still the platform's.
  */
 function isPlatformInstallRow(row: TemplateRow): boolean {
   return (
-    row.orgId === null &&
-    row.ownerLevel === null &&
-    row.ownerId === null &&
+    (row.ownerLevel === null || row.ownerLevel === "organization") &&
+    (row.ownerId === null || row.ownerId === "") &&
     row.creatorId === null &&
     (row.origin ?? null) === null &&
     typeof row.packageVersion === "string" &&
@@ -367,8 +370,11 @@ async function refreshUntouchedFlow(input: {
     ownerLevel: undefined,
     ownerId: undefined,
   });
+  // agentDependencies is the runtime dependency backfill's at boot (it runs after this phase and merges the
+  // anchor's edges in): the refresh leaves the column as stored, so a person's edit of it survives too.
+  delete patch.agentDependencies;
   // The digested columns the update would leave on the row (columns the patch leaves unchanged included):
-  // the flow, name, description, agentDependencies, executionProvider and the compiled row columns.
+  // the flow, name, description, executionProvider and the compiled row columns.
   const nextDigest = digestOfStoredFlow({ ...raw, ...digestedColumnsOfPatch(patch) });
   const stillAsRead = (row: TemplateRow) =>
     isPlatformInstallRow(row) &&

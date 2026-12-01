@@ -469,15 +469,17 @@ export function digestOfFlow(flow: unknown): string {
 // cinatra#4903: THE DIGESTED COLUMN SET. Every column a package install
 // overwrites that a person can also edit on the instance: the flow itself
 // (sourceNl, compiledPlan, the schemas, approvalPolicy, type, taskSpec, lgGraph*),
-// name and description (agent_update, a version rollback), agentDependencies
-// (agent_update), executionProvider (agent_update, the set-type action), and the
-// compiled row columns the source compile tool rewrites (hitlScreens,
-// publishingSteps, publishRows, hasArtifactBindings, artifactBindings). An edit
-// of any of them makes the row read as edited, so the boot refresh keeps the
-// whole row. Not in the set: lifecycleConfig (the system quarantine rewrites it,
-// and a refresh must still reach such a row), connectorDependencies (only
-// install, import and the dependency backfill write it) and packageVersion (the
-// refresh compares it itself).
+// name and description (agent_update, a version rollback), executionProvider
+// (agent_update, the set-type action), and the compiled row columns the source
+// compile tool rewrites (hitlScreens, publishingSteps, publishRows,
+// hasArtifactBindings, artifactBindings). An edit of any of them makes the row
+// read as edited, so the boot refresh keeps the whole row. No boot step writes
+// any of them after the seed. Not in the set, because a boot step writes them
+// after the seed and an untouched row must keep matching: lifecycleConfig (the
+// regenerate quarantine), agentDependencies and connectorDependencies (the
+// runtime dependency backfill; the boot refresh does not write
+// agentDependencies, so a person's edit of it survives); and packageVersion,
+// which the refresh compares itself.
 //
 // THE SET IS FIXED FROM HERE ON: changing it makes every stored digest
 // mismatch, and every row then reads as edited. A digest written in the first
@@ -505,7 +507,7 @@ const jsonOrNull = (text: string | null | undefined): unknown => {
 // instance changes a column and leaves the digest, so the two no longer match.
 export function digestOfStoredFlow(
   row: Pick<typeof agentTemplates.$inferSelect, "sourceNl" | "compiledPlan" | "inputSchema" | "outputSchema" | "approvalPolicy" | "type" | "taskSpec" | "lgGraphCode" | "lgGraphId">
-    & Partial<Pick<typeof agentTemplates.$inferSelect, "name" | "description" | "agentDependencies" | "executionProvider" | "hitlScreens" | "publishingSteps" | "publishRows" | "hasArtifactBindings" | "artifactBindings">>,
+    & Partial<Pick<typeof agentTemplates.$inferSelect, "name" | "description" | "executionProvider" | "hitlScreens" | "publishingSteps" | "publishRows" | "hasArtifactBindings" | "artifactBindings">>,
 ): string {
   const publishingSteps = jsonOrNull(row.publishingSteps);
   return digestOfFlow({
@@ -520,7 +522,6 @@ export function digestOfStoredFlow(
     lgGraphId: row.lgGraphId ?? null,
     name: row.name ?? null,
     description: row.description ?? null,
-    agentDependencies: jsonOrNull(row.agentDependencies),
     executionProvider: row.executionProvider ?? null,
     hitlScreens: jsonOrNull(row.hitlScreens),
     publishingSteps: Array.isArray(publishingSteps) ? [...publishingSteps].map(String).sort() : publishingSteps,
@@ -536,7 +537,7 @@ export function digestOfStoredFlow(
 // values, and the boot refresh of a bundled agent reads the columns a patch
 // leaves on a row from the same function, so the two cannot drift apart.
 export function digestedColumnsOfPatch(patch: Partial<CreateAgentTemplateInput>) {
-  const columns: Partial<Pick<typeof agentTemplates.$inferSelect, "sourceNl" | "compiledPlan" | "inputSchema" | "outputSchema" | "approvalPolicy" | "type" | "taskSpec" | "lgGraphCode" | "lgGraphId" | "name" | "description" | "agentDependencies" | "executionProvider" | "hitlScreens" | "publishingSteps" | "publishRows" | "hasArtifactBindings" | "artifactBindings">> = {};
+  const columns: Partial<Pick<typeof agentTemplates.$inferSelect, "sourceNl" | "compiledPlan" | "inputSchema" | "outputSchema" | "approvalPolicy" | "type" | "taskSpec" | "lgGraphCode" | "lgGraphId" | "name" | "description" | "executionProvider" | "hitlScreens" | "publishingSteps" | "publishRows" | "hasArtifactBindings" | "artifactBindings">> = {};
   if (patch.name !== undefined) columns.name = patch.name;
   if (patch.description !== undefined) columns.description = patch.description ?? null;
   if (patch.sourceNl !== undefined) columns.sourceNl = patch.sourceNl;
@@ -552,11 +553,6 @@ export function digestedColumnsOfPatch(patch: Partial<CreateAgentTemplateInput>)
   // Originally create-only: without this an administrator could not flip a template to another provider.
   if (patch.executionProvider !== undefined) columns.executionProvider = patch.executionProvider ?? "default";
   if (patch.hitlScreens !== undefined) columns.hitlScreens = patch.hitlScreens ? JSON.stringify(patch.hitlScreens) : null;
-  if (patch.agentDependencies !== undefined)
-    columns.agentDependencies =
-      patch.agentDependencies && Object.keys(patch.agentDependencies).length > 0
-        ? JSON.stringify(patch.agentDependencies)
-        : null;
   // cinatra#2498 / #3208: a re-install or recompile re-projects the binding presence and the executed declaration
   // (null clears back to "unknown"), in one statement with package_version.
   if (patch.hasArtifactBindings !== undefined) columns.hasArtifactBindings = patch.hasArtifactBindings ?? null;

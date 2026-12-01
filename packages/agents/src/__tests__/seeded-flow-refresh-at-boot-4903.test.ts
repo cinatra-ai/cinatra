@@ -242,7 +242,35 @@ vi.mock("../agent-template-identity", async () =>
 
 import { ensureBundledAgentTemplateRecord } from "../seed-bundled-agent-template";
 import { digestOfStoredFlow } from "../store-template-versions";
-import { updateAgentTemplate } from "../store";
+import { deserializeTemplate, updateAgentTemplate } from "../store";
+import { parseManifestDependencyEdges } from "@cinatra-ai/extensions/manifest-dependencies";
+import { runAgentRuntimeDepProjectionBackfill } from "@/lib/agent-runtime-dep-projection-backfill";
+
+const CHILD_EDGE = {
+  kind: "agent",
+  packageName: "@cinatra-ai/made-up-child-agent",
+  requirement: "required",
+  versionConstraint: { kind: "semver-range", range: "^1.0.0" },
+};
+
+/** The real boot backfill, wired as its default deps are, over the in-memory table and the store's own update. */
+const runBackfill = () =>
+  runAgentRuntimeDepProjectionBackfill({
+    listTemplates: async () =>
+      [...templates().values()].map((row) => {
+        const record = deserializeTemplate(row as never);
+        return {
+          id: record.id,
+          packageName: String(record.packageName),
+          agentDependencies: record.agentDependencies as never,
+          connectorDependencies: record.connectorDependencies as never,
+        };
+      }),
+    readCanonicalEdges: async () => [CHILD_EDGE] as never,
+    updateTemplateDeps: async (id, patch) => {
+      await updateAgentTemplate(id, patch as never);
+    },
+  });
 
 async function writePackage(version: string, oas: Record<string, unknown> = OAS): Promise<void> {
   await writeFile(join(packageDir, "cinatra", "oas.json"), JSON.stringify(oas), "utf8");
@@ -270,6 +298,8 @@ beforeEach(async () => {
   versions().clear();
   memory.writes.length = 0;
   compiled = compiledFixture();
+  // A queued one-off dependency reading never leaks into the next case.
+  vi.mocked(parseManifestDependencyEdges).mockReset();
   seedDir = await mkdtemp(join(tmpdir(), "made-up-refresh-seed-"));
   packageDir = join(seedDir, "cinatra-ai", "made-up-refresh-agent");
   await mkdir(join(packageDir, "cinatra"), { recursive: true });
@@ -359,7 +389,6 @@ describe("cinatra#4903 — boot refreshes an untouched bundled flow, and only th
   for (const [column, edit] of [
     ["name", { name: "Renamed by an admin" }],
     ["description", { description: "Described by an admin." }],
-    ["agentDependencies", { agentDependencies: { "@cinatra-ai/made-up-helper-agent": "^2.0.0" } }],
     ["executionProvider", { executionProvider: "anthropic" }],
     ["publishingSteps", { publishingSteps: ["made-up-publish-node"] }],
   ] as const) {
@@ -427,6 +456,48 @@ describe("cinatra#4903 — boot refreshes an untouched bundled flow, and only th
     expect(logs).toEqual([`[seed-bundled-agent-template] ${PKG}: the flow is not refreshed: it was edited on this installation.`]);
   });
 
+  // Review 2: the runtime dependency backfill writes agentDependencies at boot, after the refresh.
+  it("the boot backfill's agent dependencies leave the row untouched: it refreshes, and the next boot writes nothing", async () => {
+    expect((await boot("1.0.0")).outcome).toBe("created");
+    expect((await runBackfill()).updated).toBe(1);
+    const backfilled = findByPackage(PKG)!.agentDependencies;
+    expect(JSON.parse(String(backfilled))).toEqual({ "@cinatra-ai/made-up-child-agent": "^1.0.0" });
+    await writePackage("1.1.0");
+    compiled = compiledFixture({ prompt: "Write a longer piece about the topic." });
+
+    expect((await boot("1.1.0")).outcome).toBe("refreshed");
+    expect(findByPackage(PKG)!.taskSpec).toBe("Write a longer piece about the topic.");
+    expect(findByPackage(PKG)!.agentDependencies).toBe(backfilled);
+    expect((await runBackfill()).updated).toBe(0);
+    memory.writes.length = 0;
+    logs = [];
+    expect(await boot("1.1.0")).toEqual({ outcome: "exists" });
+    expect(memory.writes).toEqual([]);
+    expect(logs).toEqual([]);
+  });
+
+  it("a person's edit of only the agent dependencies survives a refresh of the flow", async () => {
+    const before = await seedThenShipNewer();
+    const edited = { "@cinatra-ai/made-up-helper-agent": "^2.0.0" };
+    await updateAgentTemplate(before.id, { agentDependencies: edited });
+    // The newer package declares another agent dependency; the refresh still does not write the column.
+    vi.mocked(parseManifestDependencyEdges).mockReturnValueOnce({ edges: [CHILD_EDGE], source: "canonical" } as never);
+
+    expect((await boot("1.1.0")).outcome).toBe("refreshed");
+    const row = findByPackage(PKG)!;
+    expect(row.taskSpec).toBe("Write a longer piece about the topic.");
+    expect(JSON.parse(String(row.agentDependencies))).toEqual(edited);
+  });
+
+  it("a row the boot anchored to the only organization (owner id left empty) is still refreshed", async () => {
+    const before = await seedThenShipNewer();
+    Object.assign(templates().get(before.id)!, { orgId: "org-default", ownerLevel: "organization", ownerId: "" });
+
+    expect((await boot("1.1.0")).outcome).toBe("refreshed");
+    expect(findByPackage(PKG)!.taskSpec).toBe("Write a longer piece about the topic.");
+    expect(findByPackage(PKG)!.orgId).toBe("org-default");
+  });
+
   it("a NULL digest at another version cannot be judged: the flow stays, with one line", async () => {
     const before = await seedThenShipNewer();
     templates().get(before.id)!.seededFlowDigest = null;
@@ -486,7 +557,10 @@ describe("cinatra#4903 — boot refreshes an untouched bundled flow, and only th
   });
 
   it("a tenant's row and a locally created row are never refreshed", async () => {
-    for (const owner of [{ orgId: "org-made-up" }, { creatorId: "user-made-up" }]) {
+    for (const owner of [
+      { orgId: "org-made-up", ownerLevel: "organization", ownerId: "org-made-up" },
+      { creatorId: "user-made-up" },
+    ]) {
       templates().clear();
       versions().clear();
       compiled = compiledFixture();

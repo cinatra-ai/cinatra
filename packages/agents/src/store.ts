@@ -850,7 +850,7 @@ export async function _runAgentTemplateUpdate(
   };
 
   // cinatra#4903: the digested columns (name, description, the flow, executionProvider, hitlScreens,
-  // agentDependencies, the binding and publishing columns), serialized by the one shared function.
+  // the binding and publishing columns), serialized by the one shared function.
   Object.assign(updates, digestedColumnsOfPatch(patch));
   if (patch.status !== undefined) updates.status = patch.status;
   if (patch.orgId !== undefined) updates.orgId = patch.orgId ?? null;
@@ -858,6 +858,11 @@ export async function _runAgentTemplateUpdate(
   if (patch.hitlRequired !== undefined) updates.hitlRequired = patch.hitlRequired ?? false;
   if (patch.ioSpec !== undefined)
     updates.ioSpec = patch.ioSpec ? JSON.stringify(patch.ioSpec) : null;
+  if (patch.agentDependencies !== undefined)
+    updates.agentDependencies =
+      patch.agentDependencies && Object.keys(patch.agentDependencies).length > 0
+        ? JSON.stringify(patch.agentDependencies)
+        : null;
   if (patch.connectorDependencies !== undefined)
     updates.connectorDependencies =
       patch.connectorDependencies && Object.keys(patch.connectorDependencies).length > 0

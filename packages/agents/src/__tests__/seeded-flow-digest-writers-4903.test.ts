@@ -1,4 +1,3 @@
-// red-first-expect: is not a function
 /**
  * cinatra#4903 step 1 — the bundled seed (create branch) and the package
  * install (create and update branches) store, on the agent_templates row, the
@@ -304,6 +303,7 @@ describe("cinatra#4903 — the writers store the digest of the flow they store",
     expect(digestWrite.values.seededFlowDigest).toBe(row.seededFlowDigest);
   });
 
+  // red-first-pin: an existing row seeded before the migration reads NULL, and the boot still skips it unchanged
   it("an existing row seeded before the migration reads NULL, and the boot still skips it unchanged", async () => {
     const { serializeTemplate } = await import("../store-template-versions");
     const { deserializeTemplate } = await import("../store");
