@@ -279,6 +279,58 @@ describe.skipIf(!CAN_LOCK)("scripts/ci/design-build-host-lock.sh on a self-hoste
   );
 
   it(
+    "names the process that holds the lock after NOT BUILT, and still does not build (cinatra#5270)",
+    async () => {
+      const w = workdir();
+      const holder = await holdLock(w.lockFile);
+      const r = await runStep(w, "a", { DESIGN_BUILD_LOCK_WAIT_SECONDS: "1", FAKE_BUILD_EXIT: "0" });
+      expect(buildLog(w)).toEqual([]);
+      expect(r.status).toBe(75);
+      const lines = r.stdout.split("\n");
+      const notBuilt = lines.findIndex((line) => line.startsWith("design build host lock: NOT BUILT"));
+      expect(notBuilt).toBeGreaterThanOrEqual(0);
+      // The holder lines follow NOT BUILT: a few lines at most, never more than three holders.
+      const after = lines.slice(notBuilt + 1).filter((line) => line.includes("holder"));
+      expect(after.length).toBeGreaterThan(0);
+      expect(after.length).toBeLessThanOrEqual(4);
+      const named = after.join("\n").match(/^design build host lock: holder \(read with (lslocks|fuser|lsof)\): pid (\d+), command (\S+), running /m);
+      expect(named).not.toBeNull();
+      // flock(1) keeps the lock while it runs `sleep`; the pid named is flock itself or its child.
+      const pid = Number(named[2]);
+      const ppid = Number(readFileSync(`/proc/${pid}/stat`, "utf8").replace(/^.*\) /, "").split(" ")[1]);
+      expect(pid === holder.pid || ppid === holder.pid).toBe(true);
+      expect(named[3]).toBe(readFileSync(`/proc/${pid}/comm`, "utf8").trim());
+      // Only the pid, the command name, the run time and the working directory: no command line.
+      expect(r.stdout).not.toContain(`sleep 60`);
+      expect(holder.exitCode).toBeNull();
+      expect(isAlive(holder.pid)).toBe(true);
+    },
+    LOCK_CASE_TIMEOUT_MS,
+  );
+
+  it(
+    "says that the holder could not be read, and still fails with NOT BUILT and exit 75, when no tool for it is on PATH",
+    async () => {
+      const w = workdir();
+      // A PATH with only what the lock itself needs: no lslocks, fuser, lsof, ps or timeout.
+      const bin = path.join(w.root, "bin");
+      mkdirSync(bin);
+      for (const tool of ["flock", "stat"]) {
+        const found = spawnSync("bash", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
+        symlinkSync(found, path.join(bin, tool));
+      }
+      const holder = await holdLock(w.lockFile);
+      const r = await runStep(w, "a", { DESIGN_BUILD_LOCK_WAIT_SECONDS: "1", PATH: bin });
+      expect(buildLog(w)).toEqual([]);
+      expect(r.status).toBe(75);
+      expect(r.stdout).toMatch(/^design build host lock: NOT BUILT: /m);
+      expect(r.stdout).toMatch(/^design build host lock: holder could not be read: none of lslocks, fuser or lsof is on this runner$/m);
+      expect(holder.exitCode).toBeNull();
+    },
+    LOCK_CASE_TIMEOUT_MS,
+  );
+
+  it(
     "takes the lock at once when the build that held it was killed: a dead holder leaves no stale lock",
     async () => {
       const w = workdir();
