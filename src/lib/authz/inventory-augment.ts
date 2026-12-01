@@ -355,8 +355,9 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
 
   // ───── appointment schedules (connector_instance) ─────
   // Renamed with the extraction (cinatra#2367): the tool moved off
-  // google-calendar-connector to its own connector, and the primitive it
-  // registers is `appointment_schedule_list` — one name, one owner.
+  // google-calendar-connector to its own connector. Both primitives are
+  // registered by that connector's own MCP module; the add tool moved there
+  // from a core bridge (cinatra#4527) — one name, one owner.
   appointment_schedule_add:  { resourceType: "connector_instance", action: "execute", status: "enforced" },
   appointment_schedule_list: { resourceType: "connector_instance", action: "execute", status: "enforced" },
 
@@ -669,5 +670,8 @@ export const PASSTHROUGH_TOOL_CLASSIFICATIONS: Record<string, PassthroughToolCla
   run_folder_list:         { resourceType: "agent_run", action: "read",    status: "passthrough_route" },
   run_folder_read:         { resourceType: "agent_run", action: "read",    status: "passthrough_route" },
   run_folder_write:        { resourceType: "agent_run", action: "update",  status: "passthrough_route" },
+  // A flow step's stated refusal (extension-scoped-tools.ts): it reads and writes
+  // nothing and acts only inside the bound run's execution, as extension_tool does.
+  run_refuse:              { resourceType: "agent_run", action: "execute", status: "passthrough_route" },
   trigger_config_set: viaHostHandler("trigger_config_set"),
 };

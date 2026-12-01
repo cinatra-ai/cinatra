@@ -1747,9 +1747,6 @@
       "@cinatra-ai/email-outreach-agent": 4,
       "@cinatra-ai/email-recipient-selection-agent": 16
     },
-    "src/lib/__tests__/appointment-schedule-primitive-ownership.test.ts": {
-      "@cinatra-ai/google-appointment-schedules-connector": 1
-    },
     "src/lib/__tests__/artifact-image-tool-marked-review-origin-3035.test.ts": {
       "@cinatra-ai/blog-image-artifact": 2
     },
@@ -2049,9 +2046,6 @@
     },
     "src/lib/__tests__/marketplace-detail-view.test.ts": {
       "@cinatra-ai/email-connector": 3
-    },
-    "src/lib/__tests__/mcp-server-connector-schema-config-pin.test.ts": {
-      "@cinatra-ai/mcp-server-connector": 1
     },
     "src/lib/__tests__/member-post-draft-writer-provider.test.ts": {
       "@cinatra-ai/linkedin-connector": 2
@@ -2386,9 +2380,6 @@
       "@cinatra-ai/screenshot-artifact": 4,
       "@cinatra-ai/slide-deck-artifact": 4
     },
-    "src/lib/artifacts/__tests__/seed-pack-email-legal-matcher.test.ts": {
-      "@cinatra-ai/contract-artifact": 4
-    },
     "src/lib/artifacts/__tests__/seed-pack-gtm-matcher.test.ts": {
       "@cinatra-ai/brand-voice-artifact": 2,
       "@cinatra-ai/competitive-analysis-artifact": 2,
@@ -2462,9 +2453,6 @@
     },
     "src/lib/assistant-runtime/__tests__/ag-ui-sink-adapter.test.ts": {
       "@cinatra-ai/blog-draft-writer-agent": 2
-    },
-    "src/lib/assistant-runtime/__tests__/appointment-schedule-chat-connection-gating.test.ts": {
-      "@cinatra-ai/google-calendar-connector": 1
     },
     "src/lib/assistant-runtime/__tests__/chat-mcp-capability-gating.test.ts": {
       "@cinatra-ai/gmail-connector": 1,

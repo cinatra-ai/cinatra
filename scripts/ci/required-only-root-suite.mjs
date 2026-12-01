@@ -1,16 +1,19 @@
 #!/usr/bin/env node
-// Core's root unit suite with only the required extensions present (cinatra#5058).
+// Core's unit suites with only the required extensions present (cinatra#5058).
 //
-// The job "Presence-degraded build" (build-image.yml) removes every extension
-// outside `cinatra.extensions` and regenerates the maps. This script then runs
-// core's ROOT UNIT suite there: the exact command of `pnpm test:root` (the one
-// "Perpetual core invariants" runs on the full tree), with the files of ONE list
-// excluded.
+// The jobs "Presence-degraded root unit suite" and "Presence-degraded agents
+// unit suite" (build-image.yml) each remove every extension outside
+// `cinatra.extensions` and regenerate the maps. This script then runs
+// one of core's unit suites there (`--suite`, default `root`; see SUITES), each
+// with the exact command its required job runs on the full tree, with the files
+// of that suite's ONE list excluded:
+//   root    `pnpm test:root` at the repository root ("Perpetual core invariants");
+//   agents  `pnpm test` in packages/agents ("Typecheck and unit tests").
 //
-// THE LIST (required-only-root-suite.list.json, next to this file) holds the
-// core test FILES that cannot pass while the optional extensions are absent,
-// each with the issue that moves that proof into the extension. It names test
-// files, never extensions. It only shrinks:
+// EACH LIST (required-only-<suite>-suite.list.json, next to this file) holds the
+// core test FILES of its suite that cannot pass while the optional extensions
+// are absent, each with the issue that moves that proof into the extension. It
+// names test files (repository-relative), never extensions. It only shrinks:
 //   - a file added against the base branch fails (lib/floor-base-guard.mjs, base
 //     from REQUIRED_ONLY_LIST_BASE, else the pull request's base branch);
 //   - a listed file that is not on disk fails;
@@ -18,12 +21,22 @@
 //     listed files run in a second pass, which may fail per file, and every
 //     file that passes there must leave the list.
 //
-// Modes:
-//   --check   the list: readable, every file on disk, no growth against the base.
-//   --run     pass 1: the root suite without the listed files (must pass);
-//             pass 2: the listed files alone (each must still fail).
+// SHARDS. `--run --shard <i>/<n>` runs pass 1 as vitest's own `--shard=<i>/<n>`:
+// every shard has the same command, config and list, so each test file of the
+// suite runs in exactly one shard. Pass 2 (the listed files, which must still
+// fail) is not split: it runs whole in shard 1, because its verdict names a
+// listed file that did not run and a split would call the other shard's files
+// "not run". The list check runs at the start of every shard (it is a read of
+// the same files; both shards give the same verdict).
+//
+// Modes (each takes `--suite <name>`, default `root`; `--run` also `--shard <i>/<n>`):
+//   --check   the list: readable, every file on disk and in the suite's folder,
+//             no growth against the base.
+//   --run     pass 1: the suite without the listed files (must pass; one shard
+//             of it with --shard); pass 2: the listed files alone (each must
+//             still fail; with --shard, in shard 1 only).
 //             Each failure prints the exact file list to add or remove.
-//   --derive  print a candidate list: every root-suite test file whose strings
+//   --derive  print a candidate list: every test file of the suite whose strings
 //             name an optional extension (a pinned package outside
 //             `cinatra.extensions`) by package name or by `extensions/` path,
 //             read the way scripts/audit/core-pack-pin-gate.mjs reads them.
@@ -40,10 +53,26 @@ import { compareFloorWithBase, newKeys, readFileAtBase } from "../audit/lib/floo
 
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const SCRIPT_REL = "scripts/ci/required-only-root-suite.mjs";
-export const LIST_REL = "scripts/ci/required-only-root-suite.list.json";
+/** The suites: the list, the folder the suite runs in, and the package.json script of that folder it runs. */
+export const SUITES = {
+  root: { list: "scripts/ci/required-only-root-suite.list.json", dir: ".", script: "test:root" },
+  agents: { list: "scripts/ci/required-only-agents-suite.list.json", dir: "packages/agents", script: "test" },
+};
+export const LIST_REL = SUITES.root.list;
 export const BASE_VAR = "REQUIRED_ONLY_LIST_BASE";
 export const DEFAULT_ISSUE = "cinatra#4853";
-const TAG = "[required-only-root-suite]";
+
+/** A suite by name; throws on an unknown one. */
+export function suiteOf(name = "root") {
+  if (!Object.hasOwn(SUITES, name)) throw new Error(`unknown suite "${name}" (known: ${Object.keys(SUITES).join(", ")})`);
+  return { name, tag: `[required-only-${name}-suite]`, ...SUITES[name] };
+}
+
+/** A listed (repository-relative) file as a path relative to the suite's folder; null when it is outside it. */
+export function suitePath(suite, file) {
+  if (suite.dir === ".") return file;
+  return file.startsWith(`${suite.dir}/`) ? file.slice(suite.dir.length + 1) : null;
+}
 const ISSUE_RE = /^(?:[a-z0-9._-]+\/)?[a-z0-9._-]+#[1-9][0-9]*$/i;
 const NOTE =
   "Core test files that cannot pass with only the required extensions present (cinatra#5058), each with the issue that moves its proof into the extension. " +
@@ -60,43 +89,52 @@ export function parseList(text) {
   return doc.files;
 }
 
-/** The list compared with its copy on the base; a base without the list and the script is the introducing change. */
-export function checkBase({ root, env, files }) {
+/**
+ * The list compared with its copy on the base. A base without the list, whose
+ * copy of this script is absent or does not name the list, is the introducing
+ * change; a base whose script names the list but lacks it fails closed.
+ */
+export function checkBase({ root, env, files, suite = suiteOf() }) {
   const result = compareFloorWithBase({
-    gate: "required-only-root-suite",
+    gate: `required-only-${suite.name}-suite`,
     envVar: BASE_VAR,
-    floorPath: LIST_REL,
+    floorPath: suite.list,
     headFloor: files,
     parse: parseList,
     grown: (base, head) => newKeys(Object.keys(base), Object.keys(head)),
     repoRoot: root,
     env,
   });
-  if (result.status === "unreadable" && result.ref && !readFileAtBase(root, result.ref, LIST_REL).ok) {
+  if (result.status === "unreadable" && result.ref && !readFileAtBase(root, result.ref, suite.list).ok) {
     const scriptAtBase = readFileAtBase(root, result.ref, SCRIPT_REL);
-    if (!scriptAtBase.ok && /is not on the base/.test(scriptAtBase.reason)) {
-      return { ok: true, lines: [`${TAG} the base "${result.ref}" holds neither the list nor this script: the introducing change; nothing to compare.`] };
+    const introducing = scriptAtBase.ok ? !scriptAtBase.text.includes(suite.list) : /is not on the base/.test(scriptAtBase.reason);
+    if (introducing) {
+      return { ok: true, lines: [`${suite.tag} the base "${result.ref}" holds neither the list ${suite.list} nor a script that names it: the introducing change; nothing to compare.`] };
     }
   }
   return result;
 }
 
 /** --check: `{ ok, lines, files }`. */
-export function runCheck({ root = REPO_ROOT, env = process.env } = {}) {
-  const p = join(root, LIST_REL);
-  if (!existsSync(p)) return { ok: false, lines: [`${TAG} FAIL — the list ${LIST_REL} is missing; an absent list is not an empty one.`] };
+export function runCheck({ root = REPO_ROOT, env = process.env, suite: name = "root" } = {}) {
+  const suite = suiteOf(name);
+  const { tag, list } = suite;
+  const p = join(root, list);
+  if (!existsSync(p)) return { ok: false, lines: [`${tag} FAIL — the list ${list} is missing; an absent list is not an empty one.`] };
   let files;
   try {
     files = parseList(readFileSync(p, "utf8"));
   } catch (e) {
-    return { ok: false, lines: [`${TAG} FAIL — the list ${LIST_REL} is not readable (${e.message}).`] };
+    return { ok: false, lines: [`${tag} FAIL — the list ${list} is not readable (${e.message}).`] };
   }
-  const guard = checkBase({ root, env, files });
+  const guard = checkBase({ root, env, files, suite });
   const lines = [...guard.lines];
+  const outside = Object.keys(files).filter((f) => suitePath(suite, f) === null).sort();
+  if (outside.length) lines.push(`${tag} FAIL — ${outside.length} listed file(s) are outside ${suite.dir}/, the suite's folder; REMOVE them from ${list}:`, ...outside.map((f) => `  - ${f}`));
   const gone = Object.keys(files).filter((f) => !existsSync(join(root, f))).sort();
-  if (gone.length) lines.push(`${TAG} FAIL — ${gone.length} listed file(s) are not on disk; REMOVE them from ${LIST_REL}:`, ...gone.map((f) => `  - ${f}`));
-  const ok = guard.ok && gone.length === 0;
-  if (ok) lines.push(`${TAG} OK — ${Object.keys(files).length} listed file(s), all on disk, the list does not grow.`);
+  if (gone.length) lines.push(`${tag} FAIL — ${gone.length} listed file(s) are not on disk; REMOVE them from ${list}:`, ...gone.map((f) => `  - ${f}`));
+  const ok = guard.ok && outside.length === 0 && gone.length === 0;
+  if (ok) lines.push(`${tag} OK — ${Object.keys(files).length} listed file(s), all on disk, the list does not grow.`);
   return { ok, lines, files };
 }
 
@@ -131,18 +169,19 @@ export function judgeSecondPass(listed, statuses) {
   return { passed: passed.sort(), notRun: notRun.sort() };
 }
 
-/** The `pnpm test:root` command as argv after `pnpm exec`; refuses a script that is not a plain `vitest run`. */
-export function testRootArgv(root) {
-  const script = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))?.scripts?.["test:root"];
+/** The suite's script (in its folder's package.json) as argv after `pnpm exec`; refuses a script that is not a plain `vitest run`. */
+export function testArgv(root, suite = suiteOf()) {
+  const pkg = join(suite.dir, "package.json");
+  const script = JSON.parse(readFileSync(join(root, pkg), "utf8"))?.scripts?.[suite.script];
   const argv = typeof script === "string" ? script.trim().split(/\s+/) : [];
   if (argv[0] !== "vitest" || argv[1] !== "run" || /[;&|<>$`]/.test(script)) {
-    throw new Error(`package.json "test:root" is not a plain \`vitest run ...\` command (${JSON.stringify(script)})`);
+    throw new Error(`${pkg} "${suite.script}" is not a plain \`vitest run ...\` command (${JSON.stringify(script)})`);
   }
   return argv;
 }
 
-function vitest(root, argv, out) {
-  const r = spawnSync("pnpm", ["exec", ...argv, "--reporter=default", "--reporter=json", `--outputFile.json=${out}`], { cwd: root, stdio: "inherit" });
+function vitest(cwd, argv, out) {
+  const r = spawnSync("pnpm", ["exec", ...argv, "--reporter=default", "--reporter=json", `--outputFile.json=${out}`], { cwd, stdio: "inherit" });
   let report = null;
   try {
     report = JSON.parse(readFileSync(out, "utf8"));
@@ -154,50 +193,65 @@ function vitest(root, argv, out) {
 
 const snippet = (files, issue = DEFAULT_ISSUE) => files.map((f) => `    ${JSON.stringify(f)}: ${JSON.stringify(issue)},`);
 
-/** --run: both passes. */
-export function runSuite({ root = REPO_ROOT, env = process.env } = {}) {
-  const check = runCheck({ root, env });
+/** A `--shard` value `<i>/<n>` as `{ index, count }`; throws on anything else. */
+export function parseShard(value) {
+  const m = /^([1-9][0-9]*)\/([1-9][0-9]*)$/.exec(String(value));
+  if (!m || Number(m[1]) > Number(m[2])) throw new Error(`--shard takes <i>/<n> with 1 <= i <= n, not ${JSON.stringify(value)}`);
+  return { index: Number(m[1]), count: Number(m[2]) };
+}
+
+/** --run: both passes (one shard of pass 1 when `shard` is given; pass 2 then runs in shard 1 only). */
+export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "root", shard = null } = {}) {
+  const check = runCheck({ root, env, suite: name });
   if (!check.ok) return check;
+  const suite = suiteOf(name);
+  const { tag, list } = suite;
   const listed = Object.keys(check.files).sort();
-  const base = testRootArgv(root);
+  const local = listed.map((f) => suitePath(suite, f));
+  const base = testArgv(root, suite);
+  const cwd = join(root, suite.dir);
   const dir = mkdtempSync(join(tmpdir(), "required-only-"));
   const lines = [];
   let ok = true;
 
-  console.log(`${TAG} pass 1: \`${base.join(" ")}\` without the ${listed.length} listed file(s)`);
-  const first = vitest(root, [...base, ...listed.flatMap((f) => ["--exclude", literalGlob(f)])], join(dir, "pass1.json"));
+  const part = shard ? ` shard ${shard.index}/${shard.count}` : "";
+  const shardArgs = shard ? [`--shard=${shard.index}/${shard.count}`] : [];
+  console.log(`${tag} pass 1${part}: \`${base.join(" ")}${shardArgs.length ? ` ${shardArgs[0]}` : ""}\` in ${suite.dir} without the ${listed.length} listed file(s)`);
+  const first = vitest(cwd, [...base, ...shardArgs, ...local.flatMap((f) => ["--exclude", literalGlob(f)])], join(dir, "pass1.json"));
   if (!first.report) {
     ok = false;
-    lines.push(`${TAG} FAIL — pass 1 wrote no report (vitest exit ${first.status}).`);
+    lines.push(`${tag} FAIL — pass 1 wrote no report (vitest exit ${first.status}).`);
   } else if (first.status !== 0) {
     ok = false;
     const add = judgeFirstPass(fileStatuses(first.report, root));
     lines.push(
-      `${TAG} FAIL — pass 1 (vitest exit ${first.status}): ${add.length} file(s) fail with only the required extensions present.`,
-      `${TAG} Fix them, or ADD them to ${LIST_REL} with the issue that moves the proof into the extension:`,
+      `${tag} FAIL — pass 1 (vitest exit ${first.status}): ${add.length} file(s) fail with only the required extensions present.`,
+      `${tag} Fix them, or ADD them to ${list} with the issue that moves the proof into the extension:`,
       ...snippet(add),
     );
   } else {
-    lines.push(`${TAG} pass 1 OK — the root suite passes with only the required extensions, ${listed.length} listed file(s) excluded.`);
+    lines.push(`${tag} pass 1${part} OK — ${fileStatuses(first.report, root).size} test file(s) ran and pass with only the required extensions, ${listed.length} listed file(s) excluded.`);
   }
 
-  if (listed.length) {
-    console.log(`${TAG} pass 2: the ${listed.length} listed file(s) alone; each must still fail`);
-    const second = vitest(root, [...base, ...listed], join(dir, "pass2.json"));
+  if (shard && shard.index !== 1) {
+    lines.push(`${tag} pass 2 (the ${listed.length} listed file(s) alone) runs in shard 1, not in${part}.`);
+  } else if (listed.length) {
+    console.log(`${tag} pass 2: the ${listed.length} listed file(s) alone; each must still fail`);
+    const second = vitest(cwd, [...base, ...local], join(dir, "pass2.json"));
     if (!second.report) {
       ok = false;
-      lines.push(`${TAG} FAIL — pass 2 wrote no report (vitest exit ${second.status}).`);
+      lines.push(`${tag} FAIL — pass 2 wrote no report (vitest exit ${second.status}).`);
     } else {
       const { passed, notRun } = judgeSecondPass(listed, fileStatuses(second.report, root));
       if (passed.length) {
         ok = false;
-        lines.push(`${TAG} FAIL — ${passed.length} listed file(s) PASS without the optional extensions; REMOVE them from ${LIST_REL}:`, ...passed.map((f) => `  - ${f}`));
+        lines.push(`${tag} FAIL — ${passed.length} listed file(s) PASS without the optional extensions; REMOVE them from ${list}:`, ...passed.map((f) => `  - ${f}`));
       }
       if (notRun.length) {
         ok = false;
-        lines.push(`${TAG} FAIL — ${notRun.length} listed file(s) are not in the root suite (not run); REMOVE them from ${LIST_REL}:`, ...notRun.map((f) => `  - ${f}`));
+        lines.push(`${tag} FAIL — ${notRun.length} listed file(s) are not in the suite (not run); REMOVE them from ${list}:`, ...notRun.map((f) => `  - ${f}`));
       }
-      if (!passed.length && !notRun.length) lines.push(`${TAG} pass 2 OK — every listed file still fails without the optional extensions.`);
+      if (!passed.length && !notRun.length) lines.push(`${tag} pass 2 OK — every listed file still fails without the optional extensions.`);
     }
   }
   return { ok, lines: [...check.lines, ...lines] };
@@ -273,7 +327,7 @@ export async function loadsOptional(rel, text, optional) {
   return hit;
 }
 
-/** --derive: the candidate list document. `files` are the root-suite test files (repo-relative). */
+/** --derive: the candidate list document. `files` are the suite's test files (repo-relative). */
 export async function derive({ root = REPO_ROOT, files } = {}) {
   const optional = optionalPackages(root);
   const out = {};
@@ -290,22 +344,32 @@ export async function derive({ root = REPO_ROOT, files } = {}) {
   return { note: NOTE, files: sorted };
 }
 
-function rootSuiteFiles(root) {
+function suiteFiles(root, suite) {
   const out = join(mkdtempSync(join(tmpdir(), "required-only-")), "files.json");
-  const r = spawnSync("pnpm", ["exec", ...testRootArgv(root), "--filesOnly", `--json=${out}`].map((a) => (a === "run" ? "list" : a)), { cwd: root, stdio: "ignore" });
+  const r = spawnSync("pnpm", ["exec", ...testArgv(root, suite), "--filesOnly", `--json=${out}`].map((a) => (a === "run" ? "list" : a)), { cwd: join(root, suite.dir), stdio: "ignore" });
   if (r.status !== 0) throw new Error(`vitest list exited ${r.status}`);
   return JSON.parse(readFileSync(out, "utf8")).map((x) => relative(root, x.file).split(sep).join("/"));
 }
 
 async function main() {
-  const mode = process.argv[2];
+  const [mode, ...rest] = process.argv.slice(2);
+  const opt = (flag) => {
+    const at = rest.indexOf(flag);
+    return at >= 0 ? rest[at + 1] : undefined;
+  };
+  const name = opt("--suite") ?? "root";
+  const shardValue = opt("--shard");
+  const shard = shardValue === undefined ? null : parseShard(shardValue);
+  const given = ["--suite", "--shard"].filter((f) => rest.includes(f)).length * 2;
+  if (rest.length !== given || (shard && mode !== "--run")) throw new Error("usage: --check | --run [--shard <i>/<n>] | --derive [--suite <name>]");
+  const suite = suiteOf(name);
   if (mode === "--derive") {
-    console.log(JSON.stringify(await derive({ files: rootSuiteFiles(REPO_ROOT) }), null, 2));
+    console.log(JSON.stringify(await derive({ files: suiteFiles(REPO_ROOT, suite) }), null, 2));
     return 0;
   }
-  const result = mode === "--check" ? runCheck() : mode === "--run" ? runSuite() : null;
+  const result = mode === "--check" ? runCheck({ suite: name }) : mode === "--run" ? runSuite({ suite: name, shard }) : null;
   if (!result) {
-    console.error(`${TAG} usage: --check | --run | --derive`);
+    console.error(`${suite.tag} usage: --check | --run [--shard <i>/<n>] | --derive [--suite <name>]`);
     return 2;
   }
   for (const line of result.lines) (result.ok ? console.log : console.error)(line);
@@ -316,7 +380,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   main().then(
     (code) => process.exit(code),
     (e) => {
-      console.error(`${TAG} ${e?.message ?? e}`);
+      console.error(`[required-only-suite] ${e?.message ?? e}`);
       process.exit(2);
     },
   );

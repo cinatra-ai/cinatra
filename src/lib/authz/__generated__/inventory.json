@@ -316,15 +316,15 @@
     },
     {
       "primitiveName": "appointment_schedule_add",
-      "file": "src/lib/appointment-schedule-add-mcp.ts",
+      "file": "extensions/cinatra-ai/google-appointment-schedules-connector/src/mcp/registry.ts",
       "road": "mcp",
-      "line": 67
+      "line": 12
     },
     {
       "primitiveName": "appointment_schedule_list",
       "file": "extensions/cinatra-ai/google-appointment-schedules-connector/src/mcp/registry.ts",
       "road": "mcp",
-      "line": 8
+      "line": 35
     },
     {
       "primitiveName": "approvals_decide",
@@ -1483,6 +1483,12 @@
       "file": "src/lib/run-folder-tools.ts",
       "road": "passthrough",
       "line": 36
+    },
+    {
+      "primitiveName": "run_refuse",
+      "file": "src/lib/extension-scoped-tools.ts",
+      "road": "passthrough",
+      "line": 82
     },
     {
       "primitiveName": "schedule_proposal_render",

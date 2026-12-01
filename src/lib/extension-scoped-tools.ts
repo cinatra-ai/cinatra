@@ -33,7 +33,7 @@ import {
 import { parseDeclaredTables } from "@cinatra-ai/sdk-extensions/manifest";
 import {
   ExtensionToolRefusal,
-  dispatchExtensionTool,
+  dispatchExtensionTool, statedStepRefusal,
   type ExtensionToolPorts,
 } from "@/lib/extension-tool-dispatch";
 import { ExtensionToolModuleRefusal } from "@/lib/extension-tool-module-loader";
@@ -47,10 +47,10 @@ import {
   resolveArtifactDependencyAdmission,
 } from "@/lib/artifacts/extension-artifact-admission";
 import {
-  ArtifactContentRefusal,
-  extensionArtifactContentRead,
+  ArtifactContentRefusal, EXTENSION_ARTIFACT_LIST_MAX_PAGES,
+  extensionArtifactContentRead, extensionArtifactContentsRead,
   extensionArtifactGet,
-  extensionArtifactsList,
+  extensionArtifactsList, extensionArtifactsWalk,
 } from "@/lib/artifacts/extension-artifact-reads";
 import { ArtifactCursorRefusal } from "@/lib/artifacts/artifact-service";
 import {
@@ -77,6 +77,9 @@ export const EXTENSION_SCOPED_TOOLS = new Set<string>([
   // step reads exactly what a module of the run's package reads: one object of
   // the run's organisation whose run is this run or an ancestor of it.
   "objects_read",
+  // A flow step's stated refusal (cinatra#5107): the run fails with the step's
+  // one sentence, answered exactly as a module's named refusal is.
+  "run_refuse",
 ]);
 
 export type ExtensionScopedToolRun = {
@@ -363,6 +366,10 @@ async function dispatchScopedTool(
       trail.branched = true;
       return { ok: true, result: await runObjectsRead(context, input) };
     }
+    if (seenTool(trail, input.tool) === "run_refuse") {
+      trail.branched = true;
+      throw runRefusal(context, input);
+    }
     trail.branched = true;
     return { ok: true, result: await runArtifactRead(context, input) };
   } catch (e) {
@@ -624,6 +631,25 @@ async function runObjectsRead(
   return { objectId: read.objectId, type: read.type, data: read.data };
 }
 
+/**
+ * THE RUN FAILS WITH THE STEP'S SENTENCE (cinatra#5107). The tool reads nothing
+ * and writes nothing: it is the refusal a module declared as `run_refuse` gives
+ * for the same sentence, thrown to the dispatch's classifier like every refusal.
+ * So the answer (403 and the sentence, or the fixed failure for a sentence
+ * outside the bounds) and the run that fails on it are those of a module's own.
+ */
+function runRefusal(
+  context: Awaited<ReturnType<typeof resolveRunExtensionContext>> & object,
+  input: { input: Record<string, unknown> },
+): Error {
+  const sentence: unknown = isPlainObject(input.input) ? input.input.sentence : undefined;
+  return statedStepRefusal(sentence, {
+    packageName: context.packageName,
+    packageVersion: context.packageVersion,
+    toolName: "run_refuse",
+  });
+}
+
 async function runArtifactRead(
   context: Awaited<ReturnType<typeof resolveRunExtensionContext>> & object,
   input: { tool: string; input: Record<string, unknown>; run: ExtensionScopedToolRun; actor?: ActorContext },
@@ -645,11 +671,30 @@ async function runArtifactRead(
   };
   const raw = input.input;
   if (input.tool === "artifacts_list") {
-    return extensionArtifactsList(ctx, {
+    const listRequest = {
       ...(Array.isArray(raw.types) ? { types: raw.types as string[] } : {}),
       ...(typeof raw.cursor === "string" ? { cursor: raw.cursor } : {}),
       ...(typeof raw.limit === "number" ? { limit: raw.limit } : {}),
-    });
+    };
+    if (raw.pages === undefined) return extensionArtifactsList(ctx, listRequest);
+    // A bounded walk (cinatra#5107). A page count this cannot read is refused,
+    // never dropped: a dropped count would answer one page as if it were all.
+    const pages = raw.pages;
+    if (
+      typeof pages !== "number" ||
+      !Number.isInteger(pages) ||
+      pages < 1 ||
+      pages > EXTENSION_ARTIFACT_LIST_MAX_PAGES
+    ) {
+      throw new ArtifactContentRefusal(
+        "invalid-request",
+        `artifacts_list: \`pages\` must be a whole number from 1 to ${EXTENSION_ARTIFACT_LIST_MAX_PAGES}`,
+      );
+    }
+    return extensionArtifactsWalk(ctx, { ...listRequest, pages });
+  }
+  if (input.tool === "artifact_content_read" && raw.references !== undefined) {
+    return extensionArtifactContentsRead(ctx, batchContentRequest(raw));
   }
   const artifactId = typeof raw.artifactId === "string" ? raw.artifactId : "";
   if (!artifactId) {
@@ -678,4 +723,69 @@ async function runArtifactRead(
     ...(typeof raw.maxBytes === "number" ? { maxBytes: raw.maxBytes } : {}),
     ...objectType,
   });
+}
+
+/**
+ * The longest `references` text a batch parses: the hundred references the batch
+ * takes, at 512 characters each. One `{ "artifactId": …, "representationRevisionId": … }`
+ * of two ids is about a hundred characters, so this is generous for any real
+ * list and still bounds what one call makes the host parse.
+ */
+const BATCH_REFERENCES_TEXT_MAX_CHARS = 100 * 512;
+
+/**
+ * The batch form of the content read (cinatra#5107), read off the request. A
+ * field this cannot read is refused, never dropped: a dropped type would read
+ * any admitted type, and a dropped reference would shrink the answer silently.
+ * The batch NAMES its type, and takes `references` in place of `artifactId`,
+ * as a list or as the JSON text of one.
+ */
+function batchContentRequest(raw: Record<string, unknown>): Parameters<
+  typeof extensionArtifactContentsRead
+>[1] {
+  const refuse = (detail: string) =>
+    new ArtifactContentRefusal("invalid-request", `artifact_content_read: ${detail}`);
+  if (raw.artifactId !== undefined) {
+    throw refuse("name either `artifactId` or `references`, not both");
+  }
+  if (typeof raw.objectType !== "string" || raw.objectType.trim() === "") {
+    throw refuse("`objectType` must name the object type every reference is read as");
+  }
+  const notAList = "`references` must be a list of `{ artifactId, representationRevisionId? }`";
+  // A flow fills placeholders only inside text values, so a list it builds at
+  // run time arrives as JSON TEXT; it is parsed strictly and then held to
+  // exactly the rules of the list form. The length is bounded before parsing.
+  let list: unknown = raw.references;
+  if (typeof list === "string") {
+    if (list.length > BATCH_REFERENCES_TEXT_MAX_CHARS) {
+      throw refuse(
+        `\`references\` as text may be at most ${BATCH_REFERENCES_TEXT_MAX_CHARS} characters, ` +
+          `got ${list.length}`,
+      );
+    }
+    try {
+      list = JSON.parse(list);
+    } catch {
+      throw refuse(notAList);
+    }
+  }
+  if (!Array.isArray(list)) throw refuse(notAList);
+  const references = list.map((entry: unknown, index: number) => {
+    if (!isPlainObject(entry) || typeof entry.artifactId !== "string" || entry.artifactId === "") {
+      throw refuse(`reference ${index} names no \`artifactId\``);
+    }
+    const revision = entry.representationRevisionId;
+    if (revision !== undefined && revision !== null && typeof revision !== "string") {
+      throw refuse(`reference ${index} has a \`representationRevisionId\` that is not text`);
+    }
+    return {
+      artifactId: entry.artifactId,
+      ...(typeof revision === "string" && revision !== "" ? { representationRevisionId: revision } : {}),
+    };
+  });
+  return {
+    references,
+    objectType: raw.objectType,
+    ...(typeof raw.maxBytes === "number" ? { maxBytes: raw.maxBytes } : {}),
+  };
 }

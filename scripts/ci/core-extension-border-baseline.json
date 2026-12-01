@@ -15,6 +15,7 @@
     "pack-step-kind-in-core",
     "pack-table-literal",
     "pack-type-id-in-core",
+    "port-shape",
     "single-package-declaration-reader",
     "skill-legacy-exception",
     "unbounded-port-member"
@@ -701,11 +702,6 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "src/lib/appointment-schedule-add.server.ts::google-appointment-schedules-connector (@cinatra-ai/google-appointment-schedules-connector)",
-      "reason": "The appointment schedule action names the schedules connector by its unscoped package name. It stood in core when this rule landed (cinatra#4531)."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "src/lib/connect-provisioning.ts::drupal-mcp-connector (@cinatra-ai/drupal-mcp-connector)",
       "reason": "Connect provisioning names the CMS MCP connectors by their unscoped package names. It stood in core when this rule landed (cinatra#4531)."
     },
@@ -898,11 +894,6 @@
       "rule": "pack-slug-in-core",
       "key": "src/lib/register-google-oauth-provider.ts::google-oauth-connector (@cinatra-ai/google-oauth-connector)",
       "reason": "The Google OAuth provider registration looks up its descriptor by the connector's unscoped package name. It stood in core when this rule landed (cinatra#4531)."
-    },
-    {
-      "rule": "pack-slug-in-core-config-json",
-      "key": "config/skill-packaging-legacy-exceptions.json::media-transcript-agent (@cinatra-ai/media-transcript-agent) at /embeddedSkills/0",
-      "reason": "The skill-packaging ratchet names the one embedded skill a non-skill pack still ships, by its package name; the same debt the skill-legacy-exception entry records, and it leaves when the skill is extracted into its own package. It stood in core when this rule landed (cinatra#4531, stage 6)."
     },
     {
       "rule": "pack-slug-in-core-root-json",
@@ -1133,11 +1124,6 @@
       "rule": "pack-type-id-in-core",
       "key": "src/lib/trigger-email-send-use-cases.ts::@cinatra-ai/email:body",
       "reason": "standing debt: the send use cases name pack-declared type ids to read the objects they assemble."
-    },
-    {
-      "rule": "skill-legacy-exception",
-      "key": "config/skill-packaging-legacy-exceptions.json::embeddedSkills :: @cinatra-ai/media-transcript-agent :: skills/transcribe-media/SKILL.md",
-      "reason": "The one embedded skill that shipped before the packaging separation rule. The list is a ratchet for that pre-existing debt and empties as the skill is extracted into its own package."
     },
     {
       "rule": "unbounded-port-member",

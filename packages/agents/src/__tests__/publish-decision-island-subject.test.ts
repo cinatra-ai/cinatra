@@ -18,7 +18,8 @@ const storeMock = vi.hoisted(() => ({ readAgentRunById: vi.fn(), readAgentTempla
 vi.mock("../store", () => storeMock);
 
 const decisions = vi.hoisted(() => ({ readLatestDecisionForRun: vi.fn() }));
-vi.mock("../publish-decision-store", () => decisions);
+// cinatra#5203: the revision read and the items answer are the store's own (real); only the decision read is a double.
+vi.mock("../publish-decision-store", async (importOriginal) => ({ ...(await importOriginal<object>()), ...decisions }));
 
 const dbState = vi.hoisted(() => ({ rows: [] as unknown[], where: [] as unknown[], throws: false }));
 vi.mock("../db", () => ({
@@ -81,7 +82,8 @@ beforeEach(async () => {
   storeMock.readAgentRunById.mockResolvedValue(RUN);
   storeMock.readAgentTemplateById.mockResolvedValue(TEMPLATE);
   decisions.readLatestDecisionForRun.mockResolvedValue(decision());
-  dbState.rows = [];
+  // cinatra#5203: the subject read asks publishRowItemsShown, which reads the revisions too; by default the run made both.
+  dbState.rows = TARGETS.map((t) => ({ id: t.representationRevisionId, artifactId: t.artifactId }));
   dbState.where = [];
   dbState.throws = false;
 });

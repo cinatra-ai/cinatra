@@ -21,7 +21,7 @@ import type { ExtensionOrigin, ConnectorDependencyMap, AgentDependencyMap } from
 import type { GatedStep } from "./trigger-infer-side-effects";
 import { derivePackageName } from "./agent-template-identity";
 import { parseAuthPolicySafe } from "./agent-run-serde";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import semver from "semver";
 import { db } from "./db";
 import { agentTemplates, agentTemplateVersions } from "./schema";
@@ -451,6 +451,84 @@ function describeMinorChange(
 // deserializeTemplate, so every existing ./store importer is unchanged.
 
 
+// cinatra#4903: the digest of a flow. Canonical, so the same flow always gives
+// the same digest: a JSON text is parsed first, object keys are sorted, array
+// order is kept, and the canonical text is hashed (sha256, hex). Reformatting
+// or reordering keys does not change it; any changed value or array order does.
+export function digestOfFlow(flow: unknown): string {
+  const canonical = (value: unknown): string => {
+    if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+    if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).filter((key) => record[key] !== undefined).sort();
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonical(record[key])}`).join(",")}}`;
+  };
+  return createHash("sha256").update(canonical(typeof flow === "string" ? JSON.parse(flow) : flow)).digest("hex");
+}
+
+// cinatra#4903: THE DIGESTED COLUMN SET. Every column a package install
+// overwrites that a person can also edit on the instance: the flow itself
+// (sourceNl, compiledPlan, the schemas, approvalPolicy, type, taskSpec, lgGraph*),
+// name and description (agent_update, a version rollback), executionProvider
+// (agent_update, the set-type action), and the compiled row columns the source
+// compile tool rewrites (hitlScreens, publishingSteps, publishRows,
+// hasArtifactBindings, artifactBindings). An edit of any of them makes the row
+// read as edited. No boot step writes any of them after the seed. Not in the
+// set, because a boot step writes them after the seed and an untouched row
+// must keep matching: lifecycleConfig (the regenerate quarantine),
+// agentDependencies and connectorDependencies (the runtime dependency
+// backfill); and packageVersion, which a reader compares itself.
+//
+// THE SET IS FIXED FROM HERE ON: changing it makes every stored digest
+// mismatch, and every row then reads as edited. A digest written in the
+// earlier form (the flow columns only) no longer matches, so a reader keeps
+// such a row as edited until a reinstall. That is the safe direction; there
+// is no fallback.
+//
+// Canonical form, so null, undefined and a missing key give the same digest:
+// a JSON text column is parsed, and an absent value, an empty object and an
+// empty list all read as null; object keys are sorted (digestOfFlow);
+// publishingSteps is a set of node ids and is sorted; every other list keeps
+// its order. The writers digest the row AS STORED after their write.
+const jsonOrNull = (text: string | null | undefined): unknown => {
+  if (text === null || text === undefined) return null;
+  const value: unknown = JSON.parse(text);
+  if (value === null) return null;
+  if (Array.isArray(value)) return value.length === 0 ? null : value;
+  if (typeof value === "object" && Object.keys(value as object).length === 0) return null;
+  return value;
+};
+
+// cinatra#4903: the digest of the digested columns an agent_templates row
+// stores (above). The seed and the package install write it to
+// `seeded_flow_digest` in the same write as these columns; an edit on the
+// instance changes a column and leaves the digest, so the two no longer match.
+export function digestOfStoredFlow(
+  row: Pick<typeof agentTemplates.$inferSelect, "sourceNl" | "compiledPlan" | "inputSchema" | "outputSchema" | "approvalPolicy" | "type" | "taskSpec" | "lgGraphCode" | "lgGraphId">
+    & Partial<Pick<typeof agentTemplates.$inferSelect, "name" | "description" | "executionProvider" | "hitlScreens" | "publishingSteps" | "publishRows" | "hasArtifactBindings" | "artifactBindings">>,
+): string {
+  const publishingSteps = jsonOrNull(row.publishingSteps);
+  return digestOfFlow({
+    sourceNl: row.sourceNl,
+    compiledPlan: JSON.parse(row.compiledPlan),
+    inputSchema: JSON.parse(row.inputSchema),
+    outputSchema: row.outputSchema === null ? null : JSON.parse(row.outputSchema),
+    approvalPolicy: JSON.parse(row.approvalPolicy),
+    type: row.type,
+    taskSpec: row.taskSpec ?? null,
+    lgGraphCode: row.lgGraphCode ?? null,
+    lgGraphId: row.lgGraphId ?? null,
+    name: row.name ?? null,
+    description: row.description ?? null,
+    executionProvider: row.executionProvider ?? null,
+    hitlScreens: jsonOrNull(row.hitlScreens),
+    publishingSteps: Array.isArray(publishingSteps) ? [...publishingSteps].map(String).sort() : publishingSteps,
+    publishRows: jsonOrNull(row.publishRows),
+    hasArtifactBindings: row.hasArtifactBindings ?? null,
+    artifactBindings: jsonOrNull(row.artifactBindings),
+  });
+}
+
 export function serializeTemplate(input: CreateAgentTemplateInput) {
   // derive packageName when callers omit it. The DB column
   // is NOT NULL, so a literal null would crash on
@@ -461,7 +539,7 @@ export function serializeTemplate(input: CreateAgentTemplateInput) {
     name: input.name,
     id: input.id,
   });
-  return {
+  const values = {
     id: input.id,
     orgId: input.orgId ?? null,
     // owner tier. NULL when caller did not specify; the
@@ -520,6 +598,10 @@ export function serializeTemplate(input: CreateAgentTemplateInput) {
     // DEFAULT_AGENT_AUTH_POLICY at read time.
     agentAuthPolicy: input.agentAuthPolicy ? JSON.stringify(input.agentAuthPolicy) : null,
   };
+  // cinatra#4903: the seed and the package install ask for the digest of the flow
+  // this very row stores (computed from these values, in this same INSERT); every
+  // other create leaves it NULL (unknown).
+  return { ...values, seededFlowDigest: input.recordSeededFlowDigest ? digestOfStoredFlow(values) : null };
 }
 
 // The error names the column only: never the stored text, nor the parser's
@@ -638,6 +720,8 @@ export function deserializeTemplate(row: typeof agentTemplates.$inferSelect): Ag
     publishingSteps: parsePublishingStepsColumn(row.publishingSteps ?? null),
     // cinatra#4150 — the publish card's rows; null (unknown) passes through.
     publishRows: parsePublishRowsColumn(row.publishRows ?? null),
+    // cinatra#4903 — the digest of the flow the seed or install wrote; null = unknown.
+    seededFlowDigest: row.seededFlowDigest ?? null,
     // JSON-as-text deserialization. Returns null when column is null.
     // fix: defensive parse — see parseAuthPolicySafe definition above.
     agentAuthPolicy: parseAuthPolicySafe(row.agentAuthPolicy ?? null),
