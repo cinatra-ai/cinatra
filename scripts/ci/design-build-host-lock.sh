@@ -72,7 +72,18 @@
 # built without the lock after the full 45 minutes were killed with exit 137
 # about five minutes later.) The script then does not run <command> and exits
 # 75 after a line that starts with "design build host lock: NOT BUILT"; the
-# job fails at this step and is run again.
+# job fails at this step and is run again. After that line it names who holds
+# the lock, so a person sees at once which process to look at (a build of a
+# job GitHub had long given up on held the lock for 3.5 hours, and nothing in
+# the log said whose it was). It reads the holder with what the machine has, in
+# this order: lslocks (the lock file's path or inode), else fuser or lsof on the
+# lock file (these list every process that has the file open, so a waiting job
+# can be among them), else it says that no tool was available. For up to three
+# pids it prints the pid, the command name (/proc/<pid>/comm), how long the
+# process has run and its working directory when readable: never a command
+# line or environment, which can hold secrets. It only reads: it never ends,
+# signals or touches the holder, never waits more than 5 s per tool, and any
+# failure of these reads is swallowed, so the line and the exit code 75 stay.
 #
 # FAIL OPEN. When the wait is not a whole number of seconds, when flock is not
 # on the runner, when no lock file can be opened (or none is shown to be the
@@ -162,12 +173,101 @@ fi
 
 note "lock file ${lock_file} (${identity}), runner ${RUNNER_NAME:-unnamed}"
 
+# Prints one line for the process <pid>: its command name, how long it has
+# run and its working directory, each only when it can be read. Never a command
+# line or environment. A failed read leaves that part out.
+describe_holder() {
+  local pid="$1" comm="" cwd="" etime="" stat_line rest start up hz fields run=""
+  { IFS= read -r comm <"/proc/${pid}/comm"; } 2>/dev/null || comm=""
+  comm="${comm//[^[:print:]]/}"
+  cwd="$(readlink "/proc/${pid}/cwd" 2>/dev/null)" || cwd=""
+  cwd="${cwd//[^[:print:]]/}"
+  etime="$(ps -o etimes= -p "$pid" 2>/dev/null | tr -d ' ')" || etime=""
+  case "$etime" in '' | *[!0-9]*) etime="" ;; esac
+  if [ -z "$etime" ] && { IFS= read -r stat_line <"/proc/${pid}/stat"; } 2>/dev/null; then
+    rest="${stat_line##*) }"
+    read -r -a fields <<<"$rest"
+    start="${fields[19]:-}"
+    { IFS=' ' read -r up _ <"/proc/uptime"; } 2>/dev/null || up=""
+    hz="$(getconf CLK_TCK 2>/dev/null)" || hz=100
+    up="${up%%.*}"
+    case "$start" in '' | *[!0-9]*) start="" ;; esac
+    case "$up" in '' | *[!0-9]*) up="" ;; esac
+    case "$hz" in '' | *[!0-9]* | 0) hz="" ;; esac
+    if [ -n "$start" ] && [ -n "$up" ] && [ -n "$hz" ]; then etime=$((up - start / hz)); fi
+  fi
+  case "$etime" in
+    '' | *[!0-9]*) ;;
+    *) run="$((etime / 3600)) h $((etime % 3600 / 60)) min (${etime} s)" ;;
+  esac
+  printf 'pid %s, command %s, running %s, working directory %s' \
+    "$pid" "${comm:-not readable}" "${run:-not readable}" "${cwd:0:200}"
+}
+
+# After the wait ran out: names the holder of $lock_file in at most four lines.
+# It runs in a subshell (the caller discards its errors and its result), so no
+# failure here changes the outcome.
+report_lock_holder() {
+  set +u
+  local tmo=() tool="" tools_found="" pid inode_col path_col inode count=0 seen=" " more=0
+  command -v timeout >/dev/null 2>&1 && tmo=(timeout 5)
+  inode="$(stat -c %i -- "$lock_file" 2>/dev/null)" || inode=""
+  if command -v lslocks >/dev/null 2>&1; then
+    tools_found=1
+    while read -r pid inode_col path_col; do
+      case "$pid" in '' | *[!0-9]*) continue ;; esac
+      # Match the lock file by its path, or by its inode when the path is not shown.
+      if [ "$path_col" = "$lock_file" ] ||
+        { [ -n "$inode" ] && [ "$inode_col" = "$inode" ] && { [ -z "$path_col" ] || [ "${path_col##*/}" = "$LOCK_NAME" ]; }; }; then
+        case "$seen" in *" $pid "*) continue ;; esac
+        seen="$seen$pid "
+        tool=lslocks
+      fi
+    done < <("${tmo[@]}" lslocks -n -r -u -o PID,INODE,PATH 2>/dev/null)
+  fi
+  if [ -z "$tool" ] && command -v fuser >/dev/null 2>&1; then
+    tools_found=1
+    for pid in $("${tmo[@]}" fuser -- "$lock_file" 2>/dev/null); do
+      case "$pid" in '' | *[!0-9]*) continue ;; esac
+      case "$seen" in *" $pid "*) continue ;; esac
+      seen="$seen$pid "
+      tool=fuser
+    done
+  fi
+  if [ -z "$tool" ] && command -v lsof >/dev/null 2>&1; then
+    tools_found=1
+    for pid in $("${tmo[@]}" lsof -t -- "$lock_file" 2>/dev/null); do
+      case "$pid" in '' | *[!0-9]*) continue ;; esac
+      case "$seen" in *" $pid "*) continue ;; esac
+      seen="$seen$pid "
+      tool=lsof
+    done
+  fi
+  if [ -z "$tools_found" ]; then
+    note "holder could not be read: none of lslocks, fuser or lsof is on this runner"
+    return 0
+  fi
+  if [ -z "$tool" ]; then
+    note "holder could not be read: lslocks, fuser and lsof showed no process for ${lock_file} (it may belong to another account)"
+    return 0
+  fi
+  for pid in $seen; do
+    if [ "$count" -ge 3 ]; then more=$((more + 1)); continue; fi
+    count=$((count + 1))
+    note "holder (read with ${tool}): $(describe_holder "$pid")"
+  done
+  if [ "$more" -gt 0 ]; then note "holder: ${more} more not listed"; fi
+  return 0
+}
+
 started=$SECONDS
 if ! flock -n 9 2>/dev/null; then
   note "held by another design build on this machine; waiting up to ${wait_seconds} s"
   if ! flock -w "$wait_seconds" 9 2>/dev/null; then
     exec 9<&-
     note "NOT BUILT: the lock was not free after $((SECONDS - started)) s (DESIGN_BUILD_LOCK_WAIT_SECONDS=${wait_seconds}); another design build on this machine holds it, so this job did not build; run the job again"
+    # Only reads; whatever fails here, the outcome stays NOT BUILT and exit 75.
+    (report_lock_holder) 2>/dev/null || true
     exit "$WAIT_RAN_OUT_EXIT"
   fi
 fi
