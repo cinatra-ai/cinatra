@@ -1253,14 +1253,90 @@ function extensionJobPayload(packageName: string, payload: unknown): Record<stri
   return data as Record<string, unknown>;
 }
 
+// cinatra#5249: a package queues jobs in its OWN namespace. It passes a LOCAL
+// name; the host queues `<package name>/<local name>`. A local name is lowercase
+// letters, digits and single hyphens (no `/`, `@`, `:`, `.`), so the full name
+// splits back unambiguously: an npm package name holds at most one `/` and only
+// after a leading `@scope`, and a local name holds none. A full name always
+// contains `/`; no core job name (`BACKGROUND_JOB_NAMES`) does, so no package job
+// can equal a core job, and two packages' full names differ in their prefix.
+const EXTENSION_JOB_LOCAL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const EXTENSION_JOB_LOCAL_NAME_MAX = 64;
+
+function extensionJobRefusal(packageName: string, message: string): Error {
+  return new Error(`[ExtensionHostContext] ${packageName}: ctx.jobs.enqueue ${message}`);
+}
+
+/**
+ * cinatra#5249: the full job name a package's `ctx.jobs.enqueue(jobName, …)`
+ * queues. A core job name is admitted only when that core job opts in with a
+ * generic `queueableByPackage` rule: the package must currently provide the
+ * capability the job calls back into, and the payload's principal fields must
+ * equal the organisation and person of the trusted actor the host resolves for
+ * the call (`resolveExtensionActorSummary`, the store `ctx.authSession` reads).
+ * Every other core job name is refused. Any other name is a local name.
+ */
+async function extensionJobFullName(
+  packageName: string,
+  jobName: unknown,
+  data: Record<string, unknown>,
+  corePackageQueueRule: (name: string) => {
+    readonly rule: {
+      readonly providerOfCapability: string;
+      readonly payloadPrincipal: { readonly orgField: string; readonly userField: string };
+    } | null | undefined;
+  } | null,
+): Promise<string> {
+  if (typeof jobName !== "string") throw extensionJobRefusal(packageName, "job name must be a string.");
+  const core = corePackageQueueRule(jobName);
+  if (core) {
+    const rule = core.rule;
+    if (!rule) {
+      throw extensionJobRefusal(packageName, `cannot queue the core job "${jobName}" — a package queues only its own jobs.`);
+    }
+    const provides = resolveCapabilityProviders(rule.providerOfCapability).some((p) => p.packageName === packageName);
+    if (!provides) {
+      throw extensionJobRefusal(
+        packageName,
+        `cannot queue the core job "${jobName}" — only a provider of the capability it calls may queue it.`,
+      );
+    }
+    const actor = await resolveExtensionActorSummary();
+    const { orgField, userField } = rule.payloadPrincipal;
+    if (
+      !actor?.organizationId ||
+      !actor.userId ||
+      data[orgField] !== actor.organizationId ||
+      data[userField] !== actor.userId
+    ) {
+      throw extensionJobRefusal(
+        packageName,
+        `cannot queue the core job "${jobName}" — its payload "${orgField}" and "${userField}" must be the ` +
+          `organisation and person of the current actor.`,
+      );
+    }
+    return jobName;
+  }
+  if (jobName.length > EXTENSION_JOB_LOCAL_NAME_MAX || !EXTENSION_JOB_LOCAL_NAME.test(jobName)) {
+    throw extensionJobRefusal(
+      packageName,
+      `job name "${jobName}" is not a local job name — use lowercase letters, digits and single hyphens ` +
+        `(at most ${EXTENSION_JOB_LOCAL_NAME_MAX}); the host adds the package's namespace.`,
+    );
+  }
+  return `${packageName}/${jobName}`;
+}
+
 function makeJobs(packageName: string): ExtensionHostContext["jobs"] {
   return {
     enqueue: async (jobName, payload, opts) => {
       const data = extensionJobPayload(packageName, payload);
       const options = extensionJobOptions(packageName, opts);
       const { enqueueBackgroundJob } = await import("@/lib/background-jobs");
+      const { corePackageQueueRule } = await import("@/lib/background-jobs-registry");
+      const fullName = await extensionJobFullName(packageName, jobName, data, corePackageQueueRule);
       const id = await enqueueBackgroundJob(
-        jobName as Parameters<typeof enqueueBackgroundJob>[0],
+        fullName as Parameters<typeof enqueueBackgroundJob>[0],
         data,
         options as Parameters<typeof enqueueBackgroundJob>[2],
       );
