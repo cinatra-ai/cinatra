@@ -354,6 +354,39 @@ export type SkillExtensionDescriptor = {
   slugs: string[];
 };
 
+/** The BUNDLED extension root: the packages shipped in the image. */
+function bundledExtensionsRoot(): string {
+  return path.join(process.cwd(), "extensions");
+}
+
+/**
+ * True when the package dir's REAL path lies under the bundled root's real
+ * path. A bundled entry that is a symlink to a folder elsewhere (the install
+ * mount, an upload) is not inside; an unreadable path is not inside.
+ */
+function isUnderBundledRoot(pkgDir: string): boolean {
+  let realRoot: string;
+  let realPkgDir: string;
+  try {
+    realRoot = realpathSync(bundledExtensionsRoot());
+    realPkgDir = realpathSync(pkgDir);
+  } catch {
+    return false;
+  }
+  const rel = path.relative(realRoot, realPkgDir);
+  return rel.length > 0 && !path.isAbsolute(rel) && rel.split(path.sep)[0] !== "..";
+}
+
+/**
+ * Where a declared-edge CONSUMER may come from. `"bundled"`: only a package
+ * whose real dir lies under the bundled root counts as a consumer; a copy of
+ * the same name in the install mount (or reached through a symlink out of the
+ * bundled root) is not counted, so it neither resolves nor makes the bundled
+ * one ambiguous. Unset: every scanned root, as before. Providers are not
+ * restricted by this option.
+ */
+export type DeclaredEdgeConsumerOptions = { consumerRoot?: "bundled" };
+
 /**
  * Resolve the extension roots to scan. Bundled extensions ship in the image at
  * `cwd/extensions` (dev + prod); dynamically-installed (marketplace/git)
@@ -364,7 +397,7 @@ export type SkillExtensionDescriptor = {
  * realpath (the install-dir default IS `cwd/extensions`).
  */
 async function resolveExtensionRoots(strict = false): Promise<string[]> {
-  const candidates: string[] = [path.join(process.cwd(), "extensions")];
+  const candidates: string[] = [bundledExtensionsRoot()];
   try {
     const { resolveAgentRuntimeMountDir } = await import("@cinatra-ai/agents/agent-runtime-mount");
     candidates.push(resolveAgentRuntimeMountDir());
@@ -1320,6 +1353,7 @@ const edgeEmpty = (reason: DeclaredSkillEdgeEmptyReason): DeclaredSkillEdgeOutco
 async function findDeclaredEdgeConsumer(
   matchConsumer: (ext: SkillExtensionDescriptor) => boolean,
   onScanFailure: "null" | "throw",
+  consumerOptions?: DeclaredEdgeConsumerOptions,
 ): Promise<
   | { ok: true; exts: SkillExtensionDescriptor[]; consumer: SkillExtensionDescriptor }
   | { ok: false; reason: DeclaredSkillEdgeEmptyReason }
@@ -1339,7 +1373,11 @@ async function findDeclaredEdgeConsumer(
     return { ok: false, reason: "extension-scan-failed" };
   }
 
-  const consumers = exts.filter(matchConsumer);
+  const consumers = exts.filter(
+    (ext) =>
+      matchConsumer(ext) &&
+      (consumerOptions?.consumerRoot !== "bundled" || isUnderBundledRoot(ext.pkgDir)),
+  );
   // A bare dir slug cannot disambiguate two vendors shipping the same slug —
   // the same fail-closed rule the bridge's own mount probe applies.
   if (consumers.length !== 1) return { ok: false, reason: "consumer-not-found-or-ambiguous" };
@@ -1553,14 +1591,23 @@ export type DeclaredSkillEdgesOutcome =
  * filesystem-SCAN failure throws, exactly as
  * {@link resolveDeclaredSkillEdgeForPackage} does: an unanswerable question is
  * not an empty answer.
+ *
+ * `options.consumerRoot: "bundled"` restricts the CONSUMER to a package under
+ * the bundled root (see {@link DeclaredEdgeConsumerOptions}); a consumer found
+ * only elsewhere gives `consumer-not-found-or-ambiguous`.
  */
 export async function resolveDeclaredSkillEdgesForPackage(
   consumerPackageName: string,
+  options?: DeclaredEdgeConsumerOptions,
 ): Promise<DeclaredSkillEdgesOutcome> {
   if (typeof consumerPackageName !== "string" || consumerPackageName.length === 0) {
     return { ok: false, reason: "consumer-name-missing" };
   }
-  const found = await findDeclaredEdgeConsumer((e) => e.pkgName === consumerPackageName, "throw");
+  const found = await findDeclaredEdgeConsumer(
+    (e) => e.pkgName === consumerPackageName,
+    "throw",
+    options,
+  );
   if (!found.ok) {
     return {
       ok: false,
