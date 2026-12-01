@@ -151,7 +151,9 @@ describe("getCinatraAssistantRuntimeConfig — only a package core requires may 
 });
 
 describe("getCinatraAssistantRuntimeConfig — skills from the assistant package's declared dependencies (cinatra#1927 step 3b), the package being one core requires", () => {
-  it("asks the resolver for the assistant package by the existing constant", async () => {
+  it("asks the resolver for the assistant package by the existing constant, the consumer from the bundled root only (step 3c)", async () => {
+    // An install-mount or uploaded copy of the same name must not set the list
+    // or make the bundled one ambiguous; the resolver applies the restriction.
     mocks.resolveDeclaredSkillEdgesForPackage.mockResolvedValue({
       ok: false,
       reason: "consumer-not-found-or-ambiguous",
@@ -160,6 +162,7 @@ describe("getCinatraAssistantRuntimeConfig — skills from the assistant package
     expect(mocks.resolveDeclaredSkillEdgesForPackage).toHaveBeenCalledTimes(1);
     expect(mocks.resolveDeclaredSkillEdgesForPackage).toHaveBeenCalledWith(
       BUILTIN_ASSISTANT_ALIAS.packageName,
+      { consumerRoot: "bundled" },
     );
   });
 

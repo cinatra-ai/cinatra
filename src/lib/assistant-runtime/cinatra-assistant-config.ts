@@ -74,7 +74,11 @@ type DeclaredSkillSlugs = { ok: true; slugs: string[] } | { ok: false; log: stri
  */
 async function readDeclaredAssistantSkillSlugs(): Promise<DeclaredSkillSlugs> {
   const { resolveDeclaredSkillEdgesForPackage } = await import("@cinatra-ai/skills");
-  const outcome = await resolveDeclaredSkillEdgesForPackage(BUILTIN_ASSISTANT_ALIAS.packageName);
+  // Only the copy in the bundled root may set the list: a package of the same
+  // name in the install mount (an upload) is not read and does not count.
+  const outcome = await resolveDeclaredSkillEdgesForPackage(BUILTIN_ASSISTANT_ALIAS.packageName, {
+    consumerRoot: "bundled",
+  });
   if (!outcome.ok) {
     // The resolver joins "not found" and "ambiguous" in one token; both keep
     // the in-code bundle, and the not-found case must stay silent.
