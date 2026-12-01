@@ -247,3 +247,71 @@ describe("POST /api/agents/passthrough — a released publishing artifact_materi
     expect(seen()).toEqual({ read: null, bound: null });
   });
 });
+
+describe("POST /api/agents/passthrough — the list form of artifact_materialize (cinatra#5276)", () => {
+  const listBody = (items: unknown[]) =>
+    materializeBody({
+      title: undefined,
+      content: JSON.stringify(items),
+      memberContentField: "text",
+      memberTitleField: "heading",
+    });
+  const ITEMS = [
+    { text: "# One", heading: "First" },
+    { text: "# Two", heading: "Second" },
+    { text: "# Three", heading: "Third" },
+  ];
+
+  it("files each member through the single filing, in order, and answers the targets for the review", async () => {
+    let n = 0;
+    materializeToolArtifactMock.mockImplementation(async () => {
+      n += 1;
+      return { ok: true, artifactId: `art-${n}`, representationRevisionId: `rep-${n}`, deduped: false };
+    });
+    const res = await POST(post(listBody(ITEMS)));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(JSON.parse(body.reviewTargets)).toEqual([
+      { artifactId: "art-1", representationRevisionId: "rep-1" },
+      { artifactId: "art-2", representationRevisionId: "rep-2" },
+      { artifactId: "art-3", representationRevisionId: "rep-3" },
+    ]);
+    expect(body.artifacts).toHaveLength(3);
+    expect(materializeToolArtifactMock.mock.calls.map((c) => c[0])).toEqual(
+      ITEMS.map((item, index) => ({
+        runId: "run-1",
+        orgId: "org-a",
+        templateId: "tpl-1",
+        packageVersion: "1.2.3",
+        createdBy: "user-1",
+        nodeId: "persist_draft",
+        ledgerOutputId: `persist_draft[${index}]`,
+        extension: EXT,
+        objectTypeId: undefined,
+        title: item.heading,
+        mime: "text/markdown",
+        content: item.text,
+      })),
+    );
+  });
+
+  it("answers a refused member with its index and NO targets, so no review opens", async () => {
+    materializeToolArtifactMock
+      .mockResolvedValueOnce({ ok: true, artifactId: "art-1", representationRevisionId: "rep-1", deduped: false })
+      .mockResolvedValueOnce({ ok: false, error: "the type refuses it" });
+    const res = await POST(post(listBody(ITEMS)));
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body).toMatchObject({ reason: "member_refused", memberIndex: 1 });
+    expect(body).not.toHaveProperty("reviewTargets");
+    expect(body.error).toContain("member 1 of the list was not filed");
+    expect(materializeToolArtifactMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses an empty list before any filing", async () => {
+    const res = await POST(post(listBody([])));
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toContain("empty list");
+    expect(materializeToolArtifactMock).not.toHaveBeenCalled();
+  });
+});
