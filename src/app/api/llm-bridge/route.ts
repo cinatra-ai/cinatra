@@ -217,14 +217,14 @@ const RequestSchema = z.object({
   // @cinatra-ai/agents/llm-provider-policy (single source of truth). When
   // undefined, dispatch remains backward-compatible.
   cinatra_llm: OasCinatraLlmSchema,
-  // Optional media payload for the Gemini media-input branch. `kind` uses
+  // Optional media payload for the media-input branch. `kind` uses
   // z.preprocess to normalize "" and null to undefined because the OAS
   // ApiNode renders `kind: '{{ kind }}'`, which evaluates to '' when the
   // caller omits the field; the enum would otherwise 400 reject. Activated
   // by the media branch in POST() only when:
   //   dispatch.kind === "dispatch" &&
-  //   dispatch.effectiveProvider === "gemini" &&
-  //   body.cinatra_llm?.capabilityRequired === "media_input"
+  //   body.cinatra_llm?.capabilityRequired === "media_input" &&
+  //   the provider in play declares media_input
   // Otherwise the field is silently ignored for backward compatibility.
   media: z
     .object({
@@ -268,7 +268,7 @@ const RequestSchema = z.object({
 // ---------------------------------------------------------------------------
 // resolveBridgeSkillContent
 //
-// Reads SKILL.md content as a plain string for the Gemini media branch's
+// Reads SKILL.md content as a plain string for the media branch's
 // `system` prompt. Mirrors the path-traversal guard logic used by the legacy
 // text-dispatch branch (allowed-skill-roots containment, realpathSync against
 // symlinks, *.md/SKILL.md suffix gate). Returns "" on any failure so the
@@ -276,7 +276,7 @@ const RequestSchema = z.object({
 //
 // Important: this helper does NOT replace the legacy `extraTools` SKILL
 // shell-tool injection — the text-dispatch path continues to use that.
-// This helper exists so the media branch (which goes direct to the Gemini
+// This helper exists so the media branch (which goes direct to the provider
 // adapter, NOT through runResolvedSkillAwareDeterministicLlmTask) can still
 // inject SKILL.md instructions via `system`.
 // ---------------------------------------------------------------------------
@@ -1031,7 +1031,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   // #1193 RUN-IDENTITY GATE — runs BEFORE dispatch resolution, the media branch,
   // skill loading and any provider call.
   //
-  // Placement is load-bearing. The Gemini media-input branch below RETURNS a
+  // Placement is load-bearing. The media-input branch below RETURNS a
   // response of its own, so an identity check placed after it would never run for
   // those requests: a caller could claim `agent_run_id` with no credential, have
   // the provider actually execute, and receive 200 with the claim silently
@@ -1289,19 +1289,22 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   }
 
   // ---------------------------------------------------------------------------
-  // Media-input dispatch (Gemini-only, skill-aware,
-  // telemetry-emitting). Activates ONLY when all four gates are true:
+  // Media-input dispatch (skill-aware, telemetry-emitting). Activates ONLY
+  // when all four gates are true:
   //   - dispatch.kind === "dispatch"  (caller declared cinatra_llm)
-  //   - dispatch.effectiveProvider === "gemini"
   //   - body.cinatra_llm?.capabilityRequired === "media_input"
+  //   - the provider in play DECLARES media_input (cinatra#5113: the gate
+  //     asks what the provider can do, never which provider it is; under the
+  //     build-known catalog only one provider declares it, so this is
+  //     behaviour-identical to the former provider-id check)
   //   - body.media !== undefined
   // When any gate fails, body.media is silently ignored — the legacy text
   // dispatch handles the request via body.user.
   // ---------------------------------------------------------------------------
   const wantsMediaInput =
     dispatch.kind === "dispatch" &&
-    dispatch.effectiveProvider === "gemini" &&
     body.cinatra_llm?.capabilityRequired === "media_input" &&
+    canProviderSatisfyCapability(dispatch.effectiveProvider, "media_input") &&
     body.media !== undefined;
 
   if (wantsMediaInput && dispatch.kind === "dispatch" && body.media) {
@@ -1321,7 +1324,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       throw err;
     }
     try {
-    // SKILL.md content reaches Gemini via `system`. SKILL goes first
+    // SKILL.md content reaches the provider via `system`. SKILL goes first
     // (it carries the agent's instructions); any caller-supplied body.system
     // is appended for supplementary context.
     const skillContent = await resolveBridgeSkillContent(body);
@@ -1332,16 +1335,16 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     const dispatchPreferredModel = dispatch.preferredModel;
     const dispatchRequestedProvider = dispatch.requestedProvider;
     // What the metering seam cannot infer for this branch: which agent is
-    // spending, and that the dispatcher asked for gemini and got it.
+    // spending, and which provider the dispatcher resolved.
     const mediaUsageAttribution = {
       agentLabel: body.agent_id ?? "media-transcript-agent",
       skillLabel: null,
       // Passed through UNCHANGED. A caller that set `capabilityRequired`
       // without `preferredProvider` expressed no preference, and defaulting the
-      // column to "gemini" would record one — inflating the requested-vs-
+      // column to the effective provider would record one — inflating the requested-vs-
       // effective honor rate the column exists to measure.
       requestedProvider: dispatchRequestedProvider,
-      effectiveProvider: "gemini",
+      effectiveProvider: dispatch.effectiveProvider,
     } as const;
 
     // Host-allowlist only: do not trust `kind === "youtube"` by itself.
@@ -1351,15 +1354,15 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     const isYouTube = isYouTubeUrlStrict(body.media.url);
 
     if (isYouTube) {
-      // YouTube branch — Gemini handles native ingestion of YouTube URLs
-      // via the text adapter.generate path.
-      const adapter = await resolveProviderAdapter("gemini");
+      // YouTube branch — the URL goes to the media provider's text
+      // adapter.generate path, which ingests YouTube URLs natively.
+      const adapter = await resolveProviderAdapter(dispatch.effectiveProvider);
       if (!adapter) {
         return NextResponse.json(
           {
             error: "preferred_provider_unavailable",
             code: "PREFERRED-PROVIDER-UNAVAILABLE",
-            requestedProvider: "gemini",
+            requestedProvider: dispatch.effectiveProvider,
           },
           { status: 503 },
         );
@@ -1472,13 +1475,13 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     }
 
     // Upload → generate → emit telemetry → best-effort delete.
-    const adapter = await resolveProviderAdapter("gemini");
+    const adapter = await resolveProviderAdapter(dispatch.effectiveProvider);
     if (!adapter || !adapter.uploadFile || !adapter.generateFromMediaFile) {
       return NextResponse.json(
         {
           error: "preferred_provider_unavailable",
           code: "PREFERRED-PROVIDER-UNAVAILABLE",
-          requestedProvider: "gemini",
+          requestedProvider: dispatch.effectiveProvider,
         },
         { status: 503 },
       );
@@ -1494,8 +1497,8 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     });
 
     try {
-      // uploadResult.id is the Gemini File resource path "files/abc";
-      // the Gemini SDK accepts this resource-path form as a fileUri.
+      // fileRef.id is the provider's own file reference from uploadFile;
+      // the same adapter's generateFromMediaFile accepts it as mediaFileUri.
       const fileRead = await readRunPolicyBeforeProvider(runFromToken, verifiedExecutedSource);
       if (fileRead.refused) return fileRead.refused;
       const result = await withUsageAttribution(mediaUsageAttribution, () =>

@@ -80,6 +80,11 @@ export const EXTENSION_SCOPED_TOOLS = new Set<string>([
   // A flow step's stated refusal (cinatra#5107): the run fails with the step's
   // one sentence, answered exactly as a module's named refusal is.
   "run_refuse",
+  // WHICH ITEMS OF THE RUN'S RELEASED DECISION WERE USED (cinatra#4860): for a
+  // publishing step of this run, named by the flow, each item its card drew and
+  // whether an outward call used it. A read of the run's own record; it writes
+  // and consumes nothing.
+  "run_decision_items_used",
 ]);
 
 export type ExtensionScopedToolRun = {
@@ -377,6 +382,10 @@ async function dispatchScopedTool(
       trail.codePackage = context.packageName;
       throw runRefusal(context, input);
     }
+    if (seenTool(trail, input.tool) === "run_decision_items_used") {
+      trail.branched = true;
+      return { ok: true, result: await runDecisionItemsUsed(input) };
+    }
     trail.branched = true;
     return { ok: true, result: await runArtifactRead(context, input) };
   } catch (e) {
@@ -655,6 +664,34 @@ function runRefusal(
     packageVersion: context.packageVersion,
     toolName: "run_refuse",
   });
+}
+
+/**
+ * WHICH ITEMS OF THE RUN'S RELEASED DECISION WERE USED (cinatra#4860), for a flow
+ * step after a publishing step. The run and its organisation are the bound run's
+ * (the route bound `agent_run_id` to the executing run); the only request field
+ * is `stepId`, the publishing step's node id, which the flow's author writes as
+ * a fixed argument. The decision is the newest released one of that step in the
+ * run's current attempt, found by the store, never named by the caller. The
+ * answer carries the ids the run's own card drew and booleans, nothing else.
+ * A step with no released decision in this run is refused in one sentence.
+ */
+async function runDecisionItemsUsed(input: { input: Record<string, unknown>; run: ExtensionScopedToolRun }): Promise<unknown> {
+  const raw = isPlainObject(input.input) ? input.input : {};
+  const { readRunDecisionItemsUsed, RunStepToolPolicyRefusal } = await import("@cinatra-ai/agents/store");
+  try {
+    return await readRunDecisionItemsUsed({ orgId: input.run.orgId, runId: input.run.id, stepId: raw.stepId });
+  } catch (e) {
+    if (e instanceof RunStepToolPolicyRefusal && e.code === "run_decision_step_invalid") {
+      throw new ExtensionToolRefusal("run_decision_items_used: `stepId` must name a publishing step of this flow");
+    }
+    if (e instanceof RunStepToolPolicyRefusal && e.code === "run_decision_not_released") {
+      throw new ExtensionToolRefusal(
+        "run_decision_items_used: this run has no released decision of that step in its current attempt",
+      );
+    }
+    throw e;
+  }
 }
 
 async function runArtifactRead(

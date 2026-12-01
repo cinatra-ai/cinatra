@@ -650,6 +650,9 @@ export const PASSTHROUGH_TOOL_CLASSIFICATIONS: Record<string, PassthroughToolCla
   objects_read:            { resourceType: "object",    action: "read",    status: "passthrough_route" },
   objects_save: viaHostHandler("objects_save"),
   objects_update: viaHostHandler("objects_update"),
+  // Which items of the bound run's released decision were used (extension-scoped-tools.ts):
+  // a read of the run's own decision and consumption rows; it writes nothing.
+  run_decision_items_used: { resourceType: "agent_run", action: "read",    status: "passthrough_route" },
   run_folder_list:         { resourceType: "agent_run", action: "read",    status: "passthrough_route" },
   run_folder_read:         { resourceType: "agent_run", action: "read",    status: "passthrough_route" },
   run_folder_write:        { resourceType: "agent_run", action: "update",  status: "passthrough_route" },
