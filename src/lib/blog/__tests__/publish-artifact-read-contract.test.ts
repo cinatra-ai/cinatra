@@ -3,15 +3,13 @@
  * artifact-ref IDs only, and that the publish payload equals the artifact's
  * representation bytes.
  *
- * Three legs:
+ * Two legs:
  *   1. WordPress publish path - `publishBlogPostDraftToWordPress` receives
  *      body bytes resolved from `readBlogPostBodyArtifactBytes`. The test
  *      mocks the reader + WP API and asserts the payload propagation.
  *   2. LinkedIn publish path - `publishSocialMediaPostThroughSystem`
  *      receives LinkedIn copy bytes resolved from the post-body reader. Same
  *      shape assertion.
- *   3. `updateLinkedInDraftSchema` - accepts refs, rejects the
- *      `content: string` shape. Pure zod parse test.
  *
  * The full live e2e with the real artifact-store backend and real WP /
  * LinkedIn connector is environment-gated.
@@ -22,63 +20,40 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 
-import {
-  updateLinkedInDraftSchema,
-  startWordPressDraftSchema,
-  startLinkedInDraftSchema,
-} from "../mcp/schemas";
+describe("the publish-side schemas of the removed blog tools are gone (cinatra#4862)", () => {
+  // The schemas of the seventeen removed tools: their publish, generate,
+  // cancel, media and personal-skill inputs. The schema module keeps only what
+  // the five remaining tools read.
+  const REMOVED_SCHEMAS = [
+    "postIdSchema",
+    "startDraftGenerationSchema",
+    "startWordPressDraftSchema",
+    "deleteWordPressDraftSchema",
+    "refreshWordPressDraftSchema",
+    "startLinkedInDraftSchema",
+    "updateLinkedInDraftSchema",
+    "publishLinkedInDraftSchema",
+    "saveImageToMediaSchema",
+  ];
 
-describe("publish-side primitive schemas accept refs + operational metadata only", () => {
-  it("updateLinkedInDraftSchema requires contentArtifactId + contentRepresentationRevisionId (refs)", () => {
-    const parsed = updateLinkedInDraftSchema.parse({
-      projectId: "proj-1",
-      postId: "post-1",
-      linkedinDraftId: "lkd-1",
-      contentArtifactId: "art-1",
-      contentRepresentationRevisionId: "rev-1",
-    });
-    expect(parsed.contentArtifactId).toBe("art-1");
-    expect(parsed.contentRepresentationRevisionId).toBe("rev-1");
+  it.each(REMOVED_SCHEMAS)("the schema module no longer exports %s", async (name) => {
+    const schemas = (await import("../mcp/schemas")) as Record<string, unknown>;
+    expect(schemas[name]).toBeUndefined();
   });
 
-  it("updateLinkedInDraftSchema REJECTS the `content: string` shape", () => {
-    const result = updateLinkedInDraftSchema.safeParse({
-      projectId: "proj-1",
-      postId: "post-1",
-      linkedinDraftId: "lkd-1",
-      content: "Operator-edited LinkedIn copy.",
-    });
-    expect(result.success).toBe(false);
-  });
-
-  it("startWordPressDraftSchema takes operational metadata only (no body inputs)", () => {
-    const parsed = startWordPressDraftSchema.parse({
-      projectId: "proj-1",
-      postId: "post-1",
-      wordpressInstanceId: "wp-1",
-    });
-    expect(parsed).toEqual({
-      projectId: "proj-1",
-      postId: "post-1",
-      wordpressInstanceId: "wp-1",
-    });
-    // Confirm extra body fields are not part of the schema shape.
-    expect(Object.keys(parsed)).not.toContain("content");
-    expect(Object.keys(parsed)).not.toContain("postArtifactId");
-  });
-
-  it("startLinkedInDraftSchema takes operational metadata only (no body inputs)", () => {
-    const parsed = startLinkedInDraftSchema.parse({
-      projectId: "proj-1",
-      postId: "post-1",
-      linkedinAccountId: "li-1",
-      linkedinAccountName: "Acme",
-      destinationType: "organization",
-      destinationId: "org-1",
-      destinationName: "Acme Co",
-      blogPostUrl: "https://example.com/p1",
-    });
-    expect(Object.keys(parsed)).not.toContain("content");
+  it("the schema module still exports the inputs of the five remaining tools", async () => {
+    const schemas = (await import("../mcp/schemas")) as Record<string, unknown>;
+    for (const name of [
+      "listProjectsSchema",
+      "projectIdSchema",
+      "createProjectSchema",
+      "updateDraftContentSchema",
+      "updateDraftRefsSchema",
+      "blogPostUpdateToolSchema",
+      "convertWordPressContentSchema",
+    ]) {
+      expect(schemas[name], name).toBeDefined();
+    }
   });
 });
 

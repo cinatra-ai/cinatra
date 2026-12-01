@@ -1,0 +1,94 @@
+/**
+ * cinatra#4862: core offers only the five blog tools that a core caller still
+ * names. The seventeen tools no caller used (the publish, generate, cancel,
+ * media, personal-skill and transcript tools) are not registered.
+ *
+ * The names are read from the real registry: `registerBlogContentPrimitives`
+ * registers on a recording server, and the primitive handler map is read as
+ * well. Only the modules behind the use cases are replaced by doubles.
+ */
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("server-only", () => ({}));
+vi.mock("../application/use-cases", () => ({
+  createBlogContentUseCases: () => ({}),
+}));
+vi.mock("@/lib/blog-system-provider", () => ({
+  resolveBlogSystem: () => undefined,
+}));
+vi.mock("@cinatra-ai/mcp-server", () => ({
+  mcpRequestContextStorage: { getStore: () => undefined },
+}));
+
+import { registerBlogContentPrimitives } from "../mcp/registry";
+import { createBlogContentPrimitiveHandlers } from "../mcp/handlers";
+import { createDeterministicBlogContentClient } from "../mcp/client/deterministic-client";
+
+const KEPT = [
+  "blog_post_update",
+  "blog_project_create",
+  "blog_project_get",
+  "blog_project_list",
+  "blog_wordpress_content_convert",
+];
+
+const REMOVED = [
+  "blog_media_image_save",
+  "blog_media_list",
+  "blog_personal_skill_create",
+  "blog_post_generate_cancel",
+  "blog_post_generate_start",
+  "blog_post_ideas_generate_cancel",
+  "blog_post_ideas_generate_start",
+  "blog_post_publish_linkedin_cancel",
+  "blog_post_publish_linkedin_publish",
+  "blog_post_publish_linkedin_publish_cancel",
+  "blog_post_publish_linkedin_start",
+  "blog_post_publish_linkedin_update",
+  "blog_post_publish_wordpress_cancel",
+  "blog_post_publish_wordpress_delete",
+  "blog_post_publish_wordpress_start",
+  "blog_post_publish_wordpress_status",
+  "blog_transcripts_list",
+];
+
+function registeredToolNames(): string[] {
+  const names: string[] = [];
+  registerBlogContentPrimitives({
+    registerTool: (name: string) => {
+      names.push(name);
+    },
+  } as unknown as Parameters<typeof registerBlogContentPrimitives>[0]);
+  return names;
+}
+
+describe("core's blog tool registry", () => {
+  it("offers exactly the five tools a core caller still names", () => {
+    expect(registeredToolNames().sort()).toEqual(KEPT);
+  });
+
+  it("does not offer any of the seventeen unused tools", () => {
+    const offered = new Set(registeredToolNames());
+    for (const name of REMOVED) {
+      expect(offered.has(name), name).toBe(false);
+    }
+    expect(REMOVED).toHaveLength(17);
+  });
+
+  it("holds no handler for an unused tool in the primitive handler map", () => {
+    const handlerNames = Object.keys(createBlogContentPrimitiveHandlers());
+    for (const name of REMOVED) {
+      expect(handlerNames, name).not.toContain(name);
+    }
+  });
+
+  it("the deterministic client keeps only the calls of the five tools", () => {
+    const client = createDeterministicBlogContentClient({
+      actor: { actorType: "human", source: "ui" },
+      transport: { invoke: async () => ({ ok: true, output: {} }) } as never,
+    });
+    expect(Object.keys(client).sort()).toEqual(["post", "project", "wordpress"]);
+    expect(Object.keys(client.wordpress)).toEqual(["convertContent"]);
+    expect(Object.keys(client.post)).toEqual(["update"]);
+  });
+});
