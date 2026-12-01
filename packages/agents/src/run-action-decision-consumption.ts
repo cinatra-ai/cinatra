@@ -54,7 +54,7 @@
 // `enforceMcpBoundary` still refuses every outward call on a run frame. The
 // guarded invocation that calls it before the effect is a later part.
 // ---------------------------------------------------------------------------
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 
@@ -73,7 +73,8 @@ import {
 } from "./schema";
 import { CURRENT_ATTEMPT, decodeStoredPublishDecision, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
 import { findPublishingAncestor } from "./validate-oas-runtime-invariants";
-import { PUBLISH_LIST_ROW_ITEMS_MAX, drawnPublishText, isDrawnPublishRecord, publishRowKind,
+import { db } from "./db";
+import { PUBLISH_LIST_ROW_ITEMS_MAX, drawnPublishText, isDrawnPublishRecord, publishDecisionCardRows, publishRowKind,
   type PublishListRowDeclaration, type PublishRowDeclaration } from "./publish-decision-card";
 import { normalizeReviewTargets } from "@/lib/artifacts/artifact-review-target";
 
@@ -570,4 +571,89 @@ async function assertBoundItemDrawn(tx: RunActionPolicyTx, input: { orgId: strin
   const shown = await publishRowItemsShown({ run: { id: runId, orgId }, decision, declared: rows,
     input: located.input, executor: tx });
   if (!shown.shown) refuse("action_bound_item_not_drawn");
+}
+
+// ---------------------------------------------------------------------------
+// WHICH ITEMS OF A RELEASED DECISION WERE USED (cinatra#4860). A read for a flow step after a publishing step: for the
+// newest RELEASED decision of that publishing step in the run's current attempt, each item its card drew and whether a
+// per-item consumption used it, and whether the whole decision was used. It reads the decision and the consumption
+// rows and writes nothing. The host finds the decision from the run and the step id, never from a decision id the
+// caller names, and only in the run the caller is bound to.
+// ---------------------------------------------------------------------------
+
+/** One drawn item of the decision and whether it was used. `usedAt` only when used. */
+export type RunDecisionItemUse = {
+  readonly artifactId: string;
+  readonly representationRevisionId: string;
+  readonly used: boolean;
+  readonly usedAt?: string;
+};
+
+export type RunDecisionItemsUsed = {
+  /** The whole decision was used once (by a call that was not filled per item). */
+  readonly decisionUsedWhole: boolean;
+  /** The items the card drew in its artifacts rows, in drawn order, each once. */
+  readonly items: readonly RunDecisionItemUse[];
+};
+
+type ItemsUsedReader = Pick<typeof db, "select">;
+
+/**
+ * The items of the newest released decision of `stepId` in the run's current attempt (reads only). Throws a
+ * `RunStepToolPolicyRefusal`:
+ *   - `run_decision_step_invalid`: the step id is not a name;
+ *   - `run_decision_not_released`: the run's current attempt has no released decision of that step in the run's
+ *     organization (a step that is not a publishing step has none).
+ * The items are those of every artifacts row the card draws whose items are shown (`publishRowItemsShown`, the card's
+ * and the release's one answer), over the decision's kept rows, at most the card's item cap per row.
+ */
+export async function readRunDecisionItemsUsed(input: { orgId: string; runId: string; stepId: unknown },
+  executor: ItemsUsedReader = db): Promise<RunDecisionItemsUsed> {
+  const { orgId, runId, stepId } = input;
+  if (!fieldValid(orgId) || !fieldValid(runId)) return refuse("run_decision_not_released");
+  if (!fieldValid(stepId)) return refuse("run_decision_step_invalid");
+  const d = agentRunPublishDecisions;
+  const [stored] = await executor.select().from(d)
+    .where(and(eq(d.runId, runId), eq(d.nodeId, stepId), eq(d.status, "released"), CURRENT_ATTEMPT))
+    .orderBy(desc(d.createdAt), desc(d.id))
+    .limit(1);
+  if (!stored) return refuse("run_decision_not_released");
+  const decision = decodeStoredPublishDecision(stored);
+  if (decision.runId !== runId || decision.status !== "released" ||
+      (decision.orgId !== null && decision.orgId !== orgId)) {
+    return refuse("run_decision_not_released");
+  }
+  const declared = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
+  const surfaced = decision.surfacedValues && typeof decision.surfacedValues === "object" ? decision.surfacedValues : {};
+  const drawn: string[] = [];
+  publishDecisionCardRows(declared, surfaced, (row) => { drawn.push(row.input); return null; });
+  const items: Array<{ artifactId: string; representationRevisionId: string; key: string }> = [];
+  const seen = new Set<string>();
+  for (const rowInput of drawn) {
+    const shown = await publishRowItemsShown({ run: { id: runId, orgId }, decision, declared, input: rowInput,
+      executor: executor as Parameters<typeof publishRowItemsShown>[0]["executor"] });
+    if (!shown.shown) continue;
+    for (const target of shown.targets.slice(0, PUBLISH_LIST_ROW_ITEMS_MAX)) {
+      const key = publishDecisionItemConsumptionKey(decision.id, target);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({ artifactId: target.artifactId, representationRevisionId: target.representationRevisionId, key });
+    }
+  }
+  const wholeKey = `${PUBLISH_DECISION_CONSUMPTION_PREFIX}${decision.id}`;
+  const c = artifactReviewActionConsumptions;
+  const used = await executor.select({ gateId: c.gateId, consumedAt: c.consumedAt }).from(c)
+    .where(and(eq(c.runId, runId), eq(c.orgId, orgId), inArray(c.gateId, [wholeKey, ...items.map((i) => i.key)])));
+  const usedAt = new Map<string, Date>();
+  for (const row of used) {
+    if (typeof row.gateId === "string" && row.consumedAt instanceof Date) usedAt.set(row.gateId, row.consumedAt);
+  }
+  return Object.freeze({
+    decisionUsedWhole: usedAt.has(wholeKey),
+    items: Object.freeze(items.map(({ artifactId, representationRevisionId, key }) => {
+      const at = usedAt.get(key);
+      return Object.freeze(at ? { artifactId, representationRevisionId, used: true, usedAt: at.toISOString() }
+        : { artifactId, representationRevisionId, used: false });
+    })),
+  });
 }
