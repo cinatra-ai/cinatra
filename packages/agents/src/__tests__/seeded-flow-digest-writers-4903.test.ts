@@ -1,4 +1,3 @@
-// red-first-expect: is not a function
 /**
  * cinatra#4903 step 1 — the bundled seed (create branch) and the package
  * install (create and update branches) store, on the agent_templates row, the
@@ -283,6 +282,16 @@ describe("cinatra#4903 — the writers store the digest of the flow they store",
     expect(update.values).not.toHaveProperty("seededFlowDigest");
     expect(Object.keys(digestWrite.values)).toEqual(["seededFlowDigest"]);
     expect(digestWrite.values.seededFlowDigest).toBe(row.seededFlowDigest);
+  });
+
+  it("the seed's digest covers the name, description and executionProvider it stores", async () => {
+    await ensureBundledAgentTemplateRecord({ packageName: PKG, packageVersion: "1.0.0", seedDir });
+    const row = findByPackage(PKG)!;
+    await storedDigestMatches(row);
+    const { digestOfStoredFlow } = await import("../store-template-versions");
+    for (const edit of [{ name: "Renamed" }, { description: "Described." }, { executionProvider: "anthropic" }]) {
+      expect(digestOfStoredFlow({ ...row, ...edit } as never)).not.toBe(row.seededFlowDigest);
+    }
   });
 
   it("an existing row seeded before the migration reads NULL, and the boot still skips it unchanged", async () => {
