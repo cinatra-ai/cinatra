@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, it, expect, expectTypeOf } from "vitest";
 
 import type {
@@ -10,6 +12,7 @@ import type {
   CrmConnector,
   SocialMediaConnector,
   HostInstanceConnectionGateService,
+  HostGoogleOAuthService,
   LlmProviderAdapterSurface,
 } from "../index";
 
@@ -91,5 +94,28 @@ describe("CapabilityContractMap (typed capability-id -> contract surface)", () =
     // The module exports only types; importing them has no runtime footprint.
     const marker: KnownCapabilityId = "email-send";
     expect(marker).toBe("email-send");
+  });
+});
+
+// cinatra#5169: the options of the host's Google request name `signal`, so a
+// caller that limits its own work in time can cancel the call.
+describe("HostGoogleOAuthService.apiFetch options name the abort signal", () => {
+  type ApiFetchOptions = NonNullable<Parameters<HostGoogleOAuthService["apiFetch"]>[1]>;
+
+  it("source: the options type of apiFetch declares `signal?: AbortSignal`", () => {
+    const source = readFileSync(
+      resolve(__dirname, "../host-connector-services-contract.ts"),
+      "utf8",
+    );
+    const block = source.slice(source.indexOf("export type HostGoogleOAuthService"));
+    const apiFetch = block.slice(block.indexOf("apiFetch<"), block.indexOf("refreshAccessTokenIfNeeded"));
+    expect(apiFetch).toMatch(/signal\?: AbortSignal/);
+  });
+
+  it("type: `signal` is an optional AbortSignal and the other option keys stay open", () => {
+    expectTypeOf<ApiFetchOptions["signal"]>().toEqualTypeOf<AbortSignal | undefined>();
+    expectTypeOf<{ userId: string; signal: AbortSignal }>().toMatchTypeOf<ApiFetchOptions>();
+    expectTypeOf<{ userId: string }>().toMatchTypeOf<ApiFetchOptions>();
+    expectTypeOf<Record<string, unknown>>().toMatchTypeOf<ApiFetchOptions>();
   });
 });

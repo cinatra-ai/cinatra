@@ -1034,7 +1034,10 @@ export type HostGoogleOAuthService = {
   }>;
   apiFetch<T = unknown>(
     input: { url: string; method?: string; body?: unknown },
-    options?: Record<string, unknown>,
+    /** `signal`, when given, rides on the Google request: a caller that limits
+     * its own work in time can cancel it. An already aborted signal starts
+     * neither the token refresh nor the request (cinatra#5169). */
+    options?: Record<string, unknown> & { signal?: AbortSignal },
   ): Promise<T>;
   refreshAccessTokenIfNeeded(opts?: unknown): Promise<unknown>;
 };

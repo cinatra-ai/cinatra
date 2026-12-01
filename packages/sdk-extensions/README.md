@@ -21,7 +21,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.7.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.7.1`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -78,6 +78,10 @@ The ABI is semantic-versioned independently of the npm package version (see
   vendor-named members they replace stay in the union as deprecated legacy
   names; the host reads them as their transport name. They are removed with
   the next MAJOR (cinatra#5111, cinatra#5128).
+- **`2.7.1`** — PATCH, a typing clarification with no surface change: the
+  `options` of `HostGoogleOAuthService.apiFetch` now name `signal` (an
+  `AbortSignal`). The host already passed it to the Google request; a caller
+  that limits its own work in time can cancel the call (cinatra#5169).
 
 ### ABI-evolution policy
 
