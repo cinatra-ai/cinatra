@@ -2516,9 +2516,6 @@ importers:
 
   packages/llm:
     dependencies:
-      '@anthropic-ai/sdk':
-        specifier: ^0.120.0
-        version: 0.120.0(zod@4.4.3)
       '@cinatra-ai/mcp-server':
         specifier: workspace:*
         version: link:../mcp-server
@@ -2531,12 +2528,6 @@ importers:
       '@cinatra-ai/skills':
         specifier: workspace:*
         version: link:../skills
-      '@google/genai':
-        specifier: ^2.8.0
-        version: 2.8.0(@modelcontextprotocol/sdk@1.29.0(@cfworker/json-schema@4.1.1)(zod@4.4.3))
-      openai:
-        specifier: ^6.43.0
-        version: 6.43.0(ws@8.21.0)(zod@4.4.3)
     devDependencies:
       vitest:
         specifier: ^4.1.10

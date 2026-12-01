@@ -1680,8 +1680,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       // S2's singular-native-shell rule, cinatra#1707). So no `type:"shell"` can
       // reach such a model, and gating here only produced a SILENT
       // no-delivery — the agent ran without its SKILL.md while reporting
-      // success. The capability leaf (@cinatra-ai/llm/openai-model-capabilities)
-      // stays the single source of truth for the ADAPTER's choice.
+      // success.
       {
         // Bridge-side preflight: register the auto-discovered SKILL.md into
         // the catalog so its on-disk copy lives under the default

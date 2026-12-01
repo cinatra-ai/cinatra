@@ -2,21 +2,6 @@
   "note": "The vendor SDKs on main when the check landed (cinatra#5059), each with its manifest and the issue that removes it. This list only shrinks: a new entry fails against the base branch. When the dependency goes, its entry goes. fixed-outside-host-in-call: the core network calls with a fixed outside URL on main when the host rule landed, one entry per file and name (the const that holds the URL, else the enclosing function), each with the issue that removes it. The same rules apply. fixed-outside-host-in-call-stage: the stage of the host rule the check reads; a base with a lower stage is the change that introduces the stage, and its host entries are not compared on that run.",
   "dependencies": [
     {
-      "name": "@anthropic-ai/sdk",
-      "manifest": "packages/llm/package.json",
-      "issue": "cinatra#4525"
-    },
-    {
-      "name": "@google/genai",
-      "manifest": "packages/llm/package.json",
-      "issue": "cinatra#4525"
-    },
-    {
-      "name": "openai",
-      "manifest": "packages/llm/package.json",
-      "issue": "cinatra#4525"
-    },
-    {
       "name": "@nangohq/node",
       "manifest": "package.json",
       "issue": "cinatra#5067"
@@ -42,7 +27,7 @@
     {
       "file": "packages/llm/src/tools/anthropic-custom-skills-client.ts",
       "name": "ANTHROPIC_API_BASE",
-      "issue": "cinatra#4525"
+      "issue": "cinatra#5117"
     },
     {
       "file": "packages/metric-cost-api/src/litellm-sync.ts",
