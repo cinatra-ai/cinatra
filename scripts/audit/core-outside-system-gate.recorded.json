@@ -48,11 +48,6 @@
       "file": "packages/metric-cost-api/src/litellm-sync.ts",
       "name": "LITELLM_PRICES_URL",
       "issue": "cinatra#5066"
-    },
-    {
-      "file": "src/app/configuration/network/actions.ts",
-      "name": "REMOTE_REGISTRY_URL",
-      "issue": "cinatra#5105"
     }
   ]
 }
