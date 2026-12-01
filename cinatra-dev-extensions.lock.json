@@ -30,7 +30,7 @@
     {
       "packageName": "@cinatra-ai/blog-draft-writer-agent",
       "repo": "cinatra-ai/blog-draft-writer-agent",
-      "resolvedSha": "83966ad0f20ceb179323640b37d701fab60530dc"
+      "resolvedSha": "54b1252c96445f2fecb0e79ace48db54d640b94f"
     },
     {
       "packageName": "@cinatra-ai/blog-idea-artifact",
@@ -60,7 +60,7 @@
     {
       "packageName": "@cinatra-ai/blog-image-generator-agent",
       "repo": "cinatra-ai/blog-image-generator-agent",
-      "resolvedSha": "d4d7e8df7bed42263c2959b113673ca4c7eaf92f"
+      "resolvedSha": "5e5f058cc962eb2d8e4ddd81776dd82ad8a7f370"
     },
     {
       "packageName": "@cinatra-ai/blog-image-matcher-skill",
@@ -105,7 +105,7 @@
     {
       "packageName": "@cinatra-ai/blog-wordpress-publish-agent",
       "repo": "cinatra-ai/blog-wordpress-publish-agent",
-      "resolvedSha": "298a227437bb0953f10b2cc3567421f3dee029cc"
+      "resolvedSha": "6446152763c26d8adc5f491752965961e8a0861f"
     },
     {
       "packageName": "@cinatra-ai/blog-writing-skill",
@@ -165,12 +165,12 @@
     {
       "packageName": "@cinatra-ai/crm-connector",
       "repo": "cinatra-ai/crm-connector",
-      "resolvedSha": "1b442aff50a4f166506e49875e9b22bf03365c12"
+      "resolvedSha": "477add7c3b119f8a015bc659f3af9084e76a233d"
     },
     {
       "packageName": "@cinatra-ai/drupal-agent",
       "repo": "cinatra-ai/drupal-agent",
-      "resolvedSha": "a070884f194b13e840b098efc8117cab4d0d7894"
+      "resolvedSha": "158d9a11419aa2c8448620f2865aa4a7d7233387"
     },
     {
       "packageName": "@cinatra-ai/drupal-artifacts",

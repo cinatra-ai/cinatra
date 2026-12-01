@@ -85,8 +85,8 @@ const sourceRoot: NonNullable<ExtensionToolOriginDeps["resolveDevelopmentRoot"]>
 };
 
 const CASES = [
-  { child: "@cinatra-ai/blog-draft-writer-agent", step: "blog-draft-writer-agent__read_brand_voice", range: "^0.2.2", version: "0.2.2" },
-  { child: "@cinatra-ai/blog-image-generator-agent", step: "blog-image-generator-agent__read_brand_voice", range: "^0.1.4", version: "0.1.4" },
+  { child: "@cinatra-ai/blog-draft-writer-agent", step: "blog-draft-writer-agent__read_brand_voice", range: "^0.2.2", version: "0.2.3" },
+  { child: "@cinatra-ai/blog-image-generator-agent", step: "blog-image-generator-agent__read_brand_voice", range: "^0.1.4", version: "0.1.5" },
 ] as const;
 
 describe.skipIf(!HAS_TREE && !REQUIRE_EXTENSIONS)(
