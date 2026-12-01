@@ -39,8 +39,12 @@ import type { ExtensionHostContext } from "./host-context";
  *   (cinatra#2771).
  * 2.6.0: added optional `capabilities.resolveChosenProvider` — the provider
  *   id the host chooses for a capability (the configured one, else the only
- *   registered one), or `none` / `ambiguous` (cinatra#5120). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.6.0" as const;
+ *   registered one), or `none` / `ambiguous` (cinatra#5120).
+ * 2.7.0: added transport-named `SkillDeliveryMode` members — `hosted_shell`,
+ *   `system_prompt_inline`, `provider_container`. The vendor-named members
+ *   stay as deprecated legacy names until the next major (cinatra#5111,
+ *   cinatra#5128). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.7.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.
