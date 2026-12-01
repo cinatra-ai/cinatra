@@ -10,9 +10,9 @@ import * as schemas from "./schemas";
 
 const useCases = createBlogContentUseCases();
 
-// Retired blog primitives stay registered (their names are referenced by the
+// A retired blog primitive stays registered (its name is referenced by the
 // generated authz inventory, the deterministic client, and the run label map)
-// but MUST NOT throw when an agent invokes them. Return a typed, structured
+// but MUST NOT throw when an agent invokes it. Return a typed, structured
 // not_supported result that names the replacement flow instead — matching the
 // acceptance contract "no agent-facing MCP tool throws instead of returning a
 // typed unsupported result". Short-circuit BEFORE the retired use-case so the
@@ -60,29 +60,6 @@ export function createBlogContentPrimitiveHandlers() {
         "Use the blog pipeline agent's idea_flow to create a project and generate ideas.",
       ),
 
-    // RETIRED (replaced by the blog pipeline agent's idea_flow).
-    "blog_post_ideas_generate_start": async (_request: PrimitiveInvocationRequest<unknown>) =>
-      retiredToolResult(
-        "blog_post_ideas_generate_start",
-        "Use the blog pipeline agent's idea_flow to generate blog post ideas.",
-      ),
-
-    "blog_post_ideas_generate_cancel": async (request: PrimitiveInvocationRequest<unknown>) => {
-      const { projectId } = schemas.projectIdSchema.parse(request.input);
-      return useCases.stopIdeaGeneration(projectId);
-    },
-
-    "blog_post_generate_start": async (request: PrimitiveInvocationRequest<unknown>) => {
-      const input = schemas.startDraftGenerationSchema.parse(request.input);
-      await useCases.startDraftGeneration(input);
-      return useCases.getProject(input.projectId);
-    },
-
-    "blog_post_generate_cancel": async (request: PrimitiveInvocationRequest<unknown>) => {
-      const { projectId } = schemas.projectIdSchema.parse(request.input);
-      return useCases.stopDraftGeneration(projectId);
-    },
-
     "blog_post_update": async (request: PrimitiveInvocationRequest<unknown>) => {
       // Two mutually-exclusive shapes: raw-content (re-materializes) vs refs-only
       // (swaps the post object's artifact refs, no re-materialization). The advertised
@@ -109,75 +86,6 @@ export function createBlogContentPrimitiveHandlers() {
       const input = schemas.updateDraftContentSchema.parse(request.input);
       await useCases.updateDraftContent(input);
       return { ok: true };
-    },
-
-    "blog_post_publish_wordpress_start": async (request: PrimitiveInvocationRequest<unknown>) => {
-      const input = schemas.startWordPressDraftSchema.parse(request.input);
-      return useCases.startWordPressDraftCreation(input);
-    },
-
-    "blog_post_publish_wordpress_cancel": async (request: PrimitiveInvocationRequest<unknown>) => {
-      const { projectId } = schemas.projectIdSchema.parse(request.input);
-      return useCases.stopWordPressDraftCreation(projectId);
-    },
-
-    "blog_post_publish_wordpress_delete": async (request: PrimitiveInvocationRequest<unknown>) => {
-      const input = schemas.deleteWordPressDraftSchema.parse(request.input);
-      await useCases.deleteWordPressDraft(input);
-      return { ok: true };
-    },
-
-    "blog_post_publish_wordpress_status": async (request: PrimitiveInvocationRequest<unknown>) => {
-      const input = schemas.refreshWordPressDraftSchema.parse(request.input);
-      await useCases.refreshWordPressDraftStatus(input);
-      return { ok: true };
-    },
-
-    "blog_post_publish_linkedin_start": async (request: PrimitiveInvocationRequest<unknown>) => {
-      const input = schemas.startLinkedInDraftSchema.parse(request.input);
-      return useCases.startLinkedInDraftCreation(input);
-    },
-
-    "blog_post_publish_linkedin_cancel": async (request: PrimitiveInvocationRequest<unknown>) => {
-      const { projectId } = schemas.projectIdSchema.parse(request.input);
-      return useCases.stopLinkedInDraftCreation(projectId);
-    },
-
-    "blog_post_publish_linkedin_update": async (request: PrimitiveInvocationRequest<unknown>) => {
-      const input = schemas.updateLinkedInDraftSchema.parse(request.input);
-      await useCases.updateLinkedInDraft(input);
-      return { ok: true } as const;
-    },
-
-    "blog_post_publish_linkedin_publish": async (request: PrimitiveInvocationRequest<unknown>) => {
-      const input = schemas.publishLinkedInDraftSchema.parse(request.input);
-      return useCases.publishLinkedInDraft(input);
-    },
-
-    "blog_post_publish_linkedin_publish_cancel": async (request: PrimitiveInvocationRequest<unknown>) => {
-      const { projectId } = schemas.projectIdSchema.parse(request.input);
-      return useCases.stopLinkedInDraftPublish(projectId);
-    },
-
-    // RETIRED (blog_media_* is delete-as-superseded; images live as canonical
-    // blog image artifacts). Returns a typed not_supported result, not a throw.
-    "blog_media_image_save": async (_request: PrimitiveInvocationRequest<unknown>) =>
-      retiredToolResult(
-        "blog_media_image_save",
-        "Blog images are canonical blog image artifacts; reach them through /artifacts.",
-      ),
-
-    "blog_media_list": async (_request: PrimitiveInvocationRequest<unknown>) => {
-      return useCases.listSavedMedia();
-    },
-
-    "blog_personal_skill_create": async (request: PrimitiveInvocationRequest<unknown>) => {
-      const input = schemas.postIdSchema.parse(request.input);
-      return useCases.createPersonalSkill(input);
-    },
-
-    "blog_transcripts_list": async (_request: PrimitiveInvocationRequest<unknown>) => {
-      return useCases.listAvailableTranscripts();
     },
 
     "blog_wordpress_content_convert": async (request: PrimitiveInvocationRequest<unknown>) => {
