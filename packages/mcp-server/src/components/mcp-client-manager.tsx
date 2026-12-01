@@ -445,14 +445,6 @@ export function McpClientsDashboard(props: {
     setFormState((current) => ({ ...current, [key]: value }));
   }
 
-  function prefillForClaude() {
-    setFormState((current) => ({
-      ...current,
-      client_name: current.client_name || "Claude",
-      redirect_uris: current.redirect_uris || "https://claude.ai/api/mcp/auth_callback",
-    }));
-  }
-
   function submitCreate() {
     startTransition(() => {
       setErrorMessage(null);
@@ -489,24 +481,13 @@ export function McpClientsDashboard(props: {
           <p className="section-kicker">OAuth Clients</p>
           <h2 className="mt-4 text-3xl font-semibold tracking-tight text-foreground">MCP applications</h2>
           <p className="mt-2 text-sm leading-6 text-muted-foreground">
-            Create clients for MCP-compatible applications (such as Claude) that users authorize to access their account.
+            Create clients for MCP-compatible applications that users authorize to access their account.
           </p>
         </div>
 
         <div className="mt-6 grid gap-4 lg:grid-cols-2">
           <Label className="grid gap-2 text-sm text-foreground">
-            <div className="flex items-center justify-between">
-              <span className="font-medium">Client name</span>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={prefillForClaude}
-                className="text-xs font-medium text-muted-foreground"
-              >
-                Pre-fill for Claude
-              </Button>
-            </div>
+            <span className="font-medium">Client name</span>
             <Input
               value={formState.client_name}
               onChange={(event) => { updateField("client_name", event.target.value); }}
