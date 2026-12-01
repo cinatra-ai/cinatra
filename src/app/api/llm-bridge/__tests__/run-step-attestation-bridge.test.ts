@@ -37,7 +37,11 @@
  */
 import { afterAll, describe, it, expect, vi, beforeEach, afterEach, beforeAll } from "vitest";
 import { createHmac } from "node:crypto";
-import { recordGeneratedLlmProviderDeclarations } from "../../../../../packages/agents/src/__tests__/helpers/activated-llm-provider-declarations";
+import {
+  madeUpLlmProviderDeclaration,
+  recordGeneratedLlmProviderDeclarations,
+  recordLlmProviderDeclarations,
+} from "../../../../../packages/agents/src/__tests__/helpers/activated-llm-provider-declarations";
 
 type LlmProviderId = "openai" | "anthropic" | "gemini";
 
@@ -231,9 +235,25 @@ vi.mock("@cinatra-ai/agents", async () => {
 // (the host records them when a provider connector registers its adapter).
 // Record the generated map's declarations, as for an installation where every
 // provider connector is active.
+// cinatra#5113: the media roads are entered only for a provider whose activated
+// declaration declares media_input. The gemini connector is optional, so in the
+// required-only universe the generated map has no gemini entry. Gemini is
+// recorded from a made-up declaration (media_input: true) in place of the
+// generated one, so exactly one gemini declaration exists in every universe
+// and the media describe below reaches the media roads it pins.
 let clearLlmProviderDeclarations: () => void = () => {};
 beforeAll(async () => {
-  clearLlmProviderDeclarations = await recordGeneratedLlmProviderDeclarations();
+  const clearGenerated = await recordGeneratedLlmProviderDeclarations((provider) => provider !== "gemini");
+  const clearMadeUp = recordLlmProviderDeclarations([
+    {
+      packageName: "@example-org/made-up-gemini-llm-connector",
+      declaration: madeUpLlmProviderDeclaration("gemini", { media_input: true }),
+    },
+  ]);
+  clearLlmProviderDeclarations = () => {
+    clearMadeUp();
+    clearGenerated();
+  };
 });
 afterAll(() => clearLlmProviderDeclarations());
 
