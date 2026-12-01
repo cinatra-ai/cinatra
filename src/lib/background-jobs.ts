@@ -20,6 +20,7 @@ import {
   dispatchRegisteredJob,
   UnclassifiedBackgroundJobError,
   type JobAuthorityMetadata,
+  type JobHandler,
 } from "@/lib/background-jobs-registry";
 // Job-lifecycle notification splices for the BullMQ worker.on hooks. Extracted
 // to the leaf module `background-jobs-notify.ts` (cinatra#2039 S1 ratchet slice)
@@ -336,6 +337,18 @@ export const __dispatchBackgroundJobForTests = dispatchBackgroundJobImpl;
  * `globalThis.__cinatraJobSystemRuntime` slot directly.
  */
 export const __dispatchBackgroundJobForS2Tests = dispatchBackgroundJob;
+
+/**
+ * cinatra#5249 — the extension jobs port's view of a core job name: null when
+ * the name is not a core job; otherwise the job's package-queue rule (null when
+ * the job does not opt in, i.e. no package may queue it).
+ */
+export function corePackageQueueRule(
+  name: string,
+): { readonly rule: NonNullable<JobHandler["queueableByPackage"]> | null } | null {
+  if (!Object.prototype.hasOwnProperty.call(BACKGROUND_JOB_REGISTRY, name)) return null;
+  return { rule: BACKGROUND_JOB_REGISTRY[name as BackgroundJobName].queueableByPackage ?? null };
+}
 
 export function isBackgroundJobExecutionContext() {
   return (globalThis.__cinatraBackgroundJobExecutionDepth ?? 0) > 0;

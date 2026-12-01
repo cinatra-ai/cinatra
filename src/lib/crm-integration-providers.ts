@@ -31,6 +31,10 @@ import {
 import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import { chooseCapabilityProvider } from "@/lib/pm-work-store-selection";
 
+/** The pointer-writer capability id, for the repair job's package-queue rule
+ *  (cinatra#5249) — re-exposed here so the job registry adds no import edge. */
+export const CRM_POINTER_WRITER_CAPABILITY_ID: string = CRM_POINTER_WRITER_CAPABILITY;
+
 // Structural guards: a capability impl is `unknown` by contract.
 function isCrmSyncBootstrap(impl: unknown): impl is CrmSyncBootstrapProvider {
   if (typeof impl !== "object" || impl === null) return false;

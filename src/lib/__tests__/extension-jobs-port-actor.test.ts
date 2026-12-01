@@ -66,6 +66,9 @@ vi.mock("@cinatra-ai/notifications/server", async (importOriginal) => {
 vi.mock("@/lib/notifications-host", () => ({}));
 
 import { createExtensionHostContext } from "@/lib/extension-host-context";
+import { __resetCapabilityRegistry, registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
+import { BACKGROUND_JOB_REGISTRY } from "@/lib/background-jobs-registry";
+import { BACKGROUND_JOB_NAMES } from "@/lib/background-jobs-names";
 
 const PKG = "@made-up-vendor/made-up-jobs-extension";
 const JOB = "made-up-job";
@@ -139,7 +142,6 @@ describe("extension jobs port — the package never supplies the actor (cinatra#
     const backoff = { type: "exponential", delay: 30_000 };
     await jobs().enqueue(JOB, { a: 1 }, { delay: 5_000, attempts: 5, backoff, priority: 3 });
     const add = lastAdd();
-    expect(add?.name).toBe(JOB);
     expect(add?.opts).toEqual({ delay: 5_000, attempts: 5, backoff, priority: 3 });
   });
 
@@ -273,5 +275,125 @@ describe("extension jobs port — the payload is plain data read once (cinatra#5
     await jobs().enqueue(JOB, payload, { attempts: 5, backoff: { type: "exponential", delay: 30_000 } });
     expect(wire()).toEqual(payload);
     expect(lastAdd()?.opts).toEqual({ attempts: 5, backoff: { type: "exponential", delay: 30_000 } });
+  });
+});
+
+describe("extension jobs port — a package queues only its own job names (cinatra#5249)", () => {
+  const OPTED_IN = "made-up-core-job";
+  const MADE_UP_CAPABILITY = "made-up-capability";
+  const registry = BACKGROUND_JOB_REGISTRY as unknown as Record<string, unknown>;
+
+  beforeEach(() => {
+    __resetCapabilityRegistry();
+    registry[OPTED_IN] = {
+      ...BACKGROUND_JOB_REGISTRY[BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR],
+      queueableByPackage: {
+        providerOfCapability: MADE_UP_CAPABILITY,
+        payloadPrincipal: { orgField: "orgId", userField: "userId" },
+      },
+    };
+    return () => {
+      delete registry[OPTED_IN];
+      __resetCapabilityRegistry();
+    };
+  });
+
+  function provide(packageName: string) {
+    registerCapabilityProvider(MADE_UP_CAPABILITY, { packageName, impl: {} } as never);
+  }
+
+  it("queues a local name under the package's full name", async () => {
+    await jobs().enqueue(JOB, { a: 1 });
+    expect(lastAdd()?.name).toBe(`${PKG}/${JOB}`);
+  });
+
+  it("refuses core job names that do not opt in, and queues nothing", async () => {
+    alsCurrent = hostActor;
+    for (const name of [
+      BACKGROUND_JOB_NAMES.AUDIT_RETENTION_ENFORCE,
+      BACKGROUND_JOB_NAMES.LEASE_EXPIRY_FINALIZE,
+      BACKGROUND_JOB_NAMES.AGENT_BUILDER_EXECUTION,
+      BACKGROUND_JOB_NAMES.AGENT_RUN_TRIGGER_RELEASE,
+      BACKGROUND_JOB_NAMES.BLOG_POST_WORDPRESS_DRAFT_CREATION,
+      BACKGROUND_JOB_NAMES.WEBHOOK_OUTBOUND_DELIVERY,
+    ]) {
+      await expect(jobs().enqueue(name, { runId: "r-1" })).rejects.toThrow(
+        new RegExp(`cannot queue the core job "${name}"`),
+      );
+    }
+    expect(queueAddMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses another package's namespace and crafted local names, and queues nothing", async () => {
+    for (const name of [
+      "@other-vendor/other-extension/made-up-job",
+      `${PKG}/made-up-job`,
+      "other-extension/made-up-job",
+      "made-up:job",
+      "Made-Up-Job",
+      "made..job",
+      "made--job",
+      "-made-up-job",
+      "made_up_job",
+      "__proto__",
+      "",
+      "a".repeat(65),
+    ]) {
+      await expect(jobs().enqueue(name, {})).rejects.toThrow(/is not a local job name/);
+    }
+    expect(queueAddMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses a job name that is not a string", async () => {
+    await expect(jobs().enqueue(42 as unknown as string, {})).rejects.toThrow(/job name must be a string/);
+    expect(queueAddMock).not.toHaveBeenCalled();
+  });
+
+  it("queues an opted-in core job for its capability provider when the payload ids are the actor's", async () => {
+    // red-first-pin: queues an opted-in core job for its capability provider when the payload ids are the actor's
+    alsCurrent = hostActor;
+    provide(PKG);
+    await jobs().enqueue(OPTED_IN, { orgId: "org-host", userId: "u-host-frame", type: "account" });
+    expect(lastAdd()?.name).toBe(OPTED_IN);
+    expect(wire()).toEqual({ orgId: "org-host", userId: "u-host-frame", type: "account", __actorContext: hostActor });
+  });
+
+  it("refuses an opted-in core job for a package that does not provide its capability", async () => {
+    alsCurrent = hostActor;
+    provide("@made-up-vendor/another-extension");
+    await expect(
+      jobs().enqueue(OPTED_IN, { orgId: "org-host", userId: "u-host-frame" }),
+    ).rejects.toThrow(/only a provider of the capability it calls may queue it/);
+    expect(queueAddMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses an opted-in core job whose payload ids are not the actor's, or with no actor", async () => {
+    provide(PKG);
+    alsCurrent = hostActor;
+    for (const payload of [
+      { orgId: "org-other", userId: "u-host-frame" },
+      { orgId: "org-host", userId: "u-other" },
+      { orgId: "org-host", userId: null },
+      { userId: "u-host-frame" },
+    ]) {
+      await expect(jobs().enqueue(OPTED_IN, payload)).rejects.toThrow(/must be the organisation and person/);
+    }
+    alsCurrent = undefined;
+    await expect(jobs().enqueue(OPTED_IN, { orgId: null, userId: null })).rejects.toThrow(
+      /must be the organisation and person/,
+    );
+    expect(queueAddMock).not.toHaveBeenCalled();
+  });
+
+  it("the pointer-repair job opts in through its capability; the maintenance and run jobs do not", () => {
+    const handlers = BACKGROUND_JOB_REGISTRY as unknown as Record<string, { queueableByPackage?: unknown }>;
+    expect(handlers[BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR]?.queueableByPackage).toEqual({
+      providerOfCapability: "crm-pointer-writer",
+      payloadPrincipal: { orgField: "orgId", userField: "userId" },
+    });
+    const optedIn = Object.entries(handlers)
+      .filter(([name, h]) => name !== OPTED_IN && h.queueableByPackage !== undefined)
+      .map(([name]) => name);
+    expect(optedIn).toEqual([BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR]);
   });
 });
