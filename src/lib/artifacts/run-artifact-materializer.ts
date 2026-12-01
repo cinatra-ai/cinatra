@@ -1656,6 +1656,9 @@ export async function materializeToolArtifact(input: {
   createdBy: string | null;
   /** The calling ApiNode's id — the ledger output identity. */
   nodeId: string;
+  /** cinatra#5276: the ledger output identity of one member of a list-form
+   *  call (`${nodeId}[${index}]`); absent, the identity is `nodeId`. */
+  ledgerOutputId?: string;
   /** cinatra#3035: the runtime's signed step of the call, when it verified. The
    *  write reads reviewed only when it is the named node: a request's own
    *  node_id is never the review authority. */
@@ -1702,7 +1705,7 @@ export async function materializeToolArtifact(input: {
       runId: input.runId,
       orgId: input.orgId,
       createdBy: input.createdBy,
-      outputId: input.nodeId,
+      outputId: input.ledgerOutputId ?? input.nodeId,
       nodeId: input.nodeId,
       path: "materialize_tool",
       // cinatra#4264: the filing step, recorded only when it is this node.
