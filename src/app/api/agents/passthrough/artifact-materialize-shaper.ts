@@ -1,6 +1,7 @@
 // Generic server-side seam shaper for the deterministic `artifact_materialize`
-// passthrough tool (cinatra#925). Pure module (zero project deps) so it is
-// unit-testable in isolation — same posture as ./test-delivery-seam.
+// passthrough tool (cinatra#925). Pure module (its one import is the pure
+// list-form grammar) so it is unit-testable in isolation — same posture as
+// ./test-delivery-seam.
 //
 // Unlike the per-agent `_shape` opt-ins, the contract is GENERIC: the ApiNode
 // wires flow variables straight to {extension, content, declaredMime, title,
@@ -8,6 +9,17 @@
 // the "seam" JSON-string cases without per-agent code). The shaper
 // normalizes/parses; it NEVER invents values — title and MIME come from the
 // node's declared inputs, never from prompt text.
+//
+// THE LIST FORM (cinatra#5276): a call that names `memberContentField` and
+// `memberTitleField` carries a list in `content`; it is shaped into `members`
+// (one content and one title per member, in order). Which form a call is in,
+// and what the list form may carry, is read by `readArtifactMaterializeForm`,
+// the same function the compiler calls.
+
+import {
+  MAX_MATERIALIZE_LIST_MEMBERS,
+  readArtifactMaterializeForm,
+} from "@cinatra-ai/agents/artifact-materialize-list-form";
 
 export type ShapedArtifactMaterializeInput = {
   /** Artifact-extension package name — runtime-validated ∈ the run's produces. */
@@ -35,6 +47,9 @@ export type ShapedArtifactMaterializeInput = {
    *  `@scope/pkg:local-id` the tool materializes into (else the run
    *  materializer's single-artifact-safe-type fallback / fail-closed). */
   objectTypeId?: string;
+  /** THE LIST FORM (cinatra#5276): present only on a list-form call, which
+   *  then carries an empty top-level `content` and `title`. */
+  members?: Array<{ content: string; title: string }>;
 };
 
 /** `@scope/package:local-id` — mirrors the binding grammar regex. */
@@ -59,6 +74,68 @@ function requireNonEmptyString(
   return value.trim();
 }
 
+function shapeObjectTypeId(raw: Record<string, unknown>): { objectTypeId?: string } {
+  const objectTypeIdRaw = raw.objectTypeId;
+  if (objectTypeIdRaw === undefined) return {};
+  if (typeof objectTypeIdRaw !== "string" || !OBJECT_TYPE_ID_RE.test(objectTypeIdRaw)) {
+    throw new Error(
+      `artifact_materialize input.objectTypeId, when present, must be a namespaced object type id (@scope/package:local-id) (got ${JSON.stringify(objectTypeIdRaw)})`,
+    );
+  }
+  return { objectTypeId: objectTypeIdRaw };
+}
+
+/**
+ * The members of a list-form call: `content` is a JSON array (or an array) of
+ * objects, 1 to MAX_MATERIALIZE_LIST_MEMBERS long; each member's content field
+ * is a string and its title field a non-empty string, as the single form's
+ * `content` and `title` are. Every refusal names the member index.
+ */
+function shapeListMembers(
+  contentRaw: unknown,
+  contentField: string,
+  titleField: string,
+): Array<{ content: string; title: string }> {
+  let list: unknown = contentRaw;
+  if (typeof contentRaw === "string") {
+    try {
+      list = JSON.parse(contentRaw);
+    } catch {
+      throw new Error("artifact_materialize input.content of a list-form call is not parseable JSON");
+    }
+  }
+  if (!Array.isArray(list)) {
+    throw new Error(
+      `artifact_materialize input.content of a list-form call must be a list (got ${list === null ? "null" : typeof list})`,
+    );
+  }
+  if (list.length === 0) {
+    throw new Error(
+      "artifact_materialize input.content of a list-form call is an empty list; nothing was filed",
+    );
+  }
+  if (list.length > MAX_MATERIALIZE_LIST_MEMBERS) {
+    throw new Error(
+      `artifact_materialize input.content of a list-form call has ${list.length} members, ` +
+        `over the ${MAX_MATERIALIZE_LIST_MEMBERS}-member cap; nothing was filed`,
+    );
+  }
+  return list.map((member, index) => {
+    if (typeof member !== "object" || member === null || Array.isArray(member)) {
+      throw new Error(`artifact_materialize list member ${index} must be an object`);
+    }
+    const content = (member as Record<string, unknown>)[contentField];
+    const title = (member as Record<string, unknown>)[titleField];
+    if (typeof content !== "string") {
+      throw new Error(`artifact_materialize list member ${index}: field "${contentField}" must be a string`);
+    }
+    if (typeof title !== "string" || title.trim().length === 0) {
+      throw new Error(`artifact_materialize list member ${index}: field "${titleField}" must be a non-empty string`);
+    }
+    return { content, title: title.trim() };
+  });
+}
+
 /**
  * Shape a raw passthrough `input` payload into the materializer call.
  * Throws `Error` on any missing/invalid field — the route surfaces the
@@ -77,6 +154,24 @@ export function shapeArtifactMaterializeInput(
   const extension = requireNonEmptyString(raw, "extension");
   const declaredMime = requireNonEmptyString(raw, "declaredMime");
   const nodeId = requireNonEmptyString(raw, "node_id");
+
+  const form = readArtifactMaterializeForm(raw);
+  if (form.form === "list") {
+    if (form.errors.length > 0) {
+      throw new Error(
+        form.errors.map((e) => `artifact_materialize input.${e.field} ${e.message}`).join("; "),
+      );
+    }
+    return {
+      extension,
+      content: "",
+      declaredMime,
+      title: "",
+      nodeId,
+      ...shapeObjectTypeId(raw),
+      members: shapeListMembers(raw.content, form.memberContentField, form.memberTitleField),
+    };
+  }
 
   // ---- the same-artifact revision (cinatra#3030, item 0.30) --------------
   const hasArtifactId = raw.artifactId !== undefined && raw.artifactId !== null;
@@ -98,16 +193,7 @@ export function shapeArtifactMaterializeInput(
   const title =
     artifactId === undefined ? requireNonEmptyString(raw, "title") : titleIfPresent(raw);
 
-  let objectTypeId: string | undefined;
-  const objectTypeIdRaw = raw.objectTypeId;
-  if (objectTypeIdRaw !== undefined) {
-    if (typeof objectTypeIdRaw !== "string" || !OBJECT_TYPE_ID_RE.test(objectTypeIdRaw)) {
-      throw new Error(
-        `artifact_materialize input.objectTypeId, when present, must be a namespaced object type id (@scope/package:local-id) (got ${JSON.stringify(objectTypeIdRaw)})`,
-      );
-    }
-    objectTypeId = objectTypeIdRaw;
-  }
+  const { objectTypeId } = shapeObjectTypeId(raw);
 
   const contentRaw = raw.content;
   if (typeof contentRaw !== "string") {

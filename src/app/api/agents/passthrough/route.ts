@@ -636,12 +636,30 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       );
       const shaped = input as unknown as ShapedArtifactMaterializeInput;
 
-      // THE SAME-ARTIFACT REVISION (cinatra#3030, item 0.30). A call that names
-      // an existing artifact AND the revision it read appends the next revision
-      // instead of creating a second artifact. A base another write has already
-      // built on is answered 409 — the caller re-reads and appends again; every
-      // other refusal keeps the 400 the create path uses.
-      if (
+      if (shaped.members !== undefined) {
+        // THE LIST FORM (cinatra#5276): the create below once per member, in
+        // order. A refused member answers with no targets, so no review opens.
+        const { materializeToolArtifactList } = await import("@/lib/artifacts/materialize-tool-artifact-list");
+        const listed = await materializeToolArtifactList({
+          runId: run.id, orgId: run.orgId, templateId: run.templateId, packageVersion: run.packageVersion,
+          createdBy: run.runBy, nodeId: shaped.nodeId, ...(verifiedStepId ? { verifiedStepId } : {}),
+          extension: shaped.extension, objectTypeId: shaped.objectTypeId, mime: shaped.declaredMime,
+          members: shaped.members,
+        });
+        if (!listed.ok) {
+          return NextResponse.json(
+            { error: listed.error, reason: listed.reason, ...(listed.memberIndex !== undefined ? { memberIndex: listed.memberIndex } : {}) },
+            { status: listed.reason === "publish_call_in_flight" ? 409 : 400 },
+          );
+        }
+        const targets = listed.artifacts.map(({ artifactId, representationRevisionId }) => ({ artifactId, representationRevisionId }));
+        result = { artifacts: listed.artifacts, reviewTargets: JSON.stringify(targets) };
+      } else if (
+        // THE SAME-ARTIFACT REVISION (cinatra#3030, item 0.30). A call that names
+        // an existing artifact AND the revision it read appends the next revision
+        // instead of creating a second artifact. A base another write has already
+        // built on is answered 409 — the caller re-reads and appends again; every
+        // other refusal keeps the 400 the create path uses.
         typeof shaped.artifactId === "string" &&
         typeof shaped.baseRepresentationRevisionId === "string"
       ) {
