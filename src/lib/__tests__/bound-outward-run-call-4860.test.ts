@@ -34,7 +34,7 @@ const store = vi.hoisted(() => {
   class RunStepToolPolicyRefusal extends Error {
     constructor(readonly code: string) { super(code); this.name = "RunStepToolPolicyRefusal"; }
   }
-  return { RunStepToolPolicyRefusal, consume: vi.fn(), readBound: vi.fn(), consumed: false };
+  return { RunStepToolPolicyRefusal, consume: vi.fn(), readBound: vi.fn(), used: new Set<string>() };
 });
 vi.mock("@cinatra-ai/agents/store", () => ({
   readCurrentRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
@@ -73,7 +73,7 @@ type ToolResult = { content?: Array<{ type?: string; text?: string }>; isError?:
 
 /** One runtime server with the made-up bound tool and the made-up subject-only tool (host built-ins). The server is
  *  loaded here, inside the case, so the preparation cases of this file run where its SDK is not installed. */
-async function buildServer() {
+async function buildServer(options: { failBound?: true } = {}) {
   const { createMcpRuntimeServer } = await import("../../../packages/mcp-server/src/runtime-server");
   const received: Array<{ name: string; args: unknown }> = [];
   const runtime = await createMcpRuntimeServer({
@@ -84,6 +84,7 @@ async function buildServer() {
       for (const [name, outward] of [[BOUND, { subject: SUBJECT, bind: BIND }], [UNBOUND, { subject: SUBJECT }]] as const) {
         register(name, { title: name, description: name, outward }, async (args: unknown) => {
           received.push({ name, args });
+          if (options.failBound && name === BOUND) throw new Error("the provider refused the send");
           return { content: [{ type: "text", text: "sent" }] };
         });
       }
@@ -124,15 +125,20 @@ const textRead = (over: Record<string, unknown> = {}) => ({ artifactId: "item-2"
 
 describe("a bound outward run call gets its arguments from the released decision (cinatra#4860)", () => {
   beforeEach(() => {
-    store.consumed = false;
+    // The consumption double keeps the store's keys for the made-up decision: the whole decision, or one item of it
+    // for a per-item call (the store's own rules are pinned through the real function in packages/agents).
+    store.used = new Set<string>();
     store.consume.mockReset().mockImplementation(async (input: { proof: { stepId: string }; action: unknown;
-      subject?: { artifactId: string; representationRevisionId: string } | null }) => {
+      subject?: { artifactId: string; representationRevisionId: string } | null; perItem?: boolean }) => {
       if (input.subject?.artifactId !== "item-2" || input.subject.representationRevisionId !== "rev-2") {
         throw new store.RunStepToolPolicyRefusal("action_subject_not_released");
       }
-      if (store.consumed) throw new store.RunStepToolPolicyRefusal("action_person_decision_already_consumed");
-      store.consumed = true;
-      return Object.freeze({ consumptionKey: "publish_decision:decision-1", decisionId: "decision-1",
+      const key = input.perItem === true ? `publish_decision:decision-1/item/["item-2","rev-2"]` : "publish_decision:decision-1";
+      if (store.used.has("publish_decision:decision-1")) throw new store.RunStepToolPolicyRefusal("action_person_decision_already_consumed");
+      if (input.perItem === true && store.used.has(key)) throw new store.RunStepToolPolicyRefusal("action_bound_item_already_consumed");
+      if (input.perItem !== true && store.used.size > 0) throw new store.RunStepToolPolicyRefusal("action_person_decision_already_consumed");
+      store.used.add(key);
+      return Object.freeze({ consumptionKey: key, decisionId: "decision-1",
         decidedBy: "person-1", stepId: input.proof.stepId, decisionNodeId: input.proof.stepId, action: input.action });
     });
     store.readBound.mockReset().mockResolvedValue(Object.freeze({ heading: "A plain heading", target: "second@example.test" }));
@@ -148,8 +154,6 @@ describe("a bound outward run call gets its arguments from the released decision
     vi.restoreAllMocks();
   });
 
-  // Before the change the preparation hands the model's two fields on as they are:
-  // red-first-expect: expected { itemId: 'item-2', …(1) } to deeply equal { itemId: 'item-2', …(4) }
   it("prepares a call that carries only the item and its revision as the filled, frozen arguments", async () => {
     const prepared = await prepareBound({ ...ITEM });
     expect(prepared).toEqual({ itemId: "item-2", revisionId: "rev-2", heading: "A plain heading",
@@ -158,7 +162,8 @@ describe("a bound outward run call gets its arguments from the released decision
     expect(texts.read).toHaveBeenCalledWith({ orgId: "org-1", artifactId: "item-2", representationRevisionId: "rev-2" });
   });
 
-  // Before the change the handler receives the model's two fields as they are (the runtime server's SDK must be installed).
+  // Before per-item use, the repeat of the item is refused as a used decision, with the other code.
+  // red-first-expect: expected 'Authorization denied for example_boun…' to contain 'outward_effect_requires_recorded_deci…'
   it("fills a call that carries only the item and its revision from the drawn rows and the revision text", async () => {
     const server = await buildServer();
     const result = await server.call(BOUND, runFrame(), { ...ITEM });
@@ -171,14 +176,72 @@ describe("a bound outward run call gets its arguments from the released decision
       proof: SOURCE, toolName: BOUND, publishDecisionId: "decision-1",
       subject: { artifactId: "item-2", representationRevisionId: "rev-2" }, fromRow: BIND.fromRow });
     expect(texts.read).toHaveBeenCalledWith({ orgId: "org-1", artifactId: "item-2", representationRevisionId: "rev-2" });
-    // The consumption afterwards is unchanged: one call per decision.
+    // The consumption afterwards uses the item up once (cinatra#4860): a second call for it is refused.
     expect(store.consume).toHaveBeenCalledTimes(1);
     const second = await server.call(BOUND, runFrame(), { ...ITEM });
-    expect(second.content?.[0]?.text).toContain(`${REASON}:action_person_decision_already_consumed`);
+    expect(second.content?.[0]?.text).toContain(`${REASON}:action_bound_item_already_consumed`);
     expect(server.received).toHaveLength(1);
   });
 
-  // red-first-expect: {"heading":"Another heading"}: expected null to be 'action_bound_argument_refused' // Object.is equality
+  // cinatra#4860: the boundary consumes a call the host filled per item (`perItem`), and a repeat for the item is
+  // refused before the tool's code runs.
+  // red-first-expect: expected { Object (orgId, runId, ...) } to match object { perItem: true, …(2) }
+  it("consumes a filled call per drawn item, and refuses a repeat for that item before the tool runs", async () => {
+    const server = await buildServer();
+    expect((await server.call(BOUND, runFrame(), { ...ITEM })).isError).toBeFalsy();
+    expect(store.consume.mock.calls[0]![0]).toMatchObject({ perItem: true, publishDecisionId: "decision-1",
+      subject: { artifactId: "item-2", representationRevisionId: "rev-2" } });
+    const repeat = await server.call(BOUND, runFrame(), { ...ITEM });
+    expect(repeat.isError).toBe(true);
+    expect(repeat.content?.[0]?.text).toContain(`${REASON}:action_bound_item_already_consumed`);
+    expect(server.received).toHaveLength(1);
+  });
+
+  // The reference is the single consumption: it commits before the tool runs and nothing gives it back. A tool that
+  // fails after it leaves the item used, and a retry of the item is refused without running the tool again.
+  // red-first-expect: expected 'Authorization denied for example_boun…' to contain 'outward_effect_requires_recorded_deci…'
+  it("leaves the item used when the tool fails after the consumption, and refuses the retry before the tool runs", async () => {
+    const server = await buildServer({ failBound: true });
+    await server.call(BOUND, runFrame(), { ...ITEM }).catch(() => undefined);
+    expect(server.received).toHaveLength(1);
+    const retry = await server.call(BOUND, runFrame(), { ...ITEM });
+    expect(retry.content?.[0]?.text).toContain(`${REASON}:action_bound_item_already_consumed`);
+    expect(server.received).toHaveLength(1);
+    expect(store.consume).toHaveBeenCalledTimes(2);
+  });
+
+  // red-first-pin: consumes an unbound call whole, and a decision used one way refuses the other way
+  it("consumes an unbound call whole, and a decision used one way refuses the other way", async () => {
+    const server = await buildServer();
+    const args = { ...ITEM, heading: "The model's own heading" };
+    expect((await server.call(UNBOUND, runFrame(), args)).isError).toBeFalsy();
+    expect(store.consume.mock.calls[0]![0]).not.toHaveProperty("perItem");
+    expect((await server.call(BOUND, runFrame(), { ...ITEM })).content?.[0]?.text)
+      .toContain(`${REASON}:action_person_decision_already_consumed`);
+    store.used.clear();
+    expect((await server.call(BOUND, runFrame(), { ...ITEM })).isError).toBeFalsy();
+    expect((await server.call(UNBOUND, runFrame(), args)).content?.[0]?.text)
+      .toContain(`${REASON}:action_person_decision_already_consumed`);
+    expect(server.received.map((r) => r.name)).toEqual([UNBOUND, BOUND]);
+  });
+
+  // Only the host's own filled arguments are consumed per item: an equal copy is not, and filled arguments under a
+  // frame that names another decision are refused.
+  // red-first-expect: expected undefined to be true // Object.is equality
+  it("consumes per item only the arguments the host filled, for the decision the frame names", async () => {
+    const { checkOutwardRunAction } = await import("@/lib/extension-host-context");
+    const owner = { kind: "host", packageName: "@cinatra-ai/host", version: "1.0.0" };
+    const subject = SUBJECT;
+    const prepared = await prepareBound({ ...ITEM });
+    const check = (args: unknown, frame: McpRequestContext = runFrame()) =>
+      checkOutwardRunAction({ frame, toolName: BOUND, owner, subject, args });
+    expect(check(prepared).perItem).toBe(true);
+    expect(check(structuredClone(prepared)).perItem).toBe(false);
+    let code: string | null = null;
+    try { check(prepared, runFrame({ verifiedPublishDecisionId: "decision-2" })); } catch (err) { code = runActionRefusalClassCode(err); }
+    expect(code).toBe("action_bound_argument_refused");
+  });
+
   it("refuses a call that carries any argument beside the item and its revision, and the handler does not run", async () => {
     for (const extra of [{ heading: "Another heading" }, { content: "Other text" }, { target: "other@example.test" },
       { unrelated: 1 }, { heading: null }]) {
@@ -194,7 +257,6 @@ describe("a bound outward run call gets its arguments from the released decision
     expect(store.consume).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: expected null to be 'action_subject_missing' // Object.is equality
   it("refuses a call without the item or its revision, or with arguments that are not an object", async () => {
     expect(await prepareRefusal({ itemId: "item-2" })).toBe("action_subject_missing");
     expect(await prepareRefusal({ itemId: "item-2", revisionId: 7 })).toBe("action_subject_invalid");
@@ -202,7 +264,6 @@ describe("a bound outward run call gets its arguments from the released decision
     expect(store.readBound).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: expected null to be 'action_bound_decision_missing' // Object.is equality
   it("refuses a frame that names no decision or carries no write authority, before any read", async () => {
     expect(await prepareRefusal({ ...ITEM }, runFrame({ verifiedPublishDecisionId: undefined })))
       .toBe("action_bound_decision_missing");
@@ -217,7 +278,6 @@ describe("a bound outward run call gets its arguments from the released decision
 
   // The store's refusals (a parked, declined or foreign decision, an item that is not an entry, a duplicate, a short
   // list row, a value that is not text) are passed on with their code, before any tool code runs.
-  // red-first-expect: action_person_decision_open: expected null to be 'action_person_decision_open' // Object.is equality
   it("passes the store's refusal of the decision or its rows on, and the handler does not run", async () => {
     for (const code of ["action_person_decision_open", "action_person_decision_not_affirmative",
       "action_decision_binding_mismatch", "action_subject_not_released", "action_bound_item_not_drawn",
@@ -235,7 +295,6 @@ describe("a bound outward run call gets its arguments from the released decision
     expect(store.consume).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: expected null to be 'action_bound_revision_cut_off' // Object.is equality
   it("refuses a revision text that is cut off, not text, of another revision, or that cannot be read", async () => {
     texts.read.mockResolvedValueOnce(textRead({ truncated: true }));
     expect(await prepareRefusal({ ...ITEM })).toBe("action_bound_revision_cut_off");
@@ -254,7 +313,6 @@ describe("a bound outward run call gets its arguments from the released decision
     expect(store.consume).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: expected { itemId: 'item-2', …(1) } to deeply equal { itemId: 'item-2', …(4) }
   it("hands hostile drawn values to the tool as the plain text they are, and refuses a value that is not text", async () => {
     const hostile = `"quoted" \\ {"inject":true}\nsecond line\r\n<script>alert(1)</script> \${env} ${"x".repeat(20000)}`;
     store.readBound.mockResolvedValueOnce(Object.freeze({ heading: hostile, target: "x\"; DROP TABLE people; --\n" }));

@@ -1194,14 +1194,75 @@ function makeObjects(
 // loud rather than silently no-op.
 // ---------------------------------------------------------------------------
 
+// cinatra#5249: a package may pass scheduling values only. Every other key of
+// `enqueueBackgroundJob`'s options is refused by name: `actorContext` and
+// `inheritActorContext` would let the package choose the job's actor; `jobId`,
+// `skipWorker` and `overwriteIfStale` are host bootstrap/dedup controls. The
+// actor is the one the host already knows for the calling frame (the
+// auto-attribution cascade in `enqueueBackgroundJob`).
+const EXTENSION_JOB_OPTION_KEYS: ReadonlySet<string> = new Set(["delay", "attempts", "backoff", "priority"]);
+
+function extensionJobOptions(packageName: string, opts: Record<string, unknown> | undefined): Record<string, unknown> {
+  const allowed: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(opts ?? {})) {
+    if (!EXTENSION_JOB_OPTION_KEYS.has(key)) {
+      throw new Error(
+        `[ExtensionHostContext] ${packageName}: ctx.jobs.enqueue option "${key}" is not allowed — a package may ` +
+          `pass only delay, attempts, backoff and priority; the host attaches the job's actor.`,
+      );
+    }
+    allowed[key] = value;
+  }
+  return extensionJobPlainData(packageName, "options", allowed) as Record<string, unknown>;
+}
+
+// cinatra#5249: the package's value is read ONCE, through JSON, and only that
+// plain copy is handed on. An own `toJSON`, a getter or a Proxy therefore cannot
+// put different data (a forged `__actorContext`) on the queue's wire than the
+// host checked. A value that JSON cannot carry (a cycle, a BigInt) is refused.
+function extensionJobPlainData(packageName: string, what: string, value: unknown): unknown {
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(value);
+  } catch (err) {
+    throw new Error(
+      `[ExtensionHostContext] ${packageName}: ctx.jobs.enqueue ${what} cannot be serialised as JSON ` +
+        `(${err instanceof Error ? err.message : String(err)}).`,
+    );
+  }
+  return text === undefined ? undefined : JSON.parse(text);
+}
+
+// cinatra#5249: the payload is plain JSON data and a plain object (undefined
+// stays `{}` as before; null, an array or a primitive is refused). A top-level
+// `__actorContext` is refused: the host attaches the job's actor. Nested
+// occurrences are inert data.
+function extensionJobPayload(packageName: string, payload: unknown): Record<string, unknown> {
+  const data = extensionJobPlainData(packageName, "payload", payload === undefined ? {} : payload);
+  if (data === null || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error(
+      `[ExtensionHostContext] ${packageName}: ctx.jobs.enqueue payload must be a plain JSON object.`,
+    );
+  }
+  if (Object.prototype.hasOwnProperty.call(data, "__actorContext")) {
+    throw new Error(
+      `[ExtensionHostContext] ${packageName}: ctx.jobs.enqueue payload key "__actorContext" is not allowed — ` +
+        `the host attaches the job's actor.`,
+    );
+  }
+  return data as Record<string, unknown>;
+}
+
 function makeJobs(packageName: string): ExtensionHostContext["jobs"] {
   return {
     enqueue: async (jobName, payload, opts) => {
+      const data = extensionJobPayload(packageName, payload);
+      const options = extensionJobOptions(packageName, opts);
       const { enqueueBackgroundJob } = await import("@/lib/background-jobs");
       const id = await enqueueBackgroundJob(
         jobName as Parameters<typeof enqueueBackgroundJob>[0],
-        (payload ?? {}) as Record<string, unknown>,
-        opts as Parameters<typeof enqueueBackgroundJob>[2],
+        data,
+        options as Parameters<typeof enqueueBackgroundJob>[2],
       );
       return { id };
     },
@@ -1973,8 +2034,18 @@ async function fillBoundRunToolArguments(input: { frame: object; proof: Verified
   if (bound.bind.revisionText !== null) {
     filled[bound.bind.revisionText] = await readBoundRevisionText(orgId, bound.subject);
   }
-  return immutableActionJson(filled);
+  const prepared = immutableActionJson(filled);
+  // The boundary's consumption of this call uses up the pair (decision, item), not the decision: the frozen arguments
+  // are recorded as filled, with the decision and item they were filled from (`checkOutwardRunAction`).
+  if (prepared && typeof prepared === "object") {
+    FILLED_BOUND_CALLS.set(prepared, Object.freeze({ publishDecisionId, subject: bound.subject }));
+  }
+  return prepared;
 }
+
+/** cinatra#4860: the frozen arguments of each call the host filled from a released decision, with that decision and
+ * the item. Only `fillBoundRunToolArguments` adds to it; held weakly, so it keeps no call's arguments alive. */
+const FILLED_BOUND_CALLS = new WeakMap<object, Readonly<{ publishDecisionId: string; subject: RunActionSubject }>>();
 
 /** The text of the item's pinned revision, read through the one reader of a representation's text (capped, text forms
  * only, live revisions only, bound to the run's organization). A cut-off, non-text or failed read is refused. */
@@ -2045,6 +2116,9 @@ export type CheckedOutwardRunAction = Readonly<{
    * runtime signed none. Passed to the consumption as it is, which applies the
    * rule for a call with and without one. */
   publishDecisionId: string | undefined;
+  /** cinatra#4860: the call's arguments are ones the host filled from the decision (a tool that declares `bind`), so
+   * its consumption uses up the pair (decision, item), one call per drawn item. */
+  perItem: boolean;
 }>;
 
 /** The names of a tool's two input fields that carry its item and revision (the
@@ -2148,8 +2222,16 @@ export function checkOutwardRunAction(input: {
   // The frame's verified decision of this visit, read once from its own data
   // property and handed on unchanged (the consumption refuses a malformed one).
   const publishDecisionId = Object.getOwnPropertyDescriptor(frame, "verifiedPublishDecisionId")?.value as string | undefined;
+  // cinatra#4860: arguments the host filled from a released decision are consumed per item. They must be for the
+  // decision this frame names and carry the item they were filled for, else the call is refused.
+  const filled = input.args && typeof input.args === "object" ? FILLED_BOUND_CALLS.get(input.args) : undefined;
+  if (filled && (filled.publishDecisionId !== publishDecisionId || !subject ||
+      subject.artifactId !== filled.subject.artifactId ||
+      subject.representationRevisionId !== filled.subject.representationRevisionId)) {
+    throw new OutwardActionRefusal("action_bound_argument_refused");
+  }
   return Object.freeze({ orgId, runId, authority: authority as OrgWriteAuthority, proof, action, ownerIdentity, subject,
-    publishDecisionId });
+    publishDecisionId, perItem: filled !== undefined });
 }
 
 /**
@@ -2173,7 +2255,7 @@ export async function consumeOutwardRunAction(checked: CheckedOutwardRunAction):
   try {
     return await consumeRunActionDecision({ orgId: checked.orgId, runId: checked.runId,
       authority: checked.authority, proof: checked.proof, action, subject: checked.subject,
-      publishDecisionId: checked.publishDecisionId });
+      publishDecisionId: checked.publishDecisionId, ...(checked.perItem ? { perItem: true } : {}) });
   } catch (err) {
     if (runActionRefusalClassCode(err)) throw err;
     throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");
