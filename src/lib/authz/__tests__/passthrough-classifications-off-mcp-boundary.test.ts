@@ -40,6 +40,17 @@ describe("passthrough classifications stay off the MCP boundary", () => {
     expect(lookupPrimitiveClassification("run_refuse")).toBeUndefined();
   });
 
+  // red-first-expect: expected undefined to deeply equal { resourceType: 'agent_run', …(2) }
+  it("classifies the decision-items read as a read of the bound run, enforced at the route (cinatra#4860)", () => {
+    const map = (augmentModule as Record<string, unknown>).PASSTHROUGH_TOOL_CLASSIFICATIONS as
+      | Record<string, unknown>
+      | undefined;
+    // It reads the run's own decision and consumption rows and writes nothing, as the run folder reads do.
+    expect(map?.run_decision_items_used).toEqual({ resourceType: "agent_run", action: "read", status: "passthrough_route" });
+    expect(map?.run_decision_items_used).toEqual(map?.run_folder_read);
+    expect(lookupPrimitiveClassification("run_decision_items_used")).toBeUndefined();
+  });
+
   it("gives that name no host classification at the MCP boundary", async () => {
     const map = (augmentModule as Record<string, unknown>).PASSTHROUGH_TOOL_CLASSIFICATIONS as
       | Record<string, unknown>
