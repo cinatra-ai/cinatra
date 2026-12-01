@@ -560,6 +560,19 @@ export type JobHandler = {
    */
   authority: JobAuthorityMetadata;
   /**
+   * cinatra#5249 — OPTIONAL, generic. Absent ⇒ no extension package may queue
+   * this core job through `ctx.jobs.enqueue`. Present ⇒ a package may queue it
+   * only while it is a registered provider of `providerOfCapability` (the
+   * capability this job's handler calls back into), and only when the payload's
+   * `orgField` / `userField` equal the organisation and person of the trusted
+   * actor the host resolves for the call — so the payload principal the job
+   * builds its actor from is the queuing person, never ids the package chose.
+   */
+  queueableByPackage?: {
+    readonly providerOfCapability: string;
+    readonly payloadPrincipal: { readonly orgField: string; readonly userField: string };
+  };
+  /**
    * Handler body. Receives the BullMQ `Job` and the normalised string jobId
    * (`String(job.id ?? "")`) — identical inputs to the old switch arms.
    */
@@ -1265,6 +1278,15 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
       actorSource: "payload-principal",
       orgExtractor: { source: "payload", field: "orgId" },
       capabilities: ["content.write"],
+    },
+    // The package that provides the pointer writer this handler calls may queue
+    // the repair, with the payload ids checked against the queuing person. The
+    // capability name is written here as a literal (the SDK's
+    // CRM_POINTER_WRITER_CAPABILITY; a test pins them equal), so this module adds
+    // no top-level read of another module that tests replace with a mock.
+    queueableByPackage: {
+      providerOfCapability: "crm-pointer-writer",
+      payloadPrincipal: { orgField: "orgId", userField: "userId" },
     },
     payloadSchema: z
       .object({
