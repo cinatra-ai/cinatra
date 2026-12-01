@@ -1,0 +1,294 @@
+/**
+ * A tool whose host fills its arguments from the released decision (cinatra#4860).
+ *
+ * A tool that declares `outward.bind` beside `outward.subject` takes from the
+ * model only the item and its revision. Before the boundary, in the run call's
+ * preparation (where its arguments are frozen), the host refuses any other
+ * argument, reads the decision the frame names, takes each bound value from a
+ * row the publish card draws, reads the pinned revision's text, and hands the
+ * tool exactly those arguments. A tool without `bind` is prepared as before.
+ *
+ * These cases drive the real `createMcpRuntimeServer` choke point, the real
+ * capability plan, the real argument preparation and the real
+ * `enforceMcpBoundary`. The run store is a test double: its bound-value read
+ * answers what the real read returns (the read itself, its decision checks and
+ * its row rules are pinned through the real function in packages/agents), and
+ * its consumption double keeps one decision for the made-up tool. The pinned
+ * revision's text read is a double too. The audit writer, the classification
+ * reader and the extension-registry reader are spies, restored after each case.
+ */
+import "server-only";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import * as auditModule from "@/lib/authz/audit";
+import * as augmentModule from "@/lib/authz/inventory-augment";
+import * as extensionRegistryModule from "@/lib/extension-mcp-registry";
+import { prepareDeclaredRunToolArguments, runActionRefusalClassCode } from "@/lib/extension-host-context";
+import { readDeclaredOutward } from "../../../packages/mcp-server/src/capability-plan";
+import {
+  mcpRequestContextStorage,
+  type McpRequestContext,
+} from "../../../packages/mcp-server/src/request-context";
+
+const store = vi.hoisted(() => {
+  class RunStepToolPolicyRefusal extends Error {
+    constructor(readonly code: string) { super(code); this.name = "RunStepToolPolicyRefusal"; }
+  }
+  return { RunStepToolPolicyRefusal, consume: vi.fn(), readBound: vi.fn(), consumed: false };
+});
+vi.mock("@cinatra-ai/agents/store", () => ({
+  readCurrentRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
+  assertRunStepToolAllowed: () => ({ kind: "declared" }),
+  RunStepToolPolicyRefusal: store.RunStepToolPolicyRefusal,
+  consumeRunActionDecision: (...args: unknown[]) => store.consume(...args),
+  readBoundRunActionValues: (...args: unknown[]) => store.readBound(...args),
+}));
+const texts = vi.hoisted(() => ({ read: vi.fn() }));
+vi.mock("@/lib/artifacts/artifact-representation-text", () => ({
+  readArtifactRepresentationText: (...args: unknown[]) => texts.read(...args),
+}));
+
+const BOUND = "example_bound_send";
+const UNBOUND = "example_subject_send";
+const REASON = "outward_effect_requires_recorded_decision";
+const FIXTURE_CLASSIFICATION = { resourceType: "agent_run", action: "execute", status: "enforced" } as const;
+const SUBJECT = { artifactId: "itemId", representationRevisionId: "revisionId" };
+const BIND = {
+  fromRow: { heading: { input: "title" }, target: { input: "people", field: "address" } },
+  revisionText: "content",
+};
+const ITEM = { itemId: "item-2", revisionId: "rev-2" };
+const SOURCE = {
+  contextId: "ctx-1", stepId: "step-1", executionAttemptId: "attempt-1",
+  sourceSha256: "a".repeat(64), executedSourceSha256: "b".repeat(64), declarationSourceSha256: "c".repeat(64),
+};
+const AUTHORITY = { orgId: "org-1", lease: "run-lease" };
+const runFrame = (over: Partial<Record<string, unknown>> = {}): McpRequestContext =>
+  ({
+    orgId: "org-1", userId: "user-1", runId: "run-1", verifiedStepId: "step-1", verifiedExecutedSource: SOURCE,
+    orgWriteAuthority: AUTHORITY, verifiedPublishDecisionId: "decision-1", ...over,
+  }) as McpRequestContext;
+
+type ToolResult = { content?: Array<{ type?: string; text?: string }>; isError?: boolean };
+
+/** One runtime server with the made-up bound tool and the made-up subject-only tool (host built-ins). The server is
+ *  loaded here, inside the case, so the preparation cases of this file run where its SDK is not installed. */
+async function buildServer() {
+  const { createMcpRuntimeServer } = await import("../../../packages/mcp-server/src/runtime-server");
+  const received: Array<{ name: string; args: unknown }> = [];
+  const runtime = await createMcpRuntimeServer({
+    name: "bound-outward-test",
+    version: "0.0.0",
+    registerCapabilities: (toolServer) => {
+      const register = toolServer.registerTool as unknown as (n: string, c: unknown, h: (...a: unknown[]) => unknown) => unknown;
+      for (const [name, outward] of [[BOUND, { subject: SUBJECT, bind: BIND }], [UNBOUND, { subject: SUBJECT }]] as const) {
+        register(name, { title: name, description: name, outward }, async (args: unknown) => {
+          received.push({ name, args });
+          return { content: [{ type: "text", text: "sent" }] };
+        });
+      }
+    },
+  });
+  const registry = (runtime as unknown as {
+    _registeredTools: Record<string, { handler: (...a: unknown[]) => unknown }>;
+  })._registeredTools;
+  return {
+    received,
+    call: async (name: string, frame: McpRequestContext, args: unknown): Promise<ToolResult> =>
+      (await mcpRequestContextStorage.run(frame, () => registry[name]!.handler(args, {}))) as ToolResult,
+  };
+}
+
+/** A bound call's prepared arguments, as the runtime server's wrapper prepares them for the boundary and the handler. */
+async function prepareBound(args: unknown, frame: McpRequestContext = runFrame()): Promise<unknown> {
+  const outward = readDeclaredOutward({ outward: { subject: SUBJECT, bind: BIND } });
+  return mcpRequestContextStorage.run(frame, () =>
+    prepareDeclaredRunToolArguments(BOUND, args, { outward } as Parameters<typeof prepareDeclaredRunToolArguments>[2]));
+}
+
+/** The refusal code of a bound call's preparation, read as the roads read it (null when it was not refused). */
+async function prepareRefusal(args: unknown, frame: McpRequestContext = runFrame()): Promise<string | null> {
+  const outward = readDeclaredOutward({ outward: { subject: SUBJECT, bind: BIND } });
+  try {
+    await mcpRequestContextStorage.run(frame, () =>
+      prepareDeclaredRunToolArguments(BOUND, args, { outward } as Parameters<typeof prepareDeclaredRunToolArguments>[2]));
+    return null;
+  } catch (err) {
+    return runActionRefusalClassCode(err) ?? `unclassified:${String(err)}`;
+  }
+}
+
+const REVISION_TEXT = "The pinned revision's text.\nSecond line.";
+const textRead = (over: Record<string, unknown> = {}) => ({ artifactId: "item-2", representationRevisionId: "rev-2",
+  mime: "text/markdown", text: REVISION_TEXT, truncated: false, bytesRead: 40, totalBytes: 40, ...over });
+
+describe("a bound outward run call gets its arguments from the released decision (cinatra#4860)", () => {
+  beforeEach(() => {
+    store.consumed = false;
+    store.consume.mockReset().mockImplementation(async (input: { proof: { stepId: string }; action: unknown;
+      subject?: { artifactId: string; representationRevisionId: string } | null }) => {
+      if (input.subject?.artifactId !== "item-2" || input.subject.representationRevisionId !== "rev-2") {
+        throw new store.RunStepToolPolicyRefusal("action_subject_not_released");
+      }
+      if (store.consumed) throw new store.RunStepToolPolicyRefusal("action_person_decision_already_consumed");
+      store.consumed = true;
+      return Object.freeze({ consumptionKey: "publish_decision:decision-1", decisionId: "decision-1",
+        decidedBy: "person-1", stepId: input.proof.stepId, decisionNodeId: input.proof.stepId, action: input.action });
+    });
+    store.readBound.mockReset().mockResolvedValue(Object.freeze({ heading: "A plain heading", target: "second@example.test" }));
+    texts.read.mockReset().mockResolvedValue(textRead());
+    const realLookup = augmentModule.lookupPrimitiveClassification;
+    vi.spyOn(auditModule, "logAuditEvent").mockResolvedValue(undefined);
+    vi.spyOn(augmentModule, "lookupPrimitiveClassification").mockImplementation((name: string) =>
+      name === BOUND || name === UNBOUND ? { ...FIXTURE_CLASSIFICATION } : realLookup(name));
+    vi.spyOn(extensionRegistryModule, "getEffectiveExtensionMcpTool").mockReturnValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // Before the change the preparation hands the model's two fields on as they are:
+  // red-first-expect: expected { itemId: 'item-2', …(1) } to deeply equal { itemId: 'item-2', …(4) }
+  it("prepares a call that carries only the item and its revision as the filled, frozen arguments", async () => {
+    const prepared = await prepareBound({ ...ITEM });
+    expect(prepared).toEqual({ itemId: "item-2", revisionId: "rev-2", heading: "A plain heading",
+      target: "second@example.test", content: REVISION_TEXT });
+    expect(Object.isFrozen(prepared)).toBe(true);
+    expect(texts.read).toHaveBeenCalledWith({ orgId: "org-1", artifactId: "item-2", representationRevisionId: "rev-2" });
+  });
+
+  // Before the change the handler receives the model's two fields as they are (the runtime server's SDK must be installed).
+  it("fills a call that carries only the item and its revision from the drawn rows and the revision text", async () => {
+    const server = await buildServer();
+    const result = await server.call(BOUND, runFrame(), { ...ITEM });
+    expect(server.received).toEqual([{ name: BOUND, args: { itemId: "item-2", revisionId: "rev-2",
+      heading: "A plain heading", target: "second@example.test", content: REVISION_TEXT } }]);
+    expect(result.isError).toBeFalsy();
+    expect(Object.isFrozen(server.received[0]!.args)).toBe(true);
+    expect(store.readBound).toHaveBeenCalledTimes(1);
+    expect(store.readBound.mock.calls[0]![0]).toEqual({ orgId: "org-1", runId: "run-1", authority: AUTHORITY,
+      proof: SOURCE, toolName: BOUND, publishDecisionId: "decision-1",
+      subject: { artifactId: "item-2", representationRevisionId: "rev-2" }, fromRow: BIND.fromRow });
+    expect(texts.read).toHaveBeenCalledWith({ orgId: "org-1", artifactId: "item-2", representationRevisionId: "rev-2" });
+    // The consumption afterwards is unchanged: one call per decision.
+    expect(store.consume).toHaveBeenCalledTimes(1);
+    const second = await server.call(BOUND, runFrame(), { ...ITEM });
+    expect(second.content?.[0]?.text).toContain(`${REASON}:action_person_decision_already_consumed`);
+    expect(server.received).toHaveLength(1);
+  });
+
+  // red-first-expect: {"heading":"Another heading"}: expected null to be 'action_bound_argument_refused' // Object.is equality
+  it("refuses a call that carries any argument beside the item and its revision, and the handler does not run", async () => {
+    for (const extra of [{ heading: "Another heading" }, { content: "Other text" }, { target: "other@example.test" },
+      { unrelated: 1 }, { heading: null }]) {
+      expect(await prepareRefusal({ ...ITEM, ...extra }), JSON.stringify(extra)).toBe("action_bound_argument_refused");
+    }
+    // An argument with an undefined value is not plain JSON: the copy refuses it before the bound check.
+    expect(await prepareRefusal({ ...ITEM, heading: undefined })).toBe("action_json_invalid");
+    const server = await buildServer();
+    const result = await server.call(BOUND, runFrame(), { ...ITEM, target: "other@example.test" });
+    expect(result.isError).toBe(true);
+    expect(server.received).toEqual([]);
+    expect(store.readBound).not.toHaveBeenCalled();
+    expect(store.consume).not.toHaveBeenCalled();
+  });
+
+  // red-first-expect: expected null to be 'action_subject_missing' // Object.is equality
+  it("refuses a call without the item or its revision, or with arguments that are not an object", async () => {
+    expect(await prepareRefusal({ itemId: "item-2" })).toBe("action_subject_missing");
+    expect(await prepareRefusal({ itemId: "item-2", revisionId: 7 })).toBe("action_subject_invalid");
+    expect(await prepareRefusal(["item-2", "rev-2"])).toBe("action_subject_missing");
+    expect(store.readBound).not.toHaveBeenCalled();
+  });
+
+  // red-first-expect: expected null to be 'action_bound_decision_missing' // Object.is equality
+  it("refuses a frame that names no decision or carries no write authority, before any read", async () => {
+    expect(await prepareRefusal({ ...ITEM }, runFrame({ verifiedPublishDecisionId: undefined })))
+      .toBe("action_bound_decision_missing");
+    expect(await prepareRefusal({ ...ITEM }, runFrame({ orgWriteAuthority: undefined })))
+      .toBe("action_write_authority_missing");
+    const server = await buildServer();
+    expect((await server.call(BOUND, runFrame({ verifiedPublishDecisionId: undefined }), { ...ITEM })).isError).toBe(true);
+    expect(server.received).toEqual([]);
+    expect(store.readBound).not.toHaveBeenCalled();
+    expect(store.consume).not.toHaveBeenCalled();
+  });
+
+  // The store's refusals (a parked, declined or foreign decision, an item that is not an entry, a duplicate, a short
+  // list row, a value that is not text) are passed on with their code, before any tool code runs.
+  // red-first-expect: action_person_decision_open: expected null to be 'action_person_decision_open' // Object.is equality
+  it("passes the store's refusal of the decision or its rows on, and the handler does not run", async () => {
+    for (const code of ["action_person_decision_open", "action_person_decision_not_affirmative",
+      "action_decision_binding_mismatch", "action_subject_not_released", "action_bound_item_not_drawn",
+      "action_bound_item_duplicate",
+      "action_bound_list_mismatch", "action_bound_value_not_text"]) {
+      store.readBound.mockRejectedValueOnce(new store.RunStepToolPolicyRefusal(code));
+      expect(await prepareRefusal({ ...ITEM }), code).toBe(code);
+    }
+    store.readBound.mockRejectedValueOnce(new Error('relation "secret_table" does not exist'));
+    expect(await prepareRefusal({ ...ITEM })).toBe("action_person_decision_unavailable");
+    store.readBound.mockRejectedValue(new store.RunStepToolPolicyRefusal("action_person_decision_open"));
+    const server = await buildServer();
+    expect((await server.call(BOUND, runFrame(), { ...ITEM })).isError).toBe(true);
+    expect(server.received).toEqual([]);
+    expect(store.consume).not.toHaveBeenCalled();
+  });
+
+  // red-first-expect: expected null to be 'action_bound_revision_cut_off' // Object.is equality
+  it("refuses a revision text that is cut off, not text, of another revision, or that cannot be read", async () => {
+    texts.read.mockResolvedValueOnce(textRead({ truncated: true }));
+    expect(await prepareRefusal({ ...ITEM })).toBe("action_bound_revision_cut_off");
+    texts.read.mockRejectedValueOnce(Object.assign(new Error("image/png is not a text representation"), { reason: "not-text" }));
+    expect(await prepareRefusal({ ...ITEM })).toBe("action_bound_revision_not_text");
+    texts.read.mockResolvedValueOnce(textRead({ representationRevisionId: "rev-3" }));
+    expect(await prepareRefusal({ ...ITEM })).toBe("action_bound_revision_unreadable");
+    texts.read.mockResolvedValueOnce(textRead({ text: 7 }));
+    expect(await prepareRefusal({ ...ITEM })).toBe("action_bound_revision_unreadable");
+    texts.read.mockRejectedValueOnce(new Error("ENOENT /var/blobs/secret"));
+    expect(await prepareRefusal({ ...ITEM })).toBe("action_bound_revision_unreadable");
+    texts.read.mockResolvedValue(textRead({ truncated: true }));
+    const server = await buildServer();
+    expect((await server.call(BOUND, runFrame(), { ...ITEM })).isError).toBe(true);
+    expect(server.received).toEqual([]);
+    expect(store.consume).not.toHaveBeenCalled();
+  });
+
+  // red-first-expect: expected { itemId: 'item-2', …(1) } to deeply equal { itemId: 'item-2', …(4) }
+  it("hands hostile drawn values to the tool as the plain text they are, and refuses a value that is not text", async () => {
+    const hostile = `"quoted" \\ {"inject":true}\nsecond line\r\n<script>alert(1)</script> \${env} ${"x".repeat(20000)}`;
+    store.readBound.mockResolvedValueOnce(Object.freeze({ heading: hostile, target: "x\"; DROP TABLE people; --\n" }));
+    expect(await prepareBound({ ...ITEM })).toEqual({ itemId: "item-2", revisionId: "rev-2", heading: hostile,
+      target: "x\"; DROP TABLE people; --\n", content: REVISION_TEXT });
+    for (const values of [{ heading: { text: "A heading" }, target: "a" }, { heading: "A heading", target: ["a"] },
+      { heading: "A heading" }, { heading: "A heading", target: "a", extra: "b" }]) {
+      store.readBound.mockResolvedValueOnce(values);
+      expect(await prepareRefusal({ ...ITEM }), JSON.stringify(values)).toBe("action_bound_value_not_text");
+    }
+    // Through the runtime server (its SDK must be installed), the handler receives the same plain text.
+    store.readBound.mockResolvedValueOnce(Object.freeze({ heading: hostile, target: "x\"; DROP TABLE people; --\n" }));
+    const server = await buildServer();
+    await server.call(BOUND, runFrame(), { ...ITEM });
+    expect(server.received).toEqual([{ name: BOUND, args: { itemId: "item-2", revisionId: "rev-2", heading: hostile,
+      target: "x\"; DROP TABLE people; --\n", content: REVISION_TEXT } }]);
+  });
+
+  // red-first-pin: prepares a call of a tool without bind exactly as before, whatever arguments it carries
+  it("prepares a call of a tool without bind exactly as before, whatever arguments it carries", async () => {
+    const args = { ...ITEM, heading: "The model's own heading", content: "The model's own text" };
+    for (const outward of [readDeclaredOutward({ outward: { subject: SUBJECT } }), null, undefined]) {
+      const prepared = await mcpRequestContextStorage.run(runFrame(), () => prepareDeclaredRunToolArguments(UNBOUND, args,
+        (outward === undefined ? undefined : { outward }) as Parameters<typeof prepareDeclaredRunToolArguments>[2]));
+      expect(prepared).toEqual(args);
+      expect(prepared).not.toBe(args);
+    }
+    expect(store.readBound).not.toHaveBeenCalled();
+    // Through the runtime server (its SDK must be installed), the handler receives the call's own arguments.
+    const server = await buildServer();
+    const result = await server.call(UNBOUND, runFrame(), args);
+    expect(result.isError).toBeFalsy();
+    expect(server.received).toEqual([{ name: UNBOUND, args }]);
+    expect(store.readBound).not.toHaveBeenCalled();
+    expect(texts.read).not.toHaveBeenCalled();
+  });
+});
