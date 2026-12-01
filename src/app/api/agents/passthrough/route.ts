@@ -9,9 +9,9 @@ import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
 import { bindBridgeRunId } from "@/lib/authz/bridge-run-binding";
 import {
   verifyRunStepAttestation,
-  verifySourceBoundRunStep,
+  verifySourceBoundRunStep, verifyRunStepPublishDecision,
   RUN_RAW_SOURCE_HEADER, RUN_EXECUTED_SOURCE_HEADER, RUN_DECLARATION_SOURCE_HEADER, RUN_EXECUTION_ATTEMPT_HEADER,
-  RUN_STEP_NODE_HEADER,
+  RUN_STEP_NODE_HEADER, RUN_PUBLISH_DECISION_HEADER, RUN_PUBLISH_DECISION_ATTESTATION_HEADER,
   RUN_STEP_ATTESTATION_HEADER,
 } from "@/lib/agent-run-token";
 import {
@@ -421,6 +421,15 @@ export async function POST(req: Request): Promise<Response> {
   }
 }
 
+/** cinatra#4860: the one answer to a publish decision that does not verify (forged, malformed, expired, signed for
+ *  another run, step or attempt, sent without a source-bound pair, or not the decision the call claimed). */
+function publishDecisionInvalid(): Response {
+  return NextResponse.json(
+    { error: "The publish decision of this call could not be verified.", code: "publish_decision_invalid" },
+    { status: 403 },
+  );
+}
+
 async function handlePassthrough(req: Request, holdRelease: (release: () => Promise<void>) => void): Promise<Response> {
   if (!isAuthorizedBridgeRequest(req)) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
@@ -493,6 +502,13 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     }) ?? undefined;
 
   let verifiedExecutedSource: VerifiedExecutedRunSource | undefined;
+  // cinatra#4860: the publish decision the call was made under (`s3`), verified exactly as the model road verifies
+  // it: with the same helper, over the call's verified source-bound proof and its own `s2` value, so it is bound to
+  // this run's context, this step, this attempt and this source. A call that names one (either header) must carry a
+  // valid pair beside a source-bound pair; otherwise it is refused before any tool runs.
+  let verifiedPublishDecisionId: string | undefined;
+  const namesPublishDecision = req.headers.get(RUN_PUBLISH_DECISION_HEADER) !== null ||
+    req.headers.get(RUN_PUBLISH_DECISION_ATTESTATION_HEADER) !== null;
   if (req.headers.get(RUN_RAW_SOURCE_HEADER) !== null || req.headers.get(RUN_EXECUTED_SOURCE_HEADER) !== null ||
       req.headers.get(RUN_DECLARATION_SOURCE_HEADER) !== null || req.headers.get(RUN_EXECUTION_ATTEMPT_HEADER) !== null) {
     const attestation = verifySourceBoundRunStep({ key: attestKey && attestKey.trim() !== "" ? attestKey : null,
@@ -507,6 +523,17 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       verifiedExecutedSource = await verifyRunExecutedSource(agentRunId, sourceRun.orgId, attestation);
       verifiedStepId = verifiedExecutedSource.stepId;
     } catch { return NextResponse.json({ error: "Executing source could not be verified" }, { status: 403 }); }
+    if (namesPublishDecision) {
+      verifiedPublishDecisionId = verifyRunStepPublishDecision({
+        key: attestKey && attestKey.trim() !== "" ? attestKey : null, proof: attestation,
+        publishDecisionId: req.headers.get(RUN_PUBLISH_DECISION_HEADER),
+        attestation: req.headers.get(RUN_PUBLISH_DECISION_ATTESTATION_HEADER),
+        stepAttestation: req.headers.get(RUN_STEP_ATTESTATION_HEADER) }) ?? undefined;
+      if (verifiedPublishDecisionId === undefined) return publishDecisionInvalid();
+    }
+  } else if (namesPublishDecision) {
+    // A decision is signed only beside a source-bound pair; without one it cannot be proven.
+    return publishDecisionInvalid();
   }
 
   const shaper = TOOL_INPUT_SHAPERS[tool];
@@ -544,6 +571,17 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       { error: "This call waits for a publish decision.", code: "publish_not_released" },
       { status: 403 },
     );
+  }
+  // cinatra#4860: a call the check let through under a released decision is a publishing step's call. It must carry
+  // the verified decision of exactly that decision (fail closed); the claim taken above is released by POST.
+  if (publishCallClaim) {
+    if (verifiedPublishDecisionId === undefined) {
+      return NextResponse.json(
+        { error: "This publishing call carries no verified publish decision.", code: "publish_decision_missing" },
+        { status: 403 },
+      );
+    }
+    if (verifiedPublishDecisionId !== publishCallClaim.decisionId) return publishDecisionInvalid();
   }
   let actor: PrimitiveActorContext;
   let alsActorContext: ActorContext;
@@ -626,6 +664,8 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       ...(run.oboCeiling ? { oboCeiling: run.oboCeiling } : {}),
       ...(verifiedStepId ? { verifiedStepId } : {}),
       ...(verifiedExecutedSource ? { verifiedExecutedSource } : {}),
+      // cinatra#4860: the call's verified publish decision, only beside its proof (the model road's `pdc` claim).
+      ...(verifiedExecutedSource && verifiedPublishDecisionId ? { verifiedPublishDecisionId } : {}),
       ...(orgWriteAuthority ? { orgWriteAuthority } : {}),
       ...(publishCallClaim ? { publishCallClaim } : {}),
     }, async () => {
