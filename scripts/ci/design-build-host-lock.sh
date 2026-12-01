@@ -49,9 +49,10 @@
 # releases the lock (flock -u), so a process that <command> leaves running
 # does not keep it. When this script is killed and <command> then leaves a
 # process running, that process keeps the lock until it ends; the next job
-# waits at most its wait and then builds without the lock. The kernel drops
+# waits at most its wait and then ends without a build. The kernel drops
 # the lock when every process that holds the descriptor has ended, also when
-# they are killed.
+# they are killed. A holder that died therefore never leaves a stale lock
+# behind: the lock records no pid or time, and needs none.
 #
 # WAIT. At most DESIGN_BUILD_LOCK_WAIT_SECONDS (default 2700, 45 minutes); the
 # workflows keep it at most half of the job's timeout. The wait counts against
@@ -65,12 +66,20 @@
 # minutes for the server start, the same readiness wait and a suite of up to
 # 30 minutes, so that job can reach its 70-minute limit too.
 #
+# WAIT RUNS OUT: NO BUILD. When the wait ends without the lock, another design
+# build on this machine still holds it, so a build now would overlap with that
+# build, the case that was killed with exit 137. (cinatra#5270: two jobs that
+# built without the lock after the full 45 minutes were killed with exit 137
+# about five minutes later.) The script then does not run <command> and exits
+# 75 after a line that starts with "design build host lock: NOT BUILT"; the
+# job fails at this step and is run again.
+#
 # FAIL OPEN. When the wait is not a whole number of seconds, when flock is not
 # on the runner, when no lock file can be opened (or none is shown to be the
-# file that its path names), when the wait ends without the lock, or when the
-# path is not shown to name the locked file after the lock is taken, the build
-# runs without the lock, as it did before this script, after a line that
-# starts with "design build host lock: NOT TAKEN".
+# file that its path names), or when the path is not shown to name the locked
+# file after the lock is taken, the build runs without the lock, as it did
+# before this script, after a line that starts with "design build host lock:
+# NOT TAKEN". In none of these cases is another build known to hold the lock.
 #
 # HOSTED RUNNERS. DESIGN_BUILD_LOCK_RUNNER_ENVIRONMENT carries the step's
 # ${{ runner.environment }}, the same value the workflows' host steps read. Any
@@ -80,6 +89,8 @@ set -uo pipefail
 
 LOCK_NAME=cinatra-design-build.lock
 DEFAULT_WAIT_SECONDS=2700
+# The exit code when the wait runs out and nothing was built (EX_TEMPFAIL).
+WAIT_RAN_OUT_EXIT=75
 
 note() { printf 'design build host lock: %s\n' "$*"; }
 
@@ -155,10 +166,9 @@ started=$SECONDS
 if ! flock -n 9 2>/dev/null; then
   note "held by another design build on this machine; waiting up to ${wait_seconds} s"
   if ! flock -w "$wait_seconds" 9 2>/dev/null; then
-    note "NOT TAKEN: the lock was not free after $((SECONDS - started)) s; building without the lock"
     exec 9<&-
-    "$@"
-    exit $?
+    note "NOT BUILT: the lock was not free after $((SECONDS - started)) s (DESIGN_BUILD_LOCK_WAIT_SECONDS=${wait_seconds}); another design build on this machine holds it, so this job did not build; run the job again"
+    exit "$WAIT_RAN_OUT_EXIT"
   fi
 fi
 # The second check, with the lock taken: the path must still name the locked
