@@ -1,18 +1,27 @@
 // The Cinatra assistant's skill list comes from the skill packages its own
-// package declares as dependencies (cinatra#1927, step 3b). Core holds no list
-// of them: the seam asks the skills resolver for the assistant package's
-// declared skill dependencies and builds the runtime config from them.
+// package declares as dependencies (cinatra#1927, step 3b), when core itself
+// requires that package. The in-code list stays in core as the fallback.
 //
-// Rule per case (the seam's only behaviour change):
-//  - consumer found, every edge resolved, ids in the assistant namespace:
-//    the resolved ids in declared order, the first one is the system skill;
-//  - consumer not found (every installation today): the in-code bundle, the
-//    builder's result exactly, no log line;
-//  - anything else (a failed edge, no edges, an id outside the namespace, too
-//    many ids, a non-consumer kind, a thrown scan): the WHOLE in-code bundle,
-//    never a mix, and one log line naming the cause.
+// Rule per case:
+//  - the assistant package is not one core requires (not in the host-owned
+//    `cinatra.systemExtensions` set; every installation today): the in-code
+//    list, the builder's result exactly, no log line, and the resolver is NOT
+//    called (no disk scan, no database read) - also when a package that only
+//    calls itself by that name is installed;
+//  - required, consumer found, every edge resolved, ids in the assistant
+//    namespace: the resolved ids in declared order, the first is the system
+//    skill;
+//  - required but not found: the in-code list, no log line;
+//  - required and anything else (a failed edge, no edges, an id outside the
+//    namespace, too many ids, a non-consumer kind, a thrown scan): the WHOLE
+//    in-code list, never a mix, and one log line naming the cause.
 //
-// The resolver is mocked with made-up packages; the real tree is not read here.
+// "Required" is set through the real membership function's input: a root
+// package.json with `cinatra.systemExtensions`, found from process.cwd(). The
+// resolver is mocked with made-up packages; the real tree is not read here.
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -22,13 +31,22 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@cinatra-ai/skills", () => ({
   resolveDeclaredSkillEdgesForPackage: mocks.resolveDeclaredSkillEdgesForPackage,
 }));
+// The inventory module's store-side siblings (lock/transition helpers) are not
+// part of the membership answer; keep their database imports out of the test.
+vi.mock("../../../../packages/extensions/src/canonical-store", () => ({
+  readInstalledExtensionsByPackageName: vi.fn(),
+}));
+vi.mock("../../../../packages/extensions/src/lifecycle-primitive", () => ({
+  transitionExtensionLifecycle: vi.fn(),
+}));
+vi.mock("../../../../packages/extensions/src/required-in-prod", () => ({
+  readRequiredInProdPackages: vi.fn(() => []),
+}));
 
-import {
-  buildCinatraAssistantRuntimeConfig,
-  CINATRA_ASSISTANT_SKILL_NAMESPACE,
-  getCinatraAssistantRuntimeConfig,
-} from "../cinatra-assistant-config";
+import { CINATRA_ASSISTANT_SKILL_NAMESPACE } from "../cinatra-assistant-config";
 import { BUILTIN_ASSISTANT_ALIAS } from "@/lib/assistant-registry-schema";
+
+type Seam = typeof import("../cinatra-assistant-config");
 
 const NS = CINATRA_ASSISTANT_SKILL_NAMESPACE;
 
@@ -52,14 +70,44 @@ const FIVE_SLUGS = ["made-up-core", "made-up-two", "made-up-three", "made-up-fou
 const FIVE_EDGES = FIVE_SLUGS.map((slug) => okEdge(`@made-up/${slug}-skill`, slug));
 
 let warn: ReturnType<typeof vi.spyOn>;
+let rootDir: string;
+let getCinatraAssistantRuntimeConfig: Seam["getCinatraAssistantRuntimeConfig"];
+let buildCinatraAssistantRuntimeConfig: Seam["buildCinatraAssistantRuntimeConfig"];
 
-beforeEach(() => {
+/**
+ * Load a fresh seam whose host root package.json does (or does not) list the
+ * assistant package in `cinatra.systemExtensions`; the inventory reads it once
+ * at module load, hence the module reset.
+ */
+async function loadSeam(required: boolean): Promise<void> {
+  writeFileSync(
+    path.join(rootDir, "package.json"),
+    JSON.stringify({
+      name: "made-up-host",
+      cinatra: {
+        systemExtensions: required
+          ? ["@made-up/other-extension", BUILTIN_ASSISTANT_ALIAS.packageName]
+          : ["@made-up/other-extension"],
+      },
+    }),
+  );
+  vi.spyOn(process, "cwd").mockReturnValue(rootDir);
+  vi.resetModules();
+  const seam: Seam = await import("../cinatra-assistant-config");
+  getCinatraAssistantRuntimeConfig = seam.getCinatraAssistantRuntimeConfig;
+  buildCinatraAssistantRuntimeConfig = seam.buildCinatraAssistantRuntimeConfig;
+}
+
+beforeEach(async () => {
   mocks.resolveDeclaredSkillEdgesForPackage.mockReset();
   warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  rootDir = mkdtempSync(path.join(tmpdir(), "seam-1927-"));
+  await loadSeam(true);
 });
 
 afterEach(() => {
-  warn.mockRestore();
+  vi.restoreAllMocks();
+  rmSync(rootDir, { recursive: true, force: true });
 });
 
 /** The warn lines the seam printed, joined per call. */
@@ -67,7 +115,41 @@ function warnLines(): string[] {
   return warn.mock.calls.map((args) => args.map(String).join(" "));
 }
 
-describe("getCinatraAssistantRuntimeConfig — skills from the assistant package's declared dependencies (cinatra#1927 step 3b)", () => {
+describe("getCinatraAssistantRuntimeConfig — only a package core requires may set the list (cinatra#1927 step 3b)", () => {
+  it("not required, while a package with the assistant's name declares two of the skills in another order: the in-code config, the resolver is not called", async () => {
+    await loadSeam(false);
+    mocks.resolveDeclaredSkillEdgesForPackage.mockResolvedValue({
+      ok: true,
+      edges: [FIVE_EDGES[4], FIVE_EDGES[1]],
+    });
+    expect(await getCinatraAssistantRuntimeConfig()).toStrictEqual(buildCinatraAssistantRuntimeConfig());
+    expect(mocks.resolveDeclaredSkillEdgesForPackage).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("not required and not installed: the in-code config, the resolver is not called (no scan, no database read)", async () => {
+    await loadSeam(false);
+    mocks.resolveDeclaredSkillEdgesForPackage.mockResolvedValue({
+      ok: false,
+      reason: "consumer-not-found-or-ambiguous",
+    });
+    const config = await getCinatraAssistantRuntimeConfig();
+    expect(JSON.stringify(config)).toBe(JSON.stringify(buildCinatraAssistantRuntimeConfig()));
+    expect(mocks.resolveDeclaredSkillEdgesForPackage).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: required, while an uploaded package shadows it (two consumers: the resolver's ambiguous token): the in-code config
+  it("required, while an uploaded package shadows it (two consumers: the resolver's ambiguous token): the in-code config", async () => {
+    mocks.resolveDeclaredSkillEdgesForPackage.mockResolvedValue({
+      ok: false,
+      reason: "consumer-not-found-or-ambiguous",
+    });
+    expect(await getCinatraAssistantRuntimeConfig()).toStrictEqual(buildCinatraAssistantRuntimeConfig());
+    expect(mocks.resolveDeclaredSkillEdgesForPackage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("getCinatraAssistantRuntimeConfig — skills from the assistant package's declared dependencies (cinatra#1927 step 3b), the package being one core requires", () => {
   it("asks the resolver for the assistant package by the existing constant", async () => {
     mocks.resolveDeclaredSkillEdgesForPackage.mockResolvedValue({
       ok: false,
@@ -80,8 +162,8 @@ describe("getCinatraAssistantRuntimeConfig — skills from the assistant package
     );
   });
 
-  // red-first-pin: not installed: exactly the builder's result and no log line
-  it("not installed: exactly the builder's result and no log line", async () => {
+  // red-first-pin: required but not installed: exactly the builder's result and no log line
+  it("required but not installed: exactly the builder's result and no log line", async () => {
     mocks.resolveDeclaredSkillEdgesForPackage.mockResolvedValue({
       ok: false,
       reason: "consumer-not-found-or-ambiguous",
@@ -92,7 +174,7 @@ describe("getCinatraAssistantRuntimeConfig — skills from the assistant package
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it("installed with five resolved edges: their ids in declared order, the first is the system skill", async () => {
+  it("required and installed with five resolved edges: their ids in declared order, the first is the system skill", async () => {
     mocks.resolveDeclaredSkillEdgesForPackage.mockResolvedValue({ ok: true, edges: FIVE_EDGES });
     const config = await getCinatraAssistantRuntimeConfig();
     const expectedIds = FIVE_SLUGS.map((slug) => `${NS}:${slug}`);
@@ -154,18 +236,6 @@ describe("getCinatraAssistantRuntimeConfig — skills from the assistant package
     expect(await getCinatraAssistantRuntimeConfig()).toStrictEqual(buildCinatraAssistantRuntimeConfig());
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warnLines()[0]).toContain("consumer-kind-is-not-an-edge-consumer");
-  });
-
-  // red-first-pin: an ambiguous consumer: the whole in-code bundle (the resolver's token joins it with not-found)
-  it("an ambiguous consumer: the whole in-code bundle (the resolver's token joins it with not-found)", async () => {
-    // The resolver returns ONE token for "not found" and "ambiguous"; the seam
-    // cannot tell them apart without a resolver change, so both give the
-    // in-code bundle and neither logs (not-found is every installation today).
-    mocks.resolveDeclaredSkillEdgesForPackage.mockResolvedValue({
-      ok: false,
-      reason: "consumer-not-found-or-ambiguous",
-    });
-    expect(await getCinatraAssistantRuntimeConfig()).toStrictEqual(buildCinatraAssistantRuntimeConfig());
   });
 
   it("a thrown scan: the whole in-code bundle and one log line naming the error", async () => {

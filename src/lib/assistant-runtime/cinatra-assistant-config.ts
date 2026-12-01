@@ -68,8 +68,8 @@ type DeclaredSkillSlugs = { ok: true; slugs: string[] } | { ok: false; log: stri
  * declared order (cinatra#1927 step 3b). The package is named by the existing
  * host constant; core names no skill package.
  *
- * `ok:false, log:null` is "the package is not installed": every installation
- * today, so it is silent. Every other refusal carries one log line. The
+ * Called only for a package core requires. `ok:false, log:null` is "the
+ * package is not installed", which stays silent. Every other refusal carries one log line. The
  * resolver is loaded lazily, the way the artifact surfaces load it.
  */
 async function readDeclaredAssistantSkillSlugs(): Promise<DeclaredSkillSlugs> {
@@ -99,27 +99,49 @@ async function readDeclaredAssistantSkillSlugs(): Promise<DeclaredSkillSlugs> {
 }
 
 /**
+ * Is the assistant's package one that core itself requires (a host-declared
+ * system extension)? An in-memory answer: the set is read from the root
+ * package.json once, at the inventory module's load.
+ */
+async function isAssistantPackageRequiredByCore(): Promise<boolean> {
+  const { isSystemExtension } = await import("@cinatra-ai/extensions/system-extension-inventory");
+  return isSystemExtension(BUILTIN_ASSISTANT_ALIAS.packageName);
+}
+
+/**
  * THE ONE SEAM through which every caller obtains the Cinatra assistant's
  * runtime config (cinatra#1927). No module other than this one calls
  * `buildCinatraAssistantRuntimeConfig()` (pinned by
  * cinatra-assistant-runtime-config-seam.test.ts).
  *
  * The skill list comes from the skill packages the assistant's package
- * declares as dependencies, when that package is installed and every one of
- * them resolves: the resolved ids in declared order, the first is the system
- * skill. Otherwise it is the in-code `CINATRA_ASSISTANT_SKILL_BUNDLE` as a
- * whole, never a mix: silently when the package is not installed, with one log
- * line in every other case (a broken package must not take the assistant down
- * nor run it with a partial skill list). Both are built by the same builder,
- * so persona, namespace and tool rounds are the same, and every call returns a
- * new object. Nothing is cached: the resolver scans the extension roots on each
- * call, so an install or uninstall shows at the next call. It takes no
+ * declares as dependencies, when core requires that package (see
+ * `isAssistantPackageRequiredByCore`), it is installed and every one of them
+ * resolves: the resolved ids in declared order, the first is the system skill.
+ * Otherwise it is the in-code `CINATRA_ASSISTANT_SKILL_BUNDLE` as a whole,
+ * never a mix: silently when the package is not required or not installed,
+ * with one log line in every other case (a broken package must not take the
+ * assistant down nor run it with a partial skill list). Both are built by the
+ * same builder, so persona, namespace and tool rounds are the same, and every
+ * call returns a new object. A package core does not require costs one
+ * in-memory membership check; only a required one is resolved, and that is
+ * not cached (the resolver has no install/uninstall invalidation hook), so an
+ * install or uninstall shows at the next call. It takes no
  * parameter: one caller must never get a narrower world than another
  * (cinatra#3487).
  */
 export async function getCinatraAssistantRuntimeConfig(): Promise<AssistantRuntimeConfig> {
   let declared: DeclaredSkillSlugs;
   try {
+    // TRUST FIRST, and cheap: a declared list is honoured only from the
+    // assistant package when core itself requires it, i.e. a member of the
+    // host-owned `cinatra.systemExtensions` set (read once per process; it is
+    // a subset of `cinatra.extensions`, which the required lock pins by commit
+    // and tree digest). A package that merely CALLS itself by that name (an
+    // upload, an unsigned agent package) is not in the set and is ignored, the
+    // same as "not installed": no disk scan, no database read, no log line
+    // (knowing that such a package IS installed would need the scan).
+    if (!(await isAssistantPackageRequiredByCore())) return buildCinatraAssistantRuntimeConfig();
     declared = await readDeclaredAssistantSkillSlugs();
   } catch (err) {
     declared = { ok: false, log: `skill dependency read failed: ${(err as Error)?.message ?? String(err)}` };

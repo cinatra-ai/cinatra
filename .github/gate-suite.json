@@ -84,6 +84,7 @@
     "packages/agents/src/run-window-actions.ts",
     "src/lib/lifecycle/run-window-turn.ts",
     "src/lib/assistant-runtime/cinatra-assistant-config.ts",
+    "src/lib/assistant-runtime/cinatra-assistant-sidecar.ts",
     "packages/agents/src/__tests__/run-window-panel-single-importer.invariant.test.ts",
     "packages/agents/src/__tests__/run-window-request-builder.invariant.test.ts",
     "src/lib/lifecycle/__tests__/run-window-full-capabilities-3487.test.ts",
