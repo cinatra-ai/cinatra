@@ -140,7 +140,6 @@ describe("getCinatraAssistantRuntimeConfig — only a package core requires may 
     expect(mocks.resolveDeclaredSkillEdgesForPackage).not.toHaveBeenCalled();
   });
 
-  // red-first-pin: required, while an uploaded package shadows it (two consumers: the resolver's ambiguous token): the in-code config
   it("required, while an uploaded package shadows it (two consumers: the resolver's ambiguous token): the in-code config", async () => {
     mocks.resolveDeclaredSkillEdgesForPackage.mockResolvedValue({
       ok: false,
