@@ -466,14 +466,48 @@ export function digestOfFlow(flow: unknown): string {
   return createHash("sha256").update(canonical(typeof flow === "string" ? JSON.parse(flow) : flow)).digest("hex");
 }
 
-// cinatra#4903: the digest of the flow an agent_templates row stores, read from
-// the row's own column values (the JSON-as-text columns parsed). The seed and the
-// package install write it to `seeded_flow_digest` in the same write as these
-// columns; an edit on the instance (agent_update, a recompile) changes the
-// columns and leaves the digest, so the two no longer match.
+// cinatra#4903: THE DIGESTED COLUMN SET. Every column a package install
+// overwrites that a person can also edit on the instance: the flow itself
+// (sourceNl, compiledPlan, the schemas, approvalPolicy, type, taskSpec, lgGraph*),
+// name and description (agent_update, a version rollback), executionProvider
+// (agent_update, the set-type action), and the compiled row columns the source
+// compile tool rewrites (hitlScreens, publishingSteps, publishRows,
+// hasArtifactBindings, artifactBindings). An edit of any of them makes the row
+// read as edited. No boot step writes any of them after the seed. Not in the
+// set, because a boot step writes them after the seed and an untouched row
+// must keep matching: lifecycleConfig (the regenerate quarantine),
+// agentDependencies and connectorDependencies (the runtime dependency
+// backfill); and packageVersion, which a reader compares itself.
+//
+// THE SET IS FIXED FROM HERE ON: changing it makes every stored digest
+// mismatch, and every row then reads as edited. A digest written in the
+// earlier form (the flow columns only) no longer matches, so a reader keeps
+// such a row as edited until a reinstall. That is the safe direction; there
+// is no fallback.
+//
+// Canonical form, so null, undefined and a missing key give the same digest:
+// a JSON text column is parsed, and an absent value, an empty object and an
+// empty list all read as null; object keys are sorted (digestOfFlow);
+// publishingSteps is a set of node ids and is sorted; every other list keeps
+// its order. The writers digest the row AS STORED after their write.
+const jsonOrNull = (text: string | null | undefined): unknown => {
+  if (text === null || text === undefined) return null;
+  const value: unknown = JSON.parse(text);
+  if (value === null) return null;
+  if (Array.isArray(value)) return value.length === 0 ? null : value;
+  if (typeof value === "object" && Object.keys(value as object).length === 0) return null;
+  return value;
+};
+
+// cinatra#4903: the digest of the digested columns an agent_templates row
+// stores (above). The seed and the package install write it to
+// `seeded_flow_digest` in the same write as these columns; an edit on the
+// instance changes a column and leaves the digest, so the two no longer match.
 export function digestOfStoredFlow(
-  row: Pick<typeof agentTemplates.$inferSelect, "sourceNl" | "compiledPlan" | "inputSchema" | "outputSchema" | "approvalPolicy" | "type" | "taskSpec" | "lgGraphCode" | "lgGraphId">,
+  row: Pick<typeof agentTemplates.$inferSelect, "sourceNl" | "compiledPlan" | "inputSchema" | "outputSchema" | "approvalPolicy" | "type" | "taskSpec" | "lgGraphCode" | "lgGraphId">
+    & Partial<Pick<typeof agentTemplates.$inferSelect, "name" | "description" | "executionProvider" | "hitlScreens" | "publishingSteps" | "publishRows" | "hasArtifactBindings" | "artifactBindings">>,
 ): string {
+  const publishingSteps = jsonOrNull(row.publishingSteps);
   return digestOfFlow({
     sourceNl: row.sourceNl,
     compiledPlan: JSON.parse(row.compiledPlan),
@@ -484,6 +518,14 @@ export function digestOfStoredFlow(
     taskSpec: row.taskSpec ?? null,
     lgGraphCode: row.lgGraphCode ?? null,
     lgGraphId: row.lgGraphId ?? null,
+    name: row.name ?? null,
+    description: row.description ?? null,
+    executionProvider: row.executionProvider ?? null,
+    hitlScreens: jsonOrNull(row.hitlScreens),
+    publishingSteps: Array.isArray(publishingSteps) ? [...publishingSteps].map(String).sort() : publishingSteps,
+    publishRows: jsonOrNull(row.publishRows),
+    hasArtifactBindings: row.hasArtifactBindings ?? null,
+    artifactBindings: jsonOrNull(row.artifactBindings),
   });
 }
 

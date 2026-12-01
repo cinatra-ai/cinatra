@@ -47,10 +47,10 @@ import {
   resolveArtifactDependencyAdmission,
 } from "@/lib/artifacts/extension-artifact-admission";
 import {
-  ArtifactContentRefusal,
-  extensionArtifactContentRead,
+  ArtifactContentRefusal, EXTENSION_ARTIFACT_LIST_MAX_PAGES,
+  extensionArtifactContentRead, extensionArtifactContentsRead,
   extensionArtifactGet,
-  extensionArtifactsList,
+  extensionArtifactsList, extensionArtifactsWalk,
 } from "@/lib/artifacts/extension-artifact-reads";
 import { ArtifactCursorRefusal } from "@/lib/artifacts/artifact-service";
 import {
@@ -135,6 +135,8 @@ export async function dispatchExtensionScopedTool(input: {
   // what those reads saw, and the event is built from that alone. The event is
   // handed to the audit sink before the answer returns; the answer never waits
   // for the write itself, and the writes still pending are bounded (below).
+  // A flow step's stated refusal (`run_refuse`, cinatra#5145) writes the same
+  // event a module's refusal with that sentence writes, the sentence left out.
   const trail: DispatchTrail = {
     runPackage: null,
     codePackage: null,
@@ -147,7 +149,9 @@ export async function dispatchExtensionScopedTool(input: {
   };
   const outcome = await dispatchScopedTool(input, trail);
   try {
-    if (trail.tool === "extension_tool") await auditToolDispatch(trail, outcome);
+    if (trail.tool === "extension_tool" || trail.tool === "run_refuse") {
+      await auditToolDispatch(trail, outcome);
+    }
   } finally {
     // A slot no write took over (the event was not handed over) is freed here.
     releaseDispatchAuditSlot(trail);
@@ -368,6 +372,9 @@ async function dispatchScopedTool(
     }
     if (seenTool(trail, input.tool) === "run_refuse") {
       trail.branched = true;
+      // The run package's own step refuses: its code is the run package's.
+      trail.runPackage = context.packageName;
+      trail.codePackage = context.packageName;
       throw runRefusal(context, input);
     }
     trail.branched = true;
@@ -671,11 +678,30 @@ async function runArtifactRead(
   };
   const raw = input.input;
   if (input.tool === "artifacts_list") {
-    return extensionArtifactsList(ctx, {
+    const listRequest = {
       ...(Array.isArray(raw.types) ? { types: raw.types as string[] } : {}),
       ...(typeof raw.cursor === "string" ? { cursor: raw.cursor } : {}),
       ...(typeof raw.limit === "number" ? { limit: raw.limit } : {}),
-    });
+    };
+    if (raw.pages === undefined) return extensionArtifactsList(ctx, listRequest);
+    // A bounded walk (cinatra#5107). A page count this cannot read is refused,
+    // never dropped: a dropped count would answer one page as if it were all.
+    const pages = raw.pages;
+    if (
+      typeof pages !== "number" ||
+      !Number.isInteger(pages) ||
+      pages < 1 ||
+      pages > EXTENSION_ARTIFACT_LIST_MAX_PAGES
+    ) {
+      throw new ArtifactContentRefusal(
+        "invalid-request",
+        `artifacts_list: \`pages\` must be a whole number from 1 to ${EXTENSION_ARTIFACT_LIST_MAX_PAGES}`,
+      );
+    }
+    return extensionArtifactsWalk(ctx, { ...listRequest, pages });
+  }
+  if (input.tool === "artifact_content_read" && raw.references !== undefined) {
+    return extensionArtifactContentsRead(ctx, batchContentRequest(raw));
   }
   const artifactId = typeof raw.artifactId === "string" ? raw.artifactId : "";
   if (!artifactId) {
@@ -704,4 +730,69 @@ async function runArtifactRead(
     ...(typeof raw.maxBytes === "number" ? { maxBytes: raw.maxBytes } : {}),
     ...objectType,
   });
+}
+
+/**
+ * The longest `references` text a batch parses: the hundred references the batch
+ * takes, at 512 characters each. One `{ "artifactId": …, "representationRevisionId": … }`
+ * of two ids is about a hundred characters, so this is generous for any real
+ * list and still bounds what one call makes the host parse.
+ */
+const BATCH_REFERENCES_TEXT_MAX_CHARS = 100 * 512;
+
+/**
+ * The batch form of the content read (cinatra#5107), read off the request. A
+ * field this cannot read is refused, never dropped: a dropped type would read
+ * any admitted type, and a dropped reference would shrink the answer silently.
+ * The batch NAMES its type, and takes `references` in place of `artifactId`,
+ * as a list or as the JSON text of one.
+ */
+function batchContentRequest(raw: Record<string, unknown>): Parameters<
+  typeof extensionArtifactContentsRead
+>[1] {
+  const refuse = (detail: string) =>
+    new ArtifactContentRefusal("invalid-request", `artifact_content_read: ${detail}`);
+  if (raw.artifactId !== undefined) {
+    throw refuse("name either `artifactId` or `references`, not both");
+  }
+  if (typeof raw.objectType !== "string" || raw.objectType.trim() === "") {
+    throw refuse("`objectType` must name the object type every reference is read as");
+  }
+  const notAList = "`references` must be a list of `{ artifactId, representationRevisionId? }`";
+  // A flow fills placeholders only inside text values, so a list it builds at
+  // run time arrives as JSON TEXT; it is parsed strictly and then held to
+  // exactly the rules of the list form. The length is bounded before parsing.
+  let list: unknown = raw.references;
+  if (typeof list === "string") {
+    if (list.length > BATCH_REFERENCES_TEXT_MAX_CHARS) {
+      throw refuse(
+        `\`references\` as text may be at most ${BATCH_REFERENCES_TEXT_MAX_CHARS} characters, ` +
+          `got ${list.length}`,
+      );
+    }
+    try {
+      list = JSON.parse(list);
+    } catch {
+      throw refuse(notAList);
+    }
+  }
+  if (!Array.isArray(list)) throw refuse(notAList);
+  const references = list.map((entry: unknown, index: number) => {
+    if (!isPlainObject(entry) || typeof entry.artifactId !== "string" || entry.artifactId === "") {
+      throw refuse(`reference ${index} names no \`artifactId\``);
+    }
+    const revision = entry.representationRevisionId;
+    if (revision !== undefined && revision !== null && typeof revision !== "string") {
+      throw refuse(`reference ${index} has a \`representationRevisionId\` that is not text`);
+    }
+    return {
+      artifactId: entry.artifactId,
+      ...(typeof revision === "string" && revision !== "" ? { representationRevisionId: revision } : {}),
+    };
+  });
+  return {
+    references,
+    objectType: raw.objectType,
+    ...(typeof raw.maxBytes === "number" ? { maxBytes: raw.maxBytes } : {}),
+  };
 }
