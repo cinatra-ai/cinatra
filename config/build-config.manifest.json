@@ -387,7 +387,6 @@
     { "alias": "@cinatra-ai/llm", "target": "./packages/llm/src/index.ts" },
     { "alias": "@cinatra-ai/llm/attachment-capability", "target": "./packages/llm/src/attachments/capability-registry.ts" },
     { "alias": "@cinatra-ai/llm/actor-context", "target": "./packages/llm/src/actor-context.ts" },
-    { "alias": "@cinatra-ai/llm/openai-model-capabilities", "target": "./packages/llm/src/providers/openai-model-capabilities.ts" },
     { "alias": "@cinatra-ai/llm/scripted-test-provider", "target": "./packages/llm/src/scripted-test-provider.ts" },
     { "alias": "@cinatra-ai/llm/execution-plane", "target": "./packages/llm/src/execution-plane/index.ts" },
     { "alias": "@cinatra-ai/llm/mcp-access", "target": "./packages/llm/src/mcp-access.ts" },
