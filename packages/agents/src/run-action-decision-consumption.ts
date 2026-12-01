@@ -32,7 +32,11 @@
 //     that takes free text) is bound to the decision only;
 //   - no consumption of that decision exists; the insert of the consumption row
 //     (its primary key is the decision's key) is the fence, so of two concurrent
-//     consumptions exactly one commits.
+//     consumptions exactly one commits;
+//   - a call whose arguments the host filled from the decision (`perItem`, a tool that declares `outward.bind`,
+//     cinatra#4860) uses up the pair (decision, item) instead: one call per item the card drew, each once. Its key is
+//     the decision's key with the item's ids, in the same table (no other column); a decision used whole refuses every
+//     per-item call, and a decision with one item used refuses a call that is not per item.
 //
 // Everything runs in ONE org-write-guarded transaction; the rows read are locked
 // in the order run, binding, decision. The run row's FOR UPDATE lock, taken by
@@ -104,6 +108,12 @@ export type ConsumeRunActionDecisionInput = {
    * Absent for a call whose runtime signed no decision (see the rule below).
    */
   readonly publishDecisionId?: string;
+  /**
+   * cinatra#4860: the call's arguments were filled by the host from this decision (the tool declares `outward.bind`).
+   * Set only by the host, for a call it filled. Such a call uses up the pair (decision, item), not the decision: one
+   * call per drawn item. It requires the named decision and a subject.
+   */
+  readonly perItem?: boolean;
 };
 
 export type RunActionDecisionConsumption = {
@@ -121,6 +131,17 @@ export type RunActionDecisionConsumption = {
 /** The consumption key of a publish decision. The kind prefix keeps it apart from any other decision kind that the
  *  same table may key later. */
 export const PUBLISH_DECISION_CONSUMPTION_PREFIX = "publish_decision:";
+
+/** cinatra#4860: the separator of a per-item consumption key. A per-item key is the decision's key, this separator and
+ *  the item's two ids as a JSON pair, so the ids cannot run into each other; every per-item key of a decision starts
+ *  with the decision's key and this separator. A decision id is a store-made id and never holds the separator. */
+export const PUBLISH_DECISION_ITEM_SEPARATOR = "/item/";
+
+/** The consumption key of one drawn item of a publish decision (cinatra#4860). */
+export function publishDecisionItemConsumptionKey(decisionId: string, subject: RunActionSubject): string {
+  return `${PUBLISH_DECISION_CONSUMPTION_PREFIX}${decisionId}${PUBLISH_DECISION_ITEM_SEPARATOR}` +
+    JSON.stringify([subject.artifactId, subject.representationRevisionId]);
+}
 
 const IDENTITY_FIELDS = ["toolName", "packageName", "version", "installId", "digest"] as const;
 const MAX_FIELD = 512;
@@ -281,8 +302,18 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
  *     is absent or not a string;
  *   - `action_subject_not_released`: the call's item and revision are not among the items the released decision
  *     surfaced;
- *   - `action_person_decision_already_consumed`: it was used before (by this or any other action);
+ *   - `action_person_decision_already_consumed`: it was used before (by this or any other action); for a call that
+ *     is not per item, also when any of its items was used by a per-item call; for a per-item call, when the whole
+ *     decision was used by a call that is not per item;
+ *   - per-item calls only (cinatra#4860, `perItem`): `action_bound_decision_missing` (the call names no decision),
+ *     `action_subject_missing` (no subject), the drawn-item refusals of `readBoundRunActionValues`
+ *     (`action_subject_not_released`, `action_bound_item_duplicate`, `action_bound_item_not_drawn`), and
+ *     `action_bound_item_already_consumed`: this item of this decision was used before;
  *   - `action_person_decision_unavailable`: a store failure.
+ *
+ * Two consumptions of one run never interleave: both lock the run row FOR UPDATE first (`readCallDecision`), so the
+ * second reads the first's committed consumption rows (READ COMMITTED). The primary key of the consumption row is a
+ * second fence for the same key. A consumption is never given back: a tool that fails after it leaves it used.
  */
 export async function consumeRunActionDecision(input: ConsumeRunActionDecisionInput): Promise<RunActionDecisionConsumption> {
   const orgId = input?.orgId;
@@ -294,25 +325,42 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
   const subject = readSubject(input.subject);
   const bound = input.publishDecisionId;
   if (bound !== undefined && !fieldValid(bound)) refuse("action_decision_input_invalid");
+  const perItem = input.perItem === true;
+  if (perItem && bound === undefined) refuse("action_bound_decision_missing");
+  if (perItem && !subject) refuse("action_subject_missing");
   const p = proof as VerifiedExecutedRunSource;
   try {
     return await withRunActionPolicyTransaction({ orgId, runId, authority: input.authority }, async (tx) => {
       const { decision, decisionNodeId } = await readCallDecision(tx, { orgId, runId, proof: p,
         toolName: action.toolName, bound });
       // The call acts on the item and revision the person released, compared under the decision row's lock, in the
-      // transaction that marks the decision used: a refusal here consumes nothing.
-      if (subject && !decisionReleasedSubject(decision, subject)) refuse("action_subject_not_released");
-      const consumptionKey = `${PUBLISH_DECISION_CONSUMPTION_PREFIX}${decision.id}`;
-      const used = await tx.select({ gateId: artifactReviewActionConsumptions.gateId })
-        .from(artifactReviewActionConsumptions).where(eq(artifactReviewActionConsumptions.gateId, consumptionKey));
-      if (used.some((u) => u.gateId === consumptionKey)) refuse("action_person_decision_already_consumed");
+      // transaction that marks the decision used: a refusal here consumes nothing. A per-item call's item must be one
+      // the card drew (the fill's own check, asked again here, in the transaction that uses the item up).
+      if (perItem) await assertBoundItemDrawn(tx, { orgId, runId, decision, subject: subject as RunActionSubject });
+      else if (subject && !decisionReleasedSubject(decision, subject)) refuse("action_subject_not_released");
+      // The decision's own key, and for a per-item call the item's key. Every consumption row of this decision is a row
+      // of this run, so the run's rows are read and compared by key: the whole decision used, or one of its items.
+      const decisionKey = `${PUBLISH_DECISION_CONSUMPTION_PREFIX}${decision.id}`;
+      const consumptionKey = perItem ? publishDecisionItemConsumptionKey(decision.id, subject as RunActionSubject) : decisionKey;
+      const used = (await tx.select({ gateId: artifactReviewActionConsumptions.gateId })
+        .from(artifactReviewActionConsumptions).where(eq(artifactReviewActionConsumptions.runId, runId)))
+        .map((u) => u.gateId);
+      if (used.includes(decisionKey)) refuse("action_person_decision_already_consumed");
+      if (perItem) {
+        if (used.includes(consumptionKey)) refuse("action_bound_item_already_consumed");
+      } else if (used.some((key) => typeof key === "string" && key.startsWith(decisionKey + PUBLISH_DECISION_ITEM_SEPARATOR))) {
+        refuse("action_person_decision_already_consumed");
+      }
       const inserted = await tx.insert(artifactReviewActionConsumptions).values({
         gateId: consumptionKey, runId, orgId, stepId: p.stepId,
         // A plain copy: the frozen identity is stored as its fields, never as the object. The step column holds the
         // tool step; the node whose decision is used up is recorded beside the identity.
-        toolIdentity: { ...action, decisionNodeId, ...(subject ? { subject: { ...subject } } : {}) }, executedSourceSha256: p.executedSourceSha256,
+        toolIdentity: { ...action, decisionNodeId, ...(subject ? { subject: { ...subject } } : {}),
+          ...(perItem ? { perItem: true } : {}) }, executedSourceSha256: p.executedSourceSha256,
       }).onConflictDoNothing().returning({ gateId: artifactReviewActionConsumptions.gateId });
-      if (inserted.length !== 1 || inserted[0]!.gateId !== consumptionKey) refuse("action_person_decision_already_consumed");
+      if (inserted.length !== 1 || inserted[0]!.gateId !== consumptionKey) {
+        refuse(perItem ? "action_bound_item_already_consumed" : "action_person_decision_already_consumed");
+      }
       return Object.freeze({ consumptionKey, decisionId: decision.id, decidedBy: decision.decidedBy as string,
         stepId: p.stepId, decisionNodeId, action });
     });
@@ -480,21 +528,30 @@ export async function readBoundRunActionValues(input: ReadBoundRunActionValuesIn
     return await withRunActionPolicyTransaction({ orgId, runId, authority: input.authority }, async (tx) => {
       const { decision } = await readCallDecision(tx, { orgId, runId, proof: proof as VerifiedExecutedRunSource,
         toolName: input.toolName, bound: bound as string });
-      // The item must be one the card DREW. The card, its island and the release action share one answer to "are the
-      // items of this row shown?" (`publishRowItemsShown`, cinatra#5203): the declared artifacts row, the decision of the
-      // run's organization, the frozen value a valid target list, and every target made by this run in its
-      // organization for that artifact. Asked here over the row that holds the item, in this transaction; a row not
-      // shown, for any of its reasons, refuses every item of the row. The rows are the decision's kept rows only (no
-      // template fallback), which is stricter than the card.
-      const rows = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
-      const located = locateBoundItem(rows, decision.surfacedValues, subject);
-      const shown = await publishRowItemsShown({ run: { id: runId, orgId }, decision, declared: rows,
-        input: located.input, executor: tx });
-      if (!shown.shown) refuse("action_bound_item_not_drawn");
+      await assertBoundItemDrawn(tx, { orgId, runId, decision, subject });
       return boundRunActionRowValues(decision, subject, fromRow);
     });
   } catch (err) {
     if (err instanceof RunStepToolPolicyRefusal) throw err;
     throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");
   }
+}
+
+/**
+ * The item must be one the card DREW. The card, its island and the release action share one answer to "are the items
+ * of this row shown?" (`publishRowItemsShown`, cinatra#5203): the declared artifacts row, the decision of the run's
+ * organization, the frozen value a valid target list, and every target made by this run in its organization for that
+ * artifact. Asked over the row that holds the item, in the caller's transaction; a row not shown, for any of its
+ * reasons, refuses every item of the row (`action_bound_item_not_drawn`). The rows are the decision's kept rows only
+ * (no template fallback), which is stricter than the card. Also throws the refusals of `locateBoundItem`. One check for
+ * the fill and for the per-item consumption (cinatra#4860), so the two never differ.
+ */
+async function assertBoundItemDrawn(tx: RunActionPolicyTx, input: { orgId: string; runId: string;
+  decision: PublishDecisionRow; subject: RunActionSubject }): Promise<void> {
+  const { orgId, runId, decision, subject } = input;
+  const rows = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
+  const located = locateBoundItem(rows, decision.surfacedValues, subject);
+  const shown = await publishRowItemsShown({ run: { id: runId, orgId }, decision, declared: rows,
+    input: located.input, executor: tx });
+  if (!shown.shown) refuse("action_bound_item_not_drawn");
 }

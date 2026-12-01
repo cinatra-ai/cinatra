@@ -1973,8 +1973,18 @@ async function fillBoundRunToolArguments(input: { frame: object; proof: Verified
   if (bound.bind.revisionText !== null) {
     filled[bound.bind.revisionText] = await readBoundRevisionText(orgId, bound.subject);
   }
-  return immutableActionJson(filled);
+  const prepared = immutableActionJson(filled);
+  // The boundary's consumption of this call uses up the pair (decision, item), not the decision: the frozen arguments
+  // are recorded as filled, with the decision and item they were filled from (`checkOutwardRunAction`).
+  if (prepared && typeof prepared === "object") {
+    FILLED_BOUND_CALLS.set(prepared, Object.freeze({ publishDecisionId, subject: bound.subject }));
+  }
+  return prepared;
 }
+
+/** cinatra#4860: the frozen arguments of each call the host filled from a released decision, with that decision and
+ * the item. Only `fillBoundRunToolArguments` adds to it; held weakly, so it keeps no call's arguments alive. */
+const FILLED_BOUND_CALLS = new WeakMap<object, Readonly<{ publishDecisionId: string; subject: RunActionSubject }>>();
 
 /** The text of the item's pinned revision, read through the one reader of a representation's text (capped, text forms
  * only, live revisions only, bound to the run's organization). A cut-off, non-text or failed read is refused. */
@@ -2045,6 +2055,9 @@ export type CheckedOutwardRunAction = Readonly<{
    * runtime signed none. Passed to the consumption as it is, which applies the
    * rule for a call with and without one. */
   publishDecisionId: string | undefined;
+  /** cinatra#4860: the call's arguments are ones the host filled from the decision (a tool that declares `bind`), so
+   * its consumption uses up the pair (decision, item), one call per drawn item. */
+  perItem: boolean;
 }>;
 
 /** The names of a tool's two input fields that carry its item and revision (the
@@ -2148,8 +2161,16 @@ export function checkOutwardRunAction(input: {
   // The frame's verified decision of this visit, read once from its own data
   // property and handed on unchanged (the consumption refuses a malformed one).
   const publishDecisionId = Object.getOwnPropertyDescriptor(frame, "verifiedPublishDecisionId")?.value as string | undefined;
+  // cinatra#4860: arguments the host filled from a released decision are consumed per item. They must be for the
+  // decision this frame names and carry the item they were filled for, else the call is refused.
+  const filled = input.args && typeof input.args === "object" ? FILLED_BOUND_CALLS.get(input.args) : undefined;
+  if (filled && (filled.publishDecisionId !== publishDecisionId || !subject ||
+      subject.artifactId !== filled.subject.artifactId ||
+      subject.representationRevisionId !== filled.subject.representationRevisionId)) {
+    throw new OutwardActionRefusal("action_bound_argument_refused");
+  }
   return Object.freeze({ orgId, runId, authority: authority as OrgWriteAuthority, proof, action, ownerIdentity, subject,
-    publishDecisionId });
+    publishDecisionId, perItem: filled !== undefined });
 }
 
 /**
@@ -2173,7 +2194,7 @@ export async function consumeOutwardRunAction(checked: CheckedOutwardRunAction):
   try {
     return await consumeRunActionDecision({ orgId: checked.orgId, runId: checked.runId,
       authority: checked.authority, proof: checked.proof, action, subject: checked.subject,
-      publishDecisionId: checked.publishDecisionId });
+      publishDecisionId: checked.publishDecisionId, ...(checked.perItem ? { perItem: true } : {}) });
   } catch (err) {
     if (runActionRefusalClassCode(err)) throw err;
     throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");
