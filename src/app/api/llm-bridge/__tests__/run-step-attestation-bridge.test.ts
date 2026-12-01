@@ -37,7 +37,12 @@
  */
 import { afterAll, describe, it, expect, vi, beforeEach, afterEach, beforeAll } from "vitest";
 import { createHmac } from "node:crypto";
-import { recordGeneratedLlmProviderDeclarations } from "../../../../../packages/agents/src/__tests__/helpers/activated-llm-provider-declarations";
+import {
+  generatedLlmProviderDeclarationEntries,
+  madeUpLlmProviderDeclaration,
+  recordGeneratedLlmProviderDeclarations,
+  recordLlmProviderDeclarations,
+} from "../../../../../packages/agents/src/__tests__/helpers/activated-llm-provider-declarations";
 
 type LlmProviderId = "openai" | "anthropic" | "gemini";
 
@@ -158,6 +163,9 @@ vi.mock("@/lib/agent-run-actor-resolve", () => ({
 }));
 vi.mock("@cinatra-ai/agents", async () => {
   const { z } = await import("zod");
+  // cinatra#5113: the dispatcher answers from the same activated declarations
+  // as the route (this file records them below), as in production.
+  const policy = await import("../../../../../packages/agents/src/llm-provider-policy");
   return {
     publishCallAllowed: async () => true, // cinatra#4150: no publish decision holds this run
     readAgentRunByContextId: readAgentRunByContextIdMock,
@@ -170,18 +178,7 @@ vi.mock("@cinatra-ai/agents", async () => {
     readAgentTemplateVersionById: async () => null,
     readAgentTemplateVersionBySemver: async () => null,
     PinnedRunSnapshotUnreachableError: class extends Error {},
-    canProviderSatisfyCapability: (provider: string, capability: string): boolean => {
-      switch (capability) {
-        case "media_input":
-          return provider === "gemini";
-        case "function_tools":
-          return provider === "openai" || provider === "anthropic" || provider === "gemini";
-        case "native_mcp":
-          return provider === "openai" || provider === "anthropic";
-        default:
-          return false;
-      }
-    },
+    canProviderSatisfyCapability: policy.canProviderSatisfyCapability,
     describeCapabilityRequirement: (
       capability: string,
       opts?: { incompatibleProvider?: string },
@@ -231,9 +228,25 @@ vi.mock("@cinatra-ai/agents", async () => {
 // (the host records them when a provider connector registers its adapter).
 // Record the generated map's declarations, as for an installation where every
 // provider connector is active.
+// cinatra#5113: the media roads are entered only for a provider whose activated
+// declaration declares media_input. The gemini connector is optional, so in the
+// required-only universe the generated map has no gemini entry. Gemini is
+// recorded from a made-up declaration (media_input: true) in place of the
+// generated one, so exactly one gemini declaration exists in every universe
+// and the media describe below reaches the media roads it pins.
 let clearLlmProviderDeclarations: () => void = () => {};
 beforeAll(async () => {
-  clearLlmProviderDeclarations = await recordGeneratedLlmProviderDeclarations();
+  const clearGenerated = await recordGeneratedLlmProviderDeclarations((provider) => provider !== "gemini");
+  const clearMadeUp = recordLlmProviderDeclarations([
+    {
+      packageName: "@example-org/made-up-gemini-llm-connector",
+      declaration: madeUpLlmProviderDeclaration("gemini", { media_input: true }),
+    },
+  ]);
+  clearLlmProviderDeclarations = () => {
+    clearMadeUp();
+    clearGenerated();
+  };
 });
 afterAll(() => clearLlmProviderDeclarations());
 
@@ -898,6 +911,48 @@ describe("the model bridge's media roads read the current source before each pro
     expect(file.status).toBe(200);
     expect(gemini.generateFromMediaFile).toHaveBeenCalledTimes(1);
     expect(readCurrentRunStepToolPolicyMock).toHaveBeenCalledTimes(2);
+  });
+
+  // (b27) cinatra#5113: the media roads are chosen by the declaration, so a
+  // provider that declares media_input under another provider id gets the same
+  // reads before each provider call and the same refusal.
+  it("a declared media provider under another provider id takes the media road and is refused after the upload when its run is re-dispatched", async () => {
+    const generatedOpenAi = (await generatedLlmProviderDeclarationEntries()).filter(
+      (e) => e.declaration.provider === "openai",
+    );
+    recordLlmProviderDeclarations(generatedOpenAi)();
+    const clearMadeUp = recordLlmProviderDeclarations([
+      {
+        packageName: "@example-org/made-up-openai-media-connector",
+        declaration: madeUpLlmProviderDeclaration("openai", { media_input: true, native_mcp: "native" }),
+      },
+    ]);
+    const declared = {
+      provider: "openai",
+      generate: vi.fn(async () => ({ text: "transcript" })),
+      uploadFile: vi.fn(async () => ({ id: "made-up-file-ref" })),
+      generateFromMediaFile: vi.fn(async () => ({ text: "transcript" })),
+      deleteFile: vi.fn(async () => undefined),
+    };
+    resolveProviderAdapterMock.mockImplementation((async () => declared) as never);
+    try {
+      readCurrentRunStepToolPolicyMock.mockResolvedValueOnce({ source: "bound-source-under-test" }).mockRejectedValueOnce(STALE());
+      const res = await POST(makeReq(
+        { user: "t", cinatra_llm: { preferredProvider: "openai", capabilityRequired: "media_input" }, media: { url: "https://example.com/clip.mp3" } },
+        { ...RUN_BOUND, ...sourceHeaders() }));
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual(REFUSED);
+      expect(readCurrentRunStepToolPolicyMock).toHaveBeenCalledTimes(2);
+      expect(readCurrentRunStepToolPolicyMock).toHaveBeenNthCalledWith(2, RUN.id, RUN.orgId, VERIFIED_SOURCE);
+      expect(declared.uploadFile).toHaveBeenCalledTimes(1);
+      expect(declared.generateFromMediaFile).not.toHaveBeenCalled();
+      expect(declared.deleteFile).toHaveBeenCalledTimes(1);
+      expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
+    } finally {
+      readCurrentRunStepToolPolicyMock.mockReset();
+      clearMadeUp();
+      recordLlmProviderDeclarations(generatedOpenAi);
+    }
   });
 });
 
