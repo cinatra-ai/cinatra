@@ -56,6 +56,7 @@ import { devFixtureProvenanceKey } from "@/lib/extension-fixture-provenance";
 import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
 import {
   registerCapabilityProvider,
+  registerExtensionJobWorker,
   resolveCapabilityProviders,
   isLoadedExtensionIdentityCurrent,
   isLoadedExtensionIdentityMinted,
@@ -1188,10 +1189,9 @@ function makeObjects(
 }
 
 // ---------------------------------------------------------------------------
-// jobs — background job enqueue (the BullMQ queue). `registerWorker` is NOT
-// supported: the host dispatcher is a static switch keyed by `BACKGROUND_JOB_NAMES`,
-// not a dynamic registry, and no in-scope extension registers a worker. Fail
-// loud rather than silently no-op.
+// jobs — background job enqueue (the BullMQ queue) and, for the package's own
+// namespaced job names, worker registration (cinatra#5075). The dispatcher runs
+// a package job's worker as the person whose action queued it.
 // ---------------------------------------------------------------------------
 
 // cinatra#5249: a package may pass scheduling values only. Every other key of
@@ -1332,6 +1332,20 @@ function makeJobs(packageName: string): ExtensionHostContext["jobs"] {
     enqueue: async (jobName, payload, opts) => {
       const data = extensionJobPayload(packageName, payload);
       const options = extensionJobOptions(packageName, opts);
+      // cinatra#5075: a job queued from inside a job worker is no person's
+      // action (owner decision 1371 A) — a worker cannot re-queue itself or
+      // chain. The package-job dispatcher (`extension-job-dispatch.ts`) marks a
+      // worker's run in an AsyncLocalStorage held on this globalThis key; it is
+      // read structurally (no import edge).
+      const runningJob = (
+        globalThis as unknown as Record<symbol, { getStore(): { jobName: string } | undefined } | undefined>
+      )[Symbol.for("@cinatra-ai/host:package-job-worker-frame")]?.getStore()?.jobName;
+      if (runningJob) {
+        throw extensionJobRefusal(
+          packageName,
+          `a job cannot be queued from inside a job worker (running: "${runningJob}").`,
+        );
+      }
       const { enqueueBackgroundJob } = await import("@/lib/background-jobs");
       const { corePackageQueueRule } = await import("@/lib/background-jobs-registry");
       const fullName = await extensionJobFullName(packageName, jobName, data, corePackageQueueRule);
@@ -1342,14 +1356,31 @@ function makeJobs(packageName: string): ExtensionHostContext["jobs"] {
       );
       return { id };
     },
-    registerWorker: () => {
-      throw new Error(
-        `[ExtensionHostContext] ${packageName}: ctx.jobs.registerWorker is not supported — the host ` +
-          `runs a static background-job dispatcher (BACKGROUND_JOB_NAMES). Use ctx.jobs.enqueue against ` +
-          `a host-recognised job name.`,
-      );
+    // cinatra#5075: the worker for the package's own job `<package name>/<local
+    // name>` (the name `enqueue` queues for the same local name). The dispatcher
+    // hands it the job's plain payload, run as the person who queued the job.
+    registerWorker: (jobName, handler) => {
+      assertExtensionJobWorker(packageName, jobName, handler);
+      registerExtensionJobWorker(`${packageName}/${jobName}`, { packageName, handler });
     },
   };
+}
+
+function assertExtensionJobWorker(packageName: string, jobName: unknown, handler: unknown): void {
+  if (
+    typeof jobName !== "string" ||
+    jobName.length > EXTENSION_JOB_LOCAL_NAME_MAX ||
+    !EXTENSION_JOB_LOCAL_NAME.test(jobName)
+  ) {
+    throw new Error(
+      `[ExtensionHostContext] ${packageName}: ctx.jobs.registerWorker job name "${String(jobName)}" is not a ` +
+        `local job name — use lowercase letters, digits and single hyphens (at most ` +
+        `${EXTENSION_JOB_LOCAL_NAME_MAX}); the host adds the package's namespace.`,
+    );
+  }
+  if (typeof handler !== "function") {
+    throw new Error(`[ExtensionHostContext] ${packageName}: ctx.jobs.registerWorker handler must be a function.`);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1719,8 +1750,10 @@ export function createExtensionProbeHostContext(
   // register that reads config to decide what to register still sees real values.
   const probeJobs: ExtensionHostContext["jobs"] = {
     enqueue: async () => ({ id: "probe-noop" }),
-    registerWorker: () => {
-      throw new Error(`[probe] ${packageName}: ctx.jobs.registerWorker is not supported`);
+    // An inert registration sink, like the other register channels: the same
+    // checks as the live port, nothing registered.
+    registerWorker: (jobName, handler) => {
+      assertExtensionJobWorker(packageName, jobName, handler);
     },
   };
   const probeNotifications: ExtensionHostContext["notifications"] = {

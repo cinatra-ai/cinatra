@@ -1,6 +1,6 @@
 import "server-only";
 
-import { DelayedError, type Job } from "bullmq";
+import { DelayedError, UnrecoverableError, type Job } from "bullmq";
 import { z } from "zod";
 // CRM integration surfaces resolve through the capability registry at job
 // time (lazy/guarded host-access cutover) — never a named connector import.
@@ -2852,6 +2852,19 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
  * `background-jobs.ts` around the call to this function (unchanged).
  */
 export async function dispatchRegisteredJob(job: Job, jobId: string): Promise<void> {
+  // cinatra#5075 — an extension package's job (`<package name>/<local name>`; no
+  // core job name holds "/") goes to the boot-registered package-job dispatcher
+  // (`extension-job-dispatch.ts`), read through its globalThis slot so this
+  // module gains no import edge. Without it the job is refused, unrecoverably.
+  if (job.name.includes("/")) {
+    const dispatchPackageJob = globalThis.__cinatraExtensionJobDispatch;
+    if (!dispatchPackageJob) {
+      throw new UnrecoverableError(
+        `[background-jobs] refusing package job "${job.name}": the package-job dispatcher is not registered.`,
+      );
+    }
+    return dispatchPackageJob(job, jobId);
+  }
   const name = job.name as BackgroundJobName;
   const handler = BACKGROUND_JOB_REGISTRY[name];
   if (!handler) {
