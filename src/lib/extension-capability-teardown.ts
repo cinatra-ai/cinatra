@@ -32,6 +32,8 @@ import {
   invalidateProvidersForPackage,
   hasCapabilityProvidersForPackage,
   clearPackageSignedActivated,
+  // cinatra#5075 — the package's job workers (ctx.jobs.registerWorker).
+  invalidateJobWorkersForPackage,
   // cinatra#2762 — the serving-provenance record, co-located in that registry for
   // the same reason the signed-activated marker is: its lifecycle is
   // lockstep-coupled to the registrations this function removes, and a
@@ -104,6 +106,7 @@ export function teardownExtensionCapabilities(packageName: string): {
   removedPortletKinds: string[];
   removedVersionKeyedServing: string[];
   removedMatcherManifest: boolean;
+  removedJobWorkers: string[];
 } {
   // Capture the void-delete kinds' presence BEFORE invalidating (those
   // `invalidate*` calls return no count of their own, so probe up front).
@@ -111,6 +114,9 @@ export function teardownExtensionCapabilities(packageName: string): {
   const hadProviders = hasCapabilityProvidersForPackage(packageName);
   const removedTools = removeExtensionMcpToolsForPackage(packageName);
   invalidateProvidersForPackage(packageName);
+  // cinatra#5075 — a torn-down package's job workers go with its other
+  // registrations; a job queued for one is then refused at dispatch.
+  const removedJobWorkers = invalidateJobWorkersForPackage(packageName);
   // engineering#534 S1 — a package that loses its capability providers also loses
   // any credential-store ownership standing, so clear its signed-activated marker
   // in lockstep (fail-closed: an unmarked package is not trusted-signed). Pure
@@ -176,7 +182,8 @@ export function teardownExtensionCapabilities(packageName: string): {
     hadProviders ||
     removedCubes.length > 0 ||
     removedPortletKinds.length > 0 ||
-    removedMatcherManifest
+    removedMatcherManifest ||
+    removedJobWorkers.length > 0
   ) {
     bumpActivationGeneration("teardown", packageName);
   }
@@ -247,5 +254,6 @@ export function teardownExtensionCapabilities(packageName: string): {
     removedPortletKinds,
     removedVersionKeyedServing,
     removedMatcherManifest,
+    removedJobWorkers,
   };
 }

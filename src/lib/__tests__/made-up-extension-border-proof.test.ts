@@ -18,6 +18,9 @@
 //                                   serves the tool; a call under an MCP request context answers
 //   connector.capability-consumer   `buildToolboxProviderTools` builds the made-up toolbox
 //   connector.ui-action             `resolveExtensionUiAction` (the action route's resolveAction) answers
+//   connector.jobs-worker           a person's action queues the connector's own job (`ctx.jobs.enqueue`);
+//                                   the real dispatcher hands it to the worker the connector registered
+//                                   (`ctx.jobs.registerWorker`), run as that person (cinatra#5075)
 //   connector.schema-config-setup   the trusted runtime UI record (org member, workspace install)
 //                                   drives the schema-config render decision
 //   artifact.object-type-listed     the object-type registry lists the made-up type
@@ -35,8 +38,6 @@
 //   family.llm-provider-adapter     expected failure, cinatra#5116 (the admin grant)
 //
 // NEXT STAGE (left out of this stage; each is proven by the tests of its own fix):
-//   - connector.jobs-worker (ctx.jobs.registerWorker reaching the job dispatcher):
-//     the pull request for cinatra#5075;
 //   - skill.step-skill-lookup (the flow step's skill lookup finding a skill of
 //     another scope): the pull request for cinatra#5061;
 //   - connector.ui-action THROUGH the action route: the route's authorization
@@ -150,6 +151,8 @@ const TOOL = `${SLUG}_echo`;
 const OVERREACH_TOOL = `${SLUG}_overreach`;
 const ACTION = `${SLUG}-ping`;
 const OVERREACH_ACTION = `${SLUG}-overreach-ping`;
+const QUEUE_ACTION = `${SLUG}-queue`;
+const JOB_LOCAL = `${SLUG}-sync`;
 const SKILL_SLUG = `${SLUG}-note`;
 const ARTIFACT_TYPE = `${ARTIFACT}:note`;
 const ARTIFACT_MIME = `text/x-${SLUG}`;
@@ -408,11 +411,107 @@ vi.mock("@/lib/authz/audit", async (importOriginal) => {
   return { ...actual, logAuditEvent: async () => undefined };
 });
 
-// Session edge: no signed-in session.
+// Queue edge: the BullMQ queue and its Redis connection. A queued job is held
+// in memory (name + data, exactly what the queue would store); the jobs point
+// hands it to the real dispatcher.
+const { queuedJobs } = vi.hoisted(() => ({ queuedJobs: [] as Array<{ name: string; data: unknown }> }));
+vi.mock("bullmq", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("bullmq")>();
+  class HeldQueue {
+    async add(name: string, data: unknown) {
+      queuedJobs.push({ name, data: JSON.parse(JSON.stringify(data)) });
+      return { id: `held-${queuedJobs.length}` };
+    }
+    async getJob() {
+      return null;
+    }
+    async waitUntilReady() {}
+    async close() {}
+  }
+  class InertWorker {
+    on() {
+      return this;
+    }
+    async waitUntilReady() {}
+    async close() {}
+  }
+  class InertQueueEvents {
+    on() {
+      return this;
+    }
+    async close() {}
+  }
+  return { ...actual, Queue: HeldQueue, Worker: InertWorker, QueueEvents: InertQueueEvents };
+});
+vi.mock("ioredis", () => ({
+  default: class InertRedis {
+    on() {
+      return this;
+    }
+    async quit() {
+      return "OK";
+    }
+  },
+}));
+
+// Database edge: the extension access tables (policy, installer, co-owners),
+// held in memory. The install road's atomic access write stores what the real
+// caller passes (this harness's install writes no access row, so the default
+// access policy applies); the access decision above them (`canExtensionAccess`)
+// is real.
+const { accessPolicies } = vi.hoisted(() => ({
+  accessPolicies: new Map<string, { policy: unknown; installedBy: string | null; coOwners: string[] }>(),
+}));
+vi.mock("../../../packages/extensions/src/permissions-store", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  const key = (kind: string, id: string) => `${kind}:${id}`;
+  return {
+    ...actual,
+    writeExtensionInstallAccessAtomic: async (a: {
+      resourceKind: string;
+      resourceId: string;
+      policy: unknown;
+      installedByUserId: string | null;
+      coOwners: Array<{ userId: string }>;
+    }) => {
+      accessPolicies.set(key(a.resourceKind, a.resourceId), {
+        policy: a.policy,
+        installedBy: a.installedByUserId,
+        coOwners: a.coOwners.map((c) => c.userId),
+      });
+    },
+    readExtensionAccessPolicy: async (kind: string, id: string) => accessPolicies.get(key(kind, id))?.policy ?? null,
+    readExtensionInstalledBy: async (kind: string, id: string) => accessPolicies.get(key(kind, id))?.installedBy ?? null,
+    readExtensionCoOwners: async (kind: string, id: string) =>
+      (accessPolicies.get(key(kind, id))?.coOwners ?? []).map((userId) => ({
+        resource_kind: kind,
+        resource_id: id,
+        user_id: userId,
+      })),
+  };
+});
+
+// Session edge: no signed-in session. Membership edge: the made-up member is a
+// "member" of the made-up organisation (read by the job dispatch's current-
+// standing check); nobody else is a member of anything.
 vi.mock("@/lib/auth-session", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
-  return { ...actual, getAuthSession: async () => null, getActorContext: async () => null };
+  return {
+    ...actual,
+    getAuthSession: async () => null,
+    getActorContext: async () => null,
+    resolveOrgRoleForUser: async (orgId: string, userId: string) =>
+      orgId === "org-made-up" && userId === "user-made-up" ? "member" : undefined,
+  };
 });
+// Membership detail rows the run-actor builder reads: none (no teams, no
+// project grants, no platform admin).
+vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  readOrgsWithTeamsForUser: async () => [],
+  readProjectGrantsForUser: async () => [],
+  readUserIsPlatformAdmin: async () => false,
+}));
 
 // The install pipeline's dependencies are the PRODUCTION ones. Only the network
 // edge (the registry's packument and tarball) is replaced; every other
@@ -498,6 +597,8 @@ import { resolveRuntimeConnectorUiRecord, resolveRuntimeConnectorCardRecord } fr
 import { chooseConnectorUiRender } from "@/lib/connector-ui-render";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { transitionExtensionLifecycle } from "@cinatra-ai/extensions/lifecycle-primitive";
+import { withActorContext } from "@cinatra-ai/llm/actor-context";
+import { __dispatchBackgroundJobForS2Tests as dispatchBackgroundJob } from "@/lib/background-jobs";
 
 // ---------------------------------------------------------------------------
 // The package builders. The shapes follow tests/e2e/extensions-upload/
@@ -519,7 +620,7 @@ const ALL_CAPABILITIES = [
   LLM_PROVIDER_ADAPTER_CAPABILITY,
 ];
 
-const CONNECTOR_PORTS = ["mcp", "capabilities", "ui"];
+const CONNECTOR_PORTS = ["mcp", "capabilities", "ui", "jobs", "authSession"];
 
 // The connector's register(ctx): one contribution per extension point. The
 // capability ids are the SDK's contract ids, which any extension writes.
@@ -532,6 +633,14 @@ export function register(ctx) {
     handler: async (input) => ({ answer: "vellith:" + String((input && input.text) ?? "") }),
   });
   ctx.ui.registerAction({ id: ${JSON.stringify(ACTION)}, handler: async (input) => ({ pong: input }) });
+  ctx.jobs.registerWorker(${JSON.stringify(JOB_LOCAL)}, async (payload) => {
+    const actor = await ctx.authSession.getActor();
+    (globalThis.__vellithEvents.jobs ??= []).push({ payload, actor });
+  });
+  ctx.ui.registerAction({
+    id: ${JSON.stringify(QUEUE_ACTION)},
+    handler: async (input) => ctx.jobs.enqueue(${JSON.stringify(JOB_LOCAL)}, input),
+  });
   ctx.capabilities.registerProvider(${JSON.stringify(LLM_TOOLBOX_CAPABILITY)}, {
     impl: {
       toolboxId: ${JSON.stringify(`${SLUG}-toolbox`)},
@@ -838,7 +947,7 @@ function setEnv(name: string, value: string | undefined) {
 }
 
 declare global {
-  var __vellithEvents: { adapterRefused?: string } | undefined;
+  var __vellithEvents: { adapterRefused?: string; jobs?: Array<{ payload: unknown; actor: unknown }> } | undefined;
   var __madeUpPacked: Map<string, { bytes: Buffer; integrity: string; signature: string }> | undefined;
 }
 
@@ -1023,6 +1132,36 @@ const POINTS: Record<string, () => Promise<void>> = {
     // the made-up package nor its action under another package resolves.
     expect(resolveExtensionUiAction(CONNECTOR, `unknown-${ACTION}`)).toBeFalsy();
     expect(resolveExtensionUiAction(OVERREACH, ACTION)).toBeFalsy();
+  },
+
+  // A person's action (the connector's own ui action, run in that person's actor
+  // frame) queues the connector's job through `ctx.jobs.enqueue`; the queue holds
+  // it under the connector's namespace with the person attached; the real job
+  // dispatcher, with the real per-organisation switched-on check, hands it to the
+  // worker the connector registered, which sees the payload and that person.
+  "connector.jobs-worker": async () => {
+    // Read here, not at the top, so this file still loads on a tree without
+    // the two boot modules (the red-first gate runs it there).
+    const { registerExtensionJobAccess } = await import("../extension-job-access");
+    const { registerExtensionJobDispatch } = await import("../extension-job-dispatch");
+    registerExtensionJobAccess();
+    registerExtensionJobDispatch();
+    queuedJobs.length = 0;
+    globalThis.__vellithEvents!.jobs = [];
+    const action = resolveExtensionUiAction(CONNECTOR, QUEUE_ACTION);
+    expect(action, "the connector's queueing action").toBeTruthy();
+    await withActorContext(memberActor, () => action!.handler({ n: 1 }));
+    expect(queuedJobs.map((j) => j.name)).toEqual([`${CONNECTOR}/${JOB_LOCAL}`]);
+    const queued = queuedJobs[0]!;
+    expect((queued.data as { __actorContext?: unknown }).__actorContext).toEqual(memberActor);
+    await dispatchBackgroundJob({ name: queued.name, id: "held-1", data: queued.data } as never);
+    expect(globalThis.__vellithEvents!.jobs).toEqual([
+      { payload: { n: 1 }, actor: { userId: memberActor.principalId, organizationId: MEMBER_ORG, orgRole: "member" } },
+    ]);
+    // Another package's namespace never reaches this worker.
+    await expect(
+      dispatchBackgroundJob({ name: `${OVERREACH}/${JOB_LOCAL}`, id: "held-2", data: queued.data } as never),
+    ).rejects.toThrow(/no worker is registered for it/);
   },
 
   // (f) The connector's schema-config setup surface resolved from its manifest
