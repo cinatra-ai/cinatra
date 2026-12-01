@@ -195,3 +195,95 @@ describe("the outward declaration leaves the delegated-chat declaration as it is
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// A tool whose host fills its arguments from the released decision (cinatra#4860).
+//
+// `outward.bind`, valid only beside `subject`, names which tool arguments the
+// host fills: `fromRow` maps an argument to a publish row the card draws (a
+// text row by its input, or one column of a list row), and `revisionText`
+// names the argument that receives the pinned revision's text. Every other
+// shape reads as a malformed subject, so the outward run call is refused. A
+// key the reader does not know is malformed too: that is what makes a host
+// that does not know `bind` (or any later key) refuse instead of ignoring it.
+// ---------------------------------------------------------------------------
+describe("the outward declaration's bind (cinatra#4860)", () => {
+  const BIND = {
+    fromRow: { heading: { input: "title" }, target: { input: "people", field: "address" } },
+    revisionText: "content",
+  };
+
+  it("plans bind beside the subject as a copy the author's object cannot change later", () => {
+    const bind = structuredClone(BIND);
+    const planned = plan({ ...baseConfig(), outward: { subject: { ...SUBJECT_FIELDS }, bind } });
+    // red-first-expect: expected { subject: 'malformed' } to deeply equal { subject: { …(2) }, bind: { …(2) } }
+    expect(planned.declaredOutward).toEqual({ subject: { ...SUBJECT_FIELDS }, bind: BIND });
+    bind.fromRow.heading.input = "other";
+    bind.revisionText = "other";
+    expect(planned.declaredOutward).toEqual({ subject: { ...SUBJECT_FIELDS }, bind: BIND });
+    // Only fromRow, or only revisionText, is a bind too.
+    expect(readDeclaredOutward({ outward: { subject: { ...SUBJECT_FIELDS }, bind: { revisionText: "content" } } }))
+      .toEqual({ subject: { ...SUBJECT_FIELDS }, bind: { fromRow: {}, revisionText: "content" } });
+    expect(readDeclaredOutward({ outward: { subject: { ...SUBJECT_FIELDS }, bind: { fromRow: BIND.fromRow } } }))
+      .toEqual({ subject: { ...SUBJECT_FIELDS }, bind: { fromRow: BIND.fromRow, revisionText: null } });
+  });
+
+  // red-first-pin: plans bind without a subject as a malformed subject
+  it("plans bind without a subject as a malformed subject", () => {
+    for (const outward of [{ bind: BIND }, { subject: null, bind: BIND }, { subject: undefined, bind: BIND }]) {
+      expect(readDeclaredOutward({ outward })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+    }
+  });
+
+  // red-first-pin: plans a declaration with a key the reader does not know as a malformed subject
+  it("plans a declaration with a key the reader does not know as a malformed subject", () => {
+    for (const outward of [
+      { subject: { ...SUBJECT_FIELDS }, bind: BIND, later: true },
+      { subject: { ...SUBJECT_FIELDS }, bind: { ...BIND, later: "x" } },
+      { subject: { ...SUBJECT_FIELDS }, binds: BIND },
+    ]) {
+      expect(readDeclaredOutward({ outward })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+    }
+  });
+
+  // red-first-pin: plans a bound source that is not a drawn row's value or column as a malformed subject
+  it("plans a bound source that is not a drawn row's value or column as a malformed subject", () => {
+    const bound = (bind: unknown) => readDeclaredOutward({ outward: { subject: { ...SUBJECT_FIELDS }, bind } });
+    for (const source of [
+      { input: "items", member: "title" },
+      { input: "items", kind: "artifacts" },
+      { input: "items", field: "address", index: 0 },
+      { input: "" },
+      { input: "people", field: "" },
+      { field: "address" },
+      "title",
+      ["title"],
+      null,
+      Object.assign(new Date(0), { input: "title" }),
+    ]) {
+      expect(bound({ fromRow: { heading: source } })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+    }
+    // An empty bind, an argument that is a subject field, an argument named twice, and a bad revision argument.
+    expect(bound({})).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+    expect(bound({ fromRow: {} })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+    expect(bound({ fromRow: { itemId: { input: "title" } } })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+    expect(bound({ revisionText: "revisionId" })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+    expect(bound({ fromRow: { content: { input: "title" } }, revisionText: "content" }))
+      .toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+    expect(bound({ revisionText: "" })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+    expect(bound({ revisionText: 1 })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+    expect(bound({ fromRow: withThrowingAccessor({}, "heading") })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+  });
+
+  it("plans a bind that names __proto__, constructor or prototype as an argument as a malformed subject", () => {
+    const bound = (bind: unknown) => readDeclaredOutward({ outward: { subject: { ...SUBJECT_FIELDS }, bind } });
+    for (const reserved of ["__proto__", "constructor", "prototype"]) {
+      // An own key of that name, as a parsed declaration carries it.
+      const fromRow = JSON.parse(`{"${reserved}": {"input": "title"}}`) as Record<string, unknown>;
+      expect(Object.keys(fromRow)).toEqual([reserved]);
+      expect(bound({ fromRow }), reserved).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+      expect(bound({ revisionText: reserved }), reserved).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+    }
+    expect(bound({ revisionText: "content" })).toEqual({ subject: { ...SUBJECT_FIELDS }, bind: { fromRow: {}, revisionText: "content" } });
+  });
+});

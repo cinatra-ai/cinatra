@@ -39,21 +39,22 @@ import {
 } from "./artifact-service";
 import { withAttribution, type ExtensionToolAttribution } from "@/lib/extension-tool-attribution";
 
-/** "the text of a representation up to a cap" — the cap. */
-export const EXTENSION_ARTIFACT_CONTENT_MAX_BYTES = 256 * 1024;
-
-/** The forms a content read is admitted for: text, and nothing else. */
-export const EXTENSION_ARTIFACT_TEXT_MIME_RE =
-  /^(text\/|application\/(json|xml|x-ndjson|yaml|x-yaml)\b)/i;
-
-export class ArtifactContentRefusal extends Error {
-  readonly reason: string;
-  constructor(reason: string, message: string) {
-    super(message);
-    this.name = "ArtifactContentRefusal";
-    this.reason = reason;
-  }
-}
+// The capped text reader, its cap, its text forms and its refusal live in
+// `./artifact-read` (cinatra#4860: the run call's bound fill reads a pinned
+// revision's text through the same reader, and that module is already in the
+// graphs of the routes that prepare a run call). Re-exported here unchanged.
+import {
+  ArtifactContentRefusal,
+  readArtifactRepresentationText,
+  type ExtensionArtifactContent,
+} from "./artifact-read";
+export {
+  ArtifactContentRefusal,
+  EXTENSION_ARTIFACT_CONTENT_MAX_BYTES,
+  EXTENSION_ARTIFACT_TEXT_MIME_RE,
+  readArtifactRepresentationText,
+  type ExtensionArtifactContent,
+} from "./artifact-read";
 
 type AuditFn = (event: Record<string, unknown>) => Promise<void>;
 
@@ -220,17 +221,6 @@ export async function extensionArtifactGet(
   return artifact;
 }
 
-export type ExtensionArtifactContent = {
-  artifactId: string;
-  representationRevisionId: string;
-  mime: string;
-  text: string;
-  /** True when the representation is longer than the cap and was cut. */
-  truncated: boolean;
-  bytesRead: number;
-  totalBytes: number;
-};
-
 /** A content read's answer: the text, and the type of the row it was read from. */
 export type ExtensionArtifactContentReadResult = ExtensionArtifactContent & {
   /** The object type of the row this read admitted and read the revision of. */
@@ -316,93 +306,4 @@ export async function extensionArtifactContentRead(
     }).catch(() => {});
     throw e;
   }
-}
-
-/**
- * THE ONE READER of a representation's text, capped. No admission and no audit
- * of its own: the two callers differ only in the perimeter around them — the
- * chat surface, whose scope `resolveScope()` established, and the passthrough,
- * which wraps this in the calling extension's dependency admission. Two
- * readers would be two places for a cap or a liveness rule to drift.
- */
-export async function readArtifactRepresentationText(input: {
-  orgId: string;
-  actor?: ActorContext;
-  artifactId: string;
-  representationRevisionId?: string;
-  maxBytes?: number;
-  /** Saves a second `getArtifact` when the caller already read the row. */
-  knownLatestRevisionId?: string | null;
-}): Promise<ExtensionArtifactContent> {
-  const request = input;
-  const artifact =
-    input.knownLatestRevisionId !== undefined
-      ? { latestRepresentationRevisionId: input.knownLatestRevisionId }
-      : getArtifact({
-          artifactId: input.artifactId,
-          orgId: input.orgId,
-          ...(input.actor ? { actor: input.actor } : {}),
-        });
-  if (!artifact) {
-    throw new ArtifactContentRefusal(
-      "not-found",
-      `artifact_content_read: ${input.artifactId} is not an artifact this organisation can see`,
-    );
-  }
-  const revisionId =
-    request.representationRevisionId ?? artifact.latestRepresentationRevisionId;
-  if (!revisionId) {
-    throw new ArtifactContentRefusal(
-      "no-representation",
-      `artifact_content_read: ${request.artifactId} carries no representation to read`,
-    );
-  }
-
-  const { resolveArtifactVersionForServe } = await import("./artifact-read");
-  const resolved = resolveArtifactVersionForServe({
-    orgId: input.orgId,
-    artifactId: request.artifactId,
-    representationRevisionId: revisionId,
-    // A flow reads what is LIVE. The tombstoned-pin override is a route-only
-    // road with its own visibility gate, and this seam must not widen it.
-    liveOnly: true,
-  });
-  if (!resolved) {
-    throw new ArtifactContentRefusal(
-      "revision-not-resolvable",
-      `artifact_content_read: representation ${revisionId} of ${request.artifactId} does not resolve`,
-    );
-  }
-  if (!EXTENSION_ARTIFACT_TEXT_MIME_RE.test(resolved.mime)) {
-    throw new ArtifactContentRefusal(
-      "not-text",
-      `artifact_content_read: ${resolved.mime} is not a text representation — the tool admits ` +
-        `"the text of a representation", not a download road`,
-    );
-  }
-
-  const cap = Math.min(
-    Math.max(1, request.maxBytes ?? EXTENSION_ARTIFACT_CONTENT_MAX_BYTES),
-    EXTENSION_ARTIFACT_CONTENT_MAX_BYTES,
-  );
-  const { createLocalDiskBlobStore } = await import("./local-disk-blob-store");
-  const store = createLocalDiskBlobStore();
-  const handle = await store.openRangeByStorageKey({
-    orgId: input.orgId,
-    storageKey: resolved.storageKey,
-    start: 0,
-    end: cap - 1,
-  });
-  const chunks: Buffer[] = [];
-  for await (const chunk of handle.stream) chunks.push(Buffer.from(chunk));
-  const buf = Buffer.concat(chunks);
-  return {
-    artifactId: request.artifactId,
-    representationRevisionId: revisionId,
-    mime: resolved.mime,
-    text: buf.toString("utf8"),
-    truncated: handle.totalSize > buf.length,
-    bytesRead: buf.length,
-    totalBytes: handle.totalSize,
-  };
 }
