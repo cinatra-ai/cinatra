@@ -1310,18 +1310,11 @@ function productCompilerOptions(repoRoot) {
   return { ...parsed.options, noEmit: true, incremental: false, composite: false, tsBuildInfoFile: undefined };
 }
 
-/** `unbounded-port-member` (cinatra#4872): a host port member that takes a FREE NAME (a parameter of
- *  the plain `string` type, or an untyped one) together with an UNTYPED PAYLOAD (another parameter of type `any` or
- *  `unknown`), the shape `run(name: string, input: unknown)`. Decided on the checker's resolved
- *  types, never on how a type is written. Only the ordinary parameters of a signature are read: a
- *  rest parameter (`...args`) is never evaluated, so a free name or an untyped payload passed through
- *  a rest parameter is not found by this rule (a stated limit). The anchor is the registration contract: the module's exports, aliases
- *  followed, the entry type's `register` property, the first parameter of each call signature (the
- *  context). Every property of the context is walked on its own, and so is every member of its
- *  type, and every member of such a member that is an object (two levels down). A finding is keyed `<context property>.<member>`, the grant name the product itself uses;
- *  nothing is deduplicated except two findings with the same file and key. A type the checker cannot
- *  resolve, a variadic context, a missing contract file or a missing anchor fails closed. */
-export function unboundedPortMemberFindings({ repoRoot = DEFAULT_REPO_ROOT, contractFile = PORT_CONTRACT.file } = {}) {
+/** The registration contract read once with the type checker: the program over the product's
+ *  tsconfig.json, the anchor (`ExtensionServerEntry.register`) and the first parameter of each of its
+ *  call signatures (the context). The port rules (`unbounded-port-member`, `port-shape`) share one
+ *  reading, so the real run builds one program. Every failure to read the anchor fails closed. */
+export function readPortContract({ repoRoot = DEFAULT_REPO_ROOT, contractFile = PORT_CONTRACT.file } = {}) {
   const realRoot = realpathSync(repoRoot);
   const contractPath = join(realRoot, contractFile);
   if (!existsSync(contractPath)) {
@@ -1343,6 +1336,46 @@ export function unboundedPortMemberFindings({ repoRoot = DEFAULT_REPO_ROOT, cont
     return t;
   };
 
+  // The anchor: the entry type through the module's exports, then its `register`, then the context.
+  const sourceFile = program.getSourceFile(contractPath);
+  const moduleSymbol = sourceFile && checker.getSymbolAtLocation(sourceFile);
+  let entry = moduleSymbol && checker.getExportsOfModule(moduleSymbol).find((s) => s.name === PORT_CONTRACT.type);
+  while (entry && entry.flags & ts.SymbolFlags.Alias) entry = checker.getAliasedSymbol(entry);
+  if (!entry || !entry.declarations?.length) throw fail("is not an export of its module");
+  const register = checker.getPropertyOfType(checker.getDeclaredTypeOfSymbol(entry), PORT_CONTRACT.member);
+  if (!register) throw fail(`has no ${PORT_CONTRACT.member} property`);
+  const signatures = flat(checker.getNonNullableType(typeOf(register))).flatMap((t) => t.getCallSignatures());
+  if (signatures.length === 0) throw fail(`${PORT_CONTRACT.member} has no call signature`);
+  const contexts = signatures.flatMap((sig) => {
+    const first = sig.getParameters()[0];
+    if (!first) throw fail(`has a ${PORT_CONTRACT.member} signature without a first parameter`);
+    if (isRest(first)) throw fail("is variadic: the registration context is variadic; the border check cannot read it");
+    // `null` and `undefined` are no context; a type parameter is its default, else its constraint.
+    return flat(typeOf(first)).filter((c) => !(c.flags & (F.Null | F.Undefined))).map((c) => (c.flags & F.TypeParameter ? checker.getDefaultFromTypeParameter(c) ?? checker.getBaseConstraintOfType(c) : c));
+  });
+  if (contexts.some((c) => !c || c.flags & (F.Any | F.Unknown))) throw fail(`has an untyped ${PORT_CONTRACT.member} context`);
+  // Each signature's context as written, null and undefined removed but a union kept (for `port-shape`).
+  const contextTypes = signatures.map((sig) => {
+    const t = checker.getNonNullableType(typeOf(sig.getParameters()[0]));
+    return t.flags & F.TypeParameter ? checker.getDefaultFromTypeParameter(t) ?? checker.getBaseConstraintOfType(t) : t;
+  });
+  return { realRoot, contractFile, contractPath, program, checker, rel, flat, typeOf, isRest, entry, register, contexts, contextTypes };
+}
+
+/** `unbounded-port-member` (cinatra#4872): a host port member that takes a FREE NAME (a parameter of
+ *  the plain `string` type, or an untyped one) together with an UNTYPED PAYLOAD (another parameter of type `any` or
+ *  `unknown`), the shape `run(name: string, input: unknown)`. Decided on the checker's resolved
+ *  types, never on how a type is written. Only the ordinary parameters of a signature are read: a
+ *  rest parameter (`...args`) is never evaluated, so a free name or an untyped payload passed through
+ *  a rest parameter is not found by this rule (a stated limit). The anchor is the registration contract: the module's exports, aliases
+ *  followed, the entry type's `register` property, the first parameter of each call signature (the
+ *  context). Every property of the context is walked on its own, and so is every member of its
+ *  type, and every member of such a member that is an object (two levels down). A finding is keyed `<context property>.<member>`, the grant name the product itself uses;
+ *  nothing is deduplicated except two findings with the same file and key. A type the checker cannot
+ *  resolve, a variadic context, a missing contract file or a missing anchor fails closed. */
+export function unboundedPortMemberFindings({ repoRoot = DEFAULT_REPO_ROOT, contractFile = PORT_CONTRACT.file, reading = null } = {}) {
+  const { program, checker, rel, flat, typeOf, isRest, entry, register, contexts } = reading ?? readPortContract({ repoRoot, contractFile });
+  const F = ts.TypeFlags;
   // The two questions asked of one RESOLVED position.
   const freeString = (t, seen = new Set()) => {
     if (t.flags & F.String) return true;
@@ -1368,25 +1401,6 @@ export function unboundedPortMemberFindings({ repoRoot = DEFAULT_REPO_ROOT, cont
     const types = sig.getParameters().filter((p) => !isRest(p)).map(typeOf);
     return types.some((t, i) => (freeString(t) || untyped(t)) && types.some((u, j) => i !== j && untyped(u)));
   };
-
-  // The anchor: the entry type through the module's exports, then its `register`, then the context.
-  const sourceFile = program.getSourceFile(contractPath);
-  const moduleSymbol = sourceFile && checker.getSymbolAtLocation(sourceFile);
-  let entry = moduleSymbol && checker.getExportsOfModule(moduleSymbol).find((s) => s.name === PORT_CONTRACT.type);
-  while (entry && entry.flags & ts.SymbolFlags.Alias) entry = checker.getAliasedSymbol(entry);
-  if (!entry || !entry.declarations?.length) throw fail("is not an export of its module");
-  const register = checker.getPropertyOfType(checker.getDeclaredTypeOfSymbol(entry), PORT_CONTRACT.member);
-  if (!register) throw fail(`has no ${PORT_CONTRACT.member} property`);
-  const signatures = flat(checker.getNonNullableType(typeOf(register))).flatMap((t) => t.getCallSignatures());
-  if (signatures.length === 0) throw fail(`${PORT_CONTRACT.member} has no call signature`);
-  const contexts = signatures.flatMap((sig) => {
-    const first = sig.getParameters()[0];
-    if (!first) throw fail(`has a ${PORT_CONTRACT.member} signature without a first parameter`);
-    if (isRest(first)) throw fail("is variadic: the registration context is variadic; the border check cannot read it");
-    // `null` and `undefined` are no context; a type parameter is its default, else its constraint.
-    return flat(typeOf(first)).filter((c) => !(c.flags & (F.Null | F.Undefined))).map((c) => (c.flags & F.TypeParameter ? checker.getDefaultFromTypeParameter(c) ?? checker.getBaseConstraintOfType(c) : c));
-  });
-  if (contexts.some((c) => !c || c.flags & (F.Any | F.Unknown))) throw fail(`has an untyped ${PORT_CONTRACT.member} context`);
 
   // Members: not declared in the TypeScript library (a dependency's types are read) and callable by an extension (not private or protected).
   const isOwn = (prop) => (prop.declarations ?? []).length === 0 || prop.declarations.some((d) => !program.isSourceFileDefaultLibrary(d.getSourceFile()));
@@ -1429,6 +1443,104 @@ export function unboundedPortMemberFindings({ repoRoot = DEFAULT_REPO_ROOT, cont
     }
   };
   for (const ctx of contexts) walk("", ctx, 0);
+  return [...out.values()];
+}
+
+/** `port-shape` (cinatra#4932): the registration context and each host port is a CLOSED SHAPE.
+ *  Decided on the checker's resolved types only. After `null` and `undefined` are removed, the
+ *  context and each port is a single object type (not a union), has no index signature, cannot be
+ *  called or constructed, and every member is declared in the SDK package (the directory of the
+ *  nearest package.json above the contract file, outside any node_modules; the TypeScript library is
+ *  outside). A port is a property of the context whose resolved type holds an object; a property of
+ *  plain data (a string, a number, a boolean, a union of literals, a list of plain data) is no port
+ *  and is not read. A property that is or holds `any`, `unknown` or the bare `object` type (a list
+ *  element too) is an untyped port and is refused; a list that holds an object is refused. An
+ *  alias, a namespace name and an inline import type resolve to the type written in place, so they
+ *  are judged as that type; an inherited member is judged by the place of its declaration. A member
+ *  without a declaration (made by a mapped type) is not judged by place. A finding is keyed by the
+ *  grant name of the port (`jobs`), or `(context)` for the context itself; its message names every
+ *  form found. Stage 1 reads the context and its ports only: the parameter and return types of a
+ *  member, and a member that is itself an object, are not read (next stage). */
+export const PORT_SHAPE_CONTEXT_KEY = "(context)";
+export function portShapeFindings({ repoRoot = DEFAULT_REPO_ROOT, contractFile = PORT_CONTRACT.file, reading = null } = {}) {
+  const { realRoot, contractPath, program, checker, rel, flat, typeOf, entry, register, contextTypes } = reading ?? readPortContract({ repoRoot, contractFile });
+  const F = ts.TypeFlags;
+  // The SDK package: the nearest directory above the contract file that holds a package.json, not above the repository root.
+  let sdkRoot = dirname(contractPath);
+  while (sdkRoot !== realRoot && !existsSync(join(sdkRoot, "package.json")) && dirname(sdkRoot) !== sdkRoot) sdkRoot = dirname(sdkRoot);
+  const inSdk = (d) => {
+    const sf = d.getSourceFile();
+    if (program.isSourceFileDefaultLibrary(sf)) return false;
+    const r = relative(sdkRoot, sf.fileName);
+    return r !== "" && !r.startsWith("..") && !r.split(sep).includes("node_modules");
+  };
+  const isHidden = (prop) =>
+    (prop.declarations ?? []).length > 0 &&
+    prop.declarations.every((d) => (ts.getCombinedModifierFlags(d) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)) !== 0 || (d.name && ts.isPrivateIdentifier(d.name)));
+  const holdsObject = (t) => flat(t).some((c) => c.flags & (F.Object | F.Intersection | F.NonPrimitive | F.TypeParameter));
+  // A type parameter is read through its constraint; one without a constraint is untyped.
+  const resolved = (t) => (t.flags & F.TypeParameter ? checker.getBaseConstraintOfType(t) ?? checker.getUnknownType() : t);
+  const isList = (t) => checker.isArrayType(t) || checker.isTupleType(t);
+  const elementsOf = (t) => checker.getTypeArguments(t);
+  // UNTYPED: `any`, `unknown` or the bare `object` type, in a union or as a list element too.
+  const untypedPort = (t, seen = new Set()) => {
+    if (seen.has(t)) return false;
+    seen.add(t);
+    return flat(resolved(t)).some((c) => c.flags & (F.Any | F.Unknown | F.NonPrimitive) || (isList(c) && elementsOf(c).some((e) => untypedPort(e, seen))));
+  };
+  // PLAIN DATA: a primitive or a literal (a union of them too), or a list whose every element is plain data.
+  const DATA = F.StringLike | F.NumberLike | F.BigIntLike | F.BooleanLike | F.EnumLike | F.ESSymbolLike | F.Null | F.Undefined | F.Void | F.Never;
+  const plainData = (t, seen = new Set()) => {
+    if (seen.has(t)) return true;
+    seen.add(t);
+    return flat(t).every((c) => c.flags & DATA || (isList(c) && elementsOf(c).every((e) => plainData(e, seen))));
+  };
+
+  // The forms of one resolved type that is not closed, as plain phrases.
+  const formsOf = (type) => {
+    const forms = [];
+    if (type.isUnion()) return ["a union"];
+    const t = type.flags & F.TypeParameter ? checker.getBaseConstraintOfType(type) ?? type : type;
+    if (checker.getIndexInfosOfType(t).length > 0) forms.push("an index signature");
+    if (t.getCallSignatures().length > 0) forms.push("a call signature");
+    if (t.getConstructSignatures().length > 0) forms.push("a construct signature");
+    const outside = checker
+      .getPropertiesOfType(t)
+      .filter((p) => !isHidden(p) && (p.declarations ?? []).length > 0 && !p.declarations.every(inSdk))
+      .map((p) => checker.symbolToString(p));
+    if (outside.length) forms.push(`members declared outside the SDK package (${outside.sort().join(", ")})`);
+    return forms;
+  };
+
+  const out = new Map();
+  const report = (key, decl, forms) => {
+    if (forms.length === 0) return;
+    const d = decl ?? register.declarations?.[0] ?? entry.declarations[0];
+    const f = finding(
+      "port-shape",
+      rel(d.getSourceFile().fileName),
+      d.getSourceFile().getLineAndCharacterOfPosition(d.getStart()).line + 1,
+      key,
+      `a host port is not a closed shape: ${forms.join("; ")}; declare it as one object type in the SDK package whose members the border check can read (cinatra#4932)`,
+    );
+    out.set(keyOf(f), f);
+  };
+  for (const ctx of contextTypes) {
+    report(PORT_SHAPE_CONTEXT_KEY, ctx.aliasSymbol?.declarations?.[0] ?? ctx.symbol?.declarations?.[0], formsOf(ctx));
+    if (ctx.isUnion()) continue;
+    for (const prop of checker.getPropertiesOfType(ctx)) {
+      if (isHidden(prop)) continue;
+      // Untyped is read BEFORE the non-nullable step: that step turns `unknown` into `{}`.
+      const raw = typeOf(prop);
+      const port = checker.getNonNullableType(raw);
+      const decl = prop.valueDeclaration ?? prop.declarations?.[0];
+      if (untypedPort(raw) || untypedPort(port)) report(checker.symbolToString(prop), decl, ["an untyped port (any, unknown or object)"]);
+      else if (plainData(port)) continue;
+      // A list that holds an object is no closed shape: ports are named properties, never list items.
+      else if (flat(port).some(isList)) report(checker.symbolToString(prop), decl, ["a list that holds an object"]);
+      else if (holdsObject(port)) report(checker.symbolToString(prop), decl, formsOf(port));
+    }
+  }
   return [...out.values()];
 }
 
@@ -1652,6 +1764,7 @@ export const KNOWN_RULES = new Set([
   "pack-shaped-core-domain",
   "pack-step-kind-in-core",
   "unbounded-port-member",
+  "port-shape",
   "pack-slug-in-core",
   "pack-slug-in-core-template-span",
   "pack-slug-in-core-regex",
@@ -1942,7 +2055,10 @@ export function scanRepository({
   }
 
   // `ports: false` is only for a fixture tree of another rule that has no SDK package; the real run never sets it.
-  if (ports) findings.push(...unboundedPortMemberFindings({ repoRoot }));
+  if (ports) {
+    const reading = readPortContract({ repoRoot });
+    findings.push(...unboundedPortMemberFindings({ reading }), ...portShapeFindings({ reading }));
+  }
   findings.push(...trackedExtensionFileFindings(repoRoot));
   findings.push(...packShapedDomainFindings({ repoRoot, entries: baseline.entries }));
 
