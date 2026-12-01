@@ -21,7 +21,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.5.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.6.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -67,6 +67,12 @@ The ABI is semantic-versioned independently of the npm package version (see
   **narrow** — it is never authorization on its own, an unreadable value
   normalizes to `"none"`, and the host's family denies, destructive-verb
   backstop and admission decision remain authoritative (cinatra#2771).
+- **`2.6.0`** — added optional `capabilities.resolveChosenProvider(capability)`.
+  It answers the provider the host chooses for a capability: the provider
+  configured on the instance when it is registered, else the only registered
+  provider — `{ kind: "chosen", providerId }`, or `{ kind: "none" }` /
+  `{ kind: "ambiguous" }` (several registered, no valid choice). The answer
+  carries only the provider's package name (cinatra#5120).
 
 ### ABI-evolution policy
 

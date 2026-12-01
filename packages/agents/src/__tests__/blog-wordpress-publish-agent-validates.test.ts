@@ -19,7 +19,8 @@
  * outward call. The post's record is read after the review (read_post_record,
  * from the start input); flow steps (a template, a jq extract and a branch)
  * check the review's answer, and only an approval goes on to the host's own
- * content read of the approved revision (artifact_content_read). The page's
+ * content read of the approved revision (artifact_content_read); every other
+ * answer fails the run through the host's run_refuse. The page's
  * title is answered as plain text by a template and a jq extract behind that
  * read. The pack runs no tool module of its own. The HTML of the page is written by a model step that
  * follows a skill (write_post_html, cinatra#4893): the card shows the title and
@@ -175,7 +176,7 @@ describe("blog-wordpress-publish-agent — 7 structural pins", () => {
     // The review's answer is checked by flow steps (a template, a jq extract and
     // a branch) before anything is read: the read of the words sits on the
     // branch's `approved` edge and on no other edge, and every other verdict
-    // ends the run on a message node.
+    // fails the run through the host's run_refuse, then ends on a message node.
     const control = (
       oas.control_flow_connections as Array<{ from_node: Ref; from_branch?: string | null; to_node: Ref }>
     ).map(
@@ -190,11 +191,16 @@ describe("blog-wordpress-publish-agent — 7 structural pins", () => {
       "review_answer_wrap->review_answer_check",
       "review_answer_check->review_answer_branch",
       "review_answer_branch[approved]->read_post_text",
-      "review_answer_branch[not-approved]->review_not_approved",
-      "review_answer_branch[other-artifact]->review_approved_other_artifact",
-      "review_answer_branch[no-artifact]->post_under_review_missing",
-      "review_answer_branch[no-record]->post_record_missing",
-      "review_answer_branch[default]->review_names_no_revision",
+      "review_answer_branch[not-approved]->refuse_review_not_approved",
+      "refuse_review_not_approved->review_not_approved",
+      "review_answer_branch[other-artifact]->refuse_review_approved_other_artifact",
+      "refuse_review_approved_other_artifact->review_approved_other_artifact",
+      "review_answer_branch[no-artifact]->refuse_post_under_review_missing",
+      "refuse_post_under_review_missing->post_under_review_missing",
+      "review_answer_branch[no-record]->refuse_post_record_missing",
+      "refuse_post_record_missing->post_record_missing",
+      "review_answer_branch[default]->refuse_review_names_no_revision",
+      "refuse_review_names_no_revision->review_names_no_revision",
       "review_not_approved->end",
       "review_approved_other_artifact->end",
       "post_under_review_missing->end",
@@ -229,7 +235,8 @@ describe("blog-wordpress-publish-agent — 7 structural pins", () => {
       "start.postRepresentationRevisionId->postRepresentationRevisionId",
     ]);
     // The flow runs no pack tool at all: no step is an extension_tool call; the
-    // host calls are the two record reads, the content read and the write-back.
+    // host calls are the two record reads, the content read, the write-back and
+    // the five refusals.
     const toolsOfSteps = Object.values(components)
       .map((c) => (c.data as { tool?: string } | undefined)?.tool)
       .filter((t): t is string => typeof t === "string")
@@ -240,6 +247,11 @@ describe("blog-wordpress-publish-agent — 7 structural pins", () => {
       "artifacts_get",
       "artifacts_get",
       "objects_update",
+      "run_refuse",
+      "run_refuse",
+      "run_refuse",
+      "run_refuse",
+      "run_refuse",
     ]);
   });
 
@@ -349,8 +361,9 @@ describe("blog-wordpress-publish-agent — 7 structural pins", () => {
 
   it("Pin 4d: only an approval of the post under review reaches the publish; every other verdict ends the run with a message", () => {
     // The check answers a verdict and the branch sends only `approved` on. The
-    // five refusals each end the run on their own message node, with no step
-    // that reads content, writes or calls the site in between.
+    // five refusals each fail the run through the host's run_refuse with their
+    // own sentence, then end on their own message node, with no step that reads
+    // content, writes or calls the site in between.
     const components = oas.$referenced_components as Record<string, Record<string, unknown>>;
     const branch = components.review_answer_branch;
     expect(branch, "the flow carries the review_answer_branch step").toBeTruthy();
@@ -380,17 +393,26 @@ describe("blog-wordpress-publish-agent — 7 structural pins", () => {
       .map((e) => e.to_node.$component_ref)
       .sort();
     expect(refusals).toEqual([
-      "post_record_missing",
-      "post_under_review_missing",
-      "review_approved_other_artifact",
-      "review_names_no_revision",
-      "review_not_approved",
+      "refuse_post_record_missing",
+      "refuse_post_under_review_missing",
+      "refuse_review_approved_other_artifact",
+      "refuse_review_names_no_revision",
+      "refuse_review_not_approved",
     ]);
+    const successorsOf = (id: string) =>
+      control.filter((e) => e.from_node.$component_ref === id).map((e) => e.to_node.$component_ref);
     for (const id of refusals) {
-      expect(components[id].component_type).toBe("OutputMessageNode");
-      expect(control.filter((e) => e.from_node.$component_ref === id).map((e) => e.to_node.$component_ref)).toEqual([
-        "end",
-      ]);
+      const refuse = components[id];
+      expect(refuse.component_type).toBe("ApiNode");
+      const refuseData = refuse.data as { tool?: string; input?: { sentence?: unknown } };
+      expect(refuseData.tool).toBe("run_refuse");
+      expect(typeof refuseData.input?.sentence).toBe("string");
+      expect((refuseData.input?.sentence as string).length).toBeGreaterThan(0);
+      expect(edgesInto(id)).toEqual(["start.cinatra_run_id->cinatra_run_id"]);
+      const message = id.slice("refuse_".length);
+      expect(successorsOf(id)).toEqual([message]);
+      expect(components[message].component_type).toBe("OutputMessageNode");
+      expect(successorsOf(message)).toEqual(["end"]);
     }
     // Nothing but the approved branch leads into the content read.
     expect(

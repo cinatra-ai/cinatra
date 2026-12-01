@@ -2,7 +2,7 @@
 // CI gate: CORE TALKS TO NO OUTSIDE SYSTEM ITSELF (cinatra#5059, part of cinatra#5056).
 // Two rules: core depends on no vendor SDK (the dependency rule), and core writes no
 // fixed outside URL into a network call (the host rule, `fixed-outside-host-in-call`,
-// stage 1).
+// stage 2).
 //
 // THE DEPENDENCY RULE. Talking to an outside system is connector work. Core may depend
 // only on the packages its committed allow list holds; everything else fails. The check
@@ -38,8 +38,11 @@
 //   - Files: `.ts/.tsx/.mts/.js/.mjs` under `src/**` and `packages/*/src/**`, minus test
 //     files, test/mock/fixture/stub folders, declarations, `src/lib/generated/**` and files
 //     whose first statement is the `"use client"` directive (browser code).
-//   - Call positions: the first argument of `fetch` (or a same-file `const x = fetch` /
-//     `const x = a ?? fetch` alias), of `http(s).request` / `http(s).get`, the argument of the
+//   - Call positions: the first argument of `fetch` or `globalThis.fetch` (or of a same-file
+//     alias: `const x = fetch` / `const x = a ?? fetch`, the same with `globalThis.fetch`,
+//     and, since stage 2, a parameter or destructured field whose default is the global
+//     fetch, as in `{ fetchImpl = globalThis.fetch } = {}`), of `http(s).request` /
+//     `http(s).get`, the argument of the
 //     `new URL(...)` passed straight to `new StreamableHTTPClientTransport(...)`, and of ONE
 //     wrapper hop: a core function that passes its first parameter straight into one of
 //     those calls, matched at a call site by its declared or imported name.
@@ -50,7 +53,8 @@
 //     constructor parameter property read as `this.x`).
 //   - A finding is recorded per file and name (the const that holds the URL, else the
 //     enclosing function). A finding not recorded fails; a recorded entry without a finding
-//     fails (remove it).
+//     fails (remove it). The recorded list names the stage of the host rule
+//     (`fixed-outside-host-in-call-stage`); it must equal HOST_RULE_STAGE in this script.
 //
 // BOTH RECORDED LISTS only shrink against the base branch: a new recorded entry fails
 //   (scripts/audit/lib/floor-base-guard.mjs, the same base guard the other floors use:
@@ -60,7 +64,9 @@
 //   check: nothing is compared. A base that holds the script but not the list fails closed.
 //   A base list without the `fixed-outside-host-in-call` key is the change that introduces
 //   the host rule: its entries are not compared on that run (the key is required on the
-//   head, so it cannot be dropped later). The allow list is not guarded against the base:
+//   head, so it cannot be dropped later). A base list that names a lower host rule stage
+//   (no stage key reads as stage 1) is the change that introduces the head's stage: its
+//   host entries are not compared on that run either. The allow list is not guarded against the base:
 //   adding a dependency of core's own, or an endpoint file, is a reviewed change in the pull
 //   request that needs it.
 //
@@ -134,7 +140,8 @@ export function recordedCounts(recorded) {
   for (const r of Array.isArray(recorded?.dependencies) ? recorded.dependencies : []) dependencies[depKey(r.name, r.manifest)] = 1;
   const hosts = {};
   for (const r of Array.isArray(recorded?.[HOST_RULE]) ? recorded[HOST_RULE] : []) hosts[hostKey(r.name, r.file)] = 1;
-  return { dependencies, hosts, hasHosts: Array.isArray(recorded?.[HOST_RULE]) };
+  const stage = recorded?.[HOST_STAGE_KEY];
+  return { dependencies, hosts, hasHosts: Array.isArray(recorded?.[HOST_RULE]), hostStage: Number.isInteger(stage) ? stage : 1 };
 }
 
 /** Problems in the shape of the two data files (one line each). */
@@ -163,6 +170,9 @@ export function dataProblems(allow, recorded) {
     if (typeof v !== "string" || v === "") problems.push(`${ALLOW_REL}: endpoint file "${k}" needs a reason`);
   }
   if (!Array.isArray(recorded?.[HOST_RULE])) problems.push(`${RECORDED_REL}: "${HOST_RULE}" must be an array`);
+  if (recorded?.[HOST_STAGE_KEY] !== HOST_RULE_STAGE) {
+    problems.push(`${RECORDED_REL}: "${HOST_STAGE_KEY}" must be ${HOST_RULE_STAGE}, the stage of the host rule this script reads`);
+  }
   const seenHosts = new Set();
   for (const r of Array.isArray(recorded?.[HOST_RULE]) ? recorded[HOST_RULE] : []) {
     if (typeof r?.file !== "string" || typeof r?.name !== "string" || typeof r?.issue !== "string" || r.issue === "") {
@@ -246,7 +256,11 @@ export function judge({ dependencies, hosts = { findings: [], filesRead: 0, exem
 
 /** Growth of the recorded list against a base copy (the floor guard's `grown`). */
 // A base whose recorded list has no host rule key is from before the host rule: the
-// change that introduces it; its entries are not compared on that run.
+// change that introduces it; its entries are not compared on that run. A base whose
+// host rule stage is lower than the head's is the change that introduces the head's
+// stage (the reader reads more places, and its findings are seeded): the host entries
+// are not compared on that run either. The stage is a number in the script, so raising
+// it is a change to the reader that the review sees.
 export function recordedGrowth(base, head) {
   const out = [];
   const b = recordedCounts(base);
@@ -254,7 +268,7 @@ export function recordedGrowth(base, head) {
   for (const k of Object.keys(h.dependencies)) {
     if (!Object.hasOwn(b.dependencies, k)) out.push(`dependency ${k} (new)`);
   }
-  if (b.hasHosts) {
+  if (b.hasHosts && b.hostStage >= h.hostStage) {
     for (const k of Object.keys(h.hosts)) {
       if (!Object.hasOwn(b.hosts, k)) out.push(`${HOST_RULE} ${k} (new)`);
     }
@@ -268,6 +282,9 @@ export function recordedGrowth(base, head) {
 // it reads and does not read.
 
 export const HOST_RULE = "fixed-outside-host-in-call";
+/** The stage of the host rule this script reads; the recorded list names it under HOST_STAGE_KEY. */
+export const HOST_RULE_STAGE = 2;
+export const HOST_STAGE_KEY = "fixed-outside-host-in-call-stage";
 export const ENDPOINT_FILES_KEY = "first-party-endpoint-files";
 
 const HOST_CODE_FILE_RE = /\.(?:ts|tsx|mts|js|mjs)$/;
@@ -458,21 +475,45 @@ function makeReader(repoRoot) {
   };
 }
 
-/** The local names in `sf` that alias the global fetch (`const x = fetch` / `const x = a ?? fetch`). */
+/** Is `e` the global fetch: `fetch` or `globalThis.fetch`? */
+function isGlobalFetch(e) {
+  const x = unwrap(e);
+  if (!x) return false;
+  if (ts.isIdentifier(x)) return x.text === "fetch";
+  return ts.isPropertyAccessExpression(x) && ts.isIdentifier(x.expression) && x.expression.text === "globalThis" && x.name.text === "fetch";
+}
+
+/** `e`, or the right side of `a ?? e` / `a || e`. */
+function fallbackSide(e) {
+  const x = unwrap(e);
+  if (
+    x &&
+    ts.isBinaryExpression(x) &&
+    (x.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || x.operatorToken.kind === ts.SyntaxKind.BarBarToken)
+  ) {
+    return unwrap(x.right);
+  }
+  return x;
+}
+
+/**
+ * The local names in `sf` that alias the global fetch: `const x = fetch`,
+ * `const x = a ?? fetch` (stage 1), and (stage 2) the same with
+ * `globalThis.fetch`, and a parameter or destructured field whose default is
+ * the global fetch (`{ fetchImpl = globalThis.fetch } = {}`,
+ * `fetchImpl: typeof fetch = fetch`). Matched by name in the file, like the
+ * stage 1 aliases.
+ */
 function fetchAliases(sf) {
   const out = new Set();
   const visit = (n) => {
     if (ts.isVariableDeclarationList(n) && isConstList(n)) {
       for (const d of n.declarations) {
-        const init = unwrap(d.initializer);
-        if (!ts.isIdentifier(d.name) || !init) continue;
-        const right =
-          ts.isBinaryExpression(init) &&
-          (init.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || init.operatorToken.kind === ts.SyntaxKind.BarBarToken)
-            ? unwrap(init.right)
-            : init;
-        if (right && ts.isIdentifier(right) && right.text === "fetch") out.add(d.name.text);
+        if (ts.isIdentifier(d.name) && d.initializer && isGlobalFetch(fallbackSide(d.initializer))) out.add(d.name.text);
       }
+    }
+    if ((ts.isParameter(n) || ts.isBindingElement(n)) && ts.isIdentifier(n.name) && n.initializer && isGlobalFetch(n.initializer)) {
+      out.add(n.name.text);
     }
     ts.forEachChild(n, visit);
   };
@@ -489,6 +530,7 @@ function urlArgument(node, callees) {
   if (ts.isCallExpression(node)) {
     const callee = unwrap(node.expression);
     if (ts.isIdentifier(callee) && callees.has(callee.text)) return node.arguments[0] ?? null;
+    if (ts.isPropertyAccessExpression(callee) && isGlobalFetch(callee)) return node.arguments[0] ?? null;
     if (
       ts.isPropertyAccessExpression(callee) &&
       ts.isIdentifier(callee.expression) &&
@@ -761,6 +803,11 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
     lines.push(
       `${TAG} floor base guard: the base's ${RECORDED_REL} has no "${HOST_RULE}" key ` +
         "(the change that introduces the host rule); its entries are not compared on this run.",
+    );
+  } else if (guard.baseFloor && recordedCounts(guard.baseFloor).hostStage < recordedCounts(recorded).hostStage) {
+    lines.push(
+      `${TAG} floor base guard: the base's ${RECORDED_REL} names host rule stage ${recordedCounts(guard.baseFloor).hostStage}, ` +
+        `the head stage ${HOST_RULE_STAGE} (the change that introduces that stage); the "${HOST_RULE}" entries are not compared on this run.`,
     );
   }
 

@@ -278,34 +278,128 @@ export function gunzipBounded(gzBuffer, maxBytes = MAX_DECOMPRESSED_BYTES) {
   });
 }
 
-/** Download a URL into a buffer with a size bound and timeout; fail loud. */
-export async function downloadBounded(url, { fetchImpl = globalThis.fetch, maxBytes = MAX_COMPRESSED_BYTES } = {}) {
-  let res;
-  try {
-    res = await fetchImpl(url, { redirect: "follow", signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
-  } catch (err) {
-    throw new Error(`[prod-extension-acquisition] fetch ${url} failed: ${err.message}`);
-  }
-  if (!res.ok || !res.body) {
-    throw new Error(
-      `[prod-extension-acquisition] fetch ${url} failed: HTTP ${res.status} ${res.statusText ?? ""}`.trim(),
-    );
-  }
-  const declared = Number(res.headers?.get?.("content-length") ?? 0);
-  if (declared > maxBytes) {
-    throw new Error(`[prod-extension-acquisition] ${url}: declared size ${declared} exceeds the ${maxBytes}-byte bound`);
-  }
-  const chunks = [];
-  let total = 0;
-  for await (const chunk of res.body) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    total += buf.length;
-    if (total > maxBytes) {
-      throw new Error(`[prod-extension-acquisition] ${url}: download exceeds the ${maxBytes}-byte bound`);
+// Download tries (cinatra#5210). codeload answers a burst of 28 sequential
+// downloads with an occasional 429 or 5xx, and the network can drop a
+// connection; one such answer must not fail the whole image build. A download
+// is therefore tried up to MAX_DOWNLOAD_ATTEMPTS times in total, with a growing
+// pause between tries (2 s, 4 s, 8 s, 16 s plus up to 25% random spread). A
+// `Retry-After` header (seconds or an HTTP date) replaces that pause. No pause
+// is longer than RETRY_MAX_PAUSE_MS, and all pauses of one acquisition together
+// stay within RETRY_TOTAL_PAUSE_BUDGET_MS, so a hostile or broken server cannot
+// make the build wait for long. Only 429, 5xx and a network error (a rejected
+// fetch, or a body stream that breaks) are tried again; a timeout is not (it
+// already waited DOWNLOAD_TIMEOUT_MS). Everything else (404, 401, 403, any other
+// 4xx, the size bounds, integrity checks, unpacking) fails at once.
+export const MAX_DOWNLOAD_ATTEMPTS = 5;
+export const RETRY_BASE_PAUSE_MS = 2_000;
+export const RETRY_JITTER_FRACTION = 0.25;
+export const RETRY_MAX_PAUSE_MS = 60_000;
+export const RETRY_TOTAL_PAUSE_BUDGET_MS = 300_000;
+
+const defaultSleep = (ms) => new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+
+class SizeBoundError extends Error {}
+
+function isRetryableStatus(status) {
+  return status === 429 || (status >= 500 && status <= 599);
+}
+
+function isTimeoutError(err) {
+  return err?.name === "TimeoutError" || err?.name === "AbortError";
+}
+
+/** `Retry-After` as milliseconds (delta-seconds or HTTP date), or null when absent/unreadable. */
+function parseRetryAfterMs(value, now) {
+  if (typeof value !== "string" || value.trim() === "") return null;
+  const v = value.trim();
+  if (/^\d+$/.test(v)) return Number(v) * 1000;
+  const when = Date.parse(v);
+  return Number.isNaN(when) ? null : Math.max(0, when - now);
+}
+
+/**
+ * Download a URL into a buffer with a size bound and timeout; fail loud.
+ * Tries again (see above) after 429, 5xx or a network error. `sleepImpl`,
+ * `nowImpl` and `randomImpl` are injectable like `fetchImpl`; `retryBudget`
+ * ({ remainingMs }) is shared by the downloads of one acquisition.
+ */
+export async function downloadBounded(
+  url,
+  {
+    fetchImpl = globalThis.fetch,
+    maxBytes = MAX_COMPRESSED_BYTES,
+    sleepImpl = defaultSleep,
+    nowImpl = Date.now,
+    randomImpl = Math.random,
+    retryBudget = { remainingMs: RETRY_TOTAL_PAUSE_BUDGET_MS },
+    log = console.log,
+    label = url,
+  } = {},
+) {
+  for (let attempt = 1; ; attempt += 1) {
+    let failure = null; // set only for a failure that may be tried again
+    let retryAfterMs = null;
+    let res;
+    try {
+      res = await fetchImpl(url, { redirect: "follow", signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+    } catch (err) {
+      if (isTimeoutError(err)) throw new Error(`[prod-extension-acquisition] fetch ${url} failed: ${err.message}`);
+      failure = err.message;
     }
-    chunks.push(buf);
+    if (failure === null) {
+      if (!res.ok || !res.body) {
+        const text = `HTTP ${res.status} ${res.statusText ?? ""}`.trim();
+        if (!isRetryableStatus(res.status)) {
+          throw new Error(`[prod-extension-acquisition] fetch ${url} failed: ${text}`);
+        }
+        failure = text;
+        retryAfterMs = parseRetryAfterMs(res.headers?.get?.("retry-after"), nowImpl());
+      } else {
+        const declared = Number(res.headers?.get?.("content-length") ?? 0);
+        if (declared > maxBytes) {
+          throw new Error(
+            `[prod-extension-acquisition] ${url}: declared size ${declared} exceeds the ${maxBytes}-byte bound`,
+          );
+        }
+        const chunks = [];
+        let total = 0;
+        try {
+          for await (const chunk of res.body) {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            total += buf.length;
+            if (total > maxBytes) {
+              throw new SizeBoundError(
+                `[prod-extension-acquisition] ${url}: download exceeds the ${maxBytes}-byte bound`,
+              );
+            }
+            chunks.push(buf);
+          }
+          return Buffer.concat(chunks);
+        } catch (err) {
+          if (err instanceof SizeBoundError) throw err;
+          if (isTimeoutError(err)) throw new Error(`[prod-extension-acquisition] fetch ${url} failed: ${err.message}`);
+          failure = `body stream broke: ${err.message}`;
+        }
+      }
+    }
+
+    // `failure` is set: try again, or give up with the last status.
+    const giveUp = () =>
+      new Error(
+        `[prod-extension-acquisition] fetch ${url} failed: ${failure}` +
+          (attempt > 1 ? ` (gave up after ${attempt} tries)` : ""),
+      );
+    if (attempt >= MAX_DOWNLOAD_ATTEMPTS || retryBudget.remainingMs <= 0) throw giveUp();
+    const wanted =
+      retryAfterMs ?? RETRY_BASE_PAUSE_MS * 2 ** (attempt - 1) * (1 + RETRY_JITTER_FRACTION * randomImpl());
+    const pauseMs = Math.min(wanted, RETRY_MAX_PAUSE_MS, retryBudget.remainingMs);
+    retryBudget.remainingMs -= pauseMs;
+    log(
+      `  - ${label}: ${failure}; try ${attempt + 1} of ${MAX_DOWNLOAD_ATTEMPTS} after a pause of ` +
+        `${Math.round(pauseMs / 100) / 10} s…`,
+    );
+    await sleepImpl(pauseMs);
   }
-  return Buffer.concat(chunks);
 }
 
 /**
@@ -529,6 +623,7 @@ export async function acquireProdRequiredExtensions({
   repoRoot,
   lockPath,
   fetchImpl = globalThis.fetch,
+  sleepImpl,
   log = console.log,
 } = {}) {
   if (!repoRoot) throw new Error("[prod-extension-acquisition] repoRoot is required");
@@ -592,6 +687,7 @@ export async function acquireProdRequiredExtensions({
   const tar = await import("tar");
 
   const results = [];
+  const retryBudget = { remainingMs: RETRY_TOTAL_PAUSE_BUDGET_MS }; // shared by every download below
   let downloaded = 0;
   let verified = 0;
   log(`- Required-extension acquisition: ${lock.packages.length} locked package(s)…`);
@@ -632,7 +728,7 @@ export async function acquireProdRequiredExtensions({
 
     const url = `https://codeload.github.com/${entry.repo}/tar.gz/${entry.resolvedSha}`;
     log(`  - ${label}: downloading…`);
-    const gzBuffer = await downloadBounded(url, { fetchImpl });
+    const gzBuffer = await downloadBounded(url, { fetchImpl, sleepImpl, retryBudget, log, label });
     const tarBuffer = await gunzipBounded(gzBuffer);
     const { records, packageJsonRaw, violations } = await inspectTarball(tarBuffer, { tar });
     if (violations.length > 0) {

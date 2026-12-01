@@ -2,14 +2,14 @@
 // that cannot pass without the optional extensions only shrinks, names files
 // that exist, and the two-pass verdicts print the files to add or remove.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 // The module is loaded inside each test.
-let LIST_REL, REPO_ROOT, SCRIPT_REL, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, parseList, runCheck, suiteOf, suitePath, testArgv;
+let LIST_REL, REPO_ROOT, SCRIPT_REL, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, parseList, parseShard, runCheck, suiteOf, suitePath, testArgv;
 const load = async () => {
-  ({ LIST_REL, REPO_ROOT, SCRIPT_REL, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, parseList, runCheck, suiteOf, suitePath, testArgv } =
+  ({ LIST_REL, REPO_ROOT, SCRIPT_REL, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, parseList, parseShard, runCheck, suiteOf, suitePath, testArgv } =
     await import("../required-only-root-suite.mjs"));
 };
 
@@ -193,6 +193,14 @@ describe("the two passes", () => {
   });
 });
 
+describe("--shard", () => {
+  it("takes <i>/<n> with 1 <= i <= n", async () => {
+    await load();
+    expect(parseShard("2/2")).toEqual({ index: 2, count: 2 });
+    for (const bad of ["0/2", "3/2", "1", "1/0", "a/2", "1/2/3", "-1/2", ""]) expect(() => parseShard(bad), bad).toThrow(/--shard/);
+  });
+});
+
 describe("the candidate reading", () => {
   const optional = ["@demo-scope/optional-pack"];
   it("counts an import, a relative extensions/ read and vi.importActual", async () => {
@@ -210,5 +218,76 @@ describe("the candidate reading", () => {
       'const p = "/app/extensions/demo-scope/optional-pack/src/index.ts";',
     ].join("\n");
     expect(await loadsOptional("a.test.ts", text, optional)).toBe(false);
+  });
+});
+
+// Stage 3: each suite runs in its own job of build-image.yml, in parallel with
+// "Presence-degraded build", in a tree pruned the same way.
+describe("the workflow jobs", () => {
+  const workflow = readFileSync(new URL("../../../.github/workflows/build-image.yml", import.meta.url), "utf8");
+  const job = (id) => {
+    const blocks = workflow.slice(workflow.indexOf("\njobs:\n") + 7).split(/^  (?=[a-z0-9_-]+:\s*$)/m);
+    const block = blocks.find((b) => b.startsWith(`${id}:\n`));
+    expect(block, `missing workflow job ${id}`).toBeTruthy();
+    return block;
+  };
+  const header = (block, key) => block.match(new RegExp(`^    ${key}: (.+)$`, "m"))?.[1];
+  const runs = (block) => [...block.matchAll(/^        run: (.+)$/gm)].map((m) => m[1]);
+  const prune = [
+    "node scripts/ci/prune-extensions-to-required.mjs --out /tmp/pruned-extensions.txt",
+    "rm -rf extensions/cinatra-ai/media-feeds-connector",
+    "pnpm install --frozen-lockfile",
+    "node scripts/extensions/generate-extension-manifest.mjs",
+  ];
+  const build = job("presence-degraded-build");
+
+  const ID = "presence-degraded-agents-suite";
+  const SHARDS = ["presence-degraded-root-suite-1", "presence-degraded-root-suite-2"];
+  const shardOf = (id) => runs(job(id)).find((r) => r.includes("--run"));
+  const nameOf = (id) => header(job(id), "name");
+
+  it.each([
+    [SHARDS[0], "", " --shard 1/2"],
+    [SHARDS[1], "", " --shard 2/2"],
+    [ID, " --suite agents", ""],
+  ])("%s prunes like the build job, then checks the list and runs both passes", (id, flag, shard) => {
+    const block = job(id);
+    for (const key of ["needs", "if", "runs-on"]) expect(header(block, key), key).toBe(header(build, key));
+    expect(block).toMatch(/^          fetch-depth: 0$/m);
+    expect(runs(block)).toEqual([...prune, `node scripts/ci/required-only-root-suite.mjs --check${flag}`, `node scripts/ci/required-only-root-suite.mjs --run${flag}${shard}`]);
+    for (const line of prune) expect(runs(build), line).toContain(line);
+  });
+
+  it("the root suite runs in shards 1..n, each exactly once, with one command, one config and one list", () => {
+    const shards = SHARDS.map((id) => /^(.*) --shard (\d+)\/(\d+)$/.exec(shardOf(id)));
+    expect(shards.every(Boolean)).toBe(true);
+    const counts = new Set(shards.map((m) => m[3]));
+    expect([...counts]).toEqual([String(SHARDS.length)]);
+    expect(shards.map((m) => Number(m[2]))).toEqual(SHARDS.map((_, i) => i + 1));
+    expect(new Set(shards.map((m) => m[1])).size).toBe(1);
+    // The two jobs differ only in their id, their name and their shard index.
+    const norm = (id, i) => job(id).split(/^ {2}# /m)[0].replaceAll(`-${i}:`, "-N:").replaceAll(`shard ${i} of`, "shard N of").replaceAll(`--shard ${i}/`, "--shard N/").replaceAll(`--shard=${i}/`, "--shard=N/");
+    expect(norm(SHARDS[0], 1)).toBe(norm(SHARDS[1], 2));
+  });
+
+  it("merge-readiness lists every shard and the fan-in under the names the workflow produces", () => {
+    const contexts = JSON.parse(readFileSync(new URL("../../../.github/merge-readiness.json", import.meta.url), "utf8")).expected.map((e) => e.context);
+    const fanIn = "Presence-degraded root unit suite (required-only universe)";
+    expect(nameOf("presence-degraded-root-suite")).toBe(fanIn);
+    for (const name of [fanIn, ...SHARDS.map(nameOf)]) expect(contexts, name).toContain(name);
+    expect(contexts.filter((c) => c.startsWith("Presence-degraded root unit suite"))).toHaveLength(SHARDS.length + 1);
+  });
+
+  it("the fan-in needs both shards and fails unless both succeeded", () => {
+    const block = job("presence-degraded-root-suite");
+    expect(header(block, "needs")).toBe(`[detect, ${SHARDS.join(", ")}]`);
+    expect(header(block, "if")).toContain("always()");
+    for (const id of SHARDS) expect(block).toContain(`needs['${id}'].result`);
+    expect(block).toMatch(/\*"=success"\) ;;/);
+    expect(block).toContain('exit "$fail"');
+  });
+
+  it("the build job no longer runs the suites itself", () => {
+    expect(runs(build).filter((r) => r.includes("required-only-root-suite.mjs"))).toEqual([]);
   });
 });
