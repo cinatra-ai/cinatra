@@ -47,7 +47,7 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   consumeRunActionDecision: (...args: unknown[]) => h.consume(...args),
   readBoundRunActionValues: (...args: unknown[]) => h.readBound(...args),
 }));
-vi.mock("@/lib/artifacts/artifact-read", () => ({
+vi.mock("@/lib/artifacts/artifact-representation-text", () => ({
   readArtifactRepresentationText: (...args: unknown[]) => h.readText(...args),
 }));
 
@@ -83,7 +83,7 @@ afterAll(() => {
   __resetHostSelfPrimitiveHandlers();
   vi.doUnmock("@/lib/mcp-server");
   vi.doUnmock("@cinatra-ai/agents/store");
-  vi.doUnmock("@/lib/artifacts/artifact-read");
+  vi.doUnmock("@/lib/artifacts/artifact-representation-text");
   vi.resetModules();
 });
 

@@ -44,7 +44,7 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   readBoundRunActionValues: (...args: unknown[]) => store.readBound(...args),
 }));
 const texts = vi.hoisted(() => ({ read: vi.fn() }));
-vi.mock("@/lib/artifacts/artifact-read", () => ({
+vi.mock("@/lib/artifacts/artifact-representation-text", () => ({
   readArtifactRepresentationText: (...args: unknown[]) => texts.read(...args),
 }));
 

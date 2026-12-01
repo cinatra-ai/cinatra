@@ -42,22 +42,22 @@ import {
 import { withAttribution, type ExtensionToolAttribution } from "@/lib/extension-tool-attribution";
 
 // The capped text reader, its cap, its text forms and its refusal live in
-// `./artifact-read` (cinatra#4860: the run call's bound fill reads a pinned
-// revision's text through the same reader, and that module is already in the
-// graphs of the routes that prepare a run call). Re-exported here unchanged.
+// `./artifact-representation-text` (cinatra#4860: the run call's bound fill
+// reads a pinned revision's text through the same reader without importing this
+// module). Re-exported here unchanged.
 import {
   ArtifactContentRefusal,
   EXTENSION_ARTIFACT_CONTENT_MAX_BYTES,
   readArtifactRepresentationText,
   type ExtensionArtifactContent,
-} from "./artifact-read";
+} from "./artifact-representation-text";
 export {
   ArtifactContentRefusal,
   EXTENSION_ARTIFACT_CONTENT_MAX_BYTES,
   EXTENSION_ARTIFACT_TEXT_MIME_RE,
   readArtifactRepresentationText,
   type ExtensionArtifactContent,
-} from "./artifact-read";
+} from "./artifact-representation-text";
 
 type AuditFn = (event: Record<string, unknown>) => Promise<void>;
 

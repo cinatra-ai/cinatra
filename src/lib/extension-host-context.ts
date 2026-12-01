@@ -1981,7 +1981,7 @@ async function fillBoundRunToolArguments(input: { frame: object; proof: Verified
 async function readBoundRevisionText(orgId: string, subject: RunActionSubject): Promise<string> {
   let read: { artifactId?: unknown; representationRevisionId?: unknown; text?: unknown; truncated?: unknown };
   try {
-    const { readArtifactRepresentationText } = await import("@/lib/artifacts/artifact-read");
+    const { readArtifactRepresentationText } = await import("@/lib/artifacts/artifact-representation-text");
     read = await readArtifactRepresentationText({ orgId, artifactId: subject.artifactId,
       representationRevisionId: subject.representationRevisionId });
   } catch (err) {
