@@ -116,6 +116,7 @@ function warnLines(): string[] {
 }
 
 describe("getCinatraAssistantRuntimeConfig — only a package core requires may set the list (cinatra#1927 step 3b)", () => {
+  // red-first-pin: not required, while a package with the assistant's name declares two of the skills in another order: the in-code config, the resolver is not called
   it("not required, while a package with the assistant's name declares two of the skills in another order: the in-code config, the resolver is not called", async () => {
     await loadSeam(false);
     mocks.resolveDeclaredSkillEdgesForPackage.mockResolvedValue({
@@ -127,6 +128,7 @@ describe("getCinatraAssistantRuntimeConfig — only a package core requires may 
     expect(warn).not.toHaveBeenCalled();
   });
 
+  // red-first-pin: not required and not installed: the in-code config, the resolver is not called (no scan, no database read)
   it("not required and not installed: the in-code config, the resolver is not called (no scan, no database read)", async () => {
     await loadSeam(false);
     mocks.resolveDeclaredSkillEdgesForPackage.mockResolvedValue({
