@@ -7,9 +7,9 @@
  * blog-image-generator-agent#9) those steps read the picked brand voice through
  * the host's own content read and ask for no tool of their child: a call that
  * names the retired `brand_voice_text` tool from such a step is refused, because
- * the child's own step names no extension tool. The pipeline's own extension
- * tool steps are its `stored_ideas` steps, and they resolve to the pipeline
- * itself. On a development installation there is no install row, so the origin
+ * the child's own step names no extension tool. Since blog-pipeline-agent 0.2.8
+ * the pipeline ships no tool of its own, so none of its steps names an
+ * extension tool. On a development installation there is no install row, so the origin
  * resolver reads both sides by name and version: the version each child's
  * generated record carries, under the range the pipeline's generated record
  * declares for it. Nothing here is a fixture: the versions, ranges and source
@@ -131,12 +131,12 @@ describe.skipIf(!HAS_TREE && !REQUIRE_EXTENSIONS)(
       });
     }
 
-    it("calls extension tools only from the pipeline's own stored_ideas steps, each resolving to the pipeline itself", async () => {
+    it("names no extension tool in any of the pipeline's own steps; a step that did would resolve to the pipeline itself", async () => {
       const flow = JSON.parse(readFileSync(path.join(REPO_ROOT, pipelineRecord!.sourceDir, "cinatra", "oas.json"), "utf8"));
       const calls = apiNodesOf(flow)
         .map((node) => ({ id: node.id as string, name: extensionToolName(node) }))
         .filter((c) => c.name !== null);
-      expect([...new Set(calls.map((c) => c.name))]).toEqual(["stored_ideas"]);
+      expect([...new Set(calls.map((c) => c.name))]).toEqual([]);
       for (const { id, name } of calls) {
         const origin = await resolveExtensionToolOrigin(
           {
