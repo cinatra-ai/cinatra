@@ -10,9 +10,13 @@
 // unit-testable in isolation.
 
 import {
+  MAX_MATERIALIZE_ECHO_STRING_LENGTH,
   MAX_MATERIALIZE_LIST_MEMBERS,
   readArtifactMaterializeForm,
 } from "@cinatra-ai/agents/artifact-binding";
+
+/** A value echoed from a member into its `artifacts` entry (cinatra#5278). */
+export type MaterializeEchoValue = string | number | boolean | null;
 
 /** The shaped input of a list-form call. It carries an empty top-level
  *  `content` and `title`: each member has its own. */
@@ -27,7 +31,8 @@ export type ShapedArtifactMaterializeListInput = {
   nodeId: string;
   /** OPTIONAL declared-type discriminator (cinatra#1454). */
   objectTypeId?: string;
-  members: Array<{ content: string; title: string }>;
+  /** `echo` is present only when the call names `memberEchoFields`. */
+  members: Array<{ content: string; title: string; echo?: Record<string, MaterializeEchoValue> }>;
 };
 
 /** `@scope/package:local-id` — mirrors the binding grammar regex. */
@@ -55,6 +60,41 @@ function shapeObjectTypeId(raw: Record<string, unknown>): { objectTypeId?: strin
 }
 
 /**
+ * The echoed fields of one member (cinatra#5278): each named field must be an
+ * own field of the member holding a scalar (string, number, boolean or null);
+ * a string is at most MAX_MATERIALIZE_ECHO_STRING_LENGTH long. A missing field,
+ * an object or a list is refused naming the member index and the field, so a
+ * misspelt field name or nested data never reaches the step's output.
+ */
+function shapeMemberEcho(
+  member: Record<string, unknown>,
+  index: number,
+  echoFields: readonly string[],
+): Record<string, MaterializeEchoValue> {
+  const echo: Record<string, MaterializeEchoValue> = {};
+  for (const field of echoFields) {
+    const where = `artifact_materialize list member ${index}: echoed field "${field}"`;
+    if (!Object.prototype.hasOwnProperty.call(member, field)) {
+      throw new Error(`${where} is missing; nothing was filed`);
+    }
+    const value = member[field];
+    if (typeof value === "string") {
+      if (value.length > MAX_MATERIALIZE_ECHO_STRING_LENGTH) {
+        throw new Error(
+          `${where} is ${value.length} characters long, over the ${MAX_MATERIALIZE_ECHO_STRING_LENGTH}-character cap; nothing was filed`,
+        );
+      }
+    } else if (!(value === null || typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value)))) {
+      throw new Error(
+        `${where} must be a string, a finite number, a boolean or null (got ${Array.isArray(value) ? "a list" : typeof value}); nothing was filed`,
+      );
+    }
+    echo[field] = value as MaterializeEchoValue;
+  }
+  return echo;
+}
+
+/**
  * The members of a list-form call: `content` is a JSON array (or an array) of
  * objects, 1 to MAX_MATERIALIZE_LIST_MEMBERS long; each member's content field
  * is a string and its title field a non-empty string, as the single form's
@@ -64,7 +104,8 @@ function shapeListMembers(
   contentRaw: unknown,
   contentField: string,
   titleField: string,
-): Array<{ content: string; title: string }> {
+  echoFields: readonly string[],
+): ShapedArtifactMaterializeListInput["members"] {
   let list: unknown = contentRaw;
   if (typeof contentRaw === "string") {
     try {
@@ -101,7 +142,12 @@ function shapeListMembers(
     if (typeof title !== "string" || title.trim().length === 0) {
       throw new Error(`artifact_materialize list member ${index}: field "${titleField}" must be a non-empty string`);
     }
-    return { content, title: title.trim() };
+    if (echoFields.length === 0) return { content, title: title.trim() };
+    return {
+      content,
+      title: title.trim(),
+      echo: shapeMemberEcho(member as Record<string, unknown>, index, echoFields),
+    };
   });
 }
 
@@ -116,7 +162,15 @@ export function shapeArtifactMaterializeListInput(
   raw: Record<string, unknown>,
 ): ShapedArtifactMaterializeListInput | null {
   const form = readArtifactMaterializeForm(raw);
-  if (form.form !== "list") return null;
+  if (form.form !== "list") {
+    // A single-form call that carries a list-form field (memberEchoFields).
+    if (form.errors.length > 0) {
+      throw new Error(
+        form.errors.map((e) => `artifact_materialize input.${e.field} ${e.message}`).join("; "),
+      );
+    }
+    return null;
+  }
   const extension = requireNonEmptyString(raw, "extension");
   const declaredMime = requireNonEmptyString(raw, "declaredMime");
   const nodeId = requireNonEmptyString(raw, "node_id");
@@ -133,6 +187,11 @@ export function shapeArtifactMaterializeListInput(
     title: "",
     nodeId,
     ...shapeObjectTypeId(raw),
-    members: shapeListMembers(raw.content, form.memberContentField, form.memberTitleField),
+    members: shapeListMembers(
+      raw.content,
+      form.memberContentField,
+      form.memberTitleField,
+      form.memberEchoFields,
+    ),
   };
 }

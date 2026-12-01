@@ -219,3 +219,22 @@ describe("a flow with a list-form filing step (cinatra#5276)", () => {
     }
   });
 });
+
+describe("a list-form filing step that echoes member fields (cinatra#5278)", () => {
+  // red-first-pin: a flow whose filing step echoes two member fields compiles and passes the validator
+  it("compiles and passes the runtime-invariant validator", async () => {
+    const oas = buildOas(fileStepInput({ memberEchoFields: ["code", "label"] }));
+    const result = await compile(oas);
+    expect(result.ok ? "ok" : result.error).toBe("ok");
+    expect(scanOasForRuntimeInvariantFindings(oas).filter((f) => f.severity === "blocker")).toEqual([]);
+  });
+
+  it("is refused when an echoed field takes a key every entry already carries, or repeats", async () => {
+    for (const memberEchoFields of [["representationRevisionId"], ["code", "code"], ["a.b"]]) {
+      const result = await compile(buildOas(fileStepInput({ memberEchoFields })));
+      expect(result.ok).toBe(false);
+      if (result.ok) continue;
+      expect(result.error).toContain("input.memberEchoFields");
+    }
+  });
+});

@@ -10,6 +10,12 @@
 // is refused or fails stops the call, which returns a refusal naming that member
 // and NO review targets, so a review never opens on a partial list. Members
 // filed before it stay as unreviewed drafts.
+//
+// MEMBER ECHO (cinatra#5278): a member may carry `echo`, the scalar fields the
+// shaper took from that member (checked there, for every member, before the
+// first write). Its entry in `artifacts` carries them next to the ids of the
+// artifact filed for it, so the pairing holds by construction. The echo is
+// output only: it is not filed, and it changes no ledger id or de-duplication.
 
 import {
   MAX_MATERIALIZE_LIST_MEMBERS,
@@ -20,13 +26,26 @@ import { materializeToolArtifact } from "./run-artifact-materializer";
 
 type SingleFilingInput = Parameters<typeof materializeToolArtifact>[0];
 
-export type ToolArtifactListMember = { content: string; title: string };
+export type ToolArtifactListMember = {
+  content: string;
+  title: string;
+  /** cinatra#5278: the member's echoed fields, already checked by the shaper. */
+  echo?: Readonly<Record<string, string | number | boolean | null>>;
+};
+
+/** One filed member: its ids, plus its echoed fields when the call names any. */
+export type ToolArtifactListEntry = {
+  artifactId: string;
+  representationRevisionId: string;
+  deduped: boolean;
+  [echoedField: string]: string | number | boolean | null;
+};
 
 export type ToolArtifactListMaterialization =
   | {
       ok: true;
       /** One filed (artifact, revision) per member, in member order. */
-      artifacts: Array<{ artifactId: string; representationRevisionId: string; deduped: boolean }>;
+      artifacts: ToolArtifactListEntry[];
     }
   | {
       ok: false;
@@ -55,7 +74,7 @@ export async function materializeToolArtifactList(
       error: `the list has ${members.length} members, over the ${MAX_MATERIALIZE_LIST_MEMBERS}-member cap; nothing was filed`,
     };
   }
-  const artifacts: Array<{ artifactId: string; representationRevisionId: string; deduped: boolean }> = [];
+  const artifacts: ToolArtifactListEntry[] = [];
   for (let index = 0; index < members.length; index += 1) {
     const member = members[index];
     const outcome = await materializeToolArtifact({
@@ -77,6 +96,9 @@ export async function materializeToolArtifactList(
       };
     }
     artifacts.push({
+      // The echoed fields first: the ids below always win (the grammar refuses
+      // an echoed field named like one of them).
+      ...member.echo,
       artifactId: outcome.artifactId,
       representationRevisionId: outcome.representationRevisionId,
       deduped: outcome.deduped,

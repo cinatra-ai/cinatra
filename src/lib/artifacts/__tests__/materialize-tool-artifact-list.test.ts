@@ -120,8 +120,12 @@ const THREE = [
   { title: "Third", content: "# Three" },
 ];
 
-type ListFn = (input: typeof BASE & { members: Array<{ title: string; content: string }> }) => Promise<
-  | { ok: true; artifacts: Array<{ artifactId: string; representationRevisionId: string; deduped: boolean }> }
+type ListFn = (
+  input: typeof BASE & {
+    members: Array<{ title: string; content: string; echo?: Record<string, string | number | boolean | null> }>;
+  },
+) => Promise<
+  | { ok: true; artifacts: Array<{ artifactId: string; representationRevisionId: string; deduped: boolean } & Record<string, unknown>> }
   | { ok: false; reason: string; memberIndex?: number; error: string }
 >;
 
@@ -244,5 +248,56 @@ describe("materializeToolArtifactList (cinatra#5276)", () => {
     const list = await loadListFiling();
     expect(await list({ ...BASE, members: [] })).toMatchObject({ ok: false, reason: "empty_list" });
     expect(createSemanticArtifactMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("materializeToolArtifactList echoes each member's fields (cinatra#5278)", () => {
+  const ECHOED = [
+    { title: "First", content: "# Same", echo: { code: "c-1", label: "Alpha" } },
+    { title: "Second", content: "# Two", echo: { code: "c-2", label: null } },
+    { title: "Third", content: "# Same", echo: { code: "c-3", label: "Gamma" } },
+  ];
+
+  it("each entry carries the fields of the member filed at its index, also for identical content", async () => {
+    const list = await loadListFiling();
+    expect(await list({ ...BASE, members: ECHOED })).toEqual({
+      ok: true,
+      artifacts: [
+        { artifactId: "art-1", representationRevisionId: "rev-1", deduped: false, code: "c-1", label: "Alpha" },
+        { artifactId: "art-2", representationRevisionId: "rev-2", deduped: false, code: "c-2", label: null },
+        { artifactId: "art-3", representationRevisionId: "rev-3", deduped: false, code: "c-3", label: "Gamma" },
+      ],
+    });
+    // The echo is not filed: the filing sees only title and content.
+    for (const call of createSemanticArtifactMock.mock.calls) {
+      expect(JSON.stringify(call[0])).not.toContain("c-");
+    }
+    // The ledger ids are the same as without an echo.
+    expect(ledger.claims.map((c) => c.outputId)).toEqual(["file_items[0]", "file_items[1]", "file_items[2]"]);
+  });
+
+  it("a repeat that reuses the filed artifacts still pairs each with its own member's fields", async () => {
+    const list = await loadListFiling();
+    await list({ ...BASE, members: ECHOED });
+    createSemanticArtifactMock.mockClear();
+    const repeated = await list({ ...BASE, members: ECHOED });
+    expect(repeated).toEqual({
+      ok: true,
+      artifacts: [
+        { artifactId: "art-1", representationRevisionId: "rev-1", deduped: true, code: "c-1", label: "Alpha" },
+        { artifactId: "art-2", representationRevisionId: "rev-2", deduped: true, code: "c-2", label: null },
+        { artifactId: "art-3", representationRevisionId: "rev-3", deduped: true, code: "c-3", label: "Gamma" },
+      ],
+    });
+    expect(createSemanticArtifactMock).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: a refused member of an echoing call still answers no entries
+  it("a refused member still answers no entries", async () => {
+    const list = await loadListFiling();
+    refuseTitle = "Second";
+    const failed = await list({ ...BASE, members: ECHOED });
+    expect(failed).toMatchObject({ ok: false, reason: "member_refused", memberIndex: 1 });
+    expect(failed).not.toHaveProperty("artifacts");
   });
 });

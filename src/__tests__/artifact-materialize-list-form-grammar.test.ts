@@ -66,6 +66,28 @@ const CASES: Case[] = [
   { name: "list form with a padded field name", fields: { ...LIST, memberTitleField: " heading" }, accepted: false },
   { name: "list form with a templated field name", fields: { ...LIST, memberContentField: "{{ f }}" }, accepted: false },
   { name: "list form with a non-string field name", fields: { ...LIST, memberTitleField: 5 }, accepted: false },
+  // cinatra#5278: the echoed member fields.
+  // red-first-pin: a list form naming two echoed fields is accepted by compiler and shaper
+  { name: "list form echoing two fields", fields: { ...LIST, memberEchoFields: ["heading", "text"] }, accepted: true },
+  { name: "list form echoing a field twice", fields: { ...LIST, memberEchoFields: ["heading", "heading"] }, accepted: false },
+  { name: "list form echoing a reserved output key", fields: { ...LIST, memberEchoFields: ["artifactId"] }, accepted: false },
+  { name: "list form echoing deduped", fields: { ...LIST, memberEchoFields: ["deduped"] }, accepted: false },
+  { name: "list form echoing a dotted name", fields: { ...LIST, memberEchoFields: ["heading.x"] }, accepted: false },
+  { name: "list form echoing __proto__", fields: { ...LIST, memberEchoFields: ["__proto__"] }, accepted: false },
+  { name: "list form echoing a templated name", fields: { ...LIST, memberEchoFields: ["{{ f }}"] }, accepted: false },
+  { name: "list form echoing a padded name", fields: { ...LIST, memberEchoFields: [" heading"] }, accepted: false },
+  { name: "list form echoing a non-list", fields: { ...LIST, memberEchoFields: "heading" }, accepted: false },
+  { name: "list form echoing an empty list", fields: { ...LIST, memberEchoFields: [] }, accepted: false },
+  {
+    name: "list form echoing thirteen fields",
+    fields: { ...LIST, memberEchoFields: Array.from({ length: 13 }, (_, i) => `f${i}`) },
+    accepted: false,
+  },
+  {
+    name: "single form with memberEchoFields",
+    fields: { title: "{{ title }}", memberEchoFields: ["heading"] },
+    accepted: false,
+  },
 ];
 
 function compileAccepts(fields: Record<string, unknown>): boolean {
@@ -177,5 +199,63 @@ describe("the runtime shaper's list members (cinatra#5276)", () => {
       { text: "# Two", heading: "  " },
     ]);
     expect(() => shapeArtifactMaterializeInput(listRaw(content))).toThrow(/list member 1: field "heading"/);
+  });
+});
+
+describe("the runtime shaper's echoed member fields (cinatra#5278)", () => {
+  const echoRaw = (members: unknown[], memberEchoFields: string[] = ["code", "label"]) => ({
+    extension: EXT,
+    declaredMime: "text/markdown",
+    node_id: "file_items",
+    content: JSON.stringify(members),
+    ...LIST,
+    memberEchoFields,
+  });
+
+  it("takes each echoed field from its own member, scalars only", async () => {
+    const shape = await loadRuntimeShaper();
+    const shaped = shape(
+      echoRaw(
+        [
+          { text: "# One", heading: "First", code: "c-1", label: "Alpha", extra: { deep: true } },
+          { text: "# Two", heading: "Second", code: 7, label: null },
+          { text: "# Three", heading: "Third", code: false, label: "Gamma" },
+        ],
+      ),
+    );
+    expect(shaped.members).toEqual([
+      { content: "# One", title: "First", echo: { code: "c-1", label: "Alpha" } },
+      { content: "# Two", title: "Second", echo: { code: 7, label: null } },
+      { content: "# Three", title: "Third", echo: { code: false, label: "Gamma" } },
+    ]);
+  });
+
+  it("refuses a nested value naming the member index and the field", async () => {
+    const shape = await loadRuntimeShaper();
+    const members = [
+      { text: "# One", heading: "First", code: "c-1", label: "Alpha" },
+      { text: "# Two", heading: "Second", code: "c-2", label: { first: "B" } },
+    ];
+    expect(() => shape(echoRaw(members))).toThrow(/list member 1: echoed field "label" must be a string/);
+    members[1].label = ["B"] as never;
+    expect(() => shape(echoRaw(members))).toThrow(/list member 1: echoed field "label" .*got a list/);
+  });
+
+  it("refuses a missing field naming the member index and the field", async () => {
+    const shape = await loadRuntimeShaper();
+    const members = [
+      { text: "# One", heading: "First", code: "c-1", label: "Alpha" },
+      { text: "# Two", heading: "Second", code: "c-2" },
+    ];
+    expect(() => shape(echoRaw(members))).toThrow(/list member 1: echoed field "label" is missing/);
+  });
+
+  it("refuses a string over the cap and accepts one at the cap", async () => {
+    const shape = await loadRuntimeShaper();
+    const at = "x".repeat(2000);
+    expect(shape(echoRaw([{ text: "# One", heading: "First", code: at, label: "A" }])).members).toHaveLength(1);
+    expect(() =>
+      shape(echoRaw([{ text: "# One", heading: "First", code: `${at}x`, label: "A" }])),
+    ).toThrow(/list member 0: echoed field "code" is 2001 characters long, over the 2000-character cap/);
   });
 });
