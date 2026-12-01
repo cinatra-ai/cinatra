@@ -476,10 +476,18 @@ export type PlannedOutwardDeclaration = {
 
 /**
  * One bound source: a publish row the card draws, named by the row's input. A
- * source without `field` is a text row's value; with `field`, it is that column
- * of a list row, taken at the item's position in the decision's artifacts row.
+ * source without `field` is a text row's value. A source with `field` is that
+ * column of a list row and must name its `key`: the record's field that holds
+ * the item's artifact id. The host takes the record at the item's position in
+ * the decision's artifacts row AND refuses unless that record's `key` value is
+ * the item's artifact id: same position and matching key, never a search, so a
+ * shifted list is refused and never paired again silently. Pairing by position
+ * alone is never available. The key field need not be a drawn column; the
+ * value's `field` must be.
  */
-export type PlannedOutwardRowSource = { readonly input: string; readonly field?: string };
+export type PlannedOutwardRowSource =
+  | { readonly input: string; readonly field?: never; readonly key?: never }
+  | { readonly input: string; readonly field: string; readonly key: string };
 
 /**
  * What the host fills (cinatra#4860): `fromRow` maps a tool argument to the
@@ -802,10 +810,14 @@ export function readDeclaredOutward(config: unknown): PlannedOutwardDeclaration 
  * read. A plain object with only `fromRow` and `revisionText`, at least one
  * argument in all. `fromRow` is a plain object whose every own key is a tool
  * argument and whose every value is a plain object of exactly `{input}` (a text
- * row's value) or `{input, field}` (a list row's column): nothing else names a
- * value the publish card draws. `revisionText` is one argument name. No argument
- * is a subject field, `__proto__`, `constructor` or `prototype`, or named twice.
- * The result is a frozen copy.
+ * row's value) or `{input, field, key}` (a list row's column, and the record
+ * field that holds the item's artifact id): nothing else names a value the
+ * publish card draws. A list source without `key` is unreadable, so pairing by
+ * position alone is never declared; `key` is not `__proto__`, `constructor` or
+ * `prototype`, and two sources over one input name the same key.
+ * `revisionText` is one argument name. No argument is a subject field,
+ * `__proto__`, `constructor` or `prototype`, or named twice. The result is a
+ * frozen copy.
  */
 function readDeclaredOutwardBind(value: unknown, subjectFields: readonly string[]): PlannedOutwardBind | null {
   const name = (v: unknown): v is string => nonEmptyString(v) && v.length <= OUTWARD_BIND_MAX_NAME;
@@ -816,6 +828,8 @@ function readDeclaredOutwardBind(value: unknown, subjectFields: readonly string[
   if (keys.some((key) => key !== "fromRow" && key !== "revisionText")) return null;
   const used = new Set<string>(subjectFields);
   const fromRow: Record<string, PlannedOutwardRowSource> = Object.create(null);
+  // The key each list source over an input names: all sources over one input name the same key.
+  const keyOfInput = new Map<string, string>();
   if (keys.includes("fromRow")) {
     const map: unknown = (value as { fromRow?: unknown }).fromRow;
     if (!isPlainObject(map)) return null;
@@ -832,10 +846,15 @@ function readDeclaredOutwardBind(value: unknown, subjectFields: readonly string[
       if (!name(input)) return null;
       if (sourceKeys.length === 1 && sourceKeys[0] === "input") {
         fromRow[argumentName] = Object.freeze({ input });
-      } else if (sourceKeys.length === 2 && sourceKeys.includes("input") && sourceKeys.includes("field")) {
+      } else if (sourceKeys.length === 3 && sourceKeys.includes("input") && sourceKeys.includes("field") &&
+          sourceKeys.includes("key")) {
         const field: unknown = (source as { field?: unknown }).field;
-        if (!name(field)) return null;
-        fromRow[argumentName] = Object.freeze({ input, field });
+        const key: unknown = (source as { key?: unknown }).key;
+        if (!name(field) || !argument(key)) return null;
+        const keyBefore = keyOfInput.get(input);
+        if (keyBefore !== undefined && keyBefore !== key) return null;
+        keyOfInput.set(input, key);
+        fromRow[argumentName] = Object.freeze({ input, field, key });
       } else {
         return null;
       }
