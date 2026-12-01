@@ -75,7 +75,7 @@
     {
       "packageName": "@cinatra-ai/blog-linkedin-publish-agent",
       "repo": "cinatra-ai/blog-linkedin-publish-agent",
-      "resolvedSha": "51c3e612f891d97e3a2e72b026334ca802875757"
+      "resolvedSha": "0e1ce17c0dd173e5ea12b7e86f35e29c6b9a760e"
     },
     {
       "packageName": "@cinatra-ai/blog-linkedin-writer-agent",
@@ -85,7 +85,7 @@
     {
       "packageName": "@cinatra-ai/blog-pipeline-agent",
       "repo": "cinatra-ai/blog-pipeline-agent",
-      "resolvedSha": "0c041616398c6717008ffc76b538bc74a46133d7"
+      "resolvedSha": "851b9ed887aa61fd79ce38a70a25aab81fcf6a93"
     },
     {
       "packageName": "@cinatra-ai/blog-post-artifact",
