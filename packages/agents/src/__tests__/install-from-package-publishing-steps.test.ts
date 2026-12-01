@@ -312,7 +312,8 @@ const TEMPLATE_WRITERS: Record<string, number> = {
   "packages/agents/src/import-export-actions.ts": 1,
   "packages/agents/src/install-from-package.ts": 3,
   "packages/agents/src/seed-bundled-agent-template.ts": 1,
-  "packages/agents/src/store-template-versions.ts": 2,
+  // The third pair is the seeded-flow digest (cinatra#4903), which digests both columns as the row stores them.
+  "packages/agents/src/store-template-versions.ts": 3,
 };
 /** READERS: `hasArtifactBindings:` sites that read a template and write no template column. */
 const TEMPLATE_READERS: Record<string, number> = {
