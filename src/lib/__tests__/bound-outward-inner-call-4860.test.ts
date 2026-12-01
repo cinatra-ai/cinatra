@@ -106,7 +106,6 @@ describe("an inner call of a bound outward tool is filled from the released deci
   });
 
   // cinatra#4860: the inner road's consumption uses up the item, not the decision, as the transport's does.
-  // red-first-expect: expected { Object (orgId, runId, ...) } to match object { perItem: true, …(2) }
   it("consumes the filled inner call per item, for the item it was filled for", async () => {
     expect(await inner({ ...ITEM })).toEqual({ sent: BOUND });
     expect(h.consume.mock.calls[0]![0]).toMatchObject({ perItem: true, publishDecisionId: "decision-1",
