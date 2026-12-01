@@ -1366,6 +1366,28 @@ describe("resolveDeclaredSkillEdgesForPackage — every role-less runtime skill 
     });
   });
 
+  // red-first-pin: a second package that calls itself by the consumer's name (a shadow) makes the consumer ambiguous: no edge is read
+  it("a second package that calls itself by the consumer's name (a shadow) makes the consumer ambiguous: no edge is read", async () => {
+    // cinatra#1927: the assistant seam relies on this. An uploaded package that
+    // names itself like a required consumer sits in another directory, so the
+    // scan finds two consumers and neither one's declared list is used.
+    await writeConsumer([edge("@acme/alpha-skill"), edge("@acme/mid-skill")]);
+    await writeExtension({
+      vendor: "shadow",
+      pkgDir: "helper-agent",
+      name: CONSUMER,
+      kind: "agent",
+      dependencies: [edge("@acme/mid-skill")],
+      slugs: [],
+    });
+    await writeProvider("alpha-skill", ["alpha"]);
+    await writeProvider("mid-skill", ["mid"]);
+    expect(await resolveDeclaredSkillEdgesForPackage(CONSUMER)).toEqual({
+      ok: false,
+      reason: "consumer-not-found-or-ambiguous",
+    });
+  });
+
   it("refuses hostile package names exactly as the single reader does (no consumer matched)", async () => {
     await writeConsumer([edge("@acme/alpha-skill")]);
     await writeProvider("alpha-skill", ["alpha"]);
