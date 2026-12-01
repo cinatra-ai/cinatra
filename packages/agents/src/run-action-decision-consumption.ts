@@ -376,13 +376,15 @@ export async function consumeRunActionDecision(input: ConsumeRunActionDecisionIn
 //
 // A tool that declares `outward.bind` takes from the model only its item and revision; the host fills its other
 // arguments from what the person released. Each bound value is a value the publish card DRAWS to the person: a text
-// row's value, or one column of a list row taken at the item's position in the artifacts row that holds the item. A
+// row's value, or one column of a list row taken at the item's position in the artifacts row that holds the item, from
+// a record whose declared `key` field holds that item's artifact id (else refused, `action_bound_record_not_item`). A
 // member of an entry the card does not draw (an artifacts row's entry, a list column the row does not declare) is never
 // a source. The text is the card's own drawn form (`drawnPublishText`); every other value is refused, never converted.
 // ---------------------------------------------------------------------------
 
-/** One bound source as the tool declared it: a declared row's input, and for a list row the column's field. */
-export type RunActionBoundRowSource = { readonly input: string; readonly field?: string };
+/** One bound source as the tool declared it: a declared row's input, and for a list row the column's field and the
+ *  `key`, the record field that holds the item's artifact id. */
+export type RunActionBoundRowSource = { readonly input: string; readonly field?: string; readonly key?: string };
 
 export type ReadBoundRunActionValuesInput = {
   readonly orgId: string;
@@ -402,21 +404,26 @@ export type ReadBoundRunActionValuesInput = {
 const ownValue = (o: object, k: string): unknown =>
   Object.prototype.hasOwnProperty.call(o, k) ? (o as Record<string, unknown>)[k] : undefined;
 
-/** One frozen plain copy of the declared sources, each an `{input}` or `{input, field}` of valid names. */
+/** One frozen plain copy of the declared sources, each an `{input}`, `{input, field}` or `{input, field, key}` of valid
+ *  names (a key only beside a field). A list source without a key is refused where its row is read. */
 function readBoundSources(value: unknown): Array<[string, RunActionBoundRowSource]> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return refuse("action_decision_input_invalid");
   const out: Array<[string, RunActionBoundRowSource]> = [];
+  const optional = (d: PropertyDescriptor | undefined): boolean =>
+    !d || ("value" in d && (d.value === undefined || fieldValid(d.value)));
   for (const name of Object.keys(value)) {
     const d = Object.getOwnPropertyDescriptor(value, name);
     const source = d && "value" in d ? d.value : undefined;
     if (!fieldValid(name) || !source || typeof source !== "object") return refuse("action_decision_input_invalid");
     const input = Object.getOwnPropertyDescriptor(source, "input");
     const field = Object.getOwnPropertyDescriptor(source, "field");
+    const key = Object.getOwnPropertyDescriptor(source, "key");
     if (!input || !("value" in input) || !fieldValid(input.value)) return refuse("action_decision_input_invalid");
-    if (field && (!("value" in field) || (field.value !== undefined && !fieldValid(field.value)))) {
-      return refuse("action_decision_input_invalid");
-    }
-    out.push([name, Object.freeze(field?.value === undefined ? { input: input.value } : { input: input.value, field: field.value })]);
+    if (!optional(field) || !optional(key)) return refuse("action_decision_input_invalid");
+    if (key?.value !== undefined && field?.value === undefined) return refuse("action_decision_input_invalid");
+    out.push([name, Object.freeze(field?.value === undefined ? { input: input.value }
+      : key?.value === undefined ? { input: input.value, field: field.value }
+        : { input: input.value, field: field.value, key: key.value })]);
   }
   return out;
 }
@@ -467,6 +474,8 @@ function drawnValue(raw: unknown): string {
  *     without one, or a list row that does not declare the field as a column;
  *   - `action_bound_list_mismatch`: the list row's value is not a list of records of the artifacts row's length, or the
  *     item's position is past the records the card draws;
+ *   - `action_bound_record_not_item`: the list source names no `key`, or the record at the item's position has no own
+ *     value at `key` equal to the item's artifact id (missing, not a string, blank or another item's id);
  *   - `action_bound_value_not_text`: the value is not one the card draws as text (an object, a list).
  */
 export function boundRunActionRowValues(decision: Pick<PublishDecisionRow, "declaredRows" | "surfacedValues">,
@@ -496,7 +505,14 @@ export function boundRunActionRowValues(decision: Pick<PublishDecisionRow, "decl
         item.index >= PUBLISH_LIST_ROW_ITEMS_MAX) {
       return refuse("action_bound_list_mismatch");
     }
-    values[argumentName] = drawnValue(ownValue(list[item.index] as object, source.field));
+    // The record at the item's position must name the item itself: same position AND its key value is the item's
+    // artifact id (the one locateBoundItem found in the artifacts row). No search for the key, so a list built in
+    // another order than the items is refused, never paired again; a source without a key is never paired by position.
+    const record = list[item.index] as object;
+    if (source.key === undefined || ownValue(record, source.key) !== subject.artifactId) {
+      return refuse("action_bound_record_not_item");
+    }
+    values[argumentName] = drawnValue(ownValue(record, source.field));
   }
   return Object.freeze(values);
 }
