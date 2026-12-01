@@ -282,7 +282,7 @@ describe("a chat turn writes EXACTLY ONE delivery record, keyed to the turn the 
     const ids = bundleSkillIds();
     state.deliveryResult.exposure = ids.map((skillId) => ({
       skillId,
-      deliveryMode: "openai_shell",
+      deliveryMode: "hosted_shell",
       invocationAttributable: true,
     }));
 
@@ -300,7 +300,7 @@ describe("a chat turn writes EXACTLY ONE delivery record, keyed to the turn the 
     for (const row of record.rows) {
       expect(row.outcome).toBe("delivered");
       expect(row.vehicle).toBe("tool-mount");
-      expect(row.deliveryMode).toBe("openai_shell");
+      expect(row.deliveryMode).toBe("hosted_shell");
       expect(row.provider).toBe("openai");
     }
   });
@@ -360,6 +360,8 @@ describe("a chat turn writes EXACTLY ONE delivery record, keyed to the turn the 
     const [dropped, ...inlined] = ids;
     state.inlineResult = {
       systemContext: "INLINE_BODIES",
+      // An older adapter may still report the legacy vendor-named mode: the
+      // record stores it under its transport name (cinatra#5111).
       exposure: inlined.map((skillId) => ({
         skillId,
         deliveryMode: "gemini_inline",
@@ -382,7 +384,7 @@ describe("a chat turn writes EXACTLY ONE delivery record, keyed to the turn the 
       const row = record.rows.find((r) => r.skillId === skillId)!;
       expect(row.outcome).toBe("delivered");
       expect(row.vehicle).toBe("inline");
-      expect(row.deliveryMode).toBe("gemini_inline");
+      expect(row.deliveryMode).toBe("system_prompt_inline");
     }
   });
 });

@@ -22,10 +22,10 @@ import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { withActorContext } from "@cinatra-ai/llm/actor-context";
 import type { ActorContext } from "@/lib/authz/actor-context";
+import { shapeArtifactMaterializeInput, type ShapedArtifactMaterializeInput } from "./artifact-materialize-shaper";
 import {
-  shapeArtifactMaterializeInput,
-  type ShapedArtifactMaterializeInput,
-} from "./artifact-materialize-shaper";
+  shapeArtifactMaterializeListInput, type ShapedArtifactMaterializeListInput,
+} from "@/lib/artifacts/artifact-materialize-list-shaper";
 import {
   shapeArtifactImageInput,
   type ShapedArtifactImageInput,
@@ -298,14 +298,27 @@ const TOOL_INPUT_SHAPERS: Record<string, InputShaper> = {
         // surface in the response.
       }
     }
+    // The pinned outreach agent sends the three values as separate fields; the
+    // older flow sent them inside `setupJson`. A separate string field wins,
+    // value by value, and the parsed `setupJson` supplies the rest.
     const offeringCompanyWebsite =
-      typeof parsedSetup.offeringCompanyWebsite === "string"
-        ? parsedSetup.offeringCompanyWebsite
-        : "";
+      typeof raw.offeringCompanyWebsite === "string"
+        ? raw.offeringCompanyWebsite
+        : typeof parsedSetup.offeringCompanyWebsite === "string"
+          ? parsedSetup.offeringCompanyWebsite
+          : "";
     const callToAction =
-      typeof parsedSetup.callToAction === "string" ? parsedSetup.callToAction : "";
+      typeof raw.callToAction === "string"
+        ? raw.callToAction
+        : typeof parsedSetup.callToAction === "string"
+          ? parsedSetup.callToAction
+          : "";
     const senderName =
-      typeof parsedSetup.senderName === "string" ? parsedSetup.senderName : "";
+      typeof raw.senderName === "string"
+        ? raw.senderName
+        : typeof parsedSetup.senderName === "string"
+          ? parsedSetup.senderName
+          : "";
     // Derive `name` from offeringCompanyWebsite — mirrors the prompt's
     // "Outreach — <company name derived from offeringCompanyWebsite>" pattern.
     // Heuristic: strip scheme/path, take the registrable domain root.
@@ -344,8 +357,10 @@ const TOOL_INPUT_SHAPERS: Record<string, InputShaper> = {
 // straight to {extension, content, declaredMime, title, node_id}
 // (+ optional contentJsonField parse-then-project). A shaper throw
 // surfaces as a 400 via the existing shaper-throw contract.
+// THE LIST FORM (cinatra#5276): a list-form call is shaped into `members` by
+// its own shaper; every other call takes the single-form shaper, unchanged.
 TOOL_INPUT_SHAPERS.artifact_materialize = (raw) =>
-  shapeArtifactMaterializeInput(raw);
+  shapeArtifactMaterializeListInput(raw) ?? shapeArtifactMaterializeInput(raw);
 
 // The image tool's seam shaper (cinatra#3032) — pure module in
 // ./artifact-image-shaper, same generic posture: flow variables wire straight to
@@ -674,14 +689,33 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       const { materializeToolArtifact } = await import(
         "@/lib/artifacts/run-artifact-materializer"
       );
-      const shaped = input as unknown as ShapedArtifactMaterializeInput;
+      const shaped = input as unknown as ShapedArtifactMaterializeInput &
+        Partial<Pick<ShapedArtifactMaterializeListInput, "members">>;
 
-      // THE SAME-ARTIFACT REVISION (cinatra#3030, item 0.30). A call that names
-      // an existing artifact AND the revision it read appends the next revision
-      // instead of creating a second artifact. A base another write has already
-      // built on is answered 409 — the caller re-reads and appends again; every
-      // other refusal keeps the 400 the create path uses.
-      if (
+      if (shaped.members !== undefined) {
+        // THE LIST FORM (cinatra#5276): the create below once per member, in
+        // order. A refused member answers with no targets, so no review opens.
+        const { materializeToolArtifactList } = await import("@/lib/artifacts/materialize-tool-artifact-list");
+        const listed = await materializeToolArtifactList({
+          runId: run.id, orgId: run.orgId, templateId: run.templateId, packageVersion: run.packageVersion,
+          createdBy: run.runBy, nodeId: shaped.nodeId, ...(verifiedStepId ? { verifiedStepId } : {}),
+          extension: shaped.extension, objectTypeId: shaped.objectTypeId, mime: shaped.declaredMime,
+          members: shaped.members,
+        });
+        if (!listed.ok) {
+          return NextResponse.json(
+            { error: listed.error, reason: listed.reason, ...(listed.memberIndex !== undefined ? { memberIndex: listed.memberIndex } : {}) },
+            { status: listed.reason === "publish_call_in_flight" ? 409 : 400 },
+          );
+        }
+        const targets = listed.artifacts.map(({ artifactId, representationRevisionId }) => ({ artifactId, representationRevisionId }));
+        result = { artifacts: listed.artifacts, reviewTargets: JSON.stringify(targets) };
+      } else if (
+        // THE SAME-ARTIFACT REVISION (cinatra#3030, item 0.30). A call that names
+        // an existing artifact AND the revision it read appends the next revision
+        // instead of creating a second artifact. A base another write has already
+        // built on is answered 409 — the caller re-reads and appends again; every
+        // other refusal keeps the 400 the create path uses.
         typeof shaped.artifactId === "string" &&
         typeof shaped.baseRepresentationRevisionId === "string"
       ) {

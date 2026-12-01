@@ -506,16 +506,16 @@ describe("cross-provider router acceptance suite — ONE bundle, all three provi
         expect(result.exposure.map((e) => e.skillId)).toEqual([...BUNDLE_IDS]);
       }
       expect(openai.exposure.map((e) => e.deliveryMode)).toEqual([
-        "openai_shell",
-        "openai_shell",
+        "hosted_shell",
+        "hosted_shell",
       ]);
       expect(gemini.exposure.map((e) => e.deliveryMode)).toEqual([
-        "gemini_inline",
-        "gemini_inline",
+        "system_prompt_inline",
+        "system_prompt_inline",
       ]);
       expect(anthropic.exposure.map((e) => e.deliveryMode)).toEqual([
-        "anthropic_container",
-        "anthropic_container",
+        "provider_container",
+        "provider_container",
       ]);
       // Only the shell mount yields an attributable per-skill invocation.
       expect(openai.exposure.every((e) => e.invocationAttributable)).toBe(true);
