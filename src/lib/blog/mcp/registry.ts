@@ -34,79 +34,10 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
     description: "Retired: returns a not_supported result. Use the blog pipeline agent's idea_flow to create a project and generate ideas.",
     inputSchema: schemas.createProjectSchema,
   },
-  "blog_post_ideas_generate_start": {
-    description: "Retired: returns a not_supported result. Use the blog pipeline agent's idea_flow to generate blog post ideas.",
-    inputSchema: schemas.createProjectSchema,
-  },
-  "blog_post_ideas_generate_cancel": {
-    description: "Cancel an in-progress blog post idea generation.",
-    inputSchema: schemas.projectIdSchema,
-  },
-  "blog_post_generate_start": {
-    description: "Start generating a blog post draft from a specific idea.",
-    inputSchema: schemas.startDraftGenerationSchema,
-  },
-  "blog_post_generate_cancel": {
-    description: "Cancel an in-progress blog post draft generation.",
-    inputSchema: schemas.projectIdSchema,
-  },
   "blog_post_update": {
     description:
       "Update a blog post: EITHER raw { title, excerpt, content } (re-materialized) OR artifact refs { postArtifactId, postRepresentationRevisionId, imageArtifactId?, imageRepresentationRevisionId? } to swap (refs-only, no re-materialization). The two shapes are mutually exclusive.",
     inputSchema: schemas.blogPostUpdateToolSchema,
-  },
-  "blog_post_publish_wordpress_start": {
-    description: "Start creating a WordPress draft for a blog post.",
-    inputSchema: schemas.startWordPressDraftSchema,
-  },
-  "blog_post_publish_wordpress_cancel": {
-    description: "Cancel an in-progress WordPress draft creation.",
-    inputSchema: schemas.projectIdSchema,
-  },
-  "blog_post_publish_wordpress_delete": {
-    description: "Delete a WordPress draft associated with a blog post.",
-    inputSchema: schemas.deleteWordPressDraftSchema,
-  },
-  "blog_post_publish_wordpress_status": {
-    description: "Refresh and return the current status of a WordPress draft.",
-    inputSchema: schemas.refreshWordPressDraftSchema,
-  },
-  "blog_post_publish_linkedin_start": {
-    description: "Start creating a LinkedIn post draft for a blog post.",
-    inputSchema: schemas.startLinkedInDraftSchema,
-  },
-  "blog_post_publish_linkedin_cancel": {
-    description: "Cancel an in-progress LinkedIn draft creation.",
-    inputSchema: schemas.projectIdSchema,
-  },
-  "blog_post_publish_linkedin_update": {
-    description:
-      "Update the content of an existing LinkedIn draft. Used by the LinkedIn publish agent to persist operator edits made at the HITL draft-review gate before calling blog_post_publish_linkedin_publish. Returns { ok: true }.",
-    inputSchema: schemas.updateLinkedInDraftSchema,
-  },
-  "blog_post_publish_linkedin_publish": {
-    description: "Publish a LinkedIn draft to a LinkedIn page or member profile.",
-    inputSchema: schemas.publishLinkedInDraftSchema,
-  },
-  "blog_post_publish_linkedin_publish_cancel": {
-    description: "Cancel an in-progress LinkedIn post publish.",
-    inputSchema: schemas.projectIdSchema,
-  },
-  "blog_media_image_save": {
-    description: "Retired: returns a not_supported result. Blog images are canonical blog image artifacts, reachable through /artifacts.",
-    inputSchema: schemas.saveImageToMediaSchema,
-  },
-  "blog_media_list": {
-    description: "List all saved media items in the blog media library.",
-    inputSchema: z.object({}),
-  },
-  "blog_personal_skill_create": {
-    description: "Create a personal skill entry for a blog post's generation workflow.",
-    inputSchema: schemas.postIdSchema,
-  },
-  "blog_transcripts_list": {
-    description: "List all available transcripts that can be linked to a blog project.",
-    inputSchema: z.object({}),
   },
   "blog_wordpress_content_convert": {
     description:

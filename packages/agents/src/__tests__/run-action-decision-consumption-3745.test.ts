@@ -19,7 +19,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import { and, desc, eq, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, getTableName, sql, type SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 
 import {
@@ -50,6 +50,9 @@ const h = vi.hoisted(() => ({
   // Holds a new decision's insert after it took its lock, before it commits.
   parkHold: null as null | Promise<void>,
   park: null as null | ((table: unknown, value: Record<string, unknown>) => Promise<Record<string, unknown>[]>),
+  // cinatra#4860: the revision rows (`representation`) the run-made proof reads, and the where of each such read.
+  revisions: [] as Array<{ id: string; orgId: string; artifactId: string; createdByRunId: string | null }>,
+  revisionWhere: [] as unknown[],
 }));
 
 async function lockRun(mode: "update" | "key share"): Promise<void> {
@@ -99,6 +102,7 @@ vi.mock("../org-write-run-seam", () => ({
                 if (h.fail) throw h.fail;
                 if (table === agentRuns && lock === "update" && h.lockRuns && !holdsRun) { await lockRun("update"); holdsRun = true; }
                 if (table === artifactReviewActionConsumptions && h.barrier) await h.barrier.arrive();
+                if (isRevisionTable(table)) return resolve(revisionRead(where));
                 let rows = rowsOf(table).map((r) => ({ ...r }));
                 if (table === agentRunPublishDecisions) rows = databaseDecisionRead(rows, where, order).slice(0, limit);
                 if (table === agentRunPublishDecisions && h.afterDecisionRead) {
@@ -196,6 +200,22 @@ function holdsChunk(value: unknown, needle: unknown, seen = new Set<unknown>()):
   return Array.isArray(chunks) && chunks.some((c) => holdsChunk(c, needle, seen));
 }
 
+/** The `representation` table the run-made proof reads (the store references it by name; this package owns no schema). */
+function isRevisionTable(table: unknown): boolean {
+  try { return getTableName(table as Parameters<typeof getTableName>[0]) === "representation"; } catch { return false; }
+}
+/** The run-made proof's read, run from the query's own where: organization, creating run, and the revision ids. */
+function revisionRead(where: unknown): Array<{ id: string; artifactId: string }> {
+  h.revisionWhere.push(where);
+  const asked = new PgDialect().sqlToQuery(where as SQL);
+  if (!/"org_id" = \$1 and .*"created_by_run_id" = \$2 and .*"id" in \(/.test(asked.sql)) {
+    throw Error("the stand-in cannot run this revision read's where");
+  }
+  const [orgId, runId, ...ids] = asked.params as string[];
+  return h.revisions.filter((r) => r.orgId === orgId && r.createdByRunId === runId && ids.includes(r.id))
+    .map((r) => ({ id: r.id, artifactId: r.artifactId }));
+}
+
 function tableName(table: unknown): string {
   if (table === agentRuns) return "run";
   if (table === agentRunOutwardActionPolicies) return "binding";
@@ -253,7 +273,6 @@ describe("the person's affirmative decision for the run's action, used once", ()
   it("consumes the released decision of exactly this run, step and action once, in one guarded transaction", async () => {
     await loadModule();
     const result = await consume(input());
-    // red-first-expect: expected { …(5) } to deeply equal { …(6) }
     expect(result).toEqual({ consumptionKey: "publish_decision:decision-1", decisionId: "decision-1", decidedBy: "user-7",
       stepId: SEND_STEP, decisionNodeId: SEND_STEP, action });
     expect(consumptions()).toEqual([expect.objectContaining({ gateId: "publish_decision:decision-1", runId: "run-1",
@@ -525,7 +544,6 @@ describe("the call's item and revision are among the items the released decision
     await loadModule();
     const result = await consume(input({ subject: RELEASED }));
     expect(result).toMatchObject({ consumptionKey: "publish_decision:decision-1" });
-    // red-first-expect: expected [ { …(7) } ] to deeply equal [ ObjectContaining{…} ]
     expect(consumptions()).toEqual([expect.objectContaining({
       toolIdentity: { ...action, decisionNodeId: SEND_STEP, subject: RELEASED } })]);
     await expect(consume(input({ subject: { artifactId: "post-2", representationRevisionId: "revision-C" } })))
@@ -534,7 +552,6 @@ describe("the call's item and revision are among the items the released decision
 
   it("refuses another revision of the released item, and consumes nothing: the released revision still goes through", async () => {
     await loadModule();
-    // red-first-expect: promise resolved "{ …(5) }" instead of rejecting
     await expect(consume(input({ subject: { ...RELEASED, representationRevisionId: "revision-B" } })))
       .rejects.toMatchObject({ code: "action_subject_not_released" });
     expect(consumptions()).toEqual([]);
@@ -547,7 +564,6 @@ describe("the call's item and revision are among the items the released decision
     await loadModule();
     for (const subject of [{ artifactId: "post-3", representationRevisionId: "revision-A" },
       { artifactId: "post-1", representationRevisionId: "revision-C" }]) {
-      // red-first-expect: promise resolved "{ …(5) }" instead of rejecting
       await expect(consume(input({ subject }))).rejects.toMatchObject({ code: "action_subject_not_released" });
     }
     expect(consumptions()).toEqual([]);
@@ -567,7 +583,6 @@ describe("the call's item and revision are among the items the released decision
     ];
     for (const over of cases) {
       h.tables.set(agentRunPublishDecisions, [releasedDecision(over)]);
-      // red-first-expect: promise resolved "{ …(5) }" instead of rejecting
       await expect(consume(input({ subject: RELEASED }))).rejects.toMatchObject({ code: "action_subject_not_released" });
     }
     expect(consumptions()).toEqual([]);
@@ -576,7 +591,6 @@ describe("the call's item and revision are among the items the released decision
   it("refuses a subject whose item or revision is absent or not a string, before any transaction", async () => {
     await loadModule();
     for (const subject of [{ artifactId: "post-1" }, { representationRevisionId: "revision-A" }, {}]) {
-      // red-first-expect: promise resolved "{ …(5) }" instead of rejecting
       await expect(consume(input({ subject }))).rejects.toMatchObject({ code: "action_subject_missing" });
     }
     for (const subject of [{ artifactId: 7, representationRevisionId: "revision-A" }, { ...RELEASED, artifactId: "" },
@@ -640,7 +654,6 @@ describe("a tool step nested in a subflow is covered by its top-level publishing
     await loadModule();
     const call = bindOutreach(outreachGraph());
     h.tables.set(agentRunPublishDecisions, [decision({ nodeId: OUTREACH_NODE })]);
-    // red-first-expect: action_person_decision_missing
     const result = await consume(call);
     expect(result).toMatchObject({ consumptionKey: "publish_decision:decision-1", decisionId: "decision-1",
       stepId: OUTREACH_STEP, decisionNodeId: OUTREACH_NODE });
@@ -655,7 +668,6 @@ describe("a tool step nested in a subflow is covered by its top-level publishing
     const call = bindOutreach(outreachGraph());
     for (const nodeId of [OUTREACH_STEP, "drafts_flow"]) {
       h.tables.set(agentRunPublishDecisions, [decision({ nodeId })]);
-      // red-first-expect: promise resolved "{ …(5) }" instead of rejecting
       await expect(consume(call)).rejects.toMatchObject({ code: "action_person_decision_missing" });
     }
     expect(consumptions()).toEqual([]);
@@ -666,7 +678,6 @@ describe("a tool step nested in a subflow is covered by its top-level publishing
     h.tables.set(agentRunPublishDecisions, [decision({ nodeId: OUTREACH_NODE })]);
     const orphan = outreachGraph();
     orphan.nodes = orphan.nodes.filter((n) => n.$component_ref !== OUTREACH_NODE);
-    // red-first-expect: to match object { Object (code) }
     await expect(consume(bindOutreach(orphan))).rejects.toMatchObject({ code: "action_decision_node_unresolved" });
     const twice = outreachGraph();
     twice.$referenced_components.drafts_flow!.subflow = { $component_ref: "email-delivery-subflow" };
@@ -680,7 +691,6 @@ describe("a tool step nested in a subflow is covered by its top-level publishing
     for (const publishes of [undefined, false, "true"]) {
       const doc = outreachGraph();
       doc.$referenced_components[OUTREACH_NODE]!.metadata = publishes === undefined ? {} : { cinatra: { publishes } };
-      // red-first-expect: to match object { Object (code) }
       await expect(consume(bindOutreach(doc))).rejects.toMatchObject({ code: "action_decision_node_not_publishing" });
     }
     expect(consumptions()).toEqual([]);
@@ -689,7 +699,6 @@ describe("a tool step nested in a subflow is covered by its top-level publishing
 
 describe("the reader of a tool step's top-level publishing node (findPublishingAncestor)", () => {
   it("resolves a nested step to its top-level publishing node, a publishing node to itself, and a step outside any publishing node to none", () => {
-    // red-first-expect: is not a function
     expect(findPublishingAncestor(outreachGraph(), OUTREACH_STEP)).toEqual({ kind: "resolved", nodeId: OUTREACH_NODE });
     const doc = outreachGraph();
     doc.$referenced_components[OUTREACH_NODE] = { ...structuredClone(bridgeStep), id: OUTREACH_NODE, name: OUTREACH_NODE,
@@ -871,5 +880,277 @@ describe("a publishing step visited twice in one attempt (cinatra#4150)", () => 
     release(second.decision.id);
     await expect(consume(input({ proof: loopProof }))).rejects.toMatchObject({ code: "action_decision_binding_missing" });
     expect(consumptions()).toEqual([]);
+  });
+});
+
+// cinatra#4860: a tool that declares `outward.bind` gets its arguments from the released decision. The host reads the
+// decision the call's frame names through the consumption's own checks (run, attempt, bound source, the step's declared
+// tool, the decision node, the named decision, its status and organization), finds the one entry of its artifacts rows
+// that is the call's item, and takes each bound value from a row the card draws: a text row's value, or one column of a
+// list row at the item's position in that artifacts row. It uses nothing up. A made-up tool and made-up rows.
+describe("the values a bound outward call takes from the released decision (cinatra#4860)", () => {
+  const BOUND_TOOL = "example_bound_send";
+  const bound = structuredClone(graph);
+  bound.$referenced_components[SEND_STEP]!.metadata = { cinatra: { tools: [BOUND_TOOL], publishes: true } };
+  const boundSource = JSON.stringify(bound);
+  const boundSha = createHash("sha256").update(boundSource).digest("hex");
+  const boundProof = (stepId = SEND_STEP) => ({ ...proofFor(stepId), sourceSha256: boundSha, executedSourceSha256: boundSha,
+    declarationSourceSha256: boundSha });
+  const ITEM = { artifactId: "item-2", representationRevisionId: "rev-2" };
+  const ITEMS = [{ artifactId: "item-1", representationRevisionId: "rev-1" }, ITEM];
+  const ROWS = [
+    { label: "Heading", input: "title" },
+    { kind: "list", label: "People", input: "people", columns: [{ label: "Address", field: "address" }] },
+    { kind: "artifacts", label: "Items", input: "items" },
+  ];
+  const SURFACED = { title: "A plain heading", people: [{ address: "first@example.test" }, { address: "second@example.test" }],
+    items: ITEMS };
+  const FROM_ROW = { heading: { input: "title" }, target: { input: "people", field: "address" } };
+  const row = (surfaced: unknown = SURFACED, rows: unknown = ROWS, over: Row = {}) =>
+    decision({ surfacedValues: JSON.stringify(surfaced), declaredRows: JSON.stringify(rows), ...over });
+  const readInput = (over: Record<string, unknown> = {}) => ({ orgId: "org-1", runId: "run-1",
+    authority: { orgId: "org-1" }, proof: boundProof(), toolName: BOUND_TOOL, publishDecisionId: "decision-1",
+    subject: ITEM, fromRow: FROM_ROW, ...over });
+  async function readBound(input: unknown) {
+    const mod = await loadModule();
+    expect(mod).toHaveProperty("readBoundRunActionValues");
+    const read = (mod as unknown as { readBoundRunActionValues: (i: unknown) => Promise<unknown> }).readBoundRunActionValues;
+    return read(input);
+  }
+  const refusal = (input: unknown) => readBound(input).then(() => null, (e: unknown) => (e as { code?: unknown }).code);
+
+  beforeEach(() => {
+    h.tables.set(agentRunOutwardActionPolicies, [{ runId: "run-1", orgId: "org-1", executionAttemptId: "attempt-1",
+      policy: { ...policy, source: boundSource, sourceSha256: boundSha, executedSourceSha256: boundSha, declarationSourceSha256: boundSha } }]);
+    h.tables.set(agentRunPublishDecisions, [row()]);
+    // Both items of the artifacts row are revisions this run made, in its organization: the card's island draws the row.
+    h.revisions = [{ id: "rev-1", orgId: "org-1", artifactId: "item-1", createdByRunId: "run-1" },
+      { id: "rev-2", orgId: "org-1", artifactId: "item-2", createdByRunId: "run-1" }];
+    h.revisionWhere = [];
+  });
+
+  it("takes a text row's value and a list row's column at the item's position, and uses nothing up", async () => {
+    const values = await readBound(readInput());
+    expect({ ...(values as object) }).toEqual({ heading: "A plain heading", target: "second@example.test" });
+    expect(Object.isFrozen(values)).toBe(true);
+    expect(consumptions()).toEqual([]);
+    expect(h.calls).toEqual(["guard:run.execute", "lock:run:update", "lock:binding:update", "lock:decision:update"]);
+  });
+
+  // The island draws an artifacts row only when every revision in it was made by this run, in the run's organization, for
+  // that artifact; otherwise it shows "These items could not be shown" for the whole row while Allow stays enabled.
+  it("refuses an item whose revision another run made, and reads the proof keyed by organization and run", async () => {
+    h.revisions = [h.revisions[0]!, { ...h.revisions[1]!, createdByRunId: "run-other" }];
+    expect(await refusal(readInput())).toBe("action_bound_item_not_drawn");
+    const asked = new PgDialect().sqlToQuery(h.revisionWhere[0] as SQL);
+    expect(asked.params).toEqual(["org-1", "run-1", "rev-1", "rev-2"]);
+    // A revision no run recorded as its maker is not drawn either.
+    h.revisions = [h.revisions[0]!, { ...h.revisions[1]!, createdByRunId: null }];
+    expect(await refusal(readInput())).toBe("action_bound_item_not_drawn");
+    expect(consumptions()).toEqual([]);
+  });
+
+  it("refuses an item whose revision belongs to another organization, or names another artifact", async () => {
+    h.revisions = [h.revisions[0]!, { ...h.revisions[1]!, orgId: "org-2" }];
+    expect(await refusal(readInput())).toBe("action_bound_item_not_drawn");
+    h.revisions = [h.revisions[0]!, { id: "rev-2", orgId: "org-1", artifactId: "item-9", createdByRunId: "run-1" }];
+    expect(await refusal(readInput())).toBe("action_bound_item_not_drawn");
+  });
+
+  it("refuses every item of a row in which one entry is not drawable, as the island refuses the whole row", async () => {
+    // The first entry of the row was made by another run; the bound item (the second) was made by this run.
+    h.revisions = [{ ...h.revisions[0]!, createdByRunId: "run-other" }, h.revisions[1]!];
+    expect(await refusal(readInput())).toBe("action_bound_item_not_drawn");
+    expect(await refusal(readInput({ subject: ITEMS[0] }))).toBe("action_bound_item_not_drawn");
+    // With both made by this run, either item of the row is filled.
+    h.revisions[0] = { ...h.revisions[0]!, createdByRunId: "run-1" };
+    expect({ ...(await readBound(readInput({ subject: ITEMS[0] })) as object) })
+      .toEqual({ heading: "A plain heading", target: "first@example.test" });
+  });
+
+  it("refuses an item that is not an entry of the decision's artifacts rows", async () => {
+    expect(await refusal(readInput({ subject: { artifactId: "item-2", representationRevisionId: "rev-9" } })))
+      .toBe("action_subject_not_released");
+    // An item named only in a text row or a list row is no entry of an artifacts row.
+    h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, items: [ITEMS[0]], title: ITEM.artifactId })]);
+    expect(await refusal(readInput())).toBe("action_subject_not_released");
+  });
+
+  it("refuses an item that is an entry twice, in one artifacts row or in two", async () => {
+    h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, items: [ITEM, ITEMS[0], ITEM],
+      people: [{ address: "a" }, { address: "b" }, { address: "c" }] })]);
+    expect(await refusal(readInput())).toBe("action_bound_item_duplicate");
+    // Two raw entries with the same ids beside the item shift no index silently either.
+    h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, items: [ITEMS[0], ITEMS[0], ITEM],
+      people: [{ address: "a" }, { address: "b" }, { address: "c" }] })]);
+    expect(await refusal(readInput())).toBe("action_bound_item_duplicate");
+    h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, more: [ITEM] },
+      [...ROWS, { kind: "artifacts", label: "More", input: "more" }])]);
+    expect(await refusal(readInput())).toBe("action_bound_item_duplicate");
+  });
+
+  it("refuses a list row that is shorter or longer than the artifacts row, or holds an entry that is not a record", async () => {
+    for (const people of [[{ address: "only@example.test" }], [{ address: "a" }, { address: "b" }, { address: "c" }],
+      [{ address: "a" }, "b"], "not a list"]) {
+      h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, people })]);
+      expect(await refusal(readInput()), JSON.stringify(people)).toBe("action_bound_list_mismatch");
+    }
+  });
+
+  it("refuses a source that is missing, empty, not drawn by the card or not declared", async () => {
+    const cases: Array<[unknown, unknown, Record<string, unknown>, string]> = [
+      // The surfaced value of the row is absent, or empty: the card draws nothing for it.
+      [{ ...SURFACED, title: undefined }, ROWS, FROM_ROW, "action_bound_source_missing"],
+      [{ ...SURFACED, title: "   " }, ROWS, FROM_ROW, "action_bound_source_missing"],
+      [{ ...SURFACED, people: [{ address: "a" }, { other: "b" }] }, ROWS, FROM_ROW, "action_bound_source_missing"],
+      // No declared row over the input.
+      [SURFACED, ROWS, { heading: { input: "nowhere" } }, "action_bound_source_missing"],
+      // An artifacts row, a column the list row does not draw, a text row read as a list and a list row read as text.
+      [SURFACED, ROWS, { heading: { input: "items" } }, "action_bound_source_not_drawn"],
+      [SURFACED, ROWS, { heading: { input: "items", field: "artifactId" } }, "action_bound_source_not_drawn"],
+      [SURFACED, ROWS, { heading: { input: "people", field: "name" } }, "action_bound_source_not_drawn"],
+      [SURFACED, ROWS, { heading: { input: "title", field: "address" } }, "action_bound_source_not_drawn"],
+      [SURFACED, ROWS, { heading: { input: "people" } }, "action_bound_source_not_drawn"],
+      // Two declared rows over one input.
+      [SURFACED, [...ROWS, { label: "Again", input: "title" }], FROM_ROW, "action_bound_source_ambiguous"],
+    ];
+    for (const [surfaced, rows, fromRow, code] of cases) {
+      h.tables.set(agentRunPublishDecisions, [row(surfaced, rows)]);
+      expect(await refusal(readInput({ fromRow })), JSON.stringify(fromRow)).toBe(code);
+    }
+  });
+
+  it("passes hostile drawn values on as plain text, and refuses an object where text is expected", async () => {
+    const long = "x".repeat(20000);
+    const hostile = `"quoted" \\ {"inject":true}\nsecond line\r\n<script>alert(1)</script> \${env} ${long}`;
+    h.tables.set(agentRunPublishDecisions, [row({ ...SURFACED, title: hostile,
+      people: [{ address: "a" }, { address: "x\"; DROP TABLE people; --\n" }] })]);
+    const values = await readBound(readInput());
+    expect({ ...(values as object) }).toEqual({ heading: hostile, target: "x\"; DROP TABLE people; --\n" });
+    for (const surfaced of [{ ...SURFACED, title: { toString: "A heading" } }, { ...SURFACED, title: ["A heading"] },
+      { ...SURFACED, people: [{ address: "a" }, { address: { nested: "b" } }] }]) {
+      h.tables.set(agentRunPublishDecisions, [row(surfaced)]);
+      expect(await refusal(readInput()), JSON.stringify(surfaced)).toBe("action_bound_value_not_text");
+    }
+  });
+
+  it("refuses with no decision named, and a parked or declined decision, before reading any row", async () => {
+    expect(await refusal(readInput({ publishDecisionId: undefined }))).toBe("action_bound_decision_missing");
+    h.tables.set(agentRunPublishDecisions, [row(SURFACED, ROWS, { status: "parked", decidedBy: null, decidedAt: null })]);
+    expect(await refusal(readInput())).toBe("action_person_decision_open");
+    h.tables.set(agentRunPublishDecisions, [row(SURFACED, ROWS, { status: "declined" })]);
+    expect(await refusal(readInput())).toBe("action_person_decision_not_affirmative");
+  });
+
+  it("refuses a decision of another run, step, attempt or organization", async () => {
+    for (const over of [{ runId: "run-2" }, { nodeId: OTHER_STEP }, { runGeneration: 1 }]) {
+      h.tables.set(agentRunPublishDecisions, [row(SURFACED, ROWS, over)]);
+      expect(await refusal(readInput()), JSON.stringify(over)).toBe("action_decision_binding_mismatch");
+    }
+    h.tables.set(agentRunPublishDecisions, [row(SURFACED, ROWS, { orgId: "org-2" })]);
+    expect(await refusal(readInput())).toBe("action_person_decision_invalid");
+    // A call of a step that does not declare the tool.
+    h.tables.set(agentRunPublishDecisions, [row()]);
+    expect(await refusal(readInput({ toolName: "example_other_send" }))).toBe("step_tool_not_declared");
+    expect(consumptions()).toEqual([]);
+  });
+
+  // cinatra#4860, per-item single use: a call whose arguments the host filled from the decision (`perItem`) uses up the
+  // pair (decision, item). One released decision that drew N items lets exactly one such call per drawn item through.
+  describe("one bound call per drawn item (cinatra#4860)", () => {
+    const boundAction = { ...action, toolName: BOUND_TOOL };
+    const itemInput = (over: Record<string, unknown> = {}) => ({ ...input({ proof: boundProof(), action: boundAction }),
+      publishDecisionId: "decision-1", subject: ITEM, perItem: true, ...over });
+    const wholeInput = (over: Record<string, unknown> = {}) => ({ ...input({ proof: boundProof(), action: boundAction }),
+      publishDecisionId: "decision-1", ...over });
+    const itemKey = (item: { artifactId: string; representationRevisionId: string }) =>
+      `publish_decision:decision-1/item/${JSON.stringify([item.artifactId, item.representationRevisionId])}`;
+    const codeOf = (input: unknown) => consume(input).then(() => null, (e: unknown) => (e as { code?: unknown }).code);
+
+    // red-first-expect: expected 'action_person_decision_already_consum…' to be null
+    it("lets each drawn item through once: N items, N calls, each under its own key", async () => {
+      expect(await codeOf(itemInput({ subject: ITEMS[0] }))).toBeNull();
+      expect(await codeOf(itemInput({ subject: ITEMS[1] }))).toBeNull();
+      expect(consumptions().map((c) => c.gateId)).toEqual([itemKey(ITEMS[0]!), itemKey(ITEMS[1]!)]);
+      expect(consumptions()[1]!.toolIdentity).toEqual({ ...boundAction, decisionNodeId: SEND_STEP, subject: ITEMS[1],
+        perItem: true });
+    });
+
+    // red-first-expect: expected 'action_person_decision_already_consum…' to be 'action_bound_item_already_consumed' // Object.is equality
+    it("refuses a second call for the same item with its own code, and records nothing more", async () => {
+      await consume(itemInput());
+      expect(await codeOf(itemInput())).toBe("action_bound_item_already_consumed");
+      expect(consumptions().map((c) => c.gateId)).toEqual([itemKey(ITEM)]);
+      // The other drawn item still goes through once.
+      await consume(itemInput({ subject: ITEMS[0] }));
+      expect(await codeOf(itemInput({ subject: ITEMS[0] }))).toBe("action_bound_item_already_consumed");
+      expect(consumptions()).toHaveLength(2);
+    });
+
+    // red-first-expect: expected RunStepToolPolicyRefusal: action_person_d… { code: '…' } to match object { Object (code) }
+    it("of two parallel calls for one item exactly one commits; the primary key refuses the other", async () => {
+      let waiting = 0; let open!: () => void;
+      const both = new Promise<void>((resolve) => { open = resolve; });
+      h.barrier = { arrive: async () => { if (++waiting === 2) open(); await both; } };
+      const results = await Promise.allSettled([consume(itemInput()), consume(itemInput())]);
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      expect((results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason)
+        .toMatchObject({ code: "action_bound_item_already_consumed" });
+      expect(consumptions().map((c) => c.gateId)).toEqual([itemKey(ITEM)]);
+    });
+
+    // red-first-expect: expected RunStepToolPolicyRefusal: action_person_d… { code: '…' } to match object { Object (code) }
+    it("of two parallel calls for one item under the run row's lock, the second reads the first's row and is refused", async () => {
+      h.lockRuns = true;
+      const results = await Promise.allSettled([consume(itemInput()), consume(itemInput())]);
+      expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+      expect((results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason)
+        .toMatchObject({ code: "action_bound_item_already_consumed" });
+      expect(consumptions()).toHaveLength(1);
+    });
+
+    // red-first-expect: expected null to be 'action_bound_item_not_drawn' // Object.is equality
+    it("refuses an item the card did not draw, or not of this decision, in the transaction that would use it up", async () => {
+      h.revisions = [h.revisions[0]!, { ...h.revisions[1]!, createdByRunId: "run-other" }];
+      expect(await codeOf(itemInput())).toBe("action_bound_item_not_drawn");
+      h.revisions[1] = { ...h.revisions[1]!, createdByRunId: "run-1" };
+      expect(await codeOf(itemInput({ subject: { artifactId: "item-2", representationRevisionId: "rev-9" } })))
+        .toBe("action_subject_not_released");
+      expect(await codeOf(itemInput({ publishDecisionId: "decision-of-another-run" }))).toBe("action_decision_binding_mismatch");
+      h.tables.set(agentRunPublishDecisions, [row(SURFACED, ROWS, { runId: "run-2" })]);
+      expect(await codeOf(itemInput())).toBe("action_decision_binding_mismatch");
+      expect(consumptions()).toEqual([]);
+    });
+
+    // red-first-expect: expected null to be 'action_bound_decision_missing' // Object.is equality
+    it("refuses a per-item call that names no decision or no item, before any transaction", async () => {
+      expect(await codeOf(itemInput({ publishDecisionId: undefined }))).toBe("action_bound_decision_missing");
+      expect(await codeOf(itemInput({ subject: null }))).toBe("action_subject_missing");
+      expect(h.calls).toEqual([]);
+    });
+
+    // red-first-expect: expected [ 'publish_decision:decision-1' ] to deeply equal [ Array(1) ]
+    it("a decision used per item refuses a whole-decision call, and a decision used whole refuses every per-item call", async () => {
+      await consume(itemInput());
+      expect(await codeOf(wholeInput())).toBe("action_person_decision_already_consumed");
+      expect(await codeOf(wholeInput({ subject: ITEMS[0] }))).toBe("action_person_decision_already_consumed");
+      expect(consumptions().map((c) => c.gateId)).toEqual([itemKey(ITEM)]);
+      h.tables.set(artifactReviewActionConsumptions, []);
+      await consume(wholeInput());
+      expect(await codeOf(itemInput())).toBe("action_person_decision_already_consumed");
+      expect(await codeOf(itemInput({ subject: ITEMS[0] }))).toBe("action_person_decision_already_consumed");
+      expect(consumptions().map((c) => c.gateId)).toEqual(["publish_decision:decision-1"]);
+    });
+
+    // red-first-expect: expected 'action_person_decision_already_consum…' to be 'action_bound_item_already_consumed' // Object.is equality
+    it("a used item stays used: nothing gives it back, so a retry after a failed send is refused", async () => {
+      await consume(itemInput());
+      // The tool's send fails after the consumption committed. Nothing in the store releases the pair; a retry of the
+      // same item is refused, and only the items not yet used remain.
+      expect(await codeOf(itemInput())).toBe("action_bound_item_already_consumed");
+      expect((await consume(itemInput({ subject: ITEMS[0] }))).consumptionKey).toBe(itemKey(ITEMS[0]!));
+      const mod = await loadModule();
+      expect(Object.keys(mod).filter((name) => /release|unconsume|give/i.test(name))).toEqual([]);
+    });
   });
 });

@@ -525,106 +525,10 @@
       "line": 137
     },
     {
-      "primitiveName": "blog_media_image_save",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
-      "line": 95
-    },
-    {
-      "primitiveName": "blog_media_list",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
-      "line": 99
-    },
-    {
-      "primitiveName": "blog_personal_skill_create",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
-      "line": 103
-    },
-    {
-      "primitiveName": "blog_post_generate_cancel",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
-      "line": 49
-    },
-    {
-      "primitiveName": "blog_post_generate_start",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
-      "line": 45
-    },
-    {
-      "primitiveName": "blog_post_ideas_generate_cancel",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
-      "line": 41
-    },
-    {
-      "primitiveName": "blog_post_ideas_generate_start",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
-      "line": 37
-    },
-    {
-      "primitiveName": "blog_post_publish_linkedin_cancel",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
-      "line": 78
-    },
-    {
-      "primitiveName": "blog_post_publish_linkedin_publish",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
-      "line": 87
-    },
-    {
-      "primitiveName": "blog_post_publish_linkedin_publish_cancel",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
-      "line": 91
-    },
-    {
-      "primitiveName": "blog_post_publish_linkedin_start",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
-      "line": 74
-    },
-    {
-      "primitiveName": "blog_post_publish_linkedin_update",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
-      "line": 82
-    },
-    {
-      "primitiveName": "blog_post_publish_wordpress_cancel",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
-      "line": 62
-    },
-    {
-      "primitiveName": "blog_post_publish_wordpress_delete",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
-      "line": 66
-    },
-    {
-      "primitiveName": "blog_post_publish_wordpress_start",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
-      "line": 58
-    },
-    {
-      "primitiveName": "blog_post_publish_wordpress_status",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
-      "line": 70
-    },
-    {
       "primitiveName": "blog_post_update",
       "file": "src/lib/blog/mcp/registry.ts",
       "road": "mcp",
-      "line": 53
+      "line": 37
     },
     {
       "primitiveName": "blog_project_create",
@@ -645,16 +549,10 @@
       "line": 24
     },
     {
-      "primitiveName": "blog_transcripts_list",
-      "file": "src/lib/blog/mcp/registry.ts",
-      "road": "mcp",
-      "line": 107
-    },
-    {
       "primitiveName": "blog_wordpress_content_convert",
       "file": "src/lib/blog/mcp/registry.ts",
       "road": "mcp",
-      "line": 111
+      "line": 42
     },
     {
       "primitiveName": "campaign_test_send_plan",

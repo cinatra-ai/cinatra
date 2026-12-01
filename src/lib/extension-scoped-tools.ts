@@ -135,6 +135,8 @@ export async function dispatchExtensionScopedTool(input: {
   // what those reads saw, and the event is built from that alone. The event is
   // handed to the audit sink before the answer returns; the answer never waits
   // for the write itself, and the writes still pending are bounded (below).
+  // A flow step's stated refusal (`run_refuse`, cinatra#5145) writes the same
+  // event a module's refusal with that sentence writes, the sentence left out.
   const trail: DispatchTrail = {
     runPackage: null,
     codePackage: null,
@@ -147,7 +149,9 @@ export async function dispatchExtensionScopedTool(input: {
   };
   const outcome = await dispatchScopedTool(input, trail);
   try {
-    if (trail.tool === "extension_tool") await auditToolDispatch(trail, outcome);
+    if (trail.tool === "extension_tool" || trail.tool === "run_refuse") {
+      await auditToolDispatch(trail, outcome);
+    }
   } finally {
     // A slot no write took over (the event was not handed over) is freed here.
     releaseDispatchAuditSlot(trail);
@@ -368,6 +372,9 @@ async function dispatchScopedTool(
     }
     if (seenTool(trail, input.tool) === "run_refuse") {
       trail.branched = true;
+      // The run package's own step refuses: its code is the run package's.
+      trail.runPackage = context.packageName;
+      trail.codePackage = context.packageName;
       throw runRefusal(context, input);
     }
     trail.branched = true;
