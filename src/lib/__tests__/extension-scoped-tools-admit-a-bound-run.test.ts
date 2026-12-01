@@ -75,6 +75,15 @@ vi.mock("@/lib/objects-store", () => ({
 vi.mock("@cinatra-ai/agents", () => ({
   readAgentRunById: (...a: unknown[]) => readAgentRunById(...a),
 }));
+// THE DECISION-ITEMS READ (cinatra#4860): the store's read is stubbed; its own rules are pinned in packages/agents
+// (run-decision-items-used-4860.test.ts). The refusal class is the store's shape: an error with a code.
+const readRunDecisionItemsUsed = vi.fn();
+vi.mock("@cinatra-ai/agents/store", () => {
+  class RunStepToolPolicyRefusal extends Error {
+    constructor(readonly code: string) { super(code); this.name = "RunStepToolPolicyRefusal"; }
+  }
+  return { RunStepToolPolicyRefusal, readRunDecisionItemsUsed: (...a: unknown[]) => readRunDecisionItemsUsed(...a) };
+});
 vi.mock("@/lib/authz/audit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/authz/audit")>()),
   logAuditEvent: async () => {},
@@ -121,6 +130,7 @@ describe("the names the passthrough admits", () => {
       "extension_data",
       "extension_tool",
       "objects_read",
+      "run_decision_items_used",
       "run_refuse",
     ]);
   });
@@ -589,5 +599,72 @@ describe("dispatchExtensionScopedTool — a flow step's stated refusal (cinatra#
     expect(outcome.status).toBe(403);
     expect(outcome.error).toMatch(REFUSED_UNRESOLVED);
     expect(outcome.error).not.toContain(SENTENCE);
+  });
+});
+
+describe("dispatchExtensionScopedTool — which items of the run's released decision were used (cinatra#4860)", () => {
+  const PACK = "@fixture-scope/fixture-tool-pack";
+  const ANSWER = { decisionUsedWhole: false, items: [
+    { artifactId: "item-1", representationRevisionId: "rev-1", used: true, usedAt: "2026-12-01T09:00:00.000Z" },
+    { artifactId: "item-2", representationRevisionId: "rev-2", used: false },
+  ] };
+
+  beforeEach(() => {
+    query.mockReset();
+    getAgentPackage.mockReset();
+    loadDeclaredToolModule.mockReset();
+    readRunDecisionItemsUsed.mockReset();
+    query.mockResolvedValue({ rows: [{ package_name: PACK }] });
+    getAgentPackage.mockResolvedValue({ manifest: { cinatra: { kind: "agent" } } });
+    readRunDecisionItemsUsed.mockResolvedValue(ANSWER);
+  });
+
+  async function ask(input: Record<string, unknown>) {
+    const { dispatchExtensionScopedTool } = await import("@/lib/extension-scoped-tools");
+    return dispatchExtensionScopedTool({ tool: "run_decision_items_used", input, run: RUN });
+  }
+
+  // red-first-expect: expected { ok: false, status: 403, …(1) } to deeply equal { ok: true, result: { …(2) } }
+  it("answers the store's read for the bound run and its organisation, never for a run the request names", async () => {
+    const outcome = await ask({ stepId: "send", runId: "run-other", orgId: "org-other", decisionId: "decision-other" });
+    expect(outcome).toEqual({ ok: true, result: ANSWER });
+    expect(readRunDecisionItemsUsed).toHaveBeenCalledTimes(1);
+    expect(readRunDecisionItemsUsed).toHaveBeenCalledWith({ orgId: RUN.orgId, runId: RUN.id, stepId: "send" });
+    expect(loadDeclaredToolModule).not.toHaveBeenCalled();
+  });
+
+  // red-first-expect: expected { ok: false, status: 403, …(1) } to deeply equal { ok: false, status: 403, …(1) }
+  it("refuses a step with no released decision, and a step id that is no name, each in one sentence", async () => {
+    const { RunStepToolPolicyRefusal } = await import("@cinatra-ai/agents/store") as unknown as
+      { RunStepToolPolicyRefusal: new (code: string) => Error };
+    readRunDecisionItemsUsed.mockRejectedValueOnce(new RunStepToolPolicyRefusal("run_decision_not_released"));
+    expect(await ask({ stepId: "send" })).toEqual({ ok: false, status: 403,
+      error: "run_decision_items_used: this run has no released decision of that step in its current attempt" });
+    readRunDecisionItemsUsed.mockRejectedValueOnce(new RunStepToolPolicyRefusal("run_decision_step_invalid"));
+    expect(await ask({})).toEqual({ ok: false, status: 403,
+      error: "run_decision_items_used: `stepId` must name a publishing step of this flow" });
+  });
+
+  // red-first-expect: expected 403 to be 500 // Object.is equality
+  it("answers a failed read with the passthrough's fixed sentence, never the store's text", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    readRunDecisionItemsUsed.mockRejectedValueOnce(new Error('relation "secret_table" does not exist'));
+    const outcome = await ask({ stepId: "send" });
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.status).toBe(500);
+    expect(outcome.error).not.toContain("secret_table");
+  });
+
+  // red-first-pin: refuses a run whose template is bound to no package before reading anything
+  it("refuses a run whose template is bound to no package before reading anything", async () => {
+    query.mockResolvedValue({ rows: [{ package_name: null }] });
+    const outcome = await ask({ stepId: "send" });
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.status).toBe(403);
+    expect(outcome.error).toMatch(REFUSED_UNRESOLVED);
+    expect(readRunDecisionItemsUsed).not.toHaveBeenCalled();
   });
 });
