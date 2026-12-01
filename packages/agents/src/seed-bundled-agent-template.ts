@@ -74,7 +74,7 @@ import {
   type AgentTemplateRecord,
   type CreateAgentTemplateInput,
 } from "./store";
-import { digestOfStoredFlow, flowColumnsOfPatch } from "./store-template-versions";
+import { digestOfStoredFlow, digestedColumnsOfPatch } from "./store-template-versions";
 import { db } from "./db";
 import { agentTemplates } from "./schema";
 import { normalizeLifecycle, serializeLifecycleConfig } from "@/lib/lifecycle/lifecycle-policy";
@@ -367,8 +367,9 @@ async function refreshUntouchedFlow(input: {
     ownerLevel: undefined,
     ownerId: undefined,
   });
-  // The flow the update would leave on the row (columns the patch leaves unchanged included).
-  const nextDigest = digestOfStoredFlow({ ...raw, ...flowColumnsOfPatch(patch) });
+  // The digested columns the update would leave on the row (columns the patch leaves unchanged included):
+  // the flow, name, description, agentDependencies, executionProvider and the compiled row columns.
+  const nextDigest = digestOfStoredFlow({ ...raw, ...digestedColumnsOfPatch(patch) });
   const stillAsRead = (row: TemplateRow) =>
     isPlatformInstallRow(row) &&
     (row.seededFlowDigest ?? null) === recorded &&

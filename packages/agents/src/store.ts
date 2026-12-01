@@ -466,7 +466,7 @@ export type CreateAgentRunInput = {
 // agent_templates row work rather than given a module of its own, which would
 // add a node to every locked route graph. Re-exported here (grouped with the
 // other seam re-exports above) so every ./store importer stays unchanged.
-import { serializeTemplate, deserializeTemplate, digestOfStoredFlow, flowColumnsOfPatch } from "./store-template-versions";
+import { serializeTemplate, deserializeTemplate, digestOfStoredFlow, digestedColumnsOfPatch } from "./store-template-versions";
 export { deserializeTemplate };
 // ---------------------------------------------------------------------------
 // CRUD — agent_templates
@@ -849,27 +849,15 @@ export async function _runAgentTemplateUpdate(
     updatedAt: new Date(),
   };
 
-  if (patch.name !== undefined) updates.name = patch.name;
-  if (patch.description !== undefined) updates.description = patch.description ?? null;
-  // The flow columns (sourceNl, compiledPlan, schemas, approvalPolicy, type, taskSpec, lgGraph*), cinatra#4903.
-  Object.assign(updates, flowColumnsOfPatch(patch));
+  // cinatra#4903: the digested columns (name, description, the flow, executionProvider, hitlScreens,
+  // agentDependencies, the binding and publishing columns), serialized by the one shared function.
+  Object.assign(updates, digestedColumnsOfPatch(patch));
   if (patch.status !== undefined) updates.status = patch.status;
   if (patch.orgId !== undefined) updates.orgId = patch.orgId ?? null;
   if (patch.creatorId !== undefined) updates.creatorId = patch.creatorId ?? null;
-  // These two fields were originally create-only.
-  // Without these branches, updateAgentTemplate silently dropped patches, so
-  // administrators could not flip an existing template to execution_provider='langgraph'.
   if (patch.hitlRequired !== undefined) updates.hitlRequired = patch.hitlRequired ?? false;
-  if (patch.executionProvider !== undefined) updates.executionProvider = patch.executionProvider ?? "default";
-  if (patch.hitlScreens !== undefined)
-    updates.hitlScreens = patch.hitlScreens ? JSON.stringify(patch.hitlScreens) : null;
   if (patch.ioSpec !== undefined)
     updates.ioSpec = patch.ioSpec ? JSON.stringify(patch.ioSpec) : null;
-  if (patch.agentDependencies !== undefined)
-    updates.agentDependencies =
-      patch.agentDependencies && Object.keys(patch.agentDependencies).length > 0
-        ? JSON.stringify(patch.agentDependencies)
-        : null;
   if (patch.connectorDependencies !== undefined)
     updates.connectorDependencies =
       patch.connectorDependencies && Object.keys(patch.connectorDependencies).length > 0
@@ -884,22 +872,6 @@ export async function _runAgentTemplateUpdate(
   // re-project the declaration (including CLEARING it when the new version drops
   // the block), exactly as triggerMode does. Omit to leave the column unchanged.
   if (patch.lifecycleConfig !== undefined) updates.lifecycleConfig = patch.lifecycleConfig ?? null;
-  // Locally-persisted binding-presence patch guard (cinatra#2498): a
-  // re-install/recompile must re-project the fact (including CLEARING it back
-  // to "unknown" if a caller explicitly passes null), exactly as
-  // lifecycleConfig does. Omit to leave the column unchanged.
-  if (patch.hasArtifactBindings !== undefined)
-    updates.hasArtifactBindings = patch.hasArtifactBindings ?? null;
-  // cinatra#3208 — the executed declaration rides the SAME patch guard, so a
-  // re-install/recompile re-projects it (or clears it) exactly as the
-  // presence flag does, in one statement with package_version.
-  if (patch.artifactBindings !== undefined)
-    updates.artifactBindings = patch.artifactBindings ?? null;
-  // cinatra#4150 — JSON-stringified like gatedSteps so the text column stays canonical.
-  if (patch.publishingSteps !== undefined)
-    updates.publishingSteps = patch.publishingSteps ? JSON.stringify(patch.publishingSteps) : null;
-  if (patch.publishRows !== undefined)
-    updates.publishRows = patch.publishRows ? JSON.stringify(patch.publishRows) : null;
   if (patch.gatedSteps !== undefined)
     updates.gatedSteps = patch.gatedSteps ? JSON.stringify(patch.gatedSteps) : null;
   // template-level AgentAuthPolicy patch handler. null clears the

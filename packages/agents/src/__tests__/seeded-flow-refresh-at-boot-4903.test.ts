@@ -105,7 +105,7 @@ const memory = vi.hoisted(() => {
             updatedAt: new Date(0),
             ...(table === "agent_templates" ? { firstRunAt: null, agentKind: "executor", origin: null } : {}),
             ...values,
-          } as AnyRow;
+          } as unknown as AnyRow;
           tables[table].set(row.id, row);
           writes.push({ via, table, kind: "insert", values: { ...values } });
           return [{ ...row }];
@@ -351,6 +351,78 @@ describe("cinatra#4903 — boot refreshes an untouched bundled flow, and only th
     expect(await boot("1.1.0")).toEqual({ outcome: "exists" });
     expect(findByPackage(PKG)!.taskSpec).toBe("Edited on this installation.");
     expect(findByPackage(PKG)!.packageVersion).toBe("1.0.0");
+    expect(memory.writes).toEqual([]);
+    expect(logs).toEqual([`[seed-bundled-agent-template] ${PKG}: the flow is not refreshed: it was edited on this installation.`]);
+  });
+
+  // Review 1 of the pull request: a person's edit of a column outside the flow must not be reset at start.
+  for (const [column, edit] of [
+    ["name", { name: "Renamed by an admin" }],
+    ["description", { description: "Described by an admin." }],
+    ["agentDependencies", { agentDependencies: { "@cinatra-ai/made-up-helper-agent": "^2.0.0" } }],
+    ["executionProvider", { executionProvider: "anthropic" }],
+    ["publishingSteps", { publishingSteps: ["made-up-publish-node"] }],
+  ] as const) {
+    it(`a row whose only edit is its ${column} is kept as edited, and the edit survives`, async () => {
+      const before = await seedThenShipNewer();
+      await updateAgentTemplate(before.id, edit as never);
+      const edited = JSON.stringify(findByPackage(PKG));
+      memory.writes.length = 0;
+
+      expect(await boot("1.1.0")).toEqual({ outcome: "exists" });
+      expect(JSON.stringify(findByPackage(PKG))).toBe(edited);
+      expect(memory.writes).toEqual([]);
+      expect(logs).toEqual([`[seed-bundled-agent-template] ${PKG}: the flow is not refreshed: it was edited on this installation.`]);
+    });
+  }
+
+  it("an untouched row takes the package's name and description with its newer flow", async () => {
+    await seedThenShipNewer();
+    await writePackage("1.1.0", { ...OAS, name: "Made-up refresh agent, second edition" });
+    const manifest = { name: PKG, version: "1.1.0", description: "A made-up agent, described anew.", cinatra: { packageType: "agent", type: "flow" } };
+    await writeFile(join(packageDir, "package.json"), JSON.stringify(manifest), "utf8");
+
+    expect((await boot("1.1.0")).outcome).toBe("refreshed");
+    const row = findByPackage(PKG)!;
+    expect(row.name).toBe("Made-up refresh agent, second edition");
+    expect(row.description).toBe("A made-up agent, described anew.");
+    expect(row.taskSpec).toBe("Write a longer piece about the topic.");
+    expect(row.seededFlowDigest).toBe(digestOfStoredFlow(row as never));
+  });
+
+  it("a NULL digest at the image's own version whose name was changed counts as edited", async () => {
+    expect((await boot("1.0.0")).outcome).toBe("created");
+    const row = findByPackage(PKG)!;
+    row.seededFlowDigest = null;
+    row.name = "Renamed before the digest existed";
+    memory.writes.length = 0;
+
+    expect(await boot("1.0.0")).toEqual({ outcome: "exists" });
+    expect(findByPackage(PKG)!.name).toBe("Renamed before the digest existed");
+    expect(findByPackage(PKG)!.seededFlowDigest).toBeNull();
+    expect(memory.writes).toEqual([]);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain("so it counts as edited.");
+  });
+
+  it("a row whose digest has the first form (the flow columns only) is kept as edited", async () => {
+    const before = await seedThenShipNewer();
+    const row = templates().get(before.id)!;
+    const { digestOfFlow } = await import("../store-template-versions");
+    row.seededFlowDigest = digestOfFlow({
+      sourceNl: row.sourceNl,
+      compiledPlan: JSON.parse(String(row.compiledPlan)),
+      inputSchema: JSON.parse(String(row.inputSchema)),
+      outputSchema: row.outputSchema === null ? null : JSON.parse(String(row.outputSchema)),
+      approvalPolicy: JSON.parse(String(row.approvalPolicy)),
+      type: row.type,
+      taskSpec: row.taskSpec ?? null,
+      lgGraphCode: row.lgGraphCode ?? null,
+      lgGraphId: row.lgGraphId ?? null,
+    });
+
+    expect(await boot("1.1.0")).toEqual({ outcome: "exists" });
+    expect(findByPackage(PKG)!.taskSpec).toBe("Write about the topic.");
     expect(memory.writes).toEqual([]);
     expect(logs).toEqual([`[seed-bundled-agent-template] ${PKG}: the flow is not refreshed: it was edited on this installation.`]);
   });

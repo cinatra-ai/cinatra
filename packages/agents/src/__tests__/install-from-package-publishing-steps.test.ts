@@ -313,7 +313,8 @@ const TEMPLATE_WRITERS: Record<string, number> = {
   "packages/agents/src/import-export-actions.ts": 1,
   "packages/agents/src/install-from-package.ts": 2,
   "packages/agents/src/seed-bundled-agent-template.ts": 1,
-  "packages/agents/src/store-template-versions.ts": 2,
+  // cinatra#4903: serializeTemplate, deserializeTemplate, and the seeded flow digest (both columns are in it).
+  "packages/agents/src/store-template-versions.ts": 3,
 };
 /** READERS: `hasArtifactBindings:` sites that read a template and write no template column. */
 const TEMPLATE_READERS: Record<string, number> = {
@@ -336,8 +337,11 @@ describe("cinatra#4150 — the grep-pinned writer list", () => {
   });
 
   it("the store's update patch re-projects publishingSteps beside hasArtifactBindings", () => {
+    // cinatra#4903: the store's update writes both through the one shared serializer of the digested columns.
     const store = readFileSync(join(REPO_ROOT, "packages/agents/src/store.ts"), "utf8");
-    expect(store).toMatch(/updates\.hasArtifactBindings\s*=/);
-    expect(store).toMatch(/updates\.publishingSteps\s*=/);
+    const shared = readFileSync(join(REPO_ROOT, "packages/agents/src/store-template-versions.ts"), "utf8");
+    expect(store).toMatch(/Object\.assign\(updates, digestedColumnsOfPatch\(patch\)\)/);
+    expect(shared).toMatch(/columns\.hasArtifactBindings\s*=/);
+    expect(shared).toMatch(/columns\.publishingSteps\s*=/);
   });
 });

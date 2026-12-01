@@ -169,6 +169,28 @@ describe("cinatra#4903 — instance edits do not touch seeded_flow_digest", () =
     await expectEditedFlowKeepsDigest(seeded);
   });
 
+  // The digest covers the columns a person edits beside the flow (review 1 of the step 2 pull request).
+  for (const [column, input] of [
+    ["name", { name: "Renamed on this installation" }],
+    ["description", { description: "Described on this installation." }],
+    ["agentDependencies", { agentDependencies: { "@cinatra-ai/made-up-helper-agent": "^2.0.0" } }],
+    ["executionProvider", { executionProvider: "anthropic" }],
+  ] as const) {
+    it(`after agent_update of only the ${column} the stored row no longer matches the stored digest`, async () => {
+      const seeded = table.get(ID)!.seededFlowDigest;
+      const { createAgentBuilderPrimitiveHandlers } = await import("../mcp/handlers");
+      const handlers = createAgentBuilderPrimitiveHandlers() as Record<string, (req: unknown) => Promise<unknown>>;
+      const result = (await handlers.agent_update({
+        primitiveName: "agent_update",
+        input: { templateId: ID, ...input },
+        actor: { actorType: "human", source: "ui", platformRole: "platform_admin", userId: "admin-1" },
+        mode: "deterministic",
+      })) as { error?: string };
+      expect(result.error).toBeUndefined();
+      await expectEditedFlowKeepsDigest(seeded);
+    });
+  }
+
   it("after a recompile the stored flow no longer matches the stored digest, and the digest is unchanged", async () => {
     const seeded = table.get(ID)!.seededFlowDigest;
     const { digestOfStoredFlow } = await import("../store-template-versions");

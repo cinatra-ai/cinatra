@@ -466,14 +466,48 @@ export function digestOfFlow(flow: unknown): string {
   return createHash("sha256").update(canonical(typeof flow === "string" ? JSON.parse(flow) : flow)).digest("hex");
 }
 
-// cinatra#4903: the digest of the flow an agent_templates row stores, read from
-// the row's own column values (the JSON-as-text columns parsed). The seed and the
-// package install write it to `seeded_flow_digest` in the same write as these
-// columns; an edit on the instance (agent_update, a recompile) changes the
-// columns and leaves the digest, so the two no longer match.
+// cinatra#4903: THE DIGESTED COLUMN SET. Every column a package install
+// overwrites that a person can also edit on the instance: the flow itself
+// (sourceNl, compiledPlan, the schemas, approvalPolicy, type, taskSpec, lgGraph*),
+// name and description (agent_update, a version rollback), agentDependencies
+// (agent_update), executionProvider (agent_update, the set-type action), and the
+// compiled row columns the source compile tool rewrites (hitlScreens,
+// publishingSteps, publishRows, hasArtifactBindings, artifactBindings). An edit
+// of any of them makes the row read as edited, so the boot refresh keeps the
+// whole row. Not in the set: lifecycleConfig (the system quarantine rewrites it,
+// and a refresh must still reach such a row), connectorDependencies (only
+// install, import and the dependency backfill write it) and packageVersion (the
+// refresh compares it itself).
+//
+// THE SET IS FIXED FROM HERE ON: changing it makes every stored digest
+// mismatch, and every row then reads as edited. A digest written in the first
+// form (the flow columns only, on development instances in the hours before
+// this set; nothing was released) no longer matches, so such a row is kept as
+// edited until a reinstall. That is the safe direction; there is no fallback.
+//
+// Canonical form, so null, undefined and a missing key give the same digest:
+// a JSON text column is parsed, and an absent value, an empty object and an
+// empty list all read as null; object keys are sorted (digestOfFlow);
+// publishingSteps is a set of node ids and is sorted; every other list keeps
+// its order. The writers digest the row AS STORED after their write.
+const jsonOrNull = (text: string | null | undefined): unknown => {
+  if (text === null || text === undefined) return null;
+  const value: unknown = JSON.parse(text);
+  if (value === null) return null;
+  if (Array.isArray(value)) return value.length === 0 ? null : value;
+  if (typeof value === "object" && Object.keys(value as object).length === 0) return null;
+  return value;
+};
+
+// cinatra#4903: the digest of the digested columns an agent_templates row
+// stores (above). The seed and the package install write it to
+// `seeded_flow_digest` in the same write as these columns; an edit on the
+// instance changes a column and leaves the digest, so the two no longer match.
 export function digestOfStoredFlow(
-  row: Pick<typeof agentTemplates.$inferSelect, "sourceNl" | "compiledPlan" | "inputSchema" | "outputSchema" | "approvalPolicy" | "type" | "taskSpec" | "lgGraphCode" | "lgGraphId">,
+  row: Pick<typeof agentTemplates.$inferSelect, "sourceNl" | "compiledPlan" | "inputSchema" | "outputSchema" | "approvalPolicy" | "type" | "taskSpec" | "lgGraphCode" | "lgGraphId">
+    & Partial<Pick<typeof agentTemplates.$inferSelect, "name" | "description" | "agentDependencies" | "executionProvider" | "hitlScreens" | "publishingSteps" | "publishRows" | "hasArtifactBindings" | "artifactBindings">>,
 ): string {
+  const publishingSteps = jsonOrNull(row.publishingSteps);
   return digestOfFlow({
     sourceNl: row.sourceNl,
     compiledPlan: JSON.parse(row.compiledPlan),
@@ -484,16 +518,27 @@ export function digestOfStoredFlow(
     taskSpec: row.taskSpec ?? null,
     lgGraphCode: row.lgGraphCode ?? null,
     lgGraphId: row.lgGraphId ?? null,
+    name: row.name ?? null,
+    description: row.description ?? null,
+    agentDependencies: jsonOrNull(row.agentDependencies),
+    executionProvider: row.executionProvider ?? null,
+    hitlScreens: jsonOrNull(row.hitlScreens),
+    publishingSteps: Array.isArray(publishingSteps) ? [...publishingSteps].map(String).sort() : publishingSteps,
+    publishRows: jsonOrNull(row.publishRows),
+    hasArtifactBindings: row.hasArtifactBindings ?? null,
+    artifactBindings: jsonOrNull(row.artifactBindings),
   });
 }
 
-// cinatra#4903: the flow columns (those digestOfStoredFlow reads) a template
-// update patch writes, serialized as the stored row holds them; a column the
-// patch leaves undefined is absent (unchanged). The store's update writes these
-// values, and the boot refresh of a bundled agent reads the flow a patch leaves
-// on a row from the same function, so the two cannot drift apart.
-export function flowColumnsOfPatch(patch: Partial<CreateAgentTemplateInput>) {
-  const columns: Partial<Pick<typeof agentTemplates.$inferSelect, "sourceNl" | "compiledPlan" | "inputSchema" | "outputSchema" | "approvalPolicy" | "type" | "taskSpec" | "lgGraphCode" | "lgGraphId">> = {};
+// cinatra#4903: the digested columns (the set above) a template update patch
+// writes, serialized as the stored row holds them; a column the patch leaves
+// undefined is absent (unchanged). The store's update writes exactly these
+// values, and the boot refresh of a bundled agent reads the columns a patch
+// leaves on a row from the same function, so the two cannot drift apart.
+export function digestedColumnsOfPatch(patch: Partial<CreateAgentTemplateInput>) {
+  const columns: Partial<Pick<typeof agentTemplates.$inferSelect, "sourceNl" | "compiledPlan" | "inputSchema" | "outputSchema" | "approvalPolicy" | "type" | "taskSpec" | "lgGraphCode" | "lgGraphId" | "name" | "description" | "agentDependencies" | "executionProvider" | "hitlScreens" | "publishingSteps" | "publishRows" | "hasArtifactBindings" | "artifactBindings">> = {};
+  if (patch.name !== undefined) columns.name = patch.name;
+  if (patch.description !== undefined) columns.description = patch.description ?? null;
   if (patch.sourceNl !== undefined) columns.sourceNl = patch.sourceNl;
   if (patch.compiledPlan !== undefined) columns.compiledPlan = JSON.stringify(patch.compiledPlan);
   if (patch.inputSchema !== undefined) columns.inputSchema = JSON.stringify(patch.inputSchema);
@@ -504,6 +549,22 @@ export function flowColumnsOfPatch(patch: Partial<CreateAgentTemplateInput>) {
   // lgGraphCode / lgGraphId: `null` clears, omit leaves unchanged.
   if (patch.lgGraphCode !== undefined) columns.lgGraphCode = patch.lgGraphCode ?? null;
   if (patch.lgGraphId !== undefined) columns.lgGraphId = patch.lgGraphId ?? null;
+  // Originally create-only: without this an administrator could not flip a template to another provider.
+  if (patch.executionProvider !== undefined) columns.executionProvider = patch.executionProvider ?? "default";
+  if (patch.hitlScreens !== undefined) columns.hitlScreens = patch.hitlScreens ? JSON.stringify(patch.hitlScreens) : null;
+  if (patch.agentDependencies !== undefined)
+    columns.agentDependencies =
+      patch.agentDependencies && Object.keys(patch.agentDependencies).length > 0
+        ? JSON.stringify(patch.agentDependencies)
+        : null;
+  // cinatra#2498 / #3208: a re-install or recompile re-projects the binding presence and the executed declaration
+  // (null clears back to "unknown"), in one statement with package_version.
+  if (patch.hasArtifactBindings !== undefined) columns.hasArtifactBindings = patch.hasArtifactBindings ?? null;
+  if (patch.artifactBindings !== undefined) columns.artifactBindings = patch.artifactBindings ?? null;
+  // cinatra#4150 — JSON-stringified like gatedSteps so the text column stays canonical.
+  if (patch.publishingSteps !== undefined)
+    columns.publishingSteps = patch.publishingSteps ? JSON.stringify(patch.publishingSteps) : null;
+  if (patch.publishRows !== undefined) columns.publishRows = patch.publishRows ? JSON.stringify(patch.publishRows) : null;
   return columns;
 }
 
