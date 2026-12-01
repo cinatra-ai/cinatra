@@ -1213,17 +1213,55 @@ function extensionJobOptions(packageName: string, opts: Record<string, unknown> 
     }
     allowed[key] = value;
   }
-  return allowed;
+  return extensionJobPlainData(packageName, "options", allowed) as Record<string, unknown>;
+}
+
+// cinatra#5249: the package's value is read ONCE, through JSON, and only that
+// plain copy is handed on. An own `toJSON`, a getter or a Proxy therefore cannot
+// put different data (a forged `__actorContext`) on the queue's wire than the
+// host checked. A value that JSON cannot carry (a cycle, a BigInt) is refused.
+function extensionJobPlainData(packageName: string, what: string, value: unknown): unknown {
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(value);
+  } catch (err) {
+    throw new Error(
+      `[ExtensionHostContext] ${packageName}: ctx.jobs.enqueue ${what} cannot be serialised as JSON ` +
+        `(${err instanceof Error ? err.message : String(err)}).`,
+    );
+  }
+  return text === undefined ? undefined : JSON.parse(text);
+}
+
+// cinatra#5249: the payload is plain JSON data and a plain object (undefined
+// stays `{}` as before; null, an array or a primitive is refused). A top-level
+// `__actorContext` is refused: the host attaches the job's actor. Nested
+// occurrences are inert data.
+function extensionJobPayload(packageName: string, payload: unknown): Record<string, unknown> {
+  const data = extensionJobPlainData(packageName, "payload", payload === undefined ? {} : payload);
+  if (data === null || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error(
+      `[ExtensionHostContext] ${packageName}: ctx.jobs.enqueue payload must be a plain JSON object.`,
+    );
+  }
+  if (Object.prototype.hasOwnProperty.call(data, "__actorContext")) {
+    throw new Error(
+      `[ExtensionHostContext] ${packageName}: ctx.jobs.enqueue payload key "__actorContext" is not allowed — ` +
+        `the host attaches the job's actor.`,
+    );
+  }
+  return data as Record<string, unknown>;
 }
 
 function makeJobs(packageName: string): ExtensionHostContext["jobs"] {
   return {
     enqueue: async (jobName, payload, opts) => {
+      const data = extensionJobPayload(packageName, payload);
       const options = extensionJobOptions(packageName, opts);
       const { enqueueBackgroundJob } = await import("@/lib/background-jobs");
       const id = await enqueueBackgroundJob(
         jobName as Parameters<typeof enqueueBackgroundJob>[0],
-        (payload ?? {}) as Record<string, unknown>,
+        data,
         options as Parameters<typeof enqueueBackgroundJob>[2],
       );
       return { id };
