@@ -209,7 +209,7 @@ describe("the outward declaration leaves the delegated-chat declaration as it is
 // ---------------------------------------------------------------------------
 describe("the outward declaration's bind (cinatra#4860)", () => {
   const BIND = {
-    fromRow: { heading: { input: "title" }, target: { input: "people", field: "address" } },
+    fromRow: { heading: { input: "title" }, target: { input: "people", field: "address", key: "item" } },
     revisionText: "content",
   };
 
@@ -252,9 +252,9 @@ describe("the outward declaration's bind (cinatra#4860)", () => {
     for (const source of [
       { input: "items", member: "title" },
       { input: "items", kind: "artifacts" },
-      { input: "items", field: "address", index: 0 },
+      { input: "items", field: "address", key: "item", index: 0 },
       { input: "" },
-      { input: "people", field: "" },
+      { input: "people", field: "", key: "item" },
       { field: "address" },
       "title",
       ["title"],
@@ -273,6 +273,41 @@ describe("the outward declaration's bind (cinatra#4860)", () => {
     expect(bound({ revisionText: "" })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
     expect(bound({ revisionText: 1 })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
     expect(bound({ fromRow: withThrowingAccessor({}, "heading") })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+  });
+
+  // A list row's column is taken from the record at the item's position only when that record's `key` field holds the
+  // item's artifact id: a list source names its key, so pairing by position alone can never be declared.
+  // red-first-expect: expected { subject: { …(2) }, bind: { …(2) } } to deeply equal { subject: 'malformed' }
+  it("plans a list-row source without a key as a malformed subject", () => {
+    const bound = (bind: unknown) => readDeclaredOutward({ outward: { subject: { ...SUBJECT_FIELDS }, bind } });
+    expect(bound({ fromRow: { target: { input: "people", field: "address" } } })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+    expect(bound({ fromRow: { heading: { input: "title" }, target: { input: "people", field: "address" } } }))
+      .toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+  });
+
+  // red-first-pin: plans a list-row key that is not a valid name, or a key beside a text row, as a malformed subject
+  it("plans a list-row key that is not a valid name, or a key beside a text row, as a malformed subject", () => {
+    const bound = (bind: unknown) => readDeclaredOutward({ outward: { subject: { ...SUBJECT_FIELDS }, bind } });
+    for (const key of ["", 1, null, "x".repeat(257), "__proto__", "constructor", "prototype"]) {
+      expect(bound({ fromRow: { target: { input: "people", field: "address", key } } }), String(key))
+        .toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+    }
+    expect(bound({ fromRow: { heading: { input: "title", key: "item" } } })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+  });
+
+  // red-first-pin: plans two list-row sources over one input that name different keys as a malformed subject
+  it("plans two list-row sources over one input that name different keys as a malformed subject", () => {
+    const bound = (bind: unknown) => readDeclaredOutward({ outward: { subject: { ...SUBJECT_FIELDS }, bind } });
+    expect(bound({ fromRow: { target: { input: "people", field: "address", key: "item" },
+      line: { input: "people", field: "subject", key: "other" } } })).toEqual({ subject: MALFORMED_OUTWARD_SUBJECT });
+  });
+
+  // red-first-expect: expected { subject: 'malformed' } to deeply equal { subject: { …(2) }, bind: { …(2) } }
+  it("plans two list-row sources over one input with the same key, and a text row without one", () => {
+    const fromRow = { heading: { input: "title" }, target: { input: "people", field: "address", key: "item" },
+      line: { input: "people", field: "subject", key: "item" } };
+    expect(readDeclaredOutward({ outward: { subject: { ...SUBJECT_FIELDS }, bind: { fromRow } } }))
+      .toEqual({ subject: { ...SUBJECT_FIELDS }, bind: { fromRow, revisionText: null } });
   });
 
   it("plans a bind that names __proto__, constructor or prototype as an argument as a malformed subject", () => {
