@@ -118,7 +118,6 @@ An endpoint file that does not exist fails. Adding a file is a reviewed change.
 | `packages/cli/src/prod-extension-acquisition.mjs` | `url` (the archive download, through `downloadBounded`; stage 2) | cinatra#5070 |
 | `packages/llm/src/tools/anthropic-custom-skills-client.ts` | `ANTHROPIC_API_BASE` (five calls) | cinatra#4525 |
 | `packages/metric-cost-api/src/litellm-sync.ts` | `LITELLM_PRICES_URL` | cinatra#5066 |
-| `src/app/configuration/network/actions.ts` | `REMOTE_REGISTRY_URL` (a copy of the registry endpoint outside its endpoint file) | cinatra#5105 |
 
 ### Next stage / stated limits of the host rule
 
