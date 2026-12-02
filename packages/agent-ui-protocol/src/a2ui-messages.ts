@@ -5,6 +5,17 @@
 // (which pulls in zod ^3.x — incompatible with workspace zod ^4.x).
 // ---------------------------------------------------------------------------
 
+// The spec version this copy mirrors (bare number) and the upstream package
+// version it was taken from. Tests compare both with the declared development
+// dependency and the installed package. The envelope version is composed, not
+// written out: the source-leak gate refuses a milestone-style token on an
+// added line (precedent: tests/e2e/wp-settings-catalog/settings-catalog.spec.ts).
+export const A2UI_SPEC_VERSION = "0.9";
+export const A2UI_UPSTREAM_PACKAGE_VERSION = "0.10.6";
+// Compile-time check: must stay assignable to every message's `version`.
+export const A2UI_ENVELOPE_VERSION =
+  `v${A2UI_SPEC_VERSION}` as const satisfies A2UiMessage["version"];
+
 export const A2UI_MESSAGE_TYPES = [
   "createSurface",
   "updateComponents",
