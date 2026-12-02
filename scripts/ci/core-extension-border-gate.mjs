@@ -952,13 +952,26 @@ export function exactStringLiterals({ file, text }) {
   return out;
 }
 
+/** The key JavaScript gives an unquoted property name that is not a string, or null. An identifier
+ *  is its own text. A numeric literal: the parser's `text` already is the number written in decimal
+ *  (hex, binary, octal, exponent and `_` separators resolved); `String(Number(...))` turns it into the
+ *  canonical key (`0.0` -> `0`, `1e3` -> `1000`). A bigint literal: the parser's `text` keeps the
+ *  written base and the `n`; `BigInt(...)` without the `n` gives the decimal key (`0x10n` -> `16`). */
+function nonStringPropertyKey(name) {
+  if (ts.isIdentifier(name)) return name.text;
+  if (ts.isNumericLiteral(name)) return String(Number(name.text));
+  if (ts.isBigIntLiteral(name)) return BigInt(name.text.slice(0, -1)).toString();
+  return null;
+}
+
 /** The unquoted property names of object literals in one core file (cinatra#5355, tool names, the
- *  property-name reading): the identifier name of each member of an `ObjectLiteralExpression` (a
- *  property, a shorthand property, a method, a getter or a setter), as `{ value, line }`. The same
- *  files, parser and exclusions as exactStringLiterals. A quoted name (`"x": 1`) and a computed name
- *  with a literal (`["x"]: 1`) are string tokens and stay with exactStringLiterals, so a place is read
- *  once. Not read: numeric names, a computed name with an expression, the names of a type, an
- *  interface, a class or a destructuring pattern. */
+ *  property-name reading): the name of each member of an `ObjectLiteralExpression` (a property, a
+ *  shorthand property, a method, a getter or a setter) that is an identifier, a numeric literal or a
+ *  bigint literal, by the key JavaScript gives it (nonStringPropertyKey), as `{ value, line }`. The
+ *  same files, parser and exclusions as exactStringLiterals. A quoted name (`"x": 1`) and a computed
+ *  name that is a string or a template without a substitution (`["x"]: 1`) are string tokens and stay
+ *  with exactStringLiterals, so a place is read once. Not read: any other computed name (`[0]`,
+ *  `[-1]`, `[key]`), the names of a type, an interface, a class or a destructuring pattern. */
 export function objectLiteralPropertyNames({ file, text }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
@@ -966,9 +979,9 @@ export function objectLiteralPropertyNames({ file, text }) {
   walk(sf, (n) => {
     if (!ts.isObjectLiteralExpression(n)) return;
     for (const member of n.properties) {
-      const name = member.name;
-      if (name && ts.isIdentifier(name)) {
-        out.push({ value: name.text, line: sf.getLineAndCharacterOfPosition(name.getStart(sf)).line + 1 });
+      const value = member.name ? nonStringPropertyKey(member.name) : null;
+      if (value !== null) {
+        out.push({ value, line: sf.getLineAndCharacterOfPosition(member.name.getStart(sf)).line + 1 });
       }
     }
   });

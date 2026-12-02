@@ -23,10 +23,13 @@
 // own reader `exactStringLiterals`. A token counts only when it is EXACTLY one
 // extension tool name; a longer token that contains the name does not.
 // THE PROPERTY-NAME READING (cinatra#5355, stage 1): in the same files, the unquoted
-// property names of object literals (`gmail_aliases_list: "discovery"`, a shorthand
-// property, a method, a getter or a setter), through the gate's reader
-// `objectLiteralPropertyNames`, counted the same way. A quoted or computed literal name is
-// a string token already and stays with the first reading.
+// property names of object literal members (a property, a shorthand property, a method, a
+// getter or a setter) written as an identifier (`gmail_aliases_list: "discovery"`), a
+// numeric literal or a bigint literal, by the key JavaScript gives them (`0x10` and `0x10n`
+// read as `16`, `0.0` as `0`), through the gate's reader `objectLiteralPropertyNames`,
+// counted the same way. A quoted name and a computed name that is a string or a template
+// without a substitution are string tokens already and stay with the first reading, so
+// each place is reported once.
 //
 // THE RECORDED LIST beside this file (extension-border-tool-names.recorded.json) holds
 // the crossings core has today: file, tool name and the issue that removes it; an entry of
@@ -39,8 +42,8 @@
 // ratchets the string reading only. The readings are append-only against the base.
 //
 // STATED LIMITS (not read): a tool name built at run time (`${prefix}_send`); a name held
-// in a variable, in a type, interface or class member, in a destructuring pattern, or as a
-// computed name with an expression; a name in a regular expression; the tools of external
+// in a variable, in a type, interface or class member, in a destructuring pattern, or as
+// any other computed name (`[0]`, `[-1]`, `[key]`); a name in a regular expression; the tools of external
 // MCP toolboxes (their names come from the remote site at run time); the tools the host
 // derives from published agents (read from the database).
 //
@@ -330,6 +333,47 @@ describe("tool-name border: the comparison (made-up packages)", () => {
       { file: "src/lib/zz-core.ts", name: "acme_widget_send", owners: ["@zz-vendor/acme-connector"], lines: [2] },
       { file: "src/lib/zz-core.ts", name: "acme_widget_send", owners: ["@zz-vendor/acme-connector"], lines: [1, 3, 4], reading: "property-name" },
     ]);
+  });
+
+  it("finds an extension tool name written as a numeric property name, by the key JavaScript gives it", () => {
+    requirePropertyNameReader();
+    const own = ["@zz-vendor/digit-connector"];
+    const owners = new Map([["0", own], ["16", own], ["1000", own], ["0.5", own]]);
+    const text = ["const a = { 0: h };", "const b = { 0.0: h };", "const c = { 0x10: h };", "const d = { 1e3: h };", "const e = { 1_000: h };", "const f = { .5: h };"].join("\n");
+    expect(findToolNameCrossings([{ file: "src/lib/zz-core.ts", text }], owners)).toEqual([
+      { file: "src/lib/zz-core.ts", name: "0", owners: own, lines: [1, 2], reading: "property-name" },
+      { file: "src/lib/zz-core.ts", name: "0.5", owners: own, lines: [6], reading: "property-name" },
+      { file: "src/lib/zz-core.ts", name: "1000", owners: own, lines: [4, 5], reading: "property-name" },
+      { file: "src/lib/zz-core.ts", name: "16", owners: own, lines: [3], reading: "property-name" },
+    ]);
+  });
+
+  it("finds an extension tool name written as a bigint property name, by the key JavaScript gives it", () => {
+    requirePropertyNameReader();
+    const own = ["@zz-vendor/digit-connector"];
+    const owners = new Map([["7", own], ["16", own]]);
+    const text = ["const a = { 7n: h };", "const b = { 0x10n: h };"].join("\n");
+    expect(findToolNameCrossings([{ file: "src/lib/zz-core.ts", text }], owners)).toEqual([
+      { file: "src/lib/zz-core.ts", name: "16", owners: own, lines: [2], reading: "property-name" },
+      { file: "src/lib/zz-core.ts", name: "7", owners: own, lines: [1], reading: "property-name" },
+    ]);
+  });
+
+  it("reports each place once, whatever form its property name has", () => {
+    requirePropertyNameReader();
+    const own = ["@zz-vendor/acme-connector"];
+    const owners = new Map([["acme_widget_send", own], ["0", own]]);
+    const text = [
+      "const a = { acme_widget_send: h };",
+      'const b = { "acme_widget_send": h };',
+      'const c = { ["acme_widget_send"]: h };',
+      "const d = { [`acme_widget_send`]: h };",
+      "const e = { 0: h };",
+      'const f = { "0": h };',
+    ].join("\n");
+    const found = findToolNameCrossings([{ file: "src/lib/zz-core.ts", text }], owners);
+    const places = found.flatMap((c) => c.lines.map((line) => `${c.name}@${line}`));
+    expect(places.sort()).toEqual(["0@5", "0@6", "acme_widget_send@1", "acme_widget_send@2", "acme_widget_send@3", "acme_widget_send@4"]);
   });
 
   it("does not read a property name that is no extension tool, or a name outside an object literal", () => {
