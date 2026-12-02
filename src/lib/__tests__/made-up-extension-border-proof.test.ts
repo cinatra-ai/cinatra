@@ -55,6 +55,18 @@
 //                                   none; the choice (`setCapabilityProviderChoice`)
 //                                   of the made-up provider makes it the one returned
 //   family.llm-provider-adapter     expected failure, cinatra#5116 (the admin grant)
+//   llm-provider.offered            the made-up connector declares a made-up LLM provider in its
+//                                   `cinatra.llmProvider` block; the lists the setup screens offer
+//                                   (`buildKnownWizardEligibleProviders`, /setup/model;
+//                                   `buildKnownDefaultCapableProviders`, /configuration/llm) hold it.
+//                                   Expected failure, cinatra#5115 (the closed provider list)
+//   llm-provider.default-choice     the default-provider sink's check (`isGlobalDefaultLlmProviderEligible`,
+//                                   the write and the read of `llm_default_provider` in src/lib/database.ts)
+//                                   accepts it. Expected failure, cinatra#5115 (the closed provider list)
+//   llm-provider.serves-call        the runtime's one adapter mint point (`resolveProviderAdapter`,
+//                                   packages/llm/src/registry.ts) gives the made-up adapter, and one
+//                                   `generate` call returns its answer. Expected failure, cinatra#5116
+//                                   (the adapter registration is refused)
 //   skill.step-skill-lookup         the store scan reads the installed skill package, registration
 //                                   registers its skill, and the flow step's skill lookup
 //                                   (`fetchSkillsBySlug`) finds it by the made-up slug and package (cinatra#5302)
@@ -90,7 +102,11 @@
 // fail for that reason (a point that starts to work, or fails for another
 // reason, fails the run); an unlisted point must pass. The list only shrinks
 // against the base branch (the last describe block, through the shared floor
-// base guard of scripts/audit/lib/floor-base-guard.mjs).
+// base guard of scripts/audit/lib/floor-base-guard.mjs). One exception: a
+// point that the base copy of this file does not have is new in this change,
+// and its entry is its seed, not growth (the rule a new class of a floor
+// follows in scripts/audit/agent-extension-code-gate.mjs `listGrowth`). An
+// entry for a point the base already has is growth and fails.
 //
 // WHAT IS STUBBED — only outer edges; every decision on the install and consume
 // road is the production function:
@@ -173,6 +189,11 @@ import {
 import { LLM_PROVIDER_ADAPTER_ABI_VERSION } from "@cinatra-ai/sdk-extensions";
 import { ARTIFACT_UI_ABI_VERSION } from "@cinatra-ai/sdk-extensions/artifact-contract";
 import {
+  LLM_PROVIDER_ABI_VERSION,
+  buildKnownDefaultCapableProviders,
+  buildKnownWizardEligibleProviders,
+} from "@cinatra-ai/sdk-extensions/llm-provider-contract";
+import {
   buildClientBundleSignaturePayload,
   type AdmittedClientBundleTuple,
 } from "@cinatra-ai/sdk-extensions/artifact-client-bundle";
@@ -212,6 +233,18 @@ const ARTIFACT_TYPE = `${ARTIFACT}:note`;
 const ARTIFACT_MIME = `text/x-${SLUG}`;
 const DECLARED_TOOL = `${SLUG}_tally`;
 const PROVIDER_ID = `${SLUG}-provider`;
+// The made-up connector's `cinatra.llmProvider` block: the made-up provider id,
+// a made-up model, and both setup flags on, so every setup list may offer it.
+const LLM_PROVIDER_DECLARATION = {
+  abiVersion: LLM_PROVIDER_ABI_VERSION,
+  provider: PROVIDER_ID,
+  capabilities: { function_tools: true, media_input: false, native_mcp: { status: "unsupported" } },
+  models: { default: `${SLUG}-model`, allowed: [`${SLUG}-model`] },
+  defaultCapable: true,
+  wizardEligible: true,
+};
+// The answer the made-up adapter gives to every call.
+const ADAPTER_ANSWER = `${SLUG}:answer`;
 const MEMBER_ORG = "org-made-up";
 // A representation a required SYSTEM renderer owns at the detail slot, taken from
 // the generated build map at run time (never a pinned package name in this file).
@@ -230,6 +263,9 @@ const SYSTEM_OWNED = (() => {
 const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
   "agent.chat-tool-offered": "cinatra#5365",
   "family.llm-provider-adapter": "cinatra#5116",
+  "llm-provider.offered": "cinatra#5115",
+  "llm-provider.default-choice": "cinatra#5115",
+  "llm-provider.serves-call": "cinatra#5116",
 };
 // END EXPECTED-FAILURES
 
@@ -249,6 +285,16 @@ const EXPECTED_FAILURE_REASONS: Readonly<Record<string, RegExp>> = {
   // The ctx.capabilities port throws its own guard message: the made-up package
   // is not a first-party host-build extension (src/lib/extension-host-context.ts).
   "family.llm-provider-adapter": /not a first-party host-build extension\) may not register the host-internal system capability/,
+  // The two setup lists answer from a closed list of three provider ids
+  // (packages/sdk-extensions/src/llm-provider-contract.ts `LLM_PROVIDERS` and
+  // `BUILD_KNOWN_LLM_PROVIDER_FLAGS`); neither list holds the made-up id.
+  "llm-provider.offered": /^the setup wizard offers "vellith-provider": no; the default picker offers it: no \(wanted: /,
+  // The sink's check reads the same closed list (src/lib/database.ts
+  // `isGlobalDefaultLlmProviderEligible`); it answers false for the made-up id.
+  "llm-provider.default-choice": /^the default-provider sink accepts "vellith-provider": no \(wanted: /,
+  // The adapter registration was refused (see family.llm-provider-adapter), so
+  // the runtime's mint point returns null for the made-up id.
+  "llm-provider.serves-call": /^the runtime's adapter for "vellith-provider": none \(wanted: /,
 };
 
 const THIS_FILE = fileURLToPath(import.meta.url);
@@ -680,6 +726,10 @@ import {
 import { registerCapabilityProvider, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import { buildToolboxProviderTools } from "@/lib/llm-toolbox-providers";
 import { getLlmProviderSurface, getLlmProviderAdapterSurface } from "@/lib/llm-provider-surfaces";
+// The root suite points the bare `@cinatra-ai/llm` barrel at one leaf, so the
+// registry is read by its path (the function every runtime caller mints an
+// adapter through).
+import { resolveProviderAdapter } from "../../../packages/llm/src/registry";
 import { findEmailSendProvider } from "@/lib/email-send-providers";
 import { resolveBlogSystem } from "@/lib/blog-system-provider";
 import { resolveSocialMediaSystem } from "@/lib/social-media-system-provider";
@@ -814,7 +864,14 @@ export function register(ctx) {
   });
   try {
     ctx.capabilities.registerProvider(${JSON.stringify(LLM_PROVIDER_ADAPTER_CAPABILITY)}, {
-      impl: { providerId: ${JSON.stringify(PROVIDER_ID)}, abiVersion: ${JSON.stringify(LLM_PROVIDER_ADAPTER_ABI_VERSION)}, marker: "made-up", createAdapter: () => ({}) },
+      impl: {
+        providerId: ${JSON.stringify(PROVIDER_ID)}, abiVersion: ${JSON.stringify(LLM_PROVIDER_ADAPTER_ABI_VERSION)}, marker: "made-up",
+        createAdapter: () => ({
+          provider: ${JSON.stringify(PROVIDER_ID)},
+          defaultModel: ${JSON.stringify(LLM_PROVIDER_DECLARATION.models.default)},
+          generate: async () => ({ text: ${JSON.stringify(ADAPTER_ANSWER)}, status: "completed", incompleteReason: null, rawBody: "" }),
+        }),
+      },
     });
   } catch (e) {
     globalThis.__vellithEvents.adapterRefused = String(e && e.message);
@@ -1038,12 +1095,13 @@ function signRendererBundle(t: AdmittedClientBundleTuple, integrity: string): st
 type Kind = "connector" | "overreach" | "agent" | "artifact" | "skill";
 type PackageFiles = { manifest: Record<string, unknown>; files: Array<{ name: string; content: string | Buffer }> };
 
-function connectorFiles(name: string, ports: string[], register: string): PackageFiles {
+function connectorFiles(name: string, ports: string[], register: string, extra: Record<string, unknown> = {}): PackageFiles {
   return {
     manifest: {
       name,
       version: VERSION,
       cinatra: {
+        ...extra,
         kind: "connector",
         serverEntry: "./register.mjs",
         requestedHostPorts: ports,
@@ -1067,7 +1125,11 @@ function connectorFiles(name: string, ports: string[], register: string): Packag
 }
 
 function packageFiles(kind: Kind): PackageFiles {
-  if (kind === "connector") return connectorFiles(CONNECTOR, CONNECTOR_PORTS, CONNECTOR_REGISTER);
+  // The made-up connector declares its LLM provider as a provider connector
+  // does: the `cinatra.llmProvider` block of its manifest.
+  if (kind === "connector") {
+    return connectorFiles(CONNECTOR, CONNECTOR_PORTS, CONNECTOR_REGISTER, { llmProvider: LLM_PROVIDER_DECLARATION });
+  }
   if (kind === "overreach") return connectorFiles(OVERREACH, ["mcp"], OVERREACH_REGISTER);
   if (kind === "agent") {
     return {
@@ -1833,6 +1895,46 @@ const POINTS: Record<string, () => Promise<void>> = {
     expect((getLlmProviderAdapterSurface(PROVIDER_ID) as { marker?: string } | null)?.marker).toBe("made-up");
     expect((getLlmProviderAdapterSurface(`first-${SLUG}`) as { marker?: string } | null)?.marker).toBe("incumbent");
   },
+  // The made-up LLM provider (cinatra#5358). The connector declares it in its
+  // `cinatra.llmProvider` block with both setup flags on.
+  // (1) It is offered: the setup wizard (/setup/model page.tsx and its action's
+  // schema) offers `buildKnownWizardEligibleProviders()`; the default picker of
+  // /configuration/llm (apis-page.tsx) and the admin route's schema offer
+  // `buildKnownDefaultCapableProviders()`. Both lists must hold the made-up id.
+  "llm-provider.offered": async () => {
+    const yesNo = (list: readonly string[]) => (list.includes(PROVIDER_ID) ? "yes" : "no");
+    expectObserved(
+      `the setup wizard offers "${PROVIDER_ID}": ${yesNo(buildKnownWizardEligibleProviders())}; ` +
+        `the default picker offers it: ${yesNo(buildKnownDefaultCapableProviders())}`,
+      `the setup wizard offers "${PROVIDER_ID}": yes; the default picker offers it: yes`,
+    );
+  },
+  // (2) It can be the default: every write of the stored default goes through
+  // `writeDefaultLlmProviderToDatabase`, which drops a provider its check
+  // `isGlobalDefaultLlmProviderEligible` refuses; the read
+  // (`readDefaultLlmProviderFromDatabase`) turns such a stored value back into
+  // the fallback by the same check. The check must accept the made-up id. The
+  // module is read by its path: the suite points `@/lib/database` at a stand-in.
+  "llm-provider.default-choice": async () => {
+    const { isGlobalDefaultLlmProviderEligible } = await import("../database");
+    expectObserved(
+      `the default-provider sink accepts "${PROVIDER_ID}": ${isGlobalDefaultLlmProviderEligible(PROVIDER_ID) ? "yes" : "no"}`,
+      `the default-provider sink accepts "${PROVIDER_ID}": yes`,
+    );
+  },
+  // (3) It serves a call: `resolveProviderAdapter` is the one place where any
+  // runtime caller gets an adapter (it calls the connector's `createAdapter`
+  // and wraps the result in the usage meter). For the made-up id it must give
+  // the made-up adapter, and one `generate` call must return its answer.
+  "llm-provider.serves-call": async () => {
+    const adapter = await resolveProviderAdapter(PROVIDER_ID as never);
+    expectObserved(
+      `the runtime's adapter for "${PROVIDER_ID}": ${adapter === null ? "none" : "one"}`,
+      `the runtime's adapter for "${PROVIDER_ID}": one`,
+    );
+    const response = await adapter!.generate({ system: "", prompt: "hello" });
+    expect(response.text, "the call reaches the made-up adapter and returns its answer").toBe(ADAPTER_ANSWER);
+  },
   "family.crm-provider": async () => {
     expectEachResolvesToItself((id) => lookupCrmProvider(id), (p) => p.providerId, "CRM");
   },
@@ -2051,10 +2153,13 @@ describe("each extension point reaches its consumer in core, or stands on the ex
 
   // Control: what a listed point builds on works, so the point's failure is its
   // own and not the harness's.
-  it("control: the made-up incumbent adapter is registered first and resolves", () => {
+  it("control: the made-up incumbent adapter is registered first and resolves", async () => {
     const owners = resolveCapabilityProviders(LLM_PROVIDER_ADAPTER_CAPABILITY).map((p) => p.packageName);
     expect(owners[0]).toBe(INCUMBENT);
     expect((getLlmProviderAdapterSurface(`first-${SLUG}`) as { marker?: string } | null)?.marker).toBe("incumbent");
+    // The runtime's mint point gives an adapter for a provider whose adapter is
+    // registered, so "none" for the made-up id is that point's own failure.
+    expect(await resolveProviderAdapter(`first-${SLUG}` as never), "control: the incumbent's adapter").not.toBeNull();
   });
 
   for (const [id, run] of Object.entries(POINTS)) {
@@ -2141,8 +2246,43 @@ export function parseExpectedFailureIds(text: string): string[] {
   return ids;
 }
 
+const POINTS_OPEN = "const POINTS: Record<string, () => Promise<void>> = {";
+
+/** The point ids of the POINTS object in a copy of this file (one `  "<id>": async` line each). */
+export function parsePointIds(text: string): string[] {
+  const lines = text.split("\n");
+  const open = lines.findIndex((l) => l.trim() === POINTS_OPEN);
+  if (open < 0) throw new Error("the POINTS object is missing");
+  const close = lines.findIndex((l, i) => i > open && l === "};");
+  if (close < 0) throw new Error("the POINTS object is not closed");
+  const ids: string[] = [];
+  for (const line of lines.slice(open + 1, close)) {
+    const m = /^ {2}"([^"]+)": async \(\) => \{\s*$/.exec(line);
+    if (m) ids.push(m[1]!);
+  }
+  return ids;
+}
+
+/** The entries the head adds for points the base already has. An entry for a
+ *  point the base does not have is that new point's seed, not growth. */
+export function listGrowth(base: { listed: string[]; points: string[] }, headListed: string[]): string[] {
+  const known = new Set(base.points);
+  return newKeys(base.listed, headListed).filter((id) => known.has(id));
+}
+
 describe("the expected-failure list only shrinks against the base branch", () => {
   const head = parseExpectedFailureIds(readFileSync(THIS_FILE, "utf8"));
+
+  it("every point of this suite is read from this file", () => {
+    expect([...parsePointIds(readFileSync(THIS_FILE, "utf8"))].sort()).toEqual(Object.keys(POINTS).sort());
+  });
+
+  it("an entry for a point the base has is growth; an entry for a new point is its seed", () => {
+    const base = { listed: ["a"], points: ["a", "b"] };
+    expect(listGrowth(base, ["a", "b"]), "b is a point of the base").toEqual(["b"]);
+    expect(listGrowth(base, ["a", "c"]), "c is a new point").toEqual([]);
+    expect(listGrowth(base, []), "a removed entry is not growth").toEqual([]);
+  });
 
   it("the block in this file is the list the suite runs", () => {
     expect([...head].sort()).toEqual(Object.keys(EXPECTED_FAILURES).sort());
@@ -2158,8 +2298,8 @@ describe("the expected-failure list only shrinks against the base branch", () =>
       gate: "made-up-extension-border-proof",
       floorPath: THIS_FILE_REL,
       headFloor: head,
-      parse: (text: string) => parseExpectedFailureIds(text),
-      grown: (base: string[], headIds: string[]) => newKeys(base, headIds),
+      parse: (text: string) => ({ listed: parseExpectedFailureIds(text), points: parsePointIds(text) }),
+      grown: (base: { listed: string[]; points: string[] }, headIds: string[]) => listGrowth(base, headIds),
       repoRoot: REPO_ROOT,
     });
     // The pull request that introduces this file has no copy on its base: the

@@ -951,8 +951,26 @@ connector's code is not judged here).
    `cinatra.artifact.ui` (views of an artifact, allowed). A binding moved to
    another pack is a new item there and fails. **Stated limits:** a flow
    outside `cinatra/*.json` or assembled at run time is not read for `asks`; a
-   changed entry or `asks` is a new item. **Next stage:** `x-renderer` in
-   schemas; the same rule in `extension-kind-gate.mjs` and on the install road.
+   changed entry or `asks` is a new item. **Third stage (cinatra#5335):**
+   `asks` is also true when `cinatra/oas.json` names the id by `x-renderer`
+   in the `json_schema` of a start-node input that `metadata.cinatra.required`
+   names and whose `json_schema` is not `x-hidden`. Setup asks for every
+   required input that is not `x-hidden` and mounts it by its `x-renderer`
+   through the field registry (`execution.ts`, `pendingFields` and the
+   per-field branch). A `metadata.cinatra.inputRenderers` value or the
+   `metadata.cinatra.hidden` list does not stop the mark: a template stored
+   with an empty input schema is built from the mounted flow, and that road
+   applies neither (`input-schema-resolver.ts`). The check does not read the
+   properties of a gate's schema (the gate's own renderer draws them; the
+   schema fallback draws them through the floor that skips the registry) or
+   an old `cinatra/agent.json` (the product never reads it). **Stated
+   limit:** an optional input is not read, though the grouped setup form
+   shows optional inputs when it opens. **Next stage:** a gate whose own
+   renderer looks up each property in the registry (the grouped setup form);
+   the first stage's metadata reading, which reads every `cinatra/*.json`
+   (an old `cinatra/agent.json` beside `cinatra/oas.json` included) and
+   every object in it; the same rule in `extension-kind-gate.mjs` and on
+   the install road.
    On the day it landed: 12 items in 3 packages (9 in the email artifacts
    package, 3 in 2 agent packages), 9 of them `asks: true`.
 

@@ -183,7 +183,7 @@ export function LegacyCostList({ legacyCosts, connectedProviders }: LegacyCostLi
                   <div className="flex items-center justify-between gap-4">
                     <div className="flex items-center gap-4 text-sm">
                       <span className="font-medium text-foreground">{entry.provider}</span>
-                      <span className="rounded-chip bg-surface-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground uppercase">
+                      <span className="rounded-chip bg-surface-muted px-1.5 py-0.5 text-badge-xs font-medium text-muted-foreground uppercase">
                         {entry.costType === "subscription" ? "Sub" : "One-time"}
                       </span>
                       <span className="text-muted-foreground">{entry.description}</span>
