@@ -36,10 +36,11 @@
 //                                   none; the choice (`setCapabilityProviderChoice`)
 //                                   of the made-up provider makes it the one returned
 //   family.llm-provider-adapter     expected failure, cinatra#5116 (the admin grant)
+//   skill.step-skill-lookup         the store scan reads the installed skill package, registration
+//                                   registers its skill, and the flow step's skill lookup
+//                                   (`fetchSkillsBySlug`) finds it by the made-up slug and package (cinatra#5302)
 //
 // NEXT STAGE (left out of this stage; each is proven by the tests of its own fix):
-//   - skill.step-skill-lookup (the flow step's skill lookup finding a skill of
-//     another scope): the pull request for cinatra#5061;
 //   - connector.ui-action THROUGH the action route: the route's authorization
 //     reads the extension access tables, which this harness does not hold; this
 //     stage proves the route's action resolution only.
@@ -84,6 +85,12 @@
 //   - the session read (`getAuthSession` / `getActorContext`): no signed-in
 //     session. Where a consumer takes an actor argument, the point passes the
 //     actor a session of an organization member would produce.
+//   - the skills catalog table (`cinatra.skills`): its write
+//     (`registerExtensionSkill`) stores the id and package the real registration
+//     passes, and its read (the `skills_installed_get` primitive the step lookup
+//     calls) answers from that store by id. The root suite stubs the bare
+//     `@cinatra-ai/skills` barrel; the lookup's one import from it,
+//     `deriveSkillRegistration`, is the real function.
 // NOT STUBS, SET UP: the made-up INCUMBENT of each family is registered in the
 // capability registry through the registry's own function before the made-up
 // connector arrives (as a provider already in force would be), so the made-up
@@ -555,6 +562,37 @@ vi.mock("@/lib/extension-install-pipeline-deps", async (importOriginal) => {
   };
 });
 
+// Database edge: the skills catalog table. Registration's write stores the id
+// and package the real caller hands it; the step lookup's read answers by id.
+const { skillCatalog } = vi.hoisted(() => ({
+  skillCatalog: new Map<string, { id: string; packageName: string; sourcePath: string }>(),
+}));
+vi.mock("../../../packages/skills/src/register-extension-skill", () => ({
+  registerExtensionSkill: async (i: { skillId: string; packageName: string; skillMdPath: string }) => {
+    skillCatalog.set(i.skillId, { id: i.skillId, packageName: i.packageName, sourcePath: i.skillMdPath });
+    return { id: i.skillId, sourcePath: i.skillMdPath };
+  },
+}));
+vi.mock("@cinatra-ai/skills/mcp-handlers", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@cinatra-ai/skills/mcp-handlers")>();
+  return {
+    ...actual,
+    createSkillsPrimitiveHandlers: () => ({
+      ...actual.createSkillsPrimitiveHandlers(),
+      skills_installed_get: async (request: { input: { skillId?: unknown } }) =>
+        skillCatalog.get(String(request.input.skillId)) ?? null,
+    }),
+  };
+});
+// The root suite aliases the bare barrel to a stub; the lookup's derivation is
+// the real one (the same function registration derives the id with).
+vi.mock("@cinatra-ai/skills", async (importOriginal) => {
+  const real = await vi.importActual<typeof import("../../../packages/skills/src/extension-skill-resolver")>(
+    "../../../packages/skills/src/extension-skill-resolver",
+  );
+  return { ...(await importOriginal<Record<string, unknown>>()), deriveSkillRegistration: real.deriveSkillRegistration };
+});
+
 // --- product modules (imported after the edge stubs) -----------------------
 import { runHostExtensionInstallAndActivate } from "@/lib/extension-runtime-activate";
 import { generateExtensionSigningKeyPair, signExtension } from "@/lib/extension-signature";
@@ -599,6 +637,11 @@ import type { ActorContext } from "@/lib/authz/actor-context";
 import { transitionExtensionLifecycle } from "@cinatra-ai/extensions/lifecycle-primitive";
 import { withActorContext } from "@cinatra-ai/llm/actor-context";
 import { __dispatchBackgroundJobForS2Tests as dispatchBackgroundJob } from "@/lib/background-jobs";
+import {
+  scanSkillExtensions,
+  registerColocatedWorkspaceSkills,
+} from "../../../packages/skills/src/extension-skill-resolver";
+import { fetchSkillsBySlug } from "../../../packages/agents/src/skill-actions";
 
 // ---------------------------------------------------------------------------
 // The package builders. The shapes follow tests/e2e/extensions-upload/
@@ -1322,6 +1365,36 @@ const POINTS: Record<string, () => Promise<void>> = {
     expectObserved(returnedProvider(CRM_LIST_READER_CAPABILITY_ID, chosen), `returned provider: ${CONNECTOR} marker=made-up`);
     const lists = await chosen!.searchLists({} as never);
     expect(lists, "the call reaches the made-up implementation").toEqual([{ id: "made-up" }]);
+  },
+
+  // The flow step's skill lookup finds the made-up skill (cinatra#5302). The
+  // boot registration of installed skills (`registerBundledColocatedSkills`) is
+  // the two functions run here over the store the install road wrote: the scan
+  // reads the installed package, registration registers its skill under the id
+  // it derives. A step names its skill by slug and package; the lookup
+  // (packages/agents/src/skill-actions.ts `fetchSkillsBySlug`) must find that
+  // id for a scope and a package name core does not know. The lookup already
+  // takes any scope (cinatra#5061), so this point passes before and with this
+  // change; restricting the lookup to the first-party scope turns it red.
+  // red-first-pin: skill.step-skill-lookup — passes
+  "skill.step-skill-lookup": async () => {
+    const installed = (await scanSkillExtensions()).find((d) => d.pkgName === SKILL);
+    expect(installed, "the store scan reads the installed made-up skill package").toBeTruthy();
+    const registered = await registerColocatedWorkspaceSkills({
+      pkgDir: installed!.pkgDir,
+      pkgName: installed!.pkgName,
+      pkgDirName: installed!.pkgDirName,
+    });
+    expect(registered, "registration registers the made-up skill").toHaveLength(1);
+    const found = await fetchSkillsBySlug(SKILL_SLUG, SKILL);
+    expect(
+      found.map((s) => `${s.id} of ${s.packageName}`),
+      "the step lookup finds the made-up skill under the id registration gave it",
+    ).toEqual([`${registered[0]} of ${SKILL}`]);
+    // The lookup keys on slug AND package: an unknown slug of the made-up
+    // package, and the made-up slug under another made-up package, find nothing.
+    expect(await fetchSkillsBySlug(`unknown-${SKILL_SLUG}`, SKILL)).toEqual([]);
+    expect(await fetchSkillsBySlug(SKILL_SLUG, OVERREACH)).toEqual([]);
   },
 };
 
