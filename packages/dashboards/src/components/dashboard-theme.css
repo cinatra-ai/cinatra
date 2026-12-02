@@ -119,8 +119,13 @@ html.light {
   --dc-shadow-lg: var(--shadow-strong);
 }
 
+/* The dark block keys on the MODE axis, `data-mode="dark"` on the root
+   (cinatra#4727), and still on the legacy `.dark` class until #4728 removes
+   it. The dark token defects behind this block are #4641's. */
 .dark,
-html.dark {
+html.dark,
+[data-mode="dark"],
+html[data-mode="dark"] {
   /* All shadcn semantic tokens already invert via .dark, so the var(--…)
      chain above is correct in dark mode. Only the literal RGB needs a
      dark override — drizzle-cube uses it inside rgba(var(--dc-primary-rgb),
