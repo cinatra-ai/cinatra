@@ -30,6 +30,31 @@ export type ComponentDefinition = {
 };
 
 // ---------------------------------------------------------------------------
+// ChoicePicker — mirrored from the A2UI basic catalog, "ChoicePicker"
+// (@a2ui/web_core 0.17.0 src/v1_0/schemas/catalogs/basic/catalog.json; the
+// earlier catalog has the same name and properties except `weight`).
+// Options are a literal list; `value` is the list of selected option values,
+// bound to a string array in the data model. Bindings use this file's
+// envelope form `{ path }` (upstream version one point zero writes `{ "@path" }`).
+// ---------------------------------------------------------------------------
+
+export type A2UiDynamicString = string | { path: string };
+
+export type ChoicePickerOption = { label: A2UiDynamicString; value: string };
+
+export type ChoicePickerComponent = ComponentDefinition & {
+  component: "ChoicePicker";
+  label?: A2UiDynamicString;
+  variant?: "multipleSelection" | "mutuallyExclusive";
+  options: ChoicePickerOption[];
+  value: string[] | { path: string };
+  displayStyle?: "checkbox" | "chips";
+  filterable?: boolean;
+  /** Upstream version one point zero: relative weight inside a Row or Column. */
+  weight?: number;
+};
+
+// ---------------------------------------------------------------------------
 // Message variants
 // ---------------------------------------------------------------------------
 

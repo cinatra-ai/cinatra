@@ -501,6 +501,12 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     mentions: "a comment on the box state of one scope-filter row; the row is drawn by the access picker",
     sites: [],
   },
+  {
+    file: "packages/agent-ui-protocol/src/a2ui-messages.ts",
+    tokens: 1,
+    mentions: "the display style literal of the mirrored upstream choice component type; no checkbox is drawn here",
+    sites: [],
+  },
 
   // ---- inputs whose type the scan cannot read (rule 3: unresolved), read by hand -------------------------------------
   {
