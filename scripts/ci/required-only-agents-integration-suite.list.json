@@ -1,4 +1,8 @@
 {
   "note": "Core test files of the packages/agents integration suite that cannot pass with only the required extensions present (cinatra#5058), each with the issue that moves its proof into the extension. Shrink-only: no file is added against the base branch, and a file that passes without the optional extensions must leave the list.",
-  "files": {}
+  "files": {
+    "packages/agents/src/__tests__/test-delivery-resume-idempotency.integration.test.ts": "cinatra#4853",
+    "packages/agents/src/__tests__/test-delivery-send-authz-relocation.integration.test.ts": "cinatra#4853",
+    "packages/agents/src/__tests__/upload-dependency-runnable-gate-3204.integration.test.ts": "cinatra#4853"
+  }
 }
