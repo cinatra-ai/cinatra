@@ -43,9 +43,9 @@ const badgeVariants = cva(
     variants: {
       status: {
         connected:
-          "border-transparent bg-success text-success-foreground dark:bg-success",
+          "border-transparent bg-success text-success-foreground",
         disconnected:
-          "border-transparent bg-destructive text-destructive-foreground dark:bg-destructive",
+          "border-transparent bg-destructive text-destructive-foreground",
         checking: "border-primary/30 bg-primary/10 text-primary",
       },
     },
