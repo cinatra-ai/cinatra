@@ -83,7 +83,6 @@ describe("recordedGrowth: the host rule", () => {
     expect(recordedGrowth({ ...base, [HOST_STAGE]: 2 }, head)).toEqual([`${HOST_RULE} url @ src/b.mjs (new)`]);
   });
 
-  // red-first-pin: compares no host entry against a base without the host rule key (the change that introduces the rule)
   it("compares no host entry against a base without the host rule key (the change that introduces the rule)", () => {
     const head = { dependencies: [], [HOST_RULE]: [host("BASE", "src/a.ts")] };
     expect(recordedGrowth({ dependencies: [] }, head)).toEqual([]);
