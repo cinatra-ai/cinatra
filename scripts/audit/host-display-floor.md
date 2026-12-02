@@ -192,6 +192,56 @@ Not read (next stage): an `.endsWith(` argument that is not a string literal;
 a renderer-id special case written another way (`===`, `includes`, a `switch`)
 or in another module; a host renderer registered outside the kind table.
 
+## A2UI translators for one extension family (cinatra#5361, stage 1)
+
+An agent's binding in its manifest (`cinatra.fieldRenderers[]`) can name an
+`a2uiTranslator`. Core looks that name up in a translator table and runs its
+own function, which builds the step's whole A2UI component tree. A translator
+that only one extension family names is a screen written in core for that
+family. The generic road is the presentation hint the step emits
+(`translateHintToA2UiMessages`) and the schema-driven setup form.
+
+What the check reads (section `translators`):
+
+- every translator table in `src/` and `packages/*/src`: a variable whose
+  declared type (its annotation, or an `as` or `satisfies` on its initializer)
+  names `MidRunTranslator` and whose value is an object literal, with or without
+  `Object.freeze`. Each key is one entry. A key that is not a plain string is a
+  scanner error;
+- the manifest of each package that the two locks name, under `extensions/`.
+  The users of an entry are the packages whose bindings name it, plus the
+  packages that the binding's `id` and `declaredBy` name. The family is the
+  users plus every package that reaches one of them through the packages its
+  manifest names (its `cinatra` block and its dependency maps). An entry is a
+  finding when one member of the family reaches all the others.
+
+Key `<name> :: <module>`. The section is a shrink-only list like the others:
+a new entry fails, a removed entry is stale until `--write-baseline` drops it,
+and the base guard refuses a list that grew against the base. The list landed
+with four entries (`drafts-output`, `followups-output`, `recipients-output`,
+`send-output`). Each names cinatra#5376, the issue that deletes them.
+An entry that two unrelated extensions name, or that no pinned extension names,
+is not a finding in this stage; the OK line counts both (zero of each today).
+The manifests are read only when core holds a translator table, so the
+removal of the last table needs no extension tree. A missing manifest is a
+scanner error (exit 2). The test is
+`__tests__/host-display-floor-a2ui-translators.test.mjs` (root suite).
+
+Stated limits:
+
+- A new entry that no pinned extension names yet passes. It becomes a finding
+  in the change that pins an extension that names it, and that change fails.
+- A family is seen only through what the manifests name. Two packages of one
+  family that never name each other count as unrelated.
+- A table whose declared type does not name `MidRunTranslator` is not read.
+- A branch for one step inside a translator that stays generic (for example a
+  fixed heading in the setup form) is not read.
+
+Next stage: a renderer-id special case in `a2ui-adapter.ts` (today the setup
+form's `xRenderer !==` comparison) read by the id-case reading of the gate
+submit; a new presentation hint type for one step; vendor forms in
+application pages and direct imports of one card component (cinatra#5361).
+
 ## The one double reading
 
 The `topLevel` measure of `packages/agents/src/campaign-recipients-review-renderer.tsx`
