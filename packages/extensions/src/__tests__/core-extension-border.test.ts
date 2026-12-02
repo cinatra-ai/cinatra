@@ -2961,3 +2961,146 @@ describe("core/extension border — pack-slug-in-core-config-json", () => {
     }, 60_000);
   });
 });
+
+// cinatra#5357, stage 1: core names that carry a vendor extension's short name.
+describe("core/extension border — vendor-short-name-in-core-name", () => {
+  const RULE = "vendor-short-name-in-core-name";
+  type Vendor = { packages: string[]; host: string };
+  type VendorGate = {
+    deriveVendorShortNames?: (repoRoot: string) => Map<string, Vendor>;
+    scanRepository: (input: {
+      repoRoot: string;
+      baselinePath?: string;
+      ports?: boolean;
+      declaredTypeIds?: Map<string, string[]>;
+      vendorShortNames?: Map<string, Vendor> | null;
+    }) => { findings: Finding[]; violations: Finding[] };
+  };
+  const vgate = gate as unknown as VendorGate;
+  const e = (key: string, rule = RULE) => ({ rule, key, reason: "a standing name recorded in a fixture ledger" });
+
+  // Made-up extensions: one calls a host that carries its short name (a vendor), one calls a host
+  // that does not, one names only a placeholder host, and one everyday word names no host at all.
+  const EXTENSIONS: Record<string, string> = {
+    "extensions/example-org/zorblax-connector/src/client.ts":
+      "export const call = (p: string) => fetch(`https://api.zorblax.dev/x/${p}`);\n",
+    "extensions/example-org/plinth-connector/src/client.ts":
+      'export const call = () => fetch("https://api.other-host.io/x");\n// https://api.plinth.io is only a comment\n',
+    "extensions/example-org/quokka-connector/src/client.ts": 'export const base = "https://quokka.example.com";\n',
+    "extensions/example-org/quokka-connector/src/__tests__/client.test.ts": 'fetch("https://api.quokka.io");\n',
+    "extensions/example-org/lantern-artifact/src/index.ts": 'export const kind = "lantern";\n',
+  };
+  const PACKAGES = ["zorblax-connector", "plinth-connector", "quokka-connector", "lantern-artifact"].map((n) => `@example-org/${n}`);
+
+  // A fixture tree with the four extensions locked and materialized, a kind table (the gate fails
+  // closed without one) and the given core files.
+  const withTree = <T,>(files: Record<string, string>, read: (root: string) => T): T => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-vendor-names-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const lock = JSON.stringify({ packages: PACKAGES.map((packageName) => ({ packageName })) });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      put(
+        "tsconfig.json",
+        JSON.stringify({ compilerOptions: { strict: true, target: "ES2022", module: "ESNext", moduleResolution: "Bundler", jsx: "react-jsx" } }),
+      );
+      put(
+        "packages/agents/src/synthetic-kind-table.ts",
+        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+      );
+      for (const [f, text] of Object.entries({ ...EXTENSIONS, ...files })) put(f, text);
+      return read(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  // This rule's findings in a fixture tree, as `file:line detail`, sorted.
+  const vendorFindings = (files: Record<string, string>): string[] =>
+    withTree(files, (root) => {
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      const r = vgate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
+      return r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`).sort();
+    });
+
+  it("derives a vendor only from an extension whose own code calls a host that carries its short name", () => {
+    const derived = withTree({}, (root) => [...(vgate.deriveVendorShortNames?.(root) ?? new Map()).entries()]);
+    expect(derived).toEqual([["zorblax", { packages: ["@example-org/zorblax-connector"], host: "api.zorblax.dev" }]]);
+  });
+
+  it("reports a file, folder, route, table, job and SDK export that carry the vendor's short name, one finding per name", () => {
+    const got = vendorFindings({
+      "src/lib/zorblax-sync.ts": "export const a = 1;\n",
+      "src/lib/zorblax/index.ts": "export const b = 1;\n",
+      "src/app/api/zorblax/route.ts": "export const c = 1;\n",
+      "src/lib/store.ts":
+        'export const q = [\n  `CREATE TABLE IF NOT EXISTS "${s}"."zorblax_links" (id text)`,\n  `CREATE TABLE IF NOT EXISTS "${s}"."zorblax_links" (id text)`,\n];\nexport const t = pgTable("zorblax_rows", {});\n',
+      "src/lib/background-jobs-names.ts":
+        'export const BACKGROUND_JOB_NAMES = {\n  REGISTRY_POLL: "registry-poll",\n  ZORBLAX_REFRESH: "zorblax-refresh",\n} as const;\n',
+      "packages/sdk-fixture/package.json": JSON.stringify({ name: "@example-org/sdk-fixture", exports: { ".": "./src/index.ts" } }),
+      "packages/sdk-fixture/src/index.ts": 'export type HostZorblaxPort = { run(): void };\nexport { helper as ZorblaxHelper } from "./helper";\n',
+      "packages/sdk-fixture/src/helper.ts": "export const helper = 1;\nexport const ZorblaxInternal = 2;\n",
+    });
+    expect(got).toEqual([
+      "packages/sdk-fixture/src/helper.ts:1 sdk export ZorblaxHelper carries zorblax",
+      "packages/sdk-fixture/src/index.ts:1 sdk export HostZorblaxPort carries zorblax",
+      "src/app/api/zorblax:1 route zorblax carries zorblax",
+      "src/lib/background-jobs-names.ts:3 job zorblax-refresh carries zorblax",
+      "src/lib/store.ts:2 table zorblax_links carries zorblax",
+      "src/lib/store.ts:5 table zorblax_rows carries zorblax",
+      "src/lib/zorblax-sync.ts:1 file zorblax-sync carries zorblax",
+      "src/lib/zorblax:1 folder zorblax carries zorblax",
+    ]);
+  });
+
+  it("reads no everyday-word short name without a host, no host that does not carry the name, no placeholder and no partial word", () => {
+    const got = vendorFindings({
+      "src/lib/lantern-utils.ts": "export const a = 1;\n",
+      "src/lib/plinth-client.ts": "export const b = 1;\n",
+      "src/lib/quokka-store.ts": 'export const q = `CREATE TABLE IF NOT EXISTS "${s}"."lantern_drafts" (id text)`;\n',
+      "src/lib/zorblaxes.ts": "export const c = 1;\n",
+      "src/lib/zorblax-sync.test.ts": "export const d = 1;\n",
+      "src/lib/notes.ts": "// CREATE TABLE zorblax_old (id text)\nexport const e = 1;\n",
+    });
+    expect(got).toEqual([]);
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = "src/lib/zorblax-sync.ts::file zorblax-sync carries zorblax";
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then shrink-only", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const other = "src/lib/zorblax-other.ts::file zorblax-other carries zorblax";
+      expect(growth([...gate.KNOWN_RULES], [e(KEY)], [e(KEY), e(other)]).growth).toEqual([`new entry: ${RULE}::${other}`]);
+    });
+
+    it("the real tree: every finding of the rule is recorded with its removing issue, and nothing else is", () => {
+      const r = vgate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      expect(doc.rules).toContain(RULE);
+      const recorded = doc.entries.filter((x: { rule: string }) => x.rule === RULE);
+      expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
+      expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
+      expect((vgate.deriveVendorShortNames?.(REPO_ROOT) ?? new Map()).size).toBeGreaterThan(0);
+    }, 120_000);
+  });
+});

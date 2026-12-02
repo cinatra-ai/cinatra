@@ -18,7 +18,8 @@
     "port-shape",
     "single-package-declaration-reader",
     "skill-legacy-exception",
-    "unbounded-port-member"
+    "unbounded-port-member",
+    "vendor-short-name-in-core-name"
   ],
   "entries": [
     {
@@ -1144,6 +1145,386 @@
       "rule": "unbounded-port-member",
       "key": "packages/sdk-extensions/src/host-context.ts::settings.set",
       "reason": "The settings port stores a value of a caller-chosen generic type under a free key string. It stood in the SDK when this rule landed (cinatra#4872)."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/llm/src/tools/anthropic-custom-skills-client.ts::file anthropic-custom-skills-client carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/llm/src/tools/anthropic-skill-content-hash.ts::file anthropic-skill-content-hash carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/llm/src/tools/anthropic-skill-gc-engine.ts::file anthropic-skill-gc-engine carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/llm/src/tools/anthropic-skill-sync-engine.ts::file anthropic-skill-sync-engine carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/llm/src/tools/anthropic-skill-sync-map-table.ts::file anthropic-skill-sync-map-table carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/llm/src/tools/anthropic-skill-sync-map.ts::file anthropic-skill-sync-map carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/llm/src/tools/anthropic-skill-upload-gate.ts::file anthropic-skill-upload-gate carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::sdk export HostAnthropicConnectionService carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a provider key store, notice, route or host service of one vendor. cinatra#5114 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::sdk export HostGitHubConnectionService carries github",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::sdk export HostLinkedInConnectionService carries linkedin",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::sdk export HostOpenAIConnectionService carries openai",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a provider key store, notice, route or host service of one vendor. cinatra#5114 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::sdk export LinkedInAccountRowShape carries linkedin",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::sdk export NANGO_CONNECTION_MATERIALIZER_CAPABILITY carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::sdk export NANGO_CONNECTION_SAVED_CAPABILITY carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::sdk export NangoConnectionMaterializer carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::sdk export NangoConnectionMaterializerInput carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::sdk export NangoConnectionSavedHook carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/host-context.ts::sdk export AbiScopedNangoPort carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/host-context.ts::sdk export HostApolloUsageEvent carries apollo",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a usage cost event of one vendor. cinatra#5066 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/host-context.ts::sdk export HostNangoPort carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/host-context.ts::sdk export NANGO_ABI_2_2_ADDED_METHODS carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/host-context.ts::sdk export NangoAbi220AddedMethod carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::file nango-system-contract carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::sdk export NANGO_SYSTEM_CAPABILITY carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::sdk export NangoConfigStore carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::sdk export NangoConnectionDetails carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::sdk export NangoConnectionIdKey carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::sdk export NangoConnectionScopeOptions carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::sdk export NangoConnectorDefinition carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::sdk export NangoConnectorKey carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::sdk export NangoFrontendConfig carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::sdk export NangoOAuth2IntegrationCredentials carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::sdk export NangoRouteResult carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::sdk export NangoSettings carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::sdk export NangoSystemSurface carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-extensions/src/nango-system-contract.ts::sdk export SavedNangoConnection carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-ui/src/nango-managed-api-card.tsx::file nango-managed-api-card carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#5067 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-ui/src/nango-managed-api-card.tsx::sdk export NangoManagedApiCard carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::file nango-user-connect-button carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#5067 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::sdk export NangoFrontendConfig carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::sdk export NangoUserConnectButton carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::sdk export NangoUserConnectCard carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: an SDK member named after one vendor. cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/sdk-ui/src/nango.ts::file nango carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#5067 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "packages/skills/src/github.ts::file github carries github",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skills source of one vendor. cinatra#5069 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/app/api/nango::route nango carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#5067 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/app/api/openai::route openai carries openai",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a provider key store, notice, route or host service of one vendor. cinatra#5114 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/app/configuration/apps/apollo::route apollo carries apollo",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a core page or component named after one vendor connector. cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/app/configuration/apps/openai-skills::route openai-skills carries openai",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a core page or component named after one vendor connector. cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/app/configuration/apps/openai::route openai carries openai",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a core page or component named after one vendor connector. cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/app/configuration/llm/anthropic-diagnostics-card.tsx::file anthropic-diagnostics-card carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a core page or component named after one vendor connector. cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/app/configuration/llm/anthropic-diagnostics-contract.ts::file anthropic-diagnostics-contract carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a core page or component named after one vendor connector. cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/app/configuration/skills/save-skills-github-pat-form.tsx::file save-skills-github-pat-form carries github",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skills source of one vendor. cinatra#5069 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/app/setup/model/anthropic-provider-step.tsx::file anthropic-provider-step carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a core page or component named after one vendor connector. cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/app/setup/model/openai-provider-step.tsx::file openai-provider-step carries openai",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a core page or component named after one vendor connector. cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/components/tailscale-logo.tsx::file tailscale-logo carries tailscale",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a core page or component named after one vendor connector. cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/lib/anthropic-setup-consent-store.ts::file anthropic-setup-consent-store carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/lib/anthropic-skill-config-service.ts::file anthropic-skill-config-service carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/lib/anthropic-skill-gc-service.ts::file anthropic-skill-gc-service carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/lib/anthropic-skill-lease-dao.ts::file anthropic-skill-lease-dao carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/lib/anthropic-skill-probe-service.ts::file anthropic-skill-probe-service carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/lib/anthropic-skill-reconcile-service.ts::file anthropic-skill-reconcile-service carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/lib/anthropic-skill-sync-dao.ts::file anthropic-skill-sync-dao carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/lib/anthropic-skill-sync-service.ts::file anthropic-skill-sync-service carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/lib/anthropic-skill-sync-store.ts::file anthropic-skill-sync-store carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/lib/anthropic-skill-upload-governance.ts::file anthropic-skill-upload-governance carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/lib/background-jobs-names.ts::job anthropic-skill-upload-reconcile carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/lib/background-jobs-names.ts::job anthropic-skill-upload-reconcile-sweep carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/lib/background-jobs-names.ts::job blog-post-linkedin-draft-publish carries linkedin",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a job of core's blog publishing named after one vendor. cinatra#4863 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/lib/drizzle-store.ts::table anthropic_skill_lease carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/lib/drizzle-store.ts::table anthropic_skill_sync carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/lib/drizzle-store.ts::table nango_connection carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#5067 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/lib/nango-system.ts::file nango-system carries nango",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#5067 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/lib/openai-connection-store.ts::file openai-connection-store carries openai",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a provider key store, notice, route or host service of one vendor. cinatra#5114 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/lib/openai-partial-save-notice.ts::file openai-partial-save-notice carries openai",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a provider key store, notice, route or host service of one vendor. cinatra#5114 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/lib/register-anthropic-skill-reconcile-runtime.ts::file register-anthropic-skill-reconcile-runtime carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/lib/skill-lifecycle-schema.ts::table anthropic_skill_reconcile_outbox carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
     }
   ]
 }

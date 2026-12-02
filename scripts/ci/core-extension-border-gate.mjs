@@ -87,6 +87,12 @@
 // positions), and JSON in the other root directories that hold tracked `.json` files today: scripts/
 // (145), migrations/ (86), tests/ (41), public/ (15), .github/ (7), docker/ (7).
 //
+// VENDOR NAMES (cinatra#5357, stage 1, rule `vendor-short-name-in-core-name`): a file or folder
+// name, route segment, table name, job name or SDK export that core defines and that carries the
+// short name of a pinned extension whose own code calls an outside host carrying that short name.
+// The vendor set is derived from the extensions, never listed in core; what is read, the stated
+// limits and the next stage are in the contract doc's section of the same name.
+//
 // RETIRED WORD RULES (cinatra#5060): the five `registry-word-in-core*` rules matched host job
 // names, capability ids, capability id arguments and capability constants against a list of border
 // words. An extension may have any name, so a list of words cannot be the border; the rules and their
@@ -133,6 +139,8 @@ import ts from "typescript";
 import { compareFloorWithBase, readFileAtBase, reportFloorGuard } from "../audit/lib/floor-base-guard.mjs";
 import { readArtifactClaimIds } from "../audit/extension-produces-deps-gate.mjs";
 import { CLAIMED_OBJECT_TYPE_ID_RE } from "../extensions/artifact-objecttypes-claims.mjs";
+// cinatra#5357: the URL shape reading of the outside-system check, for the hosts an extension names.
+import { outsideHostOf } from "../audit/core-outside-system-gate.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = join(__dirname, "..", "..");
@@ -1796,6 +1804,238 @@ export function loadDeclaredTypeIds(repoRoot) {
   return ids;
 }
 
+// ---------------------------------------------------------------------------------------------
+// `vendor-short-name-in-core-name` (cinatra#5357, stage 1): core DEFINES no name after one outside
+// vendor's extension. See the section "Core names that carry a vendor extension's short name" of
+// docs/internals/contracts/core-extension-border.md.
+// ---------------------------------------------------------------------------------------------
+export const VENDOR_NAME_RULE = "vendor-short-name-in-core-name";
+
+/** The domain names RFC 2606 and RFC 6761 reserve for examples, tests and local use. A host under
+ *  one of them names no vendor (placeholders such as `plane.example.com`). */
+const RESERVED_TOP_LEVEL = new Set(["example", "test", "invalid", "localhost", "local"]);
+const RESERVED_REGISTRABLE = new Set(["example.com", "example.net", "example.org"]);
+/** Folders of an extension that hold no product code of it, besides SKIP_DIRS. */
+const EXTENSION_NON_PRODUCT_DIRS = new Set(["test", "fixtures", "mocks", "e2e"]);
+
+/** The word parts of a name: split on `-`, `_`, `/`, `.`, `:`, spaces, brackets and camelCase
+ *  boundaries, lower-cased (`HostNangoPort` -> host, nango, port). */
+export function nameWordParts(name) {
+  return String(name)
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .split(/[-_/.:\s[\]()@]+/)
+    .filter(Boolean)
+    .map((p) => p.toLowerCase());
+}
+
+/** True when a run of whole word parts of `parts`, joined, equals the short name without its
+ *  hyphens: `github` is carried by `GitHub` (git + hub) and by `skills-github-pat`, not by `githubs`. */
+export function carriesShortName(parts, shortName) {
+  const want = String(shortName).replace(/-/g, "");
+  for (let i = 0; i < parts.length; i += 1) {
+    let run = "";
+    for (let j = i; j < parts.length && run.length < want.length; j += 1) {
+      run += parts[j];
+      if (run === want) return true;
+    }
+  }
+  return false;
+}
+
+/** The registrable name of a host, read as its last two labels (`api.nango.dev` -> `nango.dev`), or
+ *  null for an IPv4 address or a name RFC 2606 / RFC 6761 reserves. */
+export function registrableNameOf(host) {
+  const labels = String(host).toLowerCase().split(".").filter(Boolean);
+  if (labels.length < 2 || labels.every((l) => /^\d+$/.test(l))) return null;
+  const registrable = labels.slice(-2).join(".");
+  if (RESERVED_TOP_LEVEL.has(labels[labels.length - 1]) || RESERVED_REGISTRABLE.has(registrable)) return null;
+  return registrable;
+}
+
+/** The outside hosts an extension's code names: every string literal, template without a
+ *  substitution and template head of its code files, read with the URL shape of the outside-system
+ *  check (`outsideHostOf`: an absolute http(s) URL whose host has a dot and is neither loopback nor a
+ *  private IPv4 address). Comments are not read. Returns Map<host, first file>. */
+export function extensionOutsideHosts(packageDir) {
+  const hosts = new Map();
+  const files = [];
+  const walk = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (SKIP_DIRS.has(e.name) || EXTENSION_NON_PRODUCT_DIRS.has(e.name)) continue;
+      const full = join(dir, e.name);
+      if (e.isDirectory()) walk(full);
+      else if (e.isFile() && isProductFile(e.name)) files.push(full);
+    }
+  };
+  if (existsSync(packageDir)) walk(packageDir);
+  for (const abs of files.sort()) {
+    const sf = ts.createSourceFile(abs, readFileSync(abs, "utf8"), ts.ScriptTarget.Latest, false);
+    const visit = (n) => {
+      let host = null;
+      if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) host = outsideHostOf(n.text, true);
+      else if (ts.isTemplateHead(n)) host = outsideHostOf(n.text, false);
+      if (host && !hosts.has(host)) hosts.set(host, relative(packageDir, abs).split(sep).join("/"));
+      ts.forEachChild(n, visit);
+    };
+    visit(sf);
+  }
+  return hosts;
+}
+
+/** The vendor short names (cinatra#5357): a locked package counts as naming an outside vendor when
+ *  its own code names an outside host whose registrable name, without its top-level label, carries
+ *  the package's short name (its leaf without the kind suffix) as whole word parts. Derived from the
+ *  two locks and the materialized extension tree; nothing is listed in core. Returns
+ *  Map<short name, { packages, host }>. A locked package without a directory is skipped here: the
+ *  declared type id reading of the same run already fails closed on a missing extension tree. */
+export function deriveVendorShortNames(repoRoot) {
+  const vendors = new Map();
+  for (const lock of ["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"]) {
+    const p = join(repoRoot, lock);
+    if (!existsSync(p)) continue;
+    for (const row of JSON.parse(readFileSync(p, "utf8")).packages ?? []) {
+      const name = String(row?.packageName ?? "");
+      const leaf = name.replace(/^@[^/]+\//, "");
+      if (!name || !KIND_SUFFIX_RE.test(leaf)) continue;
+      const shortName = leaf.replace(KIND_SUFFIX_RE, "");
+      for (const host of extensionOutsideHosts(join(repoRoot, "extensions", name.replace(/^@/, ""))).keys()) {
+        const registrable = registrableNameOf(host);
+        if (!registrable || !carriesShortName(nameWordParts(registrable.split(".")[0]), shortName)) continue;
+        const v = vendors.get(shortName) ?? { packages: [], host };
+        if (!v.packages.includes(name)) v.packages.push(name);
+        v.packages.sort();
+        vendors.set(shortName, v);
+        break;
+      }
+    }
+  }
+  return vendors;
+}
+
+/** The names core defines that the rule reads, as { kind, name, file, line }:
+ *  - file and folder names under src/ and packages/<name>/src (walkProductFiles' skips; a file's
+ *    name without its last extension); a folder under src/app is a route segment (kind `route`);
+ *  - table names of `CREATE TABLE [IF NOT EXISTS] [<schema>.]<name> (` and `pgTable("<name>"` in
+ *    core's product files (comment-masked text), one per table name, at its first place;
+ *  - the job names: the string values of `BACKGROUND_JOB_NAMES` in src/lib/background-jobs-names.ts;
+ *  - SDK exports: the exported names of every entry point in the `exports` map of each
+ *    packages/sdk-<name>/package.json, read with the type checker, at their declaration. */
+export function coreDefinedNames(repoRoot) {
+  const out = [];
+  const rel = (abs) => relative(repoRoot, abs).split(sep).join("/");
+  const walkNames = (dir) => {
+    if (!existsSync(dir)) return;
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (SKIP_DIRS.has(e.name)) continue;
+      const full = join(dir, e.name);
+      const r = rel(full);
+      if (e.isDirectory()) {
+        if (GENERATED_PATHS.has(r) || FIXTURE_PATHS.has(r)) continue;
+        out.push({ kind: r.startsWith("src/app/") ? "route" : "folder", name: e.name, file: r, line: 1 });
+        walkNames(full);
+      } else if (e.isFile() && isProductFile(e.name)) {
+        out.push({ kind: "file", name: e.name.replace(/\.[^.]+$/, ""), file: r, line: 1 });
+      }
+    }
+  };
+  walkNames(join(repoRoot, "src"));
+  const pkgRoot = join(repoRoot, "packages");
+  const pkgDirs = existsSync(pkgRoot) ? readdirSync(pkgRoot, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort() : [];
+  for (const d of pkgDirs) walkNames(join(pkgRoot, d, "src"));
+
+  const tables = new Map();
+  for (const root of PRODUCT_ROOTS) {
+    for (const abs of walkProductFiles(join(repoRoot, root), [], repoRoot).sort()) {
+      const text = readFileSync(abs, "utf8");
+      if (!text.includes("CREATE TABLE") && !text.includes("pgTable(")) continue;
+      const masked = maskComments(text);
+      const res = [/CREATE TABLE(?: IF NOT EXISTS)?\s(?:[^\n]*?\.\s*)?"?([a-z_][a-z0-9_]*)"?\s*\(/g, /\bpgTable\(\s*["'`]([a-z0-9_]+)["'`]/g];
+      for (const re of res) {
+        for (const m of masked.matchAll(re)) {
+          if (!tables.has(m[1])) tables.set(m[1], { kind: "table", name: m[1], file: rel(abs), line: lineOf(masked, m.index) });
+        }
+      }
+    }
+  }
+  out.push(...[...tables.values()].sort((a, b) => a.name.localeCompare(b.name)));
+
+  const jobsFile = "src/lib/background-jobs-names.ts";
+  if (existsSync(join(repoRoot, jobsFile))) {
+    const sf = ts.createSourceFile(jobsFile, readFileSync(join(repoRoot, jobsFile), "utf8"), ts.ScriptTarget.Latest, true);
+    let registry = null;
+    walk(sf, (n) => {
+      if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === "BACKGROUND_JOB_NAMES") registry = unwrap(n.initializer);
+    });
+    if (!registry || !ts.isObjectLiteralExpression(registry)) {
+      throw new Error(`[core-extension-border] ${jobsFile} holds no object literal BACKGROUND_JOB_NAMES — the ${VENDOR_NAME_RULE} rule fails closed rather than reading no job name`);
+    }
+    for (const p of registry.properties) {
+      const v = ts.isPropertyAssignment(p) ? unwrap(p.initializer) : null;
+      if (v && (ts.isStringLiteral(v) || ts.isNoSubstitutionTemplateLiteral(v))) {
+        out.push({ kind: "job", name: v.text, file: jobsFile, line: sf.getLineAndCharacterOfPosition(v.getStart(sf)).line + 1 });
+      }
+    }
+  }
+
+  const entries = [];
+  for (const d of pkgDirs.filter((x) => x.startsWith("sdk-"))) {
+    const manifest = join(pkgRoot, d, "package.json");
+    if (!existsSync(manifest)) continue;
+    const leaves = (v) => (typeof v === "string" ? [v] : v && typeof v === "object" ? Object.values(v).flatMap(leaves) : []);
+    for (const target of leaves(JSON.parse(readFileSync(manifest, "utf8")).exports ?? {})) {
+      if (target.includes("*")) continue;
+      const abs = join(pkgRoot, d, target);
+      if (/\.(?:[mc]?tsx?|[mc]?jsx?)$/.test(abs) && existsSync(abs) && !entries.includes(abs)) entries.push(abs);
+    }
+  }
+  if (entries.length) {
+    const program = ts.createProgram({ rootNames: entries, options: { ...productCompilerOptions(repoRoot), allowJs: true } });
+    const checker = program.getTypeChecker();
+    const seen = new Set();
+    for (const abs of entries) {
+      const sf = program.getSourceFile(abs);
+      const moduleSymbol = sf && checker.getSymbolAtLocation(sf);
+      if (!moduleSymbol) continue;
+      for (const s of checker.getExportsOfModule(moduleSymbol)) {
+        let target = s;
+        while (target.flags & ts.SymbolFlags.Alias) target = checker.getAliasedSymbol(target);
+        const decl = target.declarations?.[0];
+        const declFile = decl?.getSourceFile().fileName;
+        if (!decl || !declFile || declFile.includes("/node_modules/")) continue;
+        const r = rel(declFile);
+        if (r.startsWith("..") || seen.has(`${r}::${s.name}`)) continue;
+        seen.add(`${r}::${s.name}`);
+        out.push({ kind: "sdk export", name: s.name, file: r, line: decl.getSourceFile().getLineAndCharacterOfPosition(decl.getStart()).line + 1 });
+      }
+    }
+  }
+  return out;
+}
+
+/** The findings of `vendor-short-name-in-core-name`: one per name core defines that carries a
+ *  vendor short name as whole word parts. `vendors` is deriveVendorShortNames' map. */
+export function vendorShortNameFindings({ names, vendors }) {
+  const out = [];
+  const shorts = [...vendors.keys()].sort();
+  for (const n of names) {
+    const parts = nameWordParts(n.name);
+    const carried = shorts.filter((s) => carriesShortName(parts, s));
+    if (!carried.length) continue;
+    const by = carried.map((s) => `${vendors.get(s).packages.join(", ")} names ${vendors.get(s).host}`).join("; ");
+    out.push(
+      finding(
+        VENDOR_NAME_RULE,
+        n.file,
+        n.line,
+        `${n.kind} ${n.name} carries ${carried.join(", ")}`,
+        `core defines a name after an outside vendor's extension (${by}); core never names an installed extension`,
+      ),
+    );
+  }
+  return out;
+}
+
 export const KNOWN_RULES = new Set([
   "pack-table-literal",
   "pack-type-id-in-core",
@@ -1814,6 +2054,8 @@ export const KNOWN_RULES = new Set([
   "pack-slug-in-core-root-json",
   "pack-slug-in-core-config-json",
   "single-package-declaration-reader",
+  // cinatra#5357, stage 1.
+  "vendor-short-name-in-core-name",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -2025,6 +2267,7 @@ export function scanRepository({
   baselinePath = DEFAULT_BASELINE,
   ports = true,
   declaredTypeIds = null,
+  vendorShortNames = null,
 } = {}) {
   const baseline = readBaseline(baselinePath);
   const { packs, workspacePackages, workspaceDirs } = loadPackUniverse(repoRoot, baseline.entries);
@@ -2102,6 +2345,11 @@ export function scanRepository({
     findings.push(...unboundedPortMemberFindings({ reading }), ...portShapeFindings({ reading }));
   }
   findings.push(...trackedExtensionFileFindings(repoRoot));
+  // cinatra#5357, stage 1: the names core defines that carry a vendor extension's short name.
+  // `vendorShortNames` is passed only for a fixture tree; the real run derives it from the locks.
+  findings.push(
+    ...vendorShortNameFindings({ names: coreDefinedNames(repoRoot), vendors: vendorShortNames ?? deriveVendorShortNames(repoRoot) }),
+  );
   findings.push(...packShapedDomainFindings({ repoRoot, entries: baseline.entries }));
 
   const present = new Set(findings.map(keyOf));

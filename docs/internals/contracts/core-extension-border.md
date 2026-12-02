@@ -303,6 +303,61 @@ Not read in this stage (next stages, tracked in the issue): a re-export
 and an array re-exported under a name that does not end with `PrimitiveMetadata`. A reader that hides the import on
 purpose behind one of these forms is not blocked by this stage.
 
+### `vendor-short-name-in-core-name` (cinatra#5357, stage 1)
+
+Core never names an installed extension. This rule finds the names core itself defines after an
+extension that talks to one outside vendor.
+
+What the check reads:
+
+- The vendor short names. A short name is a locked package's name without its scope and its kind
+  suffix (`-agent`, `-assistant`, `-connector`, `-artifact(s)`, `-skill`, `-workflow`). A package
+  counts as a vendor when its own code calls an outside host whose registrable name carries its
+  short name. The rule reads the code files of each package of the two locks in the materialized
+  `extensions/` tree. It skips tests, the `SKIP_DIRS` folders and the folders `test`, `fixtures`,
+  `mocks` and `e2e`. It parses every string literal, template without a substitution and template
+  head, but no comment, and takes the host with the URL shape reading of the outside-system check
+  (`outsideHostOf` in `scripts/audit/core-outside-system-gate.mjs`). The registrable name is the
+  host's last two labels, and its first label must carry the short name as whole word parts
+  (`api.nango.dev` carries `nango`). Hosts under the names that RFC 2606 and RFC 6761 reserve
+  (`example.com`, `.net`, `.org`, and the top-level names `example`, `test`, `invalid`,
+  `localhost`, `local`) and IPv4 addresses are dropped. Core lists no vendor. On main today the
+  reading derives eight short names.
+- The names core defines:
+  - file and folder names under `src/` and `packages/<name>/src` (a file's name without its last
+    extension), with the same skips as the scan above;
+  - route segments: the folders under `src/app`;
+  - table names: `CREATE TABLE [IF NOT EXISTS] [<schema>.]<name> (` and `pgTable("<name>"` in
+    core's product files, read from the text with comments removed, once per table name;
+  - job names: the string values of `BACKGROUND_JOB_NAMES` in `src/lib/background-jobs-names.ts`.
+    The rule fails closed if that file has no such object;
+  - SDK exports: the exported names of each entry point in the `exports` map of every
+    `packages/sdk-<name>/package.json`, read with the type checker, at their declaration.
+- A name is a finding when its word parts carry a vendor short name. Word parts are split on `-`,
+  `_`, `/`, `.`, `:`, spaces, brackets and camelCase, and a run of parts may join, so `GitHub`
+  carries `github`. Each name gives one finding, keyed `<file>::<kind> <name> carries <short name>`.
+
+On the day the rule landed it had 76 findings: 32 files, 5 routes, 4 tables, 3 jobs and 32 SDK
+exports. Each one stands in the ledger with the issue that removes it.
+
+Stated limits:
+
+- The rule finds only vendors whose extension code holds a fixed outside URL. A self-hosted system
+  that the admin gives a URL for (WordPress, Drupal, Plane, Twenty) has no such host, so names after
+  it are not read. A Google service whose host label is `googleapis` is not read either.
+- The registrable name is read as the last two labels, without the public suffix list, so a host
+  under a two-part suffix such as `co.uk` reads the suffix.
+- A `CREATE TABLE` whose name is not followed by `(` on the same line is not read. Neither is a
+  table created through a variable name.
+- Job names are read only from `src/lib/background-jobs-names.ts`. SDK exports are read only from
+  the `exports` maps of the `sdk-` packages, without wildcard entries. Package folder names and
+  package names are not read.
+- A name that carries the short name only as part of a longer word (`githubs`) is not a finding.
+
+Next stage: a field in the extension manifest that names the outside system would make the
+self-hosted systems readable too. The same derived vendor set can also serve the single-short-name
+reading of cinatra#5356.
+
 ### Retired word rules (cinatra#5060)
 
 The five `registry-word-in-core*` rules (host job names, host capability ids, capability id
