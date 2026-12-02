@@ -520,7 +520,7 @@ describe("T-A7 class 4 — every content prop the SDK renders, run-time loaders,
   });
 });
 
-describe("T-A8 class 4 — the content and component principles (cinatra#3968, review round 2)", () => {
+describe("T-A8 class 4 — the content and component principles (cinatra#3968)", () => {
   const COLUMNS = "@cinatra-ai/sdk-ui/connector-setup-columns";
   const head = `import { ConnectorSetupColumns } from "${COLUMNS}";`;
   const form = `import { ExampleSchemaForm } from "@/components/example-schema-form";`;
