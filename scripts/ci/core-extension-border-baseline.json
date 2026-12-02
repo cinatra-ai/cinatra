@@ -1468,6 +1468,16 @@
     },
     {
       "rule": "vendor-short-name-in-core-name",
+      "key": "src/lib/anthropic-skill-sync-store.ts::table anthropic_skill_lease carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
+      "key": "src/lib/anthropic-skill-sync-store.ts::table anthropic_skill_sync carries anthropic",
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-name",
       "key": "src/lib/anthropic-skill-upload-governance.ts::file anthropic-skill-upload-governance carries anthropic",
       "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
     },
@@ -1485,16 +1495,6 @@
       "rule": "vendor-short-name-in-core-name",
       "key": "src/lib/background-jobs-names.ts::job blog-post-linkedin-draft-publish carries linkedin",
       "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a job of core's blog publishing named after one vendor. cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-name",
-      "key": "src/lib/drizzle-store.ts::table anthropic_skill_lease carries anthropic",
-      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-name",
-      "key": "src/lib/drizzle-store.ts::table anthropic_skill_sync carries anthropic",
-      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-name",

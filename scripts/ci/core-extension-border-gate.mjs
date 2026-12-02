@@ -1818,12 +1818,16 @@ const RESERVED_REGISTRABLE = new Set(["example.com", "example.net", "example.org
 /** Folders of an extension that hold no product code of it, besides SKIP_DIRS. */
 const EXTENSION_NON_PRODUCT_DIRS = new Set(["test", "fixtures", "mocks", "e2e"]);
 
-/** The word parts of a name: split on `-`, `_`, `/`, `.`, `:`, spaces, brackets and camelCase
- *  boundaries, lower-cased (`HostNangoPort` -> host, nango, port). */
+/** The word parts of a name, the ONE splitter for every kind of name the rule reads: split on `-`,
+ *  `_`, `/`, `.`, `:`, spaces, brackets, camelCase and PascalCase borders and the borders between
+ *  letters and digits, lower-cased (`HostNangoPort` -> host, nango, port; `nango2Sync` -> nango, 2,
+ *  sync). */
 export function nameWordParts(name) {
   return String(name)
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/([A-Za-z])([0-9])/g, "$1 $2")
+    .replace(/([0-9])([A-Za-z])/g, "$1 $2")
     .split(/[-_/.:\s[\]()@]+/)
     .filter(Boolean)
     .map((p) => p.toLowerCase());
@@ -1913,14 +1917,145 @@ export function deriveVendorShortNames(repoRoot) {
   return vendors;
 }
 
+/** A finding-free failure of the vendor-name reading: core's own code holds a form the rule
+ *  cannot read, so it fails closed and names the place instead of skipping it. */
+function vendorReadFailure(file, line, what) {
+  return new Error(`[core-extension-border] ${file}:${line}: ${what} — the ${VENDOR_NAME_RULE} rule fails closed rather than skip a name it cannot read`);
+}
+
+/** The table names one product file defines, as { name, line }. Read with the TypeScript parser,
+ *  so comments are never read:
+ *  - a call of `pgTable` or of `<schema>.table`, where `pgTable` and `pgSchema` are named imports
+ *    from `drizzle-orm/pg-core` under any local name and `<schema>` is a `pgSchema(...)` call or a
+ *    const that holds one; the first argument must be a string literal or a template without a
+ *    substitution, else the rule fails;
+ *  - SQL text in any string or template: `CREATE TABLE [IF NOT EXISTS] [<schema>.]<name>`, keywords
+ *    in any case, the name quoted ("Any Name") or bare (letters, digits, `_`, `$`) as written. A
+ *    template substitution is read through a const of this file that holds a string or such a
+ *    template, and through a call with one argument (a quoting helper); a name that is still not
+ *    known is computed at run time and is not read. */
+export function tablesInFile(file, text) {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindOf(file));
+  const lineAt = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  const tableFns = new Set();
+  const schemaFns = new Set();
+  for (const st of sf.statements) {
+    if (!ts.isImportDeclaration(st) || !ts.isStringLiteral(st.moduleSpecifier) || st.moduleSpecifier.text !== "drizzle-orm/pg-core") continue;
+    const nb = st.importClause?.namedBindings;
+    if (!nb || !ts.isNamedImports(nb)) continue;
+    for (const el of nb.elements) {
+      const imported = (el.propertyName ?? el.name).text;
+      if (imported === "pgTable") tableFns.add(el.name.text);
+      if (imported === "pgSchema") schemaFns.add(el.name.text);
+    }
+  }
+  const isSchemaCall = (n) => {
+    const u = unwrap(n);
+    return !!u && ts.isCallExpression(u) && ts.isIdentifier(u.expression) && schemaFns.has(u.expression.text);
+  };
+  const schemaVars = new Set();
+  walk(sf, (n) => {
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && isSchemaCall(n.initializer)) schemaVars.add(n.name.text);
+  });
+  // A template's text with each substitution read through where it is statically known: a const
+  // of this file that holds a string literal or such a template, or a call with one argument (a
+  // quoting helper such as `quoteIdent(NAME)`) read as that argument. Anything else stays the
+  // placeholder U+0000.
+  const consts = new Map();
+  walk(sf, (n) => {
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && ts.isVariableDeclarationList(n.parent) && n.parent.flags & ts.NodeFlags.Const) {
+      consts.set(n.name.text, unwrap(n.initializer));
+    }
+  });
+  const exprText = (e, depth) => {
+    const u = unwrap(e);
+    if (!u || depth > 4) return "\u0000";
+    if (ts.isStringLiteral(u) || ts.isNoSubstitutionTemplateLiteral(u)) return u.text;
+    if (ts.isTemplateExpression(u)) return templateText(u, depth + 1);
+    if (ts.isIdentifier(u) && consts.has(u.text)) return exprText(consts.get(u.text), depth + 1);
+    if (ts.isCallExpression(u) && u.arguments.length === 1) return exprText(u.arguments[0], depth + 1);
+    return "\u0000";
+  };
+  function templateText(t, depth = 0) {
+    return t.head.text + t.templateSpans.map((sp) => exprText(sp.expression, depth) + sp.literal.text).join("");
+  }
+  const out = [];
+  const SQL_RE = /\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?:"[^"]*"|[A-Za-z_][A-Za-z0-9_$]*|\u0000)\s*\.\s*)?("([^"\u0000]+)"|([A-Za-z_][A-Za-z0-9_$]*)|\u0000)/gi;
+  walk(sf, (n) => {
+    if (ts.isCallExpression(n)) {
+      const c = n.expression;
+      const isTableCall =
+        (ts.isIdentifier(c) && tableFns.has(c.text)) ||
+        (ts.isPropertyAccessExpression(c) && c.name.text === "table" && ((ts.isIdentifier(c.expression) && schemaVars.has(c.expression.text)) || isSchemaCall(c.expression)));
+      if (isTableCall) {
+        const a = n.arguments[0] && unwrap(n.arguments[0]);
+        if (!a || !(ts.isStringLiteral(a) || ts.isNoSubstitutionTemplateLiteral(a))) throw vendorReadFailure(file, lineAt(n), "a table definition whose name is not a string literal");
+        out.push({ name: a.text, line: lineAt(n) });
+      }
+    }
+    let sql = null;
+    if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) sql = n.text;
+    else if (ts.isTemplateExpression(n)) sql = templateText(n);
+    if (sql && /CREATE\s+TABLE/i.test(sql)) {
+      for (const m of sql.matchAll(SQL_RE)) {
+        // A name that stays a placeholder is computed at run time (on main today only the extension
+        // migration host, which creates the tables an extension declares): not a name core defines.
+        const name = m[2] ?? m[3];
+        if (name) out.push({ name, line: lineAt(n) });
+      }
+    }
+  });
+  return out;
+}
+
+/** The job names of the registry object `BACKGROUND_JOB_NAMES`, as { name, line }. Every member
+ *  must be statically readable: a property with a plain or quoted key and a string literal value, or
+ *  a spread of an inline object literal (read through, at any depth). Any other member (a spread of
+ *  a name or a call, a computed key, a shorthand property, a method, a value that is not a string
+ *  literal) makes the rule fail with the member's line. */
+export function jobNamesInRegistry(file, text) {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindOf(file));
+  const lineAt = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  let registry = null;
+  walk(sf, (n) => {
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === "BACKGROUND_JOB_NAMES") registry = unwrap(n.initializer);
+  });
+  if (!registry || !ts.isObjectLiteralExpression(registry)) {
+    throw vendorReadFailure(file, 1, "no object literal BACKGROUND_JOB_NAMES");
+  }
+  const out = [];
+  const read = (obj) => {
+    for (const p of obj.properties) {
+      if (ts.isSpreadAssignment(p)) {
+        const inner = unwrap(p.expression);
+        if (inner && ts.isObjectLiteralExpression(inner)) read(inner);
+        else throw vendorReadFailure(file, lineAt(p), `a job registry member that is not readable (a spread of ${compact(p.expression.getText(sf))})`);
+        continue;
+      }
+      const keyOk = ts.isPropertyAssignment(p) && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name) || ts.isNumericLiteral(p.name));
+      const v = keyOk ? unwrap(p.initializer) : null;
+      if (!v || !(ts.isStringLiteral(v) || ts.isNoSubstitutionTemplateLiteral(v))) {
+        throw vendorReadFailure(file, lineAt(p), `a job registry member that is not readable (${compact(p.getText(sf))})`);
+      }
+      out.push({ name: v.text, line: lineAt(v) });
+    }
+  };
+  read(registry);
+  return out;
+}
+
 /** The names core defines that the rule reads, as { kind, name, file, line }:
- *  - file and folder names under src/ and packages/<name>/src (walkProductFiles' skips; a file's
- *    name without its last extension); a folder under src/app is a route segment (kind `route`);
- *  - table names of `CREATE TABLE [IF NOT EXISTS] [<schema>.]<name> (` and `pgTable("<name>"` in
- *    core's product files (comment-masked text), one per table name, at its first place;
- *  - the job names: the string values of `BACKGROUND_JOB_NAMES` in src/lib/background-jobs-names.ts;
- *  - SDK exports: the exported names of every entry point in the `exports` map of each
- *    packages/sdk-<name>/package.json, read with the type checker, at their declaration. */
+ *  - every file and folder under src/ and packages/<name>/src, whatever its extension (a file's
+ *    name without its last extension). Left out: the SKIP_DIRS folders, GENERATED_PATHS,
+ *    FIXTURE_PATHS and the file names of isTestOrToolingName (tests, specs, fixtures, stories, the
+ *    test runner's configs). A folder under src/app is a route segment (kind `route`);
+ *  - table names (tablesInFile) in core's product source files, one per table name, at its first
+ *    place;
+ *  - the job names of src/lib/background-jobs-names.ts (jobNamesInRegistry);
+ *  - SDK exports: the exported names of every code entry point in the `exports` map of each
+ *    packages/sdk-<name>/package.json, read with the type checker, at their declaration. An entry
+ *    point that points to a missing file, or an exported name without a declaration, makes the rule
+ *    fail. */
 export function coreDefinedNames(repoRoot) {
   const out = [];
   const rel = (abs) => relative(repoRoot, abs).split(sep).join("/");
@@ -1934,7 +2069,7 @@ export function coreDefinedNames(repoRoot) {
         if (GENERATED_PATHS.has(r) || FIXTURE_PATHS.has(r)) continue;
         out.push({ kind: r.startsWith("src/app/") ? "route" : "folder", name: e.name, file: r, line: 1 });
         walkNames(full);
-      } else if (e.isFile() && isProductFile(e.name)) {
+      } else if (e.isFile() && !isTestOrToolingName(e.name)) {
         out.push({ kind: "file", name: e.name.replace(/\.[^.]+$/, ""), file: r, line: 1 });
       }
     }
@@ -1948,13 +2083,9 @@ export function coreDefinedNames(repoRoot) {
   for (const root of PRODUCT_ROOTS) {
     for (const abs of walkProductFiles(join(repoRoot, root), [], repoRoot).sort()) {
       const text = readFileSync(abs, "utf8");
-      if (!text.includes("CREATE TABLE") && !text.includes("pgTable(")) continue;
-      const masked = maskComments(text);
-      const res = [/CREATE TABLE(?: IF NOT EXISTS)?\s(?:[^\n]*?\.\s*)?"?([a-z_][a-z0-9_]*)"?\s*\(/g, /\bpgTable\(\s*["'`]([a-z0-9_]+)["'`]/g];
-      for (const re of res) {
-        for (const m of masked.matchAll(re)) {
-          if (!tables.has(m[1])) tables.set(m[1], { kind: "table", name: m[1], file: rel(abs), line: lineOf(masked, m.index) });
-        }
+      if (!/create\s+table|pgTable|pgSchema/i.test(text)) continue;
+      for (const t of tablesInFile(rel(abs), text)) {
+        if (!tables.has(t.name)) tables.set(t.name, { kind: "table", name: t.name, file: rel(abs), line: t.line });
       }
     }
   }
@@ -1962,19 +2093,8 @@ export function coreDefinedNames(repoRoot) {
 
   const jobsFile = "src/lib/background-jobs-names.ts";
   if (existsSync(join(repoRoot, jobsFile))) {
-    const sf = ts.createSourceFile(jobsFile, readFileSync(join(repoRoot, jobsFile), "utf8"), ts.ScriptTarget.Latest, true);
-    let registry = null;
-    walk(sf, (n) => {
-      if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === "BACKGROUND_JOB_NAMES") registry = unwrap(n.initializer);
-    });
-    if (!registry || !ts.isObjectLiteralExpression(registry)) {
-      throw new Error(`[core-extension-border] ${jobsFile} holds no object literal BACKGROUND_JOB_NAMES — the ${VENDOR_NAME_RULE} rule fails closed rather than reading no job name`);
-    }
-    for (const p of registry.properties) {
-      const v = ts.isPropertyAssignment(p) ? unwrap(p.initializer) : null;
-      if (v && (ts.isStringLiteral(v) || ts.isNoSubstitutionTemplateLiteral(v))) {
-        out.push({ kind: "job", name: v.text, file: jobsFile, line: sf.getLineAndCharacterOfPosition(v.getStart(sf)).line + 1 });
-      }
+    for (const j of jobNamesInRegistry(jobsFile, readFileSync(join(repoRoot, jobsFile), "utf8"))) {
+      out.push({ kind: "job", name: j.name, file: jobsFile, line: j.line });
     }
   }
 
@@ -1984,9 +2104,10 @@ export function coreDefinedNames(repoRoot) {
     if (!existsSync(manifest)) continue;
     const leaves = (v) => (typeof v === "string" ? [v] : v && typeof v === "object" ? Object.values(v).flatMap(leaves) : []);
     for (const target of leaves(JSON.parse(readFileSync(manifest, "utf8")).exports ?? {})) {
-      if (target.includes("*")) continue;
+      if (target.includes("*") || !/\.(?:[mc]?tsx?|[mc]?jsx?)$/.test(target)) continue;
       const abs = join(pkgRoot, d, target);
-      if (/\.(?:[mc]?tsx?|[mc]?jsx?)$/.test(abs) && existsSync(abs) && !entries.includes(abs)) entries.push(abs);
+      if (!existsSync(abs)) throw vendorReadFailure(`packages/${d}/package.json`, 1, `an exports entry point that does not exist (${target})`);
+      if (!entries.includes(abs)) entries.push(abs);
     }
   }
   if (entries.length) {
@@ -1996,15 +2117,14 @@ export function coreDefinedNames(repoRoot) {
     for (const abs of entries) {
       const sf = program.getSourceFile(abs);
       const moduleSymbol = sf && checker.getSymbolAtLocation(sf);
-      if (!moduleSymbol) continue;
+      if (!moduleSymbol) throw vendorReadFailure(rel(abs), 1, "an SDK entry point the type checker cannot read as a module");
       for (const s of checker.getExportsOfModule(moduleSymbol)) {
         let target = s;
         while (target.flags & ts.SymbolFlags.Alias) target = checker.getAliasedSymbol(target);
         const decl = target.declarations?.[0];
-        const declFile = decl?.getSourceFile().fileName;
-        if (!decl || !declFile || declFile.includes("/node_modules/")) continue;
-        const r = rel(declFile);
-        if (r.startsWith("..") || seen.has(`${r}::${s.name}`)) continue;
+        if (!decl) throw vendorReadFailure(rel(abs), 1, `an SDK export without a declaration (${s.name})`);
+        const r = rel(decl.getSourceFile().fileName);
+        if (r.startsWith("..") || r.includes("node_modules/") || seen.has(`${r}::${s.name}`)) continue;
         seen.add(`${r}::${s.name}`);
         out.push({ kind: "sdk export", name: s.name, file: r, line: decl.getSourceFile().getLineAndCharacterOfPosition(decl.getStart()).line + 1 });
       }

@@ -323,21 +323,43 @@ What the check reads:
   (`example.com`, `.net`, `.org`, and the top-level names `example`, `test`, `invalid`,
   `localhost`, `local`) and IPv4 addresses are dropped. Core lists no vendor. On main today the
   reading derives eight short names.
-- The names core defines:
-  - file and folder names under `src/` and `packages/<name>/src` (a file's name without its last
-    extension), with the same skips as the scan above;
-  - route segments: the folders under `src/app`;
-  - table names: `CREATE TABLE [IF NOT EXISTS] [<schema>.]<name> (` and `pgTable("<name>"` in
-    core's product files, read from the text with comments removed, once per table name;
-  - job names: the string values of `BACKGROUND_JOB_NAMES` in `src/lib/background-jobs-names.ts`.
-    The rule fails closed if that file has no such object;
-  - SDK exports: the exported names of each entry point in the `exports` map of every
-    `packages/sdk-<name>/package.json`, read with the type checker, at their declaration.
-- A name is a finding when its word parts carry a vendor short name. Word parts are split on `-`,
-  `_`, `/`, `.`, `:`, spaces, brackets and camelCase, and a run of parts may join, so `GitHub`
-  carries `github`. Each name gives one finding, keyed `<file>::<kind> <name> carries <short name>`.
+- The names core defines. The rule reads each of them or fails; it never skips one in silence,
+  except for the stated limits below.
+  - File and folder names: every file and folder under `src/` and `packages/<name>/src`, whatever
+    the file extension (`.ts`, `.css`, `.json`, `.svg` and any other). A file's name is read
+    without its last extension. Left out: the `SKIP_DIRS` folders (`__tests__`, `tests`,
+    `__fixtures__`, `__mocks__`, `__stubs__`, `__snapshots__`, `build`, `dist`, `coverage`,
+    `node_modules` and the like), the generated map folders, the design fixture folder, and file
+    names that mark a test, spec, fixture, story or test runner config (`*.test.*`, `*.spec.*`,
+    `*.fixture.*`, `*.stories.*`, `vitest.*`, `vite.config.*`).
+  - Route segments: the folders under `src/app`.
+  - Table names, read with the TypeScript parser in core's code files (comments are not read):
+    - a call of `pgTable` or of `<schema>.table`. Both `pgTable` and `pgSchema` count when they are
+      imported by name from `drizzle-orm/pg-core`, under any local name. `<schema>` is a
+      `pgSchema(...)` call or a const that holds one. The table name is the first argument as
+      written, in any case. If it is not a string literal or a template without a substitution,
+      the rule fails and names the place;
+    - SQL in any string or template: `CREATE TABLE [IF NOT EXISTS] [<schema>.]<name>`, keywords in
+      any case, the name quoted (`"Any Name"`) or bare, as written. A template substitution is
+      read through a const of the same file that holds a string (or such a template), and through
+      a call with one argument (a quoting helper such as `quoteIdent(NAME)`).
+    - Each table name gives one finding, at the first place by file path.
+  - Job names: every member of `BACKGROUND_JOB_NAMES` in `src/lib/background-jobs-names.ts`. A
+    member is read when it has a plain or quoted key and a string value. A spread of an inline
+    object literal is read through, at any depth. Any other member makes the rule fail and names
+    the member: a spread of a name or a call, a computed key, a shorthand property (`{ NAME }`), a
+    method, or a value that is not a string literal. The rule also fails if the file has no such
+    object. On main today every member is readable.
+  - SDK exports: the exported names of each code entry point in the `exports` map of every
+    `packages/sdk-<name>/package.json`, read with the type checker, at their declaration. An entry
+    point that points to a missing file, an entry point the checker cannot read as a module, and an
+    exported name without a declaration make the rule fail.
+- A name is a finding when its word parts carry a vendor short name. One splitter serves all kinds
+  of names. It splits on `-`, `_`, `/`, `.`, `:`, spaces and brackets, on camelCase and PascalCase
+  borders, and on borders between letters and digits. A run of parts may join, so `GitHub` carries
+  `github`. Each name gives one finding, keyed `<file>::<kind> <name> carries <short name>`.
 
-On the day the rule landed it had 76 findings: 32 files, 5 routes, 4 tables, 3 jobs and 32 SDK
+The rule had 76 findings when it was seeded: 32 files, 5 routes, 4 tables, 3 jobs and 32 SDK
 exports. Each one stands in the ledger with the issue that removes it.
 
 Stated limits:
@@ -347,16 +369,21 @@ Stated limits:
   it are not read. A Google service whose host label is `googleapis` is not read either.
 - The registrable name is read as the last two labels, without the public suffix list, so a host
   under a two-part suffix such as `co.uk` reads the suffix.
-- A `CREATE TABLE` whose name is not followed by `(` on the same line is not read. Neither is a
-  table created through a variable name.
-- Job names are read only from `src/lib/background-jobs-names.ts`. SDK exports are read only from
-  the `exports` maps of the `sdk-` packages, without wildcard entries. Package folder names and
-  package names are not read.
+- A `CREATE TABLE` whose name is still not known after the substitutions are read through is
+  computed at run time and is not read. On main today that is only the extension migration host,
+  which creates the tables an extension declares. A name held in a const of another file is not
+  read through. A table defined in another way than `pgTable`, `<schema>.table` or SQL text is not
+  read.
+- Job names are read only from `src/lib/background-jobs-names.ts`.
+- SDK exports are read only from the `exports` maps of the `sdk-` packages. Wildcard entries and
+  entries that are not code files are not read. A name re-exported from a package outside the
+  repository is not read.
+- Package folder names and package names are not read.
 - A name that carries the short name only as part of a longer word (`githubs`) is not a finding.
 
 Next stage: a field in the extension manifest that names the outside system would make the
-self-hosted systems readable too. The same derived vendor set can also serve the single-short-name
-reading of cinatra#5356.
+self-hosted systems readable too. The tables defined under `migrations/core/` are read next. The
+same derived vendor set can also serve the single-short-name reading of cinatra#5356.
 
 ### Retired word rules (cinatra#5060)
 

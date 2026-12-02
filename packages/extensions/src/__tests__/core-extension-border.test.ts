@@ -3039,7 +3039,7 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       "src/lib/zorblax/index.ts": "export const b = 1;\n",
       "src/app/api/zorblax/route.ts": "export const c = 1;\n",
       "src/lib/store.ts":
-        'export const q = [\n  `CREATE TABLE IF NOT EXISTS "${s}"."zorblax_links" (id text)`,\n  `CREATE TABLE IF NOT EXISTS "${s}"."zorblax_links" (id text)`,\n];\nexport const t = pgTable("zorblax_rows", {});\n',
+        'import { pgTable } from "drizzle-orm/pg-core";\nexport const q = [\n  `CREATE TABLE IF NOT EXISTS "${s}"."zorblax_links" (id text)`,\n  `CREATE TABLE IF NOT EXISTS "${s}"."zorblax_links" (id text)`,\n];\nexport const t = pgTable("zorblax_rows", {});\n',
       "src/lib/background-jobs-names.ts":
         'export const BACKGROUND_JOB_NAMES = {\n  REGISTRY_POLL: "registry-poll",\n  ZORBLAX_REFRESH: "zorblax-refresh",\n} as const;\n',
       "packages/sdk-fixture/package.json": JSON.stringify({ name: "@example-org/sdk-fixture", exports: { ".": "./src/index.ts" } }),
@@ -3051,8 +3051,8 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       "packages/sdk-fixture/src/index.ts:1 sdk export HostZorblaxPort carries zorblax",
       "src/app/api/zorblax:1 route zorblax carries zorblax",
       "src/lib/background-jobs-names.ts:3 job zorblax-refresh carries zorblax",
-      "src/lib/store.ts:2 table zorblax_links carries zorblax",
-      "src/lib/store.ts:5 table zorblax_rows carries zorblax",
+      "src/lib/store.ts:3 table zorblax_links carries zorblax",
+      "src/lib/store.ts:6 table zorblax_rows carries zorblax",
       "src/lib/zorblax-sync.ts:1 file zorblax-sync carries zorblax",
       "src/lib/zorblax:1 folder zorblax carries zorblax",
     ]);
@@ -3068,6 +3068,117 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       "src/lib/notes.ts": "// CREATE TABLE zorblax_old (id text)\nexport const e = 1;\n",
     });
     expect(got).toEqual([]);
+  });
+
+  // One word splitter for every kind: the same vendor word in each spelling is found in each kind.
+  // An SDK export is an identifier, so it takes only the identifier spellings.
+  const SPELLINGS: Record<string, string> = {
+    kebab: "zorblax-sync",
+    snake: "zorblax_sync",
+    camel: "zorblaxSync",
+    pascal: "ZorblaxSync",
+    constant: "ZORBLAX_SYNC",
+    dots: "zorblax.sync",
+    digits: "zorblax2sync",
+  };
+  const IDENTIFIER_SPELLINGS = ["snake", "camel", "pascal", "constant", "digits"];
+
+  it("finds the vendor word in every spelling for every kind of name", () => {
+    const spellings = Object.values(SPELLINGS);
+    const files: Record<string, string> = {
+      "src/lib/tables.ts":
+        'import { pgTable } from "drizzle-orm/pg-core";\n' + spellings.map((sp, i) => `export const t${i} = pgTable(${JSON.stringify(sp)}, {});\n`).join(""),
+      "src/lib/background-jobs-names.ts":
+        "export const BACKGROUND_JOB_NAMES = {\n" + spellings.map((sp, i) => `  J${i}: ${JSON.stringify(sp)},\n`).join("") + "} as const;\n",
+      "packages/sdk-fixture/package.json": JSON.stringify({ name: "@example-org/sdk-fixture", exports: { ".": "./src/index.ts" } }),
+      "packages/sdk-fixture/src/index.ts": IDENTIFIER_SPELLINGS.map((k) => `export const ${SPELLINGS[k]} = 1;\n`).join(""),
+    };
+    // Each spelling under its own parent folder: a file system that ignores case would merge
+    // `ZorblaxSync` with `zorblaxSync` in one folder.
+    for (const [form, sp] of Object.entries(SPELLINGS)) {
+      files[`src/lib/spell-${form}/${sp}.ts`] = "export const a = 1;\n";
+      files[`src/lib/dir-${form}/${sp}/x.ts`] = "export const b = 1;\n";
+      files[`src/app/route-${form}/${sp}/page.tsx`] = "export default function P() { return null; }\n";
+    }
+    const got = vendorFindings(files).map((l) => l.replace(/^\S+ /, ""));
+    const missing: string[] = [];
+    for (const [form, sp] of Object.entries(SPELLINGS)) {
+      for (const kind of ["file", "folder", "route", "table", "job", "sdk export"]) {
+        if (kind === "sdk export" && !IDENTIFIER_SPELLINGS.includes(form)) continue;
+        if (!got.includes(`${kind} ${sp} carries zorblax`)) missing.push(`${kind} ${form}`);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it("reads a camelCase or quoted table name, a schema table, an import alias, lower-case SQL and a name held in a const", () => {
+    const got = vendorFindings({
+      "src/lib/a-store.ts":
+        'import { pgTable as table, pgSchema } from "drizzle-orm/pg-core";\n' +
+        'const app = pgSchema("app");\n' +
+        'export const a = table("zorblaxConnection", {});\n' +
+        'export const b = app.table("zorblax_events", {});\n' +
+        'export const c = pgSchema("app").table(`zorblax_marks`, {});\n',
+      "src/lib/b-store.ts":
+        "const LINKS = \"zorblax_links\";\nconst quote = (s: string) => `\"${s}\"`;\n" +
+        "export const q = (s: string) => [\n" +
+        "  `create table if not exists ${s}.${quote(LINKS)} (id text)`,\n" +
+        '  `CREATE TABLE "Zorblax Archive" (id text)`,\n' +
+        "];\n",
+    });
+    expect(got).toEqual([
+      "src/lib/a-store.ts:3 table zorblaxConnection carries zorblax",
+      "src/lib/a-store.ts:4 table zorblax_events carries zorblax",
+      "src/lib/a-store.ts:5 table zorblax_marks carries zorblax",
+      "src/lib/b-store.ts:4 table zorblax_links carries zorblax",
+      "src/lib/b-store.ts:5 table Zorblax Archive carries zorblax",
+    ]);
+  });
+
+  it("fails on a table definition whose name is not a literal, and does not read a run-time CREATE TABLE name", () => {
+    const pg = 'import { pgTable } from "drizzle-orm/pg-core";\n';
+    expect(() => vendorFindings({ "src/lib/a.ts": `${pg}const n = pick();\nexport const t = pgTable(n, {});\n` })).toThrow(
+      /src\/lib\/a\.ts:3: a table definition whose name is not a string literal/,
+    );
+    expect(vendorFindings({ "src/lib/b.ts": "export const q = (n: string) => `CREATE TABLE IF NOT EXISTS ${n} (id text)`;\n" })).toEqual([]);
+  });
+
+  it("reads a file or folder name of any extension, and leaves out test and fixture names", () => {
+    const got = vendorFindings({
+      "packages/chat/src/zorblax-theme.css": ".a {}\n",
+      "src/lib/zorblax-defaults.json": "{}\n",
+      "src/components/zorblax-mark.svg": "<svg/>\n",
+      "src/lib/zorblax-copy.md": "x\n",
+      "src/lib/zorblax-a.test.ts": "x\n",
+      "src/lib/zorblax-b.fixture.json": "{}\n",
+      "src/lib/__fixtures__/zorblax-c.css": "x\n",
+    });
+    expect(got).toEqual([
+      "packages/chat/src/zorblax-theme.css:1 file zorblax-theme carries zorblax",
+      "src/components/zorblax-mark.svg:1 file zorblax-mark carries zorblax",
+      "src/lib/zorblax-copy.md:1 file zorblax-copy carries zorblax",
+      "src/lib/zorblax-defaults.json:1 file zorblax-defaults carries zorblax",
+    ]);
+  });
+
+  it("reads a job name through a spread of an inline object literal", () => {
+    const got = vendorFindings({
+      "src/lib/background-jobs-names.ts":
+        'export const BACKGROUND_JOB_NAMES = {\n  REGISTRY_POLL: "registry-poll",\n  ...{ ZORBLAX_REFRESH: "zorblax-refresh", ...{ "ZORBLAX_SWEEP": `zorblax-sweep` } },\n} as const;\n',
+    });
+    expect(got).toEqual([
+      "src/lib/background-jobs-names.ts:3 job zorblax-refresh carries zorblax",
+      "src/lib/background-jobs-names.ts:3 job zorblax-sweep carries zorblax",
+    ]);
+  });
+
+  it("fails on a job registry member it cannot read, naming the member", () => {
+    const registry = (member: string) => ({
+      "src/lib/background-jobs-names.ts": `const MORE = { ZORBLAX_REFRESH: "zorblax-refresh" };\nconst k = "K";\nconst v = "zorblax-v";\nexport const BACKGROUND_JOB_NAMES = {\n  REGISTRY_POLL: "registry-poll",\n  ${member},\n} as const;\n`,
+    });
+    for (const member of ["...MORE", "...more()", "[k]: \"zorblax-x\"", "v", "W: v"]) {
+      expect(() => vendorFindings(registry(member))).toThrow(/src\/lib\/background-jobs-names\.ts:6: a job registry member that is not readable/);
+    }
   });
 
   describe("the ledger of this rule", () => {
