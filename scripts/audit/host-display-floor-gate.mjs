@@ -49,10 +49,14 @@
 // renderer-id special case written as an equality test, a `switch`, an
 // `includes`, a `startsWith`, or an `.endsWith(` whose argument is no string
 // literal, where one side is the renderer id (`xRenderer`, `<x>.xRenderer`,
-// `<x>["x-renderer"]`; see rendererIdCases). Stated limits: a renderer id held
-// under another name, passed through a helper or written `xRenderer!`, is not
-// read. An equality item keeps its polarity (`==` or `!=`), and a repeated site
-// in one module counts on (`#2`, also for `suffix-case`). Next stage: host
+// `<x>["x-renderer"]`; see rendererIdCases). An item keeps its polarity (`==`
+// or `!=`, a wrapping `!` included) and the direction of `includes` (`in` for the
+// id in a list); operands are read without parentheses, `as`, `satisfies` and
+// `!`, and printed without comments; a repeated site in one module counts on
+// (`#2`, also for `suffix-case`). Stated limits: a renderer id held under another
+// name or passed through a helper, the id passed to `startsWith` or `endsWith`
+// of another string, and a literal that itself ends in ` #<n>`, are not read
+// apart. Next stage: host
 // renderers registered outside the kind table (each `fieldRendererRegistry.register`
 // call, in every core source file including the generated ones);
 // renderer-id special cases in other modules (agentic-run-panel.tsx,
@@ -1142,7 +1146,7 @@ export function suffixCases(sf) {
       ts.isPropertyAccessExpression(node.expression) &&
       node.expression.name.text === "endsWith"
     ) {
-      const text = stringLiteralText(node.arguments[0]);
+      const text = stringLiteralText(unwrapOperand(node.arguments[0]));
       if (text !== null) out.push(text);
     }
     ts.forEachChild(node, visit);
@@ -1159,15 +1163,39 @@ export const RENDERER_ID_NAME = "xRenderer";
 /** The schema key that carries a renderer id (`schema["x-renderer"]`). */
 export const RENDERER_ID_KEY = "x-renderer";
 
-/** A string literal as JSON, any other expression as its source text with spaces collapsed. */
+/** An operand without the wrappers that leave its value alone: parentheses, `as`, `satisfies`, `<T>x` and `x!`. */
+function unwrapOperand(e) {
+  let x = e;
+  while (x && (ts.isNonNullExpression(x) || unwrapExpression(x) !== x)) {
+    x = ts.isNonNullExpression(x) ? x.expression : unwrapExpression(x);
+  }
+  return x;
+}
+
+const CASE_PRINTER = ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind.LineFeed });
+
+/** A string literal as JSON, any other expression as printed without comments, spaces collapsed. */
 function caseText(node) {
-  const text = stringLiteralText(node);
-  return text !== null ? JSON.stringify(text) : node.getText().replace(/\s+/g, " ");
+  const e = unwrapOperand(node);
+  const text = stringLiteralText(e);
+  if (text !== null) return JSON.stringify(text);
+  return CASE_PRINTER.printNode(ts.EmitHint.Expression, e, e.getSourceFile()).replace(/\s+/g, " ");
+}
+
+/** Whether the value of `node` reaches its condition negated: an odd number of `!` around it (through wrappers). */
+function isNegated(node) {
+  let negated = false;
+  let x = node;
+  for (let p = x.parent; p; x = p, p = p.parent) {
+    if (ts.isPrefixUnaryExpression(p) && p.operator === ts.SyntaxKind.ExclamationToken) negated = !negated;
+    else if (!(ts.isNonNullExpression(p) || (unwrapExpression(p) !== p && p.expression === x))) break;
+  }
+  return negated;
 }
 
 /** `xRenderer`, `<x>.xRenderer` or `<x>["x-renderer"]`: an expression that holds the step's renderer id. */
 function isRendererIdRef(node) {
-  const e = unwrapExpression(node);
+  const e = unwrapOperand(node);
   if (ts.isIdentifier(e)) return e.text === RENDERER_ID_NAME;
   if (ts.isPropertyAccessExpression(e)) return e.name.text === RENDERER_ID_NAME;
   if (ts.isElementAccessExpression(e)) return stringLiteralText(e.argumentExpression) === RENDERER_ID_KEY;
@@ -1187,11 +1215,18 @@ const NEGATED_OPERATORS = new Set([ts.SyntaxKind.ExclamationEqualsEqualsToken, t
  * literal passed to `.endsWith(` (that form is `suffixCases`). Read only where one
  * side is the renderer id (`isRendererIdRef`); each yields `<form> <text>`:
  *   `== <other side>`        an equality test (`===`, `==`); `!= <other side>` for `!==`, `!=`;
+ *                            a wrapping `!` turns it (`!(id === x)` is `!=`);
  *   `switch <case>`          each `case` of a `switch` on the renderer id;
- *   `includes <x>`           `[a, b].includes(id)` (each element), `<list>.includes(id)`
- *                            (the list), or `id.includes(<x>)`;
+ *   `in <x>`                 `[a, b].includes(id)` (each element) or `<list>.includes(id)`
+ *                            (the list): the id is one of a list;
+ *   `includes <x>`           `id.includes(<x>)`: a substring test;
  *   `startsWith <x>`         `id.startsWith(<x>)`;
- *   `endsWith <x>`           `id.endsWith(<x>)` whose argument is not a string literal.
+ *   `endsWith <x>`           `id.endsWith(<x>)` whose argument is not a string literal
+ *                            (a string literal is stage two's `suffix-case`).
+ * A call under an odd number of `!` is read as `!<form>` (`!endsWith` also for a
+ * string literal, whose `suffix-case` item does not hold the polarity). Operands are
+ * read without parentheses, `as`, `satisfies`, `<T>x` and `x!`; a non-literal text is
+ * printed without comments.
  */
 export function rendererIdCases(sf) {
   const out = [];
@@ -1199,25 +1234,27 @@ export function rendererIdCases(sf) {
     if (ts.isBinaryExpression(node) && EQUALITY_OPERATORS.has(node.operatorToken.kind)) {
       const l = isRendererIdRef(node.left);
       const r = isRendererIdRef(node.right);
-      const negated = NEGATED_OPERATORS.has(node.operatorToken.kind);
-      if (l !== r) out.push(`${negated ? "!=" : "=="} ${caseText(unwrapExpression(l ? node.right : node.left))}`);
+      const negated = NEGATED_OPERATORS.has(node.operatorToken.kind) !== isNegated(node);
+      if (l !== r) out.push(`${negated ? "!=" : "=="} ${caseText(l ? node.right : node.left)}`);
     } else if (ts.isSwitchStatement(node) && isRendererIdRef(node.expression)) {
       for (const clause of node.caseBlock.clauses) {
-        if (ts.isCaseClause(clause)) out.push(`switch ${caseText(unwrapExpression(clause.expression))}`);
+        if (ts.isCaseClause(clause)) out.push(`switch ${caseText(clause.expression)}`);
       }
     } else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
       const method = node.expression.name.text;
-      const receiver = unwrapExpression(node.expression.expression);
-      const arg = node.arguments[0] ? unwrapExpression(node.arguments[0]) : null;
+      const receiver = unwrapOperand(node.expression.expression);
+      const arg = node.arguments[0] ? unwrapOperand(node.arguments[0]) : null;
+      const not = isNegated(node) ? "!" : "";
       if (method === "includes" && arg && isRendererIdRef(arg) && !isRendererIdRef(receiver)) {
+        // Membership: the id is one of a list (`in`), never a substring test.
         if (ts.isArrayLiteralExpression(receiver)) {
-          for (const el of receiver.elements) out.push(`includes ${caseText(unwrapExpression(el))}`);
+          for (const el of receiver.elements) out.push(`${not}in ${caseText(el)}`);
         } else {
-          out.push(`includes ${caseText(receiver)}`);
+          out.push(`${not}in ${caseText(receiver)}`);
         }
       } else if (arg && isRendererIdRef(receiver) && !isRendererIdRef(arg)) {
-        if (method === "includes" || method === "startsWith") out.push(`${method} ${caseText(arg)}`);
-        else if (method === "endsWith" && stringLiteralText(arg) === null) out.push(`endsWith ${caseText(arg)}`);
+        if (method === "includes" || method === "startsWith") out.push(`${not}${method} ${caseText(arg)}`);
+        else if (method === "endsWith" && (stringLiteralText(arg) === null || not)) out.push(`${not}endsWith ${caseText(arg)}`);
       }
     }
     ts.forEachChild(node, visit);

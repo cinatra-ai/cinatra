@@ -116,7 +116,7 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
     );
     expect(gate.checkStepKindGrowth(repo, base)).toEqual([
       `id-case :: ${SUBMIT} :: endsWith MADE_UP`,
-      `id-case :: ${SUBMIT} :: includes "${MADE_UP_KIND}-b"`,
+      `id-case :: ${SUBMIT} :: in "${MADE_UP_KIND}-b"`,
       `id-case :: ${SUBMIT} :: switch "${MADE_UP_KIND}-a"`,
     ]);
   });
@@ -145,6 +145,37 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
     expect(grown).toHaveLength(2);
     expect(grown[0]).toBe(`id-case :: ${SUBMIT} :: == GROUPED_SETUP_FORM_RENDERER_ID #2`);
     expect(grown[1]).toMatch(/^suffix-case :: packages\/agents\/src\/hitl-gate-submit\.ts :: :list-picker #\d+$/);
+  });
+
+  const cases = (text) => gate.rendererIdCases(gate.parseModuleText("example-org-cases.ts", text));
+
+  it("keeps the direction of includes: the id one of a list is not a substring test", () => {
+    expect(cases(`["${MADE_UP_KIND}"].includes(xRenderer); xRenderer.includes("${MADE_UP_KIND}");`)).toEqual([
+      `in "${MADE_UP_KIND}"`,
+      `includes "${MADE_UP_KIND}"`,
+    ]);
+  });
+
+  it("folds a wrapping negation into the polarity, through any parentheses", () => {
+    expect(cases(`!(xRenderer === ID); !((gate.xRenderer !== ID)); !!(xRenderer === ID);`)).toEqual(["!= ID", "== ID", "== ID"]);
+    expect(cases(`!xRenderer.startsWith(P); !LIST.includes(xRenderer); !xRenderer.endsWith(":${MADE_UP_KIND}");`)).toEqual([
+      "!startsWith P",
+      "!in LIST",
+      `!endsWith ":${MADE_UP_KIND}"`,
+    ]);
+  });
+
+  it("reads a wrapped string literal passed to endsWith as a suffix case", () => {
+    reset();
+    const text = original(SUBMIT);
+    write(SUBMIT, `${text}\nexport const madeUp = (xRenderer: string) => xRenderer.endsWith((":${MADE_UP_KIND}" satisfies string) as string);\n`);
+    expect(gate.checkStepKindGrowth(repo, base)).toEqual([`suffix-case :: ${SUBMIT} :: :${MADE_UP_KIND}`]);
+  });
+
+  it("a comment inside an existing special case is no new item", () => {
+    reset();
+    edit(SUBMIT, "xRenderer.startsWith(`${GROUPED_SETUP_FORM_RENDERER_ID}:`)", "xRenderer.startsWith(`${GROUPED_SETUP_FORM_RENDERER_ID /* the base id */}:`)");
+    expect(gate.checkStepKindGrowth(repo, base)).toEqual([]);
   });
 
   it("a removed kind passes: nothing has to be ratcheted", () => {
