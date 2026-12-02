@@ -895,7 +895,7 @@ for (const palette of PALETTES) {
       // strip that page draws, then the card's own Settings link.
       await page.goto("/workspace");
       await applyPalette(page, palette);
-      await page.getByRole("tab", { name: "Agents" }).click();
+      await page.getByRole("tab", { name: "Agents", exact: true }).click();
       await page.waitForURL(/\/workspace\/agents\/?(?:[?#].*)?$/, { timeout: 60_000 });
       await applyPalette(page, palette);
 
@@ -1024,7 +1024,7 @@ for (const palette of PALETTES) {
       await page.goto(`/organizations/${orgId}/assistants`);
       await applyPalette(page, palette);
       await expect(page.getByTestId("scope-assistants-list")).toBeVisible({ timeout: 60_000 });
-      await page.getByRole("tab", { name: "Agents" }).click();
+      await page.getByRole("tab", { name: "Agents", exact: true }).click();
       await page.waitForURL(new RegExp(`/organizations/${orgId}/agents(?:[?#]|$)`), {
         timeout: 60_000,
       });
@@ -1034,7 +1034,7 @@ for (const palette of PALETTES) {
       // the honest placeholder. The absence is read only once one of the two
       // is on the screen, so an empty list cannot be a list that had not
       // arrived yet.
-      await expect(page.getByRole("tab", { name: "Agents" })).toBeVisible({ timeout: 60_000 });
+      await expect(page.getByRole("tab", { name: "Agents", exact: true })).toBeVisible({ timeout: 60_000 });
       const orgList = page.getByTestId("scope-agents-list");
       const orgEmpty = page.getByTestId("scope-agents-empty");
       await expect(orgList.or(orgEmpty)).toBeVisible({ timeout: 60_000 });
