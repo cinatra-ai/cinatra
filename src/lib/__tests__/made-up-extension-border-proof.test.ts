@@ -30,6 +30,12 @@
 //                                   no renderer declares, and leave a system renderer's type with its owner
 //   artifact.create-from-template   "create from template" accepts the made-up package: it answers `auth-required`
 //   agent.extension-tool            `dispatchExtensionTool` runs the declared module from the install
+//   agent.flow-step-kinds-compile   the install's template seed (`buildAgentTemplateInstallSeed`) compiles the
+//                                   made-up flow from the installed package: one step per node kind the
+//                                   compiler steps (AgentNode, InputMessageNode, FlowNode), each of its kind
+//   agent.gate-renderer-kind        the gate step's renderer id is the made-up agent's own binding to a
+//                                   core renderer kind; the run-time binding collector reads it from the
+//                                   projected install and the field-renderer registry resolves the gate to it
 //   family.llm-provider-surface / crm-provider / pm-provider / email-send   pass
 //   family.blog-system / social-media-system / email-system / crm-list-reader   pass (cinatra#4850): with two
 //                                   providers and no choice the product returns
@@ -131,7 +137,7 @@
 
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { mkdtemp, mkdir, writeFile, rm, readFile } from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { createHash, createPrivateKey, sign as cryptoSign } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -709,6 +715,16 @@ import {
 } from "@/lib/artifacts/system-artifact-renderer-registrar";
 import { rescanArtifactBridgeFromStore } from "@/lib/extension-artifact-bridge-rescan";
 import { dispatchExtensionTool } from "@/lib/extension-tool-dispatch";
+import { buildAgentTemplateInstallSeed } from "../../../packages/agents/src/build-agent-template-seed";
+import { agentPackageManifestSchema } from "../../../packages/agents/src/verdaccio/package-contract";
+import { resolveAgentRuntimeMountDir } from "../../../packages/agents/src/agent-runtime-mount";
+import {
+  __clearInstalledFieldRendererBindingsCache,
+  collectInstalledFieldRendererBindings,
+  getMergedFieldRendererBindings,
+} from "../../../packages/agents/src/field-renderer-bindings.server";
+import { registerFieldRendererBindings } from "../../../packages/agents/src/register-default-renderers";
+import { fieldRendererRegistry } from "../../../packages/agents/src/field-renderer-registry";
 import { resolveRuntimeConnectorUiRecord, resolveRuntimeConnectorCardRecord } from "@/lib/extension-install-resolution";
 import { chooseConnectorUiRender } from "@/lib/connector-ui-render";
 import type { ActorContext } from "@/lib/authz/actor-context";
@@ -839,41 +855,106 @@ export function register(ctx) {
 }
 `;
 
+// The made-up agent's gate binds to its own renderer id; the KIND is one core's
+// renderer table defines (packages/agents/src/register-default-renderers.ts).
+const GATE_RENDERER = `${AGENT}:${SLUG}-pick`;
+const GATE_RENDERER_KIND = "cta";
+const GATE_FIELD = "choice";
+
+// A flow node of the made-up agent's flow, and an edge between two of them.
+const ref = (local: string) => ({ $component_ref: `${SLUG}-${local}` });
+const noteIo = [{ title: "note", type: "string" }];
+const edge = (from: string, to: string) => ({
+  component_type: "ControlFlowEdge",
+  id: `${SLUG}-${from}->${to}`,
+  name: `${from}->${to}`,
+  from_node: ref(from),
+  to_node: ref(to),
+});
+
+// The made-up agent's flow (cinatra/oas.json): one node of each kind the
+// compiler makes a step of (AgentNode, InputMessageNode, FlowNode), between the
+// start and the end node.
 const AGENT_FLOW = JSON.stringify({
   agentspec_version: "26.1.0",
   component_type: "Flow",
   id: `${SLUG}-agent-flow`,
   name: "Vellith Agent",
-  description: "A deterministic flow of a made-up agent.",
-  inputs: [{ title: "note", type: "string" }],
-  outputs: [{ title: "note", type: "string" }],
-  start_node: { $component_ref: `${SLUG}-start` },
-  nodes: [{ $component_ref: `${SLUG}-start` }, { $component_ref: `${SLUG}-end` }],
-  control_flow_connections: [
+  description: "A flow of a made-up agent.",
+  metadata: { cinatra: { type: "flow" } },
+  inputs: noteIo,
+  outputs: noteIo,
+  start_node: ref("start"),
+  nodes: ["start", "think", "gate", "sub", "end"].map(ref),
+  control_flow_connections: [edge("start", "think"), edge("think", "gate"), edge("gate", "sub"), edge("sub", "end")],
+  data_flow_connections: [
     {
-      component_type: "ControlFlowEdge",
-      id: `${SLUG}-start->end`,
-      name: "start->end",
-      from_node: { $component_ref: `${SLUG}-start` },
-      to_node: { $component_ref: `${SLUG}-end` },
+      component_type: "DataFlowEdge",
+      name: "start.note->gate.note",
+      source_node: ref("start"),
+      source_output: "note",
+      destination_node: ref("gate"),
+      destination_input: "note",
     },
   ],
-  data_flow_connections: [],
   $referenced_components: {
     [`${SLUG}-start`]: {
       component_type: "StartNode",
       id: `${SLUG}-start`,
       name: "start",
-      inputs: [{ title: "note", type: "string" }],
-      outputs: [{ title: "note", type: "string" }],
+      metadata: { cinatra: { required: ["note"] } },
+      inputs: noteIo,
+      outputs: noteIo,
       branches: ["next"],
+    },
+    [`${SLUG}-think`]: {
+      component_type: "AgentNode",
+      id: `${SLUG}-think`,
+      name: "think",
+      metadata: { cinatra: { riskClass: "read_only", description: "The made-up agent thinks." } },
+      agent: ref("model"),
+    },
+    [`${SLUG}-model`]: {
+      component_type: "Agent",
+      id: `${SLUG}-model`,
+      name: "model",
+      system_prompt: "Write a vellith note.",
+      llm_config: { component_type: "OpenAiConfig", id: `${SLUG}-llm`, model_id: `${SLUG}-model` },
+    },
+    [`${SLUG}-gate`]: {
+      component_type: "InputMessageNode",
+      id: `${SLUG}-gate`,
+      name: "gate",
+      inputs: noteIo,
+      outputs: [{ title: GATE_FIELD, type: "string" }],
+      metadata: { cinatra: { inputRenderers: { [GATE_FIELD]: GATE_RENDERER } } },
+    },
+    [`${SLUG}-sub`]: {
+      component_type: "FlowNode",
+      id: `${SLUG}-sub`,
+      name: "sub",
+      subflow: ref("inner"),
+    },
+    [`${SLUG}-inner`]: {
+      component_type: "Flow",
+      id: `${SLUG}-inner`,
+      name: "inner",
+      inputs: [],
+      outputs: [],
+      start_node: ref("inner-start"),
+      nodes: [ref("inner-start"), ref("inner-end")],
+      control_flow_connections: [edge("inner-start", "inner-end")],
+      $referenced_components: {
+        [`${SLUG}-inner-start`]: { component_type: "StartNode", id: `${SLUG}-inner-start`, name: "inner start", inputs: [] },
+        [`${SLUG}-inner-end`]: { component_type: "EndNode", id: `${SLUG}-inner-end`, name: "inner end", outputs: [] },
+      },
     },
     [`${SLUG}-end`]: {
       component_type: "EndNode",
       id: `${SLUG}-end`,
       name: "end",
-      inputs: [{ title: "note", type: "string" }],
-      outputs: [{ title: "note", type: "string" }],
+      inputs: noteIo,
+      outputs: noteIo,
       branches: [],
       branch_name: "next",
     },
@@ -959,6 +1040,9 @@ function packageFiles(kind: Kind): PackageFiles {
           sourceVersionId: `${SLUG}-version`,
           sourceVersionNumber: 1,
           riskLevel: "low",
+          // The made-up agent binds its gate to a renderer kind core defines, as
+          // real agents bind theirs (the kind is picked, never brought).
+          fieldRenderers: [{ id: GATE_RENDERER, kind: GATE_RENDERER_KIND, priority: 70 }],
           hasApprovalGates: false,
           toolAccess: [],
           ownerOrgId: null,
@@ -1256,6 +1340,28 @@ function expectEachResolvesToItself<T extends object>(
   expect(lookup(`unknown-${SLUG}`), `${family}: an unregistered id answers nothing`).toBeNull();
 }
 
+// The made-up agent's directory on the run mount. The start projection of
+// installed agents (the boot phase `agent-mount-projection`) writes it from the
+// store the install road wrote; it is found by the name in its manifest.
+async function projectedAgentDir(): Promise<string> {
+  expect(await agentMountProjectionPhases()[0]!.run(), "the start projection of installed agents runs").toBeUndefined();
+  const root = resolveAgentRuntimeMountDir();
+  for (const scope of readdirSync(root)) {
+    for (const dir of readdirSync(path.join(root, scope))) {
+      const manifestPath = path.join(root, scope, dir, "package.json");
+      const name = (() => {
+        try {
+          return (JSON.parse(readFileSync(manifestPath, "utf8")) as { name?: unknown }).name;
+        } catch {
+          return null;
+        }
+      })();
+      if (name === AGENT) return path.dirname(manifestPath);
+    }
+  }
+  throw new Error(`the run mount ${root} holds no projection of ${AGENT}`);
+}
+
 const POINTS: Record<string, () => Promise<void>> = {
   // (a) The tool a `ctx.mcp.registerTool` registers is served by the real MCP
   // server build (`registerAllCapabilities`: the discovery plan, the replay, the
@@ -1417,6 +1523,67 @@ const POINTS: Record<string, () => Promise<void>> = {
         ports: {} as never,
       }),
     ).rejects.toThrow();
+  },
+
+  // The made-up agent's flow compiles through the install's own template seed
+  // (packages/agents/src/build-agent-template-seed.ts, the seed of the
+  // agent_templates row a run is started from), read from the package the
+  // install road projected onto the run mount, with its manifest parsed by the
+  // install's schema. Each node of a kind the compiler steps
+  // (packages/agents/src/oas-compiler.ts COMPONENT_TYPES_HANDLED) gives one step
+  // of its kind; the gate step carries the made-up agent's renderer id. A scope
+  // filter in the compile or the seed turns this point red.
+  // red-first-pin: agent.flow-step-kinds-compile — passes
+  "agent.flow-step-kinds-compile": async () => {
+    const seeded = await buildAgentTemplateInstallSeed({
+      extractedTempDir: await projectedAgentDir(),
+      packageName: AGENT,
+      packageVersion: VERSION,
+      manifest: agentPackageManifestSchema.parse(packageFiles("agent").manifest),
+    }).catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))));
+    // A refused compile reaches the assertion with the product's own message.
+    expect(seeded instanceof Error ? seeded.message : "seeded", "the install seeds the made-up agent").toBe("seeded");
+    const seed = seeded as Awaited<ReturnType<typeof buildAgentTemplateInstallSeed>>;
+    const steps = (seed.approvalPolicy as { steps: Array<{ stepNumber: number; name?: string; nodeType?: string; xRenderer?: string }> }).steps;
+    expect(
+      steps.map((s) => `${s.stepNumber} ${s.name} ${s.nodeType ?? "-"}`),
+      "the setup step, then one step per steppable node in flow order",
+    ).toEqual(["0 start -", "1 think agent", "2 gate input_message", "3 sub agent"]);
+    expect(steps.find((s) => s.name === "gate")?.xRenderer, "the gate step names the made-up renderer").toBe(GATE_RENDERER);
+    expect(seed.name).toBe("Vellith Agent");
+    expect(seed.type).toBe("flow");
+  },
+
+  // The gate's renderer kind is resolved for the made-up agent. The run-time
+  // collector (packages/agents/src/field-renderer-bindings.server.ts, the source
+  // of the panels' `getRuntimeFieldRendererBindingsAction`) reads the binding
+  // from the agent the install road projected onto the run mount; the binding
+  // registers through `registerFieldRendererBindings` (the panels' hook road);
+  // then the registry resolves a field carrying the gate step's renderer id to
+  // that binding, not to the schema fallback. A scope filter in the collector or
+  // in the registration turns this point red.
+  // red-first-pin: agent.gate-renderer-kind — passes
+  "agent.gate-renderer-kind": async () => {
+    await projectedAgentDir();
+    __clearInstalledFieldRendererBindingsCache();
+    const collected = collectInstalledFieldRendererBindings().filter((b) => b.declaredBy === AGENT);
+    expect(
+      collected.map((b) => `${b.id} ${b.kind}`),
+      "the run-time collector reads the made-up agent's binding",
+    ).toEqual([`${GATE_RENDERER} ${GATE_RENDERER_KIND}`]);
+    expect(
+      getMergedFieldRendererBindings().filter((b) => b.id === GATE_RENDERER).map((b) => `${b.declaredBy} ${b.kind}`),
+      "the merged snapshot holds the binding once, as the made-up agent declared it",
+    ).toEqual([`${AGENT} ${GATE_RENDERER_KIND}`]);
+    registerFieldRendererBindings(collected);
+    const gate = fieldRendererRegistry.resolve(GATE_FIELD, { type: "string", "x-renderer": GATE_RENDERER }, {} as never);
+    expect(gate?.id, "the registry resolves the gate to the made-up binding").toBe(GATE_RENDERER);
+    // Keyed on the renderer id: an id nobody bound resolves to nothing. This
+    // point registers no default entry (no schema floor), so `resolve`
+    // (packages/agents/src/field-renderer-registry.ts) finds no matching
+    // condition and returns null.
+    const unbound = fieldRendererRegistry.resolve(GATE_FIELD, { type: "string", "x-renderer": `${AGENT}:unknown-${SLUG}` }, {} as never);
+    expect(unbound, "an id nobody bound resolves to nothing").toBeNull();
   },
 
   // (g) The family contracts: the made-up SECOND provider registers and a
