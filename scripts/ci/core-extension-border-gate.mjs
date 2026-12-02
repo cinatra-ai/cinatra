@@ -31,10 +31,18 @@
 // holds for an extension of any package name and any namespace. A whole string token of core
 // product code (a string literal, a template literal without a substitution, JSX text) whose value
 // equals a declared id is a finding; an id the text reading already reads is left to it, so a place
-// is reported once. A locked package without a readable manifest fails closed. Stated limits: JSON,
-// the literal spans of a template with a substitution and regular expressions are not read for
-// declared ids (main holds no declared id in them today), and an id is matched whole, never as a
-// part of a longer text.
+// is reported once. THE NAMESPACE READING: a whole token of the same kinds whose value has the object
+// type id shape `@scope/name:local` (OBJECT_TYPE_ID_RE) under a namespace in which a pinned extension
+// declares at least one id is a finding too, also when that exact id is not declared, so core cannot
+// spell a new or retired id of an extension's namespace; a namespace no extension declares ids in is
+// not read. A locked package without a readable manifest fails closed. Stated limits: JSON, the
+// literal spans of a template with a substitution and regular expressions are not read for declared
+// ids or namespaces (main holds none in them today), and an id is matched whole, never as a part of
+// a longer text. Like every reading of this gate, these readings skip the SKIP_DIRS folders (build/,
+// coverage/, __stubs__/, __snapshots__/ among them, wherever they stand under src/ and packages/),
+// and like the other literal readings they skip declaration files and the module names of
+// isTestOrToolingName and FIXTURE_OR_TEST_HELPER_MODULE_RE (fixtures, conformance-fixtures, testing,
+// *.fixture.*, vitest.*, vite.config.*); no product file stands in them today.
 //
 // JSON (cinatra#4531, stage 4, rule `pack-slug-in-core-json`): core's own `.json` files in the
 // same directories with the same directory exclusions (so the generated inventories under
@@ -123,6 +131,7 @@ import { spawnSync } from "node:child_process";
 import ts from "typescript";
 import { compareFloorWithBase, readFileAtBase, reportFloorGuard } from "../audit/lib/floor-base-guard.mjs";
 import { readArtifactClaimIds } from "../audit/extension-produces-deps-gate.mjs";
+import { OBJECT_TYPE_ID_RE } from "../audit/lib/artifact-presentation-identity.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = join(__dirname, "..", "..");
@@ -942,20 +951,43 @@ export function exactStringLiterals({ file, text }) {
   return out;
 }
 
+/** The namespace (the part before the first colon) of each declared object type id, as
+ *  Map<namespace, declaring package names (sorted)>; read once per map of declared ids. */
+const declaredNamespacesCache = new WeakMap();
+export function declaredTypeIdNamespaces(declaredTypeIds) {
+  let out = declaredNamespacesCache.get(declaredTypeIds);
+  if (out) return out;
+  const owners = new Map();
+  for (const [id, names] of declaredTypeIds) {
+    const ns = id.slice(0, id.indexOf(":"));
+    owners.set(ns, new Set([...(owners.get(ns) ?? []), ...names]));
+  }
+  out = new Map([...owners].map(([ns, names]) => [ns, [...names].sort()]));
+  declaredNamespacesCache.set(declaredTypeIds, out);
+  return out;
+}
+
 /** `pack-type-id-in-core`, the declared reading (cinatra#4531): a whole string token (exactStringLiterals:
  *  a `StringLiteral`, a template literal without a substitution, JSX text trimmed) whose value EQUALS an
  *  object type id a pinned extension declares in its manifest (`declaredTypeIds`, loadDeclaredTypeIds),
- *  under any package name and any namespace. An id the text reading of scanTextForCrossings already
+ *  under any package name and any namespace. THE NAMESPACE READING: a whole token of the same kinds whose
+ *  value has the object type id shape (OBJECT_TYPE_ID_RE, `@scope/name:local`) under a namespace in which
+ *  a pinned extension declares at least one id (declaredTypeIdNamespaces) is a finding too, also when that
+ *  exact id is not declared; a namespace no extension declares ids in is not read. An id the text reading of scanTextForCrossings already
  *  reads (its namespace is a lock-derived pack namespace) is left to that reading, so a place is
  *  reported once; an id under the host's reserved namespace or a workspace package's namespace is not
  *  a pack's, as in that reading. Same rule id: the base guard refuses a new entry of the rule. */
 export function scanDeclaredTypeIds({ file, text, declaredTypeIds, packs, workspacePackages }) {
   if (!declaredTypeIds || declaredTypeIds.size === 0 || !text.includes(":")) return [];
   const namespaces = packTypeNamespaces(packs, workspacePackages);
+  const declaredNamespaces = declaredTypeIdNamespaces(declaredTypeIds);
   const out = [];
   const counts = new Map();
   for (const { value, jsxText, line } of exactStringLiterals({ file, text })) {
-    const owners = declaredTypeIds.get(value);
+    // The exact reading first; else the namespace reading: the object type id shape under a namespace
+    // some pinned extension declares ids in, also when this id is not declared.
+    let owners = declaredTypeIds.get(value);
+    if (!owners && OBJECT_TYPE_ID_RE.test(value)) owners = declaredNamespaces.get(value.slice(0, value.indexOf(":")));
     if (!owners) continue;
     const ns = value.slice(0, value.indexOf(":"));
     if (ns === HOST_RESERVED_PACKAGE || workspacePackages.has(ns)) continue;
@@ -968,7 +1000,9 @@ export function scanDeclaredTypeIds({ file, text, declaredTypeIds, packs, worksp
         file,
         line,
         occurrenceDetail(counts, "pack-type-id-in-core", value),
-        `core hard-codes a type id declared by ${owners.join(", ")}; the calling extension names its type, never this tree`,
+        declaredTypeIds.has(value)
+          ? `core hard-codes a type id declared by ${owners.join(", ")}; the calling extension names its type, never this tree`
+          : `core hard-codes a type id under the namespace ${ns}, in which ${owners.join(", ")} declare${owners.length === 1 ? "s" : ""} ids; the calling extension names its type, never this tree`,
       ),
     );
   }
