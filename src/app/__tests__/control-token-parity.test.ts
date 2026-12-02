@@ -15,11 +15,12 @@
  *    unchanged in both themes.
  *
  * 2. The three defects each exist twice: once in the host at `src/`, once in
- *    the packages the app itself imports — the design-tokens package ships the
- *    token layer to portable surfaces, and the sdk-ui package ships the tab row
+ *    the packages the app itself imports — the sdk-ui package ships the tab row
  *    and the popover and dropdown primitives that the connector setup pages and
  *    the prompt field render inside this same app shell. Fixing only the host
- *    copy leaves the reported defect on screen.
+ *    copy leaves the reported defect on screen. The token layer itself has ONE
+ *    home since cinatra#4726: packages/design/src/tokens.css, which
+ *    src/app/globals.css imports and no longer mirrors.
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -31,7 +32,6 @@ import { contrastAgainst } from "@/lib/color-contrast";
 const NON_TEXT_FLOOR = 3;
 const read = (p: string) => readFileSync(path.join(process.cwd(), p), "utf8");
 
-const GLOBALS = read("src/app/globals.css");
 const TOKENS = read("packages/design/src/tokens.css");
 
 /** The declaration body of a top-level block, by its selector. */
@@ -68,10 +68,7 @@ function resolve(css: string, selector: string, name: string): string {
 }
 
 describe("the control fill keeps its pre-#3107 value while the boundary rises", () => {
-  for (const [label, css] of [
-    ["src/app/globals.css", GLOBALS],
-    ["packages/design/src/tokens.css", TOKENS],
-  ] as const) {
+  for (const [label, css] of [["packages/design/src/tokens.css", TOKENS]] as const) {
     it(`${label}: --input-fill is the value --input carried before the fix, in every palette`, () => {
       // Light: the full navy, exactly as before. Dark: the 10% hairline the
       // fills were always tinted from.
@@ -94,9 +91,9 @@ describe("the control fill keeps its pre-#3107 value while the boundary rises", 
     });
   }
 
-  it("both theme layers expose the fill token as its own utility", () => {
-    expect(read("src/app/globals.css")).toContain("--color-input-fill: var(--input-fill);");
+  it("the theme layer exposes the fill token as its own utility, and the host imports that layer", () => {
     expect(read("packages/design/src/theme.css")).toContain("--color-input-fill: var(--input-fill);");
+    expect(read("src/app/globals.css")).toContain('@import "../../packages/design/src/theme.css";');
   });
 });
 

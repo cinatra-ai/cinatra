@@ -48,10 +48,15 @@ const fixtureSrc = readFileSync(
   "utf8",
 );
 
-const globalsSrc = readFileSync(
-  path.join(__dirname, "../../../app/globals.css"),
-  "utf8",
-);
+/** The stylesheet as the app composes it: the one token source
+ *  (the design package, cinatra#4726), then the host's own rules. */
+const globalsSrc = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+  "src/app/globals.css",
+]
+  .map((rel) => readFileSync(path.join(__dirname, "../../../..", rel), "utf8"))
+  .join("\n");
 
 const BELL_BADGE_CALL = /<Badge className="([^"]+)">/;
 
@@ -97,8 +102,8 @@ describe("`--attention-foreground` token — always white in BOTH themes (PR #24
   it("is defined exactly once (:root only — no .cinatra/.dark theme override may exist)", () => {
     // The digit on the solid red pill must NEVER flip with the theme. The
     // token is theme-invariant by CONSTRUCTION: a single :root definition and
-    // zero per-theme overrides. A second definition anywhere in globals.css
-    // (e.g. inside `.dark`) would reintroduce the flip this pins against.
+    // zero per-theme overrides. A second definition anywhere in the token
+    // source (e.g. inside `.dark`) would reintroduce the flip this pins against.
     const definitions = globalsSrc.match(/^\s*--attention-foreground:/gm) ?? [];
     expect(definitions).toHaveLength(1);
   });

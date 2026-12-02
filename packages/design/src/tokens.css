@@ -3,6 +3,15 @@
  * Source of truth: https://docs.cinatra.ai/references/design/design-system.html.
  * Operational rulebook: https://docs.cinatra.ai/references/design/.
  *
+ * THE ONE TOKEN SOURCE (cinatra#4726). The application imports this file from
+ * `src/app/globals.css` and declares no token of its own; every `:root`,
+ * `.cinatra` and `.dark` token the product reads is declared here, once.
+ * `scripts/design/check-token-source.mjs` fails on a second declaration of the
+ * same property in the same scope in another file, and
+ * `scripts/design/baselines/token-names.json` pins the names: a name is never
+ * removed or renamed, because this package is lent to extension bundles at
+ * run time.
+ *
  * Three layers:
  *   :root          — paper-cream defaults (matches `.cinatra` baseline)
  *   .cinatra       — explicit themed activation (managed by next-themes)
@@ -23,7 +32,9 @@
   --surface: #f7f7f3;
   --surface-strong: #ffffff;
   --surface-muted: #e8e8e3;
-  /* Toolbar ground (design-system.html §Toolbar) — spec chrome #dcddd5.
+  /* Toolbar ground (design-system.html §Toolbar) — spec chrome #dcddd5,
+     darker than --surface-muted on purpose: embedded controls are
+     borderless, so the ground itself must read as the container.
      §Nested toolbar: child levels lighten ~6L toward the page, stopping
      short of the paper. Spec values are enforced by
      scripts/audit/toolbar-tokens.mjs in the host repo. */
@@ -74,6 +85,12 @@
   --listing-title-size: 18px;
   --listing-title-line-height: 1.12;
   --listing-title-tracking: -0.012em;
+  /* Extension detail-modal hero title (design spec §V: Archivo italic 800
+     23px ink) consumed via the `text-modal-title` utility. */
+  --modal-title-size: 23px;
+  /* §V reviews rating-summary average numeral (Archivo italic 800 40px ink,
+     line-height 1) consumed via the `text-rating-average` utility. */
+  --rating-average-size: 40px;
   /* Mono kicker / uppercase-label letter-spacing lanes. */
   --kicker-tracking: 0.18em;
   --kicker-tracking-wide: 0.2em;
@@ -110,15 +127,55 @@
   --info-foreground: #ffffff;
   /* Dedicated brand mustard for page-title display and wordmark on light
      surfaces. Shares the hex value of --warning but stays separate so status
-     semantics are not hijacked by brand chrome. */
+     semantics are not hijacked by brand chrome. Consumed through the @theme
+     inline binding in theme.css as `text-brand-mustard`. */
   --brand-mustard: #c79545;
+  /* The drawing's MUSTARD INK (`--mustard-ink`, specs/app-artifact-review.html)
+     — the darkened mustard the drawing writes text and glyphs in when they sit
+     on a warm mustard tint: the review gate's header glyph inside its tile, the
+     awaiting-your-decision pill, and the `· pinned` marker that is the one
+     highlighted fact on an otherwise muted mono line. It is an INK, not a
+     ground: `--warning` / `--brand-mustard` is the tint it is read on, and at
+     that tint's own value text would not clear the contrast floor. Consumed as
+     `text-mustard-ink` through the @theme inline binding in theme.css. */
+  --mustard-ink: #7a5a1f;
+  /* THE DRAWING'S INDIGO, THEME-INVARIANT (cinatra#3279). The ratified
+     lifecycle-cards drawing §VI draws the chosen option row "taking the indigo
+     edge and tint", and the scheduling step's own drawing writes that edge
+     literally — `1px solid var(--blue)` over
+     `linear-gradient(rgba(54,78,129,0.05), rgba(54,78,129,0.05))`. Both
+     palettes draw the SAME indigo there: the colour MARKS THE CHOICE, it is
+     not the palette's own action colour, so it cannot be carried by a token a
+     palette re-declares. `--accent` is re-declared near-white below in `.dark`
+     and `--primary` aliases it, which is exactly how the chosen row lost the
+     drawn colour in the dark palette.
+     DECLARED HERE ONLY — like the type scale above, no `.cinatra` and no
+     `.dark` override — so the literal inherits into every palette unchanged.
+     Consumed as `border-indigo-ink` / `bg-indigo-ink/5` through the @theme
+     inline binding in theme.css. */
+  --indigo-ink: #364e81;
+  /* Marketplace review stars (design spec §V reviews drawing): the storefront
+     rating amber + its empty-star warm grey. Deliberately OUTSIDE the status
+     palette — star ratings mirror the public storefront's commerce chrome,
+     not app status semantics. Consumed via `text-rating-star` /
+     `bg-rating-star` / `text-rating-star-muted` through @theme inline. */
+  --rating-star: #f5a623;
+  --rating-star-muted: #d0cbbd;
+  /* Attention-counter digit (notifications spec §IV bell badge, cinatra#2460):
+     ALWAYS white, in BOTH themes — the pill's solid red fill (--cinatra-red)
+     never flips with the theme, so neither may its text. Deliberately NOT
+     --destructive-foreground (that token is theme-varying by construction:
+     #ffffff light / oklch(0.984 …) dark). :root only, no .cinatra/.dark
+     overrides — theme-invariant like the type scale and --brand-mustard.
+     Consumed via `text-attention-foreground` through @theme inline. */
+  --attention-foreground: #ffffff;
   --border: var(--line);
   /* Input chrome carries the strong navy line, not the low-alpha hairline.
      Cascades through every shadcn primitive that uses `border-input`. */
   /* Control chrome (cinatra#3107) — a control BOUNDARY is its own line token,
      held at or above the 3:1 non-text contrast floor against the grounds a
-     control sits on. Kept identical to the host token layer in
-     `src/app/globals.css`, which this package mirrors. */
+     control sits on. In the light palette that is the full navy, unchanged;
+     the dark palette declares its own value. */
   --line-control: var(--line-strong);
   --input: var(--line-control);
   /* Control FILL (cinatra#3107). shadcn reuses the boundary token as a tinted
@@ -183,11 +240,13 @@
   --info: #364e81;
   --info-foreground: #ffffff;
   --brand-mustard: #c79545;
+  /* The drawing's mustard INK, re-declared so the palette resolves wherever
+     the class lands (see `:root` for the reading). */
+  --mustard-ink: #7a5a1f;
   --border: var(--line);
   /* Control chrome (cinatra#3107) — a control BOUNDARY is its own line token,
      held at or above the 3:1 non-text contrast floor against the grounds a
-     control sits on. Kept identical to the host token layer in
-     `src/app/globals.css`, which this package mirrors. */
+     control sits on. */
   --line-control: var(--line-strong);
   --input: var(--line-control);
   /* Control FILL (cinatra#3107). shadcn reuses the boundary token as a tinted
@@ -237,10 +296,16 @@
   --line: oklch(1 0 0 / 10%);
   /* Section rule: the dark palette's own text colour (app.html, Section rule). */
   --line-strong: var(--foreground);
-  /* Control chrome (cinatra#3107) — a control BOUNDARY is its own line token,
-     held at or above the 3:1 non-text contrast floor against the grounds a
-     control sits on. Kept identical to the host token layer in
-     `src/app/globals.css`, which this package mirrors. */
+  /* Control chrome (cinatra#3107). The light palette's full navy IS invisible
+     against dark surfaces, so the dark control boundary stays in the same
+     white-over-ground vocabulary as --line — but STRENGTHENED, because --line
+     is the section-divider hairline and a divider's job is to be barely there
+     while a control's boundary has to be findable. --line itself is unchanged.
+     Composited over each ground a control sits on, measured: 3.72:1 on
+     --background, 3.78:1 on --card (= --surface), 3.79:1 on --surface-strong
+     (the control's own fill). The former `--input: var(--line)` read
+     1.23 / 1.27 / 1.32 to 1 — no boundary at all. Pinned by
+     src/app/__tests__/control-border-contrast.test.ts. */
   --line-control: oklch(1 0 0 / 40%);
   --input: var(--line-control);
   /* Control FILL (cinatra#3107). shadcn reuses the boundary token as a tinted
@@ -262,6 +327,32 @@
   --cinatra-shadow-soft: 0 1px 3px rgba(0, 0, 0, 0.4);
   --cinatra-shadow-strong: 0 4px 8px rgba(0, 0, 0, 0.5);
 
+  /* THE ALIAS LAYER IS RE-DECLARED HERE, so this palette resolves wherever the
+     class lands (cinatra#2931).
+     `:root` above declares an ALIAS layer over the raw tokens — `--border` is
+     `var(--line)`, `--card` is `var(--surface)`, and so on. A custom property is
+     substituted where it is DECLARED and then inherits its COMPUTED value, so an
+     alias declared on the document root resolves against the ROOT's raw tokens
+     once and hands the answer down. On this class that is invisible: it sits on
+     the same element `:root` matches, so the aliases already see the values
+     above. One element down it is not — a wrapper carrying this class inside a
+     document whose root resolved the light palette keeps every alias it does not
+     re-declare at its LIGHT value while the raw token beneath it goes dark, and
+     a hairline drawn in light ink over a dark ground is no hairline at all.
+     `.cinatra` re-declares the same aliases for exactly this reason. Each line
+     below is textually the `:root` declaration it completes, so on the document
+     root every computed value is unchanged. */
+  --card: var(--surface);
+  --card-foreground: var(--foreground);
+  --popover: var(--surface-strong);
+  --popover-foreground: var(--foreground);
+  --primary: var(--accent);
+  --secondary: var(--surface-muted);
+  --muted-foreground: var(--muted);
+  --border: var(--line);
+  --ring: var(--accent);
+
+  /* Sidebar dark mode — must override :root values which are light (#eceeea) */
   --sidebar: oklch(0.16 0.04 264);
   --sidebar-foreground: oklch(0.984 0.003 247.858);
   --sidebar-border: oklch(1 0 0 / 10%);
@@ -288,6 +379,13 @@
   --warning-foreground: oklch(0.984 0.003 247.858);
   --info: oklch(0.66 0.15 240);
   --info-foreground: oklch(0.984 0.003 247.858);
+  /* The mustard INK, inverted for a dark ground (#3141 item 3/4). The light
+     palette reads a darkened mustard on a pale tint; on a dark surface the same
+     tint is dark, so the ink is the LIGHT end of the one hue rather than the
+     light palette's value composited onto a ground it cannot clear. Same hue
+     family as the dark `--warning` above, held above it so a glyph reads
+     against the tint the glyph sits on. */
+  --mustard-ink: oklch(0.84 0.11 78);
   --chart-1: oklch(0.488 0.243 264.376);
   --chart-2: oklch(0.696 0.17 162.48);
   --chart-3: oklch(0.769 0.188 70.08);

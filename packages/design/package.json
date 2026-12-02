@@ -1,7 +1,7 @@
 {
   "name": "@cinatra-ai/design",
   "version": "0.1.0",
-  "description": "Cinatra design tokens, fonts, and brand assets. Tech-stack-independent — pure CSS + brand asset exports for consumption by any Cinatra-design-strict surface.",
+  "description": "Cinatra design tokens, fonts, and brand assets. Tech-stack-independent \u2014 pure CSS + brand asset exports for consumption by any Cinatra-design-strict surface.",
   "license": "SEE LICENSE IN LICENSE",
   "private": true,
   "type": "module",
@@ -18,6 +18,10 @@
     "./brand/colors": "./src/brand/colors.ts",
     "./brand/icon.svg": "./src/brand/icon.svg",
     "./brand/apple-icon.png": "./src/brand/apple-icon.png"
+  },
+  "scripts": {
+    "build:colors": "node scripts/generate-brand-colors.mjs",
+    "check:colors": "node scripts/generate-brand-colors.mjs --check"
   },
   "files": [
     "src/**/*.css",
