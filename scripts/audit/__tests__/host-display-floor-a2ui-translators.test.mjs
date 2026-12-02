@@ -237,64 +237,82 @@ describe("a section absent from the base is seeded only when the base's script d
   });
 });
 
-describe("over a tree that lacks pinned extensions, only a recorded entry no present manifest names is set aside", () => {
-  const KEY = (entry) => `${TABLE_MODULE} :: ${TABLE} :: ${entry}`;
-  const RECORDED = [KEY("ledger-output"), KEY("quill-output")];
+describe("a family is judged only from every locked manifest", () => {
+  const REQUIRED = "@example-org/ledger-agent";
+  const DEV_ONLY = "@other-org/fern-agent";
+  // The reviewer's case: one entry named by one required and one unrelated dev-only package.
   const manifests = {
-    "@example-org/ledger-agent": bind("@example-org/ledger-agent", "ledger-output"),
-    "@example-org/quill-agent": bind("@example-org/quill-agent", "quill-output"),
+    [REQUIRED]: bind(REQUIRED, "row-output"),
+    [DEV_ONLY]: bind(DEV_ONLY, "row-output"),
   };
-  const makeTree = (present) => {
+  const makeTree = (present, table = objectOf(['"row-output": t'])) => {
     const root = mkdtempSync(join(tmpdir(), "a2ui-translators-present-"));
     roots.push(root);
     const put = (rel, text) => {
       mkdirSync(dirname(join(root, rel)), { recursive: true });
       writeFileSync(join(root, rel), text);
     };
-    const lock = JSON.stringify({ packages: Object.keys(manifests).map((packageName) => ({ packageName })) });
-    for (const l of ["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"]) put(l, lock);
+    put("cinatra-required-extensions.lock.json", JSON.stringify({ packages: [{ packageName: REQUIRED }] }));
+    put("cinatra-dev-extensions.lock.json", JSON.stringify({ packages: [{ packageName: DEV_ONLY }] }));
     for (const name of present) put(`extensions/${name.replace(/^@/, "")}/package.json`, JSON.stringify({ name, ...manifests[name] }));
-    put(TABLE_MODULE, tableOf(objectOf(['"ledger-output": t', '"quill-output": t'])));
+    put(TABLE_MODULE, tableOf(table));
     return root;
   };
-  const reading = (root) => gate.translatorReadingForPresentTree?.(root, RECORDED) ?? { translators: {}, expectedKeys: [], absent: [] };
-
-  it("with every pinned extension present, nothing is set aside", () => {
-    const r = reading(makeTree(Object.keys(manifests)));
-    expect(r.absent).toEqual([]);
-    expect(r.expectedKeys).toEqual(RECORDED);
-    expect(Object.keys(r.translators).sort()).toEqual(RECORDED);
-  });
-
-  it("with one pinned extension absent, only the entry that it alone names is set aside", () => {
-    const r = reading(makeTree(["@example-org/quill-agent"]));
-    expect(r.absent).toEqual(["@example-org/ledger-agent"]);
-    expect(r.expectedKeys).toEqual([KEY("quill-output")]);
-    expect(Object.keys(r.translators)).toEqual([KEY("quill-output")]);
-  });
-
-  it("the gate's own reading still fails closed on the absent extension", () => {
-    const root = makeTree(["@example-org/quill-agent"]);
-    let message = "no scanner error";
+  const gateReading = (root) => {
     try {
-      gate.findTranslators?.(root);
+      return gate.findTranslators?.(root) ?? "no reading";
     } catch (e) {
-      message = e instanceof gate.ScannerError ? `scanner error: ${e.message}` : `other error: ${e.message}`;
+      return e instanceof gate.ScannerError ? `scanner error: ${e.message}` : `other error: ${e.message}`;
     }
-    expect(message).toMatch(/^scanner error: cannot read the translators/);
+  };
+  const presentReading = (root) => gate.translatorReadingForPresentTree?.(root) ?? "no reading";
+
+  it("with every locked manifest, an entry named by a required and an unrelated dev-only package is shared", () => {
+    expect(gateReading(makeTree([REQUIRED, DEV_ONLY]))).toEqual({ translators: {}, counts: { single: 0, shared: 1, unnamed: 0 } });
+    expect(presentReading(makeTree([REQUIRED, DEV_ONLY]))).toEqual({
+      complete: true,
+      absent: [],
+      tableNames: ["row-output"],
+      translators: {},
+      counts: { single: 0, shared: 1, unnamed: 0 },
+    });
+  });
+
+  it("with the dev-only manifest absent, the present-tree reading makes no judgement on it", () => {
+    expect(presentReading(makeTree([REQUIRED]))).toEqual({
+      complete: false,
+      absent: [DEV_ONLY],
+      tableNames: ["row-output"],
+      translators: null,
+      counts: null,
+    });
+  });
+
+  it("with the dev-only manifest absent, the gate's own reading fails closed", () => {
+    expect(String(gateReading(makeTree([REQUIRED])))).toMatch(/^scanner error: cannot read the translators/);
+  });
+
+  it("an empty table does not lift the guard: a missing locked manifest still fails closed", () => {
+    expect(String(gateReading(makeTree([REQUIRED], "{}")))).toMatch(/^scanner error: cannot read the translators/);
+    expect(gateReading(makeTree([REQUIRED, DEV_ONLY], "{}"))).toEqual({ translators: {}, counts: { single: 0, shared: 0, unnamed: 0 } });
   });
 });
 
 describe("test of record: the translators of the real tree", () => {
-  it("gives exactly the recorded entries (over the extensions on disk) and the matching outcome count", () => {
-    const root = String(gate.REPO_ROOT);
-    const recorded = JSON.parse(readFileSync(join(root, gate.BASELINE_REL), "utf8"));
-    const r = gate.translatorReadingForPresentTree?.(root, Object.keys(recorded.translators ?? { missing: 1 })) ?? {
-      translators: {},
-      counts: {},
-      expectedKeys: ["missing"],
-    };
-    expect(Object.keys(r.translators).sort()).toEqual(r.expectedKeys);
-    expect(r.counts.single).toBe(r.expectedKeys.length);
+  const root = String(gate.REPO_ROOT);
+  const reading = gate.translatorReadingForPresentTree?.(root) ?? { complete: true, absent: [], tableNames: [], translators: {}, counts: {} };
+  const recorded = JSON.parse(readFileSync(join(root, gate.BASELINE_REL), "utf8")).translators ?? { missing: {} };
+  const entryOf = (key) => key.slice(key.lastIndexOf(" :: ") + 4);
+
+  // Runs in every tree: it needs the table only, no manifest.
+  it("every recorded entry is still an entry of the table", () => {
+    expect(Object.keys(recorded).map(entryOf).filter((n) => !reading.tableNames.includes(n))).toEqual([]);
+  });
+
+  // Needs every locked manifest; a job with only the required extensions skips it under this name.
+  const skipped = reading.complete ? "" : ` (skipped: ${reading.absent.length} locked extension(s) absent; the full-tree job runs it)`;
+  it.skipIf(!reading.complete)(`gives exactly the recorded findings and the matching outcome count${skipped}`, () => {
+    expect(Object.keys(reading.translators ?? {}).sort()).toEqual(Object.keys(recorded).sort());
+    expect(reading.counts?.single).toBe(Object.keys(recorded).length);
   });
 });

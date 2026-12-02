@@ -1622,7 +1622,8 @@ export function findTranslators(root, { manifests } = {}) {
   const names = readTranslatorTable(existsSync(p) ? readFileSync(p, "utf8") : null);
   const translators = {};
   const counts = { single: 0, shared: 0, unnamed: 0 };
-  const families = names.length > 0 ? translatorFamilies(manifests ?? loadPinnedManifests(root)) : new Map();
+  // Every locked manifest is read whatever the table holds (an empty table too): a missing one fails.
+  const families = translatorFamilies(manifests ?? loadPinnedManifests(root));
   for (const name of names) {
     const f = families.get(name);
     if (!f) counts.unnamed += 1;
@@ -1636,21 +1637,23 @@ export function findTranslators(root, { manifests } = {}) {
 }
 
 /**
- * The translator reading for a tree that may lack pinned extensions (a test job
- * with only the required ones): the reading over the manifests on disk, and the
- * recorded keys it must equal. Every recorded key is kept, except, only while a
- * pinned package is absent, a key whose entry no manifest on disk names (its
- * users are all absent, so the reading cannot see it). With every pinned
- * package present nothing is set aside. Returns { translators, counts, expectedKeys, absent }.
- * The gate itself never uses this: it reads every pinned manifest or fails.
+ * The translator reading for the tests of record, which also run in a job with
+ * only the required extensions on disk. It never judges a family from a partial
+ * tree. Returns { complete, absent, tableNames, translators, counts }:
+ * - complete (every locked manifest present): `translators` and `counts` are the
+ *   gate's own reading (findTranslators);
+ * - partial: `translators` and `counts` are null, because a manifest that is
+ *   absent can make an entry shared or one family. Only `tableNames` (the entries
+ *   of the table, which need no manifest) is read.
+ * The gate itself never uses this: it reads every locked manifest or fails.
  */
-export function translatorReadingForPresentTree(root, recordedKeys) {
-  const { manifests, absent } = readPinnedManifests(root);
-  const { translators, counts } = findTranslators(root, { manifests });
-  const named = new Set(translatorFamilies(manifests).keys());
-  const entryOf = (key) => key.slice(key.lastIndexOf(" :: ") + 4);
-  const expectedKeys = [...recordedKeys].filter((k) => absent.length === 0 || named.has(entryOf(k))).sort();
-  return { translators, counts, expectedKeys, absent };
+export function translatorReadingForPresentTree(root) {
+  const { absent } = readPinnedManifests(root);
+  const p = join(root, TRANSLATOR_TABLE_MODULE);
+  const tableNames = readTranslatorTable(existsSync(p) ? readFileSync(p, "utf8") : null);
+  if (absent.length > 0) return { complete: false, absent, tableNames, translators: null, counts: null };
+  const { translators, counts } = findTranslators(root);
+  return { complete: true, absent, tableNames, translators, counts };
 }
 
 // ---------------------------------------------------------------------------

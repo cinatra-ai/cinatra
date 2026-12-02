@@ -545,6 +545,10 @@ export const c = () => ({ "kind": "form", slot: "detail", arm: "first-party", fo
 // ---------------------------------------------------------------------------
 
 describe("test of record: the host display floor over the real tree", () => {
+  // The section `translators` (cinatra#5361) is judged only from every locked manifest. A job with
+  // only the required extensions on disk skips its comparison, under a name that says so; the
+  // job with the full extension tree compares it.
+  const translatorReading = translatorReadingForPresentTree(REPO_ROOT);
   let live;
   let committedFloor;
   let scanSeconds;
@@ -553,11 +557,7 @@ describe("test of record: the host display floor over the real tree", () => {
     live = scanHostDisplayFloor(REPO_ROOT);
     scanSeconds = (Date.now() - started) / 1000;
     committedFloor = JSON.parse(readFileSync(join(REPO_ROOT, BASELINE_REL), "utf8"));
-    // The section `translators` (cinatra#5361) is read over the extensions on disk: a job with
-    // only the required extensions sets aside a recorded entry that no present manifest names.
-    const translatorReading = translatorReadingForPresentTree(REPO_ROOT, Object.keys(committedFloor.translators ?? {}));
-    live.translators = translatorReading.translators;
-    committedFloor.translators = Object.fromEntries(translatorReading.expectedKeys.map((k) => [k, committedFloor.translators[k]]));
+    if (translatorReading.complete) live.translators = translatorReading.translators;
   }, RECORD_TIMEOUT);
 
   it("the scan completed (its time recorded)", () => {
@@ -566,7 +566,9 @@ describe("test of record: the host display floor over the real tree", () => {
   });
 
   for (const section of SECTIONS) {
-    it(`${section}: no new entry and no stale entry`, () => {
+    const partial = section === "translators" && !translatorReading.complete;
+    const skipped = partial ? ` (skipped: ${translatorReading.absent.length} locked extension(s) absent; the full-tree job compares it)` : "";
+    it.skipIf(partial)(`${section}: no new entry and no stale entry${skipped}`, () => {
       const c = sectionCounts(section, committedFloor[section]);
       const l = sectionCounts(section, live[section]);
       expect(diffGrown(c, l), `new in ${section} (a display of the application's own may not grow)`).toEqual([]);

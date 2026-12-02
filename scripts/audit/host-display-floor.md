@@ -276,11 +276,14 @@ extensions name, or that no pinned extension names, is not a finding in this
 stage; the OK line counts both (zero of each today). The test is
 `__tests__/host-display-floor-a2ui-translators.test.mjs` (root suite).
 
-The gate reads the manifest of every pinned extension, or it fails. The tests
-of record also run in a job with only the required extensions on disk. There
-they read the manifests that are present (`translatorReadingForPresentTree`),
-and they set aside only a recorded entry that no present manifest names. With
-every pinned extension present, nothing is set aside.
+The gate reads the manifest of every locked extension, whatever the table
+holds (an empty table too), or it fails. The tests of record also run in a job
+with only the required extensions on disk. A family is never judged from such a
+partial tree, because an absent manifest can make an entry shared or one
+family. There, the tests check only what needs no manifest: every recorded
+entry is still an entry of the table. The comparison of the findings is
+skipped under a name that says so, and the job with the full extension tree
+runs it.
 
 Stated limits:
 
