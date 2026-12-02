@@ -39,6 +39,12 @@
 //   skill.step-skill-lookup         the store scan reads the installed skill package, registration
 //                                   registers its skill, and the flow step's skill lookup
 //                                   (`fetchSkillsBySlug`) finds it by the made-up slug and package (cinatra#5302)
+//   skill.start-registration-pass   the registration pass core runs at start (`registerBundledColocatedSkills`)
+//                                   registers the made-up skill into an empty catalog (cinatra#5312)
+//   skill.step-lookup-access-checks the lookup's real access checks (`skills_installed_get`) hide the skill
+//                                   without a session and return it to a signed-in admin (cinatra#5312)
+//   agent.declared-skill            the made-up agent declares the made-up skill; the run's resolver
+//                                   (`resolveDeclaredSkillEdgeForExtensionDir`) gives its bundle (cinatra#5312)
 //
 // NEXT STAGE (left out of this stage; each is proven by the tests of its own fix):
 //   - connector.ui-action THROUGH the action route: the route's authorization
@@ -84,11 +90,15 @@
 //     run over it.
 //   - the session read (`getAuthSession` / `getActorContext`): no signed-in
 //     session. Where a consumer takes an actor argument, the point passes the
-//     actor a session of an organization member would produce.
+//     actor a session of an organization member would produce. The skill points
+//     sign in a platform admin's session for the length of one lookup.
 //   - the skills catalog table (`cinatra.skills`): its write
 //     (`registerExtensionSkill`) stores the id and package the real registration
-//     passes, and its read (the `skills_installed_get` primitive the step lookup
-//     calls) answers from that store by id. The root suite stubs the bare
+//     passes; its reads (the row by id `getInstalledSkillById`, the snapshot
+//     `readSkillsCatalogSnapshot`, the lifecycle column `readSkillLifecycleStates`)
+//     and its rebuild lease (`withSkillsCatalogRebuildLease`, a database row lock)
+//     answer from that store. The step lookup's primitive `skills_installed_get`
+//     and its access checks run for real over it. The root suite stubs the bare
 //     `@cinatra-ai/skills` barrel; the lookup's one import from it,
 //     `deriveSkillRegistration`, is the real function.
 // NOT STUBS, SET UP: the made-up INCUMBENT of each family is registered in the
@@ -161,6 +171,7 @@ const OVERREACH_ACTION = `${SLUG}-overreach-ping`;
 const QUEUE_ACTION = `${SLUG}-queue`;
 const JOB_LOCAL = `${SLUG}-sync`;
 const SKILL_SLUG = `${SLUG}-note`;
+const SKILL_DESCRIPTION = "A skill of a made-up package.";
 const ARTIFACT_TYPE = `${ARTIFACT}:note`;
 const ARTIFACT_MIME = `text/x-${SLUG}`;
 const DECLARED_TOOL = `${SLUG}_tally`;
@@ -500,12 +511,14 @@ vi.mock("../../../packages/extensions/src/permissions-store", async (importOrigi
 
 // Session edge: no signed-in session. Membership edge: the made-up member is a
 // "member" of the made-up organisation (read by the job dispatch's current-
-// standing check); nobody else is a member of anything.
+// standing check); nobody else is a member of anything. Only the skill points
+// sign in, for the length of one lookup (`asSignedIn`).
+const { signedIn } = vi.hoisted(() => ({ signedIn: { session: null as unknown } }));
 vi.mock("@/lib/auth-session", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
-    getAuthSession: async () => null,
+    getAuthSession: async () => signedIn.session,
     getActorContext: async () => null,
     resolveOrgRoleForUser: async (orgId: string, userId: string) =>
       orgId === "org-made-up" && userId === "user-made-up" ? "member" : undefined,
@@ -565,24 +578,39 @@ vi.mock("@/lib/extension-install-pipeline-deps", async (importOriginal) => {
 // Database edge: the skills catalog table. Registration's write stores the id
 // and package the real caller hands it; the step lookup's read answers by id.
 const { skillCatalog } = vi.hoisted(() => ({
-  skillCatalog: new Map<string, { id: string; packageName: string; sourcePath: string }>(),
+  skillCatalog: new Map<string, { id: string; packageName: string; sourcePath: string; level: string }>(),
 }));
 vi.mock("../../../packages/skills/src/register-extension-skill", () => ({
   registerExtensionSkill: async (i: { skillId: string; packageName: string; skillMdPath: string }) => {
-    skillCatalog.set(i.skillId, { id: i.skillId, packageName: i.packageName, sourcePath: i.skillMdPath });
+    // The level is the one `registerExtensionSkill` always writes ("workspace").
+    skillCatalog.set(i.skillId, { id: i.skillId, packageName: i.packageName, sourcePath: i.skillMdPath, level: "workspace" });
     return { id: i.skillId, sourcePath: i.skillMdPath };
   },
 }));
-vi.mock("@cinatra-ai/skills/mcp-handlers", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@cinatra-ai/skills/mcp-handlers")>();
-  return {
-    ...actual,
-    createSkillsPrimitiveHandlers: () => ({
-      ...actual.createSkillsPrimitiveHandlers(),
-      skills_installed_get: async (request: { input: { skillId?: unknown } }) =>
-        skillCatalog.get(String(request.input.skillId)) ?? null,
+// The catalog table's reads (the row by id, the snapshot, the lifecycle column)
+// and the catalog lease (a database row lock) answer from that store. The
+// lookup's access checks above them (`skills_installed_get`) are the real ones.
+vi.mock("../../../packages/skills/src/skills-registry", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  getInstalledSkillById: async (id: string) => skillCatalog.get(id) ?? null,
+}));
+vi.mock("../../../packages/skills/src/skill-packages", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  readSkillsCatalogSnapshot: async () => ({ skills: [...skillCatalog.values()], skillPackages: [] }),
+  withSkillsCatalogRebuildLease: async <T,>(fn: () => Promise<T>) => fn(),
+}));
+// The suite-wide database stand-in leaves exports out that other modules only
+// name; this mock keeps that (an absent export reads as undefined, as before).
+vi.mock("@/lib/database", async (importOriginal) => {
+  const stand: Record<string, unknown> = {
+    ...(await importOriginal<Record<string, unknown>>()),
+    // An extension row's lifecycle column is NULL (derived); an id with no row is absent.
+    readSkillLifecycleStates: (ids: string[]) => ({
+      ok: true,
+      states: new Map(ids.filter((id) => skillCatalog.has(id)).map((id) => [id, null])),
     }),
   };
+  return new Proxy(stand, { has: () => true });
 });
 // The root suite aliases the bare barrel to a stub; the lookup's derivation is
 // the real one (the same function registration derives the id with).
@@ -642,6 +670,12 @@ import {
   registerColocatedWorkspaceSkills,
 } from "../../../packages/skills/src/extension-skill-resolver";
 import { fetchSkillsBySlug } from "../../../packages/agents/src/skill-actions";
+import { registerBundledColocatedSkills } from "../../../packages/skills/src/bundled-skill-registration";
+import { agentMountProjectionPhases } from "@/lib/boot/phases/agent-mount-projection";
+import {
+  deriveSkillRegistration,
+  resolveDeclaredSkillEdgeForExtensionDir,
+} from "../../../packages/skills/src/extension-skill-resolver";
 
 // ---------------------------------------------------------------------------
 // The package builders. The shapes follow tests/e2e/extensions-upload/
@@ -867,6 +901,11 @@ function packageFiles(kind: Kind): PackageFiles {
           toolAccess: [],
           ownerOrgId: null,
           tools: [{ name: DECLARED_TOOL, module: "./tools/tally.mjs" }],
+          // The made-up agent declares the made-up skill as real agents declare
+          // a skill: a required run-time skill edge (cinatra#5312).
+          dependencies: [
+            { packageName: SKILL, kind: "skill", edgeType: "runtime", requirement: "required", versionConstraint: { kind: "exact", version: VERSION } },
+          ],
         },
       },
       files: [
@@ -919,7 +958,7 @@ function packageFiles(kind: Kind): PackageFiles {
     files: [
       {
         name: `skills/${SKILL_SLUG}/SKILL.md`,
-        content: `---\nname: ${SKILL_SLUG}\ndescription: A skill of a made-up package.\n---\nWrite a vellith note.\n`,
+        content: `---\nname: ${SKILL_SLUG}\ndescription: ${SKILL_DESCRIPTION}\n---\nWrite a vellith note.\n`,
       },
     ],
   };
@@ -1055,7 +1094,9 @@ beforeAll(async () => {
     },
   });
 
-  for (const kind of ["connector", "agent", "artifact", "skill", "overreach"] as const) {
+  // The skill installs before the agent that declares it as a required edge
+  // (the install road refuses an agent whose required skill is missing).
+  for (const kind of ["connector", "skill", "agent", "artifact", "overreach"] as const) {
     const name = await pack(kind);
     await install(name, kind === "overreach" ? "connector" : kind);
   }
@@ -1110,6 +1151,22 @@ async function servedTool(name: string) {
 // be cut short), then the wanted one.
 function expectObserved(observed: string, wanted: string): void {
   if (observed !== wanted) throw new Error(`${observed} (wanted: ${wanted})`);
+}
+
+// The session of a signed-in platform admin (Better Auth's role field), and a
+// run of `fn` under it; the suite's default is no session.
+const ADMIN_SESSION = { user: { id: "user-made-up-admin", role: "admin" }, session: { activeOrganizationId: MEMBER_ORG } };
+async function asSignedIn<T>(session: unknown, fn: () => Promise<T>): Promise<T> {
+  signedIn.session = session;
+  try {
+    return await fn();
+  } finally {
+    signedIn.session = null;
+  }
+}
+// The made-up skill's catalog id, through the one derivation registration uses.
+function deriveMadeUpSkillId(): string {
+  return deriveSkillRegistration(SKILL, SKILL.split("/").pop()!, SKILL_SLUG).skillId;
 }
 
 // The value a singleton lookup returned: the package that owns the returned
@@ -1386,15 +1443,75 @@ const POINTS: Record<string, () => Promise<void>> = {
       pkgDirName: installed!.pkgDirName,
     });
     expect(registered, "registration registers the made-up skill").toHaveLength(1);
-    const found = await fetchSkillsBySlug(SKILL_SLUG, SKILL);
+    const found = await asSignedIn(ADMIN_SESSION, () => fetchSkillsBySlug(SKILL_SLUG, SKILL));
     expect(
       found.map((s) => `${s.id} of ${s.packageName}`),
       "the step lookup finds the made-up skill under the id registration gave it",
     ).toEqual([`${registered[0]} of ${SKILL}`]);
     // The lookup keys on slug AND package: an unknown slug of the made-up
     // package, and the made-up slug under another made-up package, find nothing.
-    expect(await fetchSkillsBySlug(`unknown-${SKILL_SLUG}`, SKILL)).toEqual([]);
-    expect(await fetchSkillsBySlug(SKILL_SLUG, OVERREACH)).toEqual([]);
+    expect(await asSignedIn(ADMIN_SESSION, () => fetchSkillsBySlug(`unknown-${SKILL_SLUG}`, SKILL))).toEqual([]);
+    expect(await asSignedIn(ADMIN_SESSION, () => fetchSkillsBySlug(SKILL_SLUG, OVERREACH))).toEqual([]);
+  },
+
+  // The registration pass core runs at start (cinatra#5312): the boot phase's
+  // `registerBundledColocatedSkills` (packages/skills/src/bundled-skill-registration.ts,
+  // its `runRegistrationPass`) scans the store, drops retired packages, and
+  // registers each skill package's bundles. The catalog starts empty; the pass
+  // alone must register the made-up skill under the id the one derivation
+  // gives, retire nothing, and the step lookup must then find it. A scope
+  // filter inside the pass turns this point red.
+  // red-first-pin: skill.start-registration-pass — passes
+  "skill.start-registration-pass": async () => {
+    skillCatalog.clear();
+    const pass = await registerBundledColocatedSkills();
+    const id = deriveMadeUpSkillId();
+    expect(pass.registered, "the start pass registers the made-up skill").toContain(id);
+    expect(pass.retired, "the start pass retires nothing of a live package").toEqual([]);
+    expect([...skillCatalog.keys()], "the catalog holds what the start pass wrote").toContain(id);
+    const found = await asSignedIn(ADMIN_SESSION, () => fetchSkillsBySlug(SKILL_SLUG, SKILL));
+    expect(found.map((s) => s.id), "the step lookup finds the skill the start pass registered").toEqual([id]);
+  },
+
+  // The step lookup's own access checks run (cinatra#5312): `skills_installed_get`
+  // (packages/skills/src/mcp/handlers.ts) reads the row, resolves the actor
+  // from the session, checks it against the skill's resource reference and its
+  // lifecycle state, then reads the body from the installed package through the
+  // skill-root containment check. Without a session the check hides the made-up
+  // skill; with a signed-in platform admin it is returned with its body.
+  // red-first-pin: skill.step-lookup-access-checks — passes
+  "skill.step-lookup-access-checks": async () => {
+    await registerBundledColocatedSkills();
+    const id = deriveMadeUpSkillId();
+    expect(await fetchSkillsBySlug(SKILL_SLUG, SKILL), "no session: the access check hides the skill").toEqual([]);
+    const found = await asSignedIn(ADMIN_SESSION, () => fetchSkillsBySlug(SKILL_SLUG, SKILL));
+    expect(found.map((s) => `${s.id} of ${s.packageName}`), "signed in: the lookup returns it").toEqual([`${id} of ${SKILL}`]);
+  },
+
+  // The made-up agent's declared skill is resolved for a run (cinatra#5312).
+  // The agent's manifest declares a run-time skill edge to the made-up skill.
+  // At start, core registers installed skills and projects installed agents
+  // onto the run mount (the boot phase `agent-mount-projection`, which the
+  // scan of the declared-edge resolver reads); the run's skill mount (src/app/api/llm-bridge/route.ts) resolves it by the
+  // agent's directory name through `resolveDeclaredSkillEdgeForExtensionDir`.
+  // That must give the made-up skill's bundle in the installed package, under
+  // the id registration gave it, and the step lookup must find that id.
+  // Limiting the resolver to the first-party scope turns this point red.
+  // red-first-pin: agent.declared-skill — passes
+  "agent.declared-skill": async () => {
+    await registerBundledColocatedSkills();
+    const projection = await agentMountProjectionPhases()[0]!.run();
+    expect(projection, "the start projection of installed agents runs (it is not skipped)").toBeUndefined();
+    const agentDir = AGENT.split("/").pop()!;
+    const edge = await resolveDeclaredSkillEdgeForExtensionDir(agentDir);
+    expect(edge, "the run resolves the made-up agent's declared skill").not.toBeNull();
+    expect(`${edge!.packageName} ${edge!.slug} ${edge!.skillId}`).toBe(`${SKILL} ${SKILL_SLUG} ${deriveMadeUpSkillId()}`);
+    expect(path.relative(storeRoot, edge!.sourcePath).startsWith(".."), "the bundle is in the installed package").toBe(false);
+    expect(await readFile(edge!.sourcePath, "utf8")).toContain(SKILL_DESCRIPTION);
+    const found = await asSignedIn(ADMIN_SESSION, () => fetchSkillsBySlug(edge!.slug, edge!.packageName));
+    expect(found.map((s) => s.id), "the declared skill is the one the catalog holds").toEqual([edge!.skillId]);
+    // An agent the store does not hold declares nothing.
+    expect(await resolveDeclaredSkillEdgeForExtensionDir(`unknown-${agentDir}`)).toBeNull();
   },
 };
 
