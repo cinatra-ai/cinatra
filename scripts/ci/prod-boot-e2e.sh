@@ -487,7 +487,14 @@ for FATAL in 'did not activate' 'StaticBundleLoader failed'; do
     fail "app log contains fatal boot marker: '${FATAL}'."
   fi
 done
-echo "    boot log OK (loader reported; no fatal markers)"
+# cinatra#5305: nothing core needs at start is an optional extension. A raw
+# module-not-found of an extension, or a load-guard "absent" line for a REQUIRED
+# one, fails; the guard's line for an absent optional one is the designed
+# degradation. Data from the two locks (scripts/ci/boot-log-extension-imports.mjs).
+CHECK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+IMPORT_FAILURES=$(node "${CHECK_DIR}/boot-log-extension-imports.mjs" --repo-root "${CHECK_DIR}/../.." <<<"$APP_LOGS" 2>&1) \
+  || fail "app start log shows an extension import failing at start:"$'\n'"${IMPORT_FAILURES}"
+echo "    boot log OK (loader reported; no fatal markers; no failed extension import)"
 
 # ── 6c. Required-extension deploy-materialization assertion (ops#436) ────────
 # The app booted with CINATRA_EXTENSION_DATA_ROOT=${EXTENSION_DATA_ROOT}; the
