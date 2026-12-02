@@ -471,6 +471,49 @@ describe("T-A6 class 4 — application code draws a connector's setup page (cina
     expect(Object.keys(found).filter((k) => k.startsWith("src/n/"))).toEqual([]);
   });
 
+  it("a loader reached through same-module constants is read like an inline loader", () => {
+    const more = scanFixture({
+      "src/l/loader-constant.tsx": columns(
+        [`import { lazy } from "react";`, `const loadOwn = () => import("@/components/example-schema-form");`, `const Own = lazy(loadOwn);`],
+        `<Own />`,
+      ),
+      "src/l/loader-two-constants.tsx": columns(
+        [`import { lazy } from "react";`, `const loadOwn = () => import("@/components/example-schema-form");`, `const loader = loadOwn;`, `const Own = lazy(loader);`],
+        `<Own />`,
+      ),
+      "src/l/loader-declared.tsx": columns(
+        [`import { lazy } from "react";`, `function loadOwn() { return import("@/components/example-schema-form"); }`, `const Own = lazy(loadOwn);`],
+        `<Own />`,
+      ),
+    }).setup ?? {};
+    expect(more["src/l/loader-constant.tsx :: setup :: ConnectorSetupColumns"]).toBe(1);
+    expect(more["src/l/loader-two-constants.tsx :: setup :: ConnectorSetupColumns"]).toBe(1);
+    expect(more["src/l/loader-declared.tsx :: setup :: ConnectorSetupColumns"]).toBe(1);
+  });
+
+  it("a registry member written as a method or a function value is a component declared in the module", () => {
+    const more = scanFixture({
+      "src/m/method.tsx": columns([`const Parts = { Form() { return <input />; } };`], `<Parts.Form />`),
+      "src/m/arrow.tsx": columns([`const Parts = { Form: () => <input /> };`], `<Parts.Form />`),
+    }).setup ?? {};
+    expect(more["src/m/method.tsx :: setup :: ConnectorSetupColumns"]).toBe(1);
+    expect(more["src/m/arrow.tsx :: setup :: ConnectorSetupColumns"]).toBe(1);
+  });
+
+  it("a parameter shadows a module constant of the same name (next stage: props and parameters)", () => {
+    const SETUP = `import { ConnectorSetupColumns } from "${COLUMNS}";`;
+    const more = scanFixture({
+      "src/s/parameter.tsx": [SETUP, form, `const body = <ExampleSchemaForm />;`, `export function View(body: unknown) {`, `  return <ConnectorSetupColumns fields={body} aside={null} />;`, `}`, ""].join("\n"),
+      "src/s/destructured.tsx": [SETUP, form, `const body = <ExampleSchemaForm />;`, `export function View({ body }: { body: unknown }) {`, `  return <ConnectorSetupColumns fields={body} aside={null} />;`, `}`, ""].join("\n"),
+      "src/s/inner.tsx": [SETUP, form, `const body = <ExampleSchemaForm />;`, `export function View(p: { x: unknown }) {`, `  const body = p.x;`, `  return <ConnectorSetupColumns fields={body} aside={null} />;`, `}`, ""].join("\n"),
+      "src/s/module.tsx": [SETUP, form, `const body = <ExampleSchemaForm />;`, `export function View() {`, `  return <ConnectorSetupColumns fields={body} aside={null} />;`, `}`, ""].join("\n"),
+    }).setup ?? {};
+    expect(more["src/s/module.tsx :: setup :: ConnectorSetupColumns"]).toBe(1);
+    expect(more["src/s/parameter.tsx :: setup :: ConnectorSetupColumns"]).toBeUndefined();
+    expect(more["src/s/destructured.tsx :: setup :: ConnectorSetupColumns"]).toBeUndefined();
+    expect(more["src/s/inner.tsx :: setup :: ConnectorSetupColumns"]).toBeUndefined();
+  });
+
   it("a setup module element counts in a module that holds no claimed type id, and adds no ceiling", () => {
     expect(found[pageKey("page-nested")]).toBe(1);
     expect(live.ceilings).toEqual({});

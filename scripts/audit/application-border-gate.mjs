@@ -49,9 +49,14 @@
 //     CONTAINS A JSX ELEMENT whose tag is (i) a lower-case HTML tag, (ii) a
 //     component imported from application code (the `@/` alias, a relative
 //     path, a workspace package) or declared in the module, also through a
-//     one-level object-literal registry (member access), or (iii) a component
-//     made by a call given a loader with a literal application import path
-//     (`lazy(() => import("@/…"))`). Nothing else is a finding.
+//     one-level object-literal registry (member access; a member may be a
+//     value, a function or a method), or (iii) a component made by a call given
+//     a loader with a literal application import path (`lazy(() =>
+//     import("@/…"))`; the loader inline or reached through same-module
+//     constants or a function declaration). A name is resolved from the place
+//     it is used through its enclosing scopes, so a parameter (also
+//     destructured) or an inner declaration shadows a module constant; `var`
+//     is read as block-scoped. Nothing else is a finding.
 //     Key `<file> :: setup :: <SDK export name>`, with its count. A setup entry
 //     is never admitted by the vocabulary-born admission below.
 //     NEXT STAGE (not read): any value that is not a JSX element (strings,
@@ -274,24 +279,59 @@ function unwrapExpression(node) {
   return node;
 }
 
-/** Every binding a module declares by name: imports, function and class declarations, variables. */
+function isScopeNode(node) {
+  return (
+    ts.isSourceFile(node) ||
+    ts.isBlock(node) ||
+    ts.isModuleBlock(node) ||
+    ts.isCaseBlock(node) ||
+    ts.isCatchClause(node) ||
+    ts.isForStatement(node) ||
+    ts.isForInStatement(node) ||
+    ts.isForOfStatement(node) ||
+    ts.isFunctionLike(node)
+  );
+}
+
+function nearestScope(node) {
+  let current = node;
+  while (current && !isScopeNode(current)) current = current.parent;
+  return current;
+}
+
+/**
+ * The bindings of a module BY SCOPE: imports, function and class
+ * declarations, variables, parameters (also destructured) and other
+ * destructured names, each in the scope that declares it. `get(identifier)`
+ * resolves a name from the place it is used, through the enclosing scopes, so
+ * a parameter or an inner declaration shadows a module constant of the same
+ * name. `var` is read as block-scoped.
+ */
 function moduleBindings(sf) {
-  const bindings = new Map();
-  const add = (name, entry) => {
-    if (!bindings.has(name)) bindings.set(name, []);
-    bindings.get(name).push(entry);
+  const scopes = new Map();
+  const add = (scope, name, entry) => {
+    if (!scopes.has(scope)) scopes.set(scope, new Map());
+    const names = scopes.get(scope);
+    if (!names.has(name)) names.set(name, []);
+    names.get(name).push(entry);
+  };
+  const addPattern = (scope, name, entry) => {
+    if (ts.isIdentifier(name)) add(scope, name.text, entry);
+    else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+      for (const el of name.elements) if (!ts.isOmittedExpression(el)) addPattern(scope, el.name, entry);
+    }
   };
   const visit = (node) => {
     if (ts.isImportDeclaration(node) && node.importClause && ts.isStringLiteral(node.moduleSpecifier)) {
       const specifier = node.moduleSpecifier.text;
       const clause = node.importClause;
-      if (clause.name) add(clause.name.text, { kind: "import", specifier, exported: "default", typeOnly: clause.isTypeOnly });
+      if (clause.name) add(sf, clause.name.text, { kind: "import", specifier, exported: "default", typeOnly: clause.isTypeOnly });
       const named = clause.namedBindings;
       if (named && ts.isNamespaceImport(named)) {
-        add(named.name.text, { kind: "namespace", specifier, typeOnly: clause.isTypeOnly });
+        add(sf, named.name.text, { kind: "namespace", specifier, typeOnly: clause.isTypeOnly });
       } else if (named) {
         for (const el of named.elements) {
-          add(el.name.text, {
+          add(sf, el.name.text, {
             kind: "import",
             specifier,
             exported: (el.propertyName ?? el.name).text,
@@ -300,14 +340,28 @@ function moduleBindings(sf) {
         }
       }
     } else if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) {
-      add(node.name.text, { kind: "declared", node });
-    } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
-      add(node.name.text, { kind: "variable", initializer: node.initializer });
+      add(nearestScope(node.parent), node.name.text, { kind: "declared", node });
+    } else if (ts.isVariableDeclaration(node)) {
+      const scope = nearestScope(node.parent);
+      if (ts.isIdentifier(node.name)) add(scope, node.name.text, { kind: "variable", initializer: node.initializer });
+      else addPattern(scope, node.name, { kind: "binding" });
+    } else if (ts.isParameter(node)) {
+      addPattern(node.parent, node.name, { kind: "parameter" });
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
-  return bindings;
+  return {
+    get(identifier) {
+      const name = identifier.text;
+      for (let current = identifier.parent; current; current = current.parent) {
+        if (!isScopeNode(current)) continue;
+        const entries = scopes.get(current)?.get(name);
+        if (entries) return entries;
+      }
+      return undefined;
+    },
+  };
 }
 
 function isImportBinding(entry) {
@@ -363,6 +417,9 @@ function objectLiteralMember(objectLiteral, name) {
       return prop.initializer;
     }
     if (ts.isShorthandPropertyAssignment(prop) && prop.name.text === name) return prop.name;
+    if (ts.isMethodDeclaration(prop) && prop.name && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) && prop.name.text === name) {
+      return prop;
+    }
   }
   return null;
 }
@@ -379,12 +436,13 @@ function objectLiteralMember(objectLiteral, name) {
 function componentIsApplication(node, ctx, seen) {
   const expr = unwrapExpression(node);
   if (!expr) return false;
-  if (isFunctionLike(expr)) return true;
+  if (isFunctionLike(expr) || ts.isMethodDeclaration(expr)) return true;
   if (ts.isIdentifier(expr)) {
-    const entries = ctx.bindings.get(expr.text);
-    if (!entries || seen.has(`c:${expr.text}`)) return false;
-    seen.add(`c:${expr.text}`);
+    const entries = ctx.bindings.get(expr);
+    if (!entries) return false;
     return entries.some((entry) => {
+      if (seen.has(entry)) return false;
+      seen.add(entry);
       if (isImportBinding(entry)) return !entry.typeOnly && isApplicationSpecifier(entry.specifier, ctx.workspacePackages);
       if (entry.kind === "declared") return true;
       return entry.initializer ? componentIsApplication(entry.initializer, ctx, seen) : false;
@@ -398,7 +456,7 @@ function componentIsApplication(node, ctx, seen) {
         ? expr.argumentExpression.text
         : null;
     if (!base || !ts.isIdentifier(base)) return false;
-    return (ctx.bindings.get(base.text) ?? []).some((entry) => {
+    return (ctx.bindings.get(base) ?? []).some((entry) => {
       if (isImportBinding(entry)) return !entry.typeOnly && isApplicationSpecifier(entry.specifier, ctx.workspacePackages);
       const init = entry.kind === "variable" ? unwrapExpression(entry.initializer) : null;
       if (key === null || !init || !ts.isObjectLiteralExpression(init)) return false;
@@ -407,12 +465,27 @@ function componentIsApplication(node, ctx, seen) {
     });
   }
   if (ts.isCallExpression(expr)) {
-    return expr.arguments.some((arg) => {
-      const fn = unwrapExpression(arg);
-      return Boolean(fn) && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && importsApplicationModule(fn.body, ctx);
-    });
+    return expr.arguments.some((arg) => isApplicationLoader(arg, ctx, new Set()));
   }
   return false;
+}
+
+/**
+ * Is a call argument a loader that imports an application module by a literal
+ * specifier? An inline function, or one reached through same-module
+ * constants or a function declaration.
+ */
+function isApplicationLoader(node, ctx, seen) {
+  const expr = unwrapExpression(node);
+  if (!expr) return false;
+  if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) return importsApplicationModule(expr.body, ctx);
+  if (!ts.isIdentifier(expr)) return false;
+  return (ctx.bindings.get(expr) ?? []).some((entry) => {
+    if (seen.has(entry)) return false;
+    seen.add(entry);
+    if (entry.kind === "declared") return ts.isFunctionDeclaration(entry.node) && importsApplicationModule(entry.node.body, ctx);
+    return entry.kind === "variable" && Boolean(entry.initializer) && isApplicationLoader(entry.initializer, ctx, seen);
+  });
 }
 
 /** Does a function body import an application module by a literal specifier? */
@@ -478,12 +551,11 @@ export function containsApplicationElement(node, ctx, seen = new Set()) {
   }
   if (ts.isArrayLiteralExpression(expr)) return expr.elements.some((el) => containsApplicationElement(el, ctx, seen));
   if (ts.isIdentifier(expr)) {
-    const entries = ctx.bindings.get(expr.text);
-    if (!entries || seen.has(`v:${expr.text}`)) return false;
-    seen.add(`v:${expr.text}`);
-    return entries.some(
-      (entry) => entry.kind === "variable" && Boolean(entry.initializer) && containsApplicationElement(entry.initializer, ctx, seen),
-    );
+    return (ctx.bindings.get(expr) ?? []).some((entry) => {
+      if (seen.has(entry)) return false;
+      seen.add(entry);
+      return entry.kind === "variable" && Boolean(entry.initializer) && containsApplicationElement(entry.initializer, ctx, seen);
+    });
   }
   return false;
 }
@@ -491,13 +563,13 @@ export function containsApplicationElement(node, ctx, seen = new Set()) {
 /** The SDK export a JSX tag names when it is bound by a static import from a class 4 module, or null. */
 function setupModuleExportOf(tag, bindings) {
   if (ts.isIdentifier(tag)) {
-    const entry = (bindings.get(tag.text) ?? []).find(
+    const entry = (bindings.get(tag) ?? []).find(
       (e) => e.kind === "import" && !e.typeOnly && CONNECTOR_SETUP_PAGE_MODULES.includes(e.specifier),
     );
     return entry ? entry.exported : null;
   }
   if (ts.isPropertyAccessExpression(tag) && ts.isIdentifier(tag.expression)) {
-    const ns = (bindings.get(tag.expression.text) ?? []).find(
+    const ns = (bindings.get(tag.expression) ?? []).find(
       (e) => e.kind === "namespace" && !e.typeOnly && CONNECTOR_SETUP_PAGE_MODULES.includes(e.specifier),
     );
     return ns ? tag.name.text : null;

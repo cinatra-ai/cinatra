@@ -310,8 +310,12 @@ with the TypeScript compiler API and refuses a new occurrence of:
    children, contains a JSX element whose tag is (i) a lower-case HTML tag,
    (ii) a component imported from application code (`@/`, a relative path, a
    workspace package) or declared in the module, also through a one-level
-   object-literal registry, or (iii) a component made by a call given a
-   loader with a literal application import path. Nothing else is a finding.
+   object-literal registry (a member may be a value, a function or a method),
+   or (iii) a component made by a call given a loader with a literal
+   application import path (inline, or through same-module constants or a
+   function declaration). Names are resolved through their enclosing scopes,
+   so a parameter or an inner declaration shadows a module constant. Nothing
+   else is a finding.
    Key `file :: setup :: export`, with its count; the vocabulary-born
    admission never applies to it. The floor holds the page shell of the
    schema-config setup form and the status card the setup route puts into
