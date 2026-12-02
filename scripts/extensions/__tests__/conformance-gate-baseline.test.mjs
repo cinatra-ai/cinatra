@@ -175,6 +175,43 @@ describe("the list against the base", () => {
   );
 });
 
+describe("the base on a push run", () => {
+  const LIST_REL = "scripts/extensions/conformance-gate.baseline.json";
+  const WORKFLOW_REL = ".github/workflows/extension-conformance-gate.yml";
+  const ONE = { [AGENT]: { [HOST_RUN_KEY]: "example#1" } };
+  const TWO = { [AGENT]: { [HOST_RUN_KEY]: "example#1", "roles.ui-import-in-agent-skill-or-workflow::src/view.ts": "example#2" } };
+  const CI_PUSH = { CI: "true", GITHUB_EVENT_NAME: "push", GITHUB_BASE_REF: "", FLOOR_BASE_FETCH: "0" };
+
+  it("the root suite step passes the computed base as CONFORMANCE_BASELINE_BASE", () => {
+    const text = readFileSync(join(REPO_ROOT, ".github", "workflows", "build-image.yml"), "utf8");
+    const at = text.indexOf("- name: Root Vitest suite (wholesale");
+    expect(at, "the root suite step is in build-image.yml").toBeGreaterThan(-1);
+    const step = text.slice(at, text.indexOf("- name:", at + 10));
+    expect(step).toContain("CONFORMANCE_BASELINE_BASE: ${{ steps.base.outputs.base }}");
+  });
+
+  it(
+    "a CI push run without a base is refused; with the base it compares and refuses a grown list; a local run without a base is not compared",
+    async () => {
+      const m = await gate();
+      expect(m.checkBaselineAgainstBase, "the check exports checkBaselineAgainstBase").toBeTypeOf("function");
+      const repo = makeFloorRepo({ base: { [LIST_REL]: ONE, [WORKFLOW_REL]: 'env:\n  CONFORMANCE_ENFORCE: "1"\n' }, head: { [LIST_REL]: TWO } });
+      temps.push(repo.root);
+      const headList = m.parseBaseline(JSON.stringify(TWO));
+      const bare = await m.checkBaselineAgainstBase({ repoRoot: repo.root, env: CI_PUSH, headList });
+      expect(bare.ok, bare.lines.join("\n")).toBe(false);
+      expect(bare.lines.join("\n")).toContain("names no base");
+      const based = await m.checkBaselineAgainstBase({ repoRoot: repo.root, env: { ...CI_PUSH, CONFORMANCE_BASELINE_BASE: "origin/main" }, headList });
+      expect(based.ok, based.lines.join("\n")).toBe(false);
+      expect(based.status).toBe("grew");
+      const local = await m.checkBaselineAgainstBase({ repoRoot: repo.root, env: { GITHUB_EVENT_NAME: "", GITHUB_BASE_REF: "" }, headList });
+      expect(local.status).toBe("no-base");
+      expect(local.ok).toBe(true);
+    },
+    TIMEOUT,
+  );
+});
+
 describe("test of record", () => {
   it(
     "the committed list does not grow against the base once the base enforces",
@@ -186,6 +223,7 @@ describe("test of record", () => {
       if (["pull_request", "pull_request_target"].includes(process.env.GITHUB_EVENT_NAME ?? "")) {
         expect(guard.status, "a pull request's run compares the list with its base").not.toBe("no-base");
       }
+      if (process.env.CI) expect(guard.status, "a CI run compares the list with its base").not.toBe("no-base");
     },
     TIMEOUT,
   );

@@ -2512,6 +2512,8 @@ jobs:
       # exercised by default — no per-file pin needed — and a new failure
       # turns this job red.
       - name: Root Vitest suite (wholesale — gate of record)
+        env:
+          CONFORMANCE_BASELINE_BASE: ${{ steps.base.outputs.base }}
         run: pnpm test:root
 
       # Live Runtime Extension Installer. The per-file pins below are now

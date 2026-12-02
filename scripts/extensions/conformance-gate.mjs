@@ -2310,7 +2310,7 @@ export function baselineGrowth(base, head) {
  * because the reusable workflow's sparse checkout does not hold it. While the
  * base's workflow does not enforce, the list may hold anything; once the base
  * enforces, a new entry fails. A base that cannot be read fails closed; a base
- * without the workflow counts as enforcing.
+ * without the workflow counts as enforcing; a CI run with no base fails closed.
  */
 export async function checkBaselineAgainstBase({ repoRoot = DEFAULT_SDK_ROOT, env = process.env, headList } = {}) {
   const { compareFloorWithBase, readFileAtBase } = await import("../audit/lib/floor-base-guard.mjs");
@@ -2329,6 +2329,16 @@ export async function checkBaselineAgainstBase({ repoRoot = DEFAULT_SDK_ROOT, en
     },
     grown: (base, head) => (base.enforces ? baselineGrowth(base.list, head) : []),
   });
+  // As the other recorded lists: CI names the base (on a push, the previous
+  // tip through CONFORMANCE_BASELINE_BASE). A CI run with no base fails closed;
+  // a local run without one is not compared.
+  if (result.status === "no-base" && env.CI) {
+    return {
+      status: "no-base-in-ci",
+      ok: false,
+      lines: [`[${gate}] FAIL — a CI run names no base for ${BASELINE_REL} (set ${BASELINE_BASE_VAR}, or run on a pull request); failing closed.`],
+    };
+  }
   if (result.status === "held" && result.baseFloor && !result.baseFloor.enforces) {
     return {
       ...result,
