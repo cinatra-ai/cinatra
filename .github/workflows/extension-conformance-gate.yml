@@ -9,12 +9,12 @@ name: Extension Conformance Gate
 #
 # POSTURE: enforcing (cinatra#3828). A package with a blocking finding fails
 # this job. Each finding that is known today is recorded in
-# scripts/extensions/conformance-gate.baseline.json with the issue that
+# scripts/audit/extension-conformance-known-findings.json with the issue that
 # removes it; the checker reports a recorded finding as KNOWN, and fails on a
 # recorded entry whose finding is gone (remove the entry in the change that
-# cures it). The list only shrinks: the root suite's test of record compares
-# it with the base branch's copy. An extension repository's own run reads no
-# list.
+# cures it). The list only shrinks: the "Border floors — base guard" step of
+# gates.yml compares it with the base branch's copy. An extension
+# repository's own run reads no list.
 #
 # The "a seeded violation fails the build" acceptance proof lives in the
 # deterministic unit-test fixtures (scripts/extensions/__tests__/
@@ -42,7 +42,7 @@ on:
       - 'scripts/ci/sync-dev-extensions.mjs'
       - 'scripts/extensions/conformance-gate.mjs'
       - 'scripts/extensions/lib/conformance-rules.mjs'
-      - 'scripts/extensions/conformance-gate.baseline.json'
+      - 'scripts/audit/extension-conformance-known-findings.json'
       - 'packages/sdk-extensions/src/host-context.ts'
       - 'packages/sdk-extensions/src/artifact-contract.ts'
       - 'packages/sdk-extensions/src/access-config.ts'
@@ -65,7 +65,7 @@ on:
       - 'scripts/ci/sync-dev-extensions.mjs'
       - 'scripts/extensions/conformance-gate.mjs'
       - 'scripts/extensions/lib/conformance-rules.mjs'
-      - 'scripts/extensions/conformance-gate.baseline.json'
+      - 'scripts/audit/extension-conformance-known-findings.json'
       - 'packages/sdk-extensions/src/host-context.ts'
       - 'packages/sdk-extensions/src/artifact-contract.ts'
       - 'packages/sdk-extensions/src/access-config.ts'

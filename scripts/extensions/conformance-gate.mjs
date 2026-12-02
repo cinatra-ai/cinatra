@@ -28,7 +28,8 @@
 // checker-rules addendum's design principle, after the sdkAbiRange
 // prose-vs-code drift the #978 fleet audit caught).
 //
-// BASELINE (cinatra#3828): conformance-gate.baseline.json is core's list of
+// BASELINE (cinatra#3828): scripts/audit/extension-conformance-known-findings.json
+// is core's list of
 // known findings, edited by hand (there is no writer). Its shape:
 //   { "<package name>": { "<rule>::<file>": "<repo>#<issue>" } }
 // The key is `findingKey`; the value names the issue that removes the
@@ -38,11 +39,12 @@
 // entry of the scanned package with no matching finding fails too
 // (`baseline.recorded-finding-gone`): the change that cures the finding
 // removes its entry. `--strict` ignores the list.
-// The list only shrinks: `checkBaselineAgainstBase` compares it with the
-// base branch's copy (the shared floor base guard), from the test of record
-// in the root suite. While the base's workflow does not enforce
-// (CONFORMANCE_ENFORCE is not "1"), the list may hold anything; once the base
-// enforces, a new entry fails.
+// The list only shrinks: `--list-against-base` (`checkBaselineAgainstBase`)
+// compares it with the base branch's copy through the shared floor base
+// guard; CI runs it in the "Border floors — base guard" step of gates.yml. A
+// base without the list, whose copy of this script does not name it, is the
+// introducing change; a base whose script names the list but lacks it fails
+// closed.
 //
 // The baseline file is NOT in the reusable workflow's sparse checkout, so a
 // connector repository's own run reads an empty baseline. Known findings that
@@ -85,7 +87,7 @@ export const CONFORMANCE_GATE_VERSION = "0.1.0";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // scripts/extensions/ -> repo root, two levels up.
 const DEFAULT_SDK_ROOT = resolve(__dirname, "..", "..");
-const BASELINE_PATH = resolve(__dirname, "conformance-gate.baseline.json");
+const BASELINE_PATH = resolve(__dirname, "..", "audit", "extension-conformance-known-findings.json");
 
 const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".mjs", ".cjs", ".js", ".jsx"];
 const DOC_EXTENSIONS = [".md", ".json"];
@@ -2217,8 +2219,8 @@ export function checkKnownFindingsFloorOverTree(packageDirs, { sdkRoot = DEFAULT
 // ---------------------------------------------------------------------------
 
 /** The list, repo-relative; the core workflow whose posture decides whether the list may grow. */
-export const BASELINE_REL = "scripts/extensions/conformance-gate.baseline.json";
-export const CORE_WORKFLOW_REL = ".github/workflows/extension-conformance-gate.yml";
+export const BASELINE_REL = "scripts/audit/extension-conformance-known-findings.json";
+const SCRIPT_REL = "scripts/extensions/conformance-gate.mjs";
 /** A revision to compare the list with, when set; else the pull request's base branch. */
 export const BASELINE_BASE_VAR = "CONFORMANCE_BASELINE_BASE";
 
@@ -2287,11 +2289,6 @@ function partitionAgainstBaseline(pkgName, findings, baseline, strict) {
   return { blocking, known, advisory };
 }
 
-/** True when the workflow text sets CONFORMANCE_ENFORCE to "1". */
-export function workflowEnforces(text) {
-  return /^\s*CONFORMANCE_ENFORCE:\s*"1"\s*$/m.test(String(text));
-}
-
 /** The entries of `head` the `base` list does not hold, as `<pkg>: <key>` lines. */
 export function baselineGrowth(base, head) {
   const lines = [];
@@ -2307,43 +2304,30 @@ export function baselineGrowth(base, head) {
 /**
  * The committed list against the base branch's copy (lib/floor-base-guard.mjs),
  * for core's own repository only: the guard is loaded here, not at the top,
- * because the reusable workflow's sparse checkout does not hold it. While the
- * base's workflow does not enforce, the list may hold anything; once the base
- * enforces, a new entry fails. A base that cannot be read fails closed; a base
- * without the workflow counts as enforcing; a CI run with no base fails closed.
+ * because the reusable workflow's sparse checkout does not hold it. A base
+ * without the list, whose copy of this script is absent or does not name the
+ * list, is the introducing change; a base whose script names the list but
+ * lacks it fails closed.
  */
 export async function checkBaselineAgainstBase({ repoRoot = DEFAULT_SDK_ROOT, env = process.env, headList } = {}) {
   const { compareFloorWithBase, readFileAtBase } = await import("../audit/lib/floor-base-guard.mjs");
   const gate = "extension-conformance-gate";
-  const headFloor = headList ?? parseBaseline(readFileSync(join(repoRoot, BASELINE_REL), "utf8"));
   const result = compareFloorWithBase({
     gate,
     envVar: BASELINE_BASE_VAR,
     floorPath: BASELINE_REL,
-    headFloor,
+    headFloor: headList ?? parseBaseline(readFileSync(join(repoRoot, BASELINE_REL), "utf8")),
+    parse: (text) => parseBaseline(text),
+    grown: baselineGrowth,
     repoRoot,
     env,
-    parse: (text, at) => {
-      const workflow = readFileAtBase(at.repoRoot, at.ref, CORE_WORKFLOW_REL);
-      return { list: parseBaseline(text), enforces: !workflow.ok || workflowEnforces(workflow.text) };
-    },
-    grown: (base, head) => (base.enforces ? baselineGrowth(base.list, head) : []),
   });
-  // As the other recorded lists: CI names the base (on a push, the previous
-  // tip through CONFORMANCE_BASELINE_BASE). A CI run with no base fails closed;
-  // a local run without one is not compared.
-  if (result.status === "no-base" && env.CI) {
-    return {
-      status: "no-base-in-ci",
-      ok: false,
-      lines: [`[${gate}] FAIL — a CI run names no base for ${BASELINE_REL} (set ${BASELINE_BASE_VAR}, or run on a pull request); failing closed.`],
-    };
-  }
-  if (result.status === "held" && result.baseFloor && !result.baseFloor.enforces) {
-    return {
-      ...result,
-      lines: [`[${gate}] floor base guard: the base "${result.ref}" does not enforce (its ${CORE_WORKFLOW_REL} does not set CONFORMANCE_ENFORCE to "1"), so ${BASELINE_REL} may hold new entries in this change.`],
-    };
+  if (result.status === "unreadable" && result.ref && !readFileAtBase(repoRoot, result.ref, BASELINE_REL).ok) {
+    const scriptAtBase = readFileAtBase(repoRoot, result.ref, SCRIPT_REL);
+    const introducing = scriptAtBase.ok ? !scriptAtBase.text.includes(BASELINE_REL) : /is not on the base/.test(scriptAtBase.reason);
+    if (introducing) {
+      return { ok: true, lines: [`[${gate}] the base "${result.ref}" holds neither the list ${BASELINE_REL} nor a script that names it: the introducing change; nothing to compare.`] };
+    }
   }
   return result;
 }
@@ -2360,6 +2344,7 @@ function parseArgs(argv) {
     else if (a === "--sdk-root") args.sdkRoot = resolve(argv[++i]);
     else if (a === "--json") args.json = true;
     else if (a === "--strict") args.strict = true;
+    else if (a === "--list-against-base") args.listAgainstBase = true;
   }
   return args;
 }
@@ -2484,10 +2469,21 @@ function printHumanReport(result) {
   if (result.conform) console.log("  conform");
 }
 
-function main() {
+async function main() {
   const args = parseArgs(process.argv.slice(2));
+  if (args.listAgainstBase) {
+    let result;
+    try {
+      result = await checkBaselineAgainstBase();
+    } catch (err) {
+      console.error(`::error::extension-conformance-gate: ${BASELINE_REL} is not a readable list: ${err?.message ?? err}`);
+      process.exit(2);
+    }
+    for (const line of result.lines) (result.ok ? console.log : console.error)(line);
+    process.exit(result.ok ? 0 : 1);
+  }
   if (!args.package) {
-    console.error("usage: node conformance-gate.mjs --package <dir> [--sdk-root <dir>] [--json] [--strict]");
+    console.error("usage: node conformance-gate.mjs --package <dir> [--sdk-root <dir>] [--json] [--strict] | --list-against-base");
     process.exit(2);
   }
   const packageDir = resolve(args.package);

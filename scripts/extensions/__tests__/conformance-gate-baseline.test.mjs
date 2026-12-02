@@ -1,23 +1,25 @@
 // Core's own run of the shared extension check enforces (cinatra#3828).
 //
 // The check's module is imported inside each test, so a checkout without the
-// new exports fails each case by an assertion. Fixture packages are made up
-// and live under a temporary directory. The last block is the TEST OF RECORD:
-// on a pull request's run it compares the committed list with the base
-// branch's copy, so the root suite refuses a list that grew once the base
-// enforces.
+// new exports fails each case by an assertion. Fixture packages and lists are
+// made up and live under a temporary directory. No test reads the CI
+// environment or the real base: the comparison with the base runs in CI in
+// the "Border floors — base guard" step of gates.yml.
 
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { makeFloorRepo, NO_PULL_REQUEST_RUN, PULL_REQUEST_RUN, UNREADABLE_BASE_RUN } from "../../audit/__tests__/floor-base-fixture.mjs";
+import { makeFloorRepo } from "../../audit/__tests__/floor-base-fixture.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..", "..");
 const WORKFLOW = join(REPO_ROOT, ".github", "workflows", "extension-conformance-gate.yml");
-const LIST = join(REPO_ROOT, "scripts", "extensions", "conformance-gate.baseline.json");
+const GATES = join(REPO_ROOT, ".github", "workflows", "gates.yml");
+const LIST_REL = "scripts/audit/extension-conformance-known-findings.json";
+const SCRIPT_REL = "scripts/extensions/conformance-gate.mjs";
+const LIST = join(REPO_ROOT, ...LIST_REL.split("/"));
 const TIMEOUT = 60_000;
 
 async function gate() {
@@ -55,20 +57,18 @@ function agentPackage({ tool }) {
 }
 
 describe("core's run enforces", () => {
-  it("the core workflow sets CONFORMANCE_ENFORCE to \"1\"", async () => {
-    const m = await gate();
+  it("the core workflow sets CONFORMANCE_ENFORCE to \"1\"", () => {
     const text = readFileSync(WORKFLOW, "utf8");
     expect(text).toContain('CONFORMANCE_ENFORCE: "1"');
     expect(text).not.toContain('CONFORMANCE_ENFORCE: "0"');
-    expect(m.workflowEnforces, "the check exports workflowEnforces").toBeTypeOf("function");
-    expect(m.workflowEnforces(text)).toBe(true);
-    expect(m.workflowEnforces('    env:\n      CONFORMANCE_ENFORCE: "0"\n')).toBe(false);
   });
 
   it("every entry of the list names the issue that removes it, and an entry that names none is refused", async () => {
     const m = await gate();
     expect(m.parseBaseline, "the check exports parseBaseline").toBeTypeOf("function");
+    expect(m.BASELINE_REL).toBe(LIST_REL);
     const list = m.parseBaseline(readFileSync(LIST, "utf8"));
+    expect(Object.keys(list).length).toBeGreaterThan(0);
     for (const [pkg, entries] of Object.entries(list)) {
       for (const [key, issue] of Object.entries(entries)) {
         expect(issue, `${pkg}: ${key}`).toMatch(/^[a-z0-9][a-z0-9-]*#[1-9][0-9]*$/);
@@ -124,107 +124,60 @@ describe("the list in the run", () => {
 });
 
 describe("the list against the base", () => {
-  const LIST_REL = "scripts/extensions/conformance-gate.baseline.json";
-  const WORKFLOW_REL = ".github/workflows/extension-conformance-gate.yml";
-  const workflowText = (value) => `jobs:\n  check:\n    env:\n      CONFORMANCE_ENFORCE: "${value}"\n`;
   const ONE = { [AGENT]: { [HOST_RUN_KEY]: "example#1" } };
   const TWO = { [AGENT]: { [HOST_RUN_KEY]: "example#1", "roles.ui-import-in-agent-skill-or-workflow::src/view.ts": "example#2" } };
+  const NAMES_LIST = `const LIST = "${LIST_REL}";\n`;
 
-  async function compare({ baseWorkflow, baseList, headList, env = PULL_REQUEST_RUN }) {
+  /** A fixture repository: `base` files at origin/main, the head list on top; compared with the base named by the check's own variable. */
+  async function compare({ base, headList, ref = "origin/main" }) {
     const m = await gate();
     expect(m.checkBaselineAgainstBase, "the check exports checkBaselineAgainstBase").toBeTypeOf("function");
-    const base = { [LIST_REL]: baseList };
-    if (baseWorkflow !== undefined) base[WORKFLOW_REL] = workflowText(baseWorkflow);
     const repo = makeFloorRepo({ base, head: { [LIST_REL]: headList } });
     temps.push(repo.root);
-    return m.checkBaselineAgainstBase({ repoRoot: repo.root, env: { ...env, FLOOR_BASE_FETCH: "0" }, headList: m.parseBaseline(JSON.stringify(headList)) });
+    const env = { GITHUB_EVENT_NAME: "", GITHUB_BASE_REF: "", [m.BASELINE_BASE_VAR]: ref };
+    return m.checkBaselineAgainstBase({ repoRoot: repo.root, env, headList: m.parseBaseline(JSON.stringify(headList)) });
   }
 
   it(
-    "once the base enforces, a list with a new entry fails and a shrunk list passes",
+    "a list with an entry the base does not hold fails; a shrunk or emptied list passes",
     async () => {
-      const grew = await compare({ baseWorkflow: "1", baseList: ONE, headList: TWO });
+      const grew = await compare({ base: { [LIST_REL]: ONE, [SCRIPT_REL]: NAMES_LIST }, headList: TWO });
       expect(grew.ok, grew.lines.join("\n")).toBe(false);
       expect(grew.status).toBe("grew");
       expect(grew.growth).toEqual([`${AGENT}: roles.ui-import-in-agent-skill-or-workflow::src/view.ts (the base does not hold it)`]);
-      const shrunk = await compare({ baseWorkflow: "1", baseList: TWO, headList: ONE });
+      const shrunk = await compare({ base: { [LIST_REL]: TWO, [SCRIPT_REL]: NAMES_LIST }, headList: ONE });
       expect(shrunk.ok, shrunk.lines.join("\n")).toBe(true);
       expect(shrunk.status).toBe("held");
-      const emptied = await compare({ baseWorkflow: "1", baseList: ONE, headList: {} });
+      const emptied = await compare({ base: { [LIST_REL]: ONE, [SCRIPT_REL]: NAMES_LIST }, headList: {} });
       expect(emptied.ok, emptied.lines.join("\n")).toBe(true);
     },
     TIMEOUT,
   );
 
   it(
-    "while the base does not enforce, the list may hold new entries; a base without the workflow counts as enforcing; an unreadable base fails closed",
+    "a base with neither the list nor a script that names it is the introducing change; a base whose script names the list but lacks it fails closed; a base that does not resolve fails closed",
     async () => {
-      const seed = await compare({ baseWorkflow: "0", baseList: {}, headList: TWO });
+      const seed = await compare({ base: { [SCRIPT_REL]: "// the check, naming no list\n" }, headList: TWO });
       expect(seed.ok, seed.lines.join("\n")).toBe(true);
-      expect(seed.lines.join("\n")).toContain("does not enforce");
-      const noWorkflow = await compare({ baseWorkflow: undefined, baseList: {}, headList: ONE });
-      expect(noWorkflow.ok, noWorkflow.lines.join("\n")).toBe(false);
-      expect(noWorkflow.status).toBe("grew");
-      const unreadable = await compare({ baseWorkflow: "1", baseList: ONE, headList: ONE, env: UNREADABLE_BASE_RUN });
-      expect(unreadable.ok).toBe(false);
-      expect(unreadable.status).toBe("unreadable");
-      const push = await compare({ baseWorkflow: "1", baseList: ONE, headList: TWO, env: NO_PULL_REQUEST_RUN });
-      expect(push.status).toBe("no-base");
+      expect(seed.lines.join("\n")).toContain("the introducing change");
+      const noScript = await compare({ base: { "README.md": "x\n" }, headList: TWO });
+      expect(noScript.ok, noScript.lines.join("\n")).toBe(true);
+      const lost = await compare({ base: { [SCRIPT_REL]: NAMES_LIST }, headList: ONE });
+      expect(lost.ok, lost.lines.join("\n")).toBe(false);
+      expect(lost.status).toBe("unreadable");
+      const nowhere = await compare({ base: { [LIST_REL]: ONE, [SCRIPT_REL]: NAMES_LIST }, headList: ONE, ref: "no-such-base-3828" });
+      expect(nowhere.ok, nowhere.lines.join("\n")).toBe(false);
+      expect(nowhere.status).toBe("unreadable");
     },
     TIMEOUT,
   );
-});
 
-describe("the base on a push run", () => {
-  const LIST_REL = "scripts/extensions/conformance-gate.baseline.json";
-  const WORKFLOW_REL = ".github/workflows/extension-conformance-gate.yml";
-  const ONE = { [AGENT]: { [HOST_RUN_KEY]: "example#1" } };
-  const TWO = { [AGENT]: { [HOST_RUN_KEY]: "example#1", "roles.ui-import-in-agent-skill-or-workflow::src/view.ts": "example#2" } };
-  const CI_PUSH = { CI: "true", GITHUB_EVENT_NAME: "push", GITHUB_BASE_REF: "", FLOOR_BASE_FETCH: "0" };
-
-  it("the root suite step passes the computed base as CONFORMANCE_BASELINE_BASE", () => {
-    const text = readFileSync(join(REPO_ROOT, ".github", "workflows", "build-image.yml"), "utf8");
-    const at = text.indexOf("- name: Root Vitest suite (wholesale");
-    expect(at, "the root suite step is in build-image.yml").toBeGreaterThan(-1);
+  it("CI runs the comparison in the Border floors step of gates.yml with that step's base", () => {
+    const text = readFileSync(GATES, "utf8");
+    const at = text.indexOf("- name: Border floors — base guard");
+    expect(at, "the Border floors step is in gates.yml").toBeGreaterThan(-1);
     const step = text.slice(at, text.indexOf("- name:", at + 10));
-    expect(step).toContain("CONFORMANCE_BASELINE_BASE: ${{ steps.base.outputs.base }}");
+    expect(step).toContain('export CONFORMANCE_BASELINE_BASE="$base"');
+    expect(step).toContain("node scripts/extensions/conformance-gate.mjs --list-against-base || status=1");
   });
-
-  it(
-    "a CI push run without a base is refused; with the base it compares and refuses a grown list; a local run without a base is not compared",
-    async () => {
-      const m = await gate();
-      expect(m.checkBaselineAgainstBase, "the check exports checkBaselineAgainstBase").toBeTypeOf("function");
-      const repo = makeFloorRepo({ base: { [LIST_REL]: ONE, [WORKFLOW_REL]: 'env:\n  CONFORMANCE_ENFORCE: "1"\n' }, head: { [LIST_REL]: TWO } });
-      temps.push(repo.root);
-      const headList = m.parseBaseline(JSON.stringify(TWO));
-      const bare = await m.checkBaselineAgainstBase({ repoRoot: repo.root, env: CI_PUSH, headList });
-      expect(bare.ok, bare.lines.join("\n")).toBe(false);
-      expect(bare.lines.join("\n")).toContain("names no base");
-      const based = await m.checkBaselineAgainstBase({ repoRoot: repo.root, env: { ...CI_PUSH, CONFORMANCE_BASELINE_BASE: "origin/main" }, headList });
-      expect(based.ok, based.lines.join("\n")).toBe(false);
-      expect(based.status).toBe("grew");
-      const local = await m.checkBaselineAgainstBase({ repoRoot: repo.root, env: { GITHUB_EVENT_NAME: "", GITHUB_BASE_REF: "" }, headList });
-      expect(local.status).toBe("no-base");
-      expect(local.ok).toBe(true);
-    },
-    TIMEOUT,
-  );
-});
-
-describe("test of record", () => {
-  it(
-    "the committed list does not grow against the base once the base enforces",
-    async () => {
-      const m = await gate();
-      expect(m.checkBaselineAgainstBase, "the check exports checkBaselineAgainstBase").toBeTypeOf("function");
-      const guard = await m.checkBaselineAgainstBase({ repoRoot: REPO_ROOT, env: process.env });
-      expect(guard.ok, guard.lines.join("\n")).toBe(true);
-      if (["pull_request", "pull_request_target"].includes(process.env.GITHUB_EVENT_NAME ?? "")) {
-        expect(guard.status, "a pull request's run compares the list with its base").not.toBe("no-base");
-      }
-      if (process.env.CI) expect(guard.status, "a CI run compares the list with its base").not.toBe("no-base");
-    },
-    TIMEOUT,
-  );
 });
