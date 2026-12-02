@@ -148,7 +148,9 @@
  * through the renderer registry (grouped-setup-form-renderer.tsx); (2) the
  * `json_schema` of a `StartNode` input, whose `x-` keys the compiler copies onto
  * the run's input form (oas-compiler.ts, the input hints), except where a
- * `metadata.cinatra.inputRenderers` value for the same input wins. A top-level
+ * `metadata.cinatra.inputRenderers` value for the same input wins, and except a
+ * hidden input (in `metadata.cinatra.hidden`, or `x-hidden` in its `json_schema`),
+ * which the setup road never draws. A top-level
  * `x-renderer` of a gate's schema is not read: the panels replace it with the
  * gate's own renderer. This changes only `asks`; as a changed `asks` is a new
  * item, a recorded `asks: false` binding that a flow starts to ask through by a
@@ -361,6 +363,8 @@ export function gateRendererIds(flow) {
         for (const input of v.inputs) {
           if (!isPlainObject(input) || !isPlainObject(input.json_schema) || typeof input.json_schema["x-renderer"] !== "string") continue;
           if (typeof input.title === "string" && Object.hasOwn(own, input.title) && own[input.title]) continue; // the metadata value wins, as in the compiler
+          // A hidden input is never drawn (the compiler marks it `x-hidden`, the setup road skips it).
+          if (input.json_schema["x-hidden"] || (typeof input.title === "string" && Array.isArray(cin.hidden) && cin.hidden.includes(input.title))) continue;
           ids.add(input.json_schema["x-renderer"]);
         }
       }

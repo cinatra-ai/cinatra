@@ -194,13 +194,14 @@ Third stage (cinatra#5335), read the same way, head against base:
   renderer-id special case where one side is the renderer id (`xRenderer`,
   `<x>.xRenderer` or `<x>["x-renderer"]`, the names both modules hold it
   under): an equality test (`===`, `!==`, `==`, `!=`; form `==`, the other
-  side), each `case` of a `switch` on it (`switch`), `[a, b].includes(id)`
+  side; form `!=` for `!==` and `!=`), each `case` of a `switch` on it (`switch`), `[a, b].includes(id)`
   (each element), `<list>.includes(id)` (the list) or `id.includes(<x>)`
   (`includes`), `id.startsWith(<x>)` (`startsWith`), and `id.endsWith(<x>)`
   whose argument is not a string literal (`endsWith`). A string literal is
   written as JSON, any other expression as its source text. A comparison that
   does not hold the renderer id on one side (a field name, an error name, a
-  `typeof`) is not read.
+  `typeof`) is not read. A repeated reading in one module (also of
+  `suffix-case`) counts on as `<reading> #2`, so a second site is a new item.
 - `host-renderer :: <file> :: <id>` — in every in-scope file of `src/` and
   `packages/*/src` whose text names `fieldRendererRegistry` (at the base:
   `git grep -F` of that name), each call `fieldRendererRegistry.register(...)`,
@@ -209,10 +210,16 @@ Third stage (cinatra#5335), read the same way, head against base:
   `<id> #2`, and so on, so a new call is a new item even with an id
   expression the file already uses.
 
-Stated limits: a renderer id held under another name or passed through a
-helper, and the registry called under another name, are not read (that needs
-a deliberate disguise). Next stage: renderer-id special cases in other modules
-(the run panels, `execution.ts`); a new bare alias on an existing kind.
+A registration whose `id` is shorthand (`{ id, ... }`) is read as `id`; an
+object argument without an `id` as `(object without id)`.
+
+Stated limits: a renderer id held under another name, passed through a helper
+or written `xRenderer!`, and the registry called under another name, are not
+read (that needs a deliberate disguise). Next stage: renderer-id special cases
+in other modules (`packages/agents/src/agentic-run-panel.tsx`,
+`orchestrator-stepper-panel.tsx`, `agent-hitl-screen-core.ts`, `execution.ts`;
+`packages/agent-ui-protocol/src/a2ui-adapter.ts`); a new bare alias on an
+existing kind.
 
 ## The one double reading
 

@@ -151,6 +151,32 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
     }
   });
 
+  it("refuses a turned polarity of an existing equality test on the renderer id", () => {
+    reset();
+    edit(SUBMIT, "xRenderer === GROUPED_SETUP_FORM_RENDERER_ID ||", "xRenderer !== GROUPED_SETUP_FORM_RENDERER_ID ||");
+    expect(gate.checkStepKindGrowth(repo, base)).toEqual([`id-case :: ${SUBMIT} :: != GROUPED_SETUP_FORM_RENDERER_ID`]);
+  });
+
+  it("refuses a second site of a special case the module already holds", () => {
+    reset();
+    const text = original(SUBMIT);
+    write(
+      SUBMIT,
+      `${text}\nexport const again = (xRenderer: string) => xRenderer === GROUPED_SETUP_FORM_RENDERER_ID || xRenderer.endsWith(":list-picker");\n`,
+    );
+    const grown = gate.checkStepKindGrowth(repo, base);
+    expect(grown).toHaveLength(2);
+    expect(grown[0]).toBe(`id-case :: ${SUBMIT} :: == GROUPED_SETUP_FORM_RENDERER_ID #2`);
+    expect(grown[1]).toMatch(/^suffix-case :: packages\/agents\/src\/hitl-gate-submit\.ts :: :list-picker #\d+$/);
+  });
+
+  it("reads a shorthand id of a registration as the id, whatever else the argument holds", () => {
+    const read = (text) => gate.hostRendererRegistrations(gate.parseModuleText("example-org-host.ts", text));
+    expect(read("fieldRendererRegistry.register({ id, priority: 1 });")).toEqual(["id"]);
+    expect(read("fieldRendererRegistry.register({ id, priority: 1, /* note */ });")).toEqual(["id"]);
+    expect(read("fieldRendererRegistry.register({ ...entry });")).toEqual(["(object without id)"]);
+  });
+
   it("a removed kind passes: nothing has to be ratcheted", () => {
     reset();
     edit(TABLE, '  "list-picker": { renderer: ListPickerRenderer, bareAliases: ["list-picker"] },\n', "");

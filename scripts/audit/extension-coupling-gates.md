@@ -955,7 +955,8 @@ connector's code is not judged here).
    `InputMessageNode`'s schema (`metadata.cinatra.inputMessageSchema`, else
    `inputs[0].schema`), or the `json_schema` of a `StartNode` input (unless a
    `metadata.cinatra.inputRenderers` value for that input wins, as in the
-   compiler). A gate schema's top-level `x-renderer` is not read (the panels
+   compiler, and unless the input is hidden: in `metadata.cinatra.hidden` or
+   `x-hidden` in its `json_schema`). A gate schema's top-level `x-renderer` is not read (the panels
    replace it with the gate's renderer), nor one deeper in a schema. This
    changes only `asks`, so a recorded `asks: false` binding that a flow starts
    to ask through by a schema key fails as a new item. **Next stage:** the same

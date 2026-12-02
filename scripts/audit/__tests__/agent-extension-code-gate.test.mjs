@@ -2162,6 +2162,23 @@ test("the step-screen rule reads a renderer id named by x-renderer inside a sche
   ]);
 });
 
+test("the step-screen rule does not read the json_schema renderer of a hidden StartNode input: one in metadata.cinatra.hidden, one marked x-hidden", () => {
+  const flow = {
+    nodes: [
+      {
+        component_type: "StartNode",
+        inputs: [
+          { title: "listed", type: "string", json_schema: { "x-renderer": "@example-org/a-agent:hidden-by-metadata" } },
+          { title: "marked", type: "string", json_schema: { "x-renderer": "@example-org/a-agent:hidden-by-key", "x-hidden": true } },
+          { title: "shown", type: "string", json_schema: { "x-renderer": "@example-org/a-agent:shown" } },
+        ],
+        metadata: { cinatra: { hidden: ["listed"] } },
+      },
+    ],
+  };
+  assert.deepEqual([...gate.gateRendererIds(flow)], ["@example-org/a-agent:shown"]);
+});
+
 test("live, made-up extension: a recorded binding no flow asks through fails once a flow names it inside a gate's schema, as when it is named on the gate", () => {
   const list = (asks) => ({ ...recorded(), rendererComponents: { [READ]: { count: 1, items: [`fieldRenderers: ${REVIEW}`] } }, [STEP]: stepItem(READ, asks) });
   const p = stepPacks({ agentComponent: true });

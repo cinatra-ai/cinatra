@@ -53,9 +53,13 @@
 // and `packages/*/src` that names `fieldRendererRegistry`, each call
 // `fieldRendererRegistry.register(...)` by the text of its `id` (see
 // hostRendererRegistrations). Stated limits: a renderer id held under another
-// name or passed through a helper, and the registry called under another name,
-// are not read. Next stage: renderer-id special cases in other modules (the run
-// panels, execution); a new bare alias on an existing kind.
+// name, passed through a helper or written `xRenderer!`, and the registry called
+// under another name, are not read. An equality item keeps its polarity (`==` or
+// `!=`), and a repeated site in one module counts on (`#2`). Next stage:
+// renderer-id special cases in other modules (agentic-run-panel.tsx,
+// orchestrator-stepper-panel.tsx, agent-hitl-screen-core.ts, execution.ts in
+// packages/agents/src; a2ui-adapter.ts in packages/agent-ui-protocol/src); a new
+// bare alias on an existing kind.
 //
 // It names no extension package in code and reads no extension tree: the type
 // checker's compiler host refuses every file under `extensions/` and every
@@ -1174,12 +1178,13 @@ const EQUALITY_OPERATORS = new Set([
   ts.SyntaxKind.EqualsEqualsToken,
   ts.SyntaxKind.ExclamationEqualsToken,
 ]);
+const NEGATED_OPERATORS = new Set([ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken]);
 
 /**
  * The renderer-id special cases of a module in the forms other than a string
  * literal passed to `.endsWith(` (that form is `suffixCases`). Read only where one
  * side is the renderer id (`isRendererIdRef`); each yields `<form> <text>`:
- *   `== <other side>`        an equality test (`===`, `!==`, `==`, `!=`);
+ *   `== <other side>`        an equality test (`===`, `==`); `!= <other side>` for `!==`, `!=`;
  *   `switch <case>`          each `case` of a `switch` on the renderer id;
  *   `includes <x>`           `[a, b].includes(id)` (each element), `<list>.includes(id)`
  *                            (the list), or `id.includes(<x>)`;
@@ -1192,7 +1197,8 @@ export function rendererIdCases(sf) {
     if (ts.isBinaryExpression(node) && EQUALITY_OPERATORS.has(node.operatorToken.kind)) {
       const l = isRendererIdRef(node.left);
       const r = isRendererIdRef(node.right);
-      if (l !== r) out.push(`== ${caseText(unwrapExpression(l ? node.right : node.left))}`);
+      const negated = NEGATED_OPERATORS.has(node.operatorToken.kind);
+      if (l !== r) out.push(`${negated ? "!=" : "=="} ${caseText(unwrapExpression(l ? node.right : node.left))}`);
     } else if (ts.isSwitchStatement(node) && isRendererIdRef(node.expression)) {
       for (const clause of node.caseBlock.clauses) {
         if (ts.isCaseClause(clause)) out.push(`switch ${caseText(unwrapExpression(clause.expression))}`);
@@ -1237,11 +1243,19 @@ export function hostRendererRegistrations(sf) {
       unwrapExpression(node.expression.expression).text === FIELD_RENDERER_REGISTRY
     ) {
       const arg = node.arguments[0] ? unwrapExpression(node.arguments[0]) : null;
-      const idProp =
-        arg && ts.isObjectLiteralExpression(arg)
-          ? arg.properties.find((p) => ts.isPropertyAssignment(p) && propertyNameText(p.name) === "id")
-          : undefined;
-      const base = idProp ? caseText(unwrapExpression(idProp.initializer)) : `(argument) ${arg ? caseText(arg) : "(none)"}`;
+      const isObject = arg && ts.isObjectLiteralExpression(arg);
+      const idProp = isObject
+        ? arg.properties.find(
+            (p) => (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) && propertyNameText(p.name) === "id",
+          )
+        : undefined;
+      const base = idProp
+        ? ts.isShorthandPropertyAssignment(idProp)
+          ? idProp.name.text
+          : caseText(unwrapExpression(idProp.initializer))
+        : isObject
+          ? "(object without id)"
+          : `(argument) ${arg ? caseText(arg) : "(none)"}`;
       const n = (seen.get(base) ?? 0) + 1;
       seen.set(base, n);
       out.push(n === 1 ? base : `${base} #${n}`);
@@ -1250,6 +1264,16 @@ export function hostRendererRegistrations(sf) {
   };
   visit(sf);
   return out;
+}
+
+/** Each reading once; a repeat of one in the module counts on as `<reading> #2`, `#3`, so a new site is a new item. */
+function numbered(readings) {
+  const seen = new Map();
+  return readings.map((x) => {
+    const n = (seen.get(x) ?? 0) + 1;
+    seen.set(x, n);
+    return n === 1 ? x : `${x} #${n}`;
+  });
 }
 
 /** An in-scope code file of `src/` or `packages/*\/src` (the tree `listTreeFiles` walks). */
@@ -1312,8 +1336,8 @@ export function stepKindItems(textOf, { requirePresent = false, registryFiles = 
     const text = textOf(rel);
     if (text === null) continue; // the special cases are gone at this side
     const sf = parseModuleText(rel, text);
-    for (const x of suffixCases(sf)) items.add(`suffix-case :: ${rel} :: ${x}`);
-    for (const x of rendererIdCases(sf)) items.add(`id-case :: ${rel} :: ${x}`);
+    for (const x of numbered(suffixCases(sf))) items.add(`suffix-case :: ${rel} :: ${x}`);
+    for (const x of numbered(rendererIdCases(sf))) items.add(`id-case :: ${rel} :: ${x}`);
   }
   for (const rel of registryFiles) {
     const text = textOf(rel);
