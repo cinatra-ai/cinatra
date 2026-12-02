@@ -1923,92 +1923,83 @@ function vendorReadFailure(file, line, what) {
   return new Error(`[core-extension-border] ${file}:${line}: ${what} — the ${VENDOR_NAME_RULE} rule fails closed rather than skip a name it cannot read`);
 }
 
-/** The table names one product file defines, as { name, line }. Read with the TypeScript parser,
- *  so comments are never read:
- *  - a call of `pgTable` or of `<schema>.table`, where `pgTable` and `pgSchema` are named imports
- *    from `drizzle-orm/pg-core` under any local name and `<schema>` is a `pgSchema(...)` call or a
- *    const that holds one; the first argument must be a string literal or a template without a
- *    substitution, else the rule fails;
- *  - SQL text in any string or template: `CREATE TABLE [IF NOT EXISTS] [<schema>.]<name>`, keywords
- *    in any case, the name quoted ("Any Name") or bare (letters, digits, `_`, `$`) as written. A
- *    template substitution is read through a const of this file that holds a string or such a
- *    template, and through a call with one argument (a quoting helper); a name that is still not
- *    known is computed at run time and is not read. */
+/** A type checker over one file alone (no import followed, no default library), so a name in the
+ *  file resolves to the declaration it refers to by the language's scope rules. */
+function singleFileChecker(file, sf) {
+  const options = { noResolve: true, noLib: true, allowJs: true, noEmit: true, jsx: ts.JsxEmit.Preserve, target: ts.ScriptTarget.Latest };
+  const host = ts.createCompilerHost(options);
+  host.getSourceFile = (name) => (name === file ? sf : undefined);
+  host.fileExists = (name) => name === file;
+  host.readFile = (name) => (name === file ? sf.text : undefined);
+  host.getCurrentDirectory = () => "";
+  host.getCanonicalFileName = (name) => name;
+  return ts.createProgram({ rootNames: [file], options, host }).getTypeChecker();
+}
+
+/** The table names one product file defines, as { name, line }. A name is read only where it is
+ *  written as literal text at the place that defines the table. Read with the TypeScript parser, so
+ *  comments are never read:
+ *  - a call of drizzle's `pgTable` or `<schema>.table` whose first argument is a string literal or a
+ *    template without a substitution. The callee is resolved by scope, with the type checker over the
+ *    file: `pgTable` and `pgSchema` must be named imports from `drizzle-orm/pg-core` (under any local
+ *    name), and `<schema>` must be a `pgSchema(...)` call, or a name whose own declaration (the one
+ *    the use refers to) is a const holding such a call;
+ *  - SQL in any string or template: `CREATE TABLE [IF NOT EXISTS] [<schema>.]<name>`, keywords in any
+ *    case, the name quoted ("Any Name") or bare (letters, digits, `_`, `$`) as literal text of the SQL.
+ *  A name that comes through a substitution, a constant, a call or any other expression is not read. */
 export function tablesInFile(file, text) {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindOf(file));
   const lineAt = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
-  const tableFns = new Set();
-  const schemaFns = new Set();
-  for (const st of sf.statements) {
-    if (!ts.isImportDeclaration(st) || !ts.isStringLiteral(st.moduleSpecifier) || st.moduleSpecifier.text !== "drizzle-orm/pg-core") continue;
-    const nb = st.importClause?.namedBindings;
-    if (!nb || !ts.isNamedImports(nb)) continue;
-    for (const el of nb.elements) {
-      const imported = (el.propertyName ?? el.name).text;
-      if (imported === "pgTable") tableFns.add(el.name.text);
-      if (imported === "pgSchema") schemaFns.add(el.name.text);
-    }
-  }
-  const isSchemaCall = (n) => {
-    const u = unwrap(n);
-    return !!u && ts.isCallExpression(u) && ts.isIdentifier(u.expression) && schemaFns.has(u.expression.text);
+  const checker = text.includes("drizzle-orm/pg-core") ? singleFileChecker(file, sf) : null;
+  const isDrizzleImport = (id, imported) => {
+    const decl = checker?.getSymbolAtLocation(id)?.declarations?.[0];
+    if (!decl || !ts.isImportSpecifier(decl) || (decl.propertyName ?? decl.name).text !== imported) return false;
+    const from = decl.parent.parent.parent.moduleSpecifier;
+    return ts.isStringLiteral(from) && from.text === "drizzle-orm/pg-core";
   };
-  const schemaVars = new Set();
-  walk(sf, (n) => {
-    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && isSchemaCall(n.initializer)) schemaVars.add(n.name.text);
-  });
-  // A template's text with each substitution read through where it is statically known: a const
-  // of this file that holds a string literal or such a template, or a call with one argument (a
-  // quoting helper such as `quoteIdent(NAME)`) read as that argument. Anything else stays the
-  // placeholder U+0000.
-  const consts = new Map();
-  walk(sf, (n) => {
-    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && ts.isVariableDeclarationList(n.parent) && n.parent.flags & ts.NodeFlags.Const) {
-      consts.set(n.name.text, unwrap(n.initializer));
-    }
-  });
-  const exprText = (e, depth) => {
+  const isSchemaCall = (e) => {
     const u = unwrap(e);
-    if (!u || depth > 4) return "\u0000";
-    if (ts.isStringLiteral(u) || ts.isNoSubstitutionTemplateLiteral(u)) return u.text;
-    if (ts.isTemplateExpression(u)) return templateText(u, depth + 1);
-    if (ts.isIdentifier(u) && consts.has(u.text)) return exprText(consts.get(u.text), depth + 1);
-    if (ts.isCallExpression(u) && u.arguments.length === 1) return exprText(u.arguments[0], depth + 1);
-    return "\u0000";
+    return !!u && ts.isCallExpression(u) && ts.isIdentifier(u.expression) && isDrizzleImport(u.expression, "pgSchema");
   };
-  function templateText(t, depth = 0) {
-    return t.head.text + t.templateSpans.map((sp) => exprText(sp.expression, depth) + sp.literal.text).join("");
-  }
+  const isSchema = (e) => {
+    const u = unwrap(e);
+    if (!u) return false;
+    if (isSchemaCall(u)) return true;
+    if (!ts.isIdentifier(u)) return false;
+    const decl = checker?.getSymbolAtLocation(u)?.valueDeclaration;
+    return (
+      !!decl &&
+      ts.isVariableDeclaration(decl) &&
+      ts.isVariableDeclarationList(decl.parent) &&
+      !!(decl.parent.flags & ts.NodeFlags.Const) &&
+      !!decl.initializer &&
+      isSchemaCall(decl.initializer)
+    );
+  };
   const out = [];
-  const SQL_RE = /\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?:"[^"]*"|[A-Za-z_][A-Za-z0-9_$]*|\u0000)\s*\.\s*)?("([^"\u0000]+)"|([A-Za-z_][A-Za-z0-9_$]*)|\u0000)/gi;
+  // U+0000 stands for a template substitution, so a name next to one is not literal text.
+  const SQL_RE =
+    /\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?:"[^"]*"|[A-Za-z_][A-Za-z0-9_$]*|\u0000)\s*\.\s*)?(?<![A-Za-z0-9_$\u0000])(?:"([^"\u0000]+)"|([A-Za-z_][A-Za-z0-9_$]*)(?![A-Za-z0-9_$\u0000]))/gi;
   walk(sf, (n) => {
-    if (ts.isCallExpression(n)) {
+    if (checker && ts.isCallExpression(n)) {
       const c = n.expression;
       const isTableCall =
-        (ts.isIdentifier(c) && tableFns.has(c.text)) ||
-        (ts.isPropertyAccessExpression(c) && c.name.text === "table" && ((ts.isIdentifier(c.expression) && schemaVars.has(c.expression.text)) || isSchemaCall(c.expression)));
-      if (isTableCall) {
-        const a = n.arguments[0] && unwrap(n.arguments[0]);
-        if (!a || !(ts.isStringLiteral(a) || ts.isNoSubstitutionTemplateLiteral(a))) throw vendorReadFailure(file, lineAt(n), "a table definition whose name is not a string literal");
-        out.push({ name: a.text, line: lineAt(n) });
-      }
+        (ts.isIdentifier(c) && isDrizzleImport(c, "pgTable")) || (ts.isPropertyAccessExpression(c) && c.name.text === "table" && isSchema(c.expression));
+      const a = isTableCall && n.arguments[0] ? unwrap(n.arguments[0]) : null;
+      if (a && (ts.isStringLiteral(a) || ts.isNoSubstitutionTemplateLiteral(a))) out.push({ name: a.text, line: lineAt(n) });
     }
     let sql = null;
     if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) sql = n.text;
-    else if (ts.isTemplateExpression(n)) sql = templateText(n);
+    else if (ts.isTemplateExpression(n)) sql = [n.head.text, ...n.templateSpans.map((sp) => sp.literal.text)].join("\u0000");
     if (sql && /CREATE\s+TABLE/i.test(sql)) {
-      for (const m of sql.matchAll(SQL_RE)) {
-        // A name that stays a placeholder is computed at run time (on main today only the extension
-        // migration host, which creates the tables an extension declares): not a name core defines.
-        const name = m[2] ?? m[3];
-        if (name) out.push({ name, line: lineAt(n) });
-      }
+      for (const m of sql.matchAll(SQL_RE)) out.push({ name: m[1] ?? m[2], line: lineAt(n) });
     }
   });
   return out;
 }
 
-/** The job names of the registry object `BACKGROUND_JOB_NAMES`, as { name, line }. Every member
+/** The job names of the registry object `BACKGROUND_JOB_NAMES` (the one top-level `export const`
+ *  of that name), as { name, line }. Every member
  *  must be statically readable: a property with a plain or quoted key and a string literal value, or
  *  a spread of an inline object literal (read through, at any depth). Any other member (a spread of
  *  a name or a call, a computed key, a shorthand property, a method, a value that is not a string
@@ -2016,12 +2007,20 @@ export function tablesInFile(file, text) {
 export function jobNamesInRegistry(file, text) {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindOf(file));
   const lineAt = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
-  let registry = null;
-  walk(sf, (n) => {
-    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === "BACKGROUND_JOB_NAMES") registry = unwrap(n.initializer);
-  });
+  // The registry is found by position: the one top-level `export const BACKGROUND_JOB_NAMES`.
+  // None, or more than one, fails.
+  const decls = sf.statements
+    .filter(
+      (st) =>
+        ts.isVariableStatement(st) &&
+        st.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) &&
+        !!(st.declarationList.flags & ts.NodeFlags.Const),
+    )
+    .flatMap((st) => st.declarationList.declarations)
+    .filter((d) => ts.isIdentifier(d.name) && d.name.text === "BACKGROUND_JOB_NAMES");
+  const registry = decls.length === 1 ? unwrap(decls[0].initializer) : null;
   if (!registry || !ts.isObjectLiteralExpression(registry)) {
-    throw vendorReadFailure(file, 1, "no object literal BACKGROUND_JOB_NAMES");
+    throw vendorReadFailure(file, 1, "no single top-level `export const BACKGROUND_JOB_NAMES` object literal");
   }
   const out = [];
   const read = (obj) => {
@@ -2050,7 +2049,7 @@ export function jobNamesInRegistry(file, text) {
  *    FIXTURE_PATHS and the file names of isTestOrToolingName (tests, specs, fixtures, stories, the
  *    test runner's configs). A folder under src/app is a route segment (kind `route`);
  *  - table names (tablesInFile) in core's product source files, one per table name, at its first
- *    place;
+ *    place; only a name written as literal text where the table is defined;
  *  - the job names of src/lib/background-jobs-names.ts (jobNamesInRegistry);
  *  - SDK exports: the exported names of every code entry point in the `exports` map of each
  *    packages/sdk-<name>/package.json, read with the type checker, at their declaration. An entry

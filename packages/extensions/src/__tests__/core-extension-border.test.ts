@@ -3111,7 +3111,7 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
     expect(missing).toEqual([]);
   });
 
-  it("reads a camelCase or quoted table name, a schema table, an import alias, lower-case SQL and a name held in a const", () => {
+  it("reads a camelCase or quoted table name, a schema table, an import alias and lower-case SQL, written as literal text", () => {
     const got = vendorFindings({
       "src/lib/a-store.ts":
         'import { pgTable as table, pgSchema } from "drizzle-orm/pg-core";\n' +
@@ -3120,9 +3120,8 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
         'export const b = app.table("zorblax_events", {});\n' +
         'export const c = pgSchema("app").table(`zorblax_marks`, {});\n',
       "src/lib/b-store.ts":
-        "const LINKS = \"zorblax_links\";\nconst quote = (s: string) => `\"${s}\"`;\n" +
         "export const q = (s: string) => [\n" +
-        "  `create table if not exists ${s}.${quote(LINKS)} (id text)`,\n" +
+        "  `create table if not exists ${s}.zorblax_links (id text)`,\n" +
         '  `CREATE TABLE "Zorblax Archive" (id text)`,\n' +
         "];\n",
     });
@@ -3130,17 +3129,41 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       "src/lib/a-store.ts:3 table zorblaxConnection carries zorblax",
       "src/lib/a-store.ts:4 table zorblax_events carries zorblax",
       "src/lib/a-store.ts:5 table zorblax_marks carries zorblax",
-      "src/lib/b-store.ts:4 table zorblax_links carries zorblax",
-      "src/lib/b-store.ts:5 table Zorblax Archive carries zorblax",
+      "src/lib/b-store.ts:2 table zorblax_links carries zorblax",
+      "src/lib/b-store.ts:3 table Zorblax Archive carries zorblax",
     ]);
   });
 
-  it("fails on a table definition whose name is not a literal, and does not read a run-time CREATE TABLE name", () => {
-    const pg = 'import { pgTable } from "drizzle-orm/pg-core";\n';
-    expect(() => vendorFindings({ "src/lib/a.ts": `${pg}const n = pick();\nexport const t = pgTable(n, {});\n` })).toThrow(
-      /src\/lib\/a\.ts:3: a table definition whose name is not a string literal/,
-    );
-    expect(vendorFindings({ "src/lib/b.ts": "export const q = (n: string) => `CREATE TABLE IF NOT EXISTS ${n} (id text)`;\n" })).toEqual([]);
+  it("does not read a table name that is not literal text where the table is defined", () => {
+    const got = vendorFindings({
+      // Two functions reuse one const name: neither table name is read.
+      "src/lib/a.ts":
+        'function one() {\n  const TABLE = "quiet_one";\n  return `CREATE TABLE IF NOT EXISTS ${TABLE} (id text)`;\n}\n' +
+        'function two() {\n  const TABLE = "zorblax_two";\n  return `CREATE TABLE IF NOT EXISTS ${TABLE} (id text)`;\n}\nexport { one, two };\n',
+      // A one-argument call need not keep its argument: not read.
+      "src/lib/b.ts": 'const normalize = (s: string) => "rows";\nexport const q = `CREATE TABLE ${normalize("zorblax_rows")} (id text)`;\n',
+    });
+    expect(got).toEqual([]);
+  });
+
+  it("does not read a name glued to a substitution, or a drizzle table name that is not a literal, and does not fail on it", () => {
+    const got = vendorFindings({
+      "src/lib/c.ts":
+        'import { pgTable } from "drizzle-orm/pg-core";\nconst n = "zorblax_named";\nexport const t = pgTable(n, {});\n' +
+        "export const u = (x: string) => `CREATE TABLE zorblax_${x} (id text)`;\n",
+    });
+    expect(got).toEqual([]);
+  });
+
+  it("resolves a drizzle schema or table function by scope, not by name", () => {
+    const got = vendorFindings({
+      "src/lib/a.ts":
+        'import { pgSchema } from "drizzle-orm/pg-core";\n' +
+        'export const outer = () => { const app = pgSchema("app"); return app; };\n' +
+        'export const inner = () => { const app = { table: (n: string) => n }; return app.table("zorblax_fake"); };\n' +
+        'export const other = () => { const pgTable = (n: string) => n; return pgTable("zorblax_local"); };\n',
+    });
+    expect(got).toEqual([]);
   });
 
   it("reads a file or folder name of any extension, and leaves out test and fixture names", () => {
@@ -3170,6 +3193,15 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       "src/lib/background-jobs-names.ts:3 job zorblax-refresh carries zorblax",
       "src/lib/background-jobs-names.ts:3 job zorblax-sweep carries zorblax",
     ]);
+  });
+
+  it("reads the job registry by position: the one top-level exported const, not a later local of the same name", () => {
+    const got = vendorFindings({
+      "src/lib/background-jobs-names.ts":
+        'export const BACKGROUND_JOB_NAMES = {\n  REGISTRY_POLL: "registry-poll",\n} as const;\n' +
+        'export function draft() {\n  const BACKGROUND_JOB_NAMES = { LOCAL: "zorblax-local" };\n  return BACKGROUND_JOB_NAMES;\n}\n',
+    });
+    expect(got).toEqual([]);
   });
 
   it("fails on a job registry member it cannot read, naming the member", () => {

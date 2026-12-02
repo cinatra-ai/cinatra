@@ -333,18 +333,22 @@ What the check reads:
     names that mark a test, spec, fixture, story or test runner config (`*.test.*`, `*.spec.*`,
     `*.fixture.*`, `*.stories.*`, `vitest.*`, `vite.config.*`).
   - Route segments: the folders under `src/app`.
-  - Table names, read with the TypeScript parser in core's code files (comments are not read):
-    - a call of `pgTable` or of `<schema>.table`. Both `pgTable` and `pgSchema` count when they are
-      imported by name from `drizzle-orm/pg-core`, under any local name. `<schema>` is a
-      `pgSchema(...)` call or a const that holds one. The table name is the first argument as
-      written, in any case. If it is not a string literal or a template without a substitution,
-      the rule fails and names the place;
+  - Table names, read with the TypeScript parser in core's code files (comments are not read). A
+    table name is read only where it is written as literal text at the place that defines the
+    table:
+    - a call of `pgTable` or of `<schema>.table` whose first argument is a string literal or a
+      template without a substitution. The name is taken as written, in any case. The callee is
+      resolved by scope, with the type checker over that one file: `pgTable` and `pgSchema` count
+      when the name the call uses refers to a named import from `drizzle-orm/pg-core` (under any
+      local name). `<schema>` is a `pgSchema(...)` call, or a name whose own declaration (the one
+      the use refers to) is a const that holds such a call;
     - SQL in any string or template: `CREATE TABLE [IF NOT EXISTS] [<schema>.]<name>`, keywords in
-      any case, the name quoted (`"Any Name"`) or bare, as written. A template substitution is
-      read through a const of the same file that holds a string (or such a template), and through
-      a call with one argument (a quoting helper such as `quoteIdent(NAME)`).
+      any case, the name quoted (`"Any Name"`) or bare, as literal text of the SQL. A name that is
+      a template substitution, or that touches one (`zorblax_${x}`), is not literal text.
     - Each table name gives one finding, at the first place by file path.
-  - Job names: every member of `BACKGROUND_JOB_NAMES` in `src/lib/background-jobs-names.ts`. A
+  - Job names: every member of the one top-level `export const BACKGROUND_JOB_NAMES` in
+    `src/lib/background-jobs-names.ts`, found by position. No such const, or more than one, makes
+    the rule fail. A
     member is read when it has a plain or quoted key and a string value. A spread of an inline
     object literal is read through, at any depth. Any other member makes the rule fail and names
     the member: a spread of a name or a call, a computed key, a shorthand property (`{ NAME }`), a
@@ -369,12 +373,15 @@ Stated limits:
   it are not read. A Google service whose host label is `googleapis` is not read either.
 - The registrable name is read as the last two labels, without the public suffix list, so a host
   under a two-part suffix such as `co.uk` reads the suffix.
-- A `CREATE TABLE` whose name is still not known after the substitutions are read through is
-  computed at run time and is not read. On main today that is only the extension migration host,
-  which creates the tables an extension declares. A name held in a const of another file is not
-  read through. A table defined in another way than `pgTable`, `<schema>.table` or SQL text is not
-  read.
-- Job names are read only from `src/lib/background-jobs-names.ts`.
+- A table name that is not written as literal text where the table is defined is not read. This
+  covers a name that comes through a substitution, a constant, a call or any other expression, in
+  SQL and in `pgTable` alike, and the tables the extension migration host creates at run time.
+  Neither is a table defined some other way than `pgTable`, `<schema>.table` or SQL text.
+- Job names are read only from `src/lib/background-jobs-names.ts`, and only from its one
+  top-level `export const BACKGROUND_JOB_NAMES`. A local of the same name inside a function is not
+  the registry.
+- Symlinked files and folders are not followed, neither under the source roots nor in the
+  extension tree.
 - SDK exports are read only from the `exports` maps of the `sdk-` packages. Wildcard entries and
   entries that are not code files are not read. A name re-exported from a package outside the
   repository is not read.
