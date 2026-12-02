@@ -161,6 +161,24 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { compareFloorWithBase, isPermitReason, readFileAtBase, reportFloorGuard } from "./lib/floor-base-guard.mjs";
+// The UI package list, the agent and role-pack decisions, the test-file
+// predicate and the error class are the shared conformance rules' one copy
+// (cinatra#5331): an extension's own repository runs the same through the
+// reusable workflow. That module imports node built-ins only (it loads the
+// TypeScript parser on demand, never here), so this gate still runs before
+// the install.
+import {
+  AGENT_DEFINITION_PATHS,
+  holdsPath as holds,
+  isAgentPack,
+  isRolePack,
+  isTestFile,
+  ROLE_KINDS,
+  ScannerError,
+  UI_PACKAGES,
+} from "../extensions/lib/conformance-rules.mjs";
+
+export { AGENT_DEFINITION_PATHS, isAgentPack, isRolePack, isTestFile, ROLE_KINDS, ScannerError, UI_PACKAGES };
 
 const GATE = "agent-extension-code";
 export const FLOOR_FILE = "scripts/audit/agent-extension-code-gate.baseline.json";
@@ -190,12 +208,7 @@ export const EXTENSION_TOOL = "extension_tool";
  * `cinatra/oas.json` fails this gate with the file to move, so it is never
  * skipped in silence; a pack of kind `agent` stays an agent whatever it holds.
  */
-export const AGENT_DEFINITION_PATHS = Object.freeze(["cinatra/oas.json"]);
 export const OLD_DEFINITION_PATHS = Object.freeze(["cinatra/agent.json", "agent.json"]);
-const holds = (entries, p) => entries.some((e) => e.rel === p || e.rel.startsWith(`${p}/`));
-export function isAgentPack(kind, entries) {
-  return kind === "agent" || AGENT_DEFINITION_PATHS.some((p) => holds(entries, p));
-}
 /** The old definition files of a pack that holds no `cinatra/oas.json` (empty otherwise). */
 export function oldDefinitionFiles(entries) {
   return AGENT_DEFINITION_PATHS.some((p) => holds(entries, p)) ? [] : OLD_DEFINITION_PATHS.filter((p) => holds(entries, p));
@@ -219,14 +232,12 @@ export function oldDefinitionFiles(entries) {
  * `overrides` and `resolutions` declare no dependency of the package (they
  * only pin versions of what something else declares) and are not read; a
  * `file:`, `link:` or URL value names no package and is a stated limit.
+ * The list `UI_PACKAGES`, `ROLE_KINDS` and `isRolePack` (as `isAgentPack` and
+ * `AGENT_DEFINITION_PATHS` above) live in the shared conformance rules
+ * (scripts/extensions/lib/conformance-rules.mjs) and are re-exported here.
  */
-export const ROLE_KINDS = Object.freeze(["skill", "workflow"]);
-export const UI_PACKAGES = Object.freeze(["react", "react-dom", "@cinatra-ai/sdk-ui", "@cinatra-ai/design-primitives"]);
 export const DEPENDENCY_FIELDS = Object.freeze(["dependencies", "peerDependencies", "optionalDependencies", "devDependencies"]);
 export const BUNDLE_FIELDS = Object.freeze(["bundledDependencies", "bundleDependencies"]);
-export function isRolePack(kind, entries) {
-  return ROLE_KINDS.includes(kind) || isAgentPack(kind, entries);
-}
 
 /**
  * The UI dependencies a manifest declares, as sorted `<field>: <name>` items
@@ -447,7 +458,6 @@ const ALIAS_RE = /^(?:npm:((?:@[^/@\s]+\/)?[^/@\s]+)(?:@.*)?|workspace:((?:@[^/@
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
-export class ScannerError extends Error {}
 const attempt = (fn, onError) => {
   try {
     return fn();
@@ -474,10 +484,6 @@ export function isSkippedDir(rel) {
   return rel.split("/").slice(0, -1).some((d) => d === ".git");
 }
 
-/** True when the BASE NAME of `rel` is `*.test.<ext>` or `*.spec.<ext>`; a folder never decides (a `test/` folder holds helpers and runtime code too). */
-export function isTestFile(rel) {
-  return /\.(?:test|spec)\.[^./]+$/.test(rel.slice(rel.lastIndexOf("/") + 1));
-}
 
 /** The non-content files among `files` (`{ rel, link }`) outside `.git` that are not `*.test.*`/`*.spec.*` files, sorted. */
 export function nonContentFiles(files) {

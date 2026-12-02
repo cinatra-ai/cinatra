@@ -21,9 +21,15 @@
 // nothing but a bare `node` — the per-repo reusable workflow (cinatra#979
 // enforcement point 2) has NO `tsx`/TypeScript toolchain guaranteed, only a
 // pinned-SHA checkout of this script family plus the handful of SDK files
-// that own the constants it reads.
+// that own the constants it reads. The one exception is the UI imports role
+// rule at the end of this file (cinatra#5331): it reads code with the
+// TypeScript parser, which it loads on demand, only when it judges an agent,
+// a skill or a workflow; both workflows that run the checker install that one
+// package at a pinned version. A missing parser is an error of the check
+// (exit 2), never a pass.
 
 import { readFileSync, existsSync } from "node:fs";
+import { createRequire } from "node:module";
 
 /**
  * Extract a `export const NAME = [ "a", "b", ... ] as const;`-shaped string
@@ -745,4 +751,145 @@ export function hostRunCodeInAgentFindings(pkg) {
 /** The agent role rules over one package: its manifest. */
 export function checkAgentKindRoles(pkg) {
   return hostRunCodeInAgentFindings(pkg);
+}
+
+// ---------------------------------------------------------------------------
+// UI imports role rule (cinatra#5331, after cinatra#4532): an agent, a skill
+// or a workflow has no screen of its own (core draws an agent's HITL step with
+// its one generic gate from the declaration), so a code file of such a package
+// imports and re-exports no UI package. This is the ONE reading: core's own
+// checks over the pinned packs (scripts/audit/agent-extension-ui-imports-gate.mjs
+// and the dependency class of scripts/audit/agent-extension-code-gate.mjs)
+// import the list, the role-pack decision, the file test and the parse from
+// here, so an extension's own repository and core decide alike.
+//
+// The reading parses with the TypeScript parser (never as text: a type-only
+// import counts, JSX parses by file kind, an import inside a string or a
+// comment is no import, a file that does not parse fails closed). The parser
+// is loaded on demand by `loadTypeScriptParser`; when it cannot be loaded the
+// rule throws a ScannerError, which the checker turns into exit 2.
+// ---------------------------------------------------------------------------
+
+/** An error of a check (exit 2), never a finding and never a pass. */
+export class ScannerError extends Error {}
+
+/** The UI packages: a code file of an agent, a skill or a workflow imports none of them, nor a subpath of one. */
+export const UI_PACKAGES = Object.freeze(["react", "react-dom", "@cinatra-ai/sdk-ui", "@cinatra-ai/design-primitives"]);
+/** The manifest kinds that are judged as role packs besides an agent. */
+export const ROLE_KINDS = Object.freeze(["skill", "workflow"]);
+/** The one agent definition file the product's discovery reads (see agent-extension-code-gate.mjs, THE AGENT RULE). */
+export const AGENT_DEFINITION_PATHS = Object.freeze(["cinatra/oas.json"]);
+
+/** Does one of `entries` (`{ rel }`) lie at, or below, the path `p`? */
+export function holdsPath(entries, p) {
+  return entries.some((e) => e.rel === p || e.rel.startsWith(`${p}/`));
+}
+/** An agent: manifest kind `agent`, or a tree that holds `cinatra/oas.json`. */
+export function isAgentPack(kind, entries) {
+  return kind === "agent" || AGENT_DEFINITION_PATHS.some((p) => holdsPath(entries, p));
+}
+/** An agent, a skill or a workflow. */
+export function isRolePack(kind, entries) {
+  return ROLE_KINDS.includes(kind) || isAgentPack(kind, entries);
+}
+/** True when the BASE NAME of `rel` is `*.test.<ext>` or `*.spec.<ext>`; a folder never decides (a `test/` folder holds helpers and runtime code too). */
+export function isTestFile(rel) {
+  return /\.(?:test|spec)\.[^./]+$/.test(rel.slice(rel.lastIndexOf("/") + 1));
+}
+
+export const CODE_FILE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
+export const DECLARATION_FILE_RE = /\.d\.(?:[^./]+\.)?[mc]?ts$/i;
+
+/** Is `rel` a code file the rule reads (a code kind, no declaration file, no test file)? */
+export function isUiImportFile(rel) {
+  const name = rel.slice(rel.lastIndexOf("/") + 1);
+  return CODE_FILE_RE.test(name) && !DECLARATION_FILE_RE.test(name) && !isTestFile(rel);
+}
+
+/** Is `spec` a UI package, or a subpath of one? The spelling is exact. */
+export function isUiSpecifier(spec) {
+  return UI_PACKAGES.some((p) => spec === p || spec.startsWith(`${p}/`));
+}
+
+const PARSER_PACKAGE = "typescript";
+let parserCache = null;
+
+/**
+ * The TypeScript parser, loaded once on demand from the place this file lies
+ * in (core's own install, or the package the workflows install next to the
+ * checker). `load` replaces the loader in a test. Throws a ScannerError that
+ * names the package when it cannot be loaded.
+ */
+export function loadTypeScriptParser(load = () => createRequire(import.meta.url)(PARSER_PACKAGE)) {
+  if (parserCache) return parserCache;
+  let ts;
+  try {
+    ts = load();
+  } catch (err) {
+    throw new ScannerError(
+      `the UI imports rule cannot load the TypeScript parser (the package "${PARSER_PACKAGE}": ${err?.code ?? err?.message ?? err}); ` +
+        "the workflow that runs this check installs it at a pinned version. The check fails closed.",
+    );
+  }
+  if (typeof ts?.createSourceFile !== "function") throw new ScannerError(`the package "${PARSER_PACKAGE}" carries no createSourceFile; the check fails closed.`);
+  parserCache = ts;
+  return ts;
+}
+
+function scriptKindOf(ts, rel) {
+  const ext = rel.slice(rel.lastIndexOf(".") + 1).toLowerCase();
+  if (ext === "tsx") return ts.ScriptKind.TSX;
+  if (ext === "jsx") return ts.ScriptKind.JSX;
+  if (ext === "js" || ext === "mjs" || ext === "cjs") return ts.ScriptKind.JS;
+  return ts.ScriptKind.TS;
+}
+
+/**
+ * The UI specifiers of the static import and re-export declarations of `text`
+ * (the file `rel`), sorted, each once. A file that does not parse is a
+ * ScannerError naming `label`.
+ */
+export function uiImportSpecifiers(rel, text, label = rel) {
+  const ts = loadTypeScriptParser();
+  const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKindOf(ts, rel));
+  const diag = sf.parseDiagnostics ?? [];
+  if (diag.length) {
+    const d = diag[0];
+    const { line, character } = sf.getLineAndCharacterOfPosition(d.start ?? 0);
+    throw new ScannerError(`${label} does not parse (${ts.flattenDiagnosticMessageText(d.messageText, " ")} at ${line + 1}:${character + 1}); the check fails closed`);
+  }
+  const found = new Set();
+  const visit = (node) => {
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
+      if (isUiSpecifier(node.moduleSpecifier.text)) found.add(node.moduleSpecifier.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return [...found].sort();
+}
+
+export const UI_IMPORT_RULES = Object.freeze({
+  uiImport: "roles.ui-import-in-agent-skill-or-workflow",
+});
+
+/**
+ * RULE: a code file of an agent, a skill or a workflow imports and re-exports
+ * no UI package. `files` are the package's files (relative paths, regular
+ * files only), `readText(rel)` reads one. A package of another kind is not
+ * read and needs no parser. One finding per file and UI specifier, the item
+ * `<path> -> <specifier>` of core's check. Throws a ScannerError (exit 2) on
+ * a missing parser or a file that does not parse.
+ */
+export function uiImportFindings(pkg, files, readText) {
+  const kind = kindOf(pkg);
+  if (!isRolePack(kind, files.map((rel) => ({ rel })))) return [];
+  loadTypeScriptParser();
+  const found = [];
+  for (const rel of files.filter(isUiImportFile).sort()) {
+    for (const spec of uiImportSpecifiers(rel, readText(rel))) {
+      found.push(finding(UI_IMPORT_RULES.uiImport, rel, `a package of kind ${kindLabel(pkg)} imports or re-exports the UI package ${JSON.stringify(spec)} (${rel} -> ${spec}). An agent, a skill or a workflow ships no screen: core draws an agent's HITL step from its declaration.`));
+    }
+  }
+  return found;
 }
