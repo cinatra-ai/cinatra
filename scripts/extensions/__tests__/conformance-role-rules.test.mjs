@@ -339,6 +339,20 @@ describe("rule: an agent, a skill or a workflow imports no UI package", () => {
   it("a package of another kind that holds cinatra/oas.json is an agent, as core's check decides", () => {
     expect(uiImportHits(pkgOf("connector"), { "cinatra/oas.json": "{}", "src/view.tsx": SCREEN }).map((f) => f.file)).toEqual(["src/view.tsx"]);
   });
+  it("a skill and a workflow that declare ./dist/register.js importing a UI package are reported, as core's pinned-tree reader reads it", () => {
+    for (const kind of ["skill", "workflow"]) {
+      const pkg = pkgOf(kind, { serverEntry: "./dist/register.js" }, { files: ["dist", "cinatra"] });
+      expect(uiImportHits(pkg, { "dist/register.js": 'import "react";\nexport default function register() {}\n' }).map((f) => f.file), kind).toEqual(["dist/register.js"]);
+    }
+  });
+  it("a code file under build/ of a skill is reported too", () => {
+    expect(uiImportHits(pkgOf("skill"), { "build/view.mjs": 'export { createRoot } from "react-dom/client";\n' }).map((f) => f.file)).toEqual(["build/view.mjs"]);
+  });
+  // red-first-pin: an artifact pack that declares ./dist/register.js importing a UI package is not reported
+  it("an artifact pack that declares ./dist/register.js importing a UI package is not reported", () => {
+    const pkg = pkgOf("artifact", { serverEntry: "./dist/register.js" }, { files: ["dist", "cinatra"] });
+    expect(uiImportHits(pkg, { "dist/register.js": 'import "react";\nexport default function register() {}\n', "build/view.mjs": 'import "react";\n' })).toEqual([]);
+  });
   it("a code file outside the published files is read too; a test file and a declaration file are not", () => {
     const files = { "tests/doubles/primitives.tsx": SCREEN, "src/view.test.tsx": SCREEN, "src/types.d.ts": 'import type { FC } from "react";\n' };
     expect(uiImportHits(pkgOf("agent"), files).map((f) => f.file)).toEqual(["tests/doubles/primitives.tsx"]);

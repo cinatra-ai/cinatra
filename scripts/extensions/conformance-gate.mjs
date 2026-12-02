@@ -116,6 +116,38 @@ function walkAllFiles(root) {
 
 const isSourceFile = (rel) => SOURCE_EXTENSIONS.some((ext) => rel.endsWith(ext));
 
+/**
+ * The files the UI imports role rule reads (cinatra#5331): every regular file
+ * under `root`, as relative paths, sorted. It is the set core's own reader
+ * takes from the pinned commit (every tree entry that is a regular file), so
+ * unlike `walkAllFiles` no build folder (`dist`, `build`, ...) is left out and
+ * no extension decides here. Left out: a folder named `.git` (git's own data,
+ * no tree entry) and a folder named `node_modules` (what an install puts into
+ * a checkout; a committed `node_modules` folder, which core would read, is a
+ * stated limit). A link (file or folder) is not followed, as core reads no
+ * link entry.
+ */
+function uiImportFiles(root) {
+  const out = [];
+  (function recurse(dir, prefix) {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch (err) {
+      throw new ScannerError(`the UI imports rule cannot read the folder ${prefix || "./"} (${err?.code ?? err?.message ?? err}); the check fails closed`);
+    }
+    for (const e of entries) {
+      if (e.isDirectory()) {
+        if (e.name === ".git" || e.name === "node_modules") continue;
+        recurse(join(dir, e.name), `${prefix}${e.name}/`);
+      } else if (e.isFile()) {
+        out.push(`${prefix}${e.name}`);
+      }
+    }
+  })(root, "");
+  return out.sort();
+}
+
 // The published-package scope: package.json's own `files` allowlist (npm's
 // authoritative "what ships" declaration), or a sane default when absent.
 // This is the boundary EVERY check below runs against — a repo's dev-only
@@ -2272,18 +2304,13 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false }) {
     // host-run code in its manifest). It reads the manifest only.
     ...checkAgentKindRoles(pkg),
   ];
-  // cinatra#5331: the UI imports role rule reads every code file of the
-  // package (core's check reads the whole pinned tree, not only what is
-  // published); links are not read. A missing parser or a file that does not
-  // parse is an error of the check (exit 2), never a pass.
+  // cinatra#5331: the UI imports role rule reads the files core's own reader
+  // reads: every regular file of the package tree (core reads every entry of
+  // the pinned commit), `dist/` and `build/` included, not only what is
+  // published (`uiImportFiles`). Links are not read. A missing parser or a
+  // file that does not parse is an error of the check (exit 2), never a pass.
   try {
-    const regularFiles = allFiles.filter((rel) => {
-      try {
-        return lstatSync(join(packageDir, rel)).isFile();
-      } catch {
-        return false;
-      }
-    });
+    const regularFiles = uiImportFiles(packageDir);
     findings.push(...uiImportFindings(pkg, regularFiles, (rel) => readFileSync(join(packageDir, rel), "utf8")));
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
