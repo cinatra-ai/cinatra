@@ -84,6 +84,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = join(__dirname, "..", "..");
 export const BASELINE_REL = "scripts/audit/host-display-floor-gate.baseline.json";
 export const DOC_REL = "scripts/audit/host-display-floor.md";
+/** This script's own path, read at the base to decide whether a section is new. */
+export const SCRIPT_REL = "scripts/audit/host-display-floor-gate.mjs";
 const TAG = "[host-display-floor-gate]";
 
 // The places the derivation reads. Each is a repository path, never a package.
@@ -1260,9 +1262,9 @@ function staticKeyName(name) {
   return null;
 }
 
-/** The identifiers `X` of every `X[<expr>.a2uiTranslator]` in a module (sorted, once each). */
+/** Every lookup `X[<expr>.a2uiTranslator]` of a module, as { name: X, node } (the node is the identifier `X`). */
 export function translatorLookups(sf) {
-  const out = new Set();
+  const out = [];
   const visit = (node) => {
     if (
       ts.isElementAccessExpression(node) &&
@@ -1270,12 +1272,113 @@ export function translatorLookups(sf) {
       (ts.isPropertyAccessExpression(node.argumentExpression) || ts.isPropertyAccessChain?.(node.argumentExpression)) &&
       node.argumentExpression.name.text === TRANSLATOR_NAME_FIELD
     ) {
-      out.add(node.expression.text);
+      out.push({ name: node.expression.text, node: node.expression });
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
-  return [...out].sort();
+  return out;
+}
+
+function bindingHasName(name, n) {
+  if (ts.isIdentifier(name)) return name.text === n;
+  return name.elements.some((el) => !ts.isOmittedExpression(el) && bindingHasName(el.name, n));
+}
+
+function isFunctionScope(node) {
+  return (
+    ts.isFunctionDeclaration(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isArrowFunction(node) ||
+    ts.isMethodDeclaration(node) ||
+    ts.isConstructorDeclaration(node) ||
+    ts.isGetAccessorDeclaration(node) ||
+    ts.isSetAccessorDeclaration(node)
+  );
+}
+
+/** The `var` declarations of a function body or module, without entering nested functions. */
+function hoistedVars(root, n) {
+  const out = [];
+  const visit = (node) => {
+    if (node !== root && isFunctionScope(node)) return;
+    if (ts.isVariableDeclarationList(node) && !(node.flags & ts.NodeFlags.BlockScoped)) {
+      for (const d of node.declarations) if (bindingHasName(d.name, n)) out.push(d);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(root);
+  return out;
+}
+
+/**
+ * The declaration of `n` that a scope node itself holds, or null:
+ * { kind: "variable" | "import" | "parameter" | "other", node, spec?, imported? }.
+ */
+function declarationIn(scope, n) {
+  const fromList = (list) => {
+    for (const d of list.declarations) {
+      if (!bindingHasName(d.name, n)) continue;
+      return ts.isIdentifier(d.name) ? { kind: "variable", node: d } : { kind: "other", node: d, why: "a destructured name" };
+    }
+    return null;
+  };
+  if (isFunctionScope(scope)) {
+    for (const prm of scope.parameters) if (bindingHasName(prm.name, n)) return { kind: "parameter", node: prm };
+    if ((ts.isFunctionExpression(scope)) && scope.name?.text === n) return { kind: "other", node: scope, why: "a function" };
+    const v = scope.body ? hoistedVars(scope.body, n) : [];
+    if (v.length) return ts.isIdentifier(v[0].name) ? { kind: "variable", node: v[0] } : { kind: "other", node: v[0], why: "a destructured name" };
+    return null;
+  }
+  if (ts.isCatchClause(scope)) {
+    return scope.variableDeclaration && bindingHasName(scope.variableDeclaration.name, n)
+      ? { kind: "other", node: scope.variableDeclaration, why: "a caught error" }
+      : null;
+  }
+  if ((ts.isForStatement(scope) || ts.isForInStatement(scope) || ts.isForOfStatement(scope)) && scope.initializer && ts.isVariableDeclarationList(scope.initializer)) {
+    return fromList(scope.initializer);
+  }
+  const statements =
+    ts.isSourceFile(scope) || ts.isBlock(scope) || ts.isModuleBlock(scope) || ts.isCaseClause(scope) || ts.isDefaultClause(scope)
+      ? scope.statements
+      : null;
+  if (!statements) return null;
+  for (const st of statements) {
+    if (ts.isVariableStatement(st)) {
+      const hit = fromList(st.declarationList);
+      if (hit) return hit;
+    } else if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st) || ts.isEnumDeclaration(st)) && st.name?.text === n) {
+      return { kind: "other", node: st, why: "a function, class or enum" };
+    } else if (ts.isImportDeclaration(st) && st.importClause) {
+      const c = st.importClause;
+      if (c.name?.text === n) return { kind: "other", node: st, why: "a default import" };
+      if (c.namedBindings && ts.isNamespaceImport(c.namedBindings) && c.namedBindings.name.text === n) {
+        return { kind: "other", node: st, why: "a namespace import" };
+      }
+      if (c.namedBindings && ts.isNamedImports(c.namedBindings)) {
+        for (const el of c.namedBindings.elements) {
+          if (el.name.text === n) return { kind: "import", node: el, spec: st.moduleSpecifier.text, imported: (el.propertyName ?? el.name).text };
+        }
+      }
+    }
+  }
+  if (ts.isSourceFile(scope)) {
+    const v = hoistedVars(scope, n);
+    if (v.length) return ts.isIdentifier(v[0].name) ? { kind: "variable", node: v[0] } : { kind: "other", node: v[0], why: "a destructured name" };
+  }
+  return null;
+}
+
+/** The table's name with the named functions and classes around it: `resolve.LOCAL_TABLE`; a module-level table is its plain name. */
+export function qualifiedTableName(decl) {
+  const parts = [decl.name.getText()];
+  for (let p = decl.parent; p && !ts.isSourceFile(p); p = p.parent) {
+    if ((isFunctionScope(p) || ts.isClassLike(p)) && p.name && !ts.isComputedPropertyName(p.name)) parts.unshift(p.name.getText());
+    else if ((ts.isArrowFunction(p) || ts.isFunctionExpression(p)) && ts.isVariableDeclaration(p.parent) && ts.isIdentifier(p.parent.name)) {
+      parts.unshift(p.parent.name.text);
+    }
+  }
+  return parts.join(".");
 }
 
 function hasExportModifier(node) {
@@ -1298,7 +1401,7 @@ function topLevelVariable(sf, name, { exportedOnly }) {
  * gives the repository path of an import. Returns { rel, decl }; throws ScannerError
  * with the step it could not follow.
  */
-export function resolveTableDeclaration(rel, name, { sfOf, resolve }) {
+export function resolveTableDeclaration(rel, name, { sfOf, resolve, from = null }) {
   const seen = new Set();
   const fail = (why) => {
     throw new ScannerError(`cannot follow the translator table ${name} that ${TRANSLATOR_LOOKUP_MODULE} looks up: ${why}`);
@@ -1353,7 +1456,17 @@ export function resolveTableDeclaration(rel, name, { sfOf, resolve }) {
     }
     return fail(`${r} does not export ${n} as a plain variable`);
   };
-  return local(rel, name);
+  if (!from) return local(rel, name);
+  // Lexical scope from the lookup itself: the nearest declaration of the name wins.
+  for (let scope = from.parent; scope; scope = scope.parent) {
+    const hit = declarationIn(scope, name);
+    if (!hit) continue;
+    if (hit.kind === "variable") return { rel, decl: hit.node };
+    if (hit.kind === "import") return exported(target(rel, hit.spec), hit.imported);
+    if (hit.kind === "parameter") return fail(`in ${rel} the looked-up name is a parameter, whose value the check cannot read`);
+    return fail(`in ${rel} the looked-up name is ${hit.why}, not a variable with an object literal`);
+  }
+  return fail(`${rel} declares no ${name} in any scope around the lookup`);
 }
 
 /**
@@ -1511,9 +1624,11 @@ export function translatorFamilies(manifests) {
 
 /**
  * The translator reading: { translators, translatorCounts, counts }.
- * `translators` is the section of one-family entries (key `<name> :: <module>`,
+ * `translators` is the section of one-family entries (key `<module> :: <table> :: <entry>`,
  * value { users }); `translatorCounts` holds, per table with members that have no
- * fixed name, `<module> :: <table>` with { count }; `counts` holds the number of
+ * fixed name, `<module> :: <table>` with { count }. `<table>` is the table's name with
+ * the named functions and classes around it (qualifiedTableName); two distinct tables
+ * with one identity are a scanner error; `counts` holds the number of
  * entries per outcome (`single`, `shared`, `unnamed`). `manifests` overrides the
  * pinned manifests (tests). Throws ScannerError (fail closed).
  */
@@ -1531,22 +1646,29 @@ export function findTranslators(root, resolve, cache, { manifests } = {}) {
   const sfOf = (rel) => (existsSync(join(root, rel)) ? cache.sf(rel) : null);
   const entries = [];
   const translatorCounts = {};
-  for (const id of lookups) {
-    const { rel, decl } = resolveTableDeclaration(TRANSLATOR_LOOKUP_MODULE, id, { sfOf, resolve });
+  const tables = new Map(); // `<module> :: <qualified table name>` -> the declaration
+  for (const { name: id, node } of lookups) {
+    const { rel, decl } = resolveTableDeclaration(TRANSLATOR_LOOKUP_MODULE, id, { sfOf, resolve, from: node });
+    const table = `${rel} :: ${qualifiedTableName(decl)}`;
+    if (tables.has(table)) {
+      if (tables.get(table) === decl) continue; // the same table, looked up twice
+      throw new ScannerError(`two looked-up translator tables share the identity ${table}; the check cannot keep their entries apart`);
+    }
+    tables.set(table, decl);
     const t = readTranslatorTable(rel, decl);
-    for (const name of t.names) entries.push({ name, rel });
-    if (t.unread > 0) translatorCounts[`${rel} :: ${decl.name.getText()}`] = { count: t.unread };
+    for (const name of t.names) entries.push({ name, table });
+    if (t.unread > 0) translatorCounts[table] = { count: t.unread };
   }
   const translators = {};
   const counts = { single: 0, shared: 0, unnamed: 0 };
   const families = entries.length > 0 ? translatorFamilies(manifests ?? loadPinnedManifests(root)) : new Map();
-  for (const { name, rel } of entries) {
+  for (const { name, table } of entries) {
     const f = families.get(name);
     if (!f) counts.unnamed += 1;
     else if (!f.single) counts.shared += 1;
     else {
       counts.single += 1;
-      translators[`${name} :: ${rel}`] = { users: f.users };
+      translators[`${table} :: ${name}`] = { users: f.users };
     }
   }
   return { translators, translatorCounts, counts };
@@ -1836,8 +1958,20 @@ export function checkBaseGuard(root, baseRef, committed) {
   }
   if (!baseText) return { ok: true, introducing: true };
   const baseFloor = JSON.parse(baseText);
-  // A section the base does not hold yet is introduced by this change: it imposes nothing.
-  for (const s of SECTIONS) if (!(s in baseFloor)) baseFloor[s] = committed?.[s] ?? {};
+  // A section absent from the base's baseline is seeded (taken as committed) only when the
+  // base's own copy of this script does not know the section: the introducing change. When the
+  // base's script knows it, an absent section is an empty one, and any entry is growth.
+  let baseScript = null;
+  try {
+    baseScript = execFileSync("git", ["show", `${baseRef}:${SCRIPT_REL}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  } catch {
+    baseScript = null;
+  }
+  for (const s of SECTIONS) {
+    if (s in baseFloor) continue;
+    const known = baseScript !== null && baseScript.includes(`"${s}"`);
+    baseFloor[s] = known ? {} : committed?.[s] ?? {};
+  }
   const grew = checkFloor(baseFloor, committed).grown;
   if (grew.length > 0) {
     return {

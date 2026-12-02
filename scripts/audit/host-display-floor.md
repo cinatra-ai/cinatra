@@ -205,10 +205,14 @@ What the check reads (sections `translators` and `translatorCounts`):
 
 - the table that core's translator lookup reads. The lookup is every
   `<table>[<x>.a2uiTranslator]` in `packages/agents/src/field-renderer-bindings.server.ts`.
-  The check follows `<table>` to its declaration through named imports and
-  re-exports (`export { ... } from` and `export * from`), and resolves import
-  paths the way the repository's `tsconfig.json` does. Today this is one table,
-  `A2UI_MID_RUN_TRANSLATOR_KINDS` in `packages/agent-ui-protocol/src/a2ui-adapter.ts`;
+  The check finds `<table>` by scope, starting at the lookup. It walks out
+  through the blocks and functions around the lookup to the module, and takes
+  the nearest declaration of that name. A local variable is read there. A
+  module-level name that is imported is followed through named imports and
+  re-exports (`export { ... } from` and `export * from`), with import paths
+  resolved the way the repository's `tsconfig.json` does. Today this is one
+  table, `A2UI_MID_RUN_TRANSLATOR_KINDS` in
+  `packages/agent-ui-protocol/src/a2ui-adapter.ts`;
 - the value of that declaration, once parentheses, `as`, `satisfies`, `<T>x`
   assertions, the non-null `!` and exactly `Object.freeze(...)` are stripped.
   It must be an object literal. Each member with a fixed name is one entry: a
@@ -217,7 +221,12 @@ What the check reads (sections `translators` and `translatorCounts`):
   a string, a number or a template without substitutions. The entry's name is
   the key the runtime looks up, and a name written twice is one entry. A member
   without a fixed name (a computed expression, a spread) is counted in
-  `translatorCounts` (key `<module> :: <table>`);
+  `translatorCounts`;
+- each table keeps its own identity: `<module> :: <table>`, where `<table>` is
+  the table's name with the named functions and classes around it (for example
+  `resolve.LOCAL_TABLE`). A finding's key is `<module> :: <table> :: <entry>`,
+  and a count's key is `<module> :: <table>`. Two different tables with the same
+  identity stop the check;
 - the manifest of each package that the two locks name, under `extensions/`.
   The users of an entry are the packages whose bindings name it, plus the
   packages that the binding's `id` and `declaredBy` name. The family is the
@@ -226,13 +235,18 @@ What the check reads (sections `translators` and `translatorCounts`):
   finding when one member of the family reaches all the others.
 
 The check fails closed (exit 2, with a message that says what it could not
-read) when the lookup module is absent, when it holds no lookup, when the
-looked-up name cannot be followed to a variable declaration, when that value
-is not an object literal, or when a locked package has no readable manifest.
+read) in these cases: the lookup module is absent; it holds no lookup; the
+nearest declaration of the looked-up name is a parameter, a destructured name,
+a function, a class, a default or namespace import, or nothing; the value is
+not an object literal; two tables share one identity; or a locked package has
+no readable manifest.
 
 Both sections are shrink-only lists like the others: a new entry or a higher
 count fails, a removed entry is stale until `--write-baseline` drops it, and
-the base guard refuses a list that grew against the base. `translators` landed
+the base guard refuses a list that grew against the base. A section that is
+missing from the base's baseline is taken from this change only when the base's
+own copy of this script does not name that section; when it does, a missing
+section counts as empty. `translators` landed
 with four entries (`drafts-output`, `followups-output`, `recipients-output`,
 `send-output`). Each names cinatra#5376, the issue that deletes them.
 `translatorCounts` landed empty. An entry that two unrelated extensions name,
