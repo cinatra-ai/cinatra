@@ -28,13 +28,21 @@
 // checker-rules addendum's design principle, after the sdkAbiRange
 // prose-vs-code drift the #978 fleet audit caught).
 //
-// BASELINE: findings are checked against a per-package, per-rule baseline
-// (conformance-gate.baseline.json, monotonic — `--write-baseline` refuses to
-// grow it). A baselined finding is reported but does not fail the exit code;
-// it exists so a KNOWN, separately-tracked violation (e.g. the node:fs ban
-// vs. gemini/openai-connector, tracked by #981) doesn't block this gate's
-// initial rollout on remediation that is a different issue's job. New,
-// non-baselined findings always fail.
+// BASELINE (cinatra#3828): conformance-gate.baseline.json is core's list of
+// known findings, edited by hand (there is no writer). Its shape:
+//   { "<package name>": { "<rule>::<file>": "<repo>#<issue>" } }
+// The key is `findingKey`; the value names the issue that removes the
+// finding, and an entry without one makes the list unreadable (exit 2).
+// A blocking finding whose key the list records for its package is reported
+// as KNOWN and does not fail; any other blocking finding fails. A recorded
+// entry of the scanned package with no matching finding fails too
+// (`baseline.recorded-finding-gone`): the change that cures the finding
+// removes its entry. `--strict` ignores the list.
+// The list only shrinks: `checkBaselineAgainstBase` compares it with the
+// base branch's copy (the shared floor base guard), from the test of record
+// in the root suite. While the base's workflow does not enforce
+// (CONFORMANCE_ENFORCE is not "1"), the list may hold anything; once the base
+// enforces, a new entry fails.
 //
 // The baseline file is NOT in the reusable workflow's sparse checkout, so a
 // connector repository's own run reads an empty baseline. Known findings that
@@ -2208,12 +2216,41 @@ export function checkKnownFindingsFloorOverTree(packageDirs, { sdkRoot = DEFAULT
 // Baseline.
 // ---------------------------------------------------------------------------
 
+/** The list, repo-relative; the core workflow whose posture decides whether the list may grow. */
+export const BASELINE_REL = "scripts/extensions/conformance-gate.baseline.json";
+export const CORE_WORKFLOW_REL = ".github/workflows/extension-conformance-gate.yml";
+/** A revision to compare the list with, when set; else the pull request's base branch. */
+export const BASELINE_BASE_VAR = "CONFORMANCE_BASELINE_BASE";
+
+const ISSUE_REF_RE = /^[a-z0-9][a-z0-9-]*#[1-9][0-9]*$/;
+const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/** The list text parsed: `{ pkg: { "rule::file": "repo#issue" } }`. Throws on any other shape. */
+export function parseBaseline(text) {
+  const doc = JSON.parse(text);
+  if (!isPlainObject(doc)) throw new Error("the list is not an object");
+  const out = Object.create(null);
+  for (const [pkg, entries] of Object.entries(doc)) {
+    if (!isPlainObject(entries)) throw new Error(`the entry for ${JSON.stringify(pkg)} is not an object of "rule::file": "repo#issue"`);
+    out[pkg] = Object.create(null);
+    for (const [key, issue] of Object.entries(entries)) {
+      if (!key.includes("::")) throw new Error(`${pkg}: the key ${JSON.stringify(key)} is not "rule::file"`);
+      if (typeof issue !== "string" || !ISSUE_REF_RE.test(issue)) {
+        throw new Error(`${pkg}: the entry ${JSON.stringify(key)} names no issue that removes it (a value like "cinatra#123")`);
+      }
+      out[pkg][key] = issue;
+    }
+  }
+  return out;
+}
+
+/** `{ baseline }`, or `{ error }` when the list does not parse. An absent list is empty. */
 function loadBaseline() {
-  if (!existsSync(BASELINE_PATH)) return {};
+  if (!existsSync(BASELINE_PATH)) return { baseline: {} };
   try {
-    return JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
-  } catch {
-    return {};
+    return { baseline: parseBaseline(readFileSync(BASELINE_PATH, "utf8")) };
+  } catch (err) {
+    return { error: `${BASELINE_REL} is not a readable list: ${err?.message ?? err}` };
   }
 }
 
@@ -2224,17 +2261,81 @@ function findingKey(f) {
 function partitionAgainstBaseline(pkgName, findings, baseline, strict) {
   const advisory = findings.filter((f) => f.severity === "advisory" || f.severity === "info");
   const hard = findings.filter((f) => !advisory.includes(f));
-  const baselined = new Set(baseline[pkgName] ?? []);
+  const recorded = Object.prototype.hasOwnProperty.call(baseline, pkgName) ? baseline[pkgName] : {};
   const blocking = [];
   const known = [];
+  const matched = new Set();
   for (const f of hard) {
-    if (!strict && baselined.has(findingKey(f))) {
-      known.push(f);
+    const key = findingKey(f);
+    if (!strict && Object.prototype.hasOwnProperty.call(recorded, key)) {
+      matched.add(key);
+      known.push({ ...f, detail: `${f.detail} Recorded; removed by ${recorded[key]}.` });
     } else {
       blocking.push(f);
     }
   }
+  if (!strict) {
+    for (const key of Object.keys(recorded)) {
+      if (matched.has(key)) continue;
+      blocking.push({
+        rule: "baseline.recorded-finding-gone",
+        file: key.slice(key.indexOf("::") + 2),
+        detail: `the list ${BASELINE_REL} records "${key}" (${recorded[key]}) for this package, but the package no longer has that finding: remove the entry from the list (the list only shrinks).`,
+      });
+    }
+  }
   return { blocking, known, advisory };
+}
+
+/** True when the workflow text sets CONFORMANCE_ENFORCE to "1". */
+export function workflowEnforces(text) {
+  return /^\s*CONFORMANCE_ENFORCE:\s*"1"\s*$/m.test(String(text));
+}
+
+/** The entries of `head` the `base` list does not hold, as `<pkg>: <key>` lines. */
+export function baselineGrowth(base, head) {
+  const lines = [];
+  for (const pkg of Object.keys(head).sort()) {
+    const had = Object.prototype.hasOwnProperty.call(base, pkg) ? base[pkg] : {};
+    for (const key of Object.keys(head[pkg]).sort()) {
+      if (!Object.prototype.hasOwnProperty.call(had, key)) lines.push(`${pkg}: ${key} (the base does not hold it)`);
+    }
+  }
+  return lines;
+}
+
+/**
+ * The committed list against the base branch's copy (lib/floor-base-guard.mjs),
+ * for core's own repository only: the guard is loaded here, not at the top,
+ * because the reusable workflow's sparse checkout does not hold it. While the
+ * base's workflow does not enforce, the list may hold anything; once the base
+ * enforces, a new entry fails. A base that cannot be read fails closed; a base
+ * without the workflow counts as enforcing.
+ */
+export async function checkBaselineAgainstBase({ repoRoot = DEFAULT_SDK_ROOT, env = process.env, headList } = {}) {
+  const { compareFloorWithBase, readFileAtBase } = await import("../audit/lib/floor-base-guard.mjs");
+  const gate = "extension-conformance-gate";
+  const headFloor = headList ?? parseBaseline(readFileSync(join(repoRoot, BASELINE_REL), "utf8"));
+  const result = compareFloorWithBase({
+    gate,
+    envVar: BASELINE_BASE_VAR,
+    floorPath: BASELINE_REL,
+    headFloor,
+    repoRoot,
+    env,
+    parse: (text, at) => {
+      const workflow = readFileAtBase(at.repoRoot, at.ref, CORE_WORKFLOW_REL);
+      return { list: parseBaseline(text), enforces: !workflow.ok || workflowEnforces(workflow.text) };
+    },
+    grown: (base, head) => (base.enforces ? baselineGrowth(base.list, head) : []),
+  });
+  if (result.status === "held" && result.baseFloor && !result.baseFloor.enforces) {
+    return {
+      ...result,
+      lines: [`[${gate}] floor base guard: the base "${result.ref}" does not enforce (its ${CORE_WORKFLOW_REL} does not set CONFORMANCE_ENFORCE to "1"), so ${BASELINE_REL} may hold new entries in this change.`],
+    };
+  }
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -2242,19 +2343,18 @@ function partitionAgainstBaseline(pkgName, findings, baseline, strict) {
 // ---------------------------------------------------------------------------
 
 function parseArgs(argv) {
-  const args = { json: false, strict: false, writeBaseline: false, sdkRoot: DEFAULT_SDK_ROOT };
+  const args = { json: false, strict: false, sdkRoot: DEFAULT_SDK_ROOT };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--package") args.package = argv[++i];
     else if (a === "--sdk-root") args.sdkRoot = resolve(argv[++i]);
     else if (a === "--json") args.json = true;
     else if (a === "--strict") args.strict = true;
-    else if (a === "--write-baseline") args.writeBaseline = true;
   }
   return args;
 }
 
-export function runConformanceGate({ packageDir, sdkRoot, strict = false }) {
+export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseline: givenBaseline }) {
   const rules = loadLiveRules(sdkRoot);
   if (!rules.ok) {
     return {
@@ -2333,8 +2433,10 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false }) {
   // note here, never a failure (the fleet run fails it).
   const olderFloor = applyConnectorKnownFindingsFloor(pkg, findings);
 
-  const baseline = loadBaseline();
-  const { blocking, known, advisory } = partitionAgainstBaseline(pkg.name, olderFloor.findings, baseline, strict);
+  // cinatra#3828: a test passes its own list; the command line reads the file.
+  const loaded = givenBaseline ? { baseline: givenBaseline } : loadBaseline();
+  if (loaded.error) return { infra: true, message: loaded.error };
+  const { blocking, known, advisory } = partitionAgainstBaseline(pkg.name, olderFloor.findings, loaded.baseline, strict);
   for (const f of border.floored) (strict ? blocking : known).push({ rule: f.rule, file: f.file, detail: f.detail });
   for (const f of olderFloor.floored) (strict ? blocking : known).push({ rule: f.rule, file: f.file, detail: f.detail });
 
