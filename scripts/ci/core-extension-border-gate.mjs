@@ -31,9 +31,10 @@
 // holds for an extension of any package name and any namespace. A whole string token of core
 // product code (a string literal, a template literal without a substitution, JSX text) whose value
 // equals a declared id is a finding; an id the text reading already reads is left to it, so a place
-// is reported once. THE NAMESPACE READING: a whole token of the same kinds whose value has the object
-// type id shape `@scope/name:local` (OBJECT_TYPE_ID_RE) under a namespace in which a pinned extension
-// declares at least one id is a finding too, also when that exact id is not declared, so core cannot
+// is reported once. THE NAMESPACE READING: a whole token of the same kinds whose value is an object
+// type id `@scope/name:local` by the product's canonical grammar (TYPE_ID_GRAMMAR_RE: letters, digits,
+// `_` and `-` in each part) under a namespace in which a pinned extension declares at least one id
+// is a finding too, also when that exact id is not declared, so core cannot
 // spell a new or retired id of an extension's namespace; a namespace no extension declares ids in is
 // not read. A locked package without a readable manifest fails closed. Stated limits: JSON, the
 // literal spans of a template with a substitution and regular expressions are not read for declared
@@ -131,7 +132,7 @@ import { spawnSync } from "node:child_process";
 import ts from "typescript";
 import { compareFloorWithBase, readFileAtBase, reportFloorGuard } from "../audit/lib/floor-base-guard.mjs";
 import { readArtifactClaimIds } from "../audit/extension-produces-deps-gate.mjs";
-import { OBJECT_TYPE_ID_RE } from "../audit/lib/artifact-presentation-identity.mjs";
+import { CLAIMED_OBJECT_TYPE_ID_RE } from "../extensions/artifact-objecttypes-claims.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = join(__dirname, "..", "..");
@@ -951,6 +952,13 @@ export function exactStringLiterals({ file, text }) {
   return out;
 }
 
+/** The object type id grammar of the namespace reading: the product's canonical one,
+ *  CLAIMED_OBJECT_TYPE_ID_RE of packages/objects/src/claims.ts (`@scope/package:local`, letters, digits,
+ *  `_` and `-` in each part), through its one plain-script mirror (scripts/extensions/artifact-objecttypes-claims.mjs;
+ *  a script cannot import the TypeScript source without a build). The border test pins this regex
+ *  character for character to the product's, so a drift fails. */
+export const TYPE_ID_GRAMMAR_RE = CLAIMED_OBJECT_TYPE_ID_RE;
+
 /** The namespace (the part before the first colon) of each declared object type id, as
  *  Map<namespace, declaring package names (sorted)>; read once per map of declared ids. */
 const declaredNamespacesCache = new WeakMap();
@@ -971,7 +979,7 @@ export function declaredTypeIdNamespaces(declaredTypeIds) {
  *  a `StringLiteral`, a template literal without a substitution, JSX text trimmed) whose value EQUALS an
  *  object type id a pinned extension declares in its manifest (`declaredTypeIds`, loadDeclaredTypeIds),
  *  under any package name and any namespace. THE NAMESPACE READING: a whole token of the same kinds whose
- *  value has the object type id shape (OBJECT_TYPE_ID_RE, `@scope/name:local`) under a namespace in which
+ *  value is an object type id by the product's canonical grammar (TYPE_ID_GRAMMAR_RE) under a namespace in which
  *  a pinned extension declares at least one id (declaredTypeIdNamespaces) is a finding too, also when that
  *  exact id is not declared; a namespace no extension declares ids in is not read. An id the text reading of scanTextForCrossings already
  *  reads (its namespace is a lock-derived pack namespace) is left to that reading, so a place is
@@ -987,7 +995,7 @@ export function scanDeclaredTypeIds({ file, text, declaredTypeIds, packs, worksp
     // The exact reading first; else the namespace reading: the object type id shape under a namespace
     // some pinned extension declares ids in, also when this id is not declared.
     let owners = declaredTypeIds.get(value);
-    if (!owners && OBJECT_TYPE_ID_RE.test(value)) owners = declaredNamespaces.get(value.slice(0, value.indexOf(":")));
+    if (!owners && TYPE_ID_GRAMMAR_RE.test(value)) owners = declaredNamespaces.get(value.slice(0, value.indexOf(":")));
     if (!owners) continue;
     const ns = value.slice(0, value.indexOf(":"));
     if (ns === HOST_RESERVED_PACKAGE || workspacePackages.has(ns)) continue;

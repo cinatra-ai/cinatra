@@ -618,6 +618,47 @@ describe("core/extension border — pack-type-id-in-core reads the declared type
     }
   });
 
+  it("the namespace reading knows a type id by the product's canonical grammar (claims.ts)", () => {
+    const { root, baselinePath } = fixture(
+      {
+        "@acme/charts-pack": declares("@acme/charts:bar"),
+        "@acme_labs/charts_2-pack": declares("@Acme_Labs/Charts_2:bar"),
+      },
+      {
+        "src/lib/charts.ts":
+          'export const A = "@acme/charts:line_item";\n' +
+          'export const B = "@acme/charts:LineItem";\n' +
+          'export const C = "@acme/charts:item2";\n' +
+          'export const D = "@acme/charts:line-item";\n' +
+          'export const E = "@Acme_Labs/Charts_2:Other_1";\n' +
+          'export const F = "@acme/charts:line.item";\n' +
+          'export const G = "@acme/charts:a:b";\n' +
+          'export const H = "@acme/charts:";\n' +
+          'export const I = "@acme/charts:line item";\n',
+      },
+    );
+    try {
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      expect(r.violations.filter((f) => f.rule === "pack-type-id-in-core").map((f) => `${f.file}:${f.line} ${f.detail}`).sort()).toEqual([
+        "src/lib/charts.ts:1 @acme/charts:line_item",
+        "src/lib/charts.ts:2 @acme/charts:LineItem",
+        "src/lib/charts.ts:3 @acme/charts:item2",
+        "src/lib/charts.ts:4 @acme/charts:line-item",
+        "src/lib/charts.ts:5 @Acme_Labs/Charts_2:Other_1",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("the gate's type id grammar is the product's canonical one, character for character", () => {
+    const claims = readFileSync(path.join(REPO_ROOT, "packages", "objects", "src", "claims.ts"), "utf8");
+    const product = claims.match(/export const CLAIMED_OBJECT_TYPE_ID_RE = (\/.+\/[a-z]*);/)?.[1];
+    expect(product).toBeTruthy();
+    const mirror = (gate as unknown as { TYPE_ID_GRAMMAR_RE?: RegExp }).TYPE_ID_GRAMMAR_RE;
+    expect(String(mirror)).toBe(product);
+  });
+
   it("an id under a namespace no extension declares is not a finding, and a declared id is reported once", () => {
     const { root, baselinePath } = fixture(
       {
