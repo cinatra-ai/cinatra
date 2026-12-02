@@ -104,6 +104,42 @@ describe("translateChoiceGateToA2Ui", () => {
     expect(context.flag).toEqual({ literal: true });
   });
 
+  it("refuses a caller context that holds a reserved key, on the submit and the retry action", async () => {
+    const translate = await loadTranslate();
+    expect(typeof translate).toBe("function");
+    const failed = { ...base, read: "failed", errorText: "Read broke." };
+    for (const key of ["selected", "rows"]) {
+      const context = { other: 1, [key]: "x" };
+      expect(() => (translate as Translate)({ ...base, submitAction: { ...base.submitAction, context } })).toThrow(key);
+      expect(() =>
+        (translate as Translate)({ ...failed, retryAction: { name: "evt-again", label: "Again", context } }),
+      ).toThrow(key);
+    }
+  });
+
+  it("a caller context with other keys arrives complete, on the submit and the retry action", async () => {
+    const context = { a: "one", b: 2, c: { d: true } };
+    const submit = await run({ ...base, submitAction: { ...base.submitAction, context } });
+    expect((submit.byId("submit-btn")?.action as { event: { context: unknown } }).event.context).toEqual({
+      a: { literal: "one" },
+      b: { literal: 2 },
+      c: { literal: { d: true } },
+      selected: { path: "/selected" },
+      rows: { path: "/rows" },
+    });
+    const retry = await run({
+      ...base,
+      read: "failed",
+      errorText: "Read broke.",
+      retryAction: { name: "evt-again", label: "Again", context },
+    });
+    expect((retry.byId("retry-btn")?.action as { event: { context: unknown } }).event.context).toEqual({
+      a: { literal: "one" },
+      b: { literal: 2 },
+      c: { literal: { d: true } },
+    });
+  });
+
   it("refuses a rows path that leaves own properties or collides with the surface's own data", async () => {
     const translate = await loadTranslate();
     expect(typeof translate).toBe("function");

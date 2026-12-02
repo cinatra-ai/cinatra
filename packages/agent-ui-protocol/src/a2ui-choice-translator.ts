@@ -34,7 +34,11 @@ export type ChoiceAction = {
   name: string;
   /** Button text. */
   label: string;
-  /** Extra context constants; each is sent as `{ literal: value }`. */
+  /**
+   * Extra context constants; each is sent as `{ literal: value }`. The keys
+   * `selected` and `rows` are reserved for the surface's own bindings: a
+   * context that holds either is refused, on every action.
+   */
   context?: Record<string, unknown>;
 };
 
@@ -90,13 +94,21 @@ function setAtSegments(target: Record<string, unknown>, segments: string[], valu
   node[segments[segments.length - 1] as string] = value;
 }
 
+/** Context keys the submit action's own bindings use. */
+const RESERVED_CONTEXT_KEYS = ["selected", "rows"];
+
 /**
- * Encode caller-given context constants as `{ literal }`, as the package's
- * other translators do (a2ui-translator.ts). This is the form of spec zero
- * point nine that the mirror follows; the newest spec writes constants bare,
- * and issue #5293 moves both together.
+ * Refuse a reserved key, then encode caller-given context constants as
+ * `{ literal }`, as the package's other translators do (a2ui-translator.ts).
+ * This is the form of spec zero point nine that the mirror follows; the newest
+ * spec writes constants bare, and issue #5293 moves both together.
  */
 function literalContext(context: Record<string, unknown> | undefined): Record<string, unknown> {
+  for (const key of RESERVED_CONTEXT_KEYS) {
+    if (context && Object.hasOwn(context, key)) {
+      throw new Error(`action context key is reserved for the surface's own binding: ${key}`);
+    }
+  }
   return Object.fromEntries(Object.entries(context ?? {}).map(([k, v]) => [k, { literal: v }]));
 }
 
@@ -130,7 +142,8 @@ function actionButton(
  *   nothing selectable.
  *
  * The submit Button's event context carries `selected` (path `/selected`) and
- * `rows` (path `rowsPath`), so a consumer can answer `{selected:[{id,title}]}`.
+ * `rows` (path `rowsPath`), so a consumer can answer `{selected:[{id,title}]}`;
+ * a caller context holding either key is refused.
  * The minimum is data (`/minSelected`); the consumer enforces it.
  */
 export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[] {
