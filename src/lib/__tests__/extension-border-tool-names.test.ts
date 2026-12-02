@@ -71,7 +71,7 @@
 // scripts/ci/sync-dev-extensions.mjs --pinned`). Without it the case is skipped,
 // unless CINATRA_REQUIRE_EXTENSIONS=1, which turns a missing tree into a failure.
 //
-// red-first-expect: Cannot find module
+// red-first-expect: the border gate exports objectLiteralPropertyNames
 // red-first-pin: counts a name only when an extension registers it and core does not
 // red-first-pin: a name that core registers more often than the extension roads is core's
 // red-first-pin: compares the crossings with the recorded list both ways
