@@ -451,6 +451,75 @@ describe("T-A6 class 4 — application code draws a connector's setup page (cina
   });
 });
 
+describe("T-A7 class 4 — every content prop the SDK renders, run-time loaders, empty strings (cinatra#3968)", () => {
+  const PAGE = "@cinatra-ai/sdk-ui/connector-setup-page";
+  const COLUMNS = "@cinatra-ai/sdk-ui/connector-setup-columns";
+  const form = `import { ExampleSchemaForm } from "@/components/example-schema-form";`;
+  const module = (imports, body) => [...imports, `export function View() {`, `  return ${body};`, `}`, ""].join("\n");
+  const files = {
+    "src/x/page-children-attribute.tsx": module([`import { ConnectorSetupPage } from "${PAGE}";`, form], `<ConnectorSetupPage title="t" children={<ExampleSchemaForm />} />`),
+    "src/x/page-actions.tsx": module([`import { ConnectorSetupPage } from "${PAGE}";`, form], `<ConnectorSetupPage title="t" actions={<ExampleSchemaForm />}>{null}</ConnectorSetupPage>`),
+    "src/x/columns-aside.tsx": module([`import { ConnectorSetupColumns } from "${COLUMNS}";`, form], `<ConnectorSetupColumns fields={null} aside={<ExampleSchemaForm />} />`),
+    "src/x/columns-factory.tsx": module(
+      [`import { ConnectorSetupColumns } from "${COLUMNS}";`, `import { makeForm } from "@/components/example-form-factory";`, `const Made = makeForm();`],
+      `<ConnectorSetupColumns fields={<Made />} aside={null} />`,
+    ),
+    "src/x/columns-text.tsx": module([`import { ConnectorSetupColumns } from "${COLUMNS}";`], `<ConnectorSetupColumns fields={"x"} aside={null} />`),
+    "src/x/columns-lazy.tsx": module(
+      [
+        `import { lazy } from "react";`,
+        `import { ConnectorSetupColumns } from "${COLUMNS}";`,
+        `declare const entry: { load: () => Promise<{ default: () => null }> };`,
+        `const Loaded = lazy(async () => { const mod = await entry.load(); return { default: mod.default }; });`,
+      ],
+      `<ConnectorSetupColumns fields={<Loaded />} aside={null} />`,
+    ),
+    "src/x/columns-lazy-literal.tsx": module(
+      [`import { lazy } from "react";`, `import { ConnectorSetupColumns } from "${COLUMNS}";`, `const Own = lazy(() => import("@/components/example-schema-form"));`],
+      `<ConnectorSetupColumns fields={<Own />} aside={null} />`,
+    ),
+    "src/x/columns-empty-literal.tsx": module([`import { ConnectorSetupColumns } from "${COLUMNS}";`], `<ConnectorSetupColumns fields="" aside={null} />`),
+    "src/x/columns-blank-braces.tsx": module([`import { ConnectorSetupColumns } from "${COLUMNS}";`], `<ConnectorSetupColumns fields={" "} aside={\`\`} />`),
+  };
+  const live = scanFixture(files);
+  const key = (file, name) => `src/x/${file}.tsx :: setup :: ${name}`;
+
+  it("a children attribute of the page shell with content the application draws is refused", () => {
+    expect(live.setup?.[key("page-children-attribute", "ConnectorSetupPage")]).toBe(1);
+  });
+
+  it("the page shell's header actions with content the application draws are refused", () => {
+    expect(live.setup?.[key("page-actions", "ConnectorSetupPage")]).toBe(1);
+  });
+
+  it("the status column of the columns with content the application draws is refused", () => {
+    expect(live.setup?.[key("columns-aside", "ConnectorSetupColumns")]).toBe(1);
+  });
+
+  it("a component an ordinary factory call returns is application content and is refused", () => {
+    expect(live.setup?.[key("columns-factory", "ConnectorSetupColumns")]).toBe(1);
+  });
+
+  it("a text value in braces is content and is refused", () => {
+    expect(live.setup?.[key("columns-text", "ConnectorSetupColumns")]).toBe(1);
+  });
+
+  it("a component made from a loader that names no module (run time) is not refused", () => {
+    expect(live.setup?.[key("columns-lazy", "ConnectorSetupColumns")]).toBeUndefined();
+    expect(live.setup?.[key("columns-factory", "ConnectorSetupColumns")]).toBe(1);
+  });
+
+  it("a component made from a loader that imports a named module is application content and is refused", () => {
+    expect(live.setup?.[key("columns-lazy-literal", "ConnectorSetupColumns")]).toBe(1);
+  });
+
+  it("an empty string attribute and blank strings in braces are no content", () => {
+    expect(live.setup?.[key("columns-empty-literal", "ConnectorSetupColumns")]).toBeUndefined();
+    expect(live.setup?.[key("columns-blank-braces", "ConnectorSetupColumns")]).toBeUndefined();
+    expect(live.setup?.[key("columns-text", "ConnectorSetupColumns")]).toBe(1);
+  });
+});
+
 describe("test of record: the application border floor over the real tree", () => {
   let committed;
   let live;

@@ -301,18 +301,25 @@ with the TypeScript compiler API and refuses a new occurrence of:
    static import (named, aliased or through a namespace) from one of the SDK
    modules a connector draws that page with (`CONNECTOR_SETUP_PAGE_MODULES`:
    the setup page shell and the setup columns) is a finding when the
-   application gives it setup content: its `fields` attribute or its children.
-   `null`, `undefined`, a boolean or white space is no content; an element of
-   a component the module does not bind by an import or a declaration (a
-   component loaded at run time, as a connector's bundled page is) is the
-   connector's own; same-module constants are followed; every other value is
-   content the application draws. Key `file :: setup :: export`, with its
-   count. The floor holds the application's rendering of the schema-config
-   setup forms; the vocabulary-born admission never applies to it. Stated
-   limits (next stage): other attributes (the status column), a dynamic import
-   or `require` of the SDK modules, the SDK's own relative imports, spread
-   attributes and a setup page drawn without the SDK modules are not read, and
-   names are resolved by text within a module (shadowing is not followed).
+   application gives it setup content through a prop the SDK renders: the
+   page shell's `children` (attribute or nested children) and `actions`, the
+   columns' `fields` and `aside` (the status column). Header text and state
+   copy are not read. `null`, `undefined`, a boolean, white space and an empty
+   or blank string are no content; an element of a component loaded at run
+   time (an awaited value, a member of a value that is no import binding, a
+   parameter, or a call given a loader that awaits or imports a module it does
+   not name and imports no named module) is the connector's own; same-module
+   constants are followed; every other value, an ordinary factory call's
+   result included, is content the application draws. Key
+   `file :: setup :: export`, with its count. The floor holds the
+   application's rendering of the schema-config setup forms and the status
+   card the setup route puts into one connector's status column (cinatra#5338);
+   the vocabulary-born admission never applies to it. Stated limits: a dynamic
+   import or `require` of the SDK modules, the SDK's own relative imports,
+   spread attributes, a same-file alias of an SDK component and a setup page
+   drawn without the SDK modules are not read, and names are resolved by text
+   within a module (shadowing is not followed). Next stage: `createElement`
+   calls of the SDK components.
 
 `connector-artifact-road-gate.mjs` refuses a new **class 6 road**: from a
 module that faces connectors to a module that creates an artifact.

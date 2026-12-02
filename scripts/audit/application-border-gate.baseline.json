@@ -133,6 +133,10 @@
     }
   },
   "setup": {
+    "src/app/connectors/[vendor]/[slug]/[subroute]/page.tsx :: setup :: ConnectorSetupColumns": {
+      "count": 1,
+      "owner": "the connector whose setup page the application wraps with its own status card: it draws its own status column (cinatra#5338)"
+    },
     "src/components/extensions/schema-config-connector-form.tsx :: setup :: ConnectorSetupColumns": {
       "count": 1,
       "owner": "each connector that declares a configuration schema: it draws its own setup page with the generic schema form (cinatra#3968)"

@@ -37,19 +37,28 @@
 //     page with (CONNECTOR_SETUP_PAGE_MODULES) are read by import: a JSX element
 //     whose tag is bound by a static import from one of them (named, aliased or
 //     through a namespace import) is a finding when the application gives it
-//     setup content — its `fields` attribute or its children. Content is EMPTY
-//     when it is `null`, `undefined`, a boolean or white space; it is the
-//     CONNECTOR'S OWN when it is an element of a component the module does not
-//     bind by an import or a declaration (a component loaded at run time, as
-//     the connector's bundled page is), followed through same-module constants.
-//     Every other value is content the application draws. Key
-//     `<file> :: setup :: <SDK export name>`, with its count. A setup entry is
-//     never admitted by the vocabulary-born admission below.
-//     Stated limits (next stage): other attributes (the status column), a
-//     dynamic import or require of the SDK modules, the SDK's own relative
-//     imports, spread attributes, and a setup page drawn without the SDK modules
-//     are not read; names are resolved by text within the module (shadowing is
-//     not followed).
+//     setup content through a prop the SDK renders (SETUP_CONTENT_PROPS, read
+//     from the SDK source): the page shell's `children` (as an attribute or as
+//     nested children) and `actions`; the columns' `fields` and `aside` (the
+//     status column; nested children do not reach a rendered prop there).
+//     Header text (`title`, `label`, `description`) and state copy
+//     (`loadingLabel`, `errorLabel`) are not read. Content is EMPTY when it is
+//     `null`, `undefined`, a boolean, white space, or an empty or blank string
+//     (literal, in braces, or a template literal without substitutions); it is
+//     the CONNECTOR'S OWN when it is an element of a component loaded at run
+//     time (isRunTimeComponentValue: an awaited value, a member of a value
+//     that is no import binding such as `mod.default`, a parameter, or a call
+//     given a loader that awaits or imports a module it does not name, and
+//     imports no named module), followed through same-module constants. Every
+//     other value, an ordinary factory call's result included, is content the
+//     application draws. Key `<file> :: setup :: <SDK export name>`, with its
+//     count. A setup entry is never admitted by the vocabulary-born admission
+//     below. Stated limits: a dynamic import or require of the SDK modules,
+//     the SDK's own relative imports, spread attributes, a same-file alias of
+//     an SDK component (`const Page = ConnectorSetupPage`), and a setup page
+//     drawn without the SDK modules are not read; names are resolved by text
+//     within the module (shadowing is not followed). Next stage:
+//     `createElement(<SDK component>, …)` calls.
 //
 // THE VOCABULARY is derived, never typed: lib/claimed-type-vocabulary.mjs reads
 // the claims of the extension packages the two locks name from the
@@ -125,8 +134,25 @@ export const CONNECTOR_SETUP_PAGE_MODULES = Object.freeze([
   "@cinatra-ai/sdk-ui/connector-setup-page",
   "@cinatra-ai/sdk-ui/connector-setup-columns",
 ]);
-/** The attribute that carries the setup content of a class 4 element, beside its children. */
-const SETUP_CONTENT_ATTRIBUTE = "fields";
+/**
+ * The props through which each class 4 SDK component renders caller content,
+ * read from the SDK source: the page shell renders `children` in its content
+ * region and `actions` in its header; the columns render `fields` and `aside`
+ * (the status column). `childSyntax` says whether nested JSX children reach a
+ * rendered prop (the columns omit `children` from their props). The page
+ * shell's `title`, `label` and `description` are header text typed as
+ * strings, and the columns' `loadingLabel` and `errorLabel` are state copy;
+ * they are not read. An export of the SDK modules not listed here is read
+ * through every listed prop and its nested children.
+ */
+const SETUP_CONTENT_PROPS = new Map([
+  ["ConnectorSetupPage", { props: ["children", "actions"], childSyntax: true }],
+  ["ConnectorSetupColumns", { props: ["fields", "aside"], childSyntax: false }],
+]);
+const ANY_SETUP_EXPORT = {
+  props: [...new Set([...SETUP_CONTENT_PROPS.values()].flatMap((entry) => entry.props))],
+  childSyntax: true,
+};
 
 const CODE_FILE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const TEST_PATH_RE =
@@ -272,7 +298,7 @@ function moduleBindings(sf) {
         }
       }
     } else if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) {
-      add(node.name.text, { kind: "declared" });
+      add(node.name.text, { kind: "declared", node });
     } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
       add(node.name.text, { kind: "variable", initializer: node.initializer });
     }
@@ -299,7 +325,7 @@ function rootIdentifier(node) {
  * Is the component a JSX tag names drawn by the application? An intrinsic
  * element, a component bound by an import or declared in the module, or a
  * constant bound to one of them is; a component the module receives at run time
- * (a parameter, a property of a loaded module, an awaited value) is not.
+ * is not (see isRunTimeComponentValue).
  */
 function componentOfApplication(tag, bindings, seen) {
   if (ts.isIdentifier(tag)) {
@@ -319,14 +345,68 @@ function bindingIsApplicationComponent(name, bindings, seen) {
   return entries.some((entry) => {
     if (entry.kind !== "variable") return true;
     const init = unwrapExpression(entry.initializer);
-    if (!init || ts.isAwaitExpression(init)) return false;
+    if (!init) return false;
     if (ts.isIdentifier(init)) return bindingIsApplicationComponent(init.text, bindings, seen);
-    if (ts.isPropertyAccessExpression(init) || ts.isElementAccessExpression(init)) {
-      const root = rootIdentifier(init);
-      return root ? (bindings.get(root.text) ?? []).some(isImportBinding) : false;
-    }
-    return true;
+    return !isRunTimeComponentValue(init, bindings);
   });
+}
+
+/**
+ * Is a component's initializer a value loaded at run time? It is when it is
+ *   (a) an awaited value;
+ *   (b) a member of a value that is not an import binding (`mod.default`);
+ *   (c) a call one of whose arguments is a RUN-TIME LOADER: a function (inline,
+ *       declared or bound in the module, or a name the module does not bind,
+ *       such as a parameter) whose body awaits a value or calls `import()`
+ *       with a specifier that is not a string literal, and calls no `import()`
+ *       with a string-literal specifier.
+ * Every other call result (an ordinary factory, a wrapper of an imported
+ * component, a loader that imports a named module) is application content.
+ */
+function isRunTimeComponentValue(init, bindings) {
+  if (ts.isAwaitExpression(init)) return true;
+  if (ts.isPropertyAccessExpression(init) || ts.isElementAccessExpression(init)) {
+    const root = rootIdentifier(init);
+    return root ? !(bindings.get(root.text) ?? []).some(isImportBinding) : true;
+  }
+  if (ts.isCallExpression(init)) return init.arguments.some((arg) => isRunTimeLoader(arg, bindings, new Set()));
+  return false;
+}
+
+function isRunTimeLoader(node, bindings, seen) {
+  const arg = unwrapExpression(node);
+  if (!arg) return false;
+  if (ts.isArrowFunction(arg) || ts.isFunctionExpression(arg)) return loaderBodyIsRunTime(arg.body);
+  if (ts.isIdentifier(arg)) {
+    const entries = bindings.get(arg.text);
+    if (!entries) return true; // a loader handed in at run time (a parameter)
+    if (seen.has(arg.text)) return false;
+    seen.add(arg.text);
+    return entries.some((entry) => {
+      if (entry.kind === "declared") return Boolean(entry.node.body) && ts.isFunctionDeclaration(entry.node) && loaderBodyIsRunTime(entry.node.body);
+      if (entry.kind === "variable") return entry.initializer ? isRunTimeLoader(entry.initializer, bindings, seen) : false;
+      return false;
+    });
+  }
+  return false;
+}
+
+function loaderBodyIsRunTime(body) {
+  if (!body) return false;
+  let awaits = false;
+  let unnamedImport = false;
+  let namedImport = false;
+  const visit = (node) => {
+    if (ts.isAwaitExpression(node)) awaits = true;
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      const spec = node.arguments[0] ? unwrapExpression(node.arguments[0]) : null;
+      if (spec && (ts.isStringLiteral(spec) || ts.isNoSubstitutionTemplateLiteral(spec))) namedImport = true;
+      else unnamedImport = true;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(body);
+  return (awaits || unnamedImport) && !namedImport;
 }
 
 /** Does `node` carry setup content the application draws (see CLASS 4 above)? */
@@ -336,6 +416,8 @@ export function drawsSetupContent(node, bindings, seen = new Set()) {
   if (ts.isJsxExpression(node)) return node.expression ? drawsSetupContent(node.expression, bindings, seen) : false;
   const expr = unwrapExpression(node);
   if (!expr) return false;
+  // An empty or white-space-only string (literal, or a template literal without substitutions) is no content.
+  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) return expr.text.trim() !== "";
   switch (expr.kind) {
     case ts.SyntaxKind.NullKeyword:
     case ts.SyntaxKind.TrueKeyword:
@@ -411,11 +493,17 @@ export function setupPageMounts(rel, text) {
     if (opening) {
       const exported = setupModuleExportOf(opening.tagName, bindings);
       if (exported) {
-        const attribute = opening.attributes.properties.find(
-          (p) => ts.isJsxAttribute(p) && ts.isIdentifier(p.name) && p.name.text === SETUP_CONTENT_ATTRIBUTE,
+        const reads = SETUP_CONTENT_PROPS.get(exported) ?? ANY_SETUP_EXPORT;
+        const fromAttribute = opening.attributes.properties.some(
+          (p) =>
+            ts.isJsxAttribute(p) &&
+            ts.isIdentifier(p.name) &&
+            reads.props.includes(p.name.text) &&
+            Boolean(p.initializer) &&
+            drawsSetupContent(p.initializer, bindings),
         );
-        const fromAttribute = attribute?.initializer ? drawsSetupContent(attribute.initializer, bindings) : false;
-        if (fromAttribute || children.some((child) => drawsSetupContent(child, bindings))) {
+        const fromChildren = reads.childSyntax && children.some((child) => drawsSetupContent(child, bindings));
+        if (fromAttribute || fromChildren) {
           found.set(exported, (found.get(exported) ?? 0) + 1);
         }
       }
