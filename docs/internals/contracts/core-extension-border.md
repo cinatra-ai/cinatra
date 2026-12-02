@@ -303,6 +303,37 @@ Not read in this stage (next stages, tracked in the issue): a re-export
 and an array re-exported under a name that does not end with `PrimitiveMetadata`. A reader that hides the import on
 purpose behind one of these forms is not blocked by this stage.
 
+### `pack-named-core-tool` (cinatra#5354, stage 1)
+
+Core does not register a tool for one extension family under that family's name. The tools of
+one family belong to that family: it declares them, and the product reaches them through the
+generic roads.
+
+What the check reads. The tools that core registers itself: every row of the authz inventory
+(`src/lib/authz/__generated__/inventory.json`) whose file is not under `extensions/`, on the `mcp`
+and `register_ctx` roads. `scripts/build-authz-inventory.mjs` writes that file from the
+registration sites (a literal `server.registerTool("<name>"`, the keys of a `*TOOL_META*` table,
+and `ctx.mcp.registerTool({ name })` in a `register(ctx)`). A test that runs the builder with
+`--check` keeps the file equal to the builder's reading at every merged head. A missing
+inventory, or one with no core row, fails the check. A tool name is a finding when it STARTS with
+two or more leading words of one pinned package's name, joined by `_` (`packNameTokens`, derived
+from the two locks; `@example-org/quill-ledger-agent` gives `quill_ledger` and
+`quill_ledger_agent`): the name is that run, or the run followed by `_`. One finding per tool name
+and file; the detail is the tool name. The passthrough route's admission sets (the `passthrough`
+road) are left to `pack-named-passthrough`, and a place that rule already reports (the same file and
+tool name) is not counted again. Each recorded entry names the issue that removes it.
+
+Stated limits. A tool registered under a name held in a variable (the tools the host derives from
+published agents, read from the database) is not read, and neither is any other form the inventory
+builder does not read. A name that holds a package's words only later (`invoice_quill_ledger_send`)
+and a name that starts with a single word (`quill_send`, including a connector's vendor word) are
+not read. So a generic-looking tool name used by one family only is not read. Shape values (one of
+the two that core accepts today has no package run) and the three `@cinatra-ai/campaigns:*` type ids
+are not read.
+
+Next stage. Type ids in a namespace that no extension declares, and shape values, need a property
+that does not fail when a generic name gets its first user. None is known yet.
+
 ### Retired word rules (cinatra#5060)
 
 The five `registry-word-in-core*` rules (host job names, host capability ids, capability id

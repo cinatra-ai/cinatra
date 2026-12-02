@@ -3,6 +3,7 @@
   "schemaVersion": 1,
   "rules": [
     "materialized-extension-file",
+    "pack-named-core-tool",
     "pack-named-passthrough",
     "pack-package-name-branch",
     "pack-shaped-core-domain",
@@ -21,6 +22,36 @@
     "unbounded-port-member"
   ],
   "entries": [
+    {
+      "rule": "pack-named-core-tool",
+      "key": "packages/agents/src/mcp/schemas.ts::email_outreach_initial_drafts_update",
+      "reason": "Core registers a run-scoped email tool under one extension family name; cinatra#4857 removes it (no email tool name stays in packages/agents/src product code)."
+    },
+    {
+      "rule": "pack-named-core-tool",
+      "key": "packages/agents/src/mcp/schemas.ts::email_outreach_recipients_update",
+      "reason": "Core registers a run-scoped email tool under one extension family name; cinatra#4857 removes it (no email tool name stays in packages/agents/src product code)."
+    },
+    {
+      "rule": "pack-named-core-tool",
+      "key": "packages/agents/src/mcp/schemas.ts::email_test_delivery_parse_action",
+      "reason": "Core registers a run-scoped email tool under one extension family name; cinatra#4857 removes it (no email tool name stays in packages/agents/src product code)."
+    },
+    {
+      "rule": "pack-named-core-tool",
+      "key": "packages/agents/src/mcp/schemas.ts::email_test_delivery_run_send",
+      "reason": "Core registers a run-scoped email tool under one extension family name; cinatra#4857 removes it (no email tool name stays in packages/agents/src product code)."
+    },
+    {
+      "rule": "pack-named-core-tool",
+      "key": "src/lib/blog/mcp/registry.ts::blog_post_update",
+      "reason": "Core registers a blog tool under one extension family name; cinatra#4862 deletes core blog tools."
+    },
+    {
+      "rule": "pack-named-core-tool",
+      "key": "src/lib/blog/mcp/registry.ts::blog_wordpress_content_convert",
+      "reason": "Core registers a blog tool under one extension family name; cinatra#4862 deletes core blog tools."
+    },
     {
       "rule": "pack-named-passthrough",
       "key": "src/app/api/agents/passthrough/answered-gate-provenance.ts::email_outreach_initial_drafts_update",

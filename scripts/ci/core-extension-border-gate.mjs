@@ -93,6 +93,12 @@
 // ledger entries are removed. They stand in RETIRED_RULES, so a base ledger that still ratchets them
 // does not fail the append-only rule check below.
 //
+// CORE'S OWN TOOLS (cinatra#5354, stage 1, rule `pack-named-core-tool`): a tool that core registers
+// itself (the core rows of the authz inventory, AUTHZ_INVENTORY_FILE, on the `mcp` and `register_ctx`
+// roads) under a name that STARTS with two or more leading words of one pinned package's name
+// (packNameTokens) is a finding, one per name and file. The passthrough admission sets stay with
+// `pack-named-passthrough`; a place that rule reports is not counted again. See the border document.
+//
 // COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
 // preserved). A comment that names a pack to explain a gap states knowledge; it
 // does not encode it.
@@ -512,6 +518,73 @@ export function scanScopedToolAdmissions({ file, text, packs }) {
         ),
       );
     }
+  }
+  return out;
+}
+
+/** `pack-named-core-tool` (cinatra#5354, stage 1): the rule id. */
+export const PACK_NAMED_CORE_TOOL_RULE = "pack-named-core-tool";
+
+/** Where core's own tool registrations are read: the authz inventory, written by
+ *  scripts/build-authz-inventory.mjs from the registration sites. A test of the authz suite runs
+ *  that builder with `--check`, which keeps the committed file equal to the builder's reading at
+ *  every merged head. */
+export const AUTHZ_INVENTORY_FILE = "src/lib/authz/__generated__/inventory.json";
+
+/** The pack name token a tool name STARTS with (packNameTokens: two or more leading words of a
+ *  pinned package's name, joined by `_`), the longest one, or null. The name is the token itself or
+ *  the token followed by `_`. A token that stands later in the name is not read. */
+export function packTokenStartingName(name, tokens) {
+  let best = null;
+  for (const t of tokens) {
+    if ((name === t || name.startsWith(`${t}_`)) && (!best || t.length > best.length)) best = t;
+  }
+  return best;
+}
+
+/** The rows of core's own tool registrations in the authz inventory: every row whose file is
+ *  not under `extensions/`. FAIL CLOSED: a missing or unreadable inventory, or one with no core
+ *  row, throws, because an empty list would turn the rule off without saying so. */
+export function readCoreToolRegistrations(repoRoot) {
+  const p = join(repoRoot, AUTHZ_INVENTORY_FILE);
+  let rows;
+  try {
+    rows = JSON.parse(readFileSync(p, "utf8")).primitives;
+  } catch (e) {
+    throw new Error(`[core-extension-border] cannot read core's tool registrations from ${AUTHZ_INVENTORY_FILE} (${e.message}) — the gate fails closed`);
+  }
+  const core = Array.isArray(rows) ? rows.filter((r) => typeof r?.file === "string" && !r.file.startsWith("extensions/")) : [];
+  if (core.length === 0) {
+    throw new Error(`[core-extension-border] ${AUTHZ_INVENTORY_FILE} holds no tool that core registers — the gate fails closed`);
+  }
+  return core;
+}
+
+/** A tool that core registers itself under a name that starts with one pinned pack's name
+ *  (cinatra#5354, stage 1). Read: each row of `rows` (readCoreToolRegistrations) on the `mcp` and
+ *  `register_ctx` roads. A `passthrough` row is a name in the passthrough route's admission sets;
+ *  those sets are pack-named-passthrough's, so they are not read here. One finding per name and
+ *  file; the detail is the tool name. */
+export function scanCoreToolRegistrations({ rows, packs }) {
+  const tokens = packNameTokens(packs);
+  const out = [];
+  const seen = new Set();
+  for (const r of rows) {
+    if (r?.road === "passthrough") continue;
+    const name = String(r?.primitiveName ?? "");
+    const file = String(r?.file ?? "");
+    const token = packTokenStartingName(name, tokens);
+    if (!token || seen.has(`${file}::${name}`)) continue;
+    seen.add(`${file}::${name}`);
+    out.push(
+      finding(
+        PACK_NAMED_CORE_TOOL_RULE,
+        file,
+        Number.isInteger(r.line) ? r.line : 0,
+        name,
+        `core registers a tool under one pack's name (${token}); the tools of one extension family are that family's, declared by it and reached through the generic roads`,
+      ),
+    );
   }
   return out;
 }
@@ -1814,6 +1887,7 @@ export const KNOWN_RULES = new Set([
   "pack-slug-in-core-root-json",
   "pack-slug-in-core-config-json",
   "single-package-declaration-reader",
+  "pack-named-core-tool",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -2025,7 +2099,9 @@ export function scanRepository({
   baselinePath = DEFAULT_BASELINE,
   ports = true,
   declaredTypeIds = null,
+  coreToolRegistrations = null,
 } = {}) {
+  // `coreToolRegistrations` is passed only for a fixture tree without an authz inventory; the real run never sets it.
   const baseline = readBaseline(baselinePath);
   const { packs, workspacePackages, workspaceDirs } = loadPackUniverse(repoRoot, baseline.entries);
   // `declaredTypeIds` is passed only for a fixture tree with no materialized extensions; the real run never sets it.
@@ -2075,6 +2151,14 @@ export function scanRepository({
         rule: PACK_LEAF_CONFIG_JSON_RULE,
       }),
     );
+  }
+  // cinatra#5354, stage 1: core's own tool registrations. A place pack-named-passthrough already
+  // reports (the same file and tool name) is left to it, so one place is counted once.
+  const passthroughPlaces = new Set(
+    findings.filter((f) => f.rule === "pack-named-passthrough").map((f) => `${f.file}::${f.detail.replace(/ \(occurrence \d+\)$/, "")}`),
+  );
+  for (const f of scanCoreToolRegistrations({ rows: coreToolRegistrations ?? readCoreToolRegistrations(repoRoot), packs })) {
+    if (!passthroughPlaces.has(`${f.file}::${f.detail}`)) findings.push(f);
   }
   keepRecordedKindDetails(findings, baseline.entries);
   // FAIL CLOSED (cinatra#4852): a tree whose product code holds no step-screen
