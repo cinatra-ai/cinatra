@@ -163,6 +163,21 @@ describe("T-A1 class 1 — a claimed object type id spelled in application code"
   });
 });
 
+// cinatra#5399: class 1 knows a type id by the product's canonical grammar (CLAIMED_OBJECT_TYPE_ID_RE of
+// packages/objects/src/claims.ts): letters, digits, `_` and `-` in each part. On the base (the older
+// presentation pattern) the first case fails by assertion.
+describe("T-A1b class 1 reads the canonical type id grammar", () => {
+  const live = scanFixture({
+    "src/lib/widget-dotted.ts": `export const A = "@example-org/widget:card.v2";\nexport const B = "@example-org/widget:card:v2";\n`,
+    "src/lib/widget-slashed.ts": `export const C = "@example-org/widget:cards/list";\n`,
+    "src/lib/widget-underscore.ts": `export const D = "@example-org/widget:other_card";\n`,
+  });
+
+  it("an id-like value with a dot, a colon or a slash in its local part is not a type id; a canonical id is", () => {
+    expect(Object.keys(live.types).sort()).toEqual(["src/lib/widget-underscore.ts :: type :: @example-org/widget:other_card"]);
+  });
+});
+
 describe("T-A2 class 2 is removed (cinatra#5060) — a module's name is no finding", () => {
   it("a module whose path names a domain yields no key and no ceiling, and the scan has no names section", () => {
     const live = scanFixture({

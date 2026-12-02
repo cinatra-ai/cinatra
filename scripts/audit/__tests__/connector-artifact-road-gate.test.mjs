@@ -156,6 +156,29 @@ describe("T-B1 class 6 — a connector's staged change makes the application cre
   });
 });
 
+// cinatra#5399: the typeHint creating form knows a type id by the product's canonical grammar
+// (CLAIMED_OBJECT_TYPE_ID_RE of packages/objects/src/claims.ts). On the base (the older presentation
+// pattern) the dotted case fails by assertion.
+describe("T-B1b the typeHint form reads the canonical type id grammar", () => {
+  const withHint = (hint) => ({
+    ...CASE_TWO,
+    "src/lib/example-review-capture.ts": CASE_TWO["src/lib/example-review-capture.ts"].replace("@example-org/widget:card", hint),
+  });
+
+  it("a typeHint with a dot, a colon or a slash in its local part is not a type id, so it creates nothing", () => {
+    for (const hint of ["@example-org/widget:card.v2", "@example-org/widget:card:v2", "@example-org/widget:cards/list"]) {
+      const live = scan(withHint(hint));
+      expect(live.creatingModules, hint).toEqual([]);
+      expect(live.roads, hint).toEqual({});
+    }
+  });
+
+  it("a canonical typeHint under a claimed namespace is the creating form", () => {
+    const live = scan(withHint("@example-org/widget:other_card"));
+    expect(Object.keys(live.roads)).toEqual([CASE_TWO_ROAD]);
+  });
+});
+
 describe("T-B2 the slot — a capability that reaches its work through a globalThis slot", () => {
   const files = {
     "src/lib/register-example-slot.ts": [
