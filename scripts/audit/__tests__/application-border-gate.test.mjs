@@ -6,6 +6,8 @@
 //   T-A2 class 2 is removed (cinatra#5060): a module's name is no finding;
 //   T-A3 class 3 — growth of a module the core ledger records under
 //        `pack-type-id-in-core` (acceptance case one, the growth form);
+//   T-A3b every change of a ceiling entry (removed, count lowered, count
+//        raised, module renamed, new module) and what the check does;
 //   T-A4 the floor mechanics (stale entry, refused growth, the base guard, the
 //        owner of every entry);
 //   T-A5 the test of record over the real tree — this file runs in the root
@@ -217,8 +219,83 @@ describe("T-A3 class 3 — growth of a module the core ledger records (acceptanc
     expect(diffShrunk(sectionCounts(floor, "ceilings"), live.ceilings)).toEqual([`${path} (4 -> 0)`]);
   });
 
-  it("a module the core ledger records but the floor does not list gains no ceiling", () => {
-    expect(measure(source, { floor: { ceilings: {} } }).ceilings).toEqual({});
+  // Review one of #5392, finding 1: the floor no longer chooses which modules are measured. The set
+  // of ceilings is every file the core ledger records under pack-type-id-in-core (in scope, not
+  // exempt, present). (The `floor` option the helper passes is not read by the cured gate; on the
+  // tree before the cure it chose the set, which is the blind spot these cases prove closed.)
+  it("a deleted ceiling whose module the core ledger still records is refused (0 -> n), with the module unchanged", () => {
+    const noCeiling = { ceilings: {} };
+    const live = measure(source + "export function storePublishedWords() {}\n", { floor: noCeiling });
+    expect(live.ceilings).toEqual({ [path]: 5 });
+    expect(diffGrown(sectionCounts(noCeiling, "ceilings"), live.ceilings)).toEqual([`${path} (0 -> 5)`]);
+    expect(diffGrown(sectionCounts(noCeiling, "ceilings"), measure(source, { floor: noCeiling }).ceilings)).toEqual([`${path} (0 -> 4)`]);
+  });
+
+  it("the plain run's findings come from one function, and a deleted ceiling is among them", () => {
+    expect(typeof gateModule.ceilingFindings).toBe("function");
+    const live = measure(source, { floor: { ceilings: {} } });
+    expect(gateModule.ceilingFindings({ ceilings: {} }, live)).toEqual({ grown: [`${path} (0 -> 4)`], stale: [] });
+    expect(gateModule.ceilingFindings(floor, live)).toEqual({ grown: [], stale: [] });
+  });
+});
+
+// Every way an entry of the ceilings floor can change, and what the check does (none lets growth pass).
+describe("T-A3b class 3 — every change of a ceiling entry", () => {
+  const source = "export function a() {}\nexport const b = 1;\nclass C {}\nlet d = 2;\n"; // 4 names
+  const A = "src/lib/widget-a.ts";
+  const B = "src/lib/widget-b.ts";
+  const doc = (ceilings) => ({
+    ceilings: Object.fromEntries(Object.entries(ceilings).map(([k, count]) => [k, { count, owner: "@example-org/widget-agent" }])),
+  });
+  const check = (files, recorded, floorDoc) => {
+    const live = scanFixture(files, { floor: floorDoc, recordedFiles: new Set(recorded) });
+    const counts = sectionCounts(floorDoc, "ceilings");
+    return { ceilings: live.ceilings, grown: diffGrown(counts, live.ceilings), stale: diffShrunk(counts, live.ceilings) };
+  };
+
+  it("removed while the core ledger still records the module: refused as new (0 -> 4)", () => {
+    expect(check({ [A]: source }, [A], doc({})).grown).toEqual([`${A} (0 -> 4)`]);
+  });
+
+  it("removed after the core ledger stopped recording the module: accepted (no finding)", () => {
+    expect(check({ [A]: source }, [], doc({}))).toEqual({ ceilings: {}, grown: [], stale: [] });
+  });
+
+  it("removed after the module file is gone: accepted (no finding)", () => {
+    expect(check({}, [A], doc({}))).toEqual({ ceilings: {}, grown: [], stale: [] });
+  });
+
+  it("kept after the core ledger stopped recording the module, or after the file is gone: stale", () => {
+    expect(check({ [A]: source }, [], doc({ [A]: 4 })).stale).toEqual([`${A} (4 -> 0)`]);
+    expect(check({}, [A], doc({ [A]: 4 })).stale).toEqual([`${A} (4 -> 0)`]);
+  });
+
+  it("count lowered below the module's real count: refused as growth", () => {
+    expect(check({ [A]: source }, [A], doc({ [A]: 3 })).grown).toEqual([`${A} (3 -> 4)`]);
+  });
+
+  it("count raised above the module's real count: stale in the plain run, and growth against the base", () => {
+    expect(check({ [A]: source }, [A], doc({ [A]: 5 })).stale).toEqual([`${A} (5 -> 4)`]);
+    expect(baseGrowth(doc({ [A]: 4 }), doc({ [A]: 5 }))).toEqual([`ceilings: ${A} (4 -> 5)`]);
+  });
+
+  it("module renamed (the core ledger records the new path): the new path is refused as new, the old ceiling is stale", () => {
+    const r = check({ [B]: source }, [B], doc({ [A]: 4 }));
+    expect(r.grown).toEqual([`${B} (0 -> 4)`]);
+    expect(r.stale).toEqual([`${A} (4 -> 0)`]);
+    expect(() => writeBaselineDoc(doc({ [A]: 4 }), { ceilings: r.ceilings })).toThrow(/GROWN/);
+  });
+
+  it("new module recorded by the core ledger: refused as new, and --write-baseline will not add its ceiling", () => {
+    const r = check({ [A]: source, [B]: source }, [A, B], doc({ [A]: 4 }));
+    expect(r.grown).toEqual([`${B} (0 -> 4)`]);
+    expect(r.stale).toEqual([]);
+    expect(() => writeBaselineDoc(doc({ [A]: 4 }), { ceilings: r.ceilings })).toThrow(/GROWN/);
+  });
+
+  it("a recorded file that is not application code in scope, or is exempt, carries no ceiling", () => {
+    const files = { "scripts/x.ts": source, "src/lib/__tests__/x.ts": source };
+    expect(check(files, Object.keys(files), doc({})).ceilings).toEqual({});
   });
 });
 
@@ -293,7 +370,7 @@ describe("test of record: the application border floor over the real tree", () =
 
   beforeAll(() => {
     committed = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
-    live = scanApplicationBorder(REPO_ROOT, { floor: committed });
+    live = scanApplicationBorder(REPO_ROOT);
   }, 120_000);
 
   it("ceilings: no new finding (a grown count fails, naming it)", () => {
@@ -302,6 +379,11 @@ describe("test of record: the application border floor over the real tree", () =
 
   it("ceilings: no stale floor entry (a fallen count, or a module the core ledger no longer records, fails)", () => {
     expect(diffShrunk(sectionCounts(committed, "ceilings"), live.ceilings)).toEqual([]);
+  });
+
+  it("ceilings: the floor holds exactly the derived set (every module the core ledger records under pack-type-id-in-core)", () => {
+    expect(Object.keys(committed.ceilings).sort()).toEqual(Object.keys(live.ceilings).sort());
+    expect(Object.keys(live.ceilings).sort()).toEqual([...gateModule.recordedTypeIdFiles(REPO_ROOT)].sort());
   });
 
   it("the floor holds class 3 only (class 1 is recorded by pack-type-id-in-core, class 2 is removed)", () => {

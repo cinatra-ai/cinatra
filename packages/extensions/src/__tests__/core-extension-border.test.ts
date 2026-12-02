@@ -651,6 +651,48 @@ describe("core/extension border — pack-type-id-in-core reads the declared type
     }
   });
 
+  // Review one of #5392, finding 2: the text reading of a lock-derived namespace knew a type id by
+  // an older, wider pattern (a `.` or `/` in the local part). Every reading now uses the one grammar.
+  it("under a lock-derived namespace, a string with a `.` or `/` in the local part is not a type id; one with `_` is", () => {
+    const { root, baselinePath } = fixture(
+      {
+        "@cinatra-ai/widget-delivery-agent": declares("@cinatra-ai/widget:receipt"),
+        "@cinatra-ai/quiet-agent": {},
+      },
+      {
+        "src/lib/lines.ts":
+          'export const A = "@cinatra-ai/widget:line.item";\n' +
+          'export const B = "@cinatra-ai/widget:line_item";\n' +
+          'export const C = "@cinatra-ai/widget:a/b";\n' +
+          "export const D = `@cinatra-ai/widget:line.item`;\n" +
+          'export const E = "@cinatra-ai/quiet:line.item";\n' +
+          'export const F = "@cinatra-ai/quiet:line_item";\n' +
+          'export const G = "@cinatra-ai/quiet:a:b";\n',
+      },
+    );
+    try {
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      expect(r.violations.filter((f) => f.rule === "pack-type-id-in-core").map((f) => `${f.file}:${f.line} ${f.detail}`).sort()).toEqual([
+        "src/lib/lines.ts:2 @cinatra-ai/widget:line_item",
+        "src/lib/lines.ts:6 @cinatra-ai/quiet:line_item",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("the text reading alone uses the same grammar (a `.` or `/` in a part is not read)", () => {
+    const details = scan(
+      "src/lib/x.ts",
+      'const a = "@cinatra-ai/blog-pipeline:line.item";\n' +
+        'const b = "@cinatra-ai/blog-pipeline:dir/item";\n' +
+        'const c = "@cinatra-ai/blog-pipeline:line_item";\n',
+    )
+      .filter((f) => f.rule === "pack-type-id-in-core")
+      .map((f) => f.detail);
+    expect(details).toEqual(["@cinatra-ai/blog-pipeline:line_item"]);
+  });
+
   it("the gate's type id grammar is the product's canonical one, character for character", () => {
     const claims = readFileSync(path.join(REPO_ROOT, "packages", "objects", "src", "claims.ts"), "utf8");
     const product = claims.match(/export const CLAIMED_OBJECT_TYPE_ID_RE = (\/.+\/[a-z]*);/)?.[1];

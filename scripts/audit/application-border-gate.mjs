@@ -23,16 +23,21 @@
 //     cinatra#4530), not by a check.
 //   CLASS 3 (`ceilings`) — every module the core/extension border ledger
 //     (scripts/ci/core-extension-border-baseline.json) records under
-//     `pack-type-id-in-core` and this floor lists carries a CEILING: its count
-//     of top-level value declarations (the names of top-level functions,
-//     classes and variables, exported or not). A count above the ceiling is
-//     refused; a count below it is a stale entry, and so is a ceiling whose
-//     module the core ledger no longer records (the module left the border
-//     debt) or that is gone. A fix inside an existing declaration adds no
-//     name, so a listed module stays maintainable while its surface cannot
-//     widen. The gate reads the core ledger, never scans for type ids itself,
-//     so it needs no extension tree; a module gains no new ceiling (the core
-//     gate refuses its new crossing first).
+//     `pack-type-id-in-core` carries a CEILING: its count of top-level value
+//     declarations (the names of top-level functions, classes and variables,
+//     exported or not). The set of ceilings is DERIVED, not listed: every file
+//     that ledger records under that rule which is application code in scope,
+//     not exempt and present (today 8 files, 8 ceilings). The floor must hold
+//     exactly that set: a measured module without a ceiling (a deleted
+//     ceiling, a renamed or new module) reads as a new finding `0 -> n` and is
+//     refused, as is a count above the ceiling; a count below it is a stale
+//     entry, and so is a ceiling whose module the core ledger no longer records
+//     (the module left the border debt) or that is gone. So a ceiling leaves
+//     the floor only when its reason is gone. A fix inside an existing
+//     declaration adds no name, so a listed module stays maintainable while its
+//     surface cannot widen. The gate reads the core ledger, never scans for
+//     type ids itself, so it needs no extension tree; `--write-baseline` never
+//     writes a new ceiling (the core gate refuses a new crossing first).
 //
 // EXEMPT, each with its reason (also in scripts/audit/extension-coupling-gates.md):
 //   - the generator-emitted files (PERMANENT_EXEMPT_FILES): generator output
@@ -44,7 +49,8 @@
 //   - documents (`.md`).
 //
 // THE FLOOR (application-border-gate.baseline.json) only shrinks, with the
-// mechanics of the sibling gates: a grown count fails; a ceiling whose count
+// mechanics of the sibling gates: a grown count fails (a recorded module with no
+// ceiling counts as grown, 0 -> n); a ceiling whose count
 // fell, or whose module left the core ledger, is STALE and fails until
 // `--write-baseline` ratchets it down; `--write-baseline` refuses to write a
 // grown floor and never writes a new ceiling; APPLICATION_BORDER_BASE fails
@@ -187,23 +193,36 @@ export function recordedTypeIdFiles(repoRoot = REPO_ROOT) {
 }
 
 /**
- * Measure class 3. Returns { ceilings: {file: count}, recordedFiles }: the
- * count of every ceiling of `floor` whose module the core ledger records under
- * TYPE_ID_RULE, is application code in scope and exists. A ceiling left out is
- * stale against the floor. Options (injectable for tests): `floor` (default: the
- * committed floor under `repoRoot`), `recordedFiles` (default: recordedTypeIdFiles).
+ * Measure class 3. Returns { ceilings: {file: count}, recordedFiles }. THE SET OF
+ * CEILINGS is derived, never listed: every file the core ledger records under
+ * TYPE_ID_RULE (recordedTypeIdFiles) that is application code in scope
+ * (isInScope), not exempt (isExemptFile) and present on disk. The floor does not
+ * choose the set: a recorded module with no ceiling in the floor is measured all
+ * the same, so the check reads it as a NEW ceiling (0 -> n) and fails; a ceiling
+ * whose module is no longer recorded, or is gone, is left out and is stale.
+ * Options (injectable for tests): `recordedFiles` (default: recordedTypeIdFiles).
  */
 export function scanApplicationBorder(repoRoot = REPO_ROOT, options = {}) {
-  const floorPath = join(repoRoot, BASELINE_REL);
-  const floor = options.floor ?? (existsSync(floorPath) ? JSON.parse(readFileSync(floorPath, "utf8")) : {});
   const recordedFiles = options.recordedFiles ?? recordedTypeIdFiles(repoRoot);
   const ceilings = {};
-  for (const rel of Object.keys(floor?.ceilings ?? {}).sort()) {
-    if (!recordedFiles.has(rel) || !isInScope(rel) || isExemptFile(rel)) continue;
+  for (const rel of [...recordedFiles].sort()) {
+    if (!isInScope(rel) || isExemptFile(rel)) continue;
     if (!existsSync(join(repoRoot, rel))) continue;
     ceilings[rel] = countTopLevelValueNames(readFileSync(join(repoRoot, rel), "utf8"), rel);
   }
   return { ceilings, recordedFiles };
+}
+
+/**
+ * The findings of the plain run over the ceilings: `grown` (a count above its
+ * ceiling, or a measured module the floor has no ceiling for: a new module, a
+ * renamed module, a deleted ceiling whose module the core ledger still records)
+ * and `stale` (a count below its ceiling, or a ceiling whose module is no longer
+ * measured: no longer recorded, gone, or renamed away). Both fail the run.
+ */
+export function ceilingFindings(committedDoc, live) {
+  const floor = sectionCounts(committedDoc, "ceilings");
+  return { grown: diffGrown(floor, live.ceilings), stale: diffShrunk(floor, live.ceilings) };
 }
 
 /** Keys whose CURRENT count exceeds the baseline count, or are entirely new. */
@@ -366,7 +385,7 @@ function main() {
   const committed = existsSync(BASELINE_PATH) ? JSON.parse(readFileSync(BASELINE_PATH, "utf8")) : null;
   let live;
   try {
-    live = scanApplicationBorder(REPO_ROOT, { floor: committed ?? {} });
+    live = scanApplicationBorder(REPO_ROOT);
   } catch (err) {
     console.error(`${TAG} scanner error: ${err?.message ?? String(err)}`);
     process.exit(2);
@@ -426,13 +445,15 @@ function main() {
   }
 
   let failed = false;
-  for (const section of SECTIONS) {
-    const grown = diffGrown(sectionCounts(committed, section), live[section]);
-    if (grown.length) {
-      failed = true;
-      console.error(`${TAG} FAIL — ${grown.length} NEW ${section} finding(s) in application code:`);
-      grown.forEach((e) => console.error(`  + ${e}`));
-    }
+  const findings = ceilingFindings(committed, live);
+  if (findings.grown.length) {
+    failed = true;
+    console.error(
+      `${TAG} FAIL — ${findings.grown.length} NEW ceilings finding(s) in application code (a count above its ceiling; ` +
+        `"0 -> n" is a module the core ledger records under ${TYPE_ID_RULE} that has no ceiling in the floor — a ` +
+        "ceiling leaves the floor only when its module leaves that ledger or is gone):",
+    );
+    findings.grown.forEach((e) => console.error(`  + ${e}`));
   }
   if (failed) {
     console.error(
@@ -443,16 +464,13 @@ function main() {
     );
     process.exit(1);
   }
-  for (const section of SECTIONS) {
-    const stale = diffShrunk(sectionCounts(committed, section), live[section]);
-    if (stale.length) {
-      failed = true;
-      console.error(
-        `${TAG} FAIL — ${stale.length} STALE ${section} floor entr(ies) (the floor shrank — ratchet it down so the ` +
-          `headroom cannot be re-spent): node scripts/audit/application-border-gate.mjs --write-baseline`,
-      );
-      stale.forEach((e) => console.error(`  - ${e}`));
-    }
+  if (findings.stale.length) {
+    failed = true;
+    console.error(
+      `${TAG} FAIL — ${findings.stale.length} STALE ceilings floor entr(ies) (the floor shrank — ratchet it down so the ` +
+        `headroom cannot be re-spent): node scripts/audit/application-border-gate.mjs --write-baseline`,
+    );
+    findings.stale.forEach((e) => console.error(`  - ${e}`));
   }
   const owners = ownerProblems(committed);
   if (owners.length) {

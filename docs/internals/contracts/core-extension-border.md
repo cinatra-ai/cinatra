@@ -63,7 +63,12 @@ declared ids: a whole token of the same kinds whose value is an object type id
 `@scope/name:local` by the product's canonical grammar (`CLAIMED_OBJECT_TYPE_ID_RE` of
 `packages/objects/src/claims.ts`: letters, digits, `_` and `-` in each part) under a namespace in which a pinned extension declares at least one id is
 a finding, also when that exact id is not declared (a new or retired id of the extension's
-namespace). A namespace no extension declares ids in is not read by it. A locked package
+namespace). A namespace no extension declares ids in is not read by it. Every reading of
+the rule knows a type id by this one grammar: the lock-derived text reading reads a quoted
+`@cinatra-ai/<name>:<local>` only when the whole value matches it, and the declared reading
+keeps only declared ids that match it. So a string with a `.` or `/` in a part, a second
+colon or an empty part (`@cinatra-ai/email:line.item`) is not a type id and is read by no
+reading of the rule. A locked package
 without a readable manifest, or a tree that yields no declared id, fails the gate closed.
 Stated limits: JSON, the literal spans of a template with a substitution and regular
 expressions are not read for declared ids or namespaces (main holds none in them today).

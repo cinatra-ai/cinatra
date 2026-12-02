@@ -290,15 +290,29 @@ with the TypeScript compiler API and refuses a new occurrence of:
    of type ids and does not read them, so such a place is reported once.
 2. **Class 2 (`names`)** — removed (cinatra#5060). It read domain words in
    module paths; see "Known domain modules" above.
-3. **Class 3 (`ceilings`)** — growth of a listed module that the core ledger
+3. **Class 3 (`ceilings`)** — growth of a module that the core ledger
    records under `pack-type-id-in-core`. Each such module carries a ceiling:
    its count of top-level value declarations (the names of top-level
-   functions, classes and variables, exported or not). A count above the
-   ceiling is refused; a count below it is a stale entry, and so is a ceiling
-   whose module the core ledger no longer records or that is gone. The gate
-   reads the core ledger (a file), never scans for type ids, so it needs no
-   extension tree, and a module gains no new ceiling: a new type id in core is
-   refused by the core gate first. A new top-level function in
+   functions, classes and variables, exported or not). The set of ceilings is
+   derived, not listed: every file the core ledger records under that rule
+   which is application code in scope, not exempt and present (today 8 files,
+   8 ceilings). The floor must hold exactly that set. What each change of an
+   entry does:
+   - **removed** while the core ledger still records the module: the module is
+     measured all the same and reads as a new finding (`0 -> n`), refused;
+     removed after the module left the core ledger or after its file is gone:
+     accepted. So a ceiling leaves the floor only when its reason is gone;
+   - **count lowered** below the module's real count: refused as growth;
+   - **count raised** above it: stale in the plain run, and refused as growth
+     against the base;
+   - **module renamed**: the new path reads as new (`0 -> n`), refused, and the
+     old ceiling is stale;
+   - **new module** in the core ledger: refused as new, and `--write-baseline`
+     never writes its ceiling;
+   - **code grows** (a new top-level name): refused; **code shrinks**: stale.
+   The gate reads the core ledger (a file), never scans for type ids, so it
+   needs no extension tree; a new type id in core is refused by the core gate
+   first. A new top-level function in
    `src/lib/artifacts/page-capture-policy.ts` is refused; a fix inside
    an existing declaration adds no name, so a listed module stays maintainable
    while its surface cannot widen.
@@ -368,6 +382,9 @@ places the core rule leaves out as its stated limits (the design fixture tree
 `fixtures`, `conformance-fixtures` or `testing`), and ids with a dot or a
 second colon in the local part, which the product's grammar does not accept
 as a type id; main held no type id in any of them when class 1 was removed.
+Every reading of the core rule (the lock-derived text reading, the declared
+reading and the namespace reading) uses that one grammar, so such a string is
+read by none of them.
 
 ### Exemptions, each with its reason
 
@@ -382,7 +399,9 @@ as a type id; main held no type id in any of them when class 1 was removed.
 Both floors only shrink, with the mechanics of the sibling gates:
 
 - a new key or a grown count fails; a key whose count fell is **stale** and
-  fails until `--write-baseline` ratchets the floor down;
+  fails until `--write-baseline` ratchets the floor down; for the application
+  border floor a module the core ledger records without a ceiling is a new key
+  (`0 -> n`), so deleting a ceiling whose module is still recorded fails;
 - `--write-baseline` refuses to write a grown floor;
 - the base guards (`APPLICATION_BORDER_BASE`, `CONNECTOR_ARTIFACT_ROAD_BASE`)
   fail closed on a flag-like or unresolvable reference and refuse a committed

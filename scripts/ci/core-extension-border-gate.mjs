@@ -36,7 +36,8 @@
 // `_` and `-` in each part) under a namespace in which a pinned extension declares at least one id
 // is a finding too, also when that exact id is not declared, so core cannot
 // spell a new or retired id of an extension's namespace; a namespace no extension declares ids in is
-// not read. A locked package without a readable manifest fails closed. Stated limits: JSON, the
+// not read. ONE GRAMMAR: the lock-derived text reading and the declared reading know a type id by the
+// same TYPE_ID_GRAMMAR_RE, so a string with a `.` or `/` in a part is read by no reading of the rule. A locked package without a readable manifest fails closed. Stated limits: JSON, the
 // literal spans of a template with a substitution and regular expressions are not read for declared
 // ids or namespaces (main holds none in them today), and an id is matched whole, never as a part of
 // a longer text. Like every reading of this gate, these readings skip the SKIP_DIRS folders (build/,
@@ -341,9 +342,23 @@ export function keyOf(f) {
 }
 
 const TABLE_LITERAL_RE = /ext_cinatra_ai_[a-z0-9_]+/g;
-const TYPE_ID_RE = /["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*):([A-Za-z0-9._/-]+)["'`]/g;
-/** TYPE_ID_RE's shape as one whole token value, without the quotes. */
-const TYPE_ID_TOKEN_RE = /^(@cinatra-ai\/[a-z0-9][a-z0-9.-]*):([A-Za-z0-9._/-]+)$/;
+/** The one object type id grammar of this gate: the product's canonical one,
+ *  CLAIMED_OBJECT_TYPE_ID_RE of packages/objects/src/claims.ts (`@scope/package:local`, letters, digits,
+ *  `_` and `-` in each part), through its one plain-script mirror (scripts/extensions/artifact-objecttypes-claims.mjs;
+ *  a script cannot import the TypeScript source without a build). The border test pins this regex
+ *  character for character to the product's, so a drift fails. Every reading of `pack-type-id-in-core`
+ *  knows a type id by it: the text reading (isTextReadTypeId), the declared reading (loadDeclaredTypeIds
+ *  keeps only ids of this grammar) and the namespace reading. A string that is not a type id by it (a
+ *  `.` or `/` in a part, a second colon, an empty part) is not read by any of them. */
+export const TYPE_ID_GRAMMAR_RE = CLAIMED_OBJECT_TYPE_ID_RE;
+/** The text reading's candidates: a quoted `@cinatra-ai/<name>:<local>`. A candidate is read only when
+ *  its value is a type id by TYPE_ID_GRAMMAR_RE (isTextReadTypeId); this regex only finds the quotes. */
+const TYPE_ID_RE = /["'`](@cinatra-ai\/[^"'`\s:]+):([^"'`\s]+)["'`]/g;
+/** Is `value` (without quotes) a type id the text reading reads by its shape: the `@cinatra-ai/` scope
+ *  and the canonical grammar? (Its namespace must also be a lock-derived pack namespace.) */
+export function isTextReadTypeId(value) {
+  return value.startsWith("@cinatra-ai/") && TYPE_ID_GRAMMAR_RE.test(value);
+}
 const BRANCH_RE = /[!=]==\s*["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*)["'`]/g;
 const BRANCH_REVERSED_RE = /["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*)["'`]\s*[!=]==/g;
 const BRANCH_CASE_RE = /\bcase\s+["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*)["'`]\s*:/g;
@@ -400,6 +415,7 @@ export function scanTextForCrossings({ file, text, packs, workspacePackages }) {
 
   for (const m of masked.matchAll(TYPE_ID_RE)) {
     const pkg = m[1];
+    if (!isTextReadTypeId(`${pkg}:${m[2]}`)) continue; // not a type id by the product's grammar
     if (pkg === HOST_RESERVED_PACKAGE) continue;
     if (workspacePackages.has(pkg)) continue;
     const owner = namespaces.get(pkg);
@@ -952,13 +968,6 @@ export function exactStringLiterals({ file, text }) {
   return out;
 }
 
-/** The object type id grammar of the namespace reading: the product's canonical one,
- *  CLAIMED_OBJECT_TYPE_ID_RE of packages/objects/src/claims.ts (`@scope/package:local`, letters, digits,
- *  `_` and `-` in each part), through its one plain-script mirror (scripts/extensions/artifact-objecttypes-claims.mjs;
- *  a script cannot import the TypeScript source without a build). The border test pins this regex
- *  character for character to the product's, so a drift fails. */
-export const TYPE_ID_GRAMMAR_RE = CLAIMED_OBJECT_TYPE_ID_RE;
-
 /** The namespace (the part before the first colon) of each declared object type id, as
  *  Map<namespace, declaring package names (sorted)>; read once per map of declared ids. */
 const declaredNamespacesCache = new WeakMap();
@@ -999,9 +1008,9 @@ export function scanDeclaredTypeIds({ file, text, declaredTypeIds, packs, worksp
     if (!owners) continue;
     const ns = value.slice(0, value.indexOf(":"));
     if (ns === HOST_RESERVED_PACKAGE || workspacePackages.has(ns)) continue;
-    // The text reading's own test: TYPE_ID_RE's shape on the whole token, under a lock-derived namespace.
+    // The text reading's own test (isTextReadTypeId on the whole token, under a lock-derived namespace).
     // That reading needs a quote on both sides, so it never reads JSX text: JSX text is always read here.
-    if (!jsxText && TYPE_ID_TOKEN_RE.test(value) && namespaces.has(ns)) continue;
+    if (!jsxText && isTextReadTypeId(value) && namespaces.has(ns)) continue;
     out.push(
       finding(
         "pack-type-id-in-core",
@@ -1783,7 +1792,10 @@ export function loadDeclaredTypeIds(repoRoot) {
       missing.push(name);
       continue;
     }
-    for (const id of readArtifactClaimIds(manifest)) ids.set(id, [...(ids.get(id) ?? []), name].sort());
+    for (const id of readArtifactClaimIds(manifest)) {
+      if (!TYPE_ID_GRAMMAR_RE.test(id)) continue; // the one grammar of this gate (the reader uses an equal regex)
+      ids.set(id, [...(ids.get(id) ?? []), name].sort());
+    }
   }
   if (names.size === 0 || missing.length || ids.size === 0) {
     throw new Error(
