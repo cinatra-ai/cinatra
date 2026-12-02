@@ -1509,13 +1509,19 @@ const POINTS: Record<string, () => Promise<void>> = {
       collected.map((b) => `${b.id} ${b.kind}`),
       "the run-time collector reads the made-up agent's binding",
     ).toEqual([`${GATE_RENDERER} ${GATE_RENDERER_KIND}`]);
-    expect(getMergedFieldRendererBindings().map((b) => b.id), "the merged snapshot holds it").toContain(GATE_RENDERER);
+    expect(
+      getMergedFieldRendererBindings().filter((b) => b.id === GATE_RENDERER).map((b) => `${b.declaredBy} ${b.kind}`),
+      "the merged snapshot holds the binding once, as the made-up agent declared it",
+    ).toEqual([`${AGENT} ${GATE_RENDERER_KIND}`]);
     registerFieldRendererBindings(collected);
     const gate = fieldRendererRegistry.resolve(GATE_FIELD, { type: "string", "x-renderer": GATE_RENDERER }, {} as never);
     expect(gate?.id, "the registry resolves the gate to the made-up binding").toBe(GATE_RENDERER);
-    // Keyed on the renderer id: an id nobody bound resolves to no made-up entry.
+    // Keyed on the renderer id: an id nobody bound resolves to nothing. This
+    // point registers no default entry (no schema floor), so `resolve`
+    // (packages/agents/src/field-renderer-registry.ts) finds no matching
+    // condition and returns null.
     const unbound = fieldRendererRegistry.resolve(GATE_FIELD, { type: "string", "x-renderer": `${AGENT}:unknown-${SLUG}` }, {} as never);
-    expect(unbound?.id ?? null).not.toBe(GATE_RENDERER);
+    expect(unbound, "an id nobody bound resolves to nothing").toBeNull();
   },
 
   // (g) The family contracts: the made-up SECOND provider registers and a
