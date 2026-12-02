@@ -5296,11 +5296,12 @@ jobs:
     needs: detect
     if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_HEAVY || '"ubuntu-latest"') }}
-    # 61 = the measured worst setup phase (20) + 34 for the packages/agents unit
+    # 67 = the measured worst setup phase (20) + 34 for the packages/agents unit
     # suite (its step in "Typecheck and unit tests" measured 16m43s at worst,
-    # rounded up to 17, doubled the same way) + 2 for its listed files + the
-    # margin (5).
-    timeout-minutes: 61
+    # rounded up to 17, doubled the same way) + 2 for its listed files + 6 for
+    # the workspace package suites (the worst test phase of "Workspace package
+    # unit suites", 2m55s, rounded up to 3, doubled) + the margin (5).
+    timeout-minutes: 67
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -5342,6 +5343,15 @@ jobs:
 
       - name: Agents unit suite with only the required extensions (listed files must still fail)
         run: node scripts/ci/required-only-root-suite.mjs --run --suite agents
+
+      # cinatra#5310: the unit suites of the workspace packages named in
+      # scripts/ci/required-only-packages-suite.list.json (a package joins by a
+      # list change), each with its own shrink-only file list.
+      - name: Required-only package test lists (shrink-only, every file on disk)
+        run: node scripts/ci/required-only-root-suite.mjs --check --suite packages
+
+      - name: Package unit suites with only the required extensions (listed files must still fail)
+        run: node scripts/ci/required-only-root-suite.mjs --run --suite packages
 
   # Publish a GitHub Release for a semver v* tag with auto-generated notes
   # (merged PRs / commits since the previous tag). A SEPARATE job (least
