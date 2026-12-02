@@ -186,6 +186,9 @@ const BASE = {
   "packages/agents/src/schema-field-renderer.tsx": `export function SchemaOnlyFloorRenderer() {\n  return <div />;\n}\n`,
   "packages/agents/src/widget-step-renderer.tsx": `import { useState } from "react";\n\nexport function WidgetStepRenderer() {\n  const [v] = useState(0);\n  return <div>{v}</div>;\n}\n`,
   "packages/agents/src/other-step-renderer.tsx": `export function OtherStepRenderer() {\n  return <div />;\n}\n`,
+  // The translator lookup the gate follows (cinatra#5361), with an empty table: no entry to read.
+  "packages/agents/src/field-renderer-bindings.server.ts": `import { WIDGET_TRANSLATORS } from "./widget-translators";\nexport const look = (b: { a2uiTranslator: string }) => WIDGET_TRANSLATORS[b.a2uiTranslator];\n`,
+  "packages/agents/src/widget-translators.ts": `export const WIDGET_TRANSLATORS: Record<string, () => unknown> = {};\n`,
 };
 
 const roots = [];
