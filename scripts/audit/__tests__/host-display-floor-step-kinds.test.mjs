@@ -261,3 +261,72 @@ describe("a literal endsWith on the renderer id is read with its form (cinatra#5
     expect(gate.checkStepKindGrowth(fx, baseTwice)).toEqual([]);
   });
 });
+
+// One rule for every form and position: each compared operand that is not the id and
+// is a string literal is an item keyed by the form and that literal. Each cell of the
+// table below holds a comparison with one literal; changing that literal is refused.
+describe("every form and position of a renderer-id comparison is keyed by its literal (cinatra#5335)", () => {
+  const OLD = `:${MADE_UP_KIND}-a`;
+  const NEW = `:${MADE_UP_KIND}-b`;
+  const S = "(xRenderer: string, s: { xRenderer: string }, k: number)";
+  // [cell, module text for a literal, the items the new literal adds]
+  const CELLS = [
+    ["equality, id left", (l) => `xRenderer === "${l}"`, (l) => [`== "${l}"`]],
+    ["equality, id right", (l) => `"${l}" === s.xRenderer`, (l) => [`== "${l}"`]],
+    ["inequality, id right", (l) => `"${l}" !== xRenderer`, (l) => [`!= "${l}"`]],
+    ["switch on the id, case label", (l) => `(() => { switch (xRenderer) { case "${l}": return 1; } return 0; })()`, (l) => [`switch "${l}"`]],
+    ["id as case label, switch value", (l) => `(() => { switch ("${l}") { case xRenderer: return 1; } return 0; })()`, (l) => [`case "${l}"`]],
+    ["includes, id as receiver", (l) => `xRenderer.includes("${l}")`, (l) => [`includes "${l}"`]],
+    ["includes, id as argument of a string", (l) => `"${l},:other".includes(xRenderer)`, (l) => [`includes(id) "${l},:other"`]],
+    ["includes, id as argument of an array", (l) => `["${l}"].includes(xRenderer)`, (l) => [`in "${l}"`]],
+    ["startsWith, id as receiver", (l) => `s.xRenderer.startsWith(\`${l}\`)`, (l) => [`startsWith "${l}"`]],
+    ["startsWith, id as argument", (l) => `"${l}:rest".startsWith(xRenderer)`, (l) => [`startsWith(id) "${l}:rest"`]],
+    ["endsWith, id as receiver", (l) => `!xRenderer.endsWith("${l}")`, (l) => [`!endsWith "${l}"`]],
+    ["endsWith, id as argument", (l) => `"rest${l}".endsWith(xRenderer)`, (l) => [`endsWith(id) "rest${l}"`]],
+  ];
+  let fx;
+  const fxGit = (...args) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.org", ...args], {
+      cwd: fx,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  const fxWrite = (rel, text) => {
+    mkdirSync(dirname(join(fx, rel)), { recursive: true });
+    writeFileSync(join(fx, rel), text);
+  };
+  const moduleOf = (expr) => `export const f = ${S} => ${expr};\n`;
+  const grownAfter = (baseText, headText) => {
+    fxWrite(SUBMIT, baseText);
+    fxGit("add", "-A");
+    fxGit("commit", "-q", "--allow-empty", "-m", "base");
+    const sha = fxGit("rev-parse", "HEAD");
+    fxWrite(SUBMIT, headText);
+    return gate.checkStepKindGrowth(fx, sha);
+  };
+
+  beforeAll(() => {
+    fx = mkdtempSync(join(tmpdir(), "step-kinds-cells-"));
+    fxGit("init", "-q");
+    fxWrite(TABLE, original(TABLE));
+    fxWrite(VALIDATOR, original(VALIDATOR));
+    fxWrite(MID_RUN, "export const none = 0;\n");
+  });
+
+  afterAll(() => {
+    if (fx) rmSync(fx, { recursive: true, force: true });
+  });
+
+  it.each(CELLS)("refuses a changed literal: %s", (_cell, expr, added) => {
+    const grown = grownAfter(moduleOf(expr(OLD)), moduleOf(expr(NEW)));
+    const ids = grown.filter((x) => x.startsWith("id-"));
+    expect(ids).toEqual(added(NEW).map((x) => `id-case :: ${SUBMIT} :: ${x}`));
+    expect(grownAfter(moduleOf(expr(OLD)), moduleOf(expr(OLD)))).toEqual([]);
+  });
+
+  it("counts a comparison with the id as argument of a receiver that is not a literal", () => {
+    const base = "export const f = (xRenderer: string, prefix: string) => prefix.startsWith(xRenderer);\n";
+    const head = `${base}export const g = (xRenderer: string, prefix: string) => prefix.startsWith(xRenderer);\n`;
+    expect(grownAfter(base, head)).toEqual([`id-count :: ${SUBMIT} :: startsWith(id) #2`]);
+  });
+});
