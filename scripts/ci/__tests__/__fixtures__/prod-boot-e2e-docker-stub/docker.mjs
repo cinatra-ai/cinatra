@@ -53,7 +53,8 @@
 // a digest, which drives the script's digest query) when STUB_DIGESTLESS=1.
 // The row dump (cinatra#5362) is the one `exec -i`: its SQL comes on stdin and must
 // equal `rowsSql`; it answers one installed_extension row per package of the real
-// required lock, the rows a required-only boot writes, which name no absent one.
+// required lock, plus one row per place the committed list records (the value at the
+// key's JSON Pointer is the package the key names), so the list is neither grown nor stale.
 //
 // Env: STUB_STATE (state file), STUB_IMAGE (the IMAGE the script boots),
 // STUB_SOFT_ENV and STUB_HARD_ENV (comma-separated SOFT_ and HARD_REQUIRED_ENV names),
@@ -256,6 +257,18 @@ function execPg(cmd, stdin) {
     const lock = JSON.parse(readFileSync(path.join(here, "..", "..", "..", "..", "..", "cinatra-required-extensions.lock.json"), "utf8"));
     for (const { packageName } of lock.packages) {
       process.stdout.write(`cinatra.installed_extension\t${JSON.stringify({ package_name: packageName, required_in_prod: true })}\n`);
+    }
+    const list = JSON.parse(readFileSync(path.join(here, "..", "..", "..", "boot-rows-absent-extensions.list.json"), "utf8"));
+    for (const key of Object.keys(list.findings)) {
+      const [, table, pointer, pkg] = key.match(/^(\S+) (\S+) -> (.+)$/);
+      const row = {};
+      let at = row;
+      const segs = pointer.split("/").slice(1);
+      segs.forEach((seg, i) => {
+        at[seg] = i === segs.length - 1 ? `see ${pkg}` : {};
+        at = at[seg];
+      });
+      process.stdout.write(`${table}\t${JSON.stringify(row)}\n`);
     }
     process.exit(0);
   }
