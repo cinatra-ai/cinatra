@@ -6,7 +6,8 @@
  *
  *   npx vitest run src/__tests__/passthrough-artifact-materialize-route.test.ts
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createHmac } from "node:crypto";
 
 const {
   isAuthorizedMock,
@@ -62,6 +63,16 @@ vi.mock("@cinatra-ai/llm/actor-context", () => ({
 vi.mock("@/lib/artifacts/run-artifact-materializer", () => ({
   materializeToolArtifact: materializeToolArtifactMock,
 }));
+// cinatra#4860: a publishing call carries the runtime's signed source-bound pair and publish decision; the run
+// store's source check and the run-authority mint those headers reach are test doubles (the rest stays real).
+vi.mock("@cinatra-ai/agents/store", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  verifyRunExecutedSource: async (_runId: string, _orgId: string, proof: unknown) => proof,
+}));
+vi.mock("@/lib/org-write/run-authority-mint", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  mintRunWriteAuthorityForMcp: async () => ({ authority: "run-authority-under-test" }),
+}));
 
 import { POST } from "../app/api/agents/passthrough/route";
 
@@ -75,12 +86,38 @@ const RUN = {
   packageVersion: "1.2.3",
 };
 
-function post(body: Record<string, unknown>): Request {
+function post(body: Record<string, unknown>, headers: Record<string, string> = {}): Request {
   return new Request("http://localhost/api/agents/passthrough", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...headers },
     body: JSON.stringify(body),
   });
+}
+
+// cinatra#4860: the runtime's source-bound pair (`s2`) and the publish decision of the call's visit (`s3`), signed
+// with a test key as the runtime signs them.
+const ATTEST_KEY = "step-attest-key-under-test";
+const ATTEST_BEFORE = process.env.CINATRA_CONTEXT_ATTEST_KEY;
+function signedPublishingHeaders(decision: string): Record<string, string> {
+  const ctx = "ctx-run-1";
+  const node = "persist_draft";
+  const attempt = "attempt-1";
+  const [raw, executed, declaration] = ["b", "c", "d"].map((c) => c.repeat(64));
+  const expiry = Math.floor(Date.now() / 1000) + 300;
+  const hmac = (material: string) => createHmac("sha256", ATTEST_KEY).update(material).digest("hex");
+  const stepSig = hmac(`s2\n${ctx}\n${node}\n${attempt}\n${raw}\n${executed}\n${declaration}\n${expiry}`);
+  const decisionSig = hmac(`s3\n${ctx}\n${node}\n${attempt}\n${raw}\n${executed}\n${declaration}\n${decision}\n${stepSig}\n${expiry}`);
+  return {
+    "x-cinatra-a2a-context-id": ctx,
+    "x-cinatra-step-node": node,
+    "x-cinatra-execution-attempt": attempt,
+    "x-cinatra-step-attestation": `s2:${expiry}:${stepSig}`,
+    "x-cinatra-raw-source": raw!,
+    "x-cinatra-executed-source": executed!,
+    "x-cinatra-declaration-source": declaration!,
+    "x-cinatra-publish-decision": decision,
+    "x-cinatra-publish-decision-attestation": `s3:${expiry}:${decisionSig}`,
+  };
 }
 
 function materializeBody(
@@ -103,6 +140,7 @@ function materializeBody(
 beforeEach(() => {
   vi.clearAllMocks();
   callClaim.decisionId = null;
+  process.env.CINATRA_CONTEXT_ATTEST_KEY = ATTEST_KEY;
   isAuthorizedMock.mockReturnValue(true);
   bindBridgeRunIdMock.mockResolvedValue({ ok: true });
   readAgentRunByIdMock.mockResolvedValue(RUN);
@@ -112,6 +150,11 @@ beforeEach(() => {
     representationRevisionId: "rep-1",
     deduped: false,
   });
+});
+
+afterEach(() => {
+  if (ATTEST_BEFORE === undefined) delete process.env.CINATRA_CONTEXT_ATTEST_KEY;
+  else process.env.CINATRA_CONTEXT_ATTEST_KEY = ATTEST_BEFORE;
 });
 
 describe("POST /api/agents/passthrough — artifact_materialize", () => {
@@ -235,7 +278,8 @@ describe("POST /api/agents/passthrough — a released publishing artifact_materi
   it("creates under the claim its call check took, so the create's event passes that claim's fence", async () => {
     callClaim.decisionId = "decision-1";
     const seen = await claimSeen();
-    const res = await POST(post(materializeBody()));
+    // cinatra#4860: a publishing call carries the verified decision of the claim it took.
+    const res = await POST(post(materializeBody(), signedPublishingHeaders("decision-1")));
     expect(res.status).toBe(200);
     expect(seen()).toEqual({ read: "decision-1", bound: "decision-1" });
   });
@@ -312,6 +356,57 @@ describe("POST /api/agents/passthrough — the list form of artifact_materialize
     const res = await POST(post(listBody([])));
     expect(res.status).toBe(400);
     expect((await res.json()).error).toContain("empty list");
+    expect(materializeToolArtifactMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /api/agents/passthrough — the list form echoes member fields (cinatra#5278)", () => {
+  const echoBody = (items: unknown[]) =>
+    materializeBody({
+      title: undefined,
+      content: JSON.stringify(items),
+      memberContentField: "text",
+      memberTitleField: "heading",
+      memberEchoFields: ["code", "label"],
+    });
+
+  it("answers each artifact with its member's fields and leaves reviewTargets as ids only", async () => {
+    let n = 0;
+    materializeToolArtifactMock.mockImplementation(async () => {
+      n += 1;
+      return { ok: true, artifactId: `art-${n}`, representationRevisionId: `rep-${n}`, deduped: false };
+    });
+    const res = await POST(
+      post(
+        echoBody([
+          { text: "# One", heading: "First", code: "c-1", label: "Alpha" },
+          { text: "# Two", heading: "Second", code: "c-2", label: "Beta" },
+        ]),
+      ),
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.artifacts).toEqual([
+      { artifactId: "art-1", representationRevisionId: "rep-1", deduped: false, code: "c-1", label: "Alpha" },
+      { artifactId: "art-2", representationRevisionId: "rep-2", deduped: false, code: "c-2", label: "Beta" },
+    ]);
+    expect(JSON.parse(body.reviewTargets)).toEqual([
+      { artifactId: "art-1", representationRevisionId: "rep-1" },
+      { artifactId: "art-2", representationRevisionId: "rep-2" },
+    ]);
+  });
+
+  it("refuses a nested echoed value with its index and field before filing any member", async () => {
+    const res = await POST(
+      post(
+        echoBody([
+          { text: "# One", heading: "First", code: "c-1", label: "Alpha" },
+          { text: "# Two", heading: "Second", code: "c-2", label: { nested: "Beta" } },
+        ]),
+      ),
+    );
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toContain('list member 1: echoed field "label"');
     expect(materializeToolArtifactMock).not.toHaveBeenCalled();
   });
 });

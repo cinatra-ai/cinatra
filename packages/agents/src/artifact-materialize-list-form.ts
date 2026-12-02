@@ -10,9 +10,26 @@
 // and the runtime shaper (`shapeArtifactMaterializeInput`) both call
 // `readArtifactMaterializeForm`, so they accept and refuse the same shapes.
 // Pure module with no dependencies: the shaper stays import-light.
+//
+// MEMBER ECHO (cinatra#5278): a list-form call may name `memberEchoFields`,
+// literal field names of each member. Each entry of the step's `artifacts`
+// output then carries, next to the artifact id, the values of those fields of
+// the SAME member it filed. Output only: nothing is stored on the artifact.
 
 /** The most members one list-form call files: the review's own target cap. */
 export const MAX_MATERIALIZE_LIST_MEMBERS = 50;
+
+/** The most fields one list-form call echoes per member. */
+export const MAX_MATERIALIZE_ECHO_FIELDS = 12;
+
+/** The longest string value echoed from a member (in UTF-16 code units). */
+export const MAX_MATERIALIZE_ECHO_STRING_LENGTH = 2000;
+
+/** Keys every `artifacts` entry already carries; an echoed field may not take one. */
+export const MATERIALIZE_LIST_OUTPUT_KEYS = ["artifactId", "representationRevisionId", "deduped"] as const;
+
+/** Names that would reach an object's prototype rather than an own field. */
+const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 /** Fields a list-form call may not carry: every member is a new artifact with
  *  its own title, and the list form files no typed data of its own. */
@@ -27,11 +44,18 @@ const NOT_IN_LIST_FORM = [
 ] as const;
 
 export type ArtifactMaterializeForm =
-  | { form: "single"; errors: [] }
+  | {
+      form: "single";
+      /** Only the list-form fields a single-form call may not carry; the
+       *  single form's own fields are checked by the single-form code. */
+      errors: Array<{ field: string; message: string }>;
+    }
   | {
       form: "list";
       memberContentField: string;
       memberTitleField: string;
+      /** The member fields echoed into each `artifacts` entry, in order. */
+      memberEchoFields: string[];
       /** Empty when the list-form call is well formed. */
       errors: Array<{ field: string; message: string }>;
     };
@@ -45,6 +69,43 @@ function isPlainFieldName(value: unknown): value is string {
   );
 }
 
+/** An echoed field name: a plain field name that names one own field. */
+function isEchoFieldName(value: unknown): value is string {
+  return isPlainFieldName(value) && !value.includes(".") && !PROTOTYPE_KEYS.has(value);
+}
+
+function readEchoFields(
+  raw: unknown,
+  errors: Array<{ field: string; message: string }>,
+): string[] {
+  if (raw === undefined) return [];
+  const refuse = (message: string) => {
+    errors.push({ field: "memberEchoFields", message });
+    return [];
+  };
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return refuse(`must be a non-empty list of literal field names (got ${JSON.stringify(raw)})`);
+  }
+  if (raw.length > MAX_MATERIALIZE_ECHO_FIELDS) {
+    return refuse(`names ${raw.length} fields, over the ${MAX_MATERIALIZE_ECHO_FIELDS}-field cap`);
+  }
+  const seen = new Set<string>();
+  for (const name of raw) {
+    if (!isEchoFieldName(name)) {
+      return refuse(
+        "names literal own field names only: no placeholder, no dot, no surrounding " +
+          `whitespace, not __proto__, constructor or prototype (got ${JSON.stringify(name)})`,
+      );
+    }
+    if ((MATERIALIZE_LIST_OUTPUT_KEYS as readonly string[]).includes(name)) {
+      return refuse(`may not name "${name}": every artifacts entry already carries that key`);
+    }
+    if (seen.has(name)) return refuse(`names "${name}" twice`);
+    seen.add(name);
+  }
+  return [...seen];
+}
+
 /**
  * Decide the form of an `artifact_materialize` call input and, for the list
  * form, check its own fields. The single form is reported with no errors: its
@@ -54,7 +115,18 @@ export function readArtifactMaterializeForm(
   input: Record<string, unknown>,
 ): ArtifactMaterializeForm {
   if (input.memberContentField === undefined && input.memberTitleField === undefined) {
-    return { form: "single", errors: [] };
+    return {
+      form: "single",
+      errors:
+        input.memberEchoFields === undefined
+          ? []
+          : [
+              {
+                field: "memberEchoFields",
+                message: "is part of the list form only: a single-form call files one artifact and echoes no member",
+              },
+            ],
+    };
   }
   const errors: Array<{ field: string; message: string }> = [];
   for (const field of ["memberContentField", "memberTitleField"] as const) {
@@ -81,6 +153,7 @@ export function readArtifactMaterializeForm(
     form: "list",
     memberContentField: typeof input.memberContentField === "string" ? input.memberContentField : "",
     memberTitleField: typeof input.memberTitleField === "string" ? input.memberTitleField : "",
+    memberEchoFields: readEchoFields(input.memberEchoFields, errors),
     errors,
   };
 }
