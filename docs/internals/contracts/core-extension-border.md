@@ -194,25 +194,39 @@ closed set whose string members are EXACTLY the short names of two or more diffe
 finding, once per set, at the line where the set starts. A set is:
 
 - the elements of an array literal, also inside `new Set([...])` and `z.enum([...])`;
-- the members of a union type;
+- the members of a union type, flattened through parentheses and nested unions (`"a" | ("b" | "c")`
+  is one set);
 - the `case` labels of one switch;
-- the compared strings of the equality comparisons (`===`, `==`, `!==`, `!=`) joined by `&&` and
-  `||` into one condition, read once at the outermost `&&`/`||`;
-- the written keys (an identifier or a string) of an object literal's `key: value` properties.
+- the compared strings of one condition. A condition is the outermost expression built from `&&`,
+  `||`, `!`, wrappers and parentheses. Its members are the strings of every equality comparison
+  (`===`, `==`, `!==`, `!=`) in it, at any depth of `!` and wrappers, so `p === "a" || p === "b"`,
+  `!(p === "a") && !(p === "b")` and `!(p === "a" || p === "b")` are the same set. A condition ends
+  at a call argument, a ternary, an arrow body, a `??` and a statement border: what stands there is
+  read as a condition of its own;
+- the keys of an object literal: a property, a shorthand property (`{ quill }` writes the key
+  `quill`), a method, a getter or a setter, named by an identifier, a string, or a bracketed string
+  (`["quill"]`).
+
+Every member is read after unwrap: parentheses, `as` (also `as const`), `satisfies`, `<T>` and the
+non-null `!` do not change a value, so they do not change the finding. An object or array literal
+that is an assignment target (`({ a, b } = x)`, `for ({ a } of list)`) is a pattern, not a set, and
+is not read; neither is a destructuring declaration.
 
 A finding's detail is the short names found, sorted, with the position:
 `drupal, wordpress (union type)`. A second equal set in the same file carries its occurrence. Such a
 set is a list of extensions written into core: the site systems, the LLM providers, the agent
-lanes. The rule landed with 99 entries, each with the issue that removes it.
+lanes. The rule landed with 100 entries in 65 files, each with the issue that removes it.
 
-Stated limits: a single comparison (`kind === "quill"`), a set with only one short name, a
-shorthand key (`{ quill }`), comparisons spread over separate statements (an if/else-if chain, two
-`if`s on the same value), a ternary chain, a call argument (`list.includes("quill")`), and a short
-name joined to other text are not read. Two short names in one set are read also when both are
-everyday words.
+Stated limits: a single comparison (`kind === "quill"`), a set with only one short name, a bracketed
+key that is not a string (`[key]`, a template with a substitution), comparisons in separate statements (an if/else-if
+chain, two `if`s on the same value), a ternary (`p === "a" ? 1 : p === "b" ? 2 : 0`), a call argument
+(`list.includes("quill")`), a set built from spreads (`[...base, "quill"]` reads only its own
+members), and a short name joined to other text are not read. Two short names in one set are read
+also when both are everyday words.
 
-Next stage: a single short name in a decision position, once a property that the product declares
-separates a vendor name from an everyday word; a word list is not such a property.
+Next stage: a table built from conditional spreads (`{ ...(x ? { quill: 1 } : {}), ...(y ? { brisk: 2 }
+: {}) }`); and a single short name in a decision position, once a property that the product declares
+separates a vendor name from an everyday word (a word list is not such a property).
 
 ### `unbounded-port-member` (cinatra#4872)
 

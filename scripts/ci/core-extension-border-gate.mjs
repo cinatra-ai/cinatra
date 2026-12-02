@@ -92,13 +92,19 @@
 // from the locks; a short name carried only by artifact packs is not read (it names a kind of content,
 // which core may name too). A closed set in a product source file whose string members are EXACTLY the
 // short names of two or more packs is a finding, once per set: the elements of an array literal (also
-// inside `new Set([...])` and `z.enum([...])`), the members of a union type, the `case` labels of one
-// switch, the compared strings of one condition joined by `&&`/`||`, and the written keys of an object
-// literal. Stated limits: a single comparison, a set with one short name, a shorthand key, comparisons
-// spread over separate statements (an if/else-if chain, two `if`s), a ternary chain and a short name
-// joined to other text are not read; two short names that are everyday words in one set are read.
-// Next stage: a single short name in a decision position, once a property separates a vendor from an
-// everyday word without a word list.
+// inside `new Set([...])` and `z.enum([...])`), the members of a union type (flattened through
+// parentheses and nested unions), the `case` labels of one switch, the compared strings of one
+// condition (the outermost expression built from `&&`, `||`, `!`, wrappers and parentheses), and the
+// keys of an object literal (property, shorthand, method, getter, setter; an identifier, a string or a
+// bracketed string). Every member is read after unwrap (parentheses, `as`, `as const`, `satisfies`,
+// `<T>`, `!`), so an equivalent spelling gives the same finding. An object or array literal that is an
+// assignment target is a pattern and is not read. Stated limits: a single comparison, a set with one
+// short name, a bracketed key that is not a string (`[key]`), comparisons in separate statements (an
+// if/else-if chain, two `if`s), a ternary, a call argument (`list.includes("quill")`), a set built by
+// spreads or conditional spreads, and a short name joined to other text are not read; two short names
+// that are everyday words in one set are read. Next stage: a table built from conditional spreads
+// (`...(x ? { quill: 1 } : {})`), and a single short name in a decision position once a property
+// separates a vendor from an everyday word without a word list.
 //
 // RETIRED WORD RULES (cinatra#5060): the five `registry-word-in-core*` rules matched host job
 // names, capability ids, capability id arguments and capability constants against a list of border
@@ -1093,77 +1099,147 @@ const EQUALITY_TOKENS = new Set([
 ]);
 const LOGICAL_TOKENS = new Set([ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken]);
 const isLogical = (n) => ts.isBinaryExpression(n) && LOGICAL_TOKENS.has(n.operatorToken.kind);
-const stringValue = (n) => (n && (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) ? n.text : null);
+const isNot = (n) => ts.isPrefixUnaryExpression(n) && n.operator === ts.SyntaxKind.ExclamationToken;
+const isEquality = (n) => ts.isBinaryExpression(n) && EQUALITY_TOKENS.has(n.operatorToken.kind);
 
-/** The string members of one closed set (cinatra#5356), with the position it stands in, or null for a
- *  node that is no set: the string elements of an array literal (`new Set([...])` and `z.enum([...])`
- *  take one), the string members of a union type, the string `case` labels of one switch, the string
- *  operands of the equality comparisons joined by `&&` and `||` into one condition, and the written
- *  keys (an identifier or a string) of an object literal's `key: value` properties. */
-function closedSetMembers(n) {
-  if (ts.isArrayLiteralExpression(n)) return { position: "array literal", values: n.elements.map(stringValue) };
-  if (ts.isUnionTypeNode(n)) {
-    return { position: "union type", values: n.types.map((t) => (ts.isLiteralTypeNode(t) ? stringValue(t.literal) : null)) };
-  }
-  if (ts.isCaseBlock(n)) {
-    return { position: "switch cases", values: n.clauses.map((c) => (ts.isCaseClause(c) ? stringValue(c.expression) : null)) };
-  }
-  if (ts.isObjectLiteralExpression(n)) {
-    const keys = n.properties.map((p) =>
-      ts.isPropertyAssignment(p) ? (ts.isIdentifier(p.name) ? p.name.text : stringValue(p.name)) : null,
-    );
-    return { position: "object keys", values: keys };
-  }
-  if (isLogical(n)) {
-    const values = [];
-    const operands = (x) => {
-      const u = unwrap(x);
-      if (isLogical(u)) {
-        operands(u.left);
-        operands(u.right);
-      } else if (ts.isBinaryExpression(u) && EQUALITY_TOKENS.has(u.operatorToken.kind)) {
-        values.push(stringValue(unwrap(u.left)), stringValue(unwrap(u.right)));
-      }
-    };
-    operands(n);
-    return { position: "one condition", values };
-  }
+/** The value of a string member (cinatra#5356): a string literal or a template without a substitution,
+ *  after unwrap (parentheses, `as` and `as const`, `satisfies`, `<T>` and `!` do not change a value). */
+const stringValue = (n) => {
+  const u = n && unwrap(n);
+  return u && (ts.isStringLiteral(u) || ts.isNoSubstitutionTemplateLiteral(u)) ? u.text : null;
+};
+
+/** A type without its parentheses (`("x")` is `"x"`). */
+function unwrapType(t) {
+  let n = t;
+  while (n && ts.isParenthesizedTypeNode(n)) n = n.type;
+  return n;
+}
+
+/** The written key of one object literal member (cinatra#5356), or null: a property, a shorthand
+ *  property, a method, a getter or a setter, named by an identifier, a string, or a bracketed string
+ *  (`["x"]`, after unwrap). A spread and a bracketed name that is not a string are not keys. */
+function memberKey(member) {
+  const name = member.name;
+  if (!name) return null;
+  if (ts.isIdentifier(name) || ts.isStringLiteral(name)) return name.text;
+  if (ts.isComputedPropertyName(name)) return stringValue(name.expression);
   return null;
 }
 
-/** `pack-short-name-set-in-core` (cinatra#5356, stage 1): a closed set (closedSetMembers) whose string
+/** The object and array literals that are an assignment TARGET (a destructuring pattern, not a value
+ *  being built), found top down: the left side of `=`, the initializer of `for (... of/in ...)` without
+ *  a declaration, and inside a target an array element, a spread and a property value, through unwrap. */
+function collectAssignmentTargets(node, out) {
+  const u = unwrap(node);
+  if (ts.isObjectLiteralExpression(u)) {
+    out.add(u);
+    for (const m of u.properties) {
+      if (ts.isPropertyAssignment(m)) collectAssignmentTargets(m.initializer, out);
+      else if (ts.isSpreadAssignment(m)) collectAssignmentTargets(m.expression, out);
+    }
+  } else if (ts.isArrayLiteralExpression(u)) {
+    out.add(u);
+    for (const el of u.elements) collectAssignmentTargets(ts.isSpreadElement(el) ? el.expression : el, out);
+  } else if (ts.isBinaryExpression(u) && u.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+    collectAssignmentTargets(u.left, out); // a default value inside a pattern: `[x = 1]`
+  }
+}
+
+/** One condition (cinatra#5356): the OUTERMOST boolean expression built from `&&`, `||`, `!`, unwrap
+ *  wrappers and parentheses. `parts` gets every node of that structure, so none of them starts a
+ *  condition of its own; `values` gets the string members of every equality comparison (`===`, `==`,
+ *  `!==`, `!=`) in it, at any depth of `!` and wrappers. Any other node ends the condition: a call
+ *  argument, a ternary, an arrow body, a `??`, a comparison's own operands. */
+function readCondition(node, parts, values) {
+  // every wrapper on the way down is a part too, so no inner node starts a condition of its own
+  let u = node;
+  parts.add(u);
+  while (u !== unwrap(u)) {
+    u = u.expression;
+    parts.add(u);
+  }
+  if (isLogical(u)) {
+    readCondition(u.left, parts, values);
+    readCondition(u.right, parts, values);
+  } else if (isNot(u)) {
+    readCondition(u.operand, parts, values);
+  } else if (isEquality(u)) {
+    values.push(stringValue(u.left), stringValue(u.right));
+  }
+}
+
+/** The members of each closed set in one file (cinatra#5356), as `{ node, position, values }`. A set
+ *  is: the string elements of an array literal (`new Set([...])` and `z.enum([...])` take one); the
+ *  string members of a union type, flattened through parentheses and nested unions (the outermost
+ *  union only); the string `case` labels of one switch; the string members of the equality
+ *  comparisons of one condition (readCondition); and the written keys of an object literal
+ *  (memberKey). Every member is read after unwrap, so an equivalent spelling gives the same set. An
+ *  object or array literal that is an assignment target is a pattern and is no set. */
+function closedSets(sf) {
+  const sets = [];
+  const targets = new Set();
+  const inside = new Set(); // condition parts and nested unions, already read as part of an outer set
+  const flattenUnion = (t, values) => {
+    const u = unwrapType(t);
+    if (ts.isUnionTypeNode(u)) {
+      inside.add(u);
+      for (const m of u.types) flattenUnion(m, values);
+    } else values.push(ts.isLiteralTypeNode(u) ? stringValue(u.literal) : null);
+  };
+  const visit = (n) => {
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) collectAssignmentTargets(n.left, targets);
+    if ((ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) {
+      collectAssignmentTargets(n.initializer, targets);
+    }
+    if (!inside.has(n)) {
+      if (ts.isArrayLiteralExpression(n) && !targets.has(n)) {
+        sets.push({ node: n, position: "array literal", values: n.elements.map(stringValue) });
+      } else if (ts.isObjectLiteralExpression(n) && !targets.has(n)) {
+        sets.push({ node: n, position: "object keys", values: n.properties.map(memberKey) });
+      } else if (ts.isUnionTypeNode(n)) {
+        const values = [];
+        flattenUnion(n, values);
+        sets.push({ node: n, position: "union type", values });
+      } else if (ts.isCaseBlock(n)) {
+        sets.push({ node: n, position: "switch cases", values: n.clauses.map((c) => (ts.isCaseClause(c) ? stringValue(c.expression) : null)) });
+      } else if (isLogical(unwrap(n)) || isNot(unwrap(n))) {
+        const values = [];
+        readCondition(n, inside, values);
+        sets.push({ node: n, position: "one condition", values });
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return sets;
+}
+
+/** `pack-short-name-set-in-core` (cinatra#5356, stage 1): a closed set (closedSets) whose string
  *  members are EXACTLY the short names of two or more different packs (packShortNames). A set of
  *  extensions is a decision written for those extensions: a list of site systems, of LLM providers, of
  *  agent lanes. One finding per set, at the line where the set starts; its detail is the short names
- *  found, sorted, with the position. A condition is read once, at its outermost `&&`/`||`. The same
- *  files, parser and exclusions as scanPackLeafLiterals. */
+ *  found, sorted, with the position. The same files, parser and exclusions as scanPackLeafLiterals. */
 export function scanPackShortNameSets({ file, text, packs }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const names = packShortNames(packs);
   const out = [];
   const counts = new Map();
-  const visit = (n, insideCondition) => {
-    const set = insideCondition && isLogical(n) ? null : closedSetMembers(n);
-    if (set) {
-      const found = [...new Set(set.values.filter((v) => v !== null && names.has(v)))].sort();
-      if (found.length >= 2) {
-        const owners = [...new Set(found.flatMap((v) => names.get(v)))].sort();
-        out.push(
-          finding(
-            PACK_SHORT_NAME_SET_RULE,
-            file,
-            sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1,
-            occurrenceDetail(counts, PACK_SHORT_NAME_SET_RULE, `${found.join(", ")} (${set.position})`),
-            `core holds a closed set of the extensions ${owners.join(", ")} by their short names; behaviour follows a declaration, never a list of extensions`,
-          ),
-        );
-      }
-    }
-    const logical = isLogical(n);
-    ts.forEachChild(n, (c) => visit(c, logical || (insideCondition && ts.isParenthesizedExpression(n))));
-  };
-  visit(sf, false);
+  for (const set of closedSets(sf)) {
+    const found = [...new Set(set.values.filter((v) => v !== null && names.has(v)))].sort();
+    if (found.length < 2) continue;
+    const owners = [...new Set(found.flatMap((v) => names.get(v)))].sort();
+    out.push(
+      finding(
+        PACK_SHORT_NAME_SET_RULE,
+        file,
+        sf.getLineAndCharacterOfPosition(set.node.getStart(sf)).line + 1,
+        occurrenceDetail(counts, PACK_SHORT_NAME_SET_RULE, `${found.join(", ")} (${set.position})`),
+        `core holds a closed set of the extensions ${owners.join(", ")} by their short names; behaviour follows a declaration, never a list of extensions`,
+      ),
+    );
+  }
   return out;
 }
 

@@ -153,6 +153,11 @@
     },
     {
       "rule": "pack-short-name-set-in-core",
+      "key": "packages/agents/src/llm-provider-policy.ts::anthropic, gemini, openai (object keys)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
       "key": "packages/agents/src/preflight-agent-creation.ts::anthropic, gemini, openai (one condition)",
       "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
     },

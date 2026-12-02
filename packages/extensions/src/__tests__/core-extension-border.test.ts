@@ -3045,17 +3045,82 @@ describe("core/extension border — pack-short-name-set-in-core", () => {
     expect(one('export type Part = "paper" | "glass";\nexport const P = ["paper", "glass", "quill"];\n')).toEqual([]);
   });
 
-  it("does not find a renamed variable, a shorthand key, a comment, a sentence or an import", () => {
+  it("does not find a renamed variable, a destructuring pattern, a comment, a sentence or an import", () => {
     expect(
       one(
         'import quill from "quill";\nimport brisk from "brisk";\n' +
           "export const list = [quill, brisk];\n" +
-          "export const short = { quill, brisk };\n" +
+          "export function g(x: { quill: number; brisk: number }) {\n" +
+          "  const { quill: a, brisk: b } = x;\n" +
+          "  let quill = 0, brisk = 0;\n" +
+          "  ({ quill, brisk } = x);\n" +
+          "  return a + b + quill + brisk;\n" +
+          "}\n" +
           '// ["quill", "brisk"]\n' +
           'export const text = "quill and brisk";\n' +
           'export const joined = ["quill-x", "brisk-y"];\n',
       ),
     ).toEqual([]);
+  });
+
+  // The invariant: equivalent spellings of one set give exactly one finding with the same text, so a
+  // refactor between them never changes the recorded list.
+  const SPELLINGS: Record<string, string[]> = {
+    "brisk, quill (array literal)": [
+      'export const A = ["quill", "brisk"];',
+      'export const A = [("quill"), ("brisk")];',
+      'export const A = ["quill" as const, "brisk" as const];',
+      'export const A = ["quill", "brisk"] as const;',
+      'export const A = ["quill", "brisk"] satisfies readonly string[];',
+      'export const A = [<const>"quill", `brisk`];',
+      'export const A = new Set(["quill" as const, "brisk"]);',
+      'export const A = (["quill", "brisk"] as string[])!;',
+    ],
+    "brisk, quill (object keys)": [
+      "export const T = { quill: 1, brisk: 2 };",
+      'export const T = { "quill": 1, "brisk": 2 };',
+      'export const T = { ["quill"]: 1, ["brisk" as const]: 2 };',
+      "export const T = { quill() { return 1; }, brisk() { return 2; } };",
+      "export const T = { get quill() { return 1; }, set brisk(v: number) { void v; } };",
+      "const quill = 1;\nconst brisk = 2;\nexport const T = { quill, brisk };",
+      "export const T = { async quill() { return 1; }, *brisk() { yield 2; } };",
+    ],
+    "brisk, quill (one condition)": [
+      'export const c = (p: string) => p === "quill" || p === "brisk";',
+      'export const c = (p: string) => (p === "quill") || ((p === "brisk"));',
+      'export const c = (p: string) => !(p === "quill") && !(p === "brisk");',
+      'export const c = (p: string) => !(p === "quill" || p === "brisk");',
+      'export const c = (p: string) => p !== "quill" && p !== "brisk";',
+      'export const c = (p: string, flag: boolean) => flag && ((p === "quill" || p === "brisk") as boolean);',
+      'export const c = (p: string | null) => p! === ("quill" as const) || !!(p === "brisk")!;',
+      'export const c = (p: string, f: boolean) => !(f && !(p === "quill")) || (p === "brisk" satisfies boolean);',
+    ],
+    "brisk, quill (union type)": [
+      'export type U = "quill" | "brisk";',
+      'export type U = ("quill") | ("brisk");',
+      'export type U = "quill" | ("brisk" | "other");',
+      'export type U = | "quill" | "brisk";',
+    ],
+    "brisk, quill (switch cases)": [
+      'export const s = (k: string) => { switch (k) { case "quill": return 1; case "brisk": return 2; } return 0; };',
+      'export const s = (k: string) => { switch (k) { case ("quill"): return 1; case "brisk" as const: return 2; } return 0; };',
+    ],
+  };
+  for (const [detail, texts] of Object.entries(SPELLINGS)) {
+    it(`every equivalent spelling of one set gives exactly one finding: ${detail}`, () => {
+      for (const text of texts) {
+        expect({ text, got: one(`${text}\n`).map((f) => f.replace(/^src\/lib\/x\.ts:\d+ /, "")) }).toEqual({ text, got: [detail] });
+      }
+    });
+  }
+
+  it("a condition ends at a call argument, a ternary branch and a statement border", () => {
+    expect(one('export const a = (p: string) => ok(p === "quill") || ok(p === "brisk");\ndeclare function ok(b: boolean): boolean;\n')).toEqual([]);
+    expect(one('export const b = (p: string) => (p === "quill" ? 1 : p === "brisk" ? 2 : 0);\n')).toEqual([]);
+    expect(one('export function c(p: string) {\n  if (p === "quill") return 1;\n  if (p === "brisk") return 2;\n  return 0;\n}\n')).toEqual([]);
+    expect(one('export const d = (p: string) => ok(p === "quill" || p === "brisk") && p === "x";\ndeclare function ok(b: boolean): boolean;\n')).toEqual([
+      "src/lib/x.ts:1 brisk, quill (one condition)",
+    ]);
   });
 
   describe("the ledger of this rule", () => {
