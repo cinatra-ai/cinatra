@@ -96,7 +96,8 @@
 // CORE'S OWN TOOLS (cinatra#5354, stage 1, rule `pack-named-core-tool`): a tool that core registers
 // itself (the core rows of the authz inventory, AUTHZ_INVENTORY_FILE, on the `mcp` and `register_ctx`
 // roads) under a name that STARTS with two or more leading words of one pinned package's name
-// (packNameTokens) is a finding, one per name and file. The passthrough admission sets stay with
+// (packNameTokens) and that the row's file holds as a string token outside comments
+// (exactStringLiterals) is a finding, one per name and file. The passthrough admission sets stay with
 // `pack-named-passthrough`; a place that rule reports is not counted again. See the border document.
 //
 // COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
@@ -563,24 +564,47 @@ export function readCoreToolRegistrations(repoRoot) {
 /** A tool that core registers itself under a name that starts with one pinned pack's name
  *  (cinatra#5354, stage 1). Read: each row of `rows` (readCoreToolRegistrations) on the `mcp` and
  *  `register_ctx` roads. A `passthrough` row is a name in the passthrough route's admission sets;
- *  those sets are pack-named-passthrough's, so they are not read here. One finding per name and
- *  file; the detail is the tool name. */
-export function scanCoreToolRegistrations({ rows, packs }) {
+ *  those sets are pack-named-passthrough's, so they are not read here. A row is only a candidate:
+ *  the inventory builder reads raw text, comments included, so a row counts only when the gate's
+ *  own comment-free reading of the row's file (exactStringLiterals) holds the tool name as a whole
+ *  string token. A name that stands in a comment only is not a finding; a name in a comment and in
+ *  code is found once. `readText(file)` gives the text of a repo-relative file, or null when the
+ *  file is gone; a gone file fails closed, because the inventory test keeps every row on a file of
+ *  the tree, so a row on a gone file means the inventory is stale. One finding per name and file;
+ *  the detail is the tool name. */
+export function scanCoreToolRegistrations({ rows, packs, readText }) {
   const tokens = packNameTokens(packs);
   const out = [];
   const seen = new Set();
+  const literals = new Map();
+  const literalLines = (file) => {
+    if (!literals.has(file)) {
+      const text = readText(file);
+      if (text === null || text === undefined) {
+        throw new Error(
+          `[core-extension-border] the authz inventory names ${file}, which is not in the tree — the inventory is stale (pnpm authz:inventory); the gate fails closed`,
+        );
+      }
+      const lines = new Map();
+      for (const { value, line } of exactStringLiterals({ file, text })) if (!lines.has(value)) lines.set(value, line);
+      literals.set(file, lines);
+    }
+    return literals.get(file);
+  };
   for (const r of rows) {
     if (r?.road === "passthrough") continue;
     const name = String(r?.primitiveName ?? "");
     const file = String(r?.file ?? "");
     const token = packTokenStartingName(name, tokens);
     if (!token || seen.has(`${file}::${name}`)) continue;
+    const line = literalLines(file).get(name);
+    if (line === undefined) continue;
     seen.add(`${file}::${name}`);
     out.push(
       finding(
         PACK_NAMED_CORE_TOOL_RULE,
         file,
-        Number.isInteger(r.line) ? r.line : 0,
+        line,
         name,
         `core registers a tool under one pack's name (${token}); the tools of one extension family are that family's, declared by it and reached through the generic roads`,
       ),
@@ -2157,7 +2181,11 @@ export function scanRepository({
   const passthroughPlaces = new Set(
     findings.filter((f) => f.rule === "pack-named-passthrough").map((f) => `${f.file}::${f.detail.replace(/ \(occurrence \d+\)$/, "")}`),
   );
-  for (const f of scanCoreToolRegistrations({ rows: coreToolRegistrations ?? readCoreToolRegistrations(repoRoot), packs })) {
+  const readText = (file) => {
+    const abs = join(repoRoot, file);
+    return existsSync(abs) ? readFileSync(abs, "utf8") : null;
+  };
+  for (const f of scanCoreToolRegistrations({ rows: coreToolRegistrations ?? readCoreToolRegistrations(repoRoot), packs, readText })) {
     if (!passthroughPlaces.has(`${f.file}::${f.detail}`)) findings.push(f);
   }
   keepRecordedKindDetails(findings, baseline.entries);

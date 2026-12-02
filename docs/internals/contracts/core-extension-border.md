@@ -318,14 +318,20 @@ and `ctx.mcp.registerTool({ name })` in a `register(ctx)`). A test that runs the
 inventory, or one with no core row, fails the check. A tool name is a finding when it STARTS with
 two or more leading words of one pinned package's name, joined by `_` (`packNameTokens`, derived
 from the two locks; `@example-org/quill-ledger-agent` gives `quill_ledger` and
-`quill_ledger_agent`): the name is that run, or the run followed by `_`. One finding per tool name
-and file; the detail is the tool name. The passthrough route's admission sets (the `passthrough`
+`quill_ledger_agent`): the name is that run, or the run followed by `_`. An inventory row is only a
+candidate, because the builder reads raw text with comments: it is a finding only when the gate's
+own comment-free reading of the row's file (`exactStringLiterals`) holds the tool name as a whole
+string token. A name that stands only in a comment is not a finding; a name in a comment and in code
+is found once. A row whose file is not in the tree fails the check, because the inventory test keeps
+every row on a file of the tree. One finding per tool name and file; the detail is the tool name. The passthrough route's admission sets (the `passthrough`
 road) are left to `pack-named-passthrough`, and a place that rule already reports (the same file and
 tool name) is not counted again. Each recorded entry names the issue that removes it.
 
 Stated limits. A tool registered under a name held in a variable (the tools the host derives from
 published agents, read from the database) is not read, and neither is any other form the inventory
-builder does not read. A name that holds a package's words only later (`invoice_quill_ledger_send`)
+builder does not read: the inventory decides the registration sites, so a tool name in code in a
+file that has no inventory row is not read. A registration written as an unquoted table key is a
+row, but it is not a string token, so it is not read either. A name that holds a package's words only later (`invoice_quill_ledger_send`)
 and a name that starts with a single word (`quill_send`, including a connector's vendor word) are
 not read. So a generic-looking tool name used by one family only is not read. Shape values (one of
 the two that core accepts today has no package run) and the three `@cinatra-ai/campaigns:*` type ids

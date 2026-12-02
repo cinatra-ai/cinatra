@@ -2964,28 +2964,88 @@ describe("core/extension border — pack-slug-in-core-config-json", () => {
 
 // cinatra#5354, stage 1: `pack-named-core-tool`. A tool that core registers itself (the rows of the
 // authz inventory whose file is core's) under a name that STARTS with two or more leading words of one
-// pinned package's name is a finding, one per name and file. Made-up names only. A missing function
+// pinned package's name, and that the row's file holds as a string outside comments, is a finding,
+// one per name and file. Made-up names only. A missing function
 // or a throw shows as a line of the compared list, so on a tree without the rule a case fails by
 // assertion.
 describe("core/extension border — pack-named-core-tool", () => {
   const RULE = "pack-named-core-tool";
   type Row = { primitiveName: string; file: string; road: string; line: number };
   type Tools = {
-    scanCoreToolRegistrations?: (input: { rows: Row[]; packs: Set<string> }) => Finding[];
+    scanCoreToolRegistrations?: (input: { rows: Row[]; packs: Set<string>; readText: (file: string) => string | null }) => Finding[];
     readCoreToolRegistrations?: (repoRoot: string) => Row[];
   };
   const tools = gate as unknown as Tools;
   const PACKS = new Set(["@example-org/quill-ledger-agent", "@example-org/quill-notes-connector"]);
   const FILE = "packages/acme/src/mcp/schemas.ts";
   const row = (primitiveName: string, file = FILE, road = "mcp", line = 7): Row => ({ primitiveName, file, road, line });
-  const scan = (rows: Row[]): string[] => {
+  /** Each file's text: the given one, else a table whose quoted keys are the names its rows carry. */
+  const scan = (rows: Row[], texts: Record<string, string | null> = {}): string[] => {
     if (!tools.scanCoreToolRegistrations) return ["not a function"];
+    const readText = (file: string) =>
+      file in texts
+        ? texts[file]
+        : `export const TOOL_META = {\n${rows.filter((r) => r.file === file).map((r) => `  "${r.primitiveName}": {},`).join("\n")}\n};\n`;
     try {
-      return tools.scanCoreToolRegistrations({ rows, packs: PACKS }).map((f) => `${f.rule} ${f.file}::${f.detail}`);
+      return tools.scanCoreToolRegistrations({ rows, packs: PACKS, readText }).map((f) => `${f.rule} ${f.file}::${f.detail}`);
     } catch (e) {
       return [`threw: ${(e as Error).message}`];
     }
   };
+
+  it("a row is only a candidate: a name that stands in a comment only is not found; in a comment and in code it is found once", () => {
+    const text = [
+      '// server.registerTool("quill_ledger_comment_only", ...)',
+      '/* server.registerTool("quill_ledger_both", ...) */',
+      'server.registerTool("quill_ledger_both", {});',
+    ].join("\n");
+    expect(scan([row("quill_ledger_comment_only"), row("quill_ledger_both")], { [FILE]: text })).toEqual([`${RULE} ${FILE}::quill_ledger_both`]);
+  });
+
+  it("fails closed on a row whose file is not in the tree (a stale inventory)", () => {
+    const out = scan([row("quill_ledger_gone", "src/lib/gone.ts")], { "src/lib/gone.ts": null });
+    expect(out.map((l) => (l.startsWith("threw:") && l.includes("stale") ? "threw: stale" : l))).toEqual(["threw: stale"]);
+  });
+
+  it("the real inventory builder on a made-up tree: a registration in code is found, one in a comment only is not", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-core-tools-builder-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const lock = JSON.stringify({ packages: [...PACKS].map((packageName) => ({ packageName })) });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      put("packages/agents/src/synthetic-kind-table.ts", 'const RENDERER_KIND_TABLE = {\n  "list-picker": { renderer: "x" },\n};\n');
+      put("tsconfig.json", JSON.stringify({ compilerOptions: { module: "esnext", moduleResolution: "bundler" } }));
+      put("src/app/api/agents/passthrough/route.ts", 'const ALLOWED_TOOLS = new Set(["objects_get"]);\n');
+      put(
+        "src/lib/acme/mcp.ts",
+        [
+          "export function registerAcme(server: { registerTool: (n: string, o: object) => void }) {",
+          '  // server.registerTool("quill_ledger_comment_only", {});',
+          '  server.registerTool("quill_ledger_invoice_send", {});',
+          "}",
+        ].join("\n") + "\n",
+      );
+      mkdirSync(path.join(root, "src/lib/authz/__generated__"), { recursive: true });
+      const built = spawnSync(process.execPath, [path.join(REPO_ROOT, "scripts/build-authz-inventory.mjs"), "--root", root], { encoding: "utf8" });
+      expect(built.status, built.stderr).toBe(0);
+      const inventory = readFileSync(path.join(root, "src/lib/authz/__generated__/inventory.json"), "utf8");
+      expect(inventory).toContain("quill_ledger_comment_only");
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      const run = gate.scanRepository as unknown as (o: Record<string, unknown>) => { findings: Finding[] };
+      const found = run({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() })
+        .findings.filter((f) => f.rule === RULE)
+        .map((f) => `${f.file}:${f.line} ${f.detail}`);
+      expect(found).toEqual(["src/lib/acme/mcp.ts:3 quill_ledger_invoice_send"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   it("finds a tool core registers whose name starts with two words of one pinned package, once per name and file", () => {
     expect(
@@ -3049,6 +3109,7 @@ describe("core/extension border — pack-named-core-tool", () => {
       put("cinatra-dev-extensions.lock.json", lock);
       put("packages/agents/src/synthetic-kind-table.ts", 'const RENDERER_KIND_TABLE = {\n  "list-picker": { renderer: "x" },\n};\n');
       put("src/app/api/route.ts", 'const ALLOWED_TOOLS = new Set(["quill_ledger_invoice_send"]);\n');
+      put(FILE, 'export const TOOL_META = {\n  "quill_ledger_invoice_send": {},\n};\n');
       const baselinePath = path.join(root, "ledger.json");
       writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
       const rows = [row("quill_ledger_invoice_send", "src/app/api/route.ts"), row("quill_ledger_invoice_send")];
