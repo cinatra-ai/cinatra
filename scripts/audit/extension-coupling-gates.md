@@ -24,6 +24,122 @@ and guarded by the stateless `identity-coupling-gate.mjs`. So the strict
 statements in this document are precise under the lexeme reading and are
 EXPLICITLY bounded that way wherever an identity reading would over-claim.
 
+## The six properties of the border and the check that holds each
+
+The border between core and the extensions has six properties. Each one is
+stated here in one sentence, with the checks that hold it today, the recorded
+list each check keeps, and what is not held yet. The epic is cinatra#5056.
+The sizes were read on main at 9635efdd1.
+
+Which jobs are required. Branch protection on main requires the jobs `gates`
+and `gates-pnpm` of the jobs named below. Every other job named below is
+listed as an expected check in `.github/merge-readiness.json`, which the merge
+road reads. It is not in the branch protection list. The one exception is the
+job of `.github/workflows/extension-conformance-gate.yml`, which is in neither.
+
+A recorded list "may only shrink": the check compares the list with the base
+branch, and a new entry or a raised count fails.
+
+1. **Core contains no identifier an installed extension declares.**
+   - `scripts/ci/core-extension-border-gate.mjs`, job `gates-pnpm`, step
+     "Core/extension border — base guard". It reads core's code and JSON for
+     the short names of the pinned extensions (taken from the two lock files),
+     for the object type ids and the step kinds their manifests declare, and
+     for the tool names the passthrough admits. Its tests run in the job
+     "Canonical extension invariants". List:
+     `scripts/ci/core-extension-border-baseline.json`, 220 entries (157 short
+     names, 27 type ids, 12 in root JSON, 10 passthrough tool names, 7 step
+     kinds, 4 port members, 3 whole core domains). It may only shrink.
+   - `scripts/audit/core-extension-instance-coupling-ban.mjs` (core names no
+     full package name) and `scripts/audit/core-extension-import-ban.mjs`
+     (core imports no extension), job "Perpetual core invariants (loops,
+     ratchets, unit tiers)". Both lists are pinned empty.
+   - `scripts/audit/core-pack-pin-gate.mjs` (core's tests and fixtures name no
+     pinned extension), run as a unit test in the same job. List: 3067
+     findings in 663 files. It may only shrink.
+   - `scripts/audit/application-border-gate.mjs`, job `gates-pnpm`. List:
+     24 type entries and 8 module ceilings. It may only shrink.
+   - `scripts/audit/identity-coupling-gate.mjs`, job "Perpetual core
+     invariants (loops, ratchets, unit tiers)". It has no list.
+   - Not held yet (cinatra#4531, open): one rule that reads every identifier
+     from the manifests. A core call of an extension's tool by its name is
+     read only in the passthrough.
+2. **Only connectors talk to outside systems: core names no outside host and
+   depends on no vendor SDK.**
+   - `scripts/audit/core-outside-system-gate.mjs`, run as a unit test in the
+     job "Perpetual core invariants (loops, ratchets, unit tiers)"; it has no
+     workflow step of its own. Lists: `core-outside-system-gate.recorded.json`
+     holds 3 dependencies and 3 fixed hosts. It may only shrink.
+   - Not held yet: the 6 recorded entries stand until their issues land
+     (cinatra#5066, #5067, #5069, #5070 and #5117, all open). No sub-issue of
+     the epic is open for this property. The limits in
+     `core-outside-system-gate.md` are not read.
+3. **Every extension point works for an extension core does not know.**
+   - `src/lib/__tests__/made-up-extension-border-proof.test.ts`. It installs
+     made-up packages of four kinds through the install road and asserts that
+     each point reaches its consumer in core. It runs in the root unit suite,
+     job "Perpetual core invariants (loops, ratchets, unit tiers)". List: the
+     expected-failure list in the test, 1 entry. It may only shrink.
+   - Not held yet: cinatra#5057 (open) for the points and families not proven
+     yet, and cinatra#5327 (open) for a made-up extension of each kind on a
+     started application. The browser test for that exists and no job runs it.
+4. **Core's own tests and boot pass with only the required extensions
+   present.**
+   - `scripts/ci/required-only-root-suite.mjs`, run by the jobs
+     "Presence-degraded root unit suite, shard 1 of 2" and "shard 2 of 2"
+     (the job "Presence-degraded root unit suite" gathers both) and
+     "Presence-degraded agents unit suite" (the agents suite and the package
+     suites), and `scripts/ci/prune-extensions-to-required.mjs`, run by the
+     job "Presence-degraded build", which also builds. Lists:
+     `required-only-root-suite.list.json` 63 test files,
+     `required-only-agents-suite.list.json` 47 test files,
+     `required-only-packages-suite.list.json` 11 packages with no file listed.
+     Each may only shrink.
+   - Not held yet: cinatra#5058 (open): no step starts the application with
+     only the required extensions. cinatra#5310 (open): the other workspace
+     packages are not run there. cinatra#5323 (open): the real-tree tests of two
+     gates fail there. cinatra#5324 (open): three tests that read the generated
+     files of the full set fail there. These five files stand on the root list.
+5. **The rules for extensions run where every extension meets them: its own CI
+   and the install road.**
+   - `scripts/extensions/conformance-gate.mjs` with its rules in
+     `scripts/extensions/lib/conformance-rules.mjs`. Each extension
+     repository runs it through
+     `.github/workflows/extension-conformance-gate-reusable.yml`. Core runs it
+     over the pinned extensions through
+     `.github/workflows/extension-conformance-gate.yml`, which only reports
+     today (`CONFORMANCE_ENFORCE` is "0"). Its list
+     `scripts/extensions/conformance-gate.baseline.json` is empty.
+   - `scripts/ci/extension-suite-gate.mjs`, job "Perpetual extension suites
+     (discovery gate shard)". It fails when the number of pinned extensions
+     with no calling job, with a caller that does not enforce, or with a caller
+     pinned to an old commit differs from the recorded number. List:
+     `scripts/ci/extension-conformance-caller-baseline.json`, three numbers:
+     77, 17 and 41. Each may only go down.
+   - The install road, `src/lib/extension-kind-role-install-gate.ts`, called by
+     `src/lib/extension-install-pipeline.ts`. It refuses a package that breaks
+     one of the six kind role rules. It is a run-time refusal, not a CI job. It
+     does not run the agent role rule yet.
+   - Rules that still run only in core's CI, over the pinned extensions:
+     `scripts/audit/agent-extension-code-gate.mjs` (job "Perpetual core
+     invariants (loops, ratchets, unit tiers)"; list: 115 items, 9 line counts
+     and 9 digests; the items may only shrink) and, as unit tests in that job,
+     the artifact, setup page and dashboard gates (`extension-artifact-claim-gate`,
+     `extension-artifact-display-gate`, `extension-dashboard-contribution-gate`,
+     `extension-setup-surface-gate`, `extension-setup-page-files-gate`,
+     `extension-setup-page-exports-gate`; all lists empty) and
+     `agent-extension-ui-imports-gate.mjs` (list: 8 items).
+   - Not held yet: cinatra#3828 (open) for enforcement in every repository of
+     every kind and in core's own run. cinatra#5309 (open) for one generated
+     caller proven on a repository of each kind. cinatra#5331 (open) for the
+     rule that an agent imports no UI package.
+6. **Run-time refusals read what a tool declares, not a list of tool names kept
+   in core.**
+   - No CI check holds it. The refusal of an undeclared primitive call is
+     product code in `src/lib/extension-declared-consumes.ts`.
+   - Not held yet: the product issues cinatra#4513, #4514 and #4515 (all open)
+     change core so that it reads the declaration.
+
 ## The gates
 
 | Gate | Direction | Unit | Baseline |
