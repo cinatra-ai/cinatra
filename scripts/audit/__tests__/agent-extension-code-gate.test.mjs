@@ -2129,6 +2129,103 @@ test("the step-screen rule reads a binding's component and whether a pinned flow
   assert.ok(gate.LATER_CLASSES.has(STEP));
 });
 
+// Third stage (cinatra#5335): a renderer id named by `x-renderer` inside a schema
+// counts for `asks` only where the product mounts a field by it: a start-node
+// input that setup asks for (required, not hidden, not overridden).
+const A = (name) => `@example-org/a-agent:${name}`;
+const schemaFlow = ({ startInputs = [], startCinatra = {}, gateProperties = {} } = {}) => ({
+  component_type: "Flow",
+  start_node: { $component_ref: "start" },
+  nodes: [{ $component_ref: "start" }, { $component_ref: "gate" }, { $component_ref: "end" }],
+  control_flow_connections: [
+    { from_node: { $component_ref: "start" }, to_node: { $component_ref: "gate" } },
+    { from_node: { $component_ref: "gate" }, to_node: { $component_ref: "end" } },
+  ],
+  $referenced_components: {
+    start: { component_type: "StartNode", inputs: startInputs, metadata: { cinatra: startCinatra } },
+    gate: {
+      component_type: "InputMessageNode",
+      outputs: [{ title: "answer" }],
+      metadata: { cinatra: { renderer: A("gate-own"), inputMessageSchema: { type: "object", properties: gateProperties } } },
+    },
+    end: { component_type: "EndNode" },
+  },
+});
+
+test("the step-screen rule reads a renderer id on a required start input that is not x-hidden, whatever inputRenderers or the hidden list say", () => {
+  assert.equal(typeof gate.schemaRendererIds, "function", "the gate has no schemaRendererIds");
+  const read = (flow) => [...gate.schemaRendererIds(flow)].sort();
+  const flow = schemaFlow({
+    startInputs: [
+      { title: "shown", json_schema: { "x-renderer": A("start-shown") } },
+      { title: "optional", json_schema: { "x-renderer": A("start-optional") } },
+      { title: "listed", json_schema: { "x-renderer": A("start-hidden-by-metadata") } },
+      { title: "marked", json_schema: { "x-renderer": A("start-hidden-by-key"), "x-hidden": true } },
+      { title: "won", json_schema: { "x-renderer": A("start-overridden") } },
+    ],
+    startCinatra: { required: ["shown", "listed", "marked", "won"], hidden: ["listed"], inputRenderers: { won: A("metadata-wins") } },
+  });
+  assert.deepEqual(read(flow), [A("start-hidden-by-metadata"), A("start-overridden"), A("start-shown")]);
+});
+
+test("the step-screen rule does not read an optional start input: setup asks only for required inputs", () => {
+  const flow = schemaFlow({ startInputs: [{ title: "pick", json_schema: { type: "string", default: "", "x-renderer": A("optional") } }] });
+  assert.deepEqual([...gate.schemaRendererIds(flow)], []);
+});
+
+test("the step-screen rule does not read a property of a gate's schema: the gate's own renderer draws it, not the field registry", () => {
+  const flow = schemaFlow({ gateProperties: { pick: { type: "string", "x-renderer": A("gate-property") } } });
+  assert.deepEqual([...gate.schemaRendererIds(flow)], []);
+});
+
+test("live, made-up extension: a recorded binding no flow asks through fails once a required start input names it, overridden or listed hidden too; x-hidden, optional, in a gate property or in an unread file, it passes", () => {
+  const list = () => ({ ...recorded(), rendererComponents: { [READ]: { count: 1, items: [`fieldRenderers: ${REVIEW}`] } }, [STEP]: stepItem(READ, false) });
+  const withFiles = (files) => {
+    const p = stepPacks({ agentComponent: true });
+    for (const [rel, flow] of Object.entries(files)) {
+      p["read-agent"].files[rel] = JSON.stringify(rel === "cinatra/oas.json" ? { ...callFlow("read_text"), ...flow } : flow);
+    }
+    return p;
+  };
+  const input = { title: "pick", json_schema: { type: "string", "x-renderer": REVIEW } };
+  const required = schemaFlow({ startInputs: [input], startCinatra: { required: ["pick"] } });
+  withRoot({ packs: withFiles({ "cinatra/oas.json": required }), list: list() }, (root) => {
+    const asked = runGate(root);
+    assert.equal(asked.status, 1, asked.out);
+    assert.match(asked.out, /\[stepRendererComponents\] items the list does not hold[^\n]*\n  \+ @example-org\/read-agent: @example-org\/read-agent:review -> \.\/src\/review\.tsx \(asks: true\)\n/);
+  });
+  // A template stored with an empty input schema is built from the mounted flow, which
+  // applies neither inputRenderers nor the hidden list: the schema renderer is mounted.
+  const overridden = schemaFlow({ startInputs: [input], startCinatra: { required: ["pick"], inputRenderers: { pick: A("other") } } });
+  const listedHidden = schemaFlow({ startInputs: [input], startCinatra: { required: ["pick"], hidden: ["pick"] } });
+  for (const flow of [overridden, listedHidden]) {
+    withRoot({ packs: withFiles({ "cinatra/oas.json": flow }), list: list() }, (root) => {
+      const asked = runGate(root);
+      assert.equal(asked.status, 1, asked.out);
+      assert.match(asked.out, /\(asks: true\)\n/);
+    });
+  }
+  const keyHidden = schemaFlow({ startInputs: [{ ...input, json_schema: { ...input.json_schema, "x-hidden": true } }], startCinatra: { required: ["pick"] } });
+  withRoot({ packs: withFiles({ "cinatra/oas.json": keyHidden }), list: list() }, (root) => {
+    const res = runGate(root);
+    assert.equal(res.status, 0, res.out);
+  });
+  const optional = schemaFlow({ startInputs: [input] });
+  withRoot({ packs: withFiles({ "cinatra/oas.json": optional }), list: list() }, (root) => {
+    const res = runGate(root);
+    assert.equal(res.status, 0, res.out);
+  });
+  const inGate = schemaFlow({ gateProperties: { pick: { type: "string", "x-renderer": REVIEW } } });
+  withRoot({ packs: withFiles({ "cinatra/oas.json": inGate }), list: list() }, (root) => {
+    const res = runGate(root);
+    assert.equal(res.status, 0, res.out);
+  });
+  withRoot({ packs: withFiles({ "cinatra/oas.json": schemaFlow(), "cinatra/agent.json": required }), list: list() }, (root) => {
+    const res = runGate(root);
+    assert.equal(res.status, 0, res.out);
+  });
+});
+
 test("live, made-up extension: an artifact pack that binds a made-up agent's step to a screen component is refused with what to do instead; the same pack without the component passes", () => {
   withRoot({ packs: stepPacks({ artifactComponent: true }), list: recorded() }, (root) => {
     const res = runGate(root);

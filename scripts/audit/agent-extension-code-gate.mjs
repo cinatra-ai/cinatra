@@ -147,10 +147,21 @@
  * an item of `rendererComponents`.
  * Stated limits: a flow file outside `cinatra/*.json` at the pack root, or a flow
  * assembled at run time, is not read for `asks`; an item whose `asks` or entry
- * changes is a new item (the old one is stale). Next stage, not read here:
- * renderer ids named by `x-renderer` inside schemas; the same rule in the
- * extensions' own manifest check (`extension-kind-gate.mjs`) and on the install
- * road; bindings declared by extensions installed after the build.
+ * changes is a new item (the old one is stale).
+ * Third stage (cinatra#5335): `asks` is also true when `cinatra/oas.json` names the
+ * id by `x-renderer` on a start-node input that setup asks for: one that
+ * `metadata.cinatra.required` names and whose `json_schema` is not `x-hidden`,
+ * whatever `inputRenderers` or `hidden` say, as one supported road mounts it
+ * (see `schemaRendererIds`). Stated limit: an optional input is not read,
+ * though the grouped setup form shows optional inputs (execution.ts:4673-4681).
+ * This changes only `asks`; as a changed `asks` is a new item, a recorded
+ * `asks: false` binding that a flow starts to ask through this way fails.
+ * Next stage, not read here: a gate whose own renderer resolves each property
+ * through the registry (the grouped setup form); the first stage's metadata reading, which reads every
+ * `cinatra/*.json` (an old `cinatra/agent.json` beside `cinatra/oas.json` included)
+ * and every object in it; the same rule in the extensions' own manifest check
+ * (`extension-kind-gate.mjs`) and on the install road; bindings declared by
+ * extensions installed after the build.
  *
  * Usage: node scripts/audit/agent-extension-code-gate.mjs [--report | --write-baseline | --accept-digests "<reason>" | --seed]
  * Exit codes: 0 = clean, 1 = findings / stale or grown list, 2 = scanner error.
@@ -354,6 +365,44 @@ export function gateRendererIds(flow) {
   return ids;
 }
 export const stepRendererItem = ({ id, entry }, gateIds) => `${id} -> ${entry} (asks: ${gateIds.has(id)})`;
+
+/**
+ * Third stage (cinatra#5335): the renderer ids a flow names by `x-renderer` inside a
+ * schema, read only where the product mounts a field by that key. One place is read:
+ * the inputs of the flow's start node (`$referenced_components[start_node.$component_ref]`,
+ * as packages/agents/src/oas-compiler.ts:2414 takes it). Two roads build the run's
+ * input form from it: the compiler (oas-compiler.ts:2504-2512, `required` at :2541)
+ * and, for a template stored with an empty input schema, the fallback that reads the
+ * mounted `cinatra/oas.json` (packages/agents/src/input-schema-resolver.ts:131 and
+ * :207-213). Both copy `json_schema`'s `x-` keys and both take `metadata.cinatra.required`.
+ * The fallback applies neither `metadata.cinatra.inputRenderers` nor
+ * `metadata.cinatra.hidden` (it returns the hidden list beside the properties, and
+ * setup does not read it). Setup asks for each required input whose property is not
+ * `x-hidden` (packages/agents/src/execution.ts:4435 and :4507-4509) and mounts it by
+ * its `x-renderer` through the field registry (execution.ts:4538-4541, resolved in
+ * packages/agents/src/agent-hitl-screen-card.tsx:786).
+ * So an input counts when `metadata.cinatra.required` names it and its `json_schema`
+ * is not `x-hidden`, whatever `inputRenderers` or `hidden` say. Not read: an optional
+ * input, and the properties of a gate's schema (a gate is drawn by its own renderer;
+ * the schema fallback draws the properties through the registry-bypassing floor,
+ * schema-field-renderer.tsx:1657).
+ */
+export function schemaRendererIds(flow) {
+  const ids = new Set();
+  if (!isPlainObject(flow) || !isPlainObject(flow.$referenced_components)) return ids;
+  const startId = isPlainObject(flow.start_node) ? flow.start_node.$component_ref : undefined;
+  const start = typeof startId === "string" ? flow.$referenced_components[startId] : undefined;
+  if (!isPlainObject(start) || !Array.isArray(start.inputs)) return ids;
+  const cin = isPlainObject(start.metadata) && isPlainObject(start.metadata.cinatra) ? start.metadata.cinatra : {};
+  const required = Array.isArray(cin.required) ? cin.required : [];
+  for (const input of start.inputs) {
+    if (!isPlainObject(input) || typeof input.title !== "string" || !isPlainObject(input.json_schema)) continue;
+    const xr = input.json_schema["x-renderer"];
+    if (typeof xr !== "string" || input.json_schema["x-hidden"] || !required.includes(input.title)) continue;
+    ids.add(xr);
+  }
+  return ids;
+}
 
 /**
  * THE SCREEN-FILE RULE (cinatra#4532). An agent, a skill or a workflow pack
@@ -834,6 +883,8 @@ export function scan(root) {
     for (const e of entries.filter((x) => FLOW_RE.test(x.rel)).sort((a, b) => (a.rel < b.rel ? -1 : 1))) {
       const flow = readPinnedJson(dir, sha, e, `${rel}/${e.rel}`);
       for (const id of gateRendererIds(flow)) gateIds.add(id);
+      // The product reads only `cinatra/oas.json`; an old file beside it is never read (agent-definition-order.ts).
+      if (e.rel === "cinatra/oas.json") for (const id of schemaRendererIds(flow)) gateIds.add(id);
       const { steps, unreadable } = flowSteps(flow);
       if (steps.length) findings.extensionToolSteps[`${name} :: ${e.rel}`] = { count: steps.length, items: steps };
       if (unreadable.length) findings.unreadableSteps[`${name} :: ${e.rel}`] = { count: unreadable.length, items: unreadable };
