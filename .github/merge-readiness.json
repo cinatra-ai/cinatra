@@ -458,6 +458,16 @@
       "timeoutMinutes": 5
     },
     {
+      "context": "Presence-degraded agents integration suite (required-only universe)",
+      "app": "github-actions",
+      "workflow": ".github/workflows/build-image.yml",
+      "paths": [
+        "**"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 30
+    },
+    {
       "context": "Presence-degraded agents unit suite (required-only universe)",
       "app": "github-actions",
       "workflow": ".github/workflows/build-image.yml",
