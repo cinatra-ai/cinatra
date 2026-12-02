@@ -44,10 +44,18 @@
 // no list is stored, see checkStepKindGrowth): the keys of the kind table, the
 // elements of KNOWN_FIELD_RENDERER_KINDS in scripts/extensions/agent-binding-kinds.mjs,
 // and the string literals passed to `.endsWith(` in SUFFIX_CASE_MODULES are read
-// at the head and at the base; an item the base does not hold is refused. Limits
-// ("Next stage"): an `.endsWith(` argument that is not a string literal, and any
-// other form of renderer-id special case (`===`, `includes`, a switch), are not
-// read; nor is a host renderer registered outside the kind table.
+// at the head and at the base; an item the base does not hold is refused.
+// cinatra#5335 adds the renderer-id comparisons in those modules (`===`, `!==`,
+// a switch, `includes`, `startsWith`, `endsWith`, on `xRenderer`, `<x>.xRenderer`
+// or `<x>["x-renderer"]`): one with a string literal is an item keyed by that
+// literal; one without is only counted per module and form, so a count that
+// grows is refused. Stated limits: a change inside an existing comparison
+// without a literal (another variable, another argument), and a swap of one
+// such comparison for another of the same form in the same module, are not
+// seen (a key made of source text would refuse a harmless rename). Not read
+// ("Next stage"): an `.endsWith(` argument that is not a string literal on
+// another receiver; a method called with brackets (`x["startsWith"](...)`); a
+// special case in another module; a host renderer registered outside the kind table.
 //
 // It names no extension package in code and reads no extension tree: the type
 // checker's compiler host refuses every file under `extensions/` and every
@@ -1135,6 +1143,131 @@ export function suffixCases(sf) {
   return out;
 }
 
+// cinatra#5335 (third stage): the renderer-id special cases written in the other
+// forms. An item never holds the source text of an expression: a text key refuses
+// a harmless rename. A comparison with a string literal is keyed by that literal;
+// every other comparison is only counted.
+
+/** The name under which both modules of SUFFIX_CASE_MODULES hold a step's renderer id. */
+export const RENDERER_ID_NAME = "xRenderer";
+/** The schema key that carries a renderer id (`schema["x-renderer"]`). */
+export const RENDERER_ID_KEY = "x-renderer";
+
+/** An operand without the wrappers that leave its value alone: parentheses, `as`, `satisfies`, `<T>x` and `x!`. */
+function unwrapOperand(e) {
+  let x = e;
+  while (x && (ts.isNonNullExpression(x) || unwrapExpression(x) !== x)) {
+    x = ts.isNonNullExpression(x) ? x.expression : unwrapExpression(x);
+  }
+  return x;
+}
+
+/** The text of a string literal (or a template without substitutions), unwrapped; null for anything else. */
+function literalOf(node) {
+  return node ? stringLiteralText(unwrapOperand(node)) : null;
+}
+
+/** `xRenderer`, `<x>.xRenderer` or `<x>["x-renderer"]` (wrappers removed): the step's renderer id. */
+function isRendererIdRef(node) {
+  const e = unwrapOperand(node);
+  if (!e) return false;
+  if (ts.isIdentifier(e)) return e.text === RENDERER_ID_NAME;
+  if (ts.isPropertyAccessExpression(e)) return e.name.text === RENDERER_ID_NAME;
+  if (ts.isElementAccessExpression(e)) return stringLiteralText(e.argumentExpression) === RENDERER_ID_KEY;
+  return false;
+}
+
+/** Whether a value reaches its condition negated: an odd number of `!` around it (through wrappers). */
+function isNegated(node) {
+  let negated = false;
+  let x = node;
+  for (let p = x.parent; p; x = p, p = p.parent) {
+    if (ts.isPrefixUnaryExpression(p) && p.operator === ts.SyntaxKind.ExclamationToken) negated = !negated;
+    else if (!(ts.isNonNullExpression(p) || (unwrapExpression(p) !== p && p.expression === x))) break;
+  }
+  return negated;
+}
+
+const EQUALITY_OPERATORS = new Set([
+  ts.SyntaxKind.EqualsEqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsEqualsToken,
+  ts.SyntaxKind.EqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsToken,
+]);
+const NEGATED_OPERATORS = new Set([ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken]);
+
+/**
+ * The renderer-id special cases of a module. A comparison is read when at least one
+ * operand is the renderer id (`isRendererIdRef`). Its form is one of:
+ *   `==` / `!=`   an equality test (`===`, `==` / `!==`, `!=`; a wrapping `!` turns it);
+ *   `switch`      a `case` of a `switch` on the id;
+ *   `in`          the id in a list: `[a, b].includes(id)` (each element) or `<list>.includes(id)`;
+ *   `includes`, `startsWith`, `endsWith`   a call on the id (`id.<method>(x, ...)`);
+ * a call under an odd number of `!` has the form `!<method>` (or `!in`).
+ * An `endsWith` whose first argument is a plain string literal is left to `suffixCases`.
+ * Each yields `{ form, literal }`: `literal` is the other operand when it is a string
+ * literal (the first argument of a call, the case label, the list element), else null.
+ */
+export function rendererIdCases(sf) {
+  const out = [];
+  const visit = (node) => {
+    if (ts.isBinaryExpression(node) && EQUALITY_OPERATORS.has(node.operatorToken.kind)) {
+      const l = isRendererIdRef(node.left);
+      const r = isRendererIdRef(node.right);
+      if (l || r) {
+        const negated = NEGATED_OPERATORS.has(node.operatorToken.kind) !== isNegated(node);
+        const other = l && r ? null : literalOf(l ? node.right : node.left);
+        out.push({ form: negated ? "!=" : "==", literal: other });
+      }
+    } else if (ts.isSwitchStatement(node) && isRendererIdRef(node.expression)) {
+      for (const clause of node.caseBlock.clauses) {
+        if (ts.isCaseClause(clause)) out.push({ form: "switch", literal: literalOf(clause.expression) });
+      }
+    } else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const method = node.expression.name.text;
+      const receiver = unwrapOperand(node.expression.expression);
+      const arg = node.arguments[0];
+      const not = isNegated(node) ? "!" : "";
+      if ((method === "includes" || method === "startsWith" || method === "endsWith") && isRendererIdRef(receiver)) {
+        // A plain literal `endsWith` is already a suffix-case item (stage two); it is not read twice.
+        if (method === "endsWith" && stringLiteralText(arg) !== null) {
+          ts.forEachChild(node, visit);
+          return;
+        }
+        out.push({ form: `${not}${method}`, literal: isRendererIdRef(arg) ? null : literalOf(arg) });
+      } else if (method === "includes" && arg && isRendererIdRef(arg)) {
+        if (ts.isArrayLiteralExpression(receiver)) {
+          for (const el of receiver.elements) out.push({ form: `${not}in`, literal: literalOf(el) });
+        } else {
+          out.push({ form: `${not}in`, literal: null });
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/**
+ * The item keys of `rendererIdCases`, with no source text of any expression:
+ *   `id-case :: <form> <literal as JSON>`, and ` #2`, ` #3` for a repeat in the module;
+ *   `id-count :: <form> #1` ... `#<n>` for the n comparisons of that form without a literal.
+ * Read head against base, a new site is a new item and a count that grows adds `#<n+1>`;
+ * a count that stays or falls adds nothing, so no list is stored.
+ */
+export function rendererIdItems(sf) {
+  const seen = new Map();
+  const items = [];
+  for (const { form, literal } of rendererIdCases(sf)) {
+    const key = literal === null ? `id-count :: ${form}` : `id-case :: ${form} ${JSON.stringify(literal)}`;
+    const n = (seen.get(key) ?? 0) + 1;
+    seen.set(key, n);
+    items.push(literal === null ? `${key} #${n}` : n === 1 ? key : `${key} #${n}`);
+  }
+  return items;
+}
+
 /**
  * The item keys of the three readings, given `textOf(rel)` (the module's text, or
  * null when it is absent). The kind table and the validator must be present at
@@ -1156,7 +1289,9 @@ export function stepKindItems(textOf, { requirePresent = false } = {}) {
   for (const rel of SUFFIX_CASE_MODULES) {
     const text = textOf(rel);
     if (text === null) continue; // the special cases are gone at this side
-    for (const x of suffixCases(parseModuleText(rel, text))) items.add(`suffix-case :: ${rel} :: ${x}`);
+    const sf = parseModuleText(rel, text);
+    for (const x of suffixCases(sf)) items.add(`suffix-case :: ${rel} :: ${x}`);
+    for (const x of rendererIdItems(sf)) items.add(x.replace(" :: ", ` :: ${rel} :: `));
   }
   return items;
 }

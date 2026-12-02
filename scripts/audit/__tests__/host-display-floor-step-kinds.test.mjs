@@ -6,6 +6,11 @@
 // same items at the head and at the base commit. The fixture is a temporary git
 // repository holding copies of the product's own three kinds of module, so the
 // base is read with `git show <base>:<file>` exactly as in CI.
+//
+// Third stage (cinatra#5335): the renderer-id special cases in the other forms.
+// A comparison with a string literal is keyed by the literal; any other
+// comparison on the renderer id is only counted, so a count that grows is
+// refused and a rename inside an existing comparison is not.
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -21,7 +26,7 @@ const FILES = [
   "packages/agents/src/hitl-gate-submit.ts",
   "packages/agents/src/orchestrator-mid-run-hitl.ts",
 ];
-const [TABLE, VALIDATOR, SUBMIT] = FILES;
+const [TABLE, VALIDATOR, SUBMIT, MID_RUN] = FILES;
 
 let repo;
 let base;
@@ -106,6 +111,69 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
     reset();
     rmSync(join(repo, TABLE));
     expect(() => gate.checkStepKindGrowth(repo, base)).toThrow(gate.ScannerError);
+  });
+
+  it("refuses a new renderer-id equality with a string literal", () => {
+    reset();
+    edit(SUBMIT, "    xRenderer === GROUPED_SETUP_FORM_RENDERER_ID ||", `    xRenderer === ":${MADE_UP_KIND}" ||\n    xRenderer === GROUPED_SETUP_FORM_RENDERER_ID ||`);
+    expect(gate.checkStepKindGrowth(repo, base)).toEqual([`id-case :: ${SUBMIT} :: == ":${MADE_UP_KIND}"`]);
+  });
+
+  it("refuses a new renderer-id case in a switch and in a literal list", () => {
+    reset();
+    const text = original(SUBMIT);
+    write(
+      SUBMIT,
+      `${text}\nexport const a = (xRenderer: string) => { switch (xRenderer) { case ":${MADE_UP_KIND}": return 1; } return 0; };\n` +
+        `export const b = (s: { xRenderer: string }) => [":${MADE_UP_KIND}-list"].includes(s.xRenderer);\n`,
+    );
+    expect(gate.checkStepKindGrowth(repo, base)).toEqual([
+      `id-case :: ${SUBMIT} :: in ":${MADE_UP_KIND}-list"`,
+      `id-case :: ${SUBMIT} :: switch ":${MADE_UP_KIND}"`,
+    ]);
+  });
+
+  it("refuses a new renderer-id comparison without a literal: the count grows", () => {
+    reset();
+    const text = original(SUBMIT);
+    write(
+      SUBMIT,
+      `${text}\nexport const c = (xRenderer: string, gate: { xRenderer: string }) => xRenderer === gate.xRenderer;\n` +
+        `export const d = (xRenderer: string, gate: { xRenderer: string }) => xRenderer.startsWith(gate.xRenderer);\n`,
+    );
+    expect(gate.checkStepKindGrowth(repo, base)).toEqual([
+      `id-count :: ${SUBMIT} :: == #2`,
+      `id-count :: ${SUBMIT} :: startsWith #2`,
+    ]);
+  });
+
+  it("a renamed variable inside an existing renderer-id comparison passes", () => {
+    reset();
+    edit(MID_RUN, ".some((e) => e.midRunHitl === true && e.id === xRenderer);", ".some((entry) => entry.midRunHitl === true && entry.id === xRenderer);");
+    expect(gate.checkStepKindGrowth(repo, base)).toEqual([]);
+  });
+
+  it("does not see a second argument added to an existing renderer-id call (a stated limit)", () => {
+    reset();
+    edit(SUBMIT, "xRenderer.startsWith(`${GROUPED_SETUP_FORM_RENDERER_ID}:`)", "xRenderer.startsWith(`${GROUPED_SETUP_FORM_RENDERER_ID}:`, 1)");
+    expect(gate.checkStepKindGrowth(repo, base)).toEqual([]);
+  });
+
+  it("a removed renderer-id comparison passes: the count may fall", () => {
+    reset();
+    edit(MID_RUN, ".some((e) => e.midRunHitl === true && e.id === xRenderer);", ".some((e) => e.midRunHitl === true);");
+    expect(gate.checkStepKindGrowth(repo, base)).toEqual([]);
+  });
+
+  it("reads the three renderer-id comparisons of the product as counts, the same at head and base", () => {
+    reset();
+    const items = [...gate.stepKindItems((rel) => original(rel))].filter((x) => x.startsWith("id-"));
+    expect(items).toEqual([
+      `id-count :: ${SUBMIT} :: == #1`,
+      `id-count :: ${SUBMIT} :: startsWith #1`,
+      `id-count :: ${MID_RUN} :: == #1`,
+    ]);
+    expect(gate.checkStepKindGrowth(repo, base)).toEqual([]);
   });
 
   it("fails closed on a base that holds none of the modules: every head item is new", () => {
