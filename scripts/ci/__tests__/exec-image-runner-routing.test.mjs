@@ -143,7 +143,7 @@ const WORKFLOW_DIR = join(REPO_ROOT, ".github", "workflows");
  */
 const HOST_MUTATION_SITES = {
   ".github/workflows/build-image.yml": 6,
-  ".github/workflows/e2e-app-suites.yml": 2,
+  ".github/workflows/e2e-app-suites.yml": 3,
   ".github/workflows/design-visual-verify.yml": 1,
   ".github/workflows/wp-drupal-uat.yml": 4,
   ".github/workflows/dashboard-live-verify.yml": 1,

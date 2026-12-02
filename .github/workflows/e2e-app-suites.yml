@@ -8,6 +8,8 @@ name: App e2e suites (render-smoke, notifications, agents invariants)
 #                         session and asserts a no-500 / no-error-boundary floor.
 #   - notifications     : the notifications-flyout + workflow-approval UATs,
 #                         which seed their rows directly via pg.
+#   - extensions-upload : one made-up package of each kind uploaded through the
+#                         Upload Extension screen and read where it shows.
 #   - agents invariants : the STATIC `tunnel-wiring` OAS invariant from the
 #                         agents-run suite (every /api/llm-bridge ApiNode
 #                         declares data.cinatra_llm). No server / DB / browser.
@@ -587,6 +589,367 @@ jobs:
             exit 1
           fi
           echo "notifications e2e passed"
+
+  # -------------------------------------------------------------------------
+  # extensions-upload-e2e — the Upload Extension browser walk
+  # (tests/e2e/extensions-upload, cinatra#5327, part of cinatra#5057): one
+  # made-up package of each kind is uploaded on the started application through
+  # the road a user takes, and each kind's contribution is read where the
+  # product shows it. The suite provisions its own platform admin and
+  # organization via pg, so the standard Postgres + Redis service containers are
+  # all the infra it needs. Same prod-build shape.
+  # -------------------------------------------------------------------------
+  extensions-upload-e2e:
+    name: Extensions upload browser e2e
+    needs: detect
+    # Runs on the detect gate's runtime selection: every non-draft pull request
+    # that changes runtime, shared or unclassified input, and every push,
+    # merge_group and manual run. A docs-only or draft pull request skips it.
+    if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
+    # The measured worst setup phase on a loaded pool (20 minutes), the
+    # production build's own 20-minute cap, 5 minutes for the server to answer,
+    # the 20-minute shell timeout around the suite (its own globalTimeout is 18
+    # minutes, tests/e2e/config/extensions-upload.config.ts) and a 5-minute margin.
+    timeout-minutes: 70
+    services:
+      postgres:
+        image: postgres:18
+        credentials:
+          username: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME || '' }}
+          password: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_TOKEN || '' }}
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+        ports:
+          # Container port only: the runner publishes it on a RANDOM free
+          # host port, read back from `job.services.postgres.ports` in this
+          # job's first step, so two jobs holding a postgres on ONE
+          # self-hosted machine never race for 5432 (cinatra#3267).
+          - "5432"
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:8
+        ports:
+          # Container port only: the runner publishes it on a RANDOM free
+          # host port, read back from `job.services.redis.ports` in this
+          # job's first step, so two jobs holding a redis on ONE
+          # self-hosted machine never race for 6379 (cinatra#3267).
+          - "6379"
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      # SUPABASE_DB_URL and REDIS_URL are deliberately NOT here: they name
+      # the RANDOM host ports the runner mapped for this job's service
+      # containers, which a job-level `env:` cannot read. The first step
+      # below exports both to $GITHUB_ENV (cinatra#3267).
+      SUPABASE_SCHEMA: cinatra
+      BETTER_AUTH_SECRET: extensions-upload-e2e-secret-do-not-use-in-prod-xxxxxxxxx
+      # E2E_PORT, E2E_BASE_URL and every base URL that follows them
+      # (BETTER_AUTH_URL, NEXT_PUBLIC_BETTER_AUTH_URL, NEXT_PUBLIC_APP_URL,
+      # NEXT_PUBLIC_SITE_URL) are NOT pinned here: they are DERIVED PER RUNNER
+      # in this job's first step and exported through $GITHUB_ENV, the
+      # design-visual-verify pattern (cinatra#3416). A job-level `env:` entry
+      # would win over that export. The jobs above bind the literal port 3000,
+      # and a self-hosted box with several runners can run them beside this
+      # one: one literal port would let this job's readiness probe reach
+      # another job's server and another database.
+      OPENAI_API_KEY: sk-test-placeholder
+      CINATRA_RUNTIME_MODE: development
+      A2A_DEV_BYPASS: "true"
+      CINATRA_E2E_SETUP_BYPASS: "true"
+      # The upload road WRITES: it stages the supplied archive and materializes
+      # it into the extension store under this root. The default root (/data)
+      # does not exist on a runner. The suite's own config names the same
+      # directory for the dev server it starts when no server is reused.
+      # Under this runner's own workspace, so a job beside this one on the same
+      # box writes another directory.
+      CINATRA_EXTENSION_DATA_ROOT: ${{ github.workspace }}/.e2e-extension-data/extensions
+      # Sealing key for the at-rest codec the install road's writers use.
+      # Throwaway, and secret from nobody: this database dies with the runner.
+      CINATRA_ENCRYPTION_KEY: 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
+    steps:
+      # The derivation of design-visual-verify.yml ("Derive this runner's
+      # design port", cinatra#3416), unchanged: a runner runs ONE job at a
+      # time, so a port derived from the runner's own name cannot be held by a
+      # job running beside this one, and every job that derives its port this
+      # way addresses a different port per runner. The range (3101 to 3999)
+      # never reaches the literal 3000 of the jobs above. Written to
+      # $GITHUB_ENV before the build, because NEXT_PUBLIC_* are baked into the
+      # client bundle there.
+      - name: Derive this runner's application port
+        run: |
+          set -euo pipefail
+          digits="$(printf '%s' "${RUNNER_NAME:-}" | tr -dc '0-9' | tail -c 6)"
+          if [ -z "${digits}" ]; then
+            # cksum prints "<sum> <bytes>" plus a newline; take the sum, then
+            # its last six digits — the same truncation the direct path uses.
+            sum="$(printf '%s' "${RUNNER_NAME:-unnamed}" | cksum | cut -d' ' -f1)"
+            digits="$(printf '%s' "${sum}" | tail -c 6)"
+          fi
+          port="$(( 3101 + (10#${digits} % 899) ))"
+          {
+            echo "E2E_PORT=${port}"
+            echo "E2E_BASE_URL=http://localhost:${port}"
+            echo "BETTER_AUTH_URL=http://localhost:${port}"
+            echo "NEXT_PUBLIC_BETTER_AUTH_URL=http://localhost:${port}"
+            echo "NEXT_PUBLIC_APP_URL=http://localhost:${port}"
+            echo "NEXT_PUBLIC_SITE_URL=http://localhost:${port}"
+            # The server log, in this runner's own temporary directory, never
+            # a path the whole box shares (as /tmp/dev.log is for the jobs above).
+            echo "UPLOAD_SERVER_LOG=${RUNNER_TEMP}/extensions-upload-server.log"
+          } >> "$GITHUB_ENV"
+          echo "application port for runner ${RUNNER_NAME:-unnamed}: ${port}"
+
+      # `job.services.*` is unreadable from a job-level `env:` block, so this
+      # job's SUPABASE_DB_URL and REDIS_URL — which name the RANDOM host
+      # ports the runner mapped — are exported here, before any step reads
+      # one (cinatra#3267).
+      - name: Export the mapped service ports
+        run: |
+          {
+            echo "SUPABASE_DB_URL=postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres"
+            echo "REDIS_URL=redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Clone companion extension repos
+        uses: ./.github/actions/clone-extensions
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: playwright-${{ runner.os }}-
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Cache Next.js build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .next/cache
+          key: nextjs-prod-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'next.config.ts') }}-${{ github.sha }}
+          restore-keys: |
+            nextjs-prod-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'next.config.ts') }}-
+            nextjs-prod-${{ runner.os }}-
+
+      - name: Provision Better Auth tables (public schema)
+        run: node scripts/apply-public-schema.mjs
+
+      - name: Add CI build swap (default-runner only)
+        # Same 12G step + rationale as the render-smoke job above (entry-66).
+        # GitHub-hosted runners ONLY (a self-hosted runner brings its own memory
+        # and cleanup, and this step's tools are not on its path).
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          set -uxo pipefail
+          # Disk-aware: pick the roomier of / and the /mnt temp disk, cap the
+          # size to what fits behind a 12G disk margin, and ALWAYS remove a
+          # partial file on failure — a swapfile that fills the disk kills the
+          # build on ENOSPC, strictly worse than no swap.
+          # Genuinely best-effort from here: +e (Actions invokes bash -e) so no
+          # discovery/diagnostic hiccup can fail the build; explicit exit 0 at
+          # the end. The && chain still gates the success path; every var the
+          # arithmetic reads is defaulted so set -u cannot abort either.
+          set +e
+          target=/
+          free_kb=$(df -Pk / 2>/dev/null | awk 'NR==2{print $4}'); free_kb=${free_kb:-0}
+          if [ -d /mnt ]; then
+            mnt_kb=$(df -Pk /mnt 2>/dev/null | awk 'NR==2{print $4}'); mnt_kb=${mnt_kb:-0}
+            if [ "$mnt_kb" -gt "$free_kb" ]; then target=/mnt; free_kb=$mnt_kb; fi
+          fi
+          SWAPFILE="${target%/}/swapfile-ci-build"
+          size_kb=$(( free_kb - 12*1024*1024 )); want_kb=$(( 20*1024*1024 ))
+          if [ "$size_kb" -gt "$want_kb" ]; then size_kb=$want_kb; fi
+          if [ "$size_kb" -lt $(( 2*1024*1024 )) ]; then
+            echo "::notice::CI build swap skipped — under 2G swap headroom on $target (free: $(( free_kb / 1024 / 1024 ))G)"
+          elif { sudo fallocate -l "${size_kb}K" "$SWAPFILE" || { sudo rm -f "$SWAPFILE"; sudo dd if=/dev/zero of="$SWAPFILE" bs=1M count=$(( size_kb / 1024 )); }; } \
+            && sudo chmod 600 "$SWAPFILE" \
+            && sudo mkswap "$SWAPFILE" \
+            && sudo swapon "$SWAPFILE"; then
+            swapon --show || true; free -h || true; df -h "$target" || true
+          else
+            echo "::warning::CI build swap setup failed — removing any partial swapfile and proceeding without extra swap (today's behavior)"
+            sudo rm -f "$SWAPFILE" || true
+          fi
+          exit 0
+
+      - name: Build app (production)
+        timeout-minutes: 20
+        env:
+          NODE_OPTIONS: --max-old-space-size=3072
+          # One page-data worker: same cap and reason as the RBAC e2e build
+          # step in build-image.yml (a 3-worker build next to the service
+          # containers hung the runner until the job cap).
+          CINATRA_BUILD_CPUS: "1"
+        run: bash scripts/ci/hosted-build-memory-cap.sh run pnpm build
+
+      - name: Free the application port on the runner
+        # The "Free the design port on the runner" step of
+        # design-visual-verify.yml (cinatra#3383, cinatra#3416), unchanged but
+        # for the port's name: a server an earlier job of THIS runner left
+        # behind is stopped; a holder this job cannot claim (not a `node ...
+        # server.js`, or outside this runner's work root) fails the step loudly
+        # and nothing is killed.
+        run: |
+          set -uo pipefail
+          if command -v lsof >/dev/null 2>&1; then
+            holders="$(lsof -ti "tcp:${E2E_PORT}" -sTCP:LISTEN || true)"
+          elif command -v fuser >/dev/null 2>&1; then
+            holders="$(fuser "${E2E_PORT}/tcp" 2>/dev/null | tr -s ' ' '\n' || true)"
+          else
+            echo "::warning::neither lsof nor fuser on this runner — port ${E2E_PORT} not checked"
+            exit 0
+          fi
+          holders="$(printf '%s\n' "${holders}" | tr -d ' ' | grep -E '^[0-9]+$' || true)"
+          if [ -z "${holders}" ]; then
+            echo "port ${E2E_PORT} is free"
+            exit 0
+          fi
+          work_root="${RUNNER_WORKSPACE:-}"
+          work_root="${work_root%/*}"
+          mine=""
+          foreign=""
+          for pid in ${holders}; do
+            # NUL and newline both to spaces: the annotation below is ONE line.
+            cmd="$(tr '\0\n' '  ' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
+            cwd="$(readlink -f "/proc/${pid}/cwd" 2>/dev/null || true)"
+            case "${cmd}" in
+              *node*server.js*) ;;
+              *)
+                foreign="${foreign} ${pid} [${cmd:-command unreadable}]"
+                continue
+                ;;
+            esac
+            if [ -n "${work_root}" ] && [ -n "${cwd}" ]; then
+              case "${cwd}" in
+                "${work_root}"/*) ;;
+                *)
+                  foreign="${foreign} ${pid} [cwd ${cwd}]"
+                  continue
+                  ;;
+              esac
+            fi
+            mine="${mine} ${pid}"
+          done
+          if [ -n "${foreign}" ]; then
+            echo "::error::port ${E2E_PORT} is held by a process this job does not own:${foreign} — refusing to kill it. This runner's derived port collides with another workload on this machine; give the box a runner name that derives a free port, or free the port by hand."
+            exit 1
+          fi
+          echo "stale server(s) of this runner on port ${E2E_PORT}:${mine}"
+          for pid in ${mine}; do kill "${pid}" || true; done
+          sleep 2
+          for pid in ${mine}; do kill -9 "${pid}" || true; done
+
+      - name: Start production server on the derived port
+        # The pid is written to $GITHUB_ENV so the always() step at the end of
+        # this job stops EXACTLY this process (cinatra#3383).
+        run: |
+          mkdir -p "$CINATRA_EXTENSION_DATA_ROOT"
+          cp -r .next/static .next/standalone/.next/static
+          [ -d public ] && cp -r public .next/standalone/public || true
+          cd .next/standalone
+          PORT="$E2E_PORT" HOSTNAME=0.0.0.0 node server.js > "$UPLOAD_SERVER_LOG" 2>&1 &
+          server_pid=$!
+          echo "prod server launched as PID ${server_pid} on port ${E2E_PORT}"
+          printf 'UPLOAD_SERVER_PID=%s\n' "$server_pid" >> "$GITHUB_ENV"
+
+      - name: Wait for server ready (prod boot + DB schema provisioning)
+        run: |
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:${E2E_PORT}/api/auth/get-session" --max-time 5 2>/dev/null || echo 000)
+            if [ "$code" = "200" ]; then echo "server ready after ${i} × 5s"; exit 0; fi
+            sleep 5
+          done
+          echo "::error::server did not become ready in 5 min"
+          tail -200 "$UPLOAD_SERVER_LOG"
+          exit 1
+
+      - name: Run extensions-upload Playwright e2e
+        # One made-up package of each kind (connector, agent, artifact, skill,
+        # in the border proof's made-up scope) is uploaded through the Upload
+        # Extension screen and then read where the product shows that kind.
+        # The config reads E2E_BASE_URL and E2E_PORT, exported by the first
+        # step, and reuses the server started above (E2E_REUSE_SERVER=1).
+        id: e2e
+        env:
+          E2E_REUSE_SERVER: "1"
+        run: |
+          set +e
+          timeout --kill-after=60 1200 pnpm test:e2e:extensions-upload
+          code=$?
+          echo "code=${code}" >> "$GITHUB_OUTPUT"
+          echo "playwright exited with ${code}"
+          exit 0
+
+      - name: Upload Playwright report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: extensions-upload-playwright-report
+          path: |
+            playwright-report
+            test-results
+          retention-days: 7
+
+      - name: Upload server log
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: extensions-upload-server-log
+          path: ${{ runner.temp }}/extensions-upload-server.log
+          retention-days: 7
+
+      - name: Assert extensions-upload e2e passed
+        run: |
+          code="${{ steps.e2e.outputs.code }}"
+          if [ "$code" != "0" ]; then
+            echo "::error::extensions-upload e2e failed or timed out (exit ${code})"
+            exit 1
+          fi
+          echo "extensions-upload e2e passed"
+
+      - name: Stop the production server
+        # The job stops the server it started, on every outcome, by the
+        # recorded pid only (cinatra#3383, as design-visual-verify.yml): a
+        # pattern kill on a shared machine could hit another job's node process.
+        if: always()
+        run: |
+          set -uo pipefail
+          if [ -n "${UPLOAD_SERVER_PID:-}" ]; then
+            kill "$UPLOAD_SERVER_PID" 2>/dev/null || true
+            for _ in $(seq 1 10); do
+              kill -0 "$UPLOAD_SERVER_PID" 2>/dev/null || break
+              sleep 1
+            done
+            kill -9 "$UPLOAD_SERVER_PID" 2>/dev/null || true
+            echo "stopped production server PID ${UPLOAD_SERVER_PID}"
+          else
+            echo "no production server pid recorded — nothing to stop"
+          fi
 
   # -------------------------------------------------------------------------
   # agents-run-invariants — the STATIC `tunnel-wiring` OAS invariant only.
