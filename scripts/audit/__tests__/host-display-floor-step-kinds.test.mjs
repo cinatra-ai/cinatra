@@ -165,14 +165,30 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
     expect(gate.checkStepKindGrowth(repo, base)).toEqual([]);
   });
 
-  it("reads the three renderer-id comparisons of the product as counts, the same at head and base", () => {
+  it("reads the renderer-id comparisons of the product, literal endsWith calls included, the same at head and base", () => {
     reset();
     const items = [...gate.stepKindItems((rel) => original(rel))].filter((x) => x.startsWith("id-"));
     expect(items).toEqual([
       `id-count :: ${SUBMIT} :: == #1`,
       `id-count :: ${SUBMIT} :: startsWith #1`,
+      `id-case :: ${SUBMIT} :: endsWith ":setup-form"`,
+      `id-case :: ${SUBMIT} :: !endsWith ":context-selector"`,
+      `id-case :: ${SUBMIT} :: endsWith ":list-picker"`,
+      `id-case :: ${SUBMIT} :: endsWith ":list-picker" #2`,
+      `id-case :: ${SUBMIT} :: endsWith ":setup-form" #2`,
+      `id-case :: ${SUBMIT} :: endsWith ":scrape-schema-review"`,
+      `id-case :: ${SUBMIT} :: endsWith ":final-list-review"`,
+      `id-case :: ${SUBMIT} :: !endsWith ":list-picker"`,
       `id-count :: ${MID_RUN} :: == #1`,
+      `id-case :: ${MID_RUN} :: endsWith ":output"`,
+      `id-case :: ${MID_RUN} :: endsWith "-output"`,
+      `id-case :: ${MID_RUN} :: endsWith ":list-picker"`,
+      `id-case :: ${MID_RUN} :: endsWith ":scrape-schema-review"`,
+      `id-case :: ${MID_RUN} :: endsWith ":final-list-review"`,
+      `id-case :: ${MID_RUN} :: endsWith ":setup-form"`,
     ]);
+    const baseItems = gate.stepKindItems((rel) => git("show", `${base}:${rel}`));
+    expect([...baseItems].filter((x) => x.startsWith("id-"))).toEqual(items);
     expect(gate.checkStepKindGrowth(repo, base)).toEqual([]);
   });
 
@@ -183,5 +199,65 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
     const grown = gate.checkStepKindGrowth(repo, empty);
     expect(grown).toContain("kind-table :: cta");
     expect(grown).toContain("admitted-kind :: cta");
+  });
+});
+
+// A literal endsWith on the renderer id is read with its form, not only as a
+// suffix: a negated call and a repeat of a literal that is already there are
+// new items. The fixture repository holds made-up gate modules.
+describe("a literal endsWith on the renderer id is read with its form (cinatra#5335)", () => {
+  const SUFFIX = `:${MADE_UP_KIND}`;
+  const one = `export const f = (xRenderer: string) => xRenderer.endsWith("${SUFFIX}");\n`;
+  const twice = `${one}export const g = (xRenderer: string) => xRenderer.endsWith("${SUFFIX}");\n`;
+  let fx;
+  let baseOne;
+  let baseTwice;
+  const fxGit = (...args) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.org", ...args], {
+      cwd: fx,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  const fxWrite = (rel, text) => {
+    mkdirSync(dirname(join(fx, rel)), { recursive: true });
+    writeFileSync(join(fx, rel), text);
+  };
+  const commit = (submitText) => {
+    fxWrite(SUBMIT, submitText);
+    fxGit("add", "-A");
+    fxGit("commit", "-q", "-m", "base");
+    return fxGit("rev-parse", "HEAD");
+  };
+
+  beforeAll(() => {
+    fx = mkdtempSync(join(tmpdir(), "step-kinds-suffix-"));
+    fxGit("init", "-q");
+    fxWrite(TABLE, original(TABLE));
+    fxWrite(VALIDATOR, original(VALIDATOR));
+    fxWrite(MID_RUN, "export const none = 0;\n");
+    baseOne = commit(one);
+    baseTwice = commit(twice);
+  });
+
+  afterAll(() => {
+    if (fx) rmSync(fx, { recursive: true, force: true });
+  });
+
+  it("refuses a negated call with a suffix the module already holds", () => {
+    fxWrite(SUBMIT, `${one}export const h = (xRenderer: string) => !xRenderer.endsWith("${SUFFIX}");\n`);
+    expect(gate.checkStepKindGrowth(fx, baseOne)).toEqual([`id-case :: ${SUBMIT} :: !endsWith "${SUFFIX}"`]);
+  });
+
+  it("refuses a second call with a suffix the module already holds", () => {
+    fxWrite(SUBMIT, twice);
+    expect(gate.checkStepKindGrowth(fx, baseOne)).toEqual([`id-case :: ${SUBMIT} :: endsWith "${SUFFIX}" #2`]);
+  });
+
+  it("accepts one of two such calls removed", () => {
+    const baseItems = gate.stepKindItems((rel) => fxGit("show", `${baseTwice}:${rel}`));
+    expect(baseItems.has(`id-case :: ${SUBMIT} :: endsWith "${SUFFIX}" #2`)).toBe(true);
+    expect(baseItems.has(`suffix-case :: ${SUBMIT} :: ${SUFFIX}`)).toBe(true);
+    fxWrite(SUBMIT, one);
+    expect(gate.checkStepKindGrowth(fx, baseTwice)).toEqual([]);
   });
 });

@@ -189,7 +189,9 @@ refuses every item at the head that the base does not hold:
   `case` label), `in` (`["a", "b"].includes(id)`, each element), or
   `includes`, `startsWith`, `endsWith` (a call on the id; `!` in front when
   negated). A repeat in the module adds ` #2`, ` #3`. A plain literal
-  `endsWith` is already a `suffix-case` item and is not read twice;
+  `endsWith` on the id gives two items: a `suffix-case` item and an `id-case`
+  item, so a negated call or a repeat of a literal that is already there is
+  refused;
 - `id-count :: <file> :: <form> #1` … `#<n>` — the n comparisons of that form
   without a literal (for example `xRenderer === gate.xRenderer`). A new one
   adds `#<n+1>`, which the base does not hold, so it is refused; a count that
@@ -204,8 +206,9 @@ the base holds no item there, so every head item of it is new. The test is
 Stated limits: a change inside an existing `id-count` comparison (another
 variable, another argument such as a start position) and a swap of one such
 comparison for another of the same form in the same module are not seen; the
-count stays. A `suffix-case` repeat and a second argument of `endsWith` are not
-seen either: those items are the literal alone.
+count stays. A second argument of `endsWith` is not seen either. The id is
+recognised by its three written forms only; a local alias of it is not
+followed.
 
 Not read (next stage): an `.endsWith(` argument that is not a string literal on
 a receiver other than the renderer id; a method called with brackets

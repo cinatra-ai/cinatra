@@ -49,10 +49,14 @@
 // a switch, `includes`, `startsWith`, `endsWith`, on `xRenderer`, `<x>.xRenderer`
 // or `<x>["x-renderer"]`): one with a string literal is an item keyed by that
 // literal; one without is only counted per module and form, so a count that
-// grows is refused. Stated limits: a change inside an existing comparison
-// without a literal (another variable, another argument), and a swap of one
-// such comparison for another of the same form in the same module, are not
-// seen (a key made of source text would refuse a harmless rename). Not read
+// grows is refused. A literal `endsWith` on the id gives two items: a
+// `suffix-case` item (the literal) and an `id-case` item (form and literal), so a
+// negated call or a repeat of a literal that is already there is refused.
+// Stated limits: a change inside an existing comparison without a literal
+// (another variable, another argument), and a swap of one such comparison for
+// another of the same form in the same module, are not seen (a key made of
+// source text would refuse a harmless rename). The id is recognised by its
+// three written forms only; a local alias of it is not followed. Not read
 // ("Next stage"): an `.endsWith(` argument that is not a string literal on
 // another receiver; a method called with brackets (`x["startsWith"](...)`); a
 // special case in another module; a host renderer registered outside the kind table.
@@ -1204,7 +1208,8 @@ const NEGATED_OPERATORS = new Set([ts.SyntaxKind.ExclamationEqualsEqualsToken, t
  *   `in`          the id in a list: `[a, b].includes(id)` (each element) or `<list>.includes(id)`;
  *   `includes`, `startsWith`, `endsWith`   a call on the id (`id.<method>(x, ...)`);
  * a call under an odd number of `!` has the form `!<method>` (or `!in`).
- * An `endsWith` whose first argument is a plain string literal is left to `suffixCases`.
+ * An `endsWith` whose first argument is a plain string literal is read here too, and
+ * `suffixCases` also reads its literal: such a call gives two items.
  * Each yields `{ form, literal }`: `literal` is the other operand when it is a string
  * literal (the first argument of a call, the case label, the list element), else null.
  */
@@ -1229,11 +1234,8 @@ export function rendererIdCases(sf) {
       const arg = node.arguments[0];
       const not = isNegated(node) ? "!" : "";
       if ((method === "includes" || method === "startsWith" || method === "endsWith") && isRendererIdRef(receiver)) {
-        // A plain literal `endsWith` is already a suffix-case item (stage two); it is not read twice.
-        if (method === "endsWith" && stringLiteralText(arg) !== null) {
-          ts.forEachChild(node, visit);
-          return;
-        }
+        // A plain literal `endsWith` is also a suffix-case item (stage two); it gives both
+        // items, so a negated call or a repeat of a literal that is already there is seen.
         out.push({ form: `${not}${method}`, literal: isRendererIdRef(arg) ? null : literalOf(arg) });
       } else if (method === "includes" && arg && isRendererIdRef(arg)) {
         if (ts.isArrayLiteralExpression(receiver)) {
