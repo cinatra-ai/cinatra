@@ -66,6 +66,7 @@ import { join, dirname, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertExtensionsPresent } from "./lib/assert-extensions-cloned.mjs";
 import { stripComments } from "./lib/strip-comments.mjs";
+import { appEntryReading } from "./lib/app-entry-file.mjs";
 import {
   PERMANENT_EXEMPT_FILES,
   DATA_CONTRACT_ID_ALLOWLIST,
@@ -141,21 +142,16 @@ export function discoverExtensions(extRoot = EXTENSIONS_ROOT) {
 // owner-ruled generated-tree class — #36) — never a directory prefix, so a
 // hand-added extra file under `src/lib/generated/` is still counted.
 function isExemptFile(rel) {
+  if (PERMANENT_EXEMPT_FILES.has(rel)) return true;
+  const entry = appEntryReading(rel);
+  if (entry) return entry === "left-out";
   return (
-    PERMANENT_EXEMPT_FILES.has(rel) ||
     /\.(test|spec)\.m?[tj]sx?$/.test(rel) ||
     /\/__tests__\//.test(rel) ||
-    (/\/tests?\//.test(rel) && !isAppEntryFile(rel)) ||
+    /\/tests?\//.test(rel) ||
     /\/__mocks__\//.test(rel)
   );
 }
-
-// A route, page or other framework entry file under `src/app` is served by the
-// product whatever its folder is called; only the test double folders leave it out (cinatra#5363).
-const APP_ENTRY_FILE_RE =
-  /^src\/app\/(?:.*\/)?(?:page|route|layout|template|loading|error|global-error|not-found|default)\.[mc]?[jt]sx?$/;
-const TEST_DOUBLE_DIR_RE = /(?:^|\/)(?:__tests__|__fixtures__|__mocks__|__stubs__)\//;
-const isAppEntryFile = (rel) => APP_ENTRY_FILE_RE.test(rel) && !TEST_DOUBLE_DIR_RE.test(rel);
 
 function walk(dir, acc) {
   for (const entry of readdirSync(dir)) {

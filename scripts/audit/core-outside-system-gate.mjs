@@ -92,6 +92,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import tsDefault from "typescript";
 
+import { appEntryReading } from "./lib/app-entry-file.mjs";
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 
 const ts = tsDefault;
@@ -290,22 +291,18 @@ export const ENDPOINT_FILES_KEY = "first-party-endpoint-files";
 const HOST_CODE_FILE_RE = /\.(?:ts|tsx|mts|js|mjs)$/;
 const HOST_TEST_PATH_RE =
   /(?:\.(?:test|spec)\.[mc]?[tj]sx?$|(?:^|\/)(?:__tests__|__fixtures__|__mocks__|__stubs__|tests?|mocks?|fixtures?)\/)/;
-// A route, page or other framework entry file under `src/app` is served by the
-// product whatever its folder is called; only the test double folders leave it out (cinatra#5363).
-const APP_ENTRY_FILE_RE =
-  /^src\/app\/(?:.*\/)?(?:page|route|layout|template|loading|error|global-error|not-found|default)\.[mc]?[jt]sx?$/;
-const TEST_DOUBLE_DIR_RE = /(?:^|\/)(?:__tests__|__fixtures__|__mocks__|__stubs__)\//;
-const isAppEntryFile = (rel) => APP_ENTRY_FILE_RE.test(rel) && !TEST_DOUBLE_DIR_RE.test(rel);
 const HTTP_MODULES = new Set(["http", "https"]);
 const HTTP_METHODS = new Set(["request", "get"]);
 const TRANSPORT = "StreamableHTTPClientTransport";
 
 /** Is `rel` a file the host rule reads (before the `"use client"` test)? */
 export function isHostScanFile(rel) {
+  const entry = appEntryReading(rel);
+  if (entry) return entry === "read";
   if (!HOST_CODE_FILE_RE.test(rel) || /\.d\.[mc]?ts$/.test(rel)) return false;
   if (!(rel.startsWith("src/") || /^packages\/[^/]+\/src\//.test(rel))) return false;
   if (rel.startsWith("src/lib/generated/")) return false;
-  return isAppEntryFile(rel) || !HOST_TEST_PATH_RE.test(rel);
+  return !HOST_TEST_PATH_RE.test(rel);
 }
 
 function walkFiles(dir, acc) {
@@ -346,6 +343,7 @@ export function listHostScanFiles(repoRoot) {
 
 function scriptKind(rel) {
   if (rel.endsWith(".tsx")) return ts.ScriptKind.TSX;
+  if (rel.endsWith(".jsx")) return ts.ScriptKind.JSX;
   if (/\.m?js$/.test(rel)) return ts.ScriptKind.JS;
   return ts.ScriptKind.TS;
 }

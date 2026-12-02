@@ -352,6 +352,9 @@ describe("T-A4 the floor mechanics", () => {
       "src/app/settings/probe/test/__tests__/route.ts",
       "src/app/settings/probe/test/route.test.ts",
       "src/app/settings/probe/test/helper.ts",
+      "src/app/settings/probe/test/page.mts",
+      "src/app/settings/probe/__stubs__/route.ts",
+      "src/app/settings/probe/__fixtures__/route.ts",
     ]) {
       expect(isExemptFile(rel), rel).toBe(true);
     }

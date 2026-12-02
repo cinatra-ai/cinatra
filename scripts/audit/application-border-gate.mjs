@@ -89,6 +89,7 @@ import {
   loadClaimedTypeVocabulary,
   namespaceOf,
 } from "./lib/claimed-type-vocabulary.mjs";
+import { appEntryReading } from "./lib/app-entry-file.mjs";
 const ts = tsDefault;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
@@ -102,20 +103,16 @@ export const UNASSIGNED_OWNER = "UNASSIGNED";
 const CODE_FILE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const TEST_PATH_RE =
   /(?:\.(?:test|spec)\.[mc]?[tj]sx?$|(?:^|\/)(?:__tests__|__fixtures__|__mocks__|tests?)\/)/;
-// A route, page or other framework entry file under `src/app` is served by the
-// product whatever its folder is called; only the test double folders leave it out (cinatra#5363).
-const APP_ENTRY_FILE_RE =
-  /^src\/app\/(?:.*\/)?(?:page|route|layout|template|loading|error|global-error|not-found|default)\.[mc]?[jt]sx?$/;
-const TEST_DOUBLE_DIR_RE = /(?:^|\/)(?:__tests__|__fixtures__|__mocks__|__stubs__)\//;
-const isAppEntryFile = (rel) => APP_ENTRY_FILE_RE.test(rel) && !TEST_DOUBLE_DIR_RE.test(rel);
 const STORY_RE = /\.stories\.[mc]?[tj]sx?$/;
 const DECLARATION_RE = /\.d\.[mc]?ts$/;
 
 /** Is `rel` exempt (generated, test, fixture, double, story, declaration, document)? */
 export function isExemptFile(rel) {
+  if (PERMANENT_EXEMPT_FILES.has(rel)) return true;
+  const entry = appEntryReading(rel);
+  if (entry) return entry === "left-out";
   return (
-    PERMANENT_EXEMPT_FILES.has(rel) ||
-    (TEST_PATH_RE.test(rel) && !isAppEntryFile(rel)) ||
+    TEST_PATH_RE.test(rel) ||
     STORY_RE.test(rel) ||
     DECLARATION_RE.test(rel) ||
     rel.endsWith(".md")

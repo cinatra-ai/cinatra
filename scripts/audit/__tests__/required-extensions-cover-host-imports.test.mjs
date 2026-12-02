@@ -133,6 +133,9 @@ describe("scanHostImportedExtensions", () => {
       "src/app/settings/probe/test/page.tsx": imp,
       "src/app/settings/probe/test/x.test.ts": imp,
       "src/app/settings/probe/test/__tests__/route.ts": imp,
+      "src/app/settings/probe/test/page.mts": imp,
+      "src/app/settings/probe/__stubs__/route.ts": imp,
+      "src/app/settings/probe/__fixtures__/route.ts": imp,
     });
     const { names, byFile } = scanHostImportedExtensions(["src"], new Set(["@scope/probe-connector"]), root);
     expect([...names]).toEqual(["@scope/probe-connector"]);

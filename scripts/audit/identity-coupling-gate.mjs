@@ -61,6 +61,7 @@ import { join, dirname, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertExtensionsPresent } from "./lib/assert-extensions-cloned.mjs";
 import { stripComments } from "./lib/strip-comments.mjs";
+import { appEntryReading } from "./lib/app-entry-file.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
@@ -68,15 +69,9 @@ const EXTENSIONS_ROOT = join(REPO_ROOT, "extensions");
 const SDK_SRC = join(REPO_ROOT, "packages", "sdk-extensions", "src");
 const AUTH_GUARD = join(REPO_ROOT, "src", "lib", "auth-route-guard.ts");
 
-// A route, page or other framework entry file under `src/app` is served by the
-// product whatever its folder is called; only the test double folders leave it out (cinatra#5363).
-const APP_ENTRY_FILE_RE =
-  /^src\/app\/(?:.*\/)?(?:page|route|layout|template|loading|error|global-error|not-found|default)\.[mc]?[jt]sx?$/;
-const TEST_DOUBLE_DIR_RE = /(?:^|\/)(?:__tests__|__fixtures__|__mocks__|__stubs__)\//;
-const isAppEntryFile = (rel) => APP_ENTRY_FILE_RE.test(rel) && !TEST_DOUBLE_DIR_RE.test(rel);
-
 function isTestPath(rel) {
-  if (isAppEntryFile(rel)) return false;
+  const entry = appEntryReading(rel);
+  if (entry) return entry === "left-out";
   return (
     /\.(test|spec)\.m?[tj]sx?$/.test(rel) ||
     /\/__tests__\//.test(rel) ||

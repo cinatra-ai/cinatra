@@ -316,12 +316,17 @@ describe("host rule: fixed-outside-host-in-call", () => {
         "src/app/settings/probe/test/x.test.ts": src,
         "src/app/settings/probe/test/__tests__/route.ts": src,
         "src/app/settings/probe/test/helper.ts": src,
+        "src/app/settings/probe/test/page.mts": src,
+        "src/app/settings/probe/__stubs__/route.ts": src,
+        "src/app/settings/probe/__fixtures__/route.ts": src,
+        "src/app/settings/other/test/page.jsx": `export default function P() { return <div />; }\n${src}`,
       },
     });
     expect(r.ok).toBe(false);
     expect(findingLines(r)).toContain("src/app/settings/probe/test/route.ts:1 a (host api.vendor-zed.example)");
     expect(findingLines(r)).toContain("src/app/settings/probe/test/page.tsx:1 a (host api.vendor-zed.example)");
-    expect(r.counts.hostFilesRead).toBe(2);
+    expect(findingLines(r)).toContain("src/app/settings/other/test/page.jsx:2 a (host api.vendor-zed.example)");
+    expect(r.counts.hostFilesRead).toBe(3);
   });
 
   it("passes a const declared in a first-party endpoint file on the allow list (exempt by file, not by host)", () => {

@@ -87,9 +87,10 @@ describe("identity-coupling-gate — capability re-declaration findings", () => 
     const root = mkdtempSync(join(tmpdir(), "identity-gate-app-test-folder-"));
     try {
       const dir = join(root, "src/app/settings/probe/test");
-      mkdirSync(join(dir, "__tests__"), { recursive: true });
+      for (const sub of ["__tests__", "../__stubs__", "../__fixtures__"]) mkdirSync(join(dir, sub), { recursive: true });
       const code = `const EMAIL_SEND_CAPABILITY = "email-send";\n`;
-      for (const name of ["route.ts", "page.tsx", "x.test.ts", "__tests__/route.ts"]) writeFileSync(join(dir, name), code);
+      const names = ["route.ts", "page.tsx", "x.test.ts", "__tests__/route.ts", "page.mts", "../__stubs__/route.ts", "../__fixtures__/route.ts"];
+      for (const name of names) writeFileSync(join(dir, name), code);
       const findings = scanCapabilityRedeclarations(sdkValues, root);
       expect(findings).toHaveLength(2);
       expect(findings[0]).toContain("src/app/settings/probe/test/page.tsx");

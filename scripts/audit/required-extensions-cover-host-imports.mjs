@@ -94,6 +94,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { assertExtensionsPresent } from "./lib/assert-extensions-cloned.mjs";
 import { stripComments } from "./lib/strip-comments.mjs";
+import { appEntryReading } from "./lib/app-entry-file.mjs";
 import { compareFloorWithBase, newKeys, reportFloorGuard } from "./lib/floor-base-guard.mjs";
 import { discoverExtensionNames } from "./core-extension-import-ban.mjs";
 import { GENERATED_MANIFEST_FILES } from "../extensions/generated-manifest-files.mjs";
@@ -169,15 +170,9 @@ const PKG_IMPORT_RE = /(?:from|import|require)\s*\(?\s*["'](@[a-z0-9-]+\/[a-z0-9
 // mask an unclassified sibling import of the same package.
 const FULL_SPEC_IMPORT_RE = /(?:from|import|require)\s*\(?\s*["'](@[a-z0-9-]+\/[a-z0-9-]+(?:\/[^"']*)?)["']/g;
 
-// A route, page or other framework entry file under `src/app` is served by the
-// product whatever its folder is called; only the test double folders leave it out (cinatra#5363).
-const APP_ENTRY_FILE_RE =
-  /^src\/app\/(?:.*\/)?(?:page|route|layout|template|loading|error|global-error|not-found|default)\.[mc]?[jt]sx?$/;
-const TEST_DOUBLE_DIR_RE = /(?:^|\/)(?:__tests__|__fixtures__|__mocks__|__stubs__)\//;
-const isAppEntryFile = (rel) => APP_ENTRY_FILE_RE.test(rel) && !TEST_DOUBLE_DIR_RE.test(rel);
-
 function isTestPath(rel) {
-  if (isAppEntryFile(rel)) return false;
+  const entry = appEntryReading(rel);
+  if (entry) return entry === "left-out";
   return (
     /\.(test|spec)\.m?[tj]sx?$/.test(rel) ||
     /(^|\/)__tests__(\/|$)/.test(rel) ||

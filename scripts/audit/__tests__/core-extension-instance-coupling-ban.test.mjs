@@ -122,9 +122,10 @@ describe("core-extension-instance-coupling-ban gate", () => {
     const root = mkdtempSync(join(tmpdir(), "instance-gate-app-test-folder-"));
     try {
       const dir = join(root, "src/app/settings/probe/test");
-      mkdirSync(join(dir, "__tests__"), { recursive: true });
+      for (const sub of ["__tests__", "../__stubs__", "../__fixtures__"]) mkdirSync(join(dir, sub), { recursive: true });
       const src = 'import { x } from "@scope/sample-connector";\nexport const y = x;\n';
-      for (const name of ["route.ts", "page.tsx", "x.test.ts", "__tests__/route.ts"]) writeFileSync(join(dir, name), src);
+      const names = ["route.ts", "page.tsx", "x.test.ts", "__tests__/route.ts", "page.mts", "../__stubs__/route.ts", "../__fixtures__/route.ts"];
+      for (const name of names) writeFileSync(join(dir, name), src);
       const extensions = { names: new Set(["@scope/sample-connector"]), dirPaths: new Set() };
       const occ = scanInstanceCoupling(root, extensions, { allowlist: new Map() });
       expect(occ["src/app/settings/probe/test/route.ts :: package :: @scope/sample-connector"]).toBe(1);
