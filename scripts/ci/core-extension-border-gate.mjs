@@ -42,9 +42,11 @@
 // ids or namespaces (main holds none in them today), and an id is matched whole, never as a part of
 // a longer text. Like every reading of this gate, these readings skip the SKIP_DIRS folders (build/,
 // coverage/, __stubs__/, __snapshots__/ among them, wherever they stand under src/ and packages/),
-// and like the other literal readings they skip declaration files and the module names of
-// isTestOrToolingName and FIXTURE_OR_TEST_HELPER_MODULE_RE (fixtures, conformance-fixtures, testing,
-// *.fixture.*, vitest.*, vite.config.*); no product file stands in them today.
+// and every reading of the rule (the lock-derived text reading included) skips declaration files and
+// the module names of isTestOrToolingName and FIXTURE_OR_TEST_HELPER_MODULE_RE (fixtures,
+// conformance-fixtures, testing, *.fixture.*, vitest.*, vite.config.*); no product file stands in
+// them today. An id under the host's or a workspace package's namespace is core's own (the product
+// gives a type id to the package its namespace names) and is read by no reading of the rule.
 //
 // JSON (cinatra#4531, stage 4, rule `pack-slug-in-core-json`): core's own `.json` files in the
 // same directories with the same directory exclusions (so the generated inventories under
@@ -413,7 +415,11 @@ export function scanTextForCrossings({ file, text, packs, workspacePackages }) {
     );
   }
 
-  for (const m of masked.matchAll(TYPE_ID_RE)) {
+  // The type id reading leaves out the files no literal reading of `pack-type-id-in-core` reads
+  // (a declaration file, a fixture or test helper module: parseLiteralRuleFile), so the rule has one
+  // scope; the table and package-name readings of this function keep their own scope.
+  const readsTypeIds = !DECLARATION_FILE_RE.test(file) && !FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file);
+  for (const m of readsTypeIds ? masked.matchAll(TYPE_ID_RE) : []) {
     const pkg = m[1];
     if (!isTextReadTypeId(`${pkg}:${m[2]}`)) continue; // not a type id by the product's grammar
     if (pkg === HOST_RESERVED_PACKAGE) continue;
@@ -1007,6 +1013,10 @@ export function scanDeclaredTypeIds({ file, text, declaredTypeIds, packs, worksp
     if (!owners && TYPE_ID_GRAMMAR_RE.test(value)) owners = declaredNamespaces.get(value.slice(0, value.indexOf(":")));
     if (!owners) continue;
     const ns = value.slice(0, value.indexOf(":"));
+    // An id under the host's or a workspace package's namespace is core's own: the product gives a
+    // type id to the package its namespace names (claimedTypeRegisteringPackage, packages/objects/src/
+    // claims.ts), and an extension that declares such an id makes a cross-namespace claim that never
+    // owns the type (register-artifact-extensions.ts). So core spelling it is no crossing.
     if (ns === HOST_RESERVED_PACKAGE || workspacePackages.has(ns)) continue;
     // The text reading's own test (isTextReadTypeId on the whole token, under a lock-derived namespace).
     // That reading needs a quote on both sides, so it never reads JSX text: JSX text is always read here.

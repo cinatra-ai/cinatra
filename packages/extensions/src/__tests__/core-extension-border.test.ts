@@ -681,6 +681,57 @@ describe("core/extension border — pack-type-id-in-core reads the declared type
     }
   });
 
+  // Review two of #5392, finding 3: the rule's stated scope leaves out the fixture and test helper
+  // modules; the lock-derived text reading now leaves them out too, as the literal readings do.
+  it("a fixtures, conformance-fixtures or testing module with a canonical id under a lock-derived namespace is no finding; a normal module is", () => {
+    // `@cinatra-ai/widget-delivery` is the lock-derived namespace (the stem of the locked package); no
+    // extension declares ids in it, so only the text reading reads it.
+    const id = 'export const T = "@cinatra-ai/widget-delivery:line_item";\n';
+    const { root, baselinePath } = fixture(
+      { "@cinatra-ai/widget-delivery-agent": declares("@cinatra-ai/widget:receipt") },
+      {
+        "src/lib/fixtures.ts": id,
+        "packages/kit/src/conformance-fixtures.ts": id,
+        "packages/kit/src/testing.ts": id,
+        "src/lib/normal.ts": id,
+      },
+    );
+    try {
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      expect(r.violations.filter((f) => f.rule === "pack-type-id-in-core").map((f) => `${f.file}:${f.line} ${f.detail}`)).toEqual([
+        "src/lib/normal.ts:1 @cinatra-ai/widget-delivery:line_item",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // Review two of #5392, finding 1 (a decision, pinned): the product gives a type id to the package
+  // its namespace names (claimedTypeRegisteringPackage, packages/objects/src/claims.ts). An extension
+  // that declares an id under a workspace package's namespace makes a cross-namespace claim and never
+  // owns the type, so core spelling that id is core's own id and no crossing.
+  it("an id a pinned extension claims under a workspace package's namespace is core's own and no finding", () => {
+    const { root, baselinePath } = fixture(
+      {
+        "@cinatra-ai/default-artifact": declares("@cinatra-ai/objects:object"),
+        "@cinatra-ai/widget-delivery-agent": declares("@cinatra-ai/widget:receipt"),
+      },
+      {
+        "packages/objects/package.json": JSON.stringify({ name: "@cinatra-ai/objects" }),
+        "packages/objects/src/namespace.ts": 'export const GENERIC = "@cinatra-ai/objects:object";\n',
+        "src/lib/route.ts": 'export const R = "@cinatra-ai/widget:receipt";\n',
+      },
+    );
+    try {
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      expect(r.violations.filter((f) => f.rule === "pack-type-id-in-core").map((f) => `${f.file}:${f.line} ${f.detail}`)).toEqual([
+        "src/lib/route.ts:1 @cinatra-ai/widget:receipt",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("the text reading alone uses the same grammar (a `.` or `/` in a part is not read)", () => {
     const details = scan(
       "src/lib/x.ts",

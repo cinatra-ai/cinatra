@@ -68,15 +68,22 @@ the rule knows a type id by this one grammar: the lock-derived text reading read
 `@cinatra-ai/<name>:<local>` only when the whole value matches it, and the declared reading
 keeps only declared ids that match it. So a string with a `.` or `/` in a part, a second
 colon or an empty part (`@cinatra-ai/email:line.item`) is not a type id and is read by no
-reading of the rule. A locked package
+reading of the rule. An id under the host's reserved namespace (`@cinatra-ai/host`) or under
+the name of a workspace package (the `name` of a `packages/<dir>/package.json`) is core's own
+and is read by no reading of the rule, also when a pinned extension declares it: the product
+gives a type id to the package its namespace names (`claimedTypeRegisteringPackage` of
+`packages/objects/src/claims.ts`), and an extension that declares such an id (for example
+`@cinatra-ai/objects:object`) makes a cross-namespace claim that never owns the type. No
+pinned extension declares such an id today. A locked package
 without a readable manifest, or a tree that yields no declared id, fails the gate closed.
 Stated limits: JSON, the literal spans of a template with a substitution and regular
 expressions are not read for declared ids or namespaces (main holds none in them today).
-Like every reading of the gate, these readings skip the folders the walk skips (`build/`,
-`coverage/`, `__stubs__/`, `__snapshots__/` and the test folders, wherever they stand), and
-like the other literal readings they skip declaration files and the modules named
-`fixtures`, `conformance-fixtures` or `testing` and `*.fixture.*`, `vitest.*`,
-`vite.config.*`; no product file stands in them today.
+Like every reading of the gate, the readings of the rule skip the folders the walk skips
+(`build/`, `coverage/`, `__stubs__/`, `__snapshots__/` and the test folders, wherever they
+stand), and all of them, the lock-derived text reading included, skip declaration files and
+the modules named `fixtures`, `conformance-fixtures` or `testing` and `*.fixture.*`,
+`vitest.*`, `vite.config.*`; no product file stands in them today. (The table and
+package-name readings of the text reading keep their own scope.)
 
 ### `pack-slug-in-core`, `pack-slug-in-core-template-span`, `pack-slug-in-core-regex`, `pack-slug-in-core-json`, `pack-slug-in-core-root-json` and `pack-slug-in-core-config-json` (cinatra#4531)
 

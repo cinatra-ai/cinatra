@@ -296,19 +296,24 @@ with the TypeScript compiler API and refuses a new occurrence of:
    functions, classes and variables, exported or not). The set of ceilings is
    derived, not listed: every file the core ledger records under that rule
    which is application code in scope, not exempt and present (today 8 files,
-   8 ceilings). The floor must hold exactly that set. What each change of an
-   entry does:
+   8 ceilings). The floor must hold exactly the keys of that set, whatever
+   their counts: a module that measures 0 (only expression statements, or an
+   anonymous default export) needs its key too. What each change of an entry
+   does:
    - **removed** while the core ledger still records the module: the module is
-     measured all the same and reads as a new finding (`0 -> n`), refused;
+     measured all the same and its ceiling is **missing**, refused (also at
+     count 0);
      removed after the module left the core ledger or after its file is gone:
      accepted. So a ceiling leaves the floor only when its reason is gone;
    - **count lowered** below the module's real count: refused as growth;
    - **count raised** above it: stale in the plain run, and refused as growth
      against the base;
-   - **module renamed**: the new path reads as new (`0 -> n`), refused, and the
+   - **module renamed**: the new path's ceiling is missing, refused, and the
      old ceiling is stale;
-   - **new module** in the core ledger: refused as new, and `--write-baseline`
-     never writes its ceiling;
+   - **new module** in the core ledger: its ceiling is missing, refused, and
+     `--write-baseline` never writes it (also at count 0);
+   - **a ceiling kept** after its module left the core ledger or is gone:
+     stale (also at count 0);
    - **code grows** (a new top-level name): refused; **code shrinks**: stale.
    The gate reads the core ledger (a file), never scans for type ids, so it
    needs no extension tree; a new type id in core is refused by the core gate
@@ -379,9 +384,13 @@ position of a string literal or a template literal without substitutions, and
 JSX text too), so the place is recorded there alone. Class 1 also read a few
 places the core rule leaves out as its stated limits (the design fixture tree
 `src/app/design-fixtures`, the folders the core walk skips, and modules named
-`fixtures`, `conformance-fixtures` or `testing`), and ids with a dot or a
+`fixtures`, `conformance-fixtures` or `testing`), ids with a dot or a
 second colon in the local part, which the product's grammar does not accept
-as a type id; main held no type id in any of them when class 1 was removed.
+as a type id, and an id an extension claims under the host's or a workspace
+package's namespace, which the product gives to that core package
+(`claimedTypeRegisteringPackage`, `packages/objects/src/claims.ts`); main held
+no type id in any of them when class 1 was removed, and no pinned extension
+claims an id in a core namespace.
 Every reading of the core rule (the lock-derived text reading, the declared
 reading and the namespace reading) uses that one grammar, so such a string is
 read by none of them.
@@ -399,9 +408,10 @@ read by none of them.
 Both floors only shrink, with the mechanics of the sibling gates:
 
 - a new key or a grown count fails; a key whose count fell is **stale** and
-  fails until `--write-baseline` ratchets the floor down; for the application
-  border floor a module the core ledger records without a ceiling is a new key
-  (`0 -> n`), so deleting a ceiling whose module is still recorded fails;
+  fails until `--write-baseline` ratchets the floor down; the application
+  border floor must hold exactly the keys of its derived set, so a module the
+  core ledger records without a ceiling key fails as missing and a key outside
+  the set is stale, at any count, count 0 included;
 - `--write-baseline` refuses to write a grown floor;
 - the base guards (`APPLICATION_BORDER_BASE`, `CONNECTOR_ARTIFACT_ROAD_BASE`)
   fail closed on a flag-like or unresolvable reference and refuse a committed
@@ -409,7 +419,8 @@ Both floors only shrink, with the mechanics of the sibling gates:
   floor);
 - the application border floor admits no growth at all: the vocabulary-born
   admission of class 1 left with class 1 (cinatra#4531), `--write-baseline`
-  never writes a new ceiling, a floor that carries a section other than
+  never writes a new ceiling and its base guard refuses one, also at count 0,
+  a floor that carries a section other than
   `ceilings` fails, and a count that is not a non-negative integer fails;
 - every entry of the application border floor names its `owner`, the
   extension that will own the code, and every road names `removedBy`, the item

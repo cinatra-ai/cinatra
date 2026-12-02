@@ -234,8 +234,12 @@ describe("T-A3 class 3 — growth of a module the core ledger records (acceptanc
   it("the plain run's findings come from one function, and a deleted ceiling is among them", () => {
     expect(typeof gateModule.ceilingFindings).toBe("function");
     const live = measure(source, { floor: { ceilings: {} } });
-    expect(gateModule.ceilingFindings({ ceilings: {} }, live)).toEqual({ grown: [`${path} (0 -> 4)`], stale: [] });
-    expect(gateModule.ceilingFindings(floor, live)).toEqual({ grown: [], stale: [] });
+    expect(gateModule.ceilingFindings({ ceilings: {} }, live)).toEqual({
+      missing: [`${path} (no ceiling; the module measures 4)`],
+      grown: [],
+      stale: [],
+    });
+    expect(gateModule.ceilingFindings(floor, live)).toEqual({ missing: [], grown: [], stale: [] });
   });
 });
 
@@ -292,6 +296,25 @@ describe("T-A3b class 3 — every change of a ceiling entry", () => {
     expect(r.stale).toEqual([]);
     expect(() => writeBaselineDoc(doc({ [A]: 4 }), { ceilings: r.ceilings })).toThrow(/GROWN/);
   });
+
+  // Review two of #5392, finding 2: set equality is on KEYS. A module that measures 0 (only an
+  // expression statement, or an anonymous default export) still needs its ceiling key.
+  for (const [label, text] of [
+    ["only an expression statement", 'console.log("ready");\n'],
+    ["an anonymous default export", "export default function () {\n  return 1;\n}\n"],
+  ]) {
+    it(`a zero-count module (${label}): a deleted key is missing, an unrecorded key is stale, no road adds a new key`, () => {
+      expect(countTopLevelValueNames(text, A)).toBe(0);
+      const deleted = gateModule.ceilingFindings(doc({}), scanFixture({ [A]: text }, { recordedFiles: new Set([A]) }));
+      expect(deleted.missing).toEqual([`${A} (no ceiling; the module measures 0)`]);
+      const kept = gateModule.ceilingFindings(doc({ [A]: 0 }), scanFixture({ [A]: text }, { recordedFiles: new Set([A]) }));
+      expect(kept).toEqual({ missing: [], grown: [], stale: [] });
+      const unrecorded = gateModule.ceilingFindings(doc({ [A]: 0 }), scanFixture({ [A]: text }, { recordedFiles: new Set() }));
+      expect(unrecorded.stale).toEqual([`${A} (0 -> not measured: no longer recorded under pack-type-id-in-core, or gone)`]);
+      expect(() => writeBaselineDoc(doc({}), { ceilings: { [A]: 0 } })).toThrow(/GROWN/);
+      expect(baseGrowth(doc({}), doc({ [A]: 0 }))).toEqual([`ceilings: ${A} (new key at count 0)`]);
+    });
+  }
 
   it("a recorded file that is not application code in scope, or is exempt, carries no ceiling", () => {
     const files = { "scripts/x.ts": source, "src/lib/__tests__/x.ts": source };
@@ -375,6 +398,10 @@ describe("test of record: the application border floor over the real tree", () =
 
   it("ceilings: no new finding (a grown count fails, naming it)", () => {
     expect(diffGrown(sectionCounts(committed, "ceilings"), live.ceilings)).toEqual([]);
+  });
+
+  it("ceilings: the plain run's findings are empty (no missing key, no growth, no stale key)", () => {
+    expect(gateModule.ceilingFindings(committed, live)).toEqual({ missing: [], grown: [], stale: [] });
   });
 
   it("ceilings: no stale floor entry (a fallen count, or a module the core ledger no longer records, fails)", () => {

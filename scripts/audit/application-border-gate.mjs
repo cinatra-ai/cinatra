@@ -28,11 +28,12 @@
 //     exported or not). The set of ceilings is DERIVED, not listed: every file
 //     that ledger records under that rule which is application code in scope,
 //     not exempt and present (today 8 files, 8 ceilings). The floor must hold
-//     exactly that set: a measured module without a ceiling (a deleted
-//     ceiling, a renamed or new module) reads as a new finding `0 -> n` and is
-//     refused, as is a count above the ceiling; a count below it is a stale
-//     entry, and so is a ceiling whose module the core ledger no longer records
-//     (the module left the border debt) or that is gone. So a ceiling leaves
+//     exactly the keys of that set, whatever their counts (a module that
+//     measures 0 needs its key too): a measured module without a ceiling key
+//     (a deleted ceiling, a renamed or new module) is MISSING and refused, as
+//     is a count above the ceiling; a count below it is a stale entry, and so
+//     is a ceiling key whose module the core ledger no longer records (the
+//     module left the border debt) or that is gone. So a ceiling leaves
 //     the floor only when its reason is gone. A fix inside an existing
 //     declaration adds no name, so a listed module stays maintainable while its
 //     surface cannot widen. The gate reads the core ledger, never scans for
@@ -49,13 +50,13 @@
 //   - documents (`.md`).
 //
 // THE FLOOR (application-border-gate.baseline.json) only shrinks, with the
-// mechanics of the sibling gates: a grown count fails (a recorded module with no
-// ceiling counts as grown, 0 -> n); a ceiling whose count
-// fell, or whose module left the core ledger, is STALE and fails until
-// `--write-baseline` ratchets it down; `--write-baseline` refuses to write a
-// grown floor and never writes a new ceiling; APPLICATION_BORDER_BASE fails
-// closed on a flag-like or unresolvable reference and refuses a committed floor
-// that grew against the base (a new ceiling or a raised count; no constraint
+// mechanics of the sibling gates: a grown count or a missing ceiling key fails;
+// a ceiling whose count fell, or whose module left the core ledger, is STALE and
+// fails until `--write-baseline` ratchets it down; `--write-baseline` refuses to
+// write a grown floor and never writes a new ceiling (also at count 0);
+// APPLICATION_BORDER_BASE fails closed on a flag-like or unresolvable reference
+// and refuses a committed floor that grew against the base (a new ceiling, also
+// at count 0, or a raised count; no constraint
 // when the base holds no floor). Every entry names its `owner`, the extension
 // that will own the code; the check fails on any UNASSIGNED or empty owner.
 //
@@ -198,8 +199,8 @@ export function recordedTypeIdFiles(repoRoot = REPO_ROOT) {
  * TYPE_ID_RULE (recordedTypeIdFiles) that is application code in scope
  * (isInScope), not exempt (isExemptFile) and present on disk. The floor does not
  * choose the set: a recorded module with no ceiling in the floor is measured all
- * the same, so the check reads it as a NEW ceiling (0 -> n) and fails; a ceiling
- * whose module is no longer recorded, or is gone, is left out and is stale.
+ * the same, so the check reads its ceiling as MISSING and fails (ceilingFindings);
+ * a ceiling whose module is no longer recorded, or is gone, is left out and is stale.
  * Options (injectable for tests): `recordedFiles` (default: recordedTypeIdFiles).
  */
 export function scanApplicationBorder(repoRoot = REPO_ROOT, options = {}) {
@@ -214,15 +215,31 @@ export function scanApplicationBorder(repoRoot = REPO_ROOT, options = {}) {
 }
 
 /**
- * The findings of the plain run over the ceilings: `grown` (a count above its
- * ceiling, or a measured module the floor has no ceiling for: a new module, a
- * renamed module, a deleted ceiling whose module the core ledger still records)
- * and `stale` (a count below its ceiling, or a ceiling whose module is no longer
- * measured: no longer recorded, gone, or renamed away). Both fail the run.
+ * The findings of the plain run over the ceilings. The floor must hold exactly the
+ * KEYS of the derived set (scanApplicationBorder), whatever their counts, so a
+ * module that measures 0 needs its key too:
+ *   `missing` — a measured module with no ceiling key (a deleted ceiling whose
+ *               module the core ledger still records, a renamed or a new module);
+ *   `grown`   — a key in both whose count is above its ceiling;
+ *   `stale`   — a key in both whose count is below its ceiling, or a ceiling key
+ *               whose module is not measured (no longer recorded, gone, renamed away).
+ * Every one fails the run.
  */
 export function ceilingFindings(committedDoc, live) {
   const floor = sectionCounts(committedDoc, "ceilings");
-  return { grown: diffGrown(floor, live.ceilings), stale: diffShrunk(floor, live.ceilings) };
+  const measured = live.ceilings;
+  const missing = [];
+  const grown = [];
+  const stale = [];
+  for (const [k, c] of Object.entries(measured)) {
+    if (!Object.hasOwn(floor, k)) missing.push(`${k} (no ceiling; the module measures ${c})`);
+    else if (c > floor[k]) grown.push(`${k} (${floor[k]} -> ${c})`);
+  }
+  for (const [k, c] of Object.entries(floor)) {
+    if (!Object.hasOwn(measured, k)) stale.push(`${k} (${c} -> not measured: no longer recorded under ${TYPE_ID_RULE}, or gone)`);
+    else if (measured[k] < c) stale.push(`${k} (${c} -> ${measured[k]})`);
+  }
+  return { missing: missing.sort(), grown: grown.sort(), stale: stale.sort() };
 }
 
 /** Keys whose CURRENT count exceeds the baseline count, or are entirely new. */
@@ -300,8 +317,12 @@ export function baseGrowth(baseDoc, committedDoc) {
     ...countProblems(committedDoc).map((p) => `committed floor: ${p}`),
   ];
   for (const section of SECTIONS) {
-    for (const entry of diffGrown(sectionCounts(baseDoc, section), sectionCounts(committedDoc, section))) {
-      grown.push(`${section}: ${entry}`);
+    const base = sectionCounts(baseDoc, section);
+    const committed = sectionCounts(committedDoc, section);
+    for (const entry of diffGrown(base, committed)) grown.push(`${section}: ${entry}`);
+    // A new key is growth even at count 0 (diffGrown sees no rise from an absent 0).
+    for (const [k, c] of Object.entries(committed)) {
+      if (c === 0 && !Object.hasOwn(base, k)) grown.push(`${section}: ${k} (new key at count 0)`);
     }
   }
   return grown.sort();
@@ -335,6 +356,10 @@ export function writeBaselineDoc(committedDoc, live) {
     const grown = [];
     for (const section of SECTIONS) {
       for (const entry of diffGrown(sectionCounts(committedDoc, section), live[section])) grown.push(`${section}: ${entry}`);
+      // A new key is never written, also at count 0.
+      for (const [k, c] of Object.entries(live[section])) {
+        if (c === 0 && !Object.hasOwn(committedDoc?.[section] ?? {}, k)) grown.push(`${section}: ${k} (new key at count 0)`);
+      }
     }
     if (grown.length) {
       const err = new Error(
@@ -446,13 +471,17 @@ function main() {
 
   let failed = false;
   const findings = ceilingFindings(committed, live);
-  if (findings.grown.length) {
+  if (findings.missing.length) {
     failed = true;
     console.error(
-      `${TAG} FAIL — ${findings.grown.length} NEW ceilings finding(s) in application code (a count above its ceiling; ` +
-        `"0 -> n" is a module the core ledger records under ${TYPE_ID_RULE} that has no ceiling in the floor — a ` +
-        "ceiling leaves the floor only when its module leaves that ledger or is gone):",
+      `${TAG} FAIL — ${findings.missing.length} MISSING ceiling(s): a module the core ledger records under ${TYPE_ID_RULE} ` +
+        "has no ceiling key in the floor (a ceiling leaves the floor only when its module leaves that ledger or is gone):",
     );
+    findings.missing.forEach((e) => console.error(`  + ${e}`));
+  }
+  if (findings.grown.length) {
+    failed = true;
+    console.error(`${TAG} FAIL — ${findings.grown.length} NEW ceilings finding(s) in application code (a count above its ceiling):`);
     findings.grown.forEach((e) => console.error(`  + ${e}`));
   }
   if (failed) {
@@ -480,7 +509,7 @@ function main() {
   }
   if (failed) process.exit(1);
 
-  console.log(`${TAG} OK — ${summarize(live)}; 0 new, 0 stale (shrink-only floor — cinatra#3821; see scripts/audit/extension-coupling-gates.md).`);
+  console.log(`${TAG} OK — ${summarize(live)}; 0 missing, 0 new, 0 stale (shrink-only floor — cinatra#3821; see scripts/audit/extension-coupling-gates.md).`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
