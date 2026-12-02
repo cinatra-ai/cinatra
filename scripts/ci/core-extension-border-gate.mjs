@@ -1006,6 +1006,10 @@ export function scanDeclaredTypeIds({ file, text, declaredTypeIds, packs, worksp
     if (!owners && TYPE_ID_GRAMMAR_RE.test(value)) owners = declaredNamespaces.get(value.slice(0, value.indexOf(":")));
     if (!owners) continue;
     const ns = value.slice(0, value.indexOf(":"));
+    // An id under the host's or a workspace package's namespace is core's own: the product gives a
+    // type id to the package its namespace names (claimedTypeRegisteringPackage, packages/objects/src/
+    // claims.ts), and an extension that declares such an id makes a cross-namespace claim that never
+    // owns the type (register-artifact-extensions.ts). So core spelling it is no crossing.
     if (ns === HOST_RESERVED_PACKAGE || workspacePackages.has(ns)) continue;
     // The text reading's own test (lockTypeIdNamespace) on the same token: that reading reports it.
     if (lockTypeIdNamespace(value, namespaces, workspacePackages)) continue;

@@ -71,7 +71,14 @@ declared ids: a whole token of the same kinds whose value is an object type id
 `@scope/name:local` by the product's canonical grammar (`CLAIMED_OBJECT_TYPE_ID_RE` of
 `packages/objects/src/claims.ts`: letters, digits, `_` and `-` in each part) under a namespace in which a pinned extension declares at least one id is
 a finding, also when that exact id is not declared (a new or retired id of the extension's
-namespace). A namespace no extension declares ids in is not read by it. A locked package
+namespace). A namespace no extension declares ids in is not read by it. An id under the
+host's reserved namespace (`@cinatra-ai/host`) or under the name of a workspace package (the
+`name` of a `packages/<dir>/package.json`) is core's own and is not read by these readings,
+also when a pinned extension declares it: the product gives a type id to the package its
+namespace names (`claimedTypeRegisteringPackage` of `packages/objects/src/claims.ts`), and an
+extension that declares such an id (for example `@cinatra-ai/objects:object`) makes a
+cross-namespace claim that never owns the type. No pinned extension declares such an id
+today. A locked package
 without a readable manifest, or a tree that yields no declared id, fails the gate closed.
 Stated limits: JSON, the literal spans of a template with a substitution and regular
 expressions are not read for declared ids or namespaces (main holds none in them today).
