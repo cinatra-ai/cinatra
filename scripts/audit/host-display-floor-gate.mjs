@@ -1232,11 +1232,23 @@ function isTranslatorRef(n) {
   return name.text === TRANSLATOR_TYPE;
 }
 
+/** TypeScript's own operators that take a function type apart; what they give is not a table. */
+const FUNCTION_TYPE_OPERATORS = new Set([
+  "Parameters",
+  "ReturnType",
+  "ConstructorParameters",
+  "InstanceType",
+  "ThisParameterType",
+  "OmitThisParameter",
+]);
+
 /**
  * A declared type is a TABLE type when it names `MidRunTranslator` inside another
- * type (a type argument, an index signature, a member): `Record<string, MidRunTranslator>`,
- * `Map<string, MidRunTranslator>`. The translator type itself (alone or in a top-level
- * union, as in `MidRunTranslator | undefined`) is one translator, not a table.
+ * type that holds values by name: `Record<string, MidRunTranslator>`,
+ * `Map<string, MidRunTranslator>`, an index signature. It is not a table when the
+ * translator type stands alone or in a top-level union (`MidRunTranslator | undefined`,
+ * one translator), or only inside a function type, a constructor type or one of
+ * FUNCTION_TYPE_OPERATORS (`Parameters<MidRunTranslator>`: code, not a table).
  */
 function isTranslatorTableType(typeNode) {
   let top = typeNode;
@@ -1244,6 +1256,8 @@ function isTranslatorTableType(typeNode) {
   const parts = ts.isUnionTypeNode(top) ? top.types : [top];
   let found = false;
   const visit = (n) => {
+    if (ts.isFunctionTypeNode(n) || ts.isConstructorTypeNode(n)) return;
+    if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && FUNCTION_TYPE_OPERATORS.has(n.typeName.text)) return;
     if (isTranslatorRef(n)) found = true;
     if (!found) ts.forEachChild(n, visit);
   };
@@ -1257,7 +1271,7 @@ function isTranslatorTableType(typeNode) {
 /** The name the runtime uses for a member's key, or null when the key is not static. */
 function staticKeyName(name) {
   if (ts.isComputedPropertyName(name)) {
-    const e = unwrapExpression(name.expression);
+    const e = unwrapTranslatorValue(name.expression).value;
     if (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) return e.text;
     if (ts.isNumericLiteral(e)) return String(Number(e.text));
     return null;
@@ -1268,56 +1282,81 @@ function staticKeyName(name) {
 }
 
 /**
- * The translator tables of one module: every variable whose declared type (its
- * annotation, else the type of an `as` or `satisfies` on its value) is a table
- * type. Returns [{ table, names, unread }]:
- * - names: one per member that gives the table a statically named entry
- *   (property, shorthand, method, getter; a setter alone gives none), under the
- *   name the runtime uses (identifier, string, number, template without
- *   substitution, also in a computed position); a name repeated is listed once;
- * - unread: the members whose name is not static (a computed expression, a
- *   spread), plus one when the value is not an object literal (with or without
- *   `Object.freeze`). These are counted (translatorCountItems), never a scanner error.
+ * Peel every wrapper off a value, at every level and in any order: parentheses,
+ * `as`, `satisfies`, `<T>x` assertions, the non-null `!`, and `Object.freeze(x)`.
+ * Returns { value, types }: what is left, and the type of each `as`, `satisfies`
+ * or assertion met on the way (outermost first).
+ */
+export function unwrapTranslatorValue(expr) {
+  const types = [];
+  let x = expr;
+  for (;;) {
+    if (!x) break;
+    if (ts.isParenthesizedExpression(x) || ts.isNonNullExpression(x)) x = x.expression;
+    else if (ts.isAsExpression(x) || ts.isTypeAssertionExpression(x) || ts.isSatisfiesExpression?.(x)) {
+      types.push(x.type);
+      x = x.expression;
+    } else if (
+      ts.isCallExpression(x) &&
+      ts.isPropertyAccessExpression(x.expression) &&
+      x.expression.name.text === "freeze" &&
+      x.arguments.length === 1
+    ) {
+      x = x.arguments[0];
+    } else break;
+  }
+  return { value: x ?? null, types };
+}
+
+/**
+ * The translator tables of one module. ONE RULE for every declaration that can
+ * carry a type and a value: a variable declaration wherever it stands (top
+ * level, a function body, a `for` head, a class static block), a class property
+ * and a function parameter.
+ * (a) The declared type is the annotation, and also the type of every `as`,
+ *     `satisfies` or assertion on the value (unwrapTranslatorValue). The value
+ *     is what is left once every wrapper is peeled off.
+ * (b) When any of those types is a TABLE type (isTranslatorTableType), the
+ *     declaration is a typed table. It is either READ or COUNTED, never skipped:
+ *     - read when its name is an identifier (or a plain property name) and its
+ *       value is an object literal. Each member with a fixed name is an entry
+ *       (property, shorthand, method, getter; a setter alone gives none), under
+ *       the name the runtime looks up; a name written twice is one entry. Each
+ *       member without a fixed name (a computed expression, a spread) is counted;
+ *     - counted (one item) in every other case: no value, a parameter, a
+ *       destructured name, or a value that is not an object literal.
+ * Returns [{ table, names, unread }].
  */
 export function translatorTables(sf) {
   const out = [];
   const visit = (node) => {
-    const declared =
-      ts.isVariableDeclaration(node) && node.initializer
-        ? node.type ??
-          ((ts.isAsExpression(node.initializer) || ts.isSatisfiesExpression?.(node.initializer)) ? node.initializer.type : null)
-        : null;
-    if (declared && isTranslatorTableType(declared)) {
-      let init = unwrapExpression(node.initializer);
-      if (
-        ts.isCallExpression(init) &&
-        ts.isPropertyAccessExpression(init.expression) &&
-        init.expression.name.text === "freeze" &&
-        init.arguments.length === 1
-      ) {
-        init = unwrapExpression(init.arguments[0]);
-      }
-      const table = ts.isIdentifier(node.name) ? node.name.text : "<pattern>";
-      const names = [];
-      let unread = 0;
-      if (!ts.isObjectLiteralExpression(init)) {
-        unread = 1;
-      } else {
-        for (const m of init.properties) {
-          if (ts.isSetAccessorDeclaration(m)) continue; // a setter alone gives no entry to look up
-          if (ts.isShorthandPropertyAssignment(m)) {
-            names.push(m.name.text);
-            continue;
+    if (ts.isVariableDeclaration(node) || ts.isPropertyDeclaration(node) || ts.isParameter(node)) {
+      const { value, types } = node.initializer ? unwrapTranslatorValue(node.initializer) : { value: null, types: [] };
+      const declared = [node.type, ...types].filter(Boolean);
+      if (declared.some((t) => isTranslatorTableType(t))) {
+        const plainName = ts.isIdentifier(node.name) || ts.isStringLiteral(node.name) ? node.name.text : null;
+        const table = plainName ?? "<pattern>";
+        const names = [];
+        let unread = 0;
+        if (ts.isParameter(node) || plainName === null || !value || !ts.isObjectLiteralExpression(value)) {
+          unread = 1;
+        } else {
+          for (const m of value.properties) {
+            if (ts.isSetAccessorDeclaration(m)) continue; // a setter alone gives no entry to look up
+            if (ts.isShorthandPropertyAssignment(m)) {
+              names.push(m.name.text);
+              continue;
+            }
+            const name =
+              ts.isPropertyAssignment(m) || ts.isMethodDeclaration(m) || ts.isGetAccessorDeclaration(m)
+                ? staticKeyName(m.name)
+                : null; // a spread
+            if (name === null) unread += 1;
+            else names.push(name);
           }
-          const name =
-            ts.isPropertyAssignment(m) || ts.isMethodDeclaration(m) || ts.isGetAccessorDeclaration(m)
-              ? staticKeyName(m.name)
-              : null; // a spread
-          if (name === null) unread += 1;
-          else names.push(name);
         }
+        out.push({ table, names: [...new Set(names)], unread });
       }
-      out.push({ table, names: [...new Set(names)], unread });
     }
     ts.forEachChild(node, visit);
   };

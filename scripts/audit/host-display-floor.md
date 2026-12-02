@@ -203,25 +203,38 @@ family. The generic road is the presentation hint the step emits
 
 What the check reads (section `translators`):
 
-- every translator table in `src/` and `packages/*/src`: a variable whose
-  declared type (its annotation, or an `as` or `satisfies` on its value)
-  names `MidRunTranslator` (also as `<namespace>.MidRunTranslator`) inside
-  another type, such as `Record<string, MidRunTranslator>`. The type alone, or
-  in a top-level union, is one translator, not a table;
-- each member of the table's object literal (with or without `Object.freeze`)
-  that gives the table a fixed name: a property, a shorthand property, a
-  method or a getter. A setter alone gives no entry. The key may be an
-  identifier, a string or a number, or, in brackets, a string, a number or a
-  template without substitutions. The entry's name is the key the runtime looks
-  up, and a name written twice is one entry;
-- a member whose name is not fixed (a computed expression, a spread), and a
-  table whose value is not an object literal, are counted, never a scanner
-  error. Each file's count gives the items `translator-count :: <file> #1` to
-  `#<n>`. With `HOST_DISPLAY_FLOOR_BASE` set, the files at the head that name
-  the type are read at both sides, and an item the base does not hold is
-  refused, so a second such member fails. Today there are none. (The open
-  cinatra#5352 counts renderer-id comparisons the same way; this is the
-  smallest equivalent, because that code is not on main yet);
+- every typed table in `src/` and `packages/*/src`. The check looks at every
+  declaration that can carry a type and a value: a variable declaration
+  wherever it stands (top level, a function body, a `for` head, a class static
+  block), a class property and a function parameter. First, every wrapper is
+  peeled off the value, at every level and in any order: parentheses, `as`,
+  `satisfies`, `<T>x` assertions, the non-null `!` and `Object.freeze(...)`.
+  The declared types are the annotation and the type of each `as`, `satisfies`
+  or assertion met on the way. The declaration is a typed table when one of
+  those types names `MidRunTranslator` (also as `<namespace>.MidRunTranslator`)
+  inside a type that holds values by name, such as
+  `Record<string, MidRunTranslator>` or `Map<string, MidRunTranslator>`.
+  The translator type alone or in a top-level union is one translator. Inside a
+  function type, a constructor type or one of TypeScript's function-type
+  operators (`Parameters`, `ReturnType` and the like), it is code. Neither is a
+  table;
+- **a typed table is either read or counted, never skipped.** It is read when
+  its name is a plain name and its value, once peeled, is an object literal.
+  Then each member with a fixed name is one entry: a property, a shorthand
+  property, a method or a getter (a setter alone gives no entry). The key may
+  be an identifier, a string or a number, or, in brackets, a string, a number or
+  a template without substitutions. The entry's name is the key the runtime
+  looks up, and a name written twice is one entry. A member without a fixed
+  name (a computed expression, a spread) is counted. In every other case the
+  table is one counted item: no value, a function parameter, a destructured
+  name, or a value that is not an object literal (a call, a name, `new Map`, a
+  conditional);
+- counted items are keyed `translator-count :: <file> #1` to `#<n>`. With
+  `HOST_DISPLAY_FLOOR_BASE` set, every file at the head that names the type is
+  read at both sides, and an item the base does not hold is refused, so one
+  more counted item fails. The real tree has none today. (The open cinatra#5352
+  counts renderer-id comparisons the same way; this is the smallest
+  equivalent, because that code is not on main yet);
 - the manifest of each package that the two locks name, under `extensions/`.
   The users of an entry are the packages whose bindings name it, plus the
   packages that the binding's `id` and `declaredBy` name. The family is the
@@ -248,14 +261,18 @@ Stated limits:
   in the change that pins an extension that names it, and that change fails.
 - A family is seen only through what the manifests name. Two packages of one
   family that never name each other count as unrelated.
-- A table whose declared type does not name `MidRunTranslator` (for example a
-  renamed import alias, or no declared type at all) is not read.
+- A table whose declared types do not name `MidRunTranslator` is not read: no
+  declared type at all, a renamed import alias, or a type that reaches the
+  translator only through another named type or interface.
+- A table reached only through a function type (a function that returns
+  translators by name) is not read; that is code, not a table.
 - A change inside a counted member (another expression in the same place) is
   not seen; only a new counted member is.
 - A branch for one step inside a translator that stays generic (for example a
   fixed heading in the setup form) is not read.
 
-Next stage: a renderer-id special case in `a2ui-adapter.ts` (today the setup
+Next stage: writes into a table after its declaration (`TABLE["name"] = fn`);
+a renderer-id special case in `a2ui-adapter.ts` (today the setup
 form's `xRenderer !==` comparison) read by the id-case reading of the gate
 submit; a new presentation hint type for one step; vendor forms in
 application pages and direct imports of one card component (cinatra#5361).

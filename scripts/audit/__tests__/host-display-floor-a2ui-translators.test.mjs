@@ -48,7 +48,7 @@ const members = (lines) =>
     'import type { MidRunTranslator } from "./example-translator";',
     "declare const t: MidRunTranslator;",
     "declare const key: string;",
-    "declare const MORE: Record<string, MidRunTranslator>;",
+    "declare function more(): Record<string, MidRunTranslator>;",
     "const ledgerOutput = t;",
     "export const EXAMPLE_TRANSLATORS: Record<string, MidRunTranslator> = {",
     ...lines.map((l) => `  ${l},`),
@@ -124,7 +124,7 @@ describe("the translator tables core declares", () => {
   });
 
   it("counts a computed member and a spread, and still reads the static entries", () => {
-    const text = members(['"quill-output": t', "[key]: t", "...MORE"]);
+    const text = members(['"quill-output": t', "[key]: t", "...more()"]);
     expect(tablesOf(text)).toEqual([["EXAMPLE_TRANSLATORS", ["quill-output"]]]);
     expect(countsOf(text)).toEqual([`translator-count :: ${TABLE_MODULE} #1`, `translator-count :: ${TABLE_MODULE} #2`]);
   });
@@ -174,6 +174,66 @@ describe("the translator tables core declares", () => {
   });
 });
 
+// Every declaration form gives exactly one outcome: read with its entries, or
+// counted. A typed table is never skipped. "none" marks a single translator.
+const FORM_PREAMBLE = [
+  'import type { MidRunTranslator } from "./example-translator";',
+  "declare const fn: MidRunTranslator;",
+  "declare function make(): Record<string, MidRunTranslator>;",
+  "",
+].join("\n");
+const R = "Record<string, MidRunTranslator>";
+const O = '{ "new-output": fn }';
+const READ = { read: ["new-output"] };
+const COUNTED = "counted";
+const FORMS = [
+  ["annotation with an object", `const EXTRA: ${R} = ${O};`, READ],
+  ["annotation without a value (finding 1)", `let EXTRA: ${R};\nEXTRA = ${O};`, COUNTED],
+  ["var with an object", `var EXTRA: ${R} = ${O};`, READ],
+  ["let with an object", `let EXTRA: ${R} = ${O};`, READ],
+  ["as alone", `const EXTRA = ${O} as ${R};`, READ],
+  ["satisfies alone", `const EXTRA = ${O} satisfies ${R};`, READ],
+  ["angle-bracket assertion alone", `const EXTRA = <${R}>${O};`, READ],
+  ["non-null over a wrapper", `const EXTRA = (${O} satisfies ${R})!;`, READ],
+  ["as inside satisfies", `const EXTRA = (${O} as ${R}) satisfies ${R};`, READ],
+  ["satisfies inside as", `const EXTRA = (${O} satisfies ${R}) as ${R};`, READ],
+  ["satisfies in parentheses (finding 2)", `const EXTRA = (${O} satisfies ${R});`, READ],
+  ["as in parentheses", `const EXTRA = (${O} as ${R});`, READ],
+  ["annotation with a value in parentheses", `const EXTRA: ${R} = (${O});`, READ],
+  ["Object.freeze under satisfies", `const EXTRA = Object.freeze(${O}) satisfies Readonly<${R}>;`, READ],
+  ["a call", `const EXTRA: ${R} = make();`, COUNTED],
+  ["a call under non-null", `const EXTRA: ${R} = make()!;`, COUNTED],
+  ["an identifier", `const base = make();\nconst EXTRA: ${R} = base;`, COUNTED],
+  ["new Map", "const EXTRA: Map<string, MidRunTranslator> = new Map();", COUNTED],
+  ["a conditional", `const EXTRA: ${R} = make() ?? ${O};`, COUNTED],
+  ["a destructured declaration", `const { EXTRA }: { EXTRA: ${R} } = { EXTRA: make() };`, COUNTED],
+  ["in a for head", `for (let EXTRA: ${R} = ${O}; ; ) { break; }`, READ],
+  ["inside a function body", `export function f() {\n  const EXTRA: ${R} = ${O};\n  return EXTRA;\n}`, READ],
+  ["inside a class static block", `export class C {\n  static {\n    const EXTRA: ${R} = ${O};\n    void EXTRA;\n  }\n}`, READ],
+  ["a class property with an object", `export class C {\n  EXTRA: ${R} = ${O};\n}`, READ],
+  ["a class property without a value", `export class C {\n  EXTRA!: ${R};\n}`, COUNTED],
+  ["a function parameter", `export function use(EXTRA: ${R}) {\n  return EXTRA;\n}`, COUNTED],
+  ["a single translator", "const one: MidRunTranslator = fn;", "none"],
+  ["a parameter of a translator's arguments", "export function g(...a: Parameters<MidRunTranslator>) {\n  return fn(...a);\n}", "none"],
+  ["a callback that takes a translator", "export function h(cb: (t: MidRunTranslator) => void) {\n  cb(fn);\n}", "none"],
+];
+const outcomeOf = (text) => {
+  const tables = tablesOf(text);
+  const counts = countsOf(text);
+  if (typeof tables === "string") return tables;
+  if (typeof counts === "string") return counts;
+  if (tables.length === 0 && counts.length === 0) return "none";
+  if (counts.length === 1 && tables.every(([, names]) => names.length === 0)) return COUNTED;
+  if (counts.length === 0 && tables.length === 1) return { read: tables[0][1] };
+  return JSON.stringify({ tables, counts });
+};
+
+describe("every declaration form of a typed table is read or counted, never skipped", () => {
+  it.each(FORMS)("%s", (_label, decl, expected) => {
+    expect(outcomeOf(`${FORM_PREAMBLE}${decl}\n`)).toEqual(expected);
+  });
+});
+
 describe("a non-static member is refused when its count grows against the base", () => {
   const FILES = [
     "packages/agents/src/register-default-renderers.ts",
@@ -198,7 +258,7 @@ describe("a non-static member is refused when its count grows against the base",
     const base = git("rev-parse", "HEAD");
     put(TABLE_MODULE, members(['"quill-output": t', '"maple-output": t', "[key]: t"]));
     expect(gate.checkStepKindGrowth(repo, base)).toEqual([]);
-    put(TABLE_MODULE, members(['"quill-output": t', "[key]: t", "...MORE"]));
+    put(TABLE_MODULE, members(['"quill-output": t', "[key]: t", "...more()"]));
     expect(gate.checkStepKindGrowth(repo, base)).toEqual([`translator-count :: ${TABLE_MODULE} #2`]);
   });
 });
