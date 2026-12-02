@@ -44,10 +44,26 @@
 // no list is stored, see checkStepKindGrowth): the keys of the kind table, the
 // elements of KNOWN_FIELD_RENDERER_KINDS in scripts/extensions/agent-binding-kinds.mjs,
 // and the string literals passed to `.endsWith(` in SUFFIX_CASE_MODULES are read
-// at the head and at the base; an item the base does not hold is refused. Limits
-// ("Next stage"): an `.endsWith(` argument that is not a string literal, and any
-// other form of renderer-id special case (`===`, `includes`, a switch), are not
-// read; nor is a host renderer registered outside the kind table.
+// at the head and at the base; an item the base does not hold is refused.
+// Third stage (cinatra#5335), same mechanics: in SUFFIX_CASE_MODULES, every
+// renderer-id special case written as an equality test, a `switch`, an
+// `includes`, a `startsWith`, or an `.endsWith(` whose argument is no string
+// literal, where one side is the renderer id (`xRenderer`, `<x>.xRenderer`,
+// `<x>["x-renderer"]`; see rendererIdCases). Stated limits: a renderer id held
+// under another name, passed through a helper or written `xRenderer!`, is not
+// read. An equality item keeps its polarity (`==` or `!=`), and a repeated site
+// in one module counts on (`#2`, also for `suffix-case`). Next stage: host
+// renderers registered outside the kind table (each `fieldRendererRegistry.register`
+// call, in every core source file including the generated ones);
+// renderer-id special cases in other modules (agentic-run-panel.tsx,
+// orchestrator-stepper-panel.tsx, agent-hitl-screen-core.ts, execution.ts in
+// packages/agents/src; a2ui-adapter.ts in packages/agent-ui-protocol/src);
+// renderer-id list matching outside the two modules (gmail-sender-condition.ts)
+// and through a helper (`conditionFor` in register-default-renderers.ts); the
+// value behind an id constant (agent-builder-ids.ts), whose change leaves the
+// call-site text the same; a new bare alias on an existing kind; renderer ids
+// named by `x-renderer` inside a flow's schemas (for the `asks` mark of the
+// agent extension code gate's class stepRendererComponents).
 //
 // It names no extension package in code and reads no extension tree: the type
 // checker's compiler host refuses every file under `extensions/` and every
@@ -1135,11 +1151,96 @@ export function suffixCases(sf) {
   return out;
 }
 
+// cinatra#5335 (third stage): the renderer-id special cases written in another
+// form.
+
+/** The name under which both modules of SUFFIX_CASE_MODULES hold a step's renderer id. */
+export const RENDERER_ID_NAME = "xRenderer";
+/** The schema key that carries a renderer id (`schema["x-renderer"]`). */
+export const RENDERER_ID_KEY = "x-renderer";
+
+/** A string literal as JSON, any other expression as its source text with spaces collapsed. */
+function caseText(node) {
+  const text = stringLiteralText(node);
+  return text !== null ? JSON.stringify(text) : node.getText().replace(/\s+/g, " ");
+}
+
+/** `xRenderer`, `<x>.xRenderer` or `<x>["x-renderer"]`: an expression that holds the step's renderer id. */
+function isRendererIdRef(node) {
+  const e = unwrapExpression(node);
+  if (ts.isIdentifier(e)) return e.text === RENDERER_ID_NAME;
+  if (ts.isPropertyAccessExpression(e)) return e.name.text === RENDERER_ID_NAME;
+  if (ts.isElementAccessExpression(e)) return stringLiteralText(e.argumentExpression) === RENDERER_ID_KEY;
+  return false;
+}
+
+const EQUALITY_OPERATORS = new Set([
+  ts.SyntaxKind.EqualsEqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsEqualsToken,
+  ts.SyntaxKind.EqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsToken,
+]);
+const NEGATED_OPERATORS = new Set([ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken]);
+
 /**
- * The item keys of the three readings, given `textOf(rel)` (the module's text, or
- * null when it is absent). The kind table and the validator must be present at
- * the head; an absent module at the base yields no item, so every head item of it
- * is new (fail closed).
+ * The renderer-id special cases of a module in the forms other than a string
+ * literal passed to `.endsWith(` (that form is `suffixCases`). Read only where one
+ * side is the renderer id (`isRendererIdRef`); each yields `<form> <text>`:
+ *   `== <other side>`        an equality test (`===`, `==`); `!= <other side>` for `!==`, `!=`;
+ *   `switch <case>`          each `case` of a `switch` on the renderer id;
+ *   `includes <x>`           `[a, b].includes(id)` (each element), `<list>.includes(id)`
+ *                            (the list), or `id.includes(<x>)`;
+ *   `startsWith <x>`         `id.startsWith(<x>)`;
+ *   `endsWith <x>`           `id.endsWith(<x>)` whose argument is not a string literal.
+ */
+export function rendererIdCases(sf) {
+  const out = [];
+  const visit = (node) => {
+    if (ts.isBinaryExpression(node) && EQUALITY_OPERATORS.has(node.operatorToken.kind)) {
+      const l = isRendererIdRef(node.left);
+      const r = isRendererIdRef(node.right);
+      const negated = NEGATED_OPERATORS.has(node.operatorToken.kind);
+      if (l !== r) out.push(`${negated ? "!=" : "=="} ${caseText(unwrapExpression(l ? node.right : node.left))}`);
+    } else if (ts.isSwitchStatement(node) && isRendererIdRef(node.expression)) {
+      for (const clause of node.caseBlock.clauses) {
+        if (ts.isCaseClause(clause)) out.push(`switch ${caseText(unwrapExpression(clause.expression))}`);
+      }
+    } else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const method = node.expression.name.text;
+      const receiver = unwrapExpression(node.expression.expression);
+      const arg = node.arguments[0] ? unwrapExpression(node.arguments[0]) : null;
+      if (method === "includes" && arg && isRendererIdRef(arg) && !isRendererIdRef(receiver)) {
+        if (ts.isArrayLiteralExpression(receiver)) {
+          for (const el of receiver.elements) out.push(`includes ${caseText(unwrapExpression(el))}`);
+        } else {
+          out.push(`includes ${caseText(receiver)}`);
+        }
+      } else if (arg && isRendererIdRef(receiver) && !isRendererIdRef(arg)) {
+        if (method === "includes" || method === "startsWith") out.push(`${method} ${caseText(arg)}`);
+        else if (method === "endsWith" && stringLiteralText(arg) === null) out.push(`endsWith ${caseText(arg)}`);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/** Each reading once; a repeat of one in the module counts on as `<reading> #2`, `#3`, so a new site is a new item. */
+function numbered(readings) {
+  const seen = new Map();
+  return readings.map((x) => {
+    const n = (seen.get(x) ?? 0) + 1;
+    seen.set(x, n);
+    return n === 1 ? x : `${x} #${n}`;
+  });
+}
+
+/**
+ * The item keys of the readings, given `textOf(rel)` (the module's text, or
+ * null when it is absent).
+ * The kind table and the validator must be present at the head; an absent module
+ * at the base yields no item, so every head item of it is new (fail closed).
  */
 export function stepKindItems(textOf, { requirePresent = false } = {}) {
   const items = new Set();
@@ -1156,7 +1257,9 @@ export function stepKindItems(textOf, { requirePresent = false } = {}) {
   for (const rel of SUFFIX_CASE_MODULES) {
     const text = textOf(rel);
     if (text === null) continue; // the special cases are gone at this side
-    for (const x of suffixCases(parseModuleText(rel, text))) items.add(`suffix-case :: ${rel} :: ${x}`);
+    const sf = parseModuleText(rel, text);
+    for (const x of numbered(suffixCases(sf))) items.add(`suffix-case :: ${rel} :: ${x}`);
+    for (const x of numbered(rendererIdCases(sf))) items.add(`id-case :: ${rel} :: ${x}`);
   }
   return items;
 }
@@ -1545,7 +1648,7 @@ function main() {
     console.error(`${TAG} FAIL — ${kindGrowth.length} step kind item(s) at the head that ${baseRef} does not hold:`);
     kindGrowth.forEach((g) => console.error("  + " + g));
     console.error(
-      "\nCore gains no new step kind, no new admitted kind and no new renderer-id special case (cinatra#5298):\n" +
+      "\nCore gains no new step kind, no new admitted kind and no new renderer-id special case (cinatra#5298, cinatra#5335):\n" +
         "the agent's step is drawn by core from the data the step emits (A2UI, the schema form).\n" +
         `See ${DOC_REL}.`,
     );

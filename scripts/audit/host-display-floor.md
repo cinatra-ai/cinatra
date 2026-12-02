@@ -188,9 +188,39 @@ validator absent at the head is a scanner error (exit 2); a module absent at
 the base holds no item there, so every head item of it is new. The test is
 `__tests__/host-display-floor-step-kinds.test.mjs` (root suite).
 
-Not read (next stage): an `.endsWith(` argument that is not a string literal;
-a renderer-id special case written another way (`===`, `includes`, a `switch`)
-or in another module; a host renderer registered outside the kind table.
+Third stage (cinatra#5335), read the same way, head against base:
+
+- `id-case :: <file> :: <form> <text>` — in the same two modules, each
+  renderer-id special case where one side is the renderer id (`xRenderer`,
+  `<x>.xRenderer` or `<x>["x-renderer"]`, the names both modules hold it
+  under): an equality test (`===`, `!==`, `==`, `!=`; form `==`, the other
+  side; form `!=` for `!==` and `!=`), each `case` of a `switch` on it (`switch`), `[a, b].includes(id)`
+  (each element), `<list>.includes(id)` (the list) or `id.includes(<x>)`
+  (`includes`), `id.startsWith(<x>)` (`startsWith`), and `id.endsWith(<x>)`
+  whose argument is not a string literal (`endsWith`). A string literal is
+  written as JSON, any other expression as its source text. A comparison that
+  does not hold the renderer id on one side (a field name, an error name, a
+  `typeof`) is not read. A repeated reading in one module (also of
+  `suffix-case`) counts on as `<reading> #2`, so a second site is a new item.
+
+Stated limits: a renderer id held under another name, passed through a helper
+or written `xRenderer!`, is not read (that needs a deliberate disguise). Next
+stage: host renderers registered outside the kind table, each
+`fieldRendererRegistry.register(...)` call by the text of its `id`, in every
+core source file including the generated ones; renderer-id special cases
+in other modules (`packages/agents/src/agentic-run-panel.tsx`,
+`orchestrator-stepper-panel.tsx`, `agent-hitl-screen-core.ts`, `execution.ts`;
+`packages/agent-ui-protocol/src/a2ui-adapter.ts`); renderer-id list matching
+outside the two modules (`packages/agents/src/gmail-sender-condition.ts`) and
+through a helper (`conditionFor` in `register-default-renderers.ts`); the value
+behind an id constant (`packages/agents/src/agent-builder-ids.ts`), whose
+change leaves the call-site text the same; a new bare alias on an existing
+kind.
+
+Next stage, in `agent-extension-code-gate.mjs`: renderer ids named by
+`x-renderer` inside a flow's schemas, read for the `asks` mark of class
+`stepRendererComponents` along the compiler's own reference graph (only the
+gates it compiles) and without hidden properties.
 
 ## The one double reading
 
