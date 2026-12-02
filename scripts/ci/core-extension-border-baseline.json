@@ -6,6 +6,7 @@
     "pack-named-passthrough",
     "pack-package-name-branch",
     "pack-shaped-core-domain",
+    "pack-short-name-set-in-core",
     "pack-slug-in-core",
     "pack-slug-in-core-config-json",
     "pack-slug-in-core-json",
@@ -109,6 +110,501 @@
         "src/lib/blog/store.ts": 1605,
         "src/lib/blog/wordpress.ts": 465
       }
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/agent-ui-protocol/src/renderable-views/content-change-proposal.ts::drupal, wordpress (array literal)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/agents/src/agent-creation-review.ts::code-reviewer, planner, security-reviewer (object keys)",
+      "reason": "standing debt: a closed set of reviewer agents in core's agent-creation review; cinatra#5378 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/agents/src/build-agent-template-seed.ts::anthropic, gemini, openai (union type)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/agents/src/import-export-actions.ts::anthropic, gemini, openai (union type)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/agents/src/install-from-package.ts::anthropic, gemini, openai (union type)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/agents/src/install-from-package.ts::anthropic, gemini, openai (union type) (occurrence 2)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/agents/src/integration/register-object-types.ts::anthropic, gemini, openai (array literal)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/agents/src/llm-provider-policy.ts::anthropic, gemini, openai (array literal)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/agents/src/preflight-agent-creation.ts::anthropic, gemini, openai (one condition)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/agents/src/preflight-agent-creation.ts::anthropic, gemini, openai (union type)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/agents/src/preflight-agent-creation.ts::anthropic, gemini, openai (union type) (occurrence 2)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::mcp-client, mcp-server (array literal)",
+      "reason": "standing debt: a core screen or loader that names concrete connectors; cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/agents/src/resolve-agent-creation-dispatch.ts::anthropic, gemini, openai (array literal)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/agents/src/resolve-agent-creation-dispatch.ts::anthropic, gemini, openai (union type)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/agents/src/resolve-agent-creation-dispatch.ts::anthropic, gemini, openai (union type) (occurrence 2)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/agents/src/spec.ts::anthropic, gemini, openai (union type)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/agents/src/store-template-versions.ts::anthropic, gemini, openai (union type)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/agents/src/store.ts::anthropic, gemini, openai (union type)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/agents/src/store.ts::anthropic, gemini, openai (union type) (occurrence 2)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/agents/src/verdaccio/package-contract.ts::anthropic, gemini, openai (array literal)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/connectors-catalog/src/descriptors.mjs::apify, apollo, drupal, gemini, github, gmail, linkedin, openai, tailscale, wordpress, youtube (object keys)",
+      "reason": "standing debt: the hand list of the connector catalog; cinatra#5317 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/google-oauth-connection/src/index.ts::gmail, youtube (union type)",
+      "reason": "standing debt: the Google connection logic in core; cinatra#4526 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/llm/src/attachments/capability-registry.ts::anthropic, gemini, openai (union type)",
+      "reason": "standing debt: a closed set of LLM providers for media input; cinatra#5113 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/llm/src/index.ts::anthropic, openai (union type)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/llm/src/mcp-access.ts::anthropic, openai (union type)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/llm/src/mcp-access.ts::anthropic, openai (union type) (occurrence 2)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/llm/src/mcp-access.ts::anthropic, openai (union type) (occurrence 3)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/llm/src/mcp-access.ts::drupal, wordpress (union type)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/llm/src/registry.ts::anthropic, gemini, openai (array literal)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/llm/src/registry.ts::anthropic, openai (union type)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/llm/src/registry.ts::anthropic, openai (union type) (occurrence 2)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/llm/src/tools/skill-delivery.ts::anthropic, gemini, openai (switch cases)",
+      "reason": "standing debt: a closed set of LLM providers for skill delivery; cinatra#5111 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/mcp-server/src/components/mcp-client-manager.tsx::anthropic, gemini, openai (object keys)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/mcp-server/src/delegated-widget-tool-policy.ts::drupal, wordpress (object keys)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/mcp-server/src/delegated-widget-tool-policy.ts::drupal, wordpress (object keys) (occurrence 2)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/mcp-server/src/delegated-widget-tool-policy.ts::drupal, wordpress (union type)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/mcp-server/src/index.tsx::anthropic, gemini, openai (array literal)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/mcp-server/src/index.tsx::anthropic, gemini, openai (array literal) (occurrence 2)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/mcp-server/src/llm-credentials.ts::anthropic, gemini, openai (array literal)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/mcp-server/src/request-context.ts::drupal, wordpress (union type)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/mcp-server/src/request-context.ts::drupal, wordpress (union type) (occurrence 2)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/metric-contracts/src/events.ts::anthropic, gemini, openai (union type)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/metric-cost-api/src/pricing/index.ts::anthropic, openai (object keys)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/metric-cost-api/src/screens.tsx::apollo, gemini, openai (object keys)",
+      "reason": "standing debt: a closed set of cost sources named by extension; cinatra#5066 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/metric-cost-api/src/store.ts::anthropic, apollo, gemini, openai (array literal)",
+      "reason": "standing debt: a closed set of cost sources named by extension; cinatra#5066 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/sdk-extensions/src/access-config.ts::anthropic, gemini, openai (object keys)",
+      "reason": "standing debt: a closed set of extensions in an SDK contract; cinatra#5128 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::drupal, wordpress (union type)",
+      "reason": "standing debt: a closed set of extensions in an SDK contract; cinatra#5128 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/sdk-extensions/src/host-context.ts::anthropic, gemini, openai (union type)",
+      "reason": "standing debt: a closed set of extensions in an SDK contract; cinatra#5128 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/sdk-extensions/src/llm-provider-contract.ts::anthropic, gemini, openai (array literal)",
+      "reason": "standing debt: a closed set of extensions in an SDK contract; cinatra#5128 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/sdk-extensions/src/llm-provider-contract.ts::anthropic, gemini, openai (object keys)",
+      "reason": "standing debt: a closed set of extensions in an SDK contract; cinatra#5128 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/skills/src/injection/index.ts::anthropic, gemini, openai (object keys)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/skills/src/injection/index.ts::code-reviewer, planner, security-reviewer (array literal)",
+      "reason": "standing debt: a closed set of reviewer agents in core's agent-creation review; cinatra#5378 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "packages/skills/src/injection/ports.ts::code-reviewer, planner, security-reviewer (union type)",
+      "reason": "standing debt: a closed set of reviewer agents in core's agent-creation review; cinatra#5378 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/app/api/app/setup-status/route.ts::apollo, linkedin, openai, wordpress, youtube (object keys)",
+      "reason": "standing debt: a core screen or loader that names concrete connectors; cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/app/api/llm-bridge/route.ts::anthropic, openai (union type)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/app/campaigns/actions.ts::anthropic, openai (one condition)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/app/configuration/development/development-logging-form.tsx::anthropic, apollo, gemini, linkedin, openai, wordpress (union type)",
+      "reason": "standing debt: a core screen or loader that names concrete connectors; cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/app/configuration/llm/_default-llm-select.tsx::anthropic, gemini, openai (object keys)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/app/configuration/llm/_default-llm-select.tsx::anthropic, gemini, openai (object keys) (occurrence 2)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/app/configuration/llm/_default-llm-select.tsx::gemini, openai (array literal)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/app/configuration/llm/apis-page.tsx::anthropic, gemini, openai (object keys)",
+      "reason": "standing debt: a core screen or loader that names concrete connectors; cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/app/configuration/mcp/llm-access/test/route.ts::anthropic, gemini, openai (array literal)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/app/configuration/mcp/llm-access/test/route.ts::anthropic, gemini, openai (object keys)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/app/connect/authorize/page.tsx::drupal, wordpress (object keys)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/app/plugins-registry.tsx::apollo, drupal, github, gmail, youtube (switch cases)",
+      "reason": "standing debt: a core screen or loader that names concrete connectors; cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/app/plugins-registry.tsx::gemini, linkedin, openai, wordpress (object keys)",
+      "reason": "standing debt: a core screen or loader that names concrete connectors; cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/app/setup/model/page.tsx::anthropic, openai (object keys)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/components/app-shell.tsx::anthropic, openai (union type)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/components/development-logging-settings-panel.tsx::anthropic, apollo, gemini, linkedin, openai, wordpress (union type)",
+      "reason": "standing debt: a core screen or loader that names concrete connectors; cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/assistant-remote-target.ts::drupal, wordpress (object keys)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/assistant-remote-target.ts::drupal, wordpress (union type)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/assistant-runtime/cinatra-assistant-sidecar.ts::blog-content, chat-assistant-core, company-research (array literal)",
+      "reason": "standing debt: skills named in core's assistant bundles; cinatra#4524 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/assistant-runtime/cms-assistant-config.ts::blog-content, chat-assistant-core (array literal)",
+      "reason": "standing debt: skills named in core's assistant bundles; cinatra#4524 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/assistant-runtime/cms-assistant-config.ts::blog-content, chat-assistant-core (array literal) (occurrence 2)",
+      "reason": "standing debt: skills named in core's assistant bundles; cinatra#4524 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/assistant-runtime/turn-tool-assembly.ts::anthropic, openai (union type)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/assistant-runtime/widget-principal.ts::drupal, wordpress (union type)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/assistant-widget-handles.ts::drupal, wordpress (object keys)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/assistant-widget-handles.ts::drupal, wordpress (one condition)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/assistant-widget-handles.ts::drupal, wordpress (union type)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/background-jobs-registry.ts::anthropic, gemini, openai (array literal)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/background-jobs-registry.ts::anthropic, gemini, openai (union type)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/connect-provisioning.ts::drupal, wordpress (array literal)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/connect-provisioning.ts::drupal, wordpress (object keys)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/connect-provisioning.ts::drupal, wordpress (union type)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/connector-instance-write-authority.ts::drupal, wordpress (object keys)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/connector-instance-write-authority.ts::drupal, wordpress (object keys) (occurrence 2)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/dev-instance-provisioning/provision-provider-connection.ts::anthropic, openai (union type)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/embed/bridge-protocol.ts::drupal, wordpress (array literal)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/knowledge-graph-indexing.ts::anthropic, openai (array literal)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/knowledge-graph-indexing.ts::anthropic, openai (one condition)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/knowledge-graph-indexing.ts::anthropic, openai (union type)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/mcp-server.ts::anthropic, gemini, openai (array literal)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/register-host-connector-services.ts::drupal-mcp, wordpress-mcp (union type)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/register-host-connector-services.ts::drupal, wordpress (array literal)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/setup-provider-connection-writer.ts::anthropic, openai (union type)",
+      "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/widget-chat-resume-token.ts::drupal, wordpress (array literal)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/widget-chat-resume-token.ts::drupal, wordpress (union type)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/widget-mcp-actor-token.ts::drupal, wordpress (array literal)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-short-name-set-in-core",
+      "key": "src/lib/widget-mcp-actor-token.ts::drupal, wordpress (union type)",
+      "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
     },
     {
       "rule": "pack-slug-in-core",

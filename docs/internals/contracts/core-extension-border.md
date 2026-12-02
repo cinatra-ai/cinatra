@@ -180,7 +180,39 @@ Not read in this stage (next stages, tracked in the issue): stylesheets, YAML,
 Markdown and other run-time text files; JSX element and attribute names; a leaf inside a sentence or joined to other characters (`"use <leaf> now"`,
 `"<leaf>-v2"`, `"<leaf>.json"`) or to a substitution (`` `${x}<leaf>` ``). Not part of this rule yet: the
 role-suffix stem (`blog-content` of `blog-content-skill`) and a tool or table name under a pack's
-stem.
+stem. A set of two or more stems is read by `pack-short-name-set-in-core`, below.
+
+### `pack-short-name-set-in-core` (cinatra#5356, stage 1)
+
+Core also decides by an extension's short name: its package leaf without the kind suffix, `quill`
+of `@scope/quill-connector`. The short names come from the pack universe above; the check names no
+pack itself. A short name that only artifact packs carry is not read: an artifact names a kind of
+content (`text`, `image`), and core may name that kind as a concept of its own.
+
+What the check reads: the product source files of stage 1 (same files, parser and exclusions). A
+closed set whose string members are EXACTLY the short names of two or more different packs is a
+finding, once per set, at the line where the set starts. A set is:
+
+- the elements of an array literal, also inside `new Set([...])` and `z.enum([...])`;
+- the members of a union type;
+- the `case` labels of one switch;
+- the compared strings of the equality comparisons (`===`, `==`, `!==`, `!=`) joined by `&&` and
+  `||` into one condition, read once at the outermost `&&`/`||`;
+- the written keys (an identifier or a string) of an object literal's `key: value` properties.
+
+A finding's detail is the short names found, sorted, with the position:
+`drupal, wordpress (union type)`. A second equal set in the same file carries its occurrence. Such a
+set is a list of extensions written into core: the site systems, the LLM providers, the agent
+lanes. The rule landed with 99 entries, each with the issue that removes it.
+
+Stated limits: a single comparison (`kind === "quill"`), a set with only one short name, a
+shorthand key (`{ quill }`), comparisons spread over separate statements (an if/else-if chain, two
+`if`s on the same value), a ternary chain, a call argument (`list.includes("quill")`), and a short
+name joined to other text are not read. Two short names in one set are read also when both are
+everyday words.
+
+Next stage: a single short name in a decision position, once a property that the product declares
+separates a vendor name from an everyday word; a word list is not such a property.
 
 ### `unbounded-port-member` (cinatra#4872)
 

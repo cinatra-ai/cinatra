@@ -87,6 +87,19 @@
 // positions), and JSON in the other root directories that hold tracked `.json` files today: scripts/
 // (145), migrations/ (86), tests/ (41), public/ (15), .github/ (7), docker/ (7).
 //
+// SHORT NAME SETS (cinatra#5356, stage 1, rule `pack-short-name-set-in-core`): the short name of an
+// extension is its package leaf without the kind suffix (`quill` of `@scope/quill-connector`), derived
+// from the locks; a short name carried only by artifact packs is not read (it names a kind of content,
+// which core may name too). A closed set in a product source file whose string members are EXACTLY the
+// short names of two or more packs is a finding, once per set: the elements of an array literal (also
+// inside `new Set([...])` and `z.enum([...])`), the members of a union type, the `case` labels of one
+// switch, the compared strings of one condition joined by `&&`/`||`, and the written keys of an object
+// literal. Stated limits: a single comparison, a set with one short name, a shorthand key, comparisons
+// spread over separate statements (an if/else-if chain, two `if`s), a ternary chain and a short name
+// joined to other text are not read; two short names that are everyday words in one set are read.
+// Next stage: a single short name in a decision position, once a property separates a vendor from an
+// everyday word without a word list.
+//
 // RETIRED WORD RULES (cinatra#5060): the five `registry-word-in-core*` rules matched host job
 // names, capability ids, capability id arguments and capability constants against a list of border
 // words. An extension may have any name, so a list of words cannot be the border; the rules and their
@@ -1051,6 +1064,109 @@ export function scanPackLeafLiterals({ file, text, packs }) {
   return out;
 }
 
+/** `pack-short-name-set-in-core` (cinatra#5356, stage 1): a closed set in core that holds the short
+ *  names of two or more extensions. Its own rule id, seeded once by the base guard. */
+export const PACK_SHORT_NAME_SET_RULE = "pack-short-name-set-in-core";
+
+/** The short name of every pack that is not an artifact (cinatra#5356): its leaf without the kind
+ *  suffix (`quill` of `@scope/quill-connector`), mapped to the package(s) that carry it. Derived from
+ *  the pack universe, never hand-listed. An artifact pack names a kind of content (`text`, `image`),
+ *  which core may name as a concept of its own, so a short name carried only by artifact packs is left
+ *  out; a short name that an agent, assistant, connector, skill or workflow also carries is read. */
+export function packShortNames(packs) {
+  const names = new Map();
+  for (const p of packs) {
+    const leaf = String(p).replace(/^@[^/]+\//, "");
+    const m = KIND_SUFFIX_RE.exec(leaf);
+    if (!m || m[1].startsWith("artifact")) continue;
+    const short = leaf.slice(0, m.index);
+    names.set(short, [...(names.get(short) ?? []), String(p)].sort());
+  }
+  return names;
+}
+
+const EQUALITY_TOKENS = new Set([
+  ts.SyntaxKind.EqualsEqualsEqualsToken,
+  ts.SyntaxKind.EqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsToken,
+]);
+const LOGICAL_TOKENS = new Set([ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken]);
+const isLogical = (n) => ts.isBinaryExpression(n) && LOGICAL_TOKENS.has(n.operatorToken.kind);
+const stringValue = (n) => (n && (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) ? n.text : null);
+
+/** The string members of one closed set (cinatra#5356), with the position it stands in, or null for a
+ *  node that is no set: the string elements of an array literal (`new Set([...])` and `z.enum([...])`
+ *  take one), the string members of a union type, the string `case` labels of one switch, the string
+ *  operands of the equality comparisons joined by `&&` and `||` into one condition, and the written
+ *  keys (an identifier or a string) of an object literal's `key: value` properties. */
+function closedSetMembers(n) {
+  if (ts.isArrayLiteralExpression(n)) return { position: "array literal", values: n.elements.map(stringValue) };
+  if (ts.isUnionTypeNode(n)) {
+    return { position: "union type", values: n.types.map((t) => (ts.isLiteralTypeNode(t) ? stringValue(t.literal) : null)) };
+  }
+  if (ts.isCaseBlock(n)) {
+    return { position: "switch cases", values: n.clauses.map((c) => (ts.isCaseClause(c) ? stringValue(c.expression) : null)) };
+  }
+  if (ts.isObjectLiteralExpression(n)) {
+    const keys = n.properties.map((p) =>
+      ts.isPropertyAssignment(p) ? (ts.isIdentifier(p.name) ? p.name.text : stringValue(p.name)) : null,
+    );
+    return { position: "object keys", values: keys };
+  }
+  if (isLogical(n)) {
+    const values = [];
+    const operands = (x) => {
+      const u = unwrap(x);
+      if (isLogical(u)) {
+        operands(u.left);
+        operands(u.right);
+      } else if (ts.isBinaryExpression(u) && EQUALITY_TOKENS.has(u.operatorToken.kind)) {
+        values.push(stringValue(unwrap(u.left)), stringValue(unwrap(u.right)));
+      }
+    };
+    operands(n);
+    return { position: "one condition", values };
+  }
+  return null;
+}
+
+/** `pack-short-name-set-in-core` (cinatra#5356, stage 1): a closed set (closedSetMembers) whose string
+ *  members are EXACTLY the short names of two or more different packs (packShortNames). A set of
+ *  extensions is a decision written for those extensions: a list of site systems, of LLM providers, of
+ *  agent lanes. One finding per set, at the line where the set starts; its detail is the short names
+ *  found, sorted, with the position. A condition is read once, at its outermost `&&`/`||`. The same
+ *  files, parser and exclusions as scanPackLeafLiterals. */
+export function scanPackShortNameSets({ file, text, packs }) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const names = packShortNames(packs);
+  const out = [];
+  const counts = new Map();
+  const visit = (n, insideCondition) => {
+    const set = insideCondition && isLogical(n) ? null : closedSetMembers(n);
+    if (set) {
+      const found = [...new Set(set.values.filter((v) => v !== null && names.has(v)))].sort();
+      if (found.length >= 2) {
+        const owners = [...new Set(found.flatMap((v) => names.get(v)))].sort();
+        out.push(
+          finding(
+            PACK_SHORT_NAME_SET_RULE,
+            file,
+            sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1,
+            occurrenceDetail(counts, PACK_SHORT_NAME_SET_RULE, `${found.join(", ")} (${set.position})`),
+            `core holds a closed set of the extensions ${owners.join(", ")} by their short names; behaviour follows a declaration, never a list of extensions`,
+          ),
+        );
+      }
+    }
+    const logical = isLogical(n);
+    ts.forEachChild(n, (c) => visit(c, logical || (insideCondition && ts.isParenthesizedExpression(n))));
+  };
+  visit(sf, false);
+  return out;
+}
+
 /** `pack-slug-in-core-json` (cinatra#4531, stage 4): a JSON file of core's own (isProductJsonFile,
  *  in the directories the rule walks) whose string values or object keys name a pack's leaf. Its own
  *  rule id, for the same reason as stages 2 and 3: the base guard seeds the new reading once, and the
@@ -1814,6 +1930,7 @@ export const KNOWN_RULES = new Set([
   "pack-slug-in-core-root-json",
   "pack-slug-in-core-config-json",
   "single-package-declaration-reader",
+  "pack-short-name-set-in-core",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -2042,6 +2159,7 @@ export function scanRepository({
       findings.push(...scanDeclaredTypeIds({ file, text, declaredTypeIds: typeIds, packs, workspacePackages }));
       findings.push(...scanScopedToolAdmissions({ file, text, packs }));
       findings.push(...scanPackLeafLiterals({ file, text, packs }));
+      findings.push(...scanPackShortNameSets({ file, text, packs }));
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
       const kinds = scanStepScreenKindTables({ file, text, packs });
       findings.push(...kinds.findings);

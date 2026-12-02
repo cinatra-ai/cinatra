@@ -2961,3 +2961,132 @@ describe("core/extension border — pack-slug-in-core-config-json", () => {
     }, 60_000);
   });
 });
+
+// cinatra#5356, stage 1: `pack-short-name-set-in-core`. A closed set in core that holds the short names
+// (package leaf without its kind suffix) of two or more pinned extensions that are not artifacts.
+describe("core/extension border — pack-short-name-set-in-core", () => {
+  const RULE = "pack-short-name-set-in-core";
+  const PACKS_HERE = [
+    "@example-org/quill-connector",
+    "@example-org/brisk-connector",
+    "@example-org/orbit-desk-agent",
+    "@example-org/note-connector",
+    "@example-org/paper-artifact",
+    "@example-org/glass-artifacts",
+  ];
+  const e = (key: string, rule = RULE) => ({ rule, key, reason: "a standing set recorded in a fixture ledger" });
+
+  // A fixture tree with the packs in the locks, a kind table (the gate fails closed without one) and the
+  // given files; returns the rule's findings as `file:line detail`, sorted.
+  const setFindings = (files: Record<string, string>): string[] => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-short-name-set-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const lock = JSON.stringify({ packages: PACKS_HERE.map((packageName) => ({ packageName })) });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      put(
+        "packages/agents/src/synthetic-kind-table.ts",
+        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+      );
+      for (const [f, text] of Object.entries(files)) put(f, text);
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
+      return r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`).sort();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const one = (text: string) => setFindings({ "src/lib/x.ts": text });
+
+  it("finds two short names in an array, a Set, a z.enum list, a union type, switch cases, one condition and object keys", () => {
+    expect(one('export const A = ["quill", "brisk"];\n')).toEqual(["src/lib/x.ts:1 brisk, quill (array literal)"]);
+    expect(one('export const S = new Set(["quill", "orbit-desk", "other"]);\n')).toEqual([
+      "src/lib/x.ts:1 orbit-desk, quill (array literal)",
+    ]);
+    expect(one('import { z } from "zod";\nexport const Z = z.enum(["brisk", "quill"]);\n')).toEqual([
+      "src/lib/x.ts:2 brisk, quill (array literal)",
+    ]);
+    expect(one('export type Site = "quill" | "brisk" | "custom";\n')).toEqual(["src/lib/x.ts:1 brisk, quill (union type)"]);
+    expect(
+      one('export function f(k: string) {\n  switch (k) {\n    case "quill":\n      return 1;\n    case "brisk":\n      return 2;\n  }\n  return 0;\n}\n'),
+    ).toEqual(["src/lib/x.ts:2 brisk, quill (switch cases)"]);
+    expect(one('export const ok = (k: string) => k === "quill" || (k !== "x" && "brisk" == k);\n')).toEqual([
+      "src/lib/x.ts:1 brisk, quill (one condition)",
+    ]);
+    expect(one('export const T = {\n  quill: 1,\n  "brisk": 2,\n  other: 3,\n};\n')).toEqual(["src/lib/x.ts:1 brisk, quill (object keys)"]);
+  });
+
+  it("counts each set once, and a second equal set in the same file by its occurrence", () => {
+    expect(one('export type A = "quill" | "brisk";\nexport type B = "brisk" | "quill";\n')).toEqual([
+      "src/lib/x.ts:1 brisk, quill (union type)",
+      "src/lib/x.ts:2 brisk, quill (union type) (occurrence 2)",
+    ]);
+  });
+
+  it("does not find an everyday word in a single comparison or in a set with no second short name", () => {
+    expect(
+      one(
+        'export const a = (k: string) => k === "note";\n' +
+          'export const b = ["note", "draft", "note"];\n' +
+          'export type C = "note" | "todo";\n' +
+          'export const d = { note: 1, draft: 2 };\n' +
+          'export const e = (k: string) => { switch (k) { case "note": return 1; default: return 0; } };\n',
+      ),
+    ).toEqual([]);
+  });
+
+  it("does not find artifact short names, which name a kind of content core may name too", () => {
+    expect(one('export type Part = "paper" | "glass";\nexport const P = ["paper", "glass", "quill"];\n')).toEqual([]);
+  });
+
+  it("does not find a renamed variable, a shorthand key, a comment, a sentence or an import", () => {
+    expect(
+      one(
+        'import quill from "quill";\nimport brisk from "brisk";\n' +
+          "export const list = [quill, brisk];\n" +
+          "export const short = { quill, brisk };\n" +
+          '// ["quill", "brisk"]\n' +
+          'export const text = "quill and brisk";\n' +
+          'export const joined = ["quill-x", "brisk-y"];\n',
+      ),
+    ).toEqual([]);
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = "src/lib/x.ts::brisk, quill (union type)";
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then shrink-only", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [e(KEY)], [e(KEY), e(`${KEY} (occurrence 2)`)]);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY} (occurrence 2)`]);
+    });
+
+    it("the real tree: every finding of the rule is recorded, and nothing else is", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      expect(doc.rules).toContain(RULE);
+      expect(found.length).toBeGreaterThan(0);
+      expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
+    }, 60_000);
+  });
+});
