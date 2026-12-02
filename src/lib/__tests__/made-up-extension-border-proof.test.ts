@@ -36,6 +36,13 @@
 //   agent.gate-renderer-kind        the gate step's renderer id is the made-up agent's own binding to a
 //                                   core renderer kind; the run-time binding collector reads it from the
 //                                   projected install and the field-renderer registry resolves the gate to it
+//   A BRAND-NEW AGENT, BUILT FROM SCRATCH (cinatra#5380, stage 1: what runs in this process, each point
+//   asserted on what the run page draws or on the classifier the panels call):
+//   agent.start-inputs              the run page's rail row for the start input (`buildRunInputRailSteps`,
+//                                   rendered here) shows the label the made-up agent's own flow file declares
+//   agent.gate-class-without-id-ending   the panels' classifiers give a made-up gate id with none of the special
+//                                   endings the generic class, and the mid-run class by its manifest
+//                                   (`midRunHitl: true`); a made-up `:list-picker` id is classed a list step
 //   family.llm-provider-surface / crm-provider / pm-provider / email-send   pass
 //   family.blog-system / social-media-system / email-system / crm-list-reader   pass (cinatra#4850): with two
 //                                   providers and no choice the product returns
@@ -68,6 +75,21 @@
 //   - connector.ui-action THROUGH the action route: the route's authorization
 //     reads the extension access tables, which this harness does not hold; this
 //     stage proves the route's action resolution only.
+//   - the made-up agent RUN TO ITS END (cinatra#5380): the gate's resume, the run
+//     itself and its stored output need a database and the flow runtime
+//     container in one CI job; no current job has both. Also not in this stage:
+//     * the tool offered to a run's model: `restrictStepToolOffers`
+//       (packages/llm/src/index.ts) gets its tool from the run row and its step
+//       policy from the database;
+//     * the gate answer handed to the flow: `approveReviewTaskInternal`
+//       (packages/agents/src/review-task-actions.ts) claims the gate in the
+//       database first;
+//     * the chat assistant offered an extension tool: a sound proof reads the
+//       admission record the install writes, never a store replaced after it;
+//     * a step's own description as the person sees it: a sound proof covers
+//       the page's mapping (instance-screens.tsx) and the stepper's drawing;
+//     * a schema-only step's form: a sound proof asserts the drawn title, help
+//       text and property labels only, not the whole drawn text.
 //
 // THE ONE EXPECTED-FAILURE LIST. A point that does not work for a made-up
 // package stands in `EXPECTED_FAILURES` with the issue that opens it, and in
@@ -725,6 +747,16 @@ import {
 } from "../../../packages/agents/src/field-renderer-bindings.server";
 import { registerFieldRendererBindings } from "../../../packages/agents/src/register-default-renderers";
 import { fieldRendererRegistry } from "../../../packages/agents/src/field-renderer-registry";
+// The brand-new agent's points (cinatra#5380).
+import {
+  resolveTemplateInputSchema,
+  __resetInputSchemaResolverCache,
+} from "../../../packages/agents/src/input-schema-resolver";
+import { buildRunInputSteps } from "../../../packages/agents/src/run-input-steps";
+import { buildRunInputRailSteps } from "../../../packages/agents/src/run-input-rail-steps";
+import { isMidRunListStepGate, isGroupedSetupRenderer } from "../../../packages/agents/src/hitl-gate-submit";
+import { classifyMidRunHitl } from "../../../packages/agents/src/orchestrator-mid-run-hitl";
+import { renderToStaticMarkup } from "react-dom/server";
 import { resolveRuntimeConnectorUiRecord, resolveRuntimeConnectorCardRecord } from "@/lib/extension-install-resolution";
 import { chooseConnectorUiRender } from "@/lib/connector-ui-render";
 import type { ActorContext } from "@/lib/authz/actor-context";
@@ -860,6 +892,10 @@ export function register(ctx) {
 const GATE_RENDERER = `${AGENT}:${SLUG}-pick`;
 const GATE_RENDERER_KIND = "cta";
 const GATE_FIELD = "choice";
+// The start input's label, declared in the made-up flow file (cinatra#5380).
+const START_LABEL = "Your vellith note";
+// The review task id of a mid-run gate (any id that is not a setup gate's).
+const NEW_AGENT_GATE_TASK = `review-${SLUG}-gate`;
 
 // A flow node of the made-up agent's flow, and an edge between two of them.
 const ref = (local: string) => ({ $component_ref: `${SLUG}-${local}` });
@@ -902,7 +938,7 @@ const AGENT_FLOW = JSON.stringify({
       component_type: "StartNode",
       id: `${SLUG}-start`,
       name: "start",
-      metadata: { cinatra: { required: ["note"] } },
+      metadata: { cinatra: { required: ["note"], inputTitles: { note: START_LABEL } } },
       inputs: noteIo,
       outputs: noteIo,
       branches: ["next"],
@@ -1042,7 +1078,9 @@ function packageFiles(kind: Kind): PackageFiles {
           riskLevel: "low",
           // The made-up agent binds its gate to a renderer kind core defines, as
           // real agents bind theirs (the kind is picked, never brought).
-          fieldRenderers: [{ id: GATE_RENDERER, kind: GATE_RENDERER_KIND, priority: 70 }],
+          // The gate is a mid-run gate by its declaration (cinatra#5380), not by
+          // the ending of its id.
+          fieldRenderers: [{ id: GATE_RENDERER, kind: GATE_RENDERER_KIND, priority: 70, midRunHitl: true }],
           hasApprovalGates: false,
           toolAccess: [],
           ownerOrgId: null,
@@ -1584,6 +1622,55 @@ const POINTS: Record<string, () => Promise<void>> = {
     // condition and returns null.
     const unbound = fieldRendererRegistry.resolve(GATE_FIELD, { type: "string", "x-renderer": `${AGENT}:unknown-${SLUG}` }, {} as never);
     expect(unbound, "an id nobody bound resolves to nothing").toBeNull();
+  },
+
+  // ---- A BRAND-NEW AGENT, BUILT FROM SCRATCH (cinatra#5380, stage 1) ----
+
+  // The start input. A template row whose stored input schema is empty gets
+  // its start fields from the agent's own mounted flow file
+  // (packages/agents/src/input-schema-resolver.ts `resolveTemplateInputSchema`).
+  // The run page turns them into input steps (run-input-steps.ts
+  // `buildRunInputSteps`) and those into its rail rows
+  // (run-input-rail-steps.tsx `buildRunInputRailSteps`, instance-screens.tsx).
+  // The point renders the rows the person sees: one row, showing the label the
+  // flow file declares. A made-up package with no mounted flow gets no row.
+  // red-first-pin: agent.start-inputs — passes
+  "agent.start-inputs": async () => {
+    await projectedAgentDir();
+    __resetInputSchemaResolverCache();
+    const railRows = async (packageName: string) => {
+      const form = await resolveTemplateInputSchema({ packageName, packageVersion: VERSION, inputSchema: {} });
+      const steps = buildRunInputSteps({ required: form.required, properties: form.properties, inputParams: {}, atInputMoment: true });
+      return buildRunInputRailSteps(steps, null).map((r) => renderToStaticMarkup(r.row as never).replace(/<[^>]+>/g, " "));
+    };
+    const rows = await railRows(AGENT);
+    expect(rows, "one rail row for the made-up agent's start input").toHaveLength(1);
+    expect(rows[0], "the row shows the label the flow file declares").toContain(START_LABEL);
+    expect(await railRows(`${SCOPE}/unknown-${SLUG}-agent`), "no mounted flow, no row").toEqual([]);
+  },
+
+  // The class of a gate without a special id ending. Core classes some ids by
+  // their ending (packages/agents/src/hitl-gate-submit.ts: `:list-picker`,
+  // `:setup-form`, `:scrape-schema-review`, `:final-list-review`,
+  // `:context-selector`; orchestrator-mid-run-hitl.ts: `:output`, `-output`
+  // and four of those). The made-up gate's id has none of them. The point reads
+  // the classifiers the panels call: the run panel's list step
+  // (`isMidRunListStepGate`), the grouped setup form (`isGroupedSetupRenderer`)
+  // and the orchestrator stepper's mid-run class (`classifyMidRunHitl`,
+  // orchestrator-stepper-panel.tsx). They give the made-up id the generic
+  // class, and the mid-run class by its manifest (`midRunHitl: true`, read by
+  // the run-time collector). The endings are open to any scope: the made-up
+  // scope's own `:list-picker` id is classed a list step.
+  // red-first-pin: agent.gate-class-without-id-ending — passes
+  "agent.gate-class-without-id-ending": async () => {
+    await projectedAgentDir();
+    __clearInstalledFieldRendererBindingsCache();
+    registerFieldRendererBindings(collectInstalledFieldRendererBindings().filter((b) => b.declaredBy === AGENT));
+    expect(isMidRunListStepGate(GATE_RENDERER, NEW_AGENT_GATE_TASK), "the made-up id is no list step").toBe(false);
+    expect(isGroupedSetupRenderer(GATE_RENDERER, { includeSetupFormSuffix: true }), "nor a grouped setup form").toBe(false);
+    expect(classifyMidRunHitl(GATE_RENDERER), "its manifest makes it a mid-run gate").toBe(true);
+    expect(classifyMidRunHitl(`${AGENT}:unknown-${SLUG}`), "an id with no declaration and no ending is not").toBe(false);
+    expect(isMidRunListStepGate(`${AGENT}:list-picker`, NEW_AGENT_GATE_TASK), "the ending is open to the made-up scope").toBe(true);
   },
 
   // (g) The family contracts: the made-up SECOND provider registers and a
