@@ -123,9 +123,12 @@ describe("the palette the toasts render in", () => {
   it("hands the library a theme it actually understands", () => {
     // The product's palette is named "cinatra", which is not one of the three
     // themes the library knows; passing it through leaves every variant's
-    // ground undefined and therefore transparent. The component maps it.
+    // ground undefined and therefore transparent. The component maps the
+    // resolved MODE (cinatra#4727: 'light' | 'dark', read with useMode), never
+    // the palette's name.
     expect(SRC).toContain("resolveSonnerTheme");
-    expect(SRC).toMatch(/theme=\{resolveSonnerTheme\(theme\)\}/);
+    expect(SRC).toMatch(/const mode = useMode\(\)/);
+    expect(SRC).toMatch(/theme=\{resolveSonnerTheme\(mode\)\}/);
   });
 });
 
