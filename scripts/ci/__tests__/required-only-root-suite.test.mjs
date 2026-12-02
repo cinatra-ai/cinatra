@@ -248,13 +248,29 @@ describe("the workspace packages suite (cinatra#5310)", () => {
   it("fails a package without a plain `vitest run` script, a file outside its package and a file not on disk", async () => {
     await ready();
     const root = pkgRepo({ [P]: ["src/a.test.ts", "packages/demo/src/gone.test.ts"] });
-    write(root, `${P}/package.json`, JSON.stringify({ scripts: { test: "vitest" } }));
+    write(root, `${P}/package.json`, JSON.stringify({ scripts: { test: "vitest --watch" } }));
     const r = runCheck({ root, env: ENV, suite: "packages" });
     expect(r.ok).toBe(false);
     const text = r.lines.join("\n");
     expect(text).toMatch(/packages\/demo\] FAIL — packages\/demo\/package\.json "test" is not a plain/);
     expect(text).toMatch(/outside packages\/demo\/[\s\S]*- src\/a\.test\.ts/);
     expect(text).toMatch(/not on disk[\s\S]*- packages\/demo\/src\/gone\.test\.ts/);
+  });
+
+  it("runs a package whose script is a bare `vitest` as `vitest run`, and refuses other forms", async () => {
+    await ready();
+    const root = pkgRepo({ [P]: [] });
+    const argvOf = (script) => {
+      write(root, `${P}/package.json`, JSON.stringify({ scripts: { test: script } }));
+      return testArgv(root, packageSuite(suiteOf("packages"), P));
+    };
+    expect(argvOf("vitest")).toEqual(["vitest", "run"]);
+    expect(argvOf(" vitest ")).toEqual(["vitest", "run"]);
+    expect(argvOf("vitest run --silent")).toEqual(["vitest", "run", "--silent"]);
+    for (const bad of ["vitest --watch", "vitest watch", "vitest && rm x", "jest"]) expect(() => argvOf(bad), bad).toThrow(/not a plain/);
+    write(root, PKG_LIST, pkgDoc({ [P]: [] }));
+    write(root, `${P}/package.json`, JSON.stringify({ scripts: { test: "vitest" } }));
+    expect(runCheck({ root, env: ENV, suite: "packages" }).ok).toBe(true);
   });
 
   it("takes no --shard", async () => {
