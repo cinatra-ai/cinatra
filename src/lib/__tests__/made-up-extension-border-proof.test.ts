@@ -36,19 +36,22 @@
 //   agent.gate-renderer-kind        the gate step's renderer id is the made-up agent's own binding to a
 //                                   core renderer kind; the run-time binding collector reads it from the
 //                                   projected install and the field-renderer registry resolves the gate to it
-//   A BRAND-NEW AGENT, BUILT FROM SCRATCH (cinatra#5380, stage 1: the parts that run in this process):
-//   agent.start-inputs              the start form (`resolveTemplateInputSchema`) is built from the made-up
-//                                   agent's own mounted flow file: its start node's inputs, required list and labels
-//   agent.schema-step-drawn         a step that declares only a schema and names no renderer compiles to the
-//                                   schema fallback id; the registry resolves that id to the schema-only form;
-//                                   the heading is the step's own description, the labels come from its schema
-//   agent.run-tool-offered          the made-up connector's tool is served by the real MCP server build, and the
-//                                   boundary (`enforceMcpBoundary`) lets an org member call it on a run's frame
+//   A BRAND-NEW AGENT, BUILT FROM SCRATCH (cinatra#5380, stage 1: the parts that run in this process;
+//   each point asserts at the last product function before what the person or the model gets):
+//   agent.start-inputs              the rail's input step (`buildRunInputSteps`) and the drawn start field
+//                                   come from the made-up agent's own mounted flow file
+//   agent.schema-step-drawn         a step that declares only a schema and names no renderer is drawn by the
+//                                   schema-only form (rendered here): heading = the schema's root title, help =
+//                                   its root description, labels from its properties; the step's own
+//                                   description shows only in the run's step list (`buildRunStepperSteps`)
+//   agent.run-tool-offered          the run's server build serves the made-up tool, the step's declared tools
+//                                   cut the model's offer to it (`restrictMcpServerOffer`), and the boundary
+//                                   (`enforceMcpBoundary`) lets an org member call it on a run's frame
 //   agent.chat-tool-offered         the same tool, declared for the chat assistant (`delegatedChat: "read"`):
-//                                   expected failure, cinatra#5365 (the chat boundary has no class for it)
-//   agent.gate-answer               the chat answer of the made-up gate (`buildChatGateSubmitPayload`, and
-//                                   `buildSchemaFieldGatePayload` for the schema step) is built for renderer ids
-//                                   core has never seen; the id-keyed helpers leave it as it is
+//                                   expected failure, cinatra#5365 (the chat build does not serve it AND the
+//                                   chat boundary refuses it; it passes only when both let it through)
+//   agent.gate-answer               the made-up gate's chat answer and the schema step's answer reach the flow
+//                                   as its resume text (`pickLegacyResumeText`) and recorded values
 //   agent.gate-behaviour-by-id-ending   a made-up id with none of the special endings gets the generic behaviour;
 //                                   its mid-run class comes from its manifest (`midRunHitl: true`), not an ending
 //   family.llm-provider-surface / crm-provider / pm-provider / email-send   pass
@@ -108,6 +111,9 @@
 //   - the deployment registry configuration (environment): the public registry
 //     URL the real trust classifier reads.
 //   - the audit writer (`logAuditEvent`): a database write.
+//   - the delegated-chat admission store's metadata row, for the length of the
+//     point `agent.chat-tool-offered` only (`__setDelegatedChatAdmissionStoreIoForTests`):
+//     held in memory and empty, so the store's own core migration fills it.
 //   - the connector-config store (`@/lib/database`): the suite-wide in-memory
 //     stand-in every test file gets through the vitest alias
 //     (tests/__stubs__/database.ts). It holds the capability provider choice;
@@ -227,10 +233,14 @@ const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
 const EXPECTED_FAILURE_REASONS: Readonly<Record<string, RegExp>> = {
   // Every pattern matches text the PRODUCT produced (a thrown message, a returned
   // reason, a returned value), never the wording of an assertion in this file.
-  // The chat boundary gives an extension tool no class on the chat road and
-  // refuses it with its own reason (src/lib/authz/mcp-boundary.ts, the
-  // `!req.delegatedRestricted` guard before the synthesized class).
-  "agent.chat-tool-offered": /^the chat boundary for "vellith_echo": unclassified_primitive \(wanted: /,
+  // Two gates refuse the made-up chat tool, each with its own reason: the chat
+  // build's admission (packages/mcp-server/src/delegated-chat-admission.ts:
+  // `self_classified_only`, no admission record) and the boundary
+  // (src/lib/authz/mcp-boundary.ts: `unclassified_primitive`, no class on the
+  // chat road). A fix of one gate alone still fails the point for this reason;
+  // the point passes only when the tool is served AND allowed.
+  "agent.chat-tool-offered":
+    /^the chat build for "vellith_echo": (self_classified_only|served); the chat boundary: (unclassified_primitive|allowed) \(wanted: /,
   // The ctx.capabilities port throws its own guard message: the made-up package
   // is not a first-party host-build extension (src/lib/extension-host-context.ts).
   "family.llm-provider-adapter": /not a first-party host-build extension\) may not register the host-internal system capability/,
@@ -707,7 +717,7 @@ import {
 import { ensureDefaultFieldRenderersRegistered } from "../../../packages/agents/src/register-default-renderers";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../../../packages/agents/src/agent-builder-ids";
 import { SchemaOnlyFloorRenderer } from "../../../packages/agents/src/schema-field-renderer";
-import { HITL_PLACEHOLDER_FIELD_NAME, resolveFieldLabel } from "../../../packages/agents/src/humanize-field-name";
+import { HITL_PLACEHOLDER_FIELD_NAME } from "../../../packages/agents/src/humanize-field-name";
 import {
   buildChatGateSubmitPayload,
   buildSchemaFieldGatePayload,
@@ -716,9 +726,24 @@ import {
   applyRendererApprovalNote,
   isMidRunListStepGate,
   isGroupedSetupRenderer,
+  hitlRendererFieldName,
+  readWayflowSubmittedValues,
 } from "../../../packages/agents/src/hitl-gate-submit";
+import { pickLegacyResumeText } from "../../../packages/agents/src/attachment-envelope-payload";
 import { classifyMidRunHitl } from "../../../packages/agents/src/orchestrator-mid-run-hitl";
+import { buildRunInputSteps } from "../../../packages/agents/src/run-input-steps";
+import { buildRunStepperSteps } from "../../../packages/agents/src/run-stepper-steps";
+import { createRunStepToolPolicy, readTrustedStepToolDeclaration } from "../../../packages/agents/src/agent-run-serde";
+import { restrictMcpServerOffer } from "../../../packages/llm/src/index";
 import { enforceMcpBoundary } from "@/lib/authz/mcp-boundary";
+import { buildDelegatedChatCapabilityPlan } from "@/lib/mcp-server";
+import { plannedServableNames } from "../../../packages/mcp-server/src/capability-plan";
+import {
+  loadDelegatedChatAdmissionSnapshot,
+  __setDelegatedChatAdmissionStoreIoForTests,
+} from "@/lib/delegated-chat-admission-store";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { resolveRuntimeConnectorUiRecord, resolveRuntimeConnectorCardRecord } from "@/lib/extension-install-resolution";
 import { chooseConnectorUiRender } from "@/lib/connector-ui-render";
 import type { ActorContext } from "@/lib/authz/actor-context";
@@ -852,9 +877,16 @@ const GATE_FIELD = "choice";
 // The brand-new agent's schema-only step (cinatra#5380): it declares a schema
 // and a description, and names no renderer.
 const FORM_FIELD = "plan";
+// The step's own description (metadata.cinatra.description).
 const FORM_HEADING = "Tell the vellith agent what comes next.";
+// The heading and the help text the drawn form shows: the root title and the
+// root description of the step's schema.
+const FORM_TITLE = "Plan the next vellith step";
+const FORM_HELP = "The vellith agent reads this plan.";
 const FORM_SCHEMA = {
   type: "object",
+  title: FORM_TITLE,
+  description: FORM_HELP,
   required: ["nextStep"],
   properties: {
     nextStep: { type: "string" },
@@ -951,10 +983,20 @@ const AGENT_FLOW = JSON.stringify({
       inputs: [],
       outputs: [],
       start_node: ref("inner-start"),
-      nodes: [ref("inner-start"), ref("inner-end")],
-      control_flow_connections: [edge("inner-start", "inner-end")],
+      nodes: [ref("inner-start"), ref("ask"), ref("inner-end")],
+      control_flow_connections: [edge("inner-start", "ask"), edge("ask", "inner-end")],
       $referenced_components: {
         [`${SLUG}-inner-start`]: { component_type: "StartNode", id: `${SLUG}-inner-start`, name: "inner start", inputs: [] },
+        // The model step that may call the made-up tool (cinatra#5380): a call
+        // of the run's model bridge that declares the tools its model is offered.
+        [`${SLUG}-ask`]: {
+          component_type: "ApiNode",
+          id: `${SLUG}-ask`,
+          name: "ask",
+          url: "http://cinatra.invalid/api/llm-bridge",
+          http_method: "POST",
+          metadata: { cinatra: { tools: [TOOL] } },
+        },
         [`${SLUG}-inner-end`]: { component_type: "EndNode", id: `${SLUG}-inner-end`, name: "inner end", outputs: [] },
       },
     },
@@ -1405,6 +1447,16 @@ const NEW_AGENT_ANSWERED_AT = "2026-12-02T00:00:00.000Z";
 const newAgentRendererContext = { connectedApps: [] as string[] };
 // The frame of an org member, on a run of the made-up agent.
 const newAgentRunFrame = { orgId: MEMBER_ORG, userId: "user-made-up", runId: `run-${SLUG}` };
+// The step of the made-up agent whose model calls the made-up tool.
+const NEW_AGENT_TOOL_STEP = `${SLUG}-ask`;
+// What a renderer draws for a person, as text: the component rendered on the
+// server (no DOM), its tags dropped.
+function drawnText(renderer: unknown, fieldName: string, schema: Record<string, unknown>): string {
+  const html = renderToStaticMarkup(
+    createElement(renderer as never, { fieldName, schema, value: undefined, onChange: () => {}, context: newAgentRendererContext } as never),
+  );
+  return html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+}
 
 const POINTS: Record<string, () => Promise<void>> = {
   // (a) The tool a `ctx.mcp.registerTool` registers is served by the real MCP
@@ -1631,78 +1683,111 @@ const POINTS: Record<string, () => Promise<void>> = {
   },
 
   // ---- A BRAND-NEW AGENT, BUILT FROM SCRATCH (cinatra#5380, stage 1) ----
-  // Each point below calls the product's own function with the made-up agent;
-  // nothing in core is written for it.
+  // Each point below calls the product's own functions with the made-up agent,
+  // and asserts at the LAST product function before what the person (or the
+  // model) gets. Nothing in core is written for the agent.
 
   // The start form. A template row whose stored input schema is empty gets its
-  // start form from the agent's own mounted flow file
-  // (packages/agents/src/input-schema-resolver.ts `resolveTemplateInputSchema`,
-  // read by the run's setup loop and the first-inputs form): the start node's
-  // inputs, its required list and the labels it maps them to.
+  // start fields from the agent's own mounted flow file
+  // (packages/agents/src/input-schema-resolver.ts `resolveTemplateInputSchema`).
+  // From those fields the run page builds the rail's input step
+  // (packages/agents/src/run-input-steps.ts `buildRunInputSteps`, called by
+  // instance-screens.tsx), and the setup loop asks the field through the
+  // schema fallback (execution.ts, the per-field path): the registry's
+  // fallback entry draws it. The point reads the rail step and the drawn field.
   // red-first-pin: agent.start-inputs — passes
   "agent.start-inputs": async () => {
     await projectedAgentDir();
     __resetInputSchemaResolverCache();
     const form = await resolveTemplateInputSchema({ packageName: AGENT, packageVersion: VERSION, inputSchema: {} });
-    expect(form, "the start form of the made-up agent, from its own flow file").toEqual({
-      type: "object",
-      required: ["note"],
-      properties: { note: { type: "string", title: START_LABEL } },
-    });
+    const steps = buildRunInputSteps({ required: form.required, properties: form.properties, inputParams: {}, atInputMoment: true });
+    expect(
+      steps.map((s) => `${s.label}: ${s.fields.join(",")} open=${s.open}`),
+      "the rail's input step of the made-up agent, from its own flow file",
+    ).toEqual([`${START_LABEL}: note open=true`]);
+    ensureDefaultFieldRenderersRegistered();
+    const field = form.properties.note!;
+    const entry = fieldRendererRegistry.resolve("note", { ...field, "x-renderer": SCHEMA_FIELD_FALLBACK_RENDERER_ID }, newAgentRendererContext);
+    expect(entry?.id, "the setup loop's fallback draws the start field").toBe(SCHEMA_FIELD_FALLBACK_RENDERER_ID);
+    expect(drawnText(entry!.renderer, "note", field), "the drawn start field").toContain(START_LABEL);
     // Keyed on the package: a made-up package with no mounted flow has no start fields.
     expect(
       await resolveTemplateInputSchema({ packageName: `${SCOPE}/unknown-${SLUG}-agent`, packageVersion: VERSION, inputSchema: {} }),
     ).toEqual({ type: "object", required: [], properties: {} });
   },
 
-  // The schema-only step. The step declares a schema and a description and
-  // names no renderer. The install's compile gives it the schema fallback id
-  // (packages/agents/src/oas-compiler.ts, the InputMessageNode branch); with
-  // the default renderers registered, the run panel's lookup (the gate's schema
-  // plus its `x-renderer`, under the placeholder field name, as
-  // agentic-run-panel.tsx resolves a gate) gives the schema-only form. The
-  // heading is the step's own description; each label comes from the step's
-  // schema through the product's label function (`resolveFieldLabel`).
+  // The schema-only step. It declares a schema, a description and no renderer.
+  // The install's compile gives it the schema fallback id. At the gate the
+  // runtime forwards the step's schema (execution.ts `resolveWayflowXRenderer`:
+  // `step.schema ?? step.inputMessageSchema`), the run panel resolves the
+  // fallback entry and hands it that schema under the gate's field name
+  // (agentic-run-panel.tsx, `hitlRendererFieldName`, the placeholder on a
+  // mid-run gate). The point DRAWS that component (react-dom/server, no DOM):
+  // the heading is the schema's root title, the help text its root
+  // description, the labels come from its properties. The step's own
+  // description is not drawn in the form: it reaches the run's step list as
+  // the step's description, under the step's name as its label
+  // (packages/agents/src/run-stepper-steps.ts `buildRunStepperSteps`).
   // red-first-pin: agent.schema-step-drawn — passes
   "agent.schema-step-drawn": async () => {
-    const step = (await newAgentSeedSteps()).find((s) => s.name === "form");
+    const steps = await newAgentSeedSteps();
+    const step = steps.find((s) => s.name === "form");
     expect(step, "the install compiles the schema-only step").toBeTruthy();
-    expect(step!.nodeType).toBe("input_message");
     expect(step!.xRenderer, "a step that names no renderer gets the schema fallback").toBe(SCHEMA_FIELD_FALLBACK_RENDERER_ID);
-    expect(step!.description, "the heading is the step's own description").toBe(FORM_HEADING);
-    expect(step!.inputMessageField).toBe(FORM_FIELD);
-    expect(step!.inputMessageSchema, "the step carries its own schema").toEqual(FORM_SCHEMA);
+    const forwarded = (step as { schema?: Record<string, unknown> }).schema ?? step!.inputMessageSchema!;
     ensureDefaultFieldRenderersRegistered();
     const entry = fieldRendererRegistry.resolve(
       HITL_PLACEHOLDER_FIELD_NAME,
-      { ...step!.inputMessageSchema, "x-renderer": step!.xRenderer },
+      { ...forwarded, "x-renderer": step!.xRenderer },
       newAgentRendererContext,
     );
-    expect(entry?.id, "the registry resolves the step to the schema fallback").toBe(SCHEMA_FIELD_FALLBACK_RENDERER_ID);
-    expect(entry?.renderer === SchemaOnlyFloorRenderer, "the fallback draws the schema-only form").toBe(true);
-    const properties = step!.inputMessageSchema!.properties as Record<string, { title?: string; description?: string }>;
+    expect(entry?.id, "the run panel resolves the step to the schema fallback").toBe(SCHEMA_FIELD_FALLBACK_RENDERER_ID);
+    expect(entry?.renderer === SchemaOnlyFloorRenderer, "the fallback is the schema-only form").toBe(true);
+    expectObserved(
+      `the drawn form: ${drawnText(entry!.renderer, hitlRendererFieldName(undefined), forwarded)}`,
+      `the drawn form: ${FORM_TITLE} (optional) ${FORM_HELP} Next Step * Days until the follow-up (optional) Continue`,
+    );
+    const listed = buildRunStepperSteps(steps).find((s) => s.stepNumber === step!.stepNumber);
     expect(
-      Object.entries(properties).map(([key, p]) => resolveFieldLabel(key, p.title, p.description)),
-      "the labels come from the step's schema",
-    ).toEqual(["Next Step", "Days until the follow-up"]);
-    // A renderer id nobody bound still resolves to nothing with the defaults in
-    // place: the panel then shows "no renderer configured for this step".
-    expect(
-      fieldRendererRegistry.resolve(HITL_PLACEHOLDER_FIELD_NAME, { ...FORM_SCHEMA, "x-renderer": `${AGENT}:unknown-${SLUG}` }, newAgentRendererContext),
-    ).toBeNull();
+      `${listed?.label} / ${listed?._policyDescription}`,
+      "the run's step list: the step's name, and its own description",
+    ).toBe(`form / ${FORM_HEADING}`);
   },
 
-  // The tool on a run. The made-up connector's tool is served by the real MCP
-  // server build (every tool registers on a run's server: the policy mode of a
-  // run is unrestricted, packages/mcp-server/src/runtime-server.ts). The
-  // boundary (src/lib/authz/mcp-boundary.ts `enforceMcpBoundary`) gives a
-  // registered extension tool the platform/execute class and lets an org
-  // member call it on a run's frame; a caller without an organization is
-  // refused. (The call through the served handler on a run's frame first reads
-  // the run's verified step from the database: next stage.)
+  // The tool on a run. The tools a run is offered are the names its own
+  // server build serves (src/lib/mcp-server.ts `listAgentRunServedToolNames`,
+  // the ceiling of the bridge's offer: the plan of the unrestricted build;
+  // this point builds that plan without the run id, whose lookup reads the
+  // database). The model of a step is offered only
+  // what that step declares: the step's declaration is read from the run's
+  // bound flow (packages/agents/src/agent-run-serde.ts
+  // `createRunStepToolPolicy`, `readTrustedStepToolDeclaration`) and cut into
+  // the offer (packages/llm/src/index.ts `restrictMcpServerOffer`). A call is
+  // then authorized by the boundary (src/lib/authz/mcp-boundary.ts
+  // `enforceMcpBoundary`) on the run's frame. Not in this stage: the read of
+  // the run's bound flow from the database (`readCurrentRunStepToolPolicy`),
+  // the run row behind the run id, and the call through the served handler,
+  // which reads them too.
   // red-first-pin: agent.run-tool-offered — passes
   "agent.run-tool-offered": async () => {
-    expect(await servedTool(TOOL), "the run's MCP server serves the made-up tool").toBeTruthy();
+    let plan: Parameters<typeof plannedServableNames>[0] | undefined;
+    await createMcpRuntimeServer({
+      name: "made-up-border-proof-run",
+      version: "0.0.0",
+      registerCapabilities: (server) => registerAllCapabilities(server as never),
+      onCapabilityPlan: (p) => {
+        plan = p;
+      },
+    });
+    const served = plan ? plannedServableNames(plan) : [];
+    expect(served, "the run's server build serves the made-up tool").toContain(TOOL);
+    const policy = createRunStepToolPolicy({ contextId: `ctx-${SLUG}`, rawSource: await readFile(path.join(await projectedAgentDir(), "cinatra", "oas.json"), "utf8") });
+    const declared = readTrustedStepToolDeclaration(policy.source, NEW_AGENT_TOOL_STEP);
+    const offer = restrictMcpServerOffer({ serverLabel: CONNECTOR, allowedTools: null as string[] | null }, served, declared);
+    expectObserved(
+      `the model of step "${NEW_AGENT_TOOL_STEP}" is offered: ${offer?.allowedTools?.join(",") ?? "everything or nothing"}`,
+      `the model of step "${NEW_AGENT_TOOL_STEP}" is offered: ${TOOL}`,
+    );
     const decision = await enforceMcpBoundary({ primitiveName: TOOL, ctx: newAgentRunFrame, delegatedRestricted: false });
     expectObserved(
       `the run boundary for "${TOOL}": ${decision.allowed ? "allowed" : decision.reason}`,
@@ -1713,33 +1798,67 @@ const POINTS: Record<string, () => Promise<void>> = {
   },
 
   // The tool for the chat assistant. The made-up tool declares the chat class
-  // the product asks for (`delegatedChat: "read"` in its registration; the
-  // registry keeps it). The chat boundary must then let an org member call it.
-  // Today it does not: on the chat road the boundary gives an extension tool no
-  // class (src/lib/authz/mcp-boundary.ts, the synthesized class is skipped when
-  // `delegatedRestricted`) and refuses it as `unclassified_primitive`. Nothing
-  // an extension can declare changes that; the admission record the chat
-  // server's registration also asks for (packages/mcp-server/src/
-  // delegated-chat-admission.ts `evaluateDelegatedChatAdmission`) is written by
-  // `admitDelegatedChatDeclaration` only, which no product code calls.
+  // the product asks for (`delegatedChat: "read"`). Two gates decide, and both
+  // must let it through: (1) the chat's own server build
+  // (src/lib/mcp-server.ts `buildDelegatedChatCapabilityPlan`, the plan its
+  // `tools/list` comes from) registers only an admitted tool
+  // (packages/mcp-server/src/delegated-chat-admission.ts
+  // `evaluateDelegatedChatAdmission`); (2) the boundary must allow the call on
+  // a chat frame. Today (1) refuses it as `self_classified_only`: no admission
+  // record exists, and its only writer (`admitDelegatedChatDeclaration`) is
+  // called by no product code. And (2) refuses it as `unclassified_primitive`:
+  // the boundary gives an extension tool no class on the chat road. A fix of
+  // one gate alone keeps the point failing. The admission store's metadata row
+  // is held in memory for the length of this point (the database edge).
   "agent.chat-tool-offered": async () => {
     const declared = listExtensionMcpTools().find((t) => t.name === TOOL) as { delegatedChat?: unknown } | undefined;
     expect(declared?.delegatedChat, "the made-up tool declares the chat class").toBe("read");
+    const row = new Map<string, string>();
+    __setDelegatedChatAdmissionStoreIoForTests({
+      readRaw: (key) => row.get(key) ?? null,
+      read: (key, fallback) => (row.has(key) ? JSON.parse(row.get(key)!) : fallback),
+      cas: (key, value, expectedRaw) => {
+        if ((row.get(key) ?? null) !== expectedRaw) return false;
+        row.set(key, JSON.stringify(value));
+        return true;
+      },
+      insertIfAbsent: (key, value) => {
+        if (!row.has(key)) row.set(key, JSON.stringify(value));
+      },
+      write: (key, value) => {
+        row.set(key, JSON.stringify(value));
+      },
+    });
+    let registration: string;
+    try {
+      const snapshot = await loadDelegatedChatAdmissionSnapshot();
+      expect(snapshot.available, "control: the admission store is readable").toBe(true);
+      const plan = await buildDelegatedChatCapabilityPlan({ admissionSnapshot: snapshot });
+      expect(plannedServableNames(plan).length, "control: the chat build serves admitted core tools").toBeGreaterThan(0);
+      const outcome = plan.outcomes.find((o) => o.planned.name === TOOL);
+      registration = !outcome ? "not planned" : outcome.registered ? "served" : String((outcome as { reason?: unknown }).reason);
+    } finally {
+      __setDelegatedChatAdmissionStoreIoForTests(null);
+    }
     const chatFrame = { orgId: MEMBER_ORG, userId: "user-made-up", delegatedRestricted: true };
     const decision = await enforceMcpBoundary({ primitiveName: TOOL, ctx: chatFrame, delegatedRestricted: true });
     expectObserved(
-      `the chat boundary for "${TOOL}": ${decision.allowed ? "allowed" : decision.reason}`,
-      `the chat boundary for "${TOOL}": allowed`,
+      `the chat build for "${TOOL}": ${registration}; the chat boundary: ${decision.allowed ? "allowed" : decision.reason}`,
+      `the chat build for "${TOOL}": served; the chat boundary: allowed`,
     );
   },
 
   // The gate answer. The chat's answer to the made-up gate is chosen by the
   // review task id, never by the renderer id
-  // (packages/agents/src/hitl-gate-submit.ts `buildChatGateSubmitPayload`): the
-  // field, the approval and the resume text. The renderer-id-keyed helpers
-  // leave the answer of a renderer id core has never seen as it is. The
-  // schema-only step's answer (`buildSchemaFieldGatePayload`) is built from the
-  // step's own schema. (Sending it to the run and the run going on: next stage.)
+  // (packages/agents/src/hitl-gate-submit.ts `buildChatGateSubmitPayload`);
+  // the renderer-id-keyed helpers leave it as it is. The point reads what the
+  // flow is then handed: the resume text (packages/agents/src/
+  // attachment-envelope-payload.ts `pickLegacyResumeText`, the precedence
+  // review-task-actions.ts applies) and the values the continue road records
+  // (`readWayflowSubmittedValues`). The schema-only step's answer
+  // (`buildSchemaFieldGatePayload`) is read the same way. Not in this stage:
+  // the server action that claims the gate and resumes the run (a database
+  // and the flow runtime).
   // red-first-pin: agent.gate-answer — passes
   "agent.gate-answer": async () => {
     const steps = await newAgentSeedSteps();
@@ -1752,43 +1871,34 @@ const POINTS: Record<string, () => Promise<void>> = {
       pendingAttachments: [],
       now: NEW_AGENT_ANSWERED_AT,
     });
-    expect(payload, "the answer of the made-up gate").toEqual({
-      [GATE_FIELD]: "second",
-      approved: true,
-      approvedAt: NEW_AGENT_ANSWERED_AT,
-      userResponse: JSON.stringify({ [GATE_FIELD]: "second" }),
-    });
-    expect(withContextSelectorEnvelope(gate.xRenderer!, {}, payload), "no envelope for the made-up id").toBe(payload);
     const lift = liftRendererApprovalNote(gate.xRenderer!, payload, NEW_AGENT_ANSWERED_AT);
-    expect(lift, "no approval note is lifted for the made-up id").toBeNull();
-    expect(applyRendererApprovalNote(gate.xRenderer!, payload, lift)).toBe(payload);
+    const sent = applyRendererApprovalNote(gate.xRenderer!, withContextSelectorEnvelope(gate.xRenderer!, {}, payload), lift);
+    expect(pickLegacyResumeText(sent), "the flow is handed the answer").toBe(JSON.stringify({ [GATE_FIELD]: "second" }));
+    expect(readWayflowSubmittedValues(sent), "the run records the answer").toEqual({ [GATE_FIELD]: "second" });
     const form = steps.find((s) => s.name === "form")!;
-    expect(
-      buildSchemaFieldGatePayload({
-        schema: form.inputMessageSchema,
-        next: { nextStep: "call back", followUpDays: 3 },
-        now: NEW_AGENT_ANSWERED_AT,
-      }),
-      "the schema step's answer, from its own schema",
-    ).toEqual({
-      nextStep: "call back",
-      followUpDays: 3,
-      approved: true,
-      approvedAt: NEW_AGENT_ANSWERED_AT,
-      userResponse: JSON.stringify({ nextStep: "call back", followUpDays: 3 }),
+    const formAnswer = buildSchemaFieldGatePayload({
+      schema: form.inputMessageSchema,
+      next: { nextStep: "call back", followUpDays: 3 },
+      now: NEW_AGENT_ANSWERED_AT,
     });
+    expect(pickLegacyResumeText(formAnswer), "the schema step's answer reaches the flow").toBe(
+      JSON.stringify({ nextStep: "call back", followUpDays: 3 }),
+    );
+    expect(readWayflowSubmittedValues(formAnswer)).toEqual({ nextStep: "call back", followUpDays: 3 });
   },
 
   // Behaviour by the ending of a renderer id. Core gives some ids a special
   // behaviour by their ending (packages/agents/src/hitl-gate-submit.ts:
   // `:list-picker`, `:setup-form`, `:scrape-schema-review`,
-  // `:final-list-review`, `:context-selector`; and orchestrator-mid-run-hitl.ts:
-  // `:output`, `-output`). The made-up gate's id has none of them and gets the
-  // generic behaviour: no list step, no grouped setup form. Its mid-run class
-  // comes from its manifest (`midRunHitl: true`, read by the run-time collector
-  // and the registry), not from an ending. An ending is open to any scope: the
-  // made-up scope's own `:list-picker` and `:context-selector` ids get the
-  // list step and the context envelope.
+  // `:final-list-review`, `:context-selector`; orchestrator-mid-run-hitl.ts:
+  // `:output`, `-output` and four of those). The made-up gate's id has none of
+  // them. The point reads the deciders the panels call: the run panel's list
+  // step (`isMidRunListStepGate`), the grouped setup form
+  // (`isGroupedSetupRenderer`) and the orchestrator stepper's mid-run class
+  // (`classifyMidRunHitl`, orchestrator-stepper-panel.tsx). The made-up gate
+  // is mid-run by its manifest (`midRunHitl: true`), not by an ending. An
+  // ending is open to any scope: the made-up scope's own `:list-picker` and
+  // `:context-selector` ids get the list step and the context envelope.
   // red-first-pin: agent.gate-behaviour-by-id-ending — passes
   "agent.gate-behaviour-by-id-ending": async () => {
     await projectedAgentDir();
