@@ -7,9 +7,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 // The module is loaded inside each test.
-let LIST_REL, REPO_ROOT, SCRIPT_REL, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, parseList, parseShard, runCheck, suiteOf, suitePath, testArgv;
+let LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteOf, suitePath, testArgv;
 const load = async () => {
-  ({ LIST_REL, REPO_ROOT, SCRIPT_REL, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, parseList, parseShard, runCheck, suiteOf, suitePath, testArgv } =
+  ({ LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteOf, suitePath, testArgv } =
     await import("../required-only-root-suite.mjs"));
 };
 
@@ -172,6 +172,105 @@ describe("the packages/agents suite", () => {
   });
 });
 
+describe("the workspace packages suite (cinatra#5310)", () => {
+  const PKG_LIST = "scripts/ci/required-only-packages-suite.list.json";
+  const P = "packages/demo";
+  const T = "packages/demo/src/a.test.ts";
+  const pkgDoc = (packages) => JSON.stringify({ note: "test", packages: Object.fromEntries(Object.entries(packages).map(([d, fs]) => [d, Object.fromEntries(fs.map((f) => [f, "cinatra#5310"]))])) });
+  // Every test first asserts the suite exists, so on a script without it the test fails by assertion.
+  const ready = async () => {
+    await load();
+    expect(Object.keys(SUITES)).toContain("packages");
+  };
+  /** A repository whose base holds this script naming the packages list and, optionally, the list. */
+  function pkgRepo(basePackages, { script = `// reads ${PKG_LIST}\n` } = {}) {
+    const root = repo([]);
+    write(root, T, "export {};\n");
+    write(root, `${P}/package.json`, JSON.stringify({ scripts: { test: "vitest run" } }));
+    write(root, SCRIPT_REL, script);
+    if (basePackages) write(root, PKG_LIST, pkgDoc(basePackages));
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base 3");
+    return root;
+  }
+
+  it("is a group read from its own list, with the `test` script of each package", async () => {
+    await ready();
+    expect(suiteOf("packages")).toMatchObject({ list: PKG_LIST, group: true, script: "test" });
+    expect(packageSuite(suiteOf("packages"), P)).toMatchObject({ list: PKG_LIST, dir: P, script: "test" });
+  });
+
+  it("refuses a list entry that is not a packages/<name> folder or has a file without an issue", async () => {
+    await ready();
+    expect(() => parsePackagesList(JSON.stringify({ files: {} }))).toThrow(/`packages` object/);
+    for (const bad of ["src", "packages/a/b", "../packages/a", "packages/"]) expect(() => parsePackagesList(JSON.stringify({ packages: { [bad]: {} } })), bad).toThrow(/packages\/<name>/);
+    expect(() => parsePackagesList(JSON.stringify({ packages: { [P]: { [T]: "later" } } }))).toThrow(/repo#N/);
+  });
+
+  it("the list grows by a file added to a listed package or by a listed package that left", async () => {
+    await ready();
+    expect(packagesGrowth({ [P]: {} }, { [P]: { [T]: "cinatra#1" } })).toEqual([T]);
+    expect(packagesGrowth({ [P]: {} }, {})).toEqual([`${P} (the package left the run)`]);
+    expect(packagesGrowth({ [P]: { [T]: "cinatra#1" } }, { [P]: {}, "packages/other": { "packages/other/a.test.ts": "cinatra#1" } })).toEqual([]);
+  });
+
+  it("a base whose script does not name the packages list is its introducing change", async () => {
+    await ready();
+    const root = pkgRepo(null, { script: "// the stage-2 script, without the packages list\n" });
+    write(root, PKG_LIST, pkgDoc({ [P]: [] }));
+    const r = runCheck({ root, env: ENV, suite: "packages" });
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+    expect(r.lines.join("\n")).toMatch(/introducing change/);
+  });
+
+  it("fails a file added to a package the base lists, and a package the base lists that left", async () => {
+    await ready();
+    const root = pkgRepo({ [P]: [] });
+    write(root, PKG_LIST, pkgDoc({ [P]: [T] }));
+    const grew = runCheck({ root, env: ENV, suite: "packages" });
+    expect(grew.ok).toBe(false);
+    expect(grew.lines.join("\n")).toMatch(/GREW[\s\S]*\+ packages\/demo\/src\/a\.test\.ts/);
+    write(root, PKG_LIST, pkgDoc({}));
+    const left = runCheck({ root, env: ENV, suite: "packages" });
+    expect(left.ok).toBe(false);
+    expect(left.lines.join("\n")).toMatch(/GREW[\s\S]*\+ packages\/demo \(the package left the run\)/);
+  });
+
+  it("passes a new package with an empty list next to a listed one", async () => {
+    await ready();
+    const root = pkgRepo({ [P]: [] });
+    write(root, "packages/other/package.json", JSON.stringify({ scripts: { test: "vitest run" } }));
+    write(root, PKG_LIST, pkgDoc({ [P]: [], "packages/other": [] }));
+    const r = runCheck({ root, env: ENV, suite: "packages" });
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+  });
+
+  it("fails a package without a plain `vitest run` script, a file outside its package and a file not on disk", async () => {
+    await ready();
+    const root = pkgRepo({ [P]: ["src/a.test.ts", "packages/demo/src/gone.test.ts"] });
+    write(root, `${P}/package.json`, JSON.stringify({ scripts: { test: "vitest" } }));
+    const r = runCheck({ root, env: ENV, suite: "packages" });
+    expect(r.ok).toBe(false);
+    const text = r.lines.join("\n");
+    expect(text).toMatch(/packages\/demo\] FAIL — packages\/demo\/package\.json "test" is not a plain/);
+    expect(text).toMatch(/outside packages\/demo\/[\s\S]*- src\/a\.test\.ts/);
+    expect(text).toMatch(/not on disk[\s\S]*- packages\/demo\/src\/gone\.test\.ts/);
+  });
+
+  it("takes no --shard", async () => {
+    await ready();
+    expect(() => runSuite({ root: REPO_ROOT, env: {}, suite: "packages", shard: { index: 1, count: 2 } })).toThrow(/--shard/);
+  });
+
+  it("the committed packages list is readable, and every package has a plain `vitest run` script", async () => {
+    await ready();
+    const r = runCheck({ root: REPO_ROOT, env: {}, suite: "packages" });
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+    expect(Object.keys(r.packages).length).toBeGreaterThan(0);
+    for (const dir of Object.keys(r.packages)) expect(testArgv(REPO_ROOT, packageSuite(suiteOf("packages"), dir)), dir).toEqual(["vitest", "run"]);
+  });
+});
+
 describe("the two passes", () => {
   const report = (root, rows) => ({ testResults: rows.map(([f, status]) => ({ name: join(root, f), status })) });
 
@@ -246,15 +345,17 @@ describe("the workflow jobs", () => {
   const shardOf = (id) => runs(job(id)).find((r) => r.includes("--run"));
   const nameOf = (id) => header(job(id), "name");
 
+  // The agents job then checks and runs the packages suite the same way (cinatra#5310).
+  const packagesSteps = ["node scripts/ci/required-only-root-suite.mjs --check --suite packages", "node scripts/ci/required-only-root-suite.mjs --run --suite packages"];
   it.each([
-    [SHARDS[0], "", " --shard 1/2"],
-    [SHARDS[1], "", " --shard 2/2"],
-    [ID, " --suite agents", ""],
-  ])("%s prunes like the build job, then checks the list and runs both passes", (id, flag, shard) => {
+    [SHARDS[0], "", " --shard 1/2", []],
+    [SHARDS[1], "", " --shard 2/2", []],
+    [ID, " --suite agents", "", packagesSteps],
+  ])("%s prunes like the build job, then checks the list and runs both passes", (id, flag, shard, more) => {
     const block = job(id);
     for (const key of ["needs", "if", "runs-on"]) expect(header(block, key), key).toBe(header(build, key));
     expect(block).toMatch(/^          fetch-depth: 0$/m);
-    expect(runs(block)).toEqual([...prune, `node scripts/ci/required-only-root-suite.mjs --check${flag}`, `node scripts/ci/required-only-root-suite.mjs --run${flag}${shard}`]);
+    expect(runs(block)).toEqual([...prune, `node scripts/ci/required-only-root-suite.mjs --check${flag}`, `node scripts/ci/required-only-root-suite.mjs --run${flag}${shard}`, ...more]);
     for (const line of prune) expect(runs(build), line).toContain(line);
   });
 

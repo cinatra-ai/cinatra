@@ -7,8 +7,18 @@
 // one of core's unit suites there (`--suite`, default `root`; see SUITES), each
 // with the exact command its required job runs on the full tree, with the files
 // of that suite's ONE list excluded:
-//   root    `pnpm test:root` at the repository root ("Perpetual core invariants");
-//   agents  `pnpm test` in packages/agents ("Typecheck and unit tests").
+//   root      `pnpm test:root` at the repository root ("Perpetual core invariants");
+//   agents    `pnpm test` in packages/agents ("Typecheck and unit tests");
+//   packages  `pnpm test` in each workspace package its list names, one after
+//             the other ("Workspace package unit suites").
+//
+// THE PACKAGES LIST (required-only-packages-suite.list.json) is DATA: it names
+// the packages (`packages/<name>`, each with a plain `vitest run` test script)
+// and, per package, the files that cannot pass with only the required
+// extensions present. A package joins the run by a list change only. It only
+// shrinks the same way: no file is added against the base to a package the
+// base lists, and no package the base lists leaves it. A package that fails
+// with an empty list turns the run red and prints its failing files.
 //
 // EACH LIST (required-only-<suite>-suite.list.json, next to this file) holds the
 // core test FILES of its suite that cannot pass while the optional extensions
@@ -57,6 +67,8 @@ export const SCRIPT_REL = "scripts/ci/required-only-root-suite.mjs";
 export const SUITES = {
   root: { list: "scripts/ci/required-only-root-suite.list.json", dir: ".", script: "test:root" },
   agents: { list: "scripts/ci/required-only-agents-suite.list.json", dir: "packages/agents", script: "test" },
+  // A group: the packages and their folders come from the list (parsePackagesList).
+  packages: { list: "scripts/ci/required-only-packages-suite.list.json", group: true, script: "test" },
 };
 export const LIST_REL = SUITES.root.list;
 export const BASE_VAR = "REQUIRED_ONLY_LIST_BASE";
@@ -89,6 +101,30 @@ export function parseList(text) {
   return doc.files;
 }
 
+const PACKAGE_DIR_RE = /^packages\/[a-z0-9][a-z0-9._-]*$/;
+
+/** The packages list as `{ "packages/<name>": { file: issue } }`; throws on a list that is not one. */
+export function parsePackagesList(text) {
+  const doc = JSON.parse(text);
+  if (!doc?.packages || typeof doc.packages !== "object" || Array.isArray(doc.packages)) throw new Error("the list has no `packages` object");
+  const out = {};
+  for (const [dir, files] of Object.entries(doc.packages)) {
+    if (!PACKAGE_DIR_RE.test(dir)) throw new Error(`${dir} is not a workspace package folder of the form packages/<name>`);
+    out[dir] = parseList(JSON.stringify({ files }));
+  }
+  return out;
+}
+
+/** Growth of the packages list: a file added to a package the base lists, or a package the base lists that is gone. */
+export function packagesGrowth(base, head) {
+  const out = [];
+  for (const [dir, files] of Object.entries(base)) {
+    if (!Object.hasOwn(head, dir)) out.push(`${dir} (the package left the run)`);
+    else out.push(...newKeys(Object.keys(files), Object.keys(head[dir])));
+  }
+  return out.sort();
+}
+
 /**
  * The list compared with its copy on the base. A base without the list, whose
  * copy of this script is absent or does not name the list, is the introducing
@@ -100,8 +136,8 @@ export function checkBase({ root, env, files, suite = suiteOf() }) {
     envVar: BASE_VAR,
     floorPath: suite.list,
     headFloor: files,
-    parse: parseList,
-    grown: (base, head) => newKeys(Object.keys(base), Object.keys(head)),
+    parse: suite.group ? parsePackagesList : parseList,
+    grown: suite.group ? packagesGrowth : (base, head) => newKeys(Object.keys(base), Object.keys(head)),
     repoRoot: root,
     env,
   });
@@ -115,9 +151,48 @@ export function checkBase({ root, env, files, suite = suiteOf() }) {
   return result;
 }
 
-/** --check: `{ ok, lines, files }`. */
+/** A package of the group as a suite of its own (its folder, the group's list and script). */
+export function packageSuite(group, dir) {
+  return { name: `${group.name} ${dir}`, tag: `[required-only-${group.name}-suite ${dir}]`, list: group.list, dir, script: group.script };
+}
+
+/** --check of the packages group: `{ ok, lines, packages, files }`. */
+function checkGroup({ root, env, suite }) {
+  const { tag, list } = suite;
+  const p = join(root, list);
+  if (!existsSync(p)) return { ok: false, lines: [`${tag} FAIL — the list ${list} is missing; an absent list is not an empty one.`] };
+  let packages;
+  try {
+    packages = parsePackagesList(readFileSync(p, "utf8"));
+  } catch (e) {
+    return { ok: false, lines: [`${tag} FAIL — the list ${list} is not readable (${e.message}).`] };
+  }
+  const guard = checkBase({ root, env, files: packages, suite });
+  const lines = [...guard.lines];
+  let ok = guard.ok;
+  for (const [dir, files] of Object.entries(packages)) {
+    const one = packageSuite(suite, dir);
+    try {
+      testArgv(root, one);
+    } catch (e) {
+      ok = false;
+      lines.push(`${one.tag} FAIL — ${e.message}; a package runs here only with a plain \`vitest run\` test script.`);
+    }
+    const outside = Object.keys(files).filter((f) => suitePath(one, f) === null).sort();
+    if (outside.length) lines.push(`${one.tag} FAIL — ${outside.length} listed file(s) are outside ${dir}/; REMOVE them from ${list}:`, ...outside.map((f) => `  - ${f}`));
+    const gone = Object.keys(files).filter((f) => !existsSync(join(root, f))).sort();
+    if (gone.length) lines.push(`${one.tag} FAIL — ${gone.length} listed file(s) are not on disk; REMOVE them from ${list}:`, ...gone.map((f) => `  - ${f}`));
+    if (outside.length || gone.length) ok = false;
+  }
+  const count = Object.values(packages).reduce((n, f) => n + Object.keys(f).length, 0);
+  if (ok) lines.push(`${tag} OK — ${Object.keys(packages).length} package(s), ${count} listed file(s), all on disk, the list does not grow.`);
+  return { ok, lines, packages, files: Object.assign({}, ...Object.values(packages)) };
+}
+
+/** --check: `{ ok, lines, files }` (and `packages` for the packages group). */
 export function runCheck({ root = REPO_ROOT, env = process.env, suite: name = "root" } = {}) {
   const suite = suiteOf(name);
+  if (suite.group) return checkGroup({ root, env, suite });
   const { tag, list } = suite;
   const p = join(root, list);
   if (!existsSync(p)) return { ok: false, lines: [`${tag} FAIL — the list ${list} is missing; an absent list is not an empty one.`] };
@@ -200,13 +275,30 @@ export function parseShard(value) {
   return { index: Number(m[1]), count: Number(m[2]) };
 }
 
-/** --run: both passes (one shard of pass 1 when `shard` is given; pass 2 then runs in shard 1 only). */
+/** --run: both passes (one shard of pass 1 when `shard` is given; pass 2 then runs in shard 1 only); the packages group runs each package in turn. */
 export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "root", shard = null } = {}) {
+  const suite = suiteOf(name);
+  if (suite.group && shard) throw new Error(`--shard is not taken by the suite "${name}"`);
   const check = runCheck({ root, env, suite: name });
   if (!check.ok) return check;
-  const suite = suiteOf(name);
+  if (!suite.group) {
+    const r = runPasses({ root, suite, files: check.files, shard });
+    return { ok: r.ok, lines: [...check.lines, ...r.lines] };
+  }
+  let ok = true;
+  const lines = [];
+  for (const dir of Object.keys(check.packages).sort()) {
+    const r = runPasses({ root, suite: packageSuite(suite, dir), files: check.packages[dir], shard: null });
+    ok = ok && r.ok;
+    lines.push(...r.lines);
+  }
+  return { ok, lines: [...check.lines, ...lines] };
+}
+
+/** Both passes of one suite (one folder) over its listed `files`. */
+function runPasses({ root, suite, files, shard }) {
   const { tag, list } = suite;
-  const listed = Object.keys(check.files).sort();
+  const listed = Object.keys(files).sort();
   const local = listed.map((f) => suitePath(suite, f));
   const base = testArgv(root, suite);
   const cwd = join(root, suite.dir);
@@ -225,7 +317,7 @@ export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "r
     ok = false;
     const add = judgeFirstPass(fileStatuses(first.report, root));
     lines.push(
-      `${tag} FAIL — pass 1 (vitest exit ${first.status}): ${add.length} file(s) fail with only the required extensions present.`,
+      `${tag} FAIL — pass 1 (vitest exit ${first.status}): ${add.length} file(s) fail with only the required extensions present${add.length ? "" : " (the report names none: read the vitest output above)"}.`,
       `${tag} Fix them, or ADD them to ${list} with the issue that moves the proof into the extension:`,
       ...snippet(add),
     );
@@ -254,7 +346,7 @@ export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "r
       if (!passed.length && !notRun.length) lines.push(`${tag} pass 2 OK — every listed file still fails without the optional extensions.`);
     }
   }
-  return { ok, lines: [...check.lines, ...lines] };
+  return { ok, lines };
 }
 
 /** The optional extensions: every package the two locks pin that `cinatra.extensions` does not declare. */
@@ -364,6 +456,7 @@ async function main() {
   if (rest.length !== given || (shard && mode !== "--run")) throw new Error("usage: --check | --run [--shard <i>/<n>] | --derive [--suite <name>]");
   const suite = suiteOf(name);
   if (mode === "--derive") {
+    if (suite.group) throw new Error(`--derive takes a suite with one folder, not "${name}"`);
     console.log(JSON.stringify(await derive({ files: suiteFiles(REPO_ROOT, suite) }), null, 2));
     return 0;
   }

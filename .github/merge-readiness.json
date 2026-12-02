@@ -465,7 +465,7 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": 61
+      "timeoutMinutes": 67
     },
     {
       "context": "Presence-degraded build (required-only universe)",
