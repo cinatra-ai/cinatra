@@ -341,9 +341,6 @@ export function keyOf(f) {
 }
 
 const TABLE_LITERAL_RE = /ext_cinatra_ai_[a-z0-9_]+/g;
-const TYPE_ID_RE = /["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*):([A-Za-z0-9._/-]+)["'`]/g;
-/** TYPE_ID_RE's shape as one whole token value, without the quotes. */
-const TYPE_ID_TOKEN_RE = /^(@cinatra-ai\/[a-z0-9][a-z0-9.-]*):([A-Za-z0-9._/-]+)$/;
 const BRANCH_RE = /[!=]==\s*["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*)["'`]/g;
 const BRANCH_REVERSED_RE = /["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*)["'`]\s*[!=]==/g;
 const BRANCH_CASE_RE = /\bcase\s+["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*)["'`]\s*:/g;
@@ -366,6 +363,18 @@ export function packTypeNamespaces(packs, workspacePackages = new Set()) {
     if (!ns.has(stem)) ns.set(stem, p);
   }
   return ns;
+}
+
+/** The text reading's test (cinatra#5399): the lock-derived namespace (packTypeNamespaces) of `value`
+ *  when the whole value is an object type id by the product's canonical grammar (TYPE_ID_GRAMMAR_RE:
+ *  `@scope/name:local`, letters, digits, `_` and `-` in each part), else null. The host's reserved
+ *  namespace and a workspace package's namespace are core's own. So an id inside a longer text, and an
+ *  id-like value with a `.` or `/` in its local part (a URL, a path), is not a type id of this reading. */
+export function lockTypeIdNamespace(value, namespaces, workspacePackages) {
+  if (!TYPE_ID_GRAMMAR_RE.test(value)) return null;
+  const ns = value.slice(0, value.indexOf(":"));
+  if (ns === HOST_RESERVED_PACKAGE || workspacePackages.has(ns)) return null;
+  return namespaces.has(ns) ? ns : null;
 }
 
 /** A repeated crossing is a SEPARATE crossing. The second and later occurrence
@@ -398,17 +407,16 @@ export function scanTextForCrossings({ file, text, packs, workspacePackages }) {
     );
   }
 
-  for (const m of masked.matchAll(TYPE_ID_RE)) {
-    const pkg = m[1];
-    if (pkg === HOST_RESERVED_PACKAGE) continue;
-    if (workspacePackages.has(pkg)) continue;
-    const owner = namespaces.get(pkg);
-    if (!owner) continue;
+  // The text reading of type ids (cinatra#5399): the WHOLE value of each parsed string token
+  // (exactStringLiterals) that is a type id by the canonical grammar under a lock-derived namespace.
+  for (const { value, line } of text.includes(":") ? exactStringLiterals({ file, text }) : []) {
+    const ns = lockTypeIdNamespace(value, namespaces, workspacePackages);
+    if (!ns) continue;
     push(
       "pack-type-id-in-core",
-      lineOf(masked, m.index),
-      `${pkg}:${m[2]}`,
-      `core hard-codes a type id declared by the pack ${owner}; the calling extension names its type, never this tree`,
+      line,
+      value,
+      `core hard-codes a type id declared by the pack ${namespaces.get(ns)}; the calling extension names its type, never this tree`,
     );
   }
 
@@ -991,7 +999,7 @@ export function scanDeclaredTypeIds({ file, text, declaredTypeIds, packs, worksp
   const declaredNamespaces = declaredTypeIdNamespaces(declaredTypeIds);
   const out = [];
   const counts = new Map();
-  for (const { value, jsxText, line } of exactStringLiterals({ file, text })) {
+  for (const { value, line } of exactStringLiterals({ file, text })) {
     // The exact reading first; else the namespace reading: the object type id shape under a namespace
     // some pinned extension declares ids in, also when this id is not declared.
     let owners = declaredTypeIds.get(value);
@@ -999,9 +1007,8 @@ export function scanDeclaredTypeIds({ file, text, declaredTypeIds, packs, worksp
     if (!owners) continue;
     const ns = value.slice(0, value.indexOf(":"));
     if (ns === HOST_RESERVED_PACKAGE || workspacePackages.has(ns)) continue;
-    // The text reading's own test: TYPE_ID_RE's shape on the whole token, under a lock-derived namespace.
-    // That reading needs a quote on both sides, so it never reads JSX text: JSX text is always read here.
-    if (!jsxText && TYPE_ID_TOKEN_RE.test(value) && namespaces.has(ns)) continue;
+    // The text reading's own test (lockTypeIdNamespace) on the same token: that reading reports it.
+    if (lockTypeIdNamespace(value, namespaces, workspacePackages)) continue;
     out.push(
       finding(
         "pack-type-id-in-core",
