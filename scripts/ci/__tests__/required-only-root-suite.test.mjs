@@ -489,17 +489,66 @@ describe("the workflow jobs", () => {
       expect(exportsOf(block)).toHaveLength(3);
     });
 
+    // The arguments of a `pnpm exec vitest run ...` command as argv, read with
+    // the shell-word reader of scripts/audit/ci-pinned-tests-exist.mjs
+    // (shellTokens, unquoteWord) after joining line continuations and folding a
+    // `>-` block the way that audit does. Every argument counts wherever it
+    // stands, except the report options, which choose no file and change no
+    // run: `--reporter` and `--outputFile` (with `=`, `.<name>=` or a separate
+    // value). `--opt=value` is read as `--opt value`. An option and the word
+    // after it form one unit when that word is not an option, and the units are
+    // compared as a sorted list, so reordering arguments is equal.
+    // STATED LIMITS: the launcher must be spelled `pnpm exec vitest run`
+    // (another spelling fails, it does not pass); a quote inside a word (`a"b"`)
+    // and shell expansions are compared as written; a boolean flag followed by
+    // a positional filter is read as one unit on both sides, so moving that
+    // positional fails rather than passes; equal globs written differently
+    // (`**/x` and `src/**/x`) fail. The step's working directory is compared
+    // (the suite's folder); its `env:` (VITEST_MAX_WORKERS, for one) and the
+    // job's are not.
+    const REPORT_OPTIONS = ["--reporter", "--outputFile"];
+    const vitestUnits = async (command) => {
+      const { shellTokens, unquoteWord } = await import("../../audit/ci-pinned-tests-exist.mjs");
+      const words = shellTokens(command.replace(/\\[ \t]*\n/g, " ").replace(/\n+/g, " ")).map(unquoteWord);
+      expect(words.slice(0, 4), command).toEqual(["pnpm", "exec", "vitest", "run"]);
+      const argv = words.slice(4).flatMap((w) => {
+        const eq = w.indexOf("=");
+        return w.startsWith("-") && eq > 0 ? [w.slice(0, eq), unquoteWord(w.slice(eq + 1))] : [w];
+      });
+      const isReport = (w) => REPORT_OPTIONS.some((o) => w === o || w.startsWith(`${o}.`));
+      const units = [];
+      for (let i = 0; i < argv.length; i++) {
+        const opt = argv[i];
+        const value = opt.startsWith("-") && i + 1 < argv.length && !argv[i + 1].startsWith("-") ? argv[++i] : null;
+        if (!isReport(opt)) units.push(value === null ? opt : `${opt} ${value}`);
+      }
+      return units.sort();
+    };
+    const gatedCommand = async () => {
+      const { extractRunBlocks } = await import("../../audit/ci-pinned-tests-exist.mjs");
+      const blocks = extractRunBlocks(workflow).filter((b) => b.body.includes("vitest.integration.config.ts"));
+      expect(blocks, "exactly one step runs the agents integration config").toHaveLength(1);
+      expect(blocks[0].baseCwd).toBe(suiteOf("agents-integration").dir);
+      return blocks[0].body;
+    };
+    const suiteCommand = () => `pnpm exec ${suiteArgv(REPO_ROOT, suiteOf("agents-integration")).join(" ")}`;
+
+    it("reads the gated command as argv: a double-quoted exclusion is equal, an exclusion after the report options counts, a differing one fails", async () => {
+      await load();
+      expect(Object.keys(SUITES)).toContain("agents-integration");
+      const base = "pnpm exec vitest run --config c.ts --no-file-parallelism";
+      const want = await vitestUnits(`${base} --exclude **/a.test.ts --exclude **/b.test.ts`);
+      expect(await vitestUnits(`${base} --exclude "**/a.test.ts" --exclude='**/b.test.ts' --reporter=json --outputFile "$RUNNER_TEMP/r.json"`)).toEqual(want);
+      expect(await vitestUnits(`${base} \\\n  --exclude **/b.test.ts --reporter default --outputFile.json=x.json --exclude **/a.test.ts`)).toEqual(want);
+      expect(await vitestUnits(`${base} --exclude **/a.test.ts --reporter=json --exclude **/c.test.ts`)).not.toEqual(want);
+      expect(await vitestUnits(`${base} --exclude **/a.test.ts`)).not.toEqual(want);
+      expect(await vitestUnits(`${base} --exclude **/a.test.ts --exclude **/b.test.ts --shard=1/2`)).not.toEqual(want);
+    });
+
     it("runs the suite with exactly the arguments of the gated integration step", async () => {
       await load();
       expect(Object.keys(SUITES)).toContain("agents-integration");
-      const lines = gated().split("\n").map((l) => l.trim());
-      const from = lines.indexOf("--config vitest.integration.config.ts");
-      const to = lines.indexOf("--reporter=default");
-      expect(from, "the gated step's --config line").toBeGreaterThan(0);
-      expect(lines[from - 1]).toBe("pnpm exec vitest run");
-      const gatedArgs = lines.slice(from + 1, to).flatMap((l) => l.split(" ")).map((t) => t.replaceAll("'", ""));
-      expect(SUITES["agents-integration"].args).toEqual(gatedArgs);
-      expect(testArgv(REPO_ROOT, suiteOf("agents-integration")).slice(2)).toEqual(lines[from].split(" "));
+      expect(await vitestUnits(suiteCommand())).toEqual(await vitestUnits(await gatedCommand()));
     });
 
     it("merge-readiness lists it under the name the workflow produces", () => {
