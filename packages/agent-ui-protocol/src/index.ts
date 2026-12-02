@@ -45,6 +45,9 @@ export type {
   UpdateDataModelMessage,
   DeleteSurfaceMessage,
   ComponentDefinition,
+  A2UiDynamicString,
+  ChoicePickerOption,
+  ChoicePickerComponent,
 } from "./a2ui-messages";
 
 export { A2UI_MESSAGE_TYPES } from "./a2ui-messages";
