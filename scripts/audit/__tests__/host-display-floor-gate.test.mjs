@@ -26,6 +26,7 @@ import {
   ownerProblems,
   scanHostDisplayFloor,
   sectionCounts,
+  translatorReadingForPresentTree,
 } from "../host-display-floor-gate.mjs";
 
 const FIXTURE_TIMEOUT = 60_000;
@@ -552,6 +553,11 @@ describe("test of record: the host display floor over the real tree", () => {
     live = scanHostDisplayFloor(REPO_ROOT);
     scanSeconds = (Date.now() - started) / 1000;
     committedFloor = JSON.parse(readFileSync(join(REPO_ROOT, BASELINE_REL), "utf8"));
+    // The section `translators` (cinatra#5361) is read over the extensions on disk: a job with
+    // only the required extensions sets aside a recorded entry that no present manifest names.
+    const translatorReading = translatorReadingForPresentTree(REPO_ROOT, Object.keys(committedFloor.translators ?? {}));
+    live.translators = translatorReading.translators;
+    committedFloor.translators = Object.fromEntries(translatorReading.expectedKeys.map((k) => [k, committedFloor.translators[k]]));
   }, RECORD_TIMEOUT);
 
   it("the scan completed (its time recorded)", () => {

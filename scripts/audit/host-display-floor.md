@@ -228,6 +228,76 @@ a receiver other than the renderer id; a method called with brackets
 test); a renderer-id special case in another module; a host renderer registered
 outside the kind table.
 
+## A2UI translators for one extension family (cinatra#5361, stage 1)
+
+An agent's binding in its manifest (`cinatra.fieldRenderers[]`) can name an
+`a2uiTranslator`. Core looks that name up in its translator table and runs its
+own function, which builds the step's whole A2UI component tree. A translator
+that only one extension family names is a screen written in core for that
+family. The generic road is the presentation hint the step emits
+(`translateHintToA2UiMessages`) and the schema-driven setup form.
+
+What the check reads (section `translators`): the entries of one table,
+`A2UI_MID_RUN_TRANSLATOR_KINDS` in `packages/agent-ui-protocol/src/a2ui-adapter.ts`,
+found by its exported name with the TypeScript parser, and the manifest of each
+package that the two locks name, under `extensions/`.
+
+- The table is the one top-level `const` exported under that name (`export
+  const`, or a local `export { <local> as <name> }`). Its value is read through
+  parentheses, `as` (also `as const`), `satisfies`, `<T>x` and
+  `Object.freeze(...)` only, and must be an object literal.
+- Each member is one entry under the key the runtime looks up: a property, a
+  shorthand property, a method or a getter (a setter alone gives no entry). The
+  key may be an identifier, a string or a number, or a string or number in
+  brackets. A name written twice is one entry.
+- The users of an entry are the packages whose bindings name it, plus the
+  packages that the binding's `id` and `declaredBy` name. The family is the
+  users plus every package that reaches one of them through the packages its
+  manifest names (its `cinatra` block and its dependency maps). An entry is a
+  finding when one member of the family reaches all the others. Key:
+  `<module> :: <table> :: <entry>`.
+
+The check fails closed (exit 2, with a message that says what it could not
+read) when: the module is absent or does not parse; it holds no `const`
+exported under the table's name, or more than one; the value is not an object
+literal through the wrappers above; a member has no fixed name (a spread, or a
+computed key that is not a string or number); or a locked package has no
+readable manifest.
+
+The section is a shrink-only list like the others: a new entry fails, a
+removed entry is stale until `--write-baseline` drops it, and the base guard
+refuses a list that grew against the base. A section that is missing from the
+base's baseline is taken from this change only when the base's own copy of
+this script does not name that section; when it does, a missing section counts
+as empty. The list landed with four entries (`drafts-output`,
+`followups-output`, `recipients-output`, `send-output`). Each names
+cinatra#5376, the issue that deletes them. An entry that two unrelated
+extensions name, or that no pinned extension names, is not a finding in this
+stage; the OK line counts both (zero of each today). The test is
+`__tests__/host-display-floor-a2ui-translators.test.mjs` (root suite).
+
+The gate reads the manifest of every pinned extension, or it fails. The tests
+of record also run in a job with only the required extensions on disk. There
+they read the manifests that are present (`translatorReadingForPresentTree`),
+and they set aside only a recorded entry that no present manifest names. With
+every pinned extension present, nothing is set aside.
+
+Stated limits:
+
+- The check does not read the lookup. Any other table or other way of choosing
+  a mid-run translator by name is not read.
+- A branch for one step inside a translator that stays generic (for example a
+  fixed heading in the setup form) is not read.
+- An entry that no pinned extension names yet passes. It becomes a finding in
+  the change that pins an extension that names it, and that change fails.
+
+Next stage: any other table or other mechanism that chooses a mid-run
+translator by name (a second table beside this one, a switch); writes into the
+table after its declaration; a renderer-id special case in `a2ui-adapter.ts`
+(today the setup form's `xRenderer !==` comparison); a new presentation hint
+type for one step; vendor forms in application pages and direct imports of one
+card component (cinatra#5361).
+
 ## The one double reading
 
 The `topLevel` measure of `packages/agents/src/campaign-recipients-review-renderer.tsx`
