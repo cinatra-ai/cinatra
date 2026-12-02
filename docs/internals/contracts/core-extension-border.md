@@ -200,9 +200,11 @@ finding, once per set, at the line where the set starts. A set is:
 - the compared strings of one condition. A condition is the outermost expression built from `&&`,
   `||`, `!`, wrappers and parentheses. Its members are the strings of every equality comparison
   (`===`, `==`, `!==`, `!=`) in it, at any depth of `!` and wrappers, so `p === "a" || p === "b"`,
-  `!(p === "a") && !(p === "b")` and `!(p === "a" || p === "b")` are the same set. A condition ends
-  at a call argument, a ternary, an arrow body, a `??` and a statement border: what stands there is
-  read as a condition of its own;
+  `!(p === "a") && !(p === "b")` and `!(p === "a" || p === "b")` are the same set. Every operand
+  that is not a comparison, `&&`, `||` or `!` is a border: an array or object literal, a call, a
+  ternary, an arrow function, a `??`. A border is read exactly as if it stood alone, so
+  `enabled && ["a", "b"]` gives the same one finding as `["a", "b"]`, and a second condition inside a
+  call argument is a condition of its own;
 - the keys of an object literal: a property, a shorthand property (`{ quill }` writes the key
   `quill`), a method, a getter or a setter, named by an identifier, a string, or a bracketed string
   (`["quill"]`).

@@ -3114,6 +3114,59 @@ describe("core/extension border — pack-short-name-set-in-core", () => {
     });
   }
 
+  // The invariant at a condition's border: an operand of `&&`, `||`, `??` or `!` that is not a
+  // comparison is read exactly as if it stood alone, so a set placed there gives the same one finding.
+  const OPERAND_SETS: Record<string, string> = {
+    '["quill", "brisk"]': "brisk, quill (array literal)",
+    'new Set(["quill", "brisk"])': "brisk, quill (array literal)",
+    'z.enum(["quill", "brisk"])': "brisk, quill (array literal)",
+    "({ quill: 1, brisk: 2 })": "brisk, quill (object keys)",
+    '(() => { switch (k) { case "quill": return 1; case "brisk": return 2; } return 0; })': "brisk, quill (switch cases)",
+    'ok(k === "quill" || k === "brisk")': "brisk, quill (one condition)",
+  };
+  const PLACEMENTS = [
+    (x: string) => x,
+    (x: string) => `flag && ${x}`,
+    (x: string) => `${x} && flag`,
+    (x: string) => `flag || ${x}`,
+    (x: string) => `${x} || flag`,
+    (x: string) => `flag ?? ${x}`,
+    (x: string) => `${x} ?? flag`,
+    (x: string) => `!${x}`,
+    (x: string) => `!(${x})`,
+    (x: string) => `flag && (${x} as unknown)`,
+    (x: string) => `(flag || (${x})!) && other`,
+    (x: string) => `!(flag && !(${x} satisfies unknown))`,
+  ];
+  const PRELUDE = "declare const flag: any, other: any, k: string, z: any;\ndeclare function ok(b: unknown): boolean;\n";
+  for (const [set, detail] of Object.entries(OPERAND_SETS)) {
+    it(`a set as an operand of a condition gives the same one finding as alone: ${detail} from ${set.slice(0, 24)}`, () => {
+      for (const place of PLACEMENTS) {
+        const text = `${PRELUDE}export const v = ${place(set)};\n`;
+        expect({ text, got: one(text) }).toEqual({ text, got: [`src/lib/x.ts:3 ${detail}`] });
+      }
+    });
+  }
+
+  it("a condition whose comparisons form a set, plus a set as an operand, gives exactly two findings", () => {
+    const others: Record<string, string> = {
+      '["orbit-desk", "note"]': "note, orbit-desk (array literal)",
+      "({ note: 1, 'orbit-desk': 2 })": "note, orbit-desk (object keys)",
+      'ok(k === "orbit-desk" || k === "note")': "note, orbit-desk (one condition)",
+    };
+    for (const [set, detail] of Object.entries(others)) {
+      for (const text of [
+        `${PRELUDE}export const v = (k === "quill" || k === "brisk") && ${set};\n`,
+        `${PRELUDE}export const v = ${set} || !(k !== "quill" && k !== "brisk");\n`,
+      ]) {
+        expect({ text, got: one(text) }).toEqual({
+          text,
+          got: ["src/lib/x.ts:3 brisk, quill (one condition)", `src/lib/x.ts:3 ${detail}`].sort(),
+        });
+      }
+    }
+  });
+
   it("a condition ends at a call argument, a ternary branch and a statement border", () => {
     expect(one('export const a = (p: string) => ok(p === "quill") || ok(p === "brisk");\ndeclare function ok(b: boolean): boolean;\n')).toEqual([]);
     expect(one('export const b = (p: string) => (p === "quill" ? 1 : p === "brisk" ? 2 : 0);\n')).toEqual([]);

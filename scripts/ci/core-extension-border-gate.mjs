@@ -94,7 +94,8 @@
 // short names of two or more packs is a finding, once per set: the elements of an array literal (also
 // inside `new Set([...])` and `z.enum([...])`), the members of a union type (flattened through
 // parentheses and nested unions), the `case` labels of one switch, the compared strings of one
-// condition (the outermost expression built from `&&`, `||`, `!`, wrappers and parentheses), and the
+// condition (the outermost expression built from `&&`, `||`, `!`, wrappers and parentheses; any other
+// operand is a border and is read as if it stood alone), and the
 // keys of an object literal (property, shorthand, method, getter, setter; an identifier, a string or a
 // bracketed string). Every member is read after unwrap (parentheses, `as`, `as const`, `satisfies`,
 // `<T>`, `!`), so an equivalent spelling gives the same finding. An object or array literal that is an
@@ -1147,25 +1148,28 @@ function collectAssignmentTargets(node, out) {
 }
 
 /** One condition (cinatra#5356): the OUTERMOST boolean expression built from `&&`, `||`, `!`, unwrap
- *  wrappers and parentheses. `parts` gets every node of that structure, so none of them starts a
- *  condition of its own; `values` gets the string members of every equality comparison (`===`, `==`,
- *  `!==`, `!=`) in it, at any depth of `!` and wrappers. Any other node ends the condition: a call
- *  argument, a ternary, an arrow body, a `??`, a comparison's own operands. */
+ *  wrappers and parentheses. `values` gets the string members of every equality comparison (`===`,
+ *  `==`, `!==`, `!=`) in it, at any depth of `!` and wrappers. `parts` gets the nodes of the condition's
+ *  OWN structure only: each `&&`, `||` and `!` and the wrappers that lead to one. A comparison belongs
+ *  to the condition through `values`. Every other operand is a border (an array or object literal, a
+ *  call, a ternary, an arrow function, a `??`, anything else): it is not a part, so the walk reads it
+ *  exactly as if it stood alone. */
 function readCondition(node, parts, values) {
-  // every wrapper on the way down is a part too, so no inner node starts a condition of its own
-  let u = node;
-  parts.add(u);
-  while (u !== unwrap(u)) {
-    u = u.expression;
-    parts.add(u);
+  const u = unwrap(node);
+  if (isEquality(u)) {
+    values.push(stringValue(u.left), stringValue(u.right));
+    return;
+  }
+  if (!isLogical(u) && !isNot(u)) return; // a border: not part of this condition
+  for (let w = node; ; w = w.expression) {
+    parts.add(w); // the wrappers on the way down, then the `&&`, `||` or `!` itself
+    if (w === u) break;
   }
   if (isLogical(u)) {
     readCondition(u.left, parts, values);
     readCondition(u.right, parts, values);
-  } else if (isNot(u)) {
+  } else {
     readCondition(u.operand, parts, values);
-  } else if (isEquality(u)) {
-    values.push(stringValue(u.left), stringValue(u.right));
   }
 }
 
@@ -1174,16 +1178,26 @@ function readCondition(node, parts, values) {
  *  string members of a union type, flattened through parentheses and nested unions (the outermost
  *  union only); the string `case` labels of one switch; the string members of the equality
  *  comparisons of one condition (readCondition); and the written keys of an object literal
- *  (memberKey). Every member is read after unwrap, so an equivalent spelling gives the same set. An
- *  object or array literal that is an assignment target is a pattern and is no set. */
+ *  (memberKey). Every member is read after unwrap, so an equivalent spelling gives the same set.
+ *
+ *  THE WALK'S MARKS, and the one reading each switches off for the marked node itself (its children
+ *  are always walked with every reading):
+ *  - `targets`: an object or array literal that is an assignment target is a destructuring pattern,
+ *    not a value; it is not read as an array or as object keys.
+ *  - `conditionParts`: a `&&`, `||`, `!` or wrapper that is already part of an outer condition does
+ *    not start a second condition. Nothing else is switched off: a set that stands as an operand of a
+ *    condition is read exactly as if it stood alone.
+ *  - `nestedUnions`: a union inside a union (through parentheses) was read with the outer one and does
+ *    not start a second union set. */
 function closedSets(sf) {
   const sets = [];
   const targets = new Set();
-  const inside = new Set(); // condition parts and nested unions, already read as part of an outer set
+  const conditionParts = new Set();
+  const nestedUnions = new Set();
   const flattenUnion = (t, values) => {
     const u = unwrapType(t);
     if (ts.isUnionTypeNode(u)) {
-      inside.add(u);
+      nestedUnions.add(u);
       for (const m of u.types) flattenUnion(m, values);
     } else values.push(ts.isLiteralTypeNode(u) ? stringValue(u.literal) : null);
   };
@@ -1192,20 +1206,22 @@ function closedSets(sf) {
     if ((ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) {
       collectAssignmentTargets(n.initializer, targets);
     }
-    if (!inside.has(n)) {
-      if (ts.isArrayLiteralExpression(n) && !targets.has(n)) {
-        sets.push({ node: n, position: "array literal", values: n.elements.map(stringValue) });
-      } else if (ts.isObjectLiteralExpression(n) && !targets.has(n)) {
-        sets.push({ node: n, position: "object keys", values: n.properties.map(memberKey) });
-      } else if (ts.isUnionTypeNode(n)) {
+    if (ts.isArrayLiteralExpression(n)) {
+      if (!targets.has(n)) sets.push({ node: n, position: "array literal", values: n.elements.map(stringValue) });
+    } else if (ts.isObjectLiteralExpression(n)) {
+      if (!targets.has(n)) sets.push({ node: n, position: "object keys", values: n.properties.map(memberKey) });
+    } else if (ts.isUnionTypeNode(n)) {
+      if (!nestedUnions.has(n)) {
         const values = [];
         flattenUnion(n, values);
         sets.push({ node: n, position: "union type", values });
-      } else if (ts.isCaseBlock(n)) {
-        sets.push({ node: n, position: "switch cases", values: n.clauses.map((c) => (ts.isCaseClause(c) ? stringValue(c.expression) : null)) });
-      } else if (isLogical(unwrap(n)) || isNot(unwrap(n))) {
+      }
+    } else if (ts.isCaseBlock(n)) {
+      sets.push({ node: n, position: "switch cases", values: n.clauses.map((c) => (ts.isCaseClause(c) ? stringValue(c.expression) : null)) });
+    } else if (isLogical(unwrap(n)) || isNot(unwrap(n))) {
+      if (!conditionParts.has(n)) {
         const values = [];
-        readCondition(n, inside, values);
+        readCondition(n, conditionParts, values);
         sets.push({ node: n, position: "one condition", values });
       }
     }
