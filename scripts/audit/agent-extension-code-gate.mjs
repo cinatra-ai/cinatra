@@ -147,10 +147,23 @@
  * an item of `rendererComponents`.
  * Stated limits: a flow file outside `cinatra/*.json` at the pack root, or a flow
  * assembled at run time, is not read for `asks`; an item whose `asks` or entry
- * changes is a new item (the old one is stale). Next stage, not read here:
- * renderer ids named by `x-renderer` inside schemas; the same rule in the
- * extensions' own manifest check (`extension-kind-gate.mjs`) and on the install
- * road; bindings declared by extensions installed after the build.
+ * changes is a new item (the old one is stale).
+ * Third stage (cinatra#5335): `asks` is also true when a flow names the id by
+ * `x-renderer` inside a schema at a place where the product draws a field by it,
+ * found by the compiler's own walk (see `schemaRendererIds`): a visible property
+ * of the schema of a gate the compiler compiles, and a visible input of the
+ * flow's start node that no `metadata.cinatra.inputRenderers` value overrides.
+ * This changes only `asks`; as a changed `asks` is a new item, a recorded
+ * `asks: false` binding that a flow starts to ask through by a schema key fails.
+ * Not read, as the product honours no renderer id there: a gate schema's
+ * top-level `x-renderer`; a key deeper in a schema (the product resolves no
+ * `$ref`, `$defs`, `allOf`, `oneOf` or `anyOf`); a component the compiler does
+ * not take. Stated limit: a gate inside a subflow is drawn from the run's pause,
+ * not from the flow file, so its schema is not read. Next stage, not read here:
+ * the metadata reading of the first stage walks every object of the flow file,
+ * not the compiler's nodes; the same rule in the extensions' own manifest check
+ * (`extension-kind-gate.mjs`) and on the install road; bindings declared by
+ * extensions installed after the build.
  *
  * Usage: node scripts/audit/agent-extension-code-gate.mjs [--report | --write-baseline | --accept-digests "<reason>" | --seed]
  * Exit codes: 0 = clean, 1 = findings / stale or grown list, 2 = scanner error.
@@ -343,6 +356,76 @@ export function gateRendererIds(flow) {
   return ids;
 }
 export const stepRendererItem = ({ id, entry }, gateIds) => `${id} -> ${entry} (asks: ${gateIds.has(id)})`;
+
+/**
+ * Third stage (cinatra#5335): the renderer ids a flow names by `x-renderer` inside a
+ * schema, read only where the product draws a field by that key. The walk takes the
+ * same nodes as the compiler (packages/agents/src/oas-compiler.ts): the flow's own
+ * `$referenced_components`, the nodes reachable from `start_node` along
+ * `control_flow_connections` plus every `nodes[].$component_ref`
+ * (readFlowControlTopology), and of those:
+ *   - each InputMessageNode: the schema the compiler takes for the gate
+ *     (`metadata.cinatra.inputMessageSchema`, else `inputs[0].schema`); a value of its
+ *     `properties` that is not hidden (`x-hidden`) and names `x-renderer` (the grouped
+ *     setup form and the A2UI translator drop hidden fields, then draw each field by it);
+ *   - the start node (`start_node`): each input's `json_schema["x-renderer"]`, which the
+ *     compiler copies onto the run's input form, unless a `metadata.cinatra.inputRenderers`
+ *     value for that input wins, or the input is hidden (in `metadata.cinatra.hidden`,
+ *     or `x-hidden` in its `json_schema`), which the setup road never draws.
+ * Not read, because the product honours no renderer id there: a gate schema's top-level
+ * `x-renderer` (the panels replace it with the gate's own renderer); a key deeper in a
+ * schema (`items`, nested `properties`; the product resolves no `$ref`, `$defs`, `allOf`,
+ * `oneOf` or `anyOf` before it reads `x-renderer`); a component the compiler does not
+ * take (not reachable and not listed in `nodes`, or inside a subflow's own components).
+ */
+export function schemaRendererIds(flow) {
+  const ids = new Set();
+  if (!isPlainObject(flow) || !isPlainObject(flow.$referenced_components)) return ids;
+  const refs = flow.$referenced_components;
+  const refOf = (v) => (isPlainObject(v) && typeof v.$component_ref === "string" ? v.$component_ref : null);
+  const cinOf = (c) => (isPlainObject(c?.metadata) && isPlainObject(c.metadata.cinatra) ? c.metadata.cinatra : {});
+  const nodeIds = new Set();
+  const startId = refOf(flow.start_node);
+  if (startId !== null) {
+    const next = new Map();
+    for (const e of Array.isArray(flow.control_flow_connections) ? flow.control_flow_connections : []) {
+      const from = refOf(e?.from_node);
+      const to = refOf(e?.to_node);
+      if (from !== null && to !== null) next.set(from, [...(next.get(from) ?? []), to]);
+    }
+    const queue = [startId];
+    while (queue.length > 0) {
+      const id = queue.shift();
+      if (nodeIds.has(id)) continue;
+      nodeIds.add(id);
+      queue.push(...(next.get(id) ?? []));
+    }
+  }
+  for (const n of Array.isArray(flow.nodes) ? flow.nodes : []) if (refOf(n) !== null) nodeIds.add(refOf(n));
+  for (const id of nodeIds) {
+    const comp = refs[id];
+    if (!isPlainObject(comp) || comp.component_type !== "InputMessageNode") continue;
+    const declared = cinOf(comp).inputMessageSchema ?? (Array.isArray(comp.inputs) && isPlainObject(comp.inputs[0]) ? comp.inputs[0].schema : undefined);
+    if (!isPlainObject(declared) || !isPlainObject(declared.properties)) continue;
+    for (const p of Object.values(declared.properties)) {
+      if (isPlainObject(p) && !p["x-hidden"] && typeof p["x-renderer"] === "string") ids.add(p["x-renderer"]);
+    }
+  }
+  const start = startId !== null ? refs[startId] : undefined;
+  if (isPlainObject(start) && Array.isArray(start.inputs)) {
+    const cin = cinOf(start);
+    const own = isPlainObject(cin.inputRenderers) ? cin.inputRenderers : {};
+    const hidden = Array.isArray(cin.hidden) ? cin.hidden : [];
+    for (const input of start.inputs) {
+      if (!isPlainObject(input) || !isPlainObject(input.json_schema)) continue;
+      const xr = input.json_schema["x-renderer"];
+      if (typeof xr !== "string" || input.json_schema["x-hidden"]) continue;
+      if (typeof input.title === "string" && ((Object.hasOwn(own, input.title) && own[input.title]) || hidden.includes(input.title))) continue;
+      ids.add(xr);
+    }
+  }
+  return ids;
+}
 
 /**
  * THE SCREEN-FILE RULE (cinatra#4532). An agent, a skill or a workflow pack
@@ -828,6 +911,7 @@ export function scan(root) {
     for (const e of entries.filter((x) => FLOW_RE.test(x.rel)).sort((a, b) => (a.rel < b.rel ? -1 : 1))) {
       const flow = readPinnedJson(dir, sha, e, `${rel}/${e.rel}`);
       for (const id of gateRendererIds(flow)) gateIds.add(id);
+      for (const id of schemaRendererIds(flow)) gateIds.add(id);
       const { steps, unreadable } = flowSteps(flow);
       if (steps.length) findings.extensionToolSteps[`${name} :: ${e.rel}`] = { count: steps.length, items: steps };
       if (unreadable.length) findings.unreadableSteps[`${name} :: ${e.rel}`] = { count: unreadable.length, items: unreadable };

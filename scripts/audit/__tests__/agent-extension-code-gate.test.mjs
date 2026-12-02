@@ -2129,6 +2129,94 @@ test("the step-screen rule reads a binding's component and whether a pinned flow
   assert.ok(gate.LATER_CLASSES.has(STEP));
 });
 
+// Third stage (cinatra#5335): a renderer id named by `x-renderer` inside a schema
+// counts for `asks` only where the product draws a field by it, found along the
+// compiler's own nodes (reachable from start_node, plus `nodes`).
+const A = (name) => `@example-org/a-agent:${name}`;
+const gateWith = (properties, extra = {}) => ({
+  component_type: "InputMessageNode",
+  outputs: [{ title: "answer" }],
+  metadata: { cinatra: { renderer: A("gate-own"), inputMessageSchema: { type: "object", "x-renderer": A("top-level"), properties } } },
+  ...extra,
+});
+const schemaFlow = (gateProperties, { listed = true, startInputs = [], startCinatra = {}, more = {} } = {}) => ({
+  component_type: "Flow",
+  start_node: { $component_ref: "start" },
+  nodes: [{ $component_ref: "start" }, ...(listed ? [{ $component_ref: "gate" }] : []), { $component_ref: "end" }],
+  control_flow_connections: [],
+  $referenced_components: {
+    start: { component_type: "StartNode", inputs: startInputs, metadata: { cinatra: startCinatra } },
+    gate: gateWith(gateProperties),
+    end: { component_type: "EndNode" },
+    ...more,
+  },
+});
+
+test("the step-screen rule reads a renderer id inside a schema where the product draws a field by it, along the compiler's nodes", () => {
+  assert.equal(typeof gate.schemaRendererIds, "function", "the gate has no schemaRendererIds");
+  const read = (flow) => [...gate.schemaRendererIds(flow)].sort();
+  // A visible property of a compiled gate's schema is read; a hidden one, the top-level key and deeper keys are not.
+  assert.deepEqual(
+    read(schemaFlow({
+      shown: { type: "string", "x-renderer": A("shown") },
+      hidden: { type: "string", "x-hidden": true, "x-renderer": A("hidden") },
+      deep: { type: "object", properties: { inner: { "x-renderer": A("nested") } }, items: { "x-renderer": A("items") } },
+      composed: { allOf: [{ "x-renderer": A("all-of") }], $ref: "#/$defs/x" },
+    })),
+    [A("shown")],
+  );
+  // `inputs[0].schema` is the gate's schema when `inputMessageSchema` is absent.
+  const fromInputs = schemaFlow({});
+  fromInputs.$referenced_components.gate = { component_type: "InputMessageNode", inputs: [{ title: "x", schema: { properties: { y: { "x-renderer": A("from-inputs") } } } }], metadata: { cinatra: {} } };
+  assert.deepEqual(read(fromInputs), [A("from-inputs")]);
+  // A gate the compiler does not take: not listed in `nodes`, not reachable, or inside a subflow's own components.
+  const unreferenced = schemaFlow({ p: { "x-renderer": A("unreferenced") } }, {
+    listed: false,
+    more: { sub: { component_type: "Flow", $referenced_components: { inner: gateWith({ p: { "x-renderer": A("in-subflow") } }) } } },
+  });
+  assert.deepEqual(read(unreferenced), []);
+  // Reachable from the start node along control_flow_connections, though not listed in `nodes`: read.
+  const reachable = schemaFlow({ p: { "x-renderer": A("reachable") } }, { listed: false });
+  reachable.control_flow_connections = [{ from_node: { $component_ref: "start" }, to_node: { $component_ref: "gate" } }];
+  assert.deepEqual(read(reachable), [A("reachable")]);
+  // Start-node inputs: read unless hidden or overridden by metadata.cinatra.inputRenderers.
+  const start = schemaFlow({}, {
+    startInputs: [
+      { title: "shown", json_schema: { "x-renderer": A("start-shown") } },
+      { title: "listed", json_schema: { "x-renderer": A("start-hidden-by-metadata") } },
+      { title: "marked", json_schema: { "x-renderer": A("start-hidden-by-key"), "x-hidden": true } },
+      { title: "won", json_schema: { "x-renderer": A("start-overridden") } },
+    ],
+    startCinatra: { hidden: ["listed"], inputRenderers: { won: A("metadata-wins") } },
+  });
+  assert.deepEqual(read(start), [A("start-shown")]);
+});
+
+test("live, made-up extension: a recorded binding no flow asks through fails once a compiled gate names it in a visible schema property; hidden or unreferenced, it passes", () => {
+  const list = () => ({ ...recorded(), rendererComponents: { [READ]: { count: 1, items: [`fieldRenderers: ${REVIEW}`] } }, [STEP]: stepItem(READ, false) });
+  const withFlow = (flow) => {
+    const p = stepPacks({ agentComponent: true });
+    p["read-agent"].files["cinatra/oas.json"] = JSON.stringify({ ...callFlow("read_text"), ...flow });
+    return p;
+  };
+  const visible = schemaFlow({ pick: { type: "string", "x-renderer": REVIEW } });
+  withRoot({ packs: withFlow(visible), list: list() }, (root) => {
+    const asked = runGate(root);
+    assert.equal(asked.status, 1, asked.out);
+    assert.match(asked.out, /\[stepRendererComponents\] items the list does not hold[^\n]*\n  \+ @example-org\/read-agent: @example-org\/read-agent:review -> \.\/src\/review\.tsx \(asks: true\)\n/);
+  });
+  const hidden = schemaFlow({ pick: { type: "string", "x-hidden": true, "x-renderer": REVIEW } });
+  withRoot({ packs: withFlow(hidden), list: list() }, (root) => {
+    const res = runGate(root);
+    assert.equal(res.status, 0, res.out);
+  });
+  const unreferenced = schemaFlow({ pick: { type: "string", "x-renderer": REVIEW } }, { listed: false });
+  withRoot({ packs: withFlow(unreferenced), list: list() }, (root) => {
+    const res = runGate(root);
+    assert.equal(res.status, 0, res.out);
+  });
+});
+
 test("live, made-up extension: an artifact pack that binds a made-up agent's step to a screen component is refused with what to do instead; the same pack without the component passes", () => {
   withRoot({ packs: stepPacks({ artifactComponent: true }), list: recorded() }, (root) => {
     const res = runGate(root);
