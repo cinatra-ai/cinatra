@@ -594,6 +594,100 @@ describe("core/extension border — pack-type-id-in-core reads the declared type
     }
   });
 
+  it("an id under a namespace a pinned extension declares ids in is a finding, also when that id is not declared", () => {
+    const { root, baselinePath } = fixture(
+      {
+        "@acme/charts-pack": declares("@acme/charts:bar"),
+        "@cinatra-ai/widget-delivery-agent": declares("@cinatra-ai/widget:receipt"),
+      },
+      {
+        "src/lib/charts.ts": 'export const LINE = "@acme/charts:line";\nexport const AREA = `@acme/charts:area`;\n',
+        "src/app/widget.tsx": 'export const REFUND = "@cinatra-ai/widget:refund";\nexport function W() {\n  return <p>@cinatra-ai/widget:refund</p>;\n}\n',
+      },
+    );
+    try {
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      expect(r.violations.filter((f) => f.rule === "pack-type-id-in-core").map((f) => `${f.file}:${f.line} ${f.detail}`).sort()).toEqual([
+        "src/app/widget.tsx:1 @cinatra-ai/widget:refund",
+        "src/app/widget.tsx:3 @cinatra-ai/widget:refund (occurrence 2)",
+        "src/lib/charts.ts:1 @acme/charts:line",
+        "src/lib/charts.ts:2 @acme/charts:area",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("the namespace reading knows a type id by the product's canonical grammar (claims.ts)", () => {
+    const { root, baselinePath } = fixture(
+      {
+        "@acme/charts-pack": declares("@acme/charts:bar"),
+        "@acme_labs/charts_2-pack": declares("@Acme_Labs/Charts_2:bar"),
+      },
+      {
+        "src/lib/charts.ts":
+          'export const A = "@acme/charts:line_item";\n' +
+          'export const B = "@acme/charts:LineItem";\n' +
+          'export const C = "@acme/charts:item2";\n' +
+          'export const D = "@acme/charts:line-item";\n' +
+          'export const E = "@Acme_Labs/Charts_2:Other_1";\n' +
+          'export const F = "@acme/charts:line.item";\n' +
+          'export const G = "@acme/charts:a:b";\n' +
+          'export const H = "@acme/charts:";\n' +
+          'export const I = "@acme/charts:line item";\n',
+      },
+    );
+    try {
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      expect(r.violations.filter((f) => f.rule === "pack-type-id-in-core").map((f) => `${f.file}:${f.line} ${f.detail}`).sort()).toEqual([
+        "src/lib/charts.ts:1 @acme/charts:line_item",
+        "src/lib/charts.ts:2 @acme/charts:LineItem",
+        "src/lib/charts.ts:3 @acme/charts:item2",
+        "src/lib/charts.ts:4 @acme/charts:line-item",
+        "src/lib/charts.ts:5 @Acme_Labs/Charts_2:Other_1",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("the gate's type id grammar is the product's canonical one, character for character", () => {
+    const claims = readFileSync(path.join(REPO_ROOT, "packages", "objects", "src", "claims.ts"), "utf8");
+    const product = claims.match(/export const CLAIMED_OBJECT_TYPE_ID_RE = (\/.+\/[a-z]*);/)?.[1];
+    expect(product).toBeTruthy();
+    const mirror = (gate as unknown as { TYPE_ID_GRAMMAR_RE?: RegExp }).TYPE_ID_GRAMMAR_RE;
+    expect(String(mirror)).toBe(product);
+  });
+
+  it("an id under a namespace no extension declares is not a finding, and a declared id is reported once", () => {
+    const { root, baselinePath } = fixture(
+      {
+        "@acme/charts-pack": declares("@acme/charts:bar"),
+        "@cinatra-ai/widget-delivery-agent": declares("@cinatra-ai/widget:receipt"),
+        "@cinatra-ai/zephyr-artifacts": declares("@cinatra-ai/zephyr:card"),
+      },
+      {
+        "src/lib/route.ts":
+          'export const A = "@acme/maps:pin";\n' +
+          'export const B = "@cinatra-ai/nobody:thing";\n' +
+          'export const C = "@acme/charts:bar";\n' +
+          'export const D = "@cinatra-ai/widget:receipt";\n' +
+          'export const E = "@cinatra-ai/zephyr:other";\n' +
+          'export const F = "see @acme/charts:line";\n',
+      },
+    );
+    try {
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      expect(r.violations.filter((f) => f.rule === "pack-type-id-in-core").map((f) => `${f.file}:${f.line} ${f.detail}`).sort()).toEqual([
+        "src/lib/route.ts:3 @acme/charts:bar",
+        "src/lib/route.ts:4 @cinatra-ai/widget:receipt",
+        "src/lib/route.ts:5 @cinatra-ai/zephyr:other",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("a locked package without a readable manifest fails closed", () => {
     const { root, baselinePath } = fixture(
       { "@example-org/quill-ledger-artifact": declares("@example-org/quill-ledger:invoice"), "@example-org/absent-connector": null },

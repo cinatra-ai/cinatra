@@ -58,10 +58,20 @@ the two locks name, read from the materialized tree. A whole string token of cor
 code (a string literal, a template literal without a substitution, JSX text) whose value
 equals a declared id is a finding, whatever the package name or namespace of the extension
 that declares it. An id whose namespace the lock-derived reading above already covers is left
-to that reading, so each place is reported once. A locked package without a readable
-manifest, or a tree that yields no declared id, fails the gate closed. JSON, the literal
-spans of a template with a substitution and regular expressions are not read for declared
-ids: main holds none in them today.
+to that reading, so each place is reported once. The rule also reads the NAMESPACES of the
+declared ids: a whole token of the same kinds whose value is an object type id
+`@scope/name:local` by the product's canonical grammar (`CLAIMED_OBJECT_TYPE_ID_RE` of
+`packages/objects/src/claims.ts`: letters, digits, `_` and `-` in each part) under a namespace in which a pinned extension declares at least one id is
+a finding, also when that exact id is not declared (a new or retired id of the extension's
+namespace). A namespace no extension declares ids in is not read by it. A locked package
+without a readable manifest, or a tree that yields no declared id, fails the gate closed.
+Stated limits: JSON, the literal spans of a template with a substitution and regular
+expressions are not read for declared ids or namespaces (main holds none in them today).
+Like every reading of the gate, these readings skip the folders the walk skips (`build/`,
+`coverage/`, `__stubs__/`, `__snapshots__/` and the test folders, wherever they stand), and
+like the other literal readings they skip declaration files and the modules named
+`fixtures`, `conformance-fixtures` or `testing` and `*.fixture.*`, `vitest.*`,
+`vite.config.*`; no product file stands in them today.
 
 ### `pack-slug-in-core`, `pack-slug-in-core-template-span`, `pack-slug-in-core-regex`, `pack-slug-in-core-json`, `pack-slug-in-core-root-json` and `pack-slug-in-core-config-json` (cinatra#4531)
 
