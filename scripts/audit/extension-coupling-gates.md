@@ -157,7 +157,13 @@ Permanently exempt are ONLY:
    began reading that key from the pack's declaration. It grows only when an
    owner ruling mints an entry.
 3. Test files (`*.test.*`, `*.spec.*`, `__tests__/`, `__mocks__/`, `tests/`)
-   and the `extensions/` tree itself (an extension naming itself is fine).
+   and the `extensions/` tree itself (an extension naming itself is fine). A
+   route, page or other framework entry file under `src/app` (`.ts`, `.tsx`,
+   `.js`, `.jsx`) is never left out because of its folder's name (`test`,
+   `vendor` and `dist` included): only a `__tests__`, `__fixtures__`,
+   `__mocks__` or `__stubs__` folder leaves it out
+   (`scripts/audit/lib/app-entry-file.mjs`; cinatra#5363; instance-coupling
+   ban, identity-coupling gate, required-extensions cover).
 
 No facades, no inventories, no dev-name lists are exempt — they are counted
 (`mechanical`) and hard-fail if they ever reappear.
@@ -362,7 +368,7 @@ floor enters this floor, and a literal G1 counts is still refused by G1.
 | Exemption | Classes | Why |
 | --- | --- | --- |
 | the generator-emitted files (`PERMANENT_EXEMPT_FILES`, an explicit list) | all | generator output from the manifests, byte-pinned by `generate-extension-manifest.mjs --check`; a hand-added file under `src/lib/generated/` is still counted |
-| tests and specs, `__tests__/`, `__fixtures__/`, `__mocks__/` (the test doubles), `test/` and `tests/`, stories, `.d.ts` declarations | all | the surfaces that police the boundary or declare types only |
+| tests and specs, `__tests__/`, `__fixtures__/`, `__mocks__/` (the test doubles), `test/` and `tests/`, stories, `.d.ts` declarations; a route, page or other framework entry file under `src/app` (`.ts`, `.tsx`, `.js`, `.jsx`) is read whatever its folder is called (`dist` included), and left out only in `__tests__/`, `__fixtures__/`, `__mocks__/` or `__stubs__/` (`lib/app-entry-file.mjs`; cinatra#5363) | all | the surfaces that police the boundary or declare types only |
 | documents (`*.md`) | all | they document the boundary |
 | the owner-ruled `DATA_CONTRACT_ID_ALLOWLIST` ids | class 1 | the one place owner rulings on such ids live; reported apart exactly as the instance-coupling ban reports them, never a second exception list |
 
