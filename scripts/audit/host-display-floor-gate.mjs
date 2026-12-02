@@ -40,6 +40,15 @@
 //     reference and refuses a committed floor that grew against the base; when
 //     the base holds no baseline (the introducing change) it imposes nothing.
 //
+// STEP KINDS AGAINST THE BASE (cinatra#5298, with HOST_DISPLAY_FLOOR_BASE only;
+// no list is stored, see checkStepKindGrowth): the keys of the kind table, the
+// elements of KNOWN_FIELD_RENDERER_KINDS in scripts/extensions/agent-binding-kinds.mjs,
+// and the string literals passed to `.endsWith(` in SUFFIX_CASE_MODULES are read
+// at the head and at the base; an item the base does not hold is refused. Limits
+// ("Next stage"): an `.endsWith(` argument that is not a string literal, and any
+// other form of renderer-id special case (`===`, `includes`, a switch), are not
+// read; nor is a host renderer registered outside the kind table.
+//
 // It names no extension package in code and reads no extension tree: the type
 // checker's compiler host refuses every file under `extensions/` and every
 // third-party file under `node_modules/` (TypeScript's own lib files excepted).
@@ -162,7 +171,11 @@ function scriptKindOf(rel) {
 
 /** Parse one module; a parse error is a scanner error, never a pass. */
 export function parseModule(root, rel) {
-  const text = readFileSync(join(root, rel), "utf8");
+  return parseModuleText(rel, readFileSync(join(root, rel), "utf8"));
+}
+
+/** Parse the text of one module (the working tree's or a base commit's). */
+export function parseModuleText(rel, text) {
   const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKindOf(rel));
   const diags = sf.parseDiagnostics ?? [];
   if (diags.length > 0) {
@@ -974,6 +987,41 @@ export function findStepRenderers(root, resolve, cache) {
     throw new ScannerError(`${KIND_TABLE_MODULE} is absent (the step renderer derivation reads it)`);
   }
   const sf = cache.sf(KIND_TABLE_MODULE);
+  const { tableName, table } = kindTableLiteral(sf);
+  const imports = new Map();
+  for (const e of importEdgesOf(sf)) for (const b of e.bindings) if (b.value) imports.set(b.local, e.spec);
+  const out = [];
+  for (const prop of table.properties) {
+    if (!ts.isPropertyAssignment(prop)) {
+      throw new ScannerError(`${KIND_TABLE_MODULE}: ${tableName} holds an entry that is not a plain property`);
+    }
+    const kind = propertyNameText(prop.name);
+    if (kind === null) throw new ScannerError(`${KIND_TABLE_MODULE}: ${tableName} holds a computed key`);
+    const entry = unwrapExpression(prop.initializer);
+    if (!ts.isObjectLiteralExpression(entry)) {
+      throw new ScannerError(`${KIND_TABLE_MODULE}: the entry "${kind}" of ${tableName} is not an object literal`);
+    }
+    const rendererProp = entry.properties.find(
+      (p) => ts.isPropertyAssignment(p) && propertyNameText(p.name) === "renderer",
+    );
+    if (!rendererProp) throw new ScannerError(`${KIND_TABLE_MODULE}: the entry "${kind}" of ${tableName} names no renderer`);
+    const r = unwrapExpression(rendererProp.initializer);
+    let componentModule = KIND_TABLE_MODULE; // a renderer defined in the table's own module is the host's own
+    if (ts.isIdentifier(r) && imports.has(r.text)) {
+      const spec = imports.get(r.text);
+      const normalized = normalizeSpecifier(KIND_TABLE_MODULE, spec);
+      if (normalized === SCHEMA_FLOOR_MODULE) continue;
+      const target = resolve(KIND_TABLE_MODULE, spec);
+      if (target && target.replace(EXTENSION_RE, "") === SCHEMA_FLOOR_MODULE) continue;
+      componentModule = target ?? normalized;
+    }
+    out.push({ key: `${kind} :: ${componentModule}`, module: componentModule });
+  }
+  return out.sort((a, b) => a.key.localeCompare(b.key));
+}
+
+/** The kind table of the module: the object literal whose keys `knownFieldRendererKinds()` returns. */
+function kindTableLiteral(sf) {
   let fnBody = null;
   for (const st of sf.statements) {
     if (ts.isFunctionDeclaration(st) && st.name?.text === KIND_TABLE_FUNCTION) fnBody = st.body;
@@ -1014,36 +1062,123 @@ export function findStepRenderers(root, resolve, cache) {
     }
   }
   if (!table) throw new ScannerError(`${KIND_TABLE_MODULE} declares no object literal ${tableName}`);
-  const imports = new Map();
-  for (const e of importEdgesOf(sf)) for (const b of e.bindings) if (b.value) imports.set(b.local, e.spec);
-  const out = [];
-  for (const prop of table.properties) {
-    if (!ts.isPropertyAssignment(prop)) {
-      throw new ScannerError(`${KIND_TABLE_MODULE}: ${tableName} holds an entry that is not a plain property`);
+  return { tableName, table };
+}
+
+// ---------------------------------------------------------------------------
+// Step kinds grow only against the base (cinatra#5298). No list is stored: the
+// same three readings are taken at the head (the working tree) and at the base
+// commit (`git show <base>:<file>`), and an item at the head that the base does
+// not hold is refused. A removed item passes; nothing has to be ratcheted.
+// ---------------------------------------------------------------------------
+
+/** The manifest validator's module and the frozen array of the kinds it admits. */
+export const ADMITTED_KINDS_MODULE = "scripts/extensions/agent-binding-kinds.mjs";
+export const ADMITTED_KINDS_CONST = "KNOWN_FIELD_RENDERER_KINDS";
+/** The modules whose renderer-id special cases (`<x>.endsWith("<literal>")`) are read. */
+export const SUFFIX_CASE_MODULES = Object.freeze([
+  "packages/agents/src/hitl-gate-submit.ts",
+  "packages/agents/src/orchestrator-mid-run-hitl.ts",
+]);
+
+/** Every key of the kind table, as a string. */
+export function kindTableKinds(sf) {
+  const { tableName, table } = kindTableLiteral(sf);
+  return table.properties.map((prop) => {
+    const kind = ts.isPropertyAssignment(prop) ? propertyNameText(prop.name) : null;
+    if (kind === null) throw new ScannerError(`${sf.fileName}: ${tableName} holds an entry that is not a plain string key`);
+    return kind;
+  });
+}
+
+/** The string elements of `const KNOWN_FIELD_RENDERER_KINDS = Object.freeze([...])` (or a bare array). */
+export function admittedKinds(sf) {
+  for (const st of sf.statements) {
+    if (!ts.isVariableStatement(st)) continue;
+    for (const d of st.declarationList.declarations) {
+      if (!ts.isIdentifier(d.name) || d.name.text !== ADMITTED_KINDS_CONST || !d.initializer) continue;
+      let init = unwrapExpression(d.initializer);
+      if (
+        ts.isCallExpression(init) &&
+        ts.isPropertyAccessExpression(init.expression) &&
+        init.expression.name.text === "freeze" &&
+        init.arguments.length === 1
+      ) {
+        init = unwrapExpression(init.arguments[0]);
+      }
+      if (!ts.isArrayLiteralExpression(init)) break;
+      return init.elements.map((el) => {
+        const text = stringLiteralText(el);
+        if (text === null) throw new ScannerError(`${sf.fileName}: ${ADMITTED_KINDS_CONST} holds an element that is not a string literal`);
+        return text;
+      });
     }
-    const kind = propertyNameText(prop.name);
-    if (kind === null) throw new ScannerError(`${KIND_TABLE_MODULE}: ${tableName} holds a computed key`);
-    const entry = unwrapExpression(prop.initializer);
-    if (!ts.isObjectLiteralExpression(entry)) {
-      throw new ScannerError(`${KIND_TABLE_MODULE}: the entry "${kind}" of ${tableName} is not an object literal`);
-    }
-    const rendererProp = entry.properties.find(
-      (p) => ts.isPropertyAssignment(p) && propertyNameText(p.name) === "renderer",
-    );
-    if (!rendererProp) throw new ScannerError(`${KIND_TABLE_MODULE}: the entry "${kind}" of ${tableName} names no renderer`);
-    const r = unwrapExpression(rendererProp.initializer);
-    let componentModule = KIND_TABLE_MODULE; // a renderer defined in the table's own module is the host's own
-    if (ts.isIdentifier(r) && imports.has(r.text)) {
-      const spec = imports.get(r.text);
-      const normalized = normalizeSpecifier(KIND_TABLE_MODULE, spec);
-      if (normalized === SCHEMA_FLOOR_MODULE) continue;
-      const target = resolve(KIND_TABLE_MODULE, spec);
-      if (target && target.replace(EXTENSION_RE, "") === SCHEMA_FLOOR_MODULE) continue;
-      componentModule = target ?? normalized;
-    }
-    out.push({ key: `${kind} :: ${componentModule}`, module: componentModule });
   }
-  return out.sort((a, b) => a.key.localeCompare(b.key));
+  throw new ScannerError(`${sf.fileName} declares no array literal ${ADMITTED_KINDS_CONST}`);
+}
+
+/** The string-literal arguments of every `<x>.endsWith("<literal>")` call. A non-literal argument is not read. */
+export function suffixCases(sf) {
+  const out = [];
+  const visit = (node) => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "endsWith"
+    ) {
+      const text = stringLiteralText(node.arguments[0]);
+      if (text !== null) out.push(text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/**
+ * The item keys of the three readings, given `textOf(rel)` (the module's text, or
+ * null when it is absent). The kind table and the validator must be present at
+ * the head; an absent module at the base yields no item, so every head item of it
+ * is new (fail closed).
+ */
+export function stepKindItems(textOf, { requirePresent = false } = {}) {
+  const items = new Set();
+  const read = (rel, reader, label) => {
+    const text = textOf(rel);
+    if (text === null) {
+      if (requirePresent) throw new ScannerError(`${rel} is absent (the step kind reading needs it)`);
+      return;
+    }
+    for (const x of reader(parseModuleText(rel, text))) items.add(`${label} :: ${x}`);
+  };
+  read(KIND_TABLE_MODULE, kindTableKinds, "kind-table");
+  read(ADMITTED_KINDS_MODULE, admittedKinds, "admitted-kind");
+  for (const rel of SUFFIX_CASE_MODULES) {
+    const text = textOf(rel);
+    if (text === null) continue; // the special cases are gone at this side
+    for (const x of suffixCases(parseModuleText(rel, text))) items.add(`suffix-case :: ${rel} :: ${x}`);
+  }
+  return items;
+}
+
+/** The step kind items at the head that the base commit does not hold, sorted. */
+export function checkStepKindGrowth(root, baseRef) {
+  const head = stepKindItems(
+    (rel) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), "utf8") : null),
+    { requirePresent: true },
+  );
+  const base = stepKindItems((rel) => {
+    try {
+      return execFileSync("git", ["show", `${baseRef}:${rel}`], {
+        cwd: root,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch {
+      return null;
+    }
+  });
+  return [...head].filter((k) => !base.has(k)).sort();
 }
 
 // ---------------------------------------------------------------------------
@@ -1388,16 +1523,33 @@ function main() {
   }
 
   const baseRef = process.env.HOST_DISPLAY_FLOOR_BASE;
+  let kindGrowth = [];
   if (baseRef) {
     const guard = checkBaseGuard(REPO_ROOT, baseRef, committed);
     if (!guard.ok) {
       console.error(`${TAG} FAIL — ${guard.reason}`);
       process.exit(1);
     }
+    try {
+      kindGrowth = checkStepKindGrowth(REPO_ROOT, baseRef);
+    } catch (e) {
+      console.error(`${TAG} SCANNER ERROR — ${e instanceof ScannerError ? e.message : e?.stack ?? e}`);
+      process.exit(2);
+    }
   }
 
   const { grown, stale, owners } = checkFloor(committed, live);
   let failed = false;
+  if (kindGrowth.length > 0) {
+    failed = true;
+    console.error(`${TAG} FAIL — ${kindGrowth.length} step kind item(s) at the head that ${baseRef} does not hold:`);
+    kindGrowth.forEach((g) => console.error("  + " + g));
+    console.error(
+      "\nCore gains no new step kind, no new admitted kind and no new renderer-id special case (cinatra#5298):\n" +
+        "the agent's step is drawn by core from the data the step emits (A2UI, the schema form).\n" +
+        `See ${DOC_REL}.`,
+    );
+  }
   if (grown.length > 0) {
     failed = true;
     console.error(`${TAG} FAIL — ${grown.length} NEW entr${grown.length === 1 ? "y" : "ies"} of the host display floor:`);

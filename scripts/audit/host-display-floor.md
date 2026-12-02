@@ -161,6 +161,37 @@ stale entries in every section it empties and ratchets them down with
 `--write-baseline` in the same change. The class 8 test needs no host member:
 it stays green when the host's own displays are gone.
 
+## Step kinds grow only against the base (cinatra#5298)
+
+An agent's step is drawn by core from the data the step emits (A2UI, the
+schema form); core keeps no screen of its own for one agent's step. Section
+`stepRenderers` holds the kinds core draws with a component of its own. This
+reading holds the rest of the vocabulary, and it stores no list: with
+`HOST_DISPLAY_FLOOR_BASE=<ref>` set (the step "Border floors — base guard" of
+`gates.yml` sets it, on a full-history checkout), the gate reads the same items
+at the head (the working tree) and at the base (`git show <ref>:<file>`), and
+refuses every item at the head that the base does not hold:
+
+- `kind-table :: <kind>` — each key of the object literal whose keys
+  `knownFieldRendererKinds()` in `packages/agents/src/register-default-renderers.ts`
+  returns, whatever its renderer (the schema floor included);
+- `admitted-kind :: <kind>` — each string element of `KNOWN_FIELD_RENDERER_KINDS`
+  in `scripts/extensions/agent-binding-kinds.mjs` (the kinds the manifest
+  validator admits);
+- `suffix-case :: <file> :: <literal>` — each string literal passed as the first
+  argument to a call `<x>.endsWith(...)` in `packages/agents/src/hitl-gate-submit.ts`
+  and `packages/agents/src/orchestrator-mid-run-hitl.ts` (the renderer-id
+  special cases of the gate submit and the mid-run classification).
+
+A removed item passes; there is nothing to ratchet. The kind table or the
+validator absent at the head is a scanner error (exit 2); a module absent at
+the base holds no item there, so every head item of it is new. The test is
+`__tests__/host-display-floor-step-kinds.test.mjs` (root suite).
+
+Not read (next stage): an `.endsWith(` argument that is not a string literal;
+a renderer-id special case written another way (`===`, `includes`, a `switch`)
+or in another module; a host renderer registered outside the kind table.
+
 ## The one double reading
 
 The `topLevel` measure of `packages/agents/src/campaign-recipients-review-renderer.tsx`
