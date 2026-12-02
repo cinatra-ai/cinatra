@@ -67,7 +67,10 @@ afterAll(() => {
 });
 
 /** A made-up tree: tsconfig, the two locks, a manifest per package under extensions/, the lookup, a re-export and the table. */
-function makeTree(manifests, { table = objectOf(['"ledger-output": t']), lookup = LOOKUP_TEXT, tableText = null } = {}) {
+function makeTree(
+  manifests,
+  { table = objectOf(['"ledger-output": t']), lookup = LOOKUP_TEXT, tableText = null, index = 'export { EXAMPLE_TRANSLATORS } from "./example-adapter";\n' } = {},
+) {
   const root = mkdtempSync(join(tmpdir(), "a2ui-translators-"));
   roots.push(root);
   const put = (rel, text) => {
@@ -81,7 +84,7 @@ function makeTree(manifests, { table = objectOf(['"ledger-output": t']), lookup 
     put(`extensions/${name.replace(/^@/, "")}/package.json`, JSON.stringify({ name, ...m }));
   }
   if (lookup !== null) put(LOOKUP, lookup);
-  put(PROTOCOL_INDEX, 'export { EXAMPLE_TRANSLATORS } from "./example-adapter";\n');
+  put(PROTOCOL_INDEX, index);
   put(TABLE_MODULE, tableText ?? tableModule(table));
   return root;
 }
@@ -89,8 +92,7 @@ const cacheOf = (root) => ({
   text: (rel) => readFileSync(join(root, rel), "utf8"),
   sf: (rel) => gate.parseModule(root, rel),
 });
-const readTree = (root, opts) =>
-  gate.findTranslators?.(root, gate.makeResolver(root), cacheOf(root), opts) ?? { translators: {}, translatorCounts: {}, counts: {} };
+const readTree = (root, opts) => gate.findTranslators?.(root, opts) ?? { translators: {}, translatorCounts: {}, counts: {} };
 /** The outcome of reading a tree: its sections, or the scanner error's message. */
 const outcome = (root) => {
   try {
@@ -214,6 +216,51 @@ describe("the table the lookup reads, in a made-up tree", () => {
     const root = makeTree(manifests, { table: THREE });
     rmSync(join(root, "extensions", "other-org"), { recursive: true, force: true });
     expect(errorOf(root)).toMatch(/^scanner error: cannot read the translators/);
+  });
+});
+
+describe("every import and export form the compiler resolves is followed to the table", () => {
+  const manifests = { "@example-org/quill-agent": bind("@example-org/quill-agent", "ledger-output") };
+  const FOUND = { [`${TABLE_MODULE} :: EXAMPLE_TRANSLATORS :: ledger-output`]: { users: ["@example-org/quill-agent"] } };
+  const lookupOf = (importLine, target) =>
+    [importLine, `export const resolve = (b: { a2uiTranslator: string }) => ${target}[b.a2uiTranslator];`, ""].join("\n");
+  const FORMS = [
+    ["a named import of the declaring module", { lookup: lookupOf('import { EXAMPLE_TRANSLATORS } from "../../example-protocol/src/example-adapter";', "EXAMPLE_TRANSLATORS") }],
+    ["a named import through a re-export", { lookup: LOOKUP_TEXT }],
+    [
+      "a default re-export of a default-exported variable",
+      {
+        index: 'export { default as EXAMPLE_TRANSLATORS } from "./example-adapter";\n',
+        tableText: `${tableModule(objectOf(['"ledger-output": t']))}export default EXAMPLE_TRANSLATORS;\n`,
+      },
+    ],
+    [
+      "a namespace re-export and a property access",
+      {
+        index: 'export * as ns from "./example-adapter";\n',
+        lookup: lookupOf('import { ns } from "../../example-protocol/src/index";', "ns.EXAMPLE_TRANSLATORS"),
+      },
+    ],
+    ["a namespace import and a property access", { lookup: lookupOf('import * as m from "../../example-protocol/src/example-adapter";', "m.EXAMPLE_TRANSLATORS") }],
+    [
+      "a local alias",
+      {
+        lookup: [
+          'import { EXAMPLE_TRANSLATORS } from "../../example-protocol/src/index";',
+          "const ALIAS = EXAMPLE_TRANSLATORS;",
+          "export const resolve = (b: { a2uiTranslator: string }) => ALIAS[b.a2uiTranslator];",
+          "",
+        ].join("\n"),
+      },
+    ],
+  ];
+  it.each(FORMS)("%s", (_label, opts) => {
+    expect(outcome(makeTree(manifests, opts)).translators).toEqual(FOUND);
+  });
+
+  it("fails closed when a property of a namespace does not resolve", () => {
+    const lookup = lookupOf('import * as m from "../../example-protocol/src/example-adapter";', "(m as any).MISSING_TABLE");
+    expect(errorOf(makeTree(manifests, { lookup }))).toMatch(/^scanner error: /);
   });
 });
 

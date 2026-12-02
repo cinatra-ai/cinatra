@@ -9,7 +9,7 @@
 // shrink, it may never grow. The same holds for the host's own renderers
 // registered for one agent's step.
 //
-// WHAT THIS GATE HOLDS (seven sections of one committed baseline,
+// WHAT THIS GATE HOLDS (eight sections of one committed baseline,
 // scripts/audit/host-display-floor-gate.baseline.json):
 //   handlerKinds       the CLOSED LIST of the host's own handler kinds: the
 //                      string-literal members of `handler` on the dispatch
@@ -1201,8 +1201,8 @@ export function checkStepKindGrowth(root, baseRef) {
 // `a2uiTranslator`. Core's lookup reads that name in a table and runs core's own
 // function, which builds the step's whole A2UI component tree. The check reads
 // exactly the table(s) this lookup reads: every `<table>[<x>.a2uiTranslator]`
-// in TRANSLATOR_LOOKUP_MODULE, followed to the declaration of `<table>` through
-// imports and re-exports. A table entry is a finding (section `translators`)
+// in TRANSLATOR_LOOKUP_MODULE, resolved to the declaration of `<table>` with the
+// TypeScript checker (every import and export form the compiler resolves). A table entry is a finding (section `translators`)
 // when the pinned extensions whose bindings name it form one family: one of
 // them reaches every other through the packages its manifest names. A member
 // without a fixed name is counted (section `translatorCounts`).
@@ -1262,27 +1262,25 @@ function staticKeyName(name) {
   return null;
 }
 
-/** Every lookup `X[<expr>.a2uiTranslator]` of a module, as { name: X, node } (the node is the identifier `X`). */
+/**
+ * Every lookup `X[<expr>.a2uiTranslator]` of a module, where `X` is a name or a
+ * property access (`ns.TABLE`), as { name: the text of X, node: X }.
+ */
 export function translatorLookups(sf) {
   const out = [];
   const visit = (node) => {
     if (
       ts.isElementAccessExpression(node) &&
-      ts.isIdentifier(node.expression) &&
+      (ts.isIdentifier(node.expression) || ts.isPropertyAccessExpression(node.expression)) &&
       (ts.isPropertyAccessExpression(node.argumentExpression) || ts.isPropertyAccessChain?.(node.argumentExpression)) &&
       node.argumentExpression.name.text === TRANSLATOR_NAME_FIELD
     ) {
-      out.push({ name: node.expression.text, node: node.expression });
+      out.push({ name: node.expression.getText(sf), node: node.expression });
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
   return out;
-}
-
-function bindingHasName(name, n) {
-  if (ts.isIdentifier(name)) return name.text === n;
-  return name.elements.some((el) => !ts.isOmittedExpression(el) && bindingHasName(el.name, n));
 }
 
 function isFunctionScope(node) {
@@ -1297,78 +1295,6 @@ function isFunctionScope(node) {
   );
 }
 
-/** The `var` declarations of a function body or module, without entering nested functions. */
-function hoistedVars(root, n) {
-  const out = [];
-  const visit = (node) => {
-    if (node !== root && isFunctionScope(node)) return;
-    if (ts.isVariableDeclarationList(node) && !(node.flags & ts.NodeFlags.BlockScoped)) {
-      for (const d of node.declarations) if (bindingHasName(d.name, n)) out.push(d);
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(root);
-  return out;
-}
-
-/**
- * The declaration of `n` that a scope node itself holds, or null:
- * { kind: "variable" | "import" | "parameter" | "other", node, spec?, imported? }.
- */
-function declarationIn(scope, n) {
-  const fromList = (list) => {
-    for (const d of list.declarations) {
-      if (!bindingHasName(d.name, n)) continue;
-      return ts.isIdentifier(d.name) ? { kind: "variable", node: d } : { kind: "other", node: d, why: "a destructured name" };
-    }
-    return null;
-  };
-  if (isFunctionScope(scope)) {
-    for (const prm of scope.parameters) if (bindingHasName(prm.name, n)) return { kind: "parameter", node: prm };
-    if ((ts.isFunctionExpression(scope)) && scope.name?.text === n) return { kind: "other", node: scope, why: "a function" };
-    const v = scope.body ? hoistedVars(scope.body, n) : [];
-    if (v.length) return ts.isIdentifier(v[0].name) ? { kind: "variable", node: v[0] } : { kind: "other", node: v[0], why: "a destructured name" };
-    return null;
-  }
-  if (ts.isCatchClause(scope)) {
-    return scope.variableDeclaration && bindingHasName(scope.variableDeclaration.name, n)
-      ? { kind: "other", node: scope.variableDeclaration, why: "a caught error" }
-      : null;
-  }
-  if ((ts.isForStatement(scope) || ts.isForInStatement(scope) || ts.isForOfStatement(scope)) && scope.initializer && ts.isVariableDeclarationList(scope.initializer)) {
-    return fromList(scope.initializer);
-  }
-  const statements =
-    ts.isSourceFile(scope) || ts.isBlock(scope) || ts.isModuleBlock(scope) || ts.isCaseClause(scope) || ts.isDefaultClause(scope)
-      ? scope.statements
-      : null;
-  if (!statements) return null;
-  for (const st of statements) {
-    if (ts.isVariableStatement(st)) {
-      const hit = fromList(st.declarationList);
-      if (hit) return hit;
-    } else if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st) || ts.isEnumDeclaration(st)) && st.name?.text === n) {
-      return { kind: "other", node: st, why: "a function, class or enum" };
-    } else if (ts.isImportDeclaration(st) && st.importClause) {
-      const c = st.importClause;
-      if (c.name?.text === n) return { kind: "other", node: st, why: "a default import" };
-      if (c.namedBindings && ts.isNamespaceImport(c.namedBindings) && c.namedBindings.name.text === n) {
-        return { kind: "other", node: st, why: "a namespace import" };
-      }
-      if (c.namedBindings && ts.isNamedImports(c.namedBindings)) {
-        for (const el of c.namedBindings.elements) {
-          if (el.name.text === n) return { kind: "import", node: el, spec: st.moduleSpecifier.text, imported: (el.propertyName ?? el.name).text };
-        }
-      }
-    }
-  }
-  if (ts.isSourceFile(scope)) {
-    const v = hoistedVars(scope, n);
-    if (v.length) return ts.isIdentifier(v[0].name) ? { kind: "variable", node: v[0] } : { kind: "other", node: v[0], why: "a destructured name" };
-  }
-  return null;
-}
-
 /** The table's name with the named functions and classes around it: `resolve.LOCAL_TABLE`; a module-level table is its plain name. */
 export function qualifiedTableName(decl) {
   const parts = [decl.name.getText()];
@@ -1381,92 +1307,42 @@ export function qualifiedTableName(decl) {
   return parts.join(".");
 }
 
-function hasExportModifier(node) {
-  return (ts.getModifiers?.(node) ?? node.modifiers ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
-}
-
-function topLevelVariable(sf, name, { exportedOnly }) {
-  for (const st of sf.statements) {
-    if (!ts.isVariableStatement(st) || (exportedOnly && !hasExportModifier(st))) continue;
-    for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name) && d.name.text === name) return d;
-  }
-  return null;
-}
+/** How many local aliases (`const T = TABLE`) the check follows before it stops. */
+export const TRANSLATOR_ALIAS_STEPS = 8;
 
 /**
- * Follow `name` from module `rel` to its variable declaration: a top-level
- * `const`/`let`/`var` of the module, a named import, or a re-export
- * (`export { a as name }`, with or without `from`, and `export * from`).
- * `sfOf(rel)` parses a repository file (null when it is absent); `resolve(rel, spec)`
- * gives the repository path of an import. Returns { rel, decl }; throws ScannerError
- * with the step it could not follow.
+ * Resolve a looked-up expression to the declaration of its table, with the
+ * TypeScript checker: the symbol at the expression (for `ns.TABLE`, at `TABLE`),
+ * followed through every alias the compiler resolves (imports, re-exports,
+ * default exports, namespaces). A variable whose value, stripped, is a name or a
+ * property access (a local alias) is resolved the same way, at most
+ * TRANSLATOR_ALIAS_STEPS times. Returns the variable declaration; its value is
+ * checked by readTranslatorTable. Anything else throws ScannerError with what
+ * the lookup resolved to.
  */
-export function resolveTableDeclaration(rel, name, { sfOf, resolve, from = null }) {
-  const seen = new Set();
+export function resolveTableDeclaration(checker, expr, { lookupText }) {
   const fail = (why) => {
-    throw new ScannerError(`cannot follow the translator table ${name} that ${TRANSLATOR_LOOKUP_MODULE} looks up: ${why}`);
+    throw new ScannerError(`cannot follow the translator table ${lookupText} that ${TRANSLATOR_LOOKUP_MODULE} looks up: ${why}`);
   };
-  const target = (from, spec) => {
-    const to = resolve(from, spec);
-    if (!to || !sfOf(to)) fail(`${from} imports it from "${spec}", which is not a readable file of the tree`);
-    return to;
-  };
-  const local = (r, n) => {
-    if (seen.has(`L\0${r}\0${n}`)) fail(`the imports of ${r} go round in a circle`);
-    seen.add(`L\0${r}\0${n}`);
-    const sf = sfOf(r);
-    const d = topLevelVariable(sf, n, { exportedOnly: false });
-    if (d) return { rel: r, decl: d };
-    for (const st of sf.statements) {
-      if (!ts.isImportDeclaration(st) || !st.importClause?.namedBindings || !ts.isNamedImports(st.importClause.namedBindings)) continue;
-      for (const el of st.importClause.namedBindings.elements) {
-        if (el.name.text !== n) continue;
-        return exported(target(r, st.moduleSpecifier.text), (el.propertyName ?? el.name).text);
-      }
+  let at = expr;
+  for (let step = 0; step <= TRANSLATOR_ALIAS_STEPS; step += 1) {
+    let sym = checker.getSymbolAtLocation(ts.isPropertyAccessExpression(at) ? at.name : at);
+    if (!sym) return fail(`${at.getText()} resolves to no symbol`);
+    while (sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
+    const decl = sym.valueDeclaration ?? sym.declarations?.[0];
+    if (!decl) return fail(`${at.getText()} resolves to no declaration`);
+    if (ts.isParameter(decl)) return fail(`${at.getText()} is a parameter, whose value the check cannot read`);
+    if (!ts.isVariableDeclaration(decl) || !ts.isIdentifier(decl.name)) {
+      return fail(`${at.getText()} resolves to ${ts.SyntaxKind[decl.kind]}, not a variable with an object literal`);
     }
-    return fail(`${r} neither declares nor imports ${n} as a plain variable`);
-  };
-  const exported = (r, n) => {
-    if (seen.has(`E\0${r}\0${n}`)) fail(`the re-exports of ${r} go round in a circle`);
-    seen.add(`E\0${r}\0${n}`);
-    const sf = sfOf(r);
-    const d = topLevelVariable(sf, n, { exportedOnly: true });
-    if (d) return { rel: r, decl: d };
-    const stars = [];
-    for (const st of sf.statements) {
-      if (!ts.isExportDeclaration(st)) continue;
-      const spec = st.moduleSpecifier && ts.isStringLiteral(st.moduleSpecifier) ? st.moduleSpecifier.text : null;
-      if (!st.exportClause) {
-        if (spec !== null) stars.push(spec);
-        continue;
-      }
-      if (!ts.isNamedExports(st.exportClause)) continue;
-      for (const el of st.exportClause.elements) {
-        if (el.name.text !== n) continue;
-        const inner = (el.propertyName ?? el.name).text;
-        return spec === null ? local(r, inner) : exported(target(r, spec), inner);
-      }
+    const value = stripTableValue(decl.initializer);
+    if (value && (ts.isIdentifier(value) || ts.isPropertyAccessExpression(value))) {
+      at = value; // a local alias: resolve its value the same way
+      continue;
     }
-    for (const spec of stars) {
-      try {
-        return exported(target(r, spec), n);
-      } catch (e) {
-        if (!(e instanceof ScannerError)) throw e;
-      }
-    }
-    return fail(`${r} does not export ${n} as a plain variable`);
-  };
-  if (!from) return local(rel, name);
-  // Lexical scope from the lookup itself: the nearest declaration of the name wins.
-  for (let scope = from.parent; scope; scope = scope.parent) {
-    const hit = declarationIn(scope, name);
-    if (!hit) continue;
-    if (hit.kind === "variable") return { rel, decl: hit.node };
-    if (hit.kind === "import") return exported(target(rel, hit.spec), hit.imported);
-    if (hit.kind === "parameter") return fail(`in ${rel} the looked-up name is a parameter, whose value the check cannot read`);
-    return fail(`in ${rel} the looked-up name is ${hit.why}, not a variable with an object literal`);
+    return decl;
   }
-  return fail(`${rel} declares no ${name} in any scope around the lookup`);
+  return fail(`more than ${TRANSLATOR_ALIAS_STEPS} aliases in a row`);
 }
 
 /**
@@ -1626,29 +1502,50 @@ export function translatorFamilies(manifests) {
  * The translator reading: { translators, translatorCounts, counts }.
  * `translators` is the section of one-family entries (key `<module> :: <table> :: <entry>`,
  * value { users }); `translatorCounts` holds, per table with members that have no
- * fixed name, `<module> :: <table>` with { count }. `<table>` is the table's name with
+ * fixed name, `<module> :: <table>` with { count }. `<module>` is the declaring module and
+ * `<table>` the declared name with
  * the named functions and classes around it (qualifiedTableName); two distinct tables
  * with one identity are a scanner error; `counts` holds the number of
- * entries per outcome (`single`, `shared`, `unnamed`). `manifests` overrides the
- * pinned manifests (tests). Throws ScannerError (fail closed).
+ * entries per outcome (`single`, `shared`, `unnamed`). One program rooted at the
+ * lookup module, with the repository's compiler options and the guarded host,
+ * resolves each lookup. `manifests` overrides the pinned manifests (tests).
+ * Throws ScannerError (fail closed).
  */
-export function findTranslators(root, resolve, cache, { manifests } = {}) {
+export function findTranslators(root, { manifests, options } = {}) {
   if (!existsSync(join(root, TRANSLATOR_LOOKUP_MODULE))) {
     throw new ScannerError(`${TRANSLATOR_LOOKUP_MODULE} is absent: the check cannot see which translator table the product looks up`);
   }
-  const lookups = translatorLookups(cache.sf(TRANSLATOR_LOOKUP_MODULE));
+  const opts = options ?? readCompilerOptions(root);
+  const program = ts.createProgram({ rootNames: [join(root, TRANSLATOR_LOOKUP_MODULE)], options: opts, host: makeGuardedHost(root, opts) });
+  const checker = program.getTypeChecker();
+  const lookupSf = program.getSourceFile(join(root, TRANSLATOR_LOOKUP_MODULE));
+  if (!lookupSf) throw new ScannerError(`${TRANSLATOR_LOOKUP_MODULE} could not be loaded by the type checker`);
+  const diags = program.getSyntacticDiagnostics(lookupSf);
+  if (diags.length > 0) {
+    throw new ScannerError(`${TRANSLATOR_LOOKUP_MODULE} does not parse (${ts.flattenDiagnosticMessageText(diags[0].messageText, " ")})`);
+  }
+  const lookups = translatorLookups(lookupSf);
   if (lookups.length === 0) {
     throw new ScannerError(
       `${TRANSLATOR_LOOKUP_MODULE} holds no lookup <table>[<x>.${TRANSLATOR_NAME_FIELD}]: ` +
         "the check cannot see which translator table the product looks up",
     );
   }
-  const sfOf = (rel) => (existsSync(join(root, rel)) ? cache.sf(rel) : null);
+  const relOf = (sf) => {
+    let real = sf.fileName;
+    try {
+      real = realpathSync(real);
+    } catch {
+      /* keep */
+    }
+    return toRel(root, real);
+  };
   const entries = [];
   const translatorCounts = {};
-  const tables = new Map(); // `<module> :: <qualified table name>` -> the declaration
-  for (const { name: id, node } of lookups) {
-    const { rel, decl } = resolveTableDeclaration(TRANSLATOR_LOOKUP_MODULE, id, { sfOf, resolve, from: node });
+  const tables = new Map(); // `<declaring module> :: <qualified table name>` -> the declaration
+  for (const { name: lookupText, node } of lookups) {
+    const decl = resolveTableDeclaration(checker, node, { lookupText });
+    const rel = relOf(decl.getSourceFile());
     const table = `${rel} :: ${qualifiedTableName(decl)}`;
     if (tables.has(table)) {
       if (tables.get(table) === decl) continue; // the same table, looked up twice
@@ -1787,7 +1684,7 @@ export function scanHostDisplayFloor(root = REPO_ROOT, { files, manifests } = {}
   }
 
   const { mimeConstructions, hostMounts } = findStaticHalf(tree, cache);
-  const { translators, translatorCounts, counts: translatorOutcomes } = findTranslators(root, resolve, cache, { manifests });
+  const { translators, translatorCounts, counts: translatorOutcomes } = findTranslators(root, { manifests, options });
   return {
     handlerKinds: sortKeys(handlerKinds),
     displays: sortKeys(displays),
