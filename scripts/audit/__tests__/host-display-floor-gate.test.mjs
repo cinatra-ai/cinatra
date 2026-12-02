@@ -186,6 +186,8 @@ const BASE = {
   "packages/agents/src/schema-field-renderer.tsx": `export function SchemaOnlyFloorRenderer() {\n  return <div />;\n}\n`,
   "packages/agents/src/widget-step-renderer.tsx": `import { useState } from "react";\n\nexport function WidgetStepRenderer() {\n  const [v] = useState(0);\n  return <div>{v}</div>;\n}\n`,
   "packages/agents/src/other-step-renderer.tsx": `export function OtherStepRenderer() {\n  return <div />;\n}\n`,
+  // Core's A2UI translator table (cinatra#5361), empty here: no entry to read.
+  "packages/agent-ui-protocol/src/a2ui-adapter.ts": `export const A2UI_MID_RUN_TRANSLATOR_KINDS: Record<string, () => unknown> = {};\n`,
 };
 
 const roots = [];
