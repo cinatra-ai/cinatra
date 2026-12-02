@@ -147,10 +147,21 @@
  * an item of `rendererComponents`.
  * Stated limits: a flow file outside `cinatra/*.json` at the pack root, or a flow
  * assembled at run time, is not read for `asks`; an item whose `asks` or entry
- * changes is a new item (the old one is stale). Next stage, not read here:
- * renderer ids named by `x-renderer` inside schemas; the same rule in the
- * extensions' own manifest check (`extension-kind-gate.mjs`) and on the install
- * road; bindings declared by extensions installed after the build.
+ * changes is a new item (the old one is stale).
+ * Third stage (cinatra#5335): `asks` is also true when `cinatra/oas.json` names the
+ * id by `x-renderer` on a start-node input that setup asks for: one that
+ * `metadata.cinatra.required` names and whose `json_schema` is not `x-hidden`,
+ * whatever `inputRenderers` or `hidden` say, as one supported road mounts it
+ * (see `schemaRendererIds`). Stated limit: an optional input is not read,
+ * though the grouped setup form shows optional inputs (execution.ts:4673-4681).
+ * This changes only `asks`; as a changed `asks` is a new item, a recorded
+ * `asks: false` binding that a flow starts to ask through this way fails.
+ * Next stage, not read here: a gate whose own renderer resolves each property
+ * through the registry (the grouped setup form); the first stage's metadata reading, which reads every
+ * `cinatra/*.json` (an old `cinatra/agent.json` beside `cinatra/oas.json` included)
+ * and every object in it; the same rule in the extensions' own manifest check
+ * (`extension-kind-gate.mjs`) and on the install road; bindings declared by
+ * extensions installed after the build.
  *
  * Usage: node scripts/audit/agent-extension-code-gate.mjs [--report | --write-baseline | --accept-digests "<reason>" | --seed]
  * Exit codes: 0 = clean, 1 = findings / stale or grown list, 2 = scanner error.
@@ -161,6 +172,24 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { compareFloorWithBase, isPermitReason, readFileAtBase, reportFloorGuard } from "./lib/floor-base-guard.mjs";
+// The UI package list, the agent and role-pack decisions, the test-file
+// predicate and the error class are the shared conformance rules' one copy
+// (cinatra#5331): an extension's own repository runs the same through the
+// reusable workflow. That module imports node built-ins only (it loads the
+// TypeScript parser on demand, never here), so this gate still runs before
+// the install.
+import {
+  AGENT_DEFINITION_PATHS,
+  holdsPath as holds,
+  isAgentPack,
+  isRolePack,
+  isTestFile,
+  ROLE_KINDS,
+  ScannerError,
+  UI_PACKAGES,
+} from "../extensions/lib/conformance-rules.mjs";
+
+export { AGENT_DEFINITION_PATHS, isAgentPack, isRolePack, isTestFile, ROLE_KINDS, ScannerError, UI_PACKAGES };
 
 const GATE = "agent-extension-code";
 export const FLOOR_FILE = "scripts/audit/agent-extension-code-gate.baseline.json";
@@ -190,12 +219,7 @@ export const EXTENSION_TOOL = "extension_tool";
  * `cinatra/oas.json` fails this gate with the file to move, so it is never
  * skipped in silence; a pack of kind `agent` stays an agent whatever it holds.
  */
-export const AGENT_DEFINITION_PATHS = Object.freeze(["cinatra/oas.json"]);
 export const OLD_DEFINITION_PATHS = Object.freeze(["cinatra/agent.json", "agent.json"]);
-const holds = (entries, p) => entries.some((e) => e.rel === p || e.rel.startsWith(`${p}/`));
-export function isAgentPack(kind, entries) {
-  return kind === "agent" || AGENT_DEFINITION_PATHS.some((p) => holds(entries, p));
-}
 /** The old definition files of a pack that holds no `cinatra/oas.json` (empty otherwise). */
 export function oldDefinitionFiles(entries) {
   return AGENT_DEFINITION_PATHS.some((p) => holds(entries, p)) ? [] : OLD_DEFINITION_PATHS.filter((p) => holds(entries, p));
@@ -219,14 +243,12 @@ export function oldDefinitionFiles(entries) {
  * `overrides` and `resolutions` declare no dependency of the package (they
  * only pin versions of what something else declares) and are not read; a
  * `file:`, `link:` or URL value names no package and is a stated limit.
+ * The list `UI_PACKAGES`, `ROLE_KINDS` and `isRolePack` (as `isAgentPack` and
+ * `AGENT_DEFINITION_PATHS` above) live in the shared conformance rules
+ * (scripts/extensions/lib/conformance-rules.mjs) and are re-exported here.
  */
-export const ROLE_KINDS = Object.freeze(["skill", "workflow"]);
-export const UI_PACKAGES = Object.freeze(["react", "react-dom", "@cinatra-ai/sdk-ui", "@cinatra-ai/design-primitives"]);
 export const DEPENDENCY_FIELDS = Object.freeze(["dependencies", "peerDependencies", "optionalDependencies", "devDependencies"]);
 export const BUNDLE_FIELDS = Object.freeze(["bundledDependencies", "bundleDependencies"]);
-export function isRolePack(kind, entries) {
-  return ROLE_KINDS.includes(kind) || isAgentPack(kind, entries);
-}
 
 /**
  * The UI dependencies a manifest declares, as sorted `<field>: <name>` items
@@ -345,6 +367,44 @@ export function gateRendererIds(flow) {
 export const stepRendererItem = ({ id, entry }, gateIds) => `${id} -> ${entry} (asks: ${gateIds.has(id)})`;
 
 /**
+ * Third stage (cinatra#5335): the renderer ids a flow names by `x-renderer` inside a
+ * schema, read only where the product mounts a field by that key. One place is read:
+ * the inputs of the flow's start node (`$referenced_components[start_node.$component_ref]`,
+ * as packages/agents/src/oas-compiler.ts:2414 takes it). Two roads build the run's
+ * input form from it: the compiler (oas-compiler.ts:2504-2512, `required` at :2541)
+ * and, for a template stored with an empty input schema, the fallback that reads the
+ * mounted `cinatra/oas.json` (packages/agents/src/input-schema-resolver.ts:131 and
+ * :207-213). Both copy `json_schema`'s `x-` keys and both take `metadata.cinatra.required`.
+ * The fallback applies neither `metadata.cinatra.inputRenderers` nor
+ * `metadata.cinatra.hidden` (it returns the hidden list beside the properties, and
+ * setup does not read it). Setup asks for each required input whose property is not
+ * `x-hidden` (packages/agents/src/execution.ts:4435 and :4507-4509) and mounts it by
+ * its `x-renderer` through the field registry (execution.ts:4538-4541, resolved in
+ * packages/agents/src/agent-hitl-screen-card.tsx:786).
+ * So an input counts when `metadata.cinatra.required` names it and its `json_schema`
+ * is not `x-hidden`, whatever `inputRenderers` or `hidden` say. Not read: an optional
+ * input, and the properties of a gate's schema (a gate is drawn by its own renderer;
+ * the schema fallback draws the properties through the registry-bypassing floor,
+ * schema-field-renderer.tsx:1657).
+ */
+export function schemaRendererIds(flow) {
+  const ids = new Set();
+  if (!isPlainObject(flow) || !isPlainObject(flow.$referenced_components)) return ids;
+  const startId = isPlainObject(flow.start_node) ? flow.start_node.$component_ref : undefined;
+  const start = typeof startId === "string" ? flow.$referenced_components[startId] : undefined;
+  if (!isPlainObject(start) || !Array.isArray(start.inputs)) return ids;
+  const cin = isPlainObject(start.metadata) && isPlainObject(start.metadata.cinatra) ? start.metadata.cinatra : {};
+  const required = Array.isArray(cin.required) ? cin.required : [];
+  for (const input of start.inputs) {
+    if (!isPlainObject(input) || typeof input.title !== "string" || !isPlainObject(input.json_schema)) continue;
+    const xr = input.json_schema["x-renderer"];
+    if (typeof xr !== "string" || input.json_schema["x-hidden"] || !required.includes(input.title)) continue;
+    ids.add(xr);
+  }
+  return ids;
+}
+
+/**
  * THE SCREEN-FILE RULE (cinatra#4532). An agent, a skill or a workflow pack
  * (`isRolePack`) tracks no `.tsx` or `.jsx` file at its pinned commit: it has
  * no screen of its own. The pack is read from the tree `packFiles` lists (a link
@@ -447,7 +507,6 @@ const ALIAS_RE = /^(?:npm:((?:@[^/@\s]+\/)?[^/@\s]+)(?:@.*)?|workspace:((?:@[^/@
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
-export class ScannerError extends Error {}
 const attempt = (fn, onError) => {
   try {
     return fn();
@@ -474,10 +533,6 @@ export function isSkippedDir(rel) {
   return rel.split("/").slice(0, -1).some((d) => d === ".git");
 }
 
-/** True when the BASE NAME of `rel` is `*.test.<ext>` or `*.spec.<ext>`; a folder never decides (a `test/` folder holds helpers and runtime code too). */
-export function isTestFile(rel) {
-  return /\.(?:test|spec)\.[^./]+$/.test(rel.slice(rel.lastIndexOf("/") + 1));
-}
 
 /** The non-content files among `files` (`{ rel, link }`) outside `.git` that are not `*.test.*`/`*.spec.*` files, sorted. */
 export function nonContentFiles(files) {
@@ -828,6 +883,8 @@ export function scan(root) {
     for (const e of entries.filter((x) => FLOW_RE.test(x.rel)).sort((a, b) => (a.rel < b.rel ? -1 : 1))) {
       const flow = readPinnedJson(dir, sha, e, `${rel}/${e.rel}`);
       for (const id of gateRendererIds(flow)) gateIds.add(id);
+      // The product reads only `cinatra/oas.json`; an old file beside it is never read (agent-definition-order.ts).
+      if (e.rel === "cinatra/oas.json") for (const id of schemaRendererIds(flow)) gateIds.add(id);
       const { steps, unreadable } = flowSteps(flow);
       if (steps.length) findings.extensionToolSteps[`${name} :: ${e.rel}`] = { count: steps.length, items: steps };
       if (unreadable.length) findings.unreadableSteps[`${name} :: ${e.rel}`] = { count: unreadable.length, items: unreadable };
