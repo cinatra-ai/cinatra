@@ -24,14 +24,15 @@
 // (`compileAst`, as avatar-corners-4294.test.tsx and
 // separator-drawing-conformance.test.tsx do), against the colour registrations
 // of the shipped `@theme inline` block and the shipped `dark` custom variant
-// of src/app/globals.css. Each class is compiled on its own; the class part of
-// each emitted selector is matched as the body element that carries the class
-// (`[data-slot="table-body"]`), and the dark variant's `:is(.dark *)` is read
-// as a flag that holds only for a table rendered inside a `.dark` element. The
-// colours are then resolved through each token layer (src/app/globals.css,
-// which the app compiles, and packages/design/src/tokens.css, the portable
-// mirror), each through its own `:root`. It reads the utility layer and the
-// token declarations, not browser paint.
+// the app composes (packages/design/src/theme.css, imported by
+// src/app/globals.css since cinatra#4726). Each class is compiled on its own;
+// the class part of each emitted selector is matched as the body element that
+// carries the class (`[data-slot="table-body"]`), and the dark variant's
+// `:is(.dark *)` is read as a flag that holds only for a table rendered inside
+// a `.dark` element. The colours are then resolved through each token layer
+// (the composed host stylesheet, and packages/design/src/tokens.css alone, the
+// one token source), each through its own `:root`. It reads the utility layer
+// and the token declarations, not browser paint.
 //
 //   pnpm exec vitest run \
 //     src/components/ui/__tests__/table-flat-band-4286.test.tsx --maxWorkers=2
@@ -58,11 +59,15 @@ afterEach(cleanup);
 // The stylesheets, parsed as structure.
 // ---------------------------------------------------------------------------
 
-const GLOBALS_CSS = readFileSync(path.resolve(__dirname, "../../../app/globals.css"), "utf8");
-const TOKENS_CSS = readFileSync(
-  path.resolve(__dirname, "../../../../packages/design/src/tokens.css"),
-  "utf8",
-);
+const REPO = path.resolve(__dirname, "../../../..");
+const TOKENS_CSS = readFileSync(path.join(REPO, "packages/design/src/tokens.css"), "utf8");
+/** The stylesheet as the app composes it: the one token source, then the
+ *  host's own rules (cinatra#4726). */
+const GLOBALS_CSS = [
+  TOKENS_CSS,
+  readFileSync(path.join(REPO, "packages/design/src/theme.css"), "utf8"),
+  readFileSync(path.join(REPO, "src/app/globals.css"), "utf8"),
+].join("\n");
 
 type Rule = { selector: string; body: string };
 
@@ -551,7 +556,9 @@ describe("the band stays distinguishable from the ground under the table", () =>
 // ---------------------------------------------------------------------------
 describe("the reading", () => {
   it("reads the shipped dark variant as a selector qualifier", () => {
-    expect(DARK_QUALIFIER).toBe(":is(.dark *)");
+    // The variant reads the mode axis, `[data-mode="dark"]`, and the legacy
+    // `.dark` class during the transition (cinatra#4727; #4728 drops the class).
+    expect(DARK_QUALIFIER).toBe(':is(.dark *, [data-mode="dark"] *)');
   });
 
   it("would see a pattern: a background image utility on the even rows is read as one", async () => {

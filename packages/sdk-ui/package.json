@@ -28,6 +28,7 @@
     "./section-header": "./src/section-header.tsx",
     "./nango": "./src/nango.ts",
     "./toast": "./src/toast.ts",
+    "./use-mode": "./src/use-mode.ts",
     "./search-param-toast": "./src/search-param-toast.tsx",
     "./lib/utils": "./src/lib/utils.ts",
     "./lib/access-visibility": "./src/lib/access-visibility.ts",

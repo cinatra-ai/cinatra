@@ -1,6 +1,10 @@
 #!/usr/bin/env node
-// CSS-variable snapshot — emits / diffs a JSON record of every token
-// declared in src/app/globals.css. Used to detect token drift and to gate
+// CSS-variable snapshot: emits / diffs a JSON record of every token the
+// application exports: the `:root`, `.cinatra` and `.dark` declarations of
+// packages/design/src/tokens.css and the `@theme inline` mapping of
+// packages/design/src/theme.css, the one token source since cinatra#4726
+// (src/app/globals.css imports both and declares no token of its own; the
+// check-token-source gate holds that). Used to detect token drift and to gate
 // dark-mode regressions.
 // Usage:
 //   node scripts/design/snapshot-tokens.mjs               # print snapshot to stdout
@@ -12,7 +16,10 @@ import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
-const GLOBALS = join(ROOT, "src/app/globals.css");
+const SOURCES = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+];
 const BASELINE = join(
   ROOT,
   "scripts/design/baselines/tokens-snapshot.json",
@@ -22,29 +29,62 @@ const args = new Set(process.argv.slice(2));
 const WRITE = args.has("--write");
 const CHECK = args.has("--check");
 
-const css = await readFile(GLOBALS, "utf8");
+const css = (
+  await Promise.all(SOURCES.map((rel) => readFile(join(ROOT, rel), "utf8")))
+).join("\n");
 
-// Extract every CSS rule body keyed by selector for the three scopes we care
-// about: :root, .cinatra, .dark, and @theme inline.
+// Extract every token declaration keyed by selector for the four scopes a
+// token lives in: :root, .cinatra, .dark, and @theme inline.
+//
+// Comments are stripped FIRST, over the whole text, and the rules are then
+// walked by brace depth. The earlier reading cut a block at the first `}` it
+// met, and a comment such as `text-page-title-{sm,md,lg}` inside the `:root`
+// block ended the block there: 52 of the 82 root tokens and 43 of the 112
+// theme registrations were never snapshotted (cinatra#4726).
+const SCOPES = [":root", ".cinatra", ".dark", "@theme inline"];
+
+function topLevelRules(css) {
+  const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules = [];
+  let depth = 0;
+  let selectorStart = 0;
+  let bodyStart = 0;
+  for (let i = 0; i < stripped.length; i += 1) {
+    const c = stripped[i];
+    if (c === "{") {
+      if (depth === 0) bodyStart = i + 1;
+      depth += 1;
+    } else if (c === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        rules.push({
+          selector: stripped.slice(selectorStart, bodyStart - 1).trim().replace(/\s+/g, " "),
+          body: stripped.slice(bodyStart, i),
+        });
+        selectorStart = i + 1;
+      }
+    } else if (c === ";" && depth === 0) {
+      selectorStart = i + 1;
+    }
+  }
+  return rules;
+}
+
 function extractRules(css) {
   const rules = {};
-  const re = /(:root|\.cinatra|\.dark|@theme\s+inline)\s*\{([^}]+)\}/g;
-  let m;
-  while ((m = re.exec(css)) !== null) {
-    const key = m[1].replace(/\s+/g, " ").trim();
-    const body = m[2];
-    const tokens = {};
-    for (const line of body.split(/\r?\n/)) {
-      const cleaned = line.replace(/\/\*.*?\*\//g, "").trim();
-      const declMatch = /^(--[a-z0-9-]+)\s*:\s*([^;]+);?$/i.exec(cleaned);
-      if (declMatch) {
-        tokens[declMatch[1]] = declMatch[2].trim();
+  for (const rule of topLevelRules(css)) {
+    // A rule may group its selectors (`.dark, .dark *`); it counts for a scope
+    // when any grouped part is exactly that scope. A nested block inside the
+    // body carries no top-level token.
+    const parts = rule.selector.split(",").map((part) => part.trim());
+    for (const key of SCOPES) {
+      if (!parts.includes(key)) continue;
+      const tokens = (rules[key] ??= {});
+      const flat = rule.body.replace(/\{[^{}]*\}/g, "");
+      for (const part of flat.split(";")) {
+        const declMatch = /^\s*(--[A-Za-z0-9-]+)\s*:\s*([\s\S]+)$/.exec(part);
+        if (declMatch) tokens[declMatch[1]] = declMatch[2].replace(/\s+/g, " ").trim();
       }
-    }
-    if (rules[key]) {
-      Object.assign(rules[key], tokens);
-    } else {
-      rules[key] = tokens;
     }
   }
   return rules;
@@ -52,7 +92,7 @@ function extractRules(css) {
 
 const snapshot = {
   generatedAt: new Date().toISOString(),
-  source: "src/app/globals.css",
+  source: SOURCES,
   rules: extractRules(css),
 };
 

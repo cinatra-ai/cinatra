@@ -1,5 +1,41 @@
 import { clsx, type ClassValue } from "clsx";
-import { twMerge } from "tailwind-merge";
+import { extendTailwindMerge } from "tailwind-merge";
+
+/**
+ * The design package's type-scale utilities that tailwind-merge must know
+ * by their class group. Its default config classifies an unknown `text-*`
+ * class as a text COLOR, so a plain `twMerge("text-badge-xs", "text-foreground")`
+ * keeps only the color and silently drops the size (cinatra#886, hazard 1).
+ * Registered as a font size, `text-badge-xs` survives next to a color and
+ * still yields to a later font size, as a Tailwind size does.
+ *
+ * SOURCE OF TRUTH: packages/sdk-ui/src/lib/utils.ts registers the same
+ * groups. This file is a design-registry source (registry.json, item `utils`)
+ * that external consumers copy, so it cannot import from the SDK package; the
+ * table is duplicated here and src/lib/__tests__/cn-type-token-class-groups.test.ts
+ * asserts the two tables stay equal. Add a token in both files, and in the
+ * `@theme` mapping of packages/design/src/theme.css.
+ */
+export const TYPE_TOKEN_CLASS_GROUPS = {
+  "font-size": [
+    "text-page-title-sm",
+    "text-page-title-md",
+    "text-page-title-lg",
+    "text-listing-title",
+    "text-badge-xs",
+    "text-badge-2xs",
+  ],
+  tracking: [
+    "tracking-title-tight",
+    "tracking-kicker",
+    "tracking-kicker-wide",
+    "tracking-page-label",
+  ],
+};
+
+const twMerge = extendTailwindMerge({
+  extend: { classGroups: TYPE_TOKEN_CLASS_GROUPS },
+});
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));

@@ -52,16 +52,34 @@ because the namespace is spelled shorter than the package. And a pack the ledger
 names stays in the universe after it leaves a lock, so a recorded crossing cannot be
 silenced by unpinning the pack it names.
 
+The text reading of `pack-type-id-in-core` (cinatra#5399) reads parsed tokens, not raw
+text: the whole value of a string literal in any quote, of a template literal without a
+substitution, or of JSX text (trimmed) is a finding when it is an object type id by the
+product's canonical grammar under one of these lock-derived namespaces. An id inside a longer
+text, an id in a comment, and an id-like value with a `.` or `/` in its local part are not
+type ids of this reading. Stated limits: the literal spans of a template with a
+substitution, regular expressions and JSON are not read by it.
+
 `pack-type-id-in-core` also reads the object type ids the pinned extensions DECLARE
 (cinatra#4531): every `cinatra.artifact.objectTypes[].type` in the manifest of each package
 the two locks name, read from the materialized tree. A whole string token of core product
 code (a string literal, a template literal without a substitution, JSX text) whose value
 equals a declared id is a finding, whatever the package name or namespace of the extension
 that declares it. An id whose namespace the lock-derived reading above already covers is left
-to that reading, so each place is reported once. A locked package without a readable
-manifest, or a tree that yields no declared id, fails the gate closed. JSON, the literal
-spans of a template with a substitution and regular expressions are not read for declared
-ids: main holds none in them today.
+to that reading, so each place is reported once. The rule also reads the NAMESPACES of the
+declared ids: a whole token of the same kinds whose value is an object type id
+`@scope/name:local` by the product's canonical grammar (`CLAIMED_OBJECT_TYPE_ID_RE` of
+`packages/objects/src/claims.ts`: letters, digits, `_` and `-` in each part) under a namespace in which a pinned extension declares at least one id is
+a finding, also when that exact id is not declared (a new or retired id of the extension's
+namespace). A namespace no extension declares ids in is not read by it. A locked package
+without a readable manifest, or a tree that yields no declared id, fails the gate closed.
+Stated limits: JSON, the literal spans of a template with a substitution and regular
+expressions are not read for declared ids or namespaces (main holds none in them today).
+Like every reading of the gate, these readings skip the folders the walk skips (`build/`,
+`coverage/`, `__stubs__/`, `__snapshots__/` and the test folders, wherever they stand), and
+like the other literal readings they skip declaration files and the modules named
+`fixtures`, `conformance-fixtures` or `testing` and `*.fixture.*`, `vitest.*`,
+`vite.config.*`; no product file stands in them today.
 
 ### `pack-slug-in-core`, `pack-slug-in-core-template-span`, `pack-slug-in-core-regex`, `pack-slug-in-core-json`, `pack-slug-in-core-root-json` and `pack-slug-in-core-config-json` (cinatra#4531)
 

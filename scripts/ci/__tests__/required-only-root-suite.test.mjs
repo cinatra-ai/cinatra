@@ -309,6 +309,31 @@ describe("the two passes", () => {
   });
 });
 
+describe("the required-only signal (cinatra#5323)", () => {
+  // The names this block reads, loaded inside each test as the others are.
+  let REQUIRED_ONLY_VAR, requiredOnlyTree, suiteEnv;
+  const loadSignal = async () => {
+    await load();
+    ({ REQUIRED_ONLY_VAR, requiredOnlyTree, suiteEnv } = await import("../required-only-root-suite.mjs"));
+  };
+  // Each test first asserts the helper exists, so on a script without it the test fails by assertion.
+  it("is true only for the exact value the suite's run sets, never when it is absent", async () => {
+    await loadSignal();
+    expect(typeof requiredOnlyTree).toBe("function");
+    expect(requiredOnlyTree({})).toBe(false);
+    for (const v of ["", "0", "true", "yes", " 1", "1 "]) expect(requiredOnlyTree({ [REQUIRED_ONLY_VAR]: v }), JSON.stringify(v)).toBe(false);
+    expect(requiredOnlyTree({ [REQUIRED_ONLY_VAR]: "1" })).toBe(true);
+  });
+
+  it("the environment of both passes carries it and keeps the rest", async () => {
+    await loadSignal();
+    expect(typeof suiteEnv).toBe("function");
+    const env = suiteEnv({ PATH: "/x" });
+    expect(env).toEqual({ PATH: "/x", [REQUIRED_ONLY_VAR]: "1" });
+    expect(requiredOnlyTree(env)).toBe(true);
+  });
+});
+
 describe("--shard", () => {
   it("takes <i>/<n> with 1 <= i <= n", async () => {
     await load();

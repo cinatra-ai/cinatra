@@ -41,6 +41,12 @@
 // "not run". The list check runs at the start of every shard (it is a read of
 // the same files; both shards give the same verdict).
 //
+// THE SIGNAL. Both passes run vitest with REQUIRED_ONLY_VAR set to "1"
+// (suiteEnv). A test case that reads the whole extension tree and fails closed
+// when an extension is missing (cinatra#5323) skips when requiredOnlyTree() is
+// true. Only this runner sets it; the full-tree job runs `pnpm test:root`
+// without it, so there those cases run and still fail on a missing extension.
+//
 // Modes (each takes `--suite <name>`, default `root`; `--run` also `--shard <i>/<n>`):
 //   --check   the list: readable, every file on disk and in the suite's folder,
 //             no growth against the base.
@@ -75,6 +81,13 @@ export const SUITES = {
 export const LIST_REL = SUITES.root.list;
 export const BASE_VAR = "REQUIRED_ONLY_LIST_BASE";
 export const DEFAULT_ISSUE = "cinatra#4853";
+export const REQUIRED_ONLY_VAR = "CINATRA_REQUIRED_ONLY_SUITE";
+
+/** True only when the environment says the suite runs with only the required extensions (set by suiteEnv, never by default). */
+export const requiredOnlyTree = (env = process.env) => env?.[REQUIRED_ONLY_VAR] === "1";
+
+/** The environment of both passes: the caller's, with the signal set. */
+export const suiteEnv = (env = process.env) => ({ ...env, [REQUIRED_ONLY_VAR]: "1" });
 
 /** A suite by name; throws on an unknown one. */
 export function suiteOf(name = "root") {
@@ -259,7 +272,7 @@ export function testArgv(root, suite = suiteOf()) {
 }
 
 function vitest(cwd, argv, out) {
-  const r = spawnSync("pnpm", ["exec", ...argv, "--reporter=default", "--reporter=json", `--outputFile.json=${out}`], { cwd, stdio: "inherit" });
+  const r = spawnSync("pnpm", ["exec", ...argv, "--reporter=default", "--reporter=json", `--outputFile.json=${out}`], { cwd, stdio: "inherit", env: suiteEnv() });
   let report = null;
   try {
     report = JSON.parse(readFileSync(out, "utf8"));
