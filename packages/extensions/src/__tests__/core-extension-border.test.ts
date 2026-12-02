@@ -651,6 +651,33 @@ describe("core/extension border — pack-type-id-in-core reads the declared type
     }
   });
 
+  // The product gives a type id to the package its namespace names (claimedTypeRegisteringPackage,
+  // packages/objects/src/claims.ts). An extension that declares an id under a workspace package's
+  // namespace makes a cross-namespace claim and never owns the type, so core spelling that id is
+  // core's own id and no crossing.
+  // red-first-pin: an id a pinned extension claims under a workspace package's namespace is core's own and no finding
+  it("an id a pinned extension claims under a workspace package's namespace is core's own and no finding", () => {
+    const { root, baselinePath } = fixture(
+      {
+        "@cinatra-ai/default-artifact": declares("@cinatra-ai/objects:object"),
+        "@acme/charts-pack": declares("@acme/charts:bar"),
+      },
+      {
+        "packages/objects/package.json": JSON.stringify({ name: "@cinatra-ai/objects" }),
+        "packages/objects/src/namespace.ts": 'export const GENERIC = "@cinatra-ai/objects:object";\nexport const OTHER = "@cinatra-ai/objects:note";\n',
+        "src/lib/route.ts": 'export const R = "@acme/charts:bar";\n',
+      },
+    );
+    try {
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      expect(r.violations.filter((f) => f.rule === "pack-type-id-in-core").map((f) => `${f.file}:${f.line} ${f.detail}`)).toEqual([
+        "src/lib/route.ts:1 @acme/charts:bar",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("the gate's type id grammar is the product's canonical one, character for character", () => {
     const claims = readFileSync(path.join(REPO_ROOT, "packages", "objects", "src", "claims.ts"), "utf8");
     const product = claims.match(/export const CLAIMED_OBJECT_TYPE_ID_RE = (\/.+\/[a-z]*);/)?.[1];

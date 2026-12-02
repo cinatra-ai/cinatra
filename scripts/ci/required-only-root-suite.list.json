@@ -2,7 +2,6 @@
   "note": "Core test files that cannot pass with only the required extensions present (cinatra#5058), each with the issue that moves its proof into the extension. Shrink-only: no file is added against the base branch, and a file that passes without the optional extensions must leave the list.",
   "files": {
     "scripts/audit/__tests__/agent-extension-ui-imports-gate.test.mjs": "cinatra#4853",
-    "scripts/audit/__tests__/application-border-gate.test.mjs": "cinatra#4853",
     "scripts/audit/__tests__/core-extension-import-ban.test.mjs": "cinatra#4853",
     "scripts/audit/__tests__/core-pack-pin-gate.test.mjs": "cinatra#5058",
     "scripts/audit/__tests__/dev-fixtures-gate.test.mjs": "cinatra#4853",
