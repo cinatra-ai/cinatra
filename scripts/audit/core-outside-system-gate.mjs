@@ -92,7 +92,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import tsDefault from "typescript";
 
-import { appEntryReading } from "./lib/app-entry-file.mjs";
+import { appDirWalk, appEntryReading } from "./lib/app-entry-file.mjs";
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 
 const ts = tsDefault;
@@ -305,7 +305,8 @@ export function isHostScanFile(rel) {
   return !HOST_TEST_PATH_RE.test(rel);
 }
 
-function walkFiles(dir, acc) {
+// `rel` is the repo-relative path of `dir`; the shared folder rule decides under src/app (cinatra#5363).
+function walkFiles(dir, acc, rel, entriesOnly = false) {
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
@@ -313,10 +314,15 @@ function walkFiles(dir, acc) {
     return acc;
   }
   for (const e of entries) {
-    if (e.name === "node_modules" || e.name === ".next" || e.name === "dist") continue;
+    const pruned = e.name === "node_modules" || e.name === ".next" || e.name === "dist";
     const full = join(dir, e.name);
-    if (e.isDirectory()) walkFiles(full, acc);
-    else if (e.isFile()) acc.push(full);
+    const relPath = `${rel}/${e.name}`;
+    if (e.isDirectory()) {
+      const how = appDirWalk(relPath, pruned);
+      if (how !== "skip") walkFiles(full, acc, relPath, entriesOnly || how === "entries-only");
+    } else if (e.isFile() && !pruned && (!entriesOnly || appEntryReading(relPath) === "read")) {
+      acc.push(full);
+    }
   }
   return acc;
 }
@@ -335,7 +341,7 @@ export function listHostScanFiles(repoRoot) {
   } else {
     files = [];
     for (const top of ["src", "packages"]) {
-      for (const abs of walkFiles(join(repoRoot, top), [])) files.push(relative(repoRoot, abs).split("\\").join("/"));
+      for (const abs of walkFiles(join(repoRoot, top), [], top)) files.push(relative(repoRoot, abs).split("\\").join("/"));
     }
   }
   return files.filter(isHostScanFile).filter((rel) => existsSync(join(repoRoot, rel))).sort();

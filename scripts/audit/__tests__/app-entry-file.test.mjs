@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { appEntryReading } from "../lib/app-entry-file.mjs";
+import { appDirWalk, appEntryReading } from "../lib/app-entry-file.mjs";
 
 describe("appEntryReading", () => {
   it.each([
@@ -26,5 +26,22 @@ describe("appEntryReading", () => {
     ["packages/p/src/app/test/route.ts", null],
   ])("%s -> %s", (rel, expected) => {
     expect(appEntryReading(rel)).toBe(expected);
+  });
+});
+
+describe("appDirWalk", () => {
+  it.each([
+    ["src/app/x", false, "descend"],
+    ["src/app/.well-known", false, "descend"],
+    ["src/lib/vendor", true, "skip"],
+    ["packages/p/src/dist", true, "skip"],
+    ["src/app/vendor", true, "entries-only"],
+    ["src/app/x/dist", true, "entries-only"],
+    ["src/app/x/node_modules", true, "skip"],
+    ["src/app/.next", true, "skip"],
+    ["src/app/x/__stubs__", true, "skip"],
+    ["src/app/x/__tests__", true, "skip"],
+  ])("%s (pruned by the check: %s) -> %s", (relDir, pruned, expected) => {
+    expect(appDirWalk(relDir, pruned)).toBe(expected);
   });
 });

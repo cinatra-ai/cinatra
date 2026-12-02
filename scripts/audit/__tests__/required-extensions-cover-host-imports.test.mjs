@@ -145,6 +145,18 @@ describe("scanHostImportedExtensions", () => {
     ]);
   });
 
+  it.each([
+    ["dist", true],
+    ["vendor", true],
+    ["node_modules", false],
+    [".next", false],
+  ])("walks the folder src/app/%s for its entry files only (route read: %s)", (name, read) => {
+    const imp = `import "@scope/probe-connector";\n`;
+    const root = scratchRepo({ [`src/app/${name}/route.ts`]: imp, [`src/app/${name}/helper.ts`]: imp });
+    const { byFile } = scanHostImportedExtensions(["src"], new Set(["@scope/probe-connector"]), root);
+    expect(Object.keys(byFile)).toEqual(read ? [`src/app/${name}/route.ts`] : []);
+  });
+
   it("sees imports the legacy regex stripper went blind on (line comment containing /*)", () => {
     const root = scratchRepo({
       "src/lib/transport.ts": [

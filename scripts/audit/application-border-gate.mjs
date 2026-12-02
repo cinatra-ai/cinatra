@@ -89,7 +89,7 @@ import {
   loadClaimedTypeVocabulary,
   namespaceOf,
 } from "./lib/claimed-type-vocabulary.mjs";
-import { appEntryReading } from "./lib/app-entry-file.mjs";
+import { appDirWalk, appEntryReading } from "./lib/app-entry-file.mjs";
 const ts = tsDefault;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
@@ -206,7 +206,8 @@ export function typeIdLiterals(rel, text, vocabulary, { allowlist = DATA_CONTRAC
   return found;
 }
 
-function walk(dir, acc) {
+// `rel` is the repo-relative path of `dir`; the shared folder rule decides under src/app (cinatra#5363).
+function walk(dir, acc, rel, entriesOnly = false) {
   let entries;
   try {
     entries = readdirSync(dir);
@@ -214,11 +215,16 @@ function walk(dir, acc) {
     return acc;
   }
   for (const entry of entries) {
-    if (entry === "node_modules" || entry === ".next" || entry === "dist") continue;
+    const pruned = entry === "node_modules" || entry === ".next" || entry === "dist";
     const full = join(dir, entry);
+    const relPath = `${rel}/${entry}`;
     const st = statSync(full);
-    if (st.isDirectory()) walk(full, acc);
-    else acc.push(full);
+    if (st.isDirectory()) {
+      const how = appDirWalk(relPath, pruned);
+      if (how !== "skip") walk(full, acc, relPath, entriesOnly || how === "entries-only");
+    } else if (!pruned && (!entriesOnly || appEntryReading(relPath) === "read")) {
+      acc.push(full);
+    }
   }
   return acc;
 }
@@ -235,7 +241,7 @@ export function listScanFiles(repoRoot = REPO_ROOT) {
   }
   const files = [];
   for (const top of ["src", "packages"]) {
-    for (const abs of walk(join(repoRoot, top), [])) files.push(relative(repoRoot, abs).split("\\").join("/"));
+    for (const abs of walk(join(repoRoot, top), [], top)) files.push(relative(repoRoot, abs).split("\\").join("/"));
   }
   return files;
 }

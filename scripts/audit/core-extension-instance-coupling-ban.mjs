@@ -66,7 +66,7 @@ import { join, dirname, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertExtensionsPresent } from "./lib/assert-extensions-cloned.mjs";
 import { stripComments } from "./lib/strip-comments.mjs";
-import { appEntryReading } from "./lib/app-entry-file.mjs";
+import { appDirWalk, appEntryReading } from "./lib/app-entry-file.mjs";
 import {
   PERMANENT_EXEMPT_FILES,
   DATA_CONTRACT_ID_ALLOWLIST,
@@ -153,14 +153,17 @@ function isExemptFile(rel) {
   );
 }
 
-function walk(dir, acc) {
+// `rel` is the repo-relative path of `dir`; the shared folder rule decides under src/app (cinatra#5363).
+function walk(dir, acc, rel, entriesOnly = false) {
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
+    const relPath = `${rel}/${entry}`;
     const st = statSync(full);
     if (st.isDirectory()) {
-      if (entry === "node_modules" || entry === ".next" || entry === "dist" || entry === "vendor") continue;
-      walk(full, acc);
-    } else if (/\.(ts|tsx|mts|js|mjs|jsx)$/.test(entry)) {
+      const how = appDirWalk(relPath, entry === "node_modules" || entry === ".next" || entry === "dist" || entry === "vendor");
+      if (how === "skip") continue;
+      walk(full, acc, relPath, entriesOnly || how === "entries-only");
+    } else if (/\.(ts|tsx|mts|js|mjs|jsx)$/.test(entry) && (!entriesOnly || appEntryReading(relPath) === "read")) {
       acc.push(full);
     }
   }
@@ -270,7 +273,7 @@ export function scanInstanceCoupling(
   for (const root of SCAN_ROOTS) {
     const abs = join(repoRoot, root);
     if (!existsSync(abs)) continue;
-    for (const file of walk(abs, [])) {
+    for (const file of walk(abs, [], root)) {
       const rel = relative(repoRoot, file).split("\\").join("/");
       if (isExemptFile(rel)) continue;
       // Count ALL non-comment references — INCLUDING imports. (The src-only

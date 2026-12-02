@@ -329,6 +329,17 @@ describe("host rule: fixed-outside-host-in-call", () => {
     expect(r.counts.hostFilesRead).toBe(3);
   });
 
+  it.each([
+    ["dist", true],
+    ["node_modules", false],
+    [".next", false],
+  ])("walks the folder src/app/%s for its entry files only (route read: %s)", (name, read) => {
+    const src = 'export const a = () => fetch("https://api.vendor-zed.example/x");\n';
+    const r = hostCheck(src, { rel: `src/app/${name}/route.ts`, more: { [`src/app/${name}/helper.ts`]: src } });
+    expect(r.counts.hostFilesRead).toBe(read ? 1 : 0);
+    if (read) expect(findingLines(r)).toContain(`src/app/${name}/route.ts:1 a (host api.vendor-zed.example)`);
+  });
+
   it("passes a const declared in a first-party endpoint file on the allow list (exempt by file, not by host)", () => {
     const more = { "src/config/endpoints.ts": 'export const OWN_REGISTRY = "https://registry.product-own.example";\n' };
     const source = 'import { OWN_REGISTRY } from "@/config/endpoints";\nexport const a = () => fetch(`${OWN_REGISTRY}/api`);\n';

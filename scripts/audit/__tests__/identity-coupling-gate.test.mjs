@@ -99,6 +99,25 @@ describe("identity-coupling-gate — capability re-declaration findings", () => 
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it.each([
+    ["dist", true],
+    ["vendor", true],
+    ["node_modules", false],
+    [".next", false],
+  ])("walks the folder src/app/%s for its entry files only (route read: %s)", (name, read) => {
+    const root = mkdtempSync(join(tmpdir(), "identity-gate-app-walk-"));
+    try {
+      mkdirSync(join(root, "src/app", name), { recursive: true });
+      const code = `const EMAIL_SEND_CAPABILITY = "email-send";\n`;
+      for (const file of ["route.ts", "helper.ts"]) writeFileSync(join(root, "src/app", name, file), code);
+      const findings = scanCapabilityRedeclarations(sdkValues, root);
+      expect(findings).toHaveLength(read ? 1 : 0);
+      if (read) expect(findings[0]).toContain(`src/app/${name}/route.ts`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("identity-coupling-gate — auth-route-guard per-extension exemptions", () => {

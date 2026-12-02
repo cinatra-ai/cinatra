@@ -361,6 +361,20 @@ describe("T-A4 the floor mechanics", () => {
   });
 });
 
+describe("the walk of src/app (cinatra#5363)", () => {
+  it.each([
+    ["dist", true],
+    ["node_modules", false],
+    [".next", false],
+  ])("walks the folder src/app/%s for its entry files only (route read: %s)", (name, read) => {
+    const code = `export const kind = "@example-org/widget:card";\n`;
+    const root = makeTree({ [`src/app/${name}/route.ts`]: code, [`src/app/${name}/helper.ts`]: code });
+    const keys = Object.keys(scanApplicationBorder(root, { domainWords: [] }).types);
+    expect(keys.filter((k) => k.startsWith(`src/app/${name}/route.ts`)).length).toBe(read ? 1 : 0);
+    expect(keys.some((k) => k.startsWith(`src/app/${name}/helper.ts`))).toBe(false);
+  });
+});
+
 describe("test of record: the application border floor over the real tree", () => {
   let committed;
   let live;

@@ -67,9 +67,9 @@ not match the source text with regular expressions.
   first statement is the `"use client"` directive (browser code). Since stage 3, a route,
   page or other framework entry file under `src/app` (`route`, `page`, `layout`, `template`,
   `loading`, `error`, `global-error`, `not-found`, `default`, as `.ts`, `.tsx`, `.js` or
-  `.jsx`) is read whatever its folder is called; only a `__tests__`, `__fixtures__`,
-  `__mocks__` or `__stubs__` folder leaves it out (`scripts/audit/lib/app-entry-file.mjs`,
-  shared with the other border checks; cinatra#5363).
+  `.jsx`) is read whatever its folder is called (`dist` included); only a `__tests__`,
+  `__fixtures__`, `__mocks__` or `__stubs__` folder leaves it out
+  (`scripts/audit/lib/app-entry-file.mjs`, shared with the other border checks; cinatra#5363).
 - **Call positions.**
   - the first argument of `fetch` or `globalThis.fetch`, or of a same-file alias:
     `const x = fetch` / `const x = a ?? fetch`, the same with `globalThis.fetch`, and
