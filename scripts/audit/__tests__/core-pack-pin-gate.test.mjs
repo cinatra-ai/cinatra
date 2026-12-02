@@ -18,13 +18,17 @@ import {
   ODD_NAME,
   REPO_ROOT,
   ScannerError,
+  checkBaseGuard,
   hasControlChar,
   isCoreTestPath,
   loadPinnedPacks,
+  parseFloor,
   runGate,
   scanCorePins,
   writeBaseline,
 } from "../core-pack-pin-gate.mjs";
+import { readPresentExtensionNames } from "../../extensions/generate-extension-manifest.mjs";
+import { staleCountsOfPresentPacks } from "../../extensions/generated-readings.mjs";
 import { fixtureGit, makeFloorRepo } from "./floor-base-fixture.mjs";
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -365,9 +369,39 @@ describe("the list writer only shrinks (--write-baseline)", () => {
 // with).
 // ---------------------------------------------------------------------------
 
+// The generator writes the files under src/lib/generated/ for the extensions
+// present (cinatra#5324); a job with only the required extensions writes them
+// again for that set. A count of such a file for a pack that is not present
+// on disk (the generator's own presence read) falls there by construction and
+// is not a stale count. With every extension present (the full tree) nothing
+// is set aside, so every fallen count still fails. The rule is
+// staleCountsOfPresentPacks (scripts/extensions/generated-readings.mjs).
+
+describe("a stale count of a generated file is set aside only for a pack that is not present (cinatra#5324)", () => {
+  const GEN_LINE = `src/lib/generated/x.test.ts :: ${DEMO} (2 -> 1)`;
+  const PLAIN_LINE = `src/x.test.ts :: ${DEMO} (2 -> 1)`;
+
+  it("keeps every stale count while every pack is present", () => {
+    expect(typeof staleCountsOfPresentPacks).toBe("function");
+    expect(staleCountsOfPresentPacks([GEN_LINE, PLAIN_LINE], new Set([DEMO, OTHER]))).toEqual([GEN_LINE, PLAIN_LINE]);
+  });
+
+  it("sets aside only a generated file's count for an absent pack", () => {
+    expect(typeof staleCountsOfPresentPacks).toBe("function");
+    expect(staleCountsOfPresentPacks([GEN_LINE, PLAIN_LINE], new Set([OTHER]))).toEqual([PLAIN_LINE]);
+  });
+});
+
 describe("test of record: no core test or fixture names a pinned pack beyond the list", () => {
   it("the real tree holds no raised count, no stale count, and the list did not grow", () => {
     const r = runGate({ root: REPO_ROOT, env: process.env });
-    expect(r.ok, r.lines.join("\n")).toBe(true);
+    const present = readPresentExtensionNames(REPO_ROOT);
+    const guard = checkBaseGuard({
+      root: REPO_ROOT,
+      env: process.env,
+      headFloor: parseFloor(readFileSync(join(REPO_ROOT, BASELINE_REL), "utf8")),
+    });
+    const stale = staleCountsOfPresentPacks(r.stale ?? [], present);
+    expect({ guard: guard.ok, added: r.added, stale }, r.lines.join("\n")).toEqual({ guard: true, added: [], stale: [] });
   }, 120_000);
 });
