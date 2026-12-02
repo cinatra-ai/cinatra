@@ -368,7 +368,9 @@
     "design:scan:charts": "node scripts/design/scan-chart-colors.mjs",
     "design:tokens": "node scripts/design/snapshot-tokens.mjs",
     "design:tokens:check": "node scripts/design/snapshot-tokens.mjs --check && node scripts/design/check-token-source.mjs && node packages/design/scripts/generate-brand-colors.mjs --check",
-    "design:tokens:write": "node scripts/design/snapshot-tokens.mjs --write"
+    "design:tokens:write": "node scripts/design/snapshot-tokens.mjs --write",
+    "design:dark-utilities": "node scripts/design/inventory-dark-utilities.mjs --check",
+    "design:dark-utilities:write": "node scripts/design/inventory-dark-utilities.mjs --write"
   },
   "dependencies": {
     "@better-auth/oauth-provider": "^1.6.23",

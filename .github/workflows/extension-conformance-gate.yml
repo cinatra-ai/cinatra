@@ -102,6 +102,9 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Install the TypeScript parser (the UI-imports role rule reads code with it)
+        run: npm install --prefix scripts/extensions --no-save --no-package-lock --ignore-scripts --no-audit --no-fund typescript@6.0.3
+
       - name: Clone companion extension repos
         uses: ./.github/actions/clone-extensions
 

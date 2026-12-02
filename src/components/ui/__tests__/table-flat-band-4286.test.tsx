@@ -556,7 +556,9 @@ describe("the band stays distinguishable from the ground under the table", () =>
 // ---------------------------------------------------------------------------
 describe("the reading", () => {
   it("reads the shipped dark variant as a selector qualifier", () => {
-    expect(DARK_QUALIFIER).toBe(":is(.dark *)");
+    // The variant reads the mode axis, `[data-mode="dark"]`, and the legacy
+    // `.dark` class during the transition (cinatra#4727; #4728 drops the class).
+    expect(DARK_QUALIFIER).toBe(':is(.dark *, [data-mode="dark"] *)');
   });
 
   it("would see a pattern: a background image utility on the even rows is read as one", async () => {

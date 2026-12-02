@@ -808,7 +808,9 @@ connector's code is not judged here).
    workflow has no screen of its own: core draws an agent's HITL step with its
    generic gate from the `cinatra.fieldRenderers` declaration. So such a pack
    declares no dependency on `react`, `react-dom`, `@cinatra-ai/sdk-ui` or
-   `@cinatra-ai/design-primitives` (the constant `UI_PACKAGES`). The class
+   `@cinatra-ai/design-primitives` (the constant `UI_PACKAGES`, kept once in
+   `scripts/extensions/lib/conformance-rules.mjs` with the role-pack decision
+   and the import reading, cinatra#5331). The class
    applies to a pack the agent rule above judges an agent, and to a pack whose
    manifest kind (`cinatra.kind`, as the product reads it) is `skill` or
    `workflow` (the legacy kind the product's record still carries). The rule

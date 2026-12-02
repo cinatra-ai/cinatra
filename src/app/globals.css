@@ -16,11 +16,16 @@
 @import "../../packages/design/src/tokens.css";
 @import "../../packages/design/src/theme.css";
 
-@custom-variant dark (&:is(.dark *));
+/* The `dark:` variant reads the MODE axis (cinatra#4727): `data-mode="dark"`
+   on the root, written by the theme provider. The legacy `.dark` class stays
+   in the selector during the transition; it is kept in step with the mode
+   (src/components/legacy-mode-classes.tsx) and #4728 removes it. */
+@custom-variant dark (&:is(.dark *, [data-mode="dark"] *));
 
 /* =====================================================================
    CINATRA THEME: structural rules.
-   Activates when <html class="cinatra"> (managed by next-themes). The
+   Activates when <html class="cinatra">: the legacy light-mode class, kept in
+   step with `data-mode="light"` until #4728 (cinatra#4727). The
    palette itself (`:root`, `.cinatra`, `.dark`) and the Tailwind
    registrations (`@theme inline`) are declared ONCE, in
    the design package (imported above); this file keeps only the rules that
