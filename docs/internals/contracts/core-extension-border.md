@@ -303,6 +303,66 @@ Not read in this stage (next stages, tracked in the issue): a re-export
 and an array re-exported under a name that does not end with `PrimitiveMetadata`. A reader that hides the import on
 purpose behind one of these forms is not blocked by this stage.
 
+### `pack-named-core-tool` (cinatra#5354, stage 1)
+
+Core does not register a tool for one extension family under that family's name. The tools of
+one family belong to that family: it declares them, and the product reaches them through the
+generic roads.
+
+What the check reads. The candidates are the rows of the authz inventory
+(`src/lib/authz/__generated__/inventory.json`) that are on the `mcp` road and whose file is not under
+`extensions/`. `scripts/build-authz-inventory.mjs` writes that file, and a test that runs the builder
+with `--check` keeps the file equal to the builder's reading at every merged head. The builder finds
+these rows by matching text, so a row is only a candidate: it counts only when the file, parsed with
+the TypeScript parser, holds a call `<object>.registerTool("<name>", ...)` with that name as the first
+argument (a string literal, or a template without a substitution), where the object is an identifier
+or a property access whose name ends with `server` (`server`, `this.server`). That is the form the
+builder's first pattern (`server\s*\.\s*registerTool\s*\(`) matches as text. A comment, a string or a
+template is not a call, so registration-looking text there never counts. A tool name is a finding
+when it STARTS with two or more leading words of one pinned package's name, joined by `_`
+(`packNameTokens`, derived from the two locks; `@example-org/quill-ledger-agent` gives `quill_ledger`
+and `quill_ledger_agent`): the name is that run, or the run followed by `_`. One finding per tool
+name and file; the detail is the tool name. Every row's file is checked before any name is matched:
+a row on a file that is not in the tree fails the check, because the inventory test keeps every row
+on a file of the tree. A missing inventory, or one with no core row, fails the check too.
+
+On the day the rule landed it had no finding on main, so its list holds no entry. The six tools
+the first measurement named (four email tools in `packages/agents/src/mcp/schemas.ts`, two blog tools
+in `src/lib/blog/mcp/registry.ts`) are keys of `*TOOL_META*` tables, a form this stage does not read.
+A finding of this rule is reported even when `pack-named-passthrough` reports an admission of the
+same name in the same file: the two rules read different places (a registration call here, an
+admission set there), and each records its own.
+
+Stated limits.
+
+- The builder's `mcp` road reads only `.ts` and `.tsx` files and skips test files and test folders,
+  so only those files have rows. Its `register_ctx` road (`ctx.mcp.registerTool({ name })` in
+  `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.mjs` and `.cjs` files) is not read by this rule; core has no
+  such row today.
+- A tool name held in a variable is not read (for example the tools the host derives from published
+  agents, read from the database). Nor is a call the builder matches as text but this rule does not
+  see as the form above: an optional call (`server?.registerTool`), an object in parentheses, or an
+  object whose name does not end with `server`.
+- A tool in a file that has no inventory row is not read: the inventory decides the registration
+  sites.
+- A name that holds a package's words only later (`invoice_quill_ledger_send`) and a name that starts
+  with a single word (`quill_send`, a connector's vendor word included) are not read. So a
+  generic-looking tool name used by one family is not read.
+- The package words come from the locks. A newly pinned package whose first two words equal the
+  start of a tool core already registers makes that tool a finding in the pull request that pins the
+  package.
+- Shape values (one of the two that core accepts today has no package run) and the three
+  `@cinatra-ai/campaigns:*` type ids are not read.
+
+Next stage.
+
+- The keys of `*TOOL_META*` tables. The builder matches every indented key of such a block as text,
+  nested keys included, so this needs its own reading of a table's top-level keys. The six tools
+  above stand there.
+- The `register_ctx` road.
+- Type ids in a namespace that no extension declares, and shape values. They need a property that
+  does not fail when a generic name gets its first user. None is known yet.
+
 ### Retired word rules (cinatra#5060)
 
 The five `registry-word-in-core*` rules (host job names, host capability ids, capability id

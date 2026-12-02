@@ -3,6 +3,7 @@
   "schemaVersion": 1,
   "rules": [
     "materialized-extension-file",
+    "pack-named-core-tool",
     "pack-named-passthrough",
     "pack-package-name-branch",
     "pack-shaped-core-domain",

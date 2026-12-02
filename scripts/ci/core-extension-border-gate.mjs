@@ -93,6 +93,13 @@
 // ledger entries are removed. They stand in RETIRED_RULES, so a base ledger that still ratchets them
 // does not fail the append-only rule check below.
 //
+// CORE'S OWN TOOLS (cinatra#5354, stage 1, rule `pack-named-core-tool`): a tool that core registers
+// itself under a name that STARTS with two or more leading words of one pinned package's name
+// (packNameTokens) is a finding, one per name and file. The candidates are the core rows of the authz
+// inventory (AUTHZ_INVENTORY_FILE) on the `mcp` road; a row counts only when the syntax tree of its
+// file holds a call `server.registerTool("<name>", ...)` with that name (serverRegisterToolCalls).
+// See the border document.
+//
 // COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
 // preserved). A comment that names a pack to explain a gap states knowledge; it
 // does not encode it.
@@ -512,6 +519,127 @@ export function scanScopedToolAdmissions({ file, text, packs }) {
         ),
       );
     }
+  }
+  return out;
+}
+
+/** `pack-named-core-tool` (cinatra#5354, stage 1): the rule id. */
+export const PACK_NAMED_CORE_TOOL_RULE = "pack-named-core-tool";
+
+/** Where core's own tool registrations are read: the authz inventory, written by
+ *  scripts/build-authz-inventory.mjs from the registration sites. A test of the authz suite runs
+ *  that builder with `--check`, which keeps the committed file equal to the builder's reading at
+ *  every merged head. */
+export const AUTHZ_INVENTORY_FILE = "src/lib/authz/__generated__/inventory.json";
+
+/** The pack name token a tool name STARTS with (packNameTokens: two or more leading words of a
+ *  pinned package's name, joined by `_`), the longest one, or null. The name is the token itself or
+ *  the token followed by `_`. A token that stands later in the name is not read. */
+export function packTokenStartingName(name, tokens) {
+  let best = null;
+  for (const t of tokens) {
+    if ((name === t || name.startsWith(`${t}_`)) && (!best || t.length > best.length)) best = t;
+  }
+  return best;
+}
+
+/** The rows of core's own tool registrations in the authz inventory: every row whose file is
+ *  not under `extensions/`. FAIL CLOSED: a missing or unreadable inventory, or one with no core
+ *  row, throws, because an empty list would turn the rule off without saying so. */
+export function readCoreToolRegistrations(repoRoot) {
+  const p = join(repoRoot, AUTHZ_INVENTORY_FILE);
+  let rows;
+  try {
+    rows = JSON.parse(readFileSync(p, "utf8")).primitives;
+  } catch (e) {
+    throw new Error(`[core-extension-border] cannot read core's tool registrations from ${AUTHZ_INVENTORY_FILE} (${e.message}) — the gate fails closed`);
+  }
+  const core = Array.isArray(rows) ? rows.filter((r) => typeof r?.file === "string" && !r.file.startsWith("extensions/")) : [];
+  if (core.length === 0) {
+    throw new Error(`[core-extension-border] ${AUTHZ_INVENTORY_FILE} holds no tool that core registers — the gate fails closed`);
+  }
+  return core;
+}
+
+/** The callee of the one registration form this rule reads: `<object>.registerTool(...)` where the
+ *  object is an identifier or a property access whose name ends with `server` (`server`,
+ *  `this.server`, `mcpserver`). This is the form the builder's first pattern
+ *  (`server\s*\.\s*registerTool\s*\(`) matches as text, read here as syntax. */
+function isServerRegisterTool(callee) {
+  if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== "registerTool") return false;
+  const obj = callee.expression;
+  const last = ts.isIdentifier(obj) ? obj.text : ts.isPropertyAccessExpression(obj) ? obj.name.text : null;
+  return last !== null && last.endsWith("server");
+}
+
+/** The tool names one file registers by `server.registerTool("<name>", ...)`, read from the syntax
+ *  tree of the TypeScript parser (cinatra#5354), as Map<name, line>. The name is the first argument,
+ *  a string literal or a template without a substitution. A comment, a string or a template is not
+ *  a call, so registration-looking text there is never read. The line is the line of the name; the
+ *  first one counts. */
+export function serverRegisterToolCalls({ file, text }) {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindOf(file));
+  const out = new Map();
+  const visit = (node) => {
+    if (ts.isCallExpression(node) && isServerRegisterTool(node.expression)) {
+      const arg = node.arguments[0];
+      if (arg && (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) && !out.has(arg.text)) {
+        out.set(arg.text, sf.getLineAndCharacterOfPosition(arg.getStart(sf)).line + 1);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/** A tool that core registers itself under a name that starts with one pinned pack's name
+ *  (cinatra#5354, stage 1). The candidates are the `mcp` rows of `rows` (readCoreToolRegistrations).
+ *  The inventory builder finds them by matching text, comments and strings included, so a row is
+ *  only a candidate: it counts only when serverRegisterToolCalls finds a call with that name in the
+ *  row's file. Every row's file is checked first, before any name is matched: a row on a file that
+ *  is not in the tree fails closed, because the inventory test keeps every row on a file of the
+ *  tree, so such a row means the inventory is stale. `readText(file)` gives the text of a
+ *  repo-relative file, or null. One finding per name and file; the detail is the tool name. */
+export function scanCoreToolRegistrations({ rows, packs, readText }) {
+  const tokens = packNameTokens(packs);
+  const texts = new Map();
+  for (const r of rows) {
+    const file = String(r?.file ?? "");
+    if (texts.has(file)) continue;
+    const text = readText(file);
+    if (text === null || text === undefined) {
+      throw new Error(
+        `[core-extension-border] the authz inventory names ${file}, which is not in the tree — the inventory is stale (pnpm authz:inventory); the gate fails closed`,
+      );
+    }
+    texts.set(file, text);
+  }
+  const calls = new Map();
+  const callsIn = (file) => {
+    if (!calls.has(file)) calls.set(file, serverRegisterToolCalls({ file, text: texts.get(file) }));
+    return calls.get(file);
+  };
+  const out = [];
+  const seen = new Set();
+  for (const r of rows) {
+    if (r?.road !== "mcp") continue;
+    const name = String(r?.primitiveName ?? "");
+    const file = String(r?.file ?? "");
+    const token = packTokenStartingName(name, tokens);
+    if (!token || seen.has(`${file}::${name}`)) continue;
+    const line = callsIn(file).get(name);
+    if (line === undefined) continue;
+    seen.add(`${file}::${name}`);
+    out.push(
+      finding(
+        PACK_NAMED_CORE_TOOL_RULE,
+        file,
+        line,
+        name,
+        `core registers a tool under one pack's name (${token}); the tools of one extension family are that family's, declared by it and reached through the generic roads`,
+      ),
+    );
   }
   return out;
 }
@@ -1814,6 +1942,7 @@ export const KNOWN_RULES = new Set([
   "pack-slug-in-core-root-json",
   "pack-slug-in-core-config-json",
   "single-package-declaration-reader",
+  "pack-named-core-tool",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -2025,7 +2154,9 @@ export function scanRepository({
   baselinePath = DEFAULT_BASELINE,
   ports = true,
   declaredTypeIds = null,
+  coreToolRegistrations = null,
 } = {}) {
+  // `coreToolRegistrations` is passed only for a fixture tree without an authz inventory; the real run never sets it.
   const baseline = readBaseline(baselinePath);
   const { packs, workspacePackages, workspaceDirs } = loadPackUniverse(repoRoot, baseline.entries);
   // `declaredTypeIds` is passed only for a fixture tree with no materialized extensions; the real run never sets it.
@@ -2076,6 +2207,12 @@ export function scanRepository({
       }),
     );
   }
+  // cinatra#5354, stage 1: core's own tool registrations by `server.registerTool("<name>", ...)`.
+  const readText = (file) => {
+    const abs = join(repoRoot, file);
+    return existsSync(abs) ? readFileSync(abs, "utf8") : null;
+  };
+  findings.push(...scanCoreToolRegistrations({ rows: coreToolRegistrations ?? readCoreToolRegistrations(repoRoot), packs, readText }));
   keepRecordedKindDetails(findings, baseline.entries);
   // FAIL CLOSED (cinatra#4852): a tree whose product code holds no step-screen
   // kind table would turn the rule off in silence, so it is refused.
