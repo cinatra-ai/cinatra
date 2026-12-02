@@ -88,7 +88,7 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
     expect(gate.checkStepKindGrowth(repo, base)).toEqual([`suffix-case :: ${SUBMIT} :: :${MADE_UP_KIND}`]);
   });
 
-  it("does not read an endsWith argument that is not a string literal (a stated limit)", () => {
+  it("does not read endsWith with a non-literal argument on a receiver that is not the renderer id (here `x`)", () => {
     reset();
     const text = original(SUBMIT);
     write(SUBMIT, `${text}\nconst suffix = ":${MADE_UP_KIND}";\nexport const madeUp = (x: string) => x.endsWith(suffix);\n`);
@@ -100,7 +100,7 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
     reset();
     const text = original(SUBMIT);
     write(SUBMIT, `${text}\nexport const madeUp = (xRenderer: string) => xRenderer === ":${MADE_UP_KIND}";\n`);
-    expect(gate.checkStepKindGrowth(repo, base)).toEqual([`id-case :: ${SUBMIT} :: == ":${MADE_UP_KIND}"`]);
+    expect(gate.checkStepKindGrowth(repo, base)).toEqual([`id-case :: ${SUBMIT} :: xRenderer == ":${MADE_UP_KIND}"`]);
   });
 
   it("refuses made-up special cases written with a switch, includes and a non-literal endsWith on the renderer id", () => {
@@ -115,9 +115,9 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
         `  return gate.xRenderer.endsWith(MADE_UP) ? 3 : 0;\n}\n`,
     );
     expect(gate.checkStepKindGrowth(repo, base)).toEqual([
-      `id-case :: ${SUBMIT} :: endsWith MADE_UP`,
-      `id-case :: ${SUBMIT} :: in "${MADE_UP_KIND}-b"`,
-      `id-case :: ${SUBMIT} :: switch "${MADE_UP_KIND}-a"`,
+      `id-case :: ${SUBMIT} :: gate.xRenderer in "${MADE_UP_KIND}-b"`,
+      `id-case :: ${SUBMIT} :: gate.xRenderer.endsWith(MADE_UP)`,
+      `id-case :: ${SUBMIT} :: switch gate.xRenderer: "${MADE_UP_KIND}-a"`,
     ]);
   });
 
@@ -131,7 +131,7 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
   it("refuses a turned polarity of an existing equality test on the renderer id", () => {
     reset();
     edit(SUBMIT, "xRenderer === GROUPED_SETUP_FORM_RENDERER_ID ||", "xRenderer !== GROUPED_SETUP_FORM_RENDERER_ID ||");
-    expect(gate.checkStepKindGrowth(repo, base)).toEqual([`id-case :: ${SUBMIT} :: != GROUPED_SETUP_FORM_RENDERER_ID`]);
+    expect(gate.checkStepKindGrowth(repo, base)).toEqual([`id-case :: ${SUBMIT} :: xRenderer != GROUPED_SETUP_FORM_RENDERER_ID`]);
   });
 
   it("refuses a second site of a special case the module already holds", () => {
@@ -143,7 +143,7 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
     );
     const grown = gate.checkStepKindGrowth(repo, base);
     expect(grown).toHaveLength(2);
-    expect(grown[0]).toBe(`id-case :: ${SUBMIT} :: == GROUPED_SETUP_FORM_RENDERER_ID #2`);
+    expect(grown[0]).toBe(`id-case :: ${SUBMIT} :: xRenderer == GROUPED_SETUP_FORM_RENDERER_ID #2`);
     expect(grown[1]).toMatch(/^suffix-case :: packages\/agents\/src\/hitl-gate-submit\.ts :: :list-picker #\d+$/);
   });
 
@@ -151,18 +151,56 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
 
   it("keeps the direction of includes: the id one of a list is not a substring test", () => {
     expect(cases(`["${MADE_UP_KIND}"].includes(xRenderer); xRenderer.includes("${MADE_UP_KIND}");`)).toEqual([
-      `in "${MADE_UP_KIND}"`,
-      `includes "${MADE_UP_KIND}"`,
+      `xRenderer in "${MADE_UP_KIND}"`,
+      `xRenderer.includes("${MADE_UP_KIND}")`,
     ]);
   });
 
   it("folds a wrapping negation into the polarity, through any parentheses", () => {
-    expect(cases(`!(xRenderer === ID); !((gate.xRenderer !== ID)); !!(xRenderer === ID);`)).toEqual(["!= ID", "== ID", "== ID"]);
+    expect(cases(`!(xRenderer === ID); !((gate.xRenderer !== ID)); !!(xRenderer === ID);`)).toEqual(["xRenderer != ID", "gate.xRenderer == ID", "xRenderer == ID"]);
     expect(cases(`!xRenderer.startsWith(P); !LIST.includes(xRenderer); !xRenderer.endsWith(":${MADE_UP_KIND}");`)).toEqual([
-      "!startsWith P",
-      "!in LIST",
-      `!endsWith ":${MADE_UP_KIND}"`,
+      "!xRenderer.startsWith(P)",
+      "!xRenderer in LIST",
+      `!xRenderer.endsWith(":${MADE_UP_KIND}")`,
     ]);
+  });
+
+  it("refuses a position argument added to an existing startsWith or literal endsWith", () => {
+    reset();
+    const text = original(SUBMIT);
+    expect(text).toContain("xRenderer.startsWith(`${GROUPED_SETUP_FORM_RENDERER_ID}:`)");
+    expect(text).toContain('xRenderer.endsWith(":setup-form")');
+    write(
+      SUBMIT,
+      text
+        .replace("xRenderer.startsWith(`${GROUPED_SETUP_FORM_RENDERER_ID}:`)", "xRenderer.startsWith(`${GROUPED_SETUP_FORM_RENDERER_ID}:`, 1)")
+        .replace('xRenderer.endsWith(":setup-form")', 'xRenderer.endsWith(":setup-form", 20)'),
+    );
+    expect(gate.checkStepKindGrowth(repo, base)).toEqual([
+      `id-case :: ${SUBMIT} :: xRenderer.startsWith(\`\${GROUPED_SETUP_FORM_RENDERER_ID}:\`, 1)`,
+      `suffix-case :: ${SUBMIT} :: :setup-form, 20`,
+    ]);
+  });
+
+  it("an added position argument changes the item of every call form", () => {
+    for (const [plain, positioned] of [
+      ["xRenderer.startsWith(P);", "xRenderer.startsWith(P, 1);"],
+      ["xRenderer.includes(P);", "xRenderer.includes(P, 1);"],
+      ["xRenderer.endsWith(P);", "xRenderer.endsWith(P, 9);"],
+      ["!xRenderer.endsWith(\":x\");", "!xRenderer.endsWith(\":x\", 9);"],
+      ["LIST.includes(xRenderer);", "LIST.includes(xRenderer, 1);"],
+      ["[A].includes(xRenderer);", "[A].includes(xRenderer, 1);"],
+    ]) {
+      expect(cases(positioned), positioned).toHaveLength(1);
+      expect(cases(positioned), positioned).not.toEqual(cases(plain));
+    }
+  });
+
+  it("names the renderer id as written, so comparing another holder's id is a new item", () => {
+    expect(cases("gate.xRenderer === ID;")).not.toEqual(cases("next.xRenderer === ID;"));
+    expect(cases("switch (gate.xRenderer) { case A: }")).not.toEqual(cases("switch (next.xRenderer) { case A: }"));
+    expect(cases("gate.xRenderer.startsWith(P);")).not.toEqual(cases("next.xRenderer.startsWith(P);"));
+    expect(cases("LIST.includes(gate.xRenderer);")).not.toEqual(cases("LIST.includes(next.xRenderer);"));
   });
 
   it("reads a wrapped string literal passed to endsWith as a suffix case", () => {

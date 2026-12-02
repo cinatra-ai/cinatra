@@ -190,29 +190,38 @@ the base holds no item there, so every head item of it is new. The test is
 
 Third stage (cinatra#5335), read the same way, head against base:
 
-- `id-case :: <file> :: <form> <text>` — in the same two modules, each
-  renderer-id special case where one side is the renderer id (`xRenderer`,
+- `id-case :: <file> :: <item>` — in the same two modules, each renderer-id
+  special case where one side is the renderer id (`xRenderer`,
   `<x>.xRenderer` or `<x>["x-renderer"]`, the names both modules hold it
-  under): an equality test (`===`, `!==`, `==`, `!=`; form `==`, the other
-  side; form `!=` for `!==` and `!=`; a wrapping `!`, through any
-  parentheses, turns the form), each `case` of a `switch` on it (`switch`),
-  `[a, b].includes(id)` (each element) or `<list>.includes(id)` (the list; form
-  `in`: the id is one of a list), `id.includes(<x>)` (`includes`: a substring
-  test), `id.startsWith(<x>)` (`startsWith`), and `id.endsWith(<x>)` whose
-  argument is not a string literal (`endsWith`). A call under an odd number of
-  `!` is read as `!<form>`; that holds for `!endsWith` with a string literal
-  too, whose stage-two `suffix-case` item keeps no polarity. Operands are read
-  without parentheses, `as`, `satisfies`, `<T>x` and `x!` (stage two reads a
-  string literal wrapped so as well). A string literal is written as JSON, any
-  other expression as printed without comments. A comparison that
-  does not hold the renderer id on one side (a field name, an error name, a
-  `typeof`) is not read. A repeated reading in one module (also of
-  `suffix-case`) counts on as `<reading> #2`, so a second site is a new item.
+  under). Each item names the id as written (`<id>`) and keeps every other
+  operand:
+  - an equality test: `<id> == <x>` for `===` and `==`, `<id> != <x>` for
+    `!==` and `!=`; a wrapping `!`, through any parentheses, turns it;
+  - each `case` of a `switch` on the id: `switch <id>: <x>`;
+  - the id in a list, `[a, b].includes(id)` (each element) or
+    `<list>.includes(id)` (the list): `<id> in <x>`, a start position
+    following as `, <position>`;
+  - `<id>.includes(<args>)` (a substring test), `<id>.startsWith(<args>)`, and
+    `<id>.endsWith(<args>)` whose first argument is not a string literal, each
+    with all its arguments in order.
+
+  A call under an odd number of `!` is read as `!<item>`; that holds for
+  `!<id>.endsWith(...)` with a string literal too, whose stage-two
+  `suffix-case` item keeps no polarity. Stage two's `suffix-case` item keeps an
+  end position as `<literal>, <position>` (its existing items, without one, are
+  unchanged). Operands are read without parentheses, `as`, `satisfies`, `<T>x`
+  and `x!` (stage two reads a string literal wrapped so as well). A string
+  literal is written as JSON, any other expression as printed without
+  comments. A comparison that does not hold the renderer id on one side (a
+  field name, an error name, a `typeof`) is not read. A repeated reading in one
+  module (also of `suffix-case`) counts on as `<reading> #2`, so a second site
+  is a new item.
 
 Stated limits: a renderer id held under another name or passed through a
 helper is not read, nor the id passed to `startsWith` or `endsWith` of another
-string; a literal that itself ends in ` #<n>` can meet the numbering of a
-repeat (each needs a deliberate disguise). Next
+string; the contents of a list or the value of a constant named in an item are
+not read (a change there leaves the item the same); a literal that itself ends
+in ` #<n>` can meet the numbering of a repeat. Next
 stage: host renderers registered outside the kind table, each
 `fieldRendererRegistry.register(...)` call by the text of its `id`, in every
 core source file including the generated ones; renderer-id special cases
