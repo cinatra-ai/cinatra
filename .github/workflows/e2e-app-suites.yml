@@ -698,11 +698,11 @@ jobs:
           port="$(( 3101 + (10#${digits} % 899) ))"
           {
             echo "E2E_PORT=${port}"
-            echo "E2E_BASE_URL=http://localhost:${port}"
-            echo "BETTER_AUTH_URL=http://localhost:${port}"
-            echo "NEXT_PUBLIC_BETTER_AUTH_URL=http://localhost:${port}"
-            echo "NEXT_PUBLIC_APP_URL=http://localhost:${port}"
-            echo "NEXT_PUBLIC_SITE_URL=http://localhost:${port}"
+            echo "E2E_BASE_URL=http://127.0.0.1:${port}"
+            echo "BETTER_AUTH_URL=http://127.0.0.1:${port}"
+            echo "NEXT_PUBLIC_BETTER_AUTH_URL=http://127.0.0.1:${port}"
+            echo "NEXT_PUBLIC_APP_URL=http://127.0.0.1:${port}"
+            echo "NEXT_PUBLIC_SITE_URL=http://127.0.0.1:${port}"
             # The server log, in this runner's own temporary directory, never
             # a path the whole box shares (as /tmp/dev.log is for the jobs above).
             echo "UPLOAD_SERVER_LOG=${RUNNER_TEMP}/extensions-upload-server.log"
@@ -807,84 +807,40 @@ jobs:
           CINATRA_BUILD_CPUS: "1"
         run: bash scripts/ci/hosted-build-memory-cap.sh run pnpm build
 
-      - name: Free the application port on the runner
-        # The "Free the design port on the runner" step of
-        # design-visual-verify.yml (cinatra#3383, cinatra#3416), unchanged but
-        # for the port's name and for two points where it FAILS CLOSED: a
-        # holder is this job's only when it is a `node ... server.js` whose
-        # working directory is PROVEN to be under this runner's own work root,
-        # so an unset RUNNER_WORKSPACE or an unreadable working directory makes
-        # the holder foreign; and a runner with neither lsof nor fuser fails
-        # the step when anything answers on the port, because it cannot tell
-        # whose it is. A holder this job cannot claim fails the step loudly and
-        # nothing is killed.
+      - name: Fail if the derived port is already in use
+        # Nothing on this runner is inspected or stopped. If anything answers
+        # on the derived port before this job's server starts, the job fails
+        # and names only the port; it never reads or prints which process
+        # holds it.
         run: |
           set -uo pipefail
-          if command -v lsof >/dev/null 2>&1; then
-            holders="$(lsof -ti "tcp:${E2E_PORT}" -sTCP:LISTEN || true)"
-          elif command -v fuser >/dev/null 2>&1; then
-            holders="$(fuser "${E2E_PORT}/tcp" 2>/dev/null | tr -s ' ' '\n' || true)"
-          elif (exec 3<>"/dev/tcp/127.0.0.1/${E2E_PORT}") 2>/dev/null; then
-            echo "::error::port ${E2E_PORT} answers, and neither lsof nor fuser is on this runner to name its holder — refusing to start beside it."
-            exit 1
-          else
-            echo "port ${E2E_PORT} is free (no listener answers; neither lsof nor fuser on this runner)"
-            exit 0
-          fi
-          holders="$(printf '%s\n' "${holders}" | tr -d ' ' | grep -E '^[0-9]+$' || true)"
-          if [ -z "${holders}" ]; then
-            echo "port ${E2E_PORT} is free"
-            exit 0
-          fi
-          work_root="${RUNNER_WORKSPACE:-}"
-          work_root="${work_root%/*}"
-          mine=""
-          foreign=""
-          for pid in ${holders}; do
-            # NUL and newline both to spaces: the annotation below is ONE line.
-            cmd="$(tr '\0\n' '  ' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
-            cwd="$(readlink -f "/proc/${pid}/cwd" 2>/dev/null || true)"
-            case "${cmd}" in
-              *node*server.js*) ;;
-              *)
-                foreign="${foreign} ${pid} [${cmd:-command unreadable}]"
-                continue
-                ;;
-            esac
-            if [ -z "${work_root}" ] || [ -z "${cwd}" ]; then
-              foreign="${foreign} ${pid} [owner not provable: work root '${work_root}', cwd '${cwd}']"
-              continue
-            fi
-            case "${cwd}" in
-              "${work_root}"/*) ;;
-              *)
-                foreign="${foreign} ${pid} [cwd ${cwd}]"
-                continue
-                ;;
-            esac
-            mine="${mine} ${pid}"
-          done
-          if [ -n "${foreign}" ]; then
-            echo "::error::port ${E2E_PORT} is held by a process this job does not own:${foreign} — refusing to kill it. This runner's derived port collides with another workload on this machine; give the box a runner name that derives a free port, or free the port by hand."
+          if (exec 3<>"/dev/tcp/127.0.0.1/${E2E_PORT}") 2>/dev/null; then
+            echo "::error::port ${E2E_PORT} is already in use on this runner; this job does not start beside it."
             exit 1
           fi
-          echo "stale server(s) of this runner on port ${E2E_PORT}:${mine}"
-          for pid in ${mine}; do kill "${pid}" || true; done
-          sleep 2
-          for pid in ${mine}; do kill -9 "${pid}" || true; done
+          echo "port ${E2E_PORT} is free"
 
       - name: Start production server on the derived port
-        # The pid is written to $GITHUB_ENV so the always() step at the end of
-        # this job stops EXACTLY this process (cinatra#3383).
+        # Bound to the loopback interface only (HOSTNAME, which the standalone
+        # server.js reads; its default is every interface): the instance has no
+        # administrator yet, and nothing beyond this runner may reach it. The
+        # pid is written to $GITHUB_ENV so the always() step at the end of this
+        # job stops EXACTLY this process (cinatra#3383).
         run: |
           mkdir -p "$CINATRA_EXTENSION_DATA_ROOT"
           cp -r .next/static .next/standalone/.next/static
           [ -d public ] && cp -r public .next/standalone/public || true
           cd .next/standalone
-          PORT="$E2E_PORT" HOSTNAME=0.0.0.0 node server.js > "$UPLOAD_SERVER_LOG" 2>&1 &
+          PORT="$E2E_PORT" HOSTNAME=127.0.0.1 node server.js > "$UPLOAD_SERVER_LOG" 2>&1 &
           server_pid=$!
           echo "prod server launched as PID ${server_pid} on port ${E2E_PORT}"
-          printf 'UPLOAD_SERVER_PID=%s\n' "$server_pid" >> "$GITHUB_ENV"
+          # Its start time too: the stop step kills the pid only while it is
+          # still this process, never a later process that reused the number.
+          server_start="$(ps -o lstart= -p "$server_pid" 2>/dev/null || true)"
+          {
+            printf 'UPLOAD_SERVER_PID=%s\n' "$server_pid"
+            printf 'UPLOAD_SERVER_START=%s\n' "$server_start"
+          } >> "$GITHUB_ENV"
 
       - name: Wait for server ready (prod boot + DB schema provisioning)
         run: |
@@ -897,7 +853,7 @@ jobs:
               tail -200 "$UPLOAD_SERVER_LOG"
               exit 1
             fi
-            code=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:${E2E_PORT}/api/auth/get-session" --max-time 5 2>/dev/null || echo 000)
+            code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${E2E_PORT}/api/auth/get-session" --max-time 5 2>/dev/null || echo 000)
             if [ "$code" = "200" ]; then echo "server ready after ${i} × 5s"; exit 0; fi
             sleep 5
           done
@@ -951,22 +907,29 @@ jobs:
 
       - name: Stop the production server
         # The job stops the server it started, on every outcome, by the
-        # recorded pid only (cinatra#3383, as design-visual-verify.yml): a
-        # pattern kill on a shared machine could hit another job's node process.
+        # recorded pid only, and only while that pid still has the recorded
+        # start time (cinatra#3383): a pattern kill on a shared machine could
+        # hit another job's node process, and a reused pid is not this job's.
         if: always()
         run: |
           set -uo pipefail
-          if [ -n "${UPLOAD_SERVER_PID:-}" ]; then
-            kill "$UPLOAD_SERVER_PID" 2>/dev/null || true
-            for _ in $(seq 1 10); do
-              kill -0 "$UPLOAD_SERVER_PID" 2>/dev/null || break
-              sleep 1
-            done
-            kill -9 "$UPLOAD_SERVER_PID" 2>/dev/null || true
-            echo "stopped production server PID ${UPLOAD_SERVER_PID}"
-          else
-            echo "no production server pid recorded — nothing to stop"
+          if [ -z "${UPLOAD_SERVER_PID:-}" ] || [ -z "${UPLOAD_SERVER_START:-}" ]; then
+            echo "no production server recorded — nothing to stop"
+            exit 0
           fi
+          if [ "$(ps -o lstart= -p "$UPLOAD_SERVER_PID" 2>/dev/null || true)" != "$UPLOAD_SERVER_START" ]; then
+            echo "the production server (PID ${UPLOAD_SERVER_PID}) has already exited — nothing to stop"
+            exit 0
+          fi
+          kill "$UPLOAD_SERVER_PID" 2>/dev/null || true
+          for _ in $(seq 1 10); do
+            kill -0 "$UPLOAD_SERVER_PID" 2>/dev/null || break
+            sleep 1
+          done
+          if [ "$(ps -o lstart= -p "$UPLOAD_SERVER_PID" 2>/dev/null || true)" = "$UPLOAD_SERVER_START" ]; then
+            kill -9 "$UPLOAD_SERVER_PID" 2>/dev/null || true
+          fi
+          echo "stopped production server PID ${UPLOAD_SERVER_PID}"
 
   # -------------------------------------------------------------------------
   # agents-run-invariants — the STATIC `tunnel-wiring` OAS invariant only.

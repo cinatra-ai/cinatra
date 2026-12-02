@@ -253,14 +253,12 @@ describe("the port-freeing step kills only a holder it can claim", () => {
   });
 });
 
-// THE SAME STEP IN THE EXTENSIONS UPLOAD JOB (cinatra#5327), FAIL-CLOSED.
-//
-// e2e-app-suites.yml's extensions-upload-e2e job takes this workflow's port
-// derivation and port-freeing step, and two points of that step are closed
-// there: a holder is the job's own only when its working directory is PROVEN
-// to be under the runner's work root (an unset RUNNER_WORKSPACE or an
-// unreadable working directory makes it foreign), and a runner with neither
-// lsof nor fuser refuses to start when anything answers on the port.
+// THE EXTENSIONS UPLOAD JOB (cinatra#5327) takes this workflow's port
+// derivation and nothing that inspects or stops another process. Its server
+// listens on the loopback interface only; a port that is already in use fails
+// the job with the port number and nothing else; and the job stops only the
+// server it started, by its recorded pid while that pid keeps its recorded
+// start time.
 const UPLOAD_WORKFLOW = ".github/workflows/e2e-app-suites.yml";
 const UPLOAD_LINES = readFileSync(join(REPO_ROOT, UPLOAD_WORKFLOW), "utf8").split("\n");
 
@@ -277,58 +275,143 @@ function uploadJobBlock(id) {
     .join("\n");
 }
 
-describe("the extensions upload job's port-freeing step fails closed", () => {
-  const free = () => {
-    const found = stepScript(uploadJobBlock("extensions-upload-e2e") ?? "", /- name: .*[Ff]ree.*port/);
-    expect(found, "the port-freeing step's run: script").toBeTypeOf("string");
-    return found;
-  };
+const UPLOAD = uploadJobBlock("extensions-upload-e2e") ?? "";
 
-  it("identifies the holder before it kills, and refuses before the first kill", () => {
-    const script = free();
-    expect(script).toContain("-sTCP:LISTEN");
-    expect(script).toContain("server.js");
-    expect(script).toContain("RUNNER_WORKSPACE");
-    const firstKill = script.search(/\bkill (?:-9 )?"\$\{pid\}"/);
-    expect(firstKill).toBeGreaterThan(-1);
-    expect(script.indexOf("exit 1")).toBeLessThan(firstKill);
+function uploadStep(nameMatcher) {
+  const found = stepScript(UPLOAD, nameMatcher);
+  expect(found, `the step matching ${nameMatcher}`).toBeTypeOf("string");
+  return found;
+}
+
+/** Runs a step script with bash and returns its exit status and output. */
+function runStep(script, env) {
+  try {
+    const stdout = execFileSync("/bin/bash", ["-c", script], {
+      env: { PATH: process.env.PATH, ...env },
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return { status: 0, stdout };
+  } catch (error) {
+    return { status: error.status, stdout: String(error.stdout ?? "") };
+  }
+}
+
+describe("the extensions upload job's server is reachable from this runner only", () => {
+  it("binds the standalone server to the loopback interface", () => {
+    const start = uploadStep(/- name: Start production server/);
+    expect(start).toContain('PORT="$E2E_PORT" HOSTNAME=127.0.0.1 node server.js');
   });
 
-  it("never claims a holder whose work root or working directory it cannot read", () => {
-    const script = free();
-    // The ownership check is not skipped when either side is empty...
-    expect(script).not.toContain('if [ -n "${work_root}" ] && [ -n "${cwd}" ]');
-    // ...it makes the holder foreign, before the holder can be counted as mine.
-    const unprovable = script.indexOf('if [ -z "${work_root}" ] || [ -z "${cwd}" ]; then');
-    expect(unprovable).toBeGreaterThan(-1);
-    expect(script.indexOf('foreign="${foreign}', unprovable)).toBeGreaterThan(unprovable);
-    expect(script.indexOf('foreign="${foreign}', unprovable)).toBeLessThan(
-      script.indexOf('mine="${mine} ${pid}"'),
-    );
+  it("names no other interface and no other host for the server anywhere in the job", () => {
+    expect(UPLOAD).not.toContain("0.0.0.0");
+    expect(UPLOAD).not.toContain("http://localhost");
+    for (const name of [
+      "E2E_BASE_URL",
+      "BETTER_AUTH_URL",
+      "NEXT_PUBLIC_BETTER_AUTH_URL",
+      "NEXT_PUBLIC_APP_URL",
+      "NEXT_PUBLIC_SITE_URL",
+    ]) {
+      expect(UPLOAD).toContain(`echo "${name}=http://127.0.0.1:\${port}"`);
+    }
+    expect(UPLOAD).toContain('"http://127.0.0.1:${E2E_PORT}/api/auth/get-session"');
+  });
+});
+
+describe("the extensions upload job fails on a busy port and reads no other process", () => {
+  it("carries no step that inspects or stops a holder of the port", () => {
+    for (const word of ["lsof", "fuser", "/proc/", "cmdline", "RUNNER_WORKSPACE"]) {
+      expect(UPLOAD, word).not.toContain(word);
+    }
   });
 
-  it("refuses to start on a port that answers when neither lsof nor fuser can name the holder", async () => {
-    const script = free();
+  it("fails on a port that answers, naming the port and nothing else", async () => {
+    const busy = uploadStep(/- name: Fail if the derived port/);
     const holder = createServer();
     await new Promise((resolve) => holder.listen(0, "127.0.0.1", resolve));
     const { port } = holder.address();
-    // An empty PATH: no lsof, no fuser — only the shell's own built-ins.
-    const emptyPath = mkdtempSync(join(tmpdir(), "no-tools-"));
-    let status = 0;
-    let stdout = "";
+    let result;
     try {
-      stdout = execFileSync("/bin/bash", ["-c", script], {
-        env: { PATH: emptyPath, E2E_PORT: String(port) },
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-    } catch (error) {
-      status = error.status;
-      stdout = String(error.stdout ?? "");
+      result = runStep(busy, { E2E_PORT: String(port) });
     } finally {
       await new Promise((resolve) => holder.close(resolve));
     }
-    expect(status, stdout).toBe(1);
-    expect(stdout).toContain("::error::");
+    expect(result.status, result.stdout).toBe(1);
+    expect(result.stdout.trim()).toBe(
+      `::error::port ${port} is already in use on this runner; this job does not start beside it.`,
+    );
+    expect(result.stdout).not.toContain(String(process.pid));
+  });
+
+  it("passes on a port nothing answers on", async () => {
+    const busy = uploadStep(/- name: Fail if the derived port/);
+    const probe = createServer();
+    await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const { port } = probe.address();
+    await new Promise((resolve) => probe.close(resolve));
+    const result = runStep(busy, { E2E_PORT: String(port) });
+    expect(result.status, result.stdout).toBe(0);
+  });
+});
+
+describe("the extensions upload job stops only the server it started", () => {
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  // The step compares what `ps` prints, unchanged but for the trailing
+  // newline a command substitution drops, so this reads it the same way.
+  const startedAt = (pid) =>
+    execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" }).replace(
+      /\n+$/,
+      "",
+    );
+  // A process that is NOT this test's child, as the server is not the stop
+  // step's child: the shell that starts it exits at once, so it is reaped by
+  // the system and never lingers as this process's zombie.
+  const detachedSleep = () =>
+    Number(
+      execFileSync("/bin/bash", ["-c", "sleep 60 >/dev/null 2>&1 & echo $!"], {
+        encoding: "utf8",
+      }).trim(),
+    );
+
+  it("stops the recorded pid while it keeps its recorded start time", () => {
+    const stop = uploadStep(/- name: Stop the production server/);
+    const pid = detachedSleep();
+    const result = runStep(stop, {
+      UPLOAD_SERVER_PID: String(pid),
+      UPLOAD_SERVER_START: startedAt(pid),
+    });
+    expect(result.status, result.stdout).toBe(0);
+    expect(result.stdout).toContain(`stopped production server PID ${pid}`);
+    expect(alive(pid)).toBe(false);
+  });
+
+  it("leaves a process alone whose start time is not the recorded one", () => {
+    const stop = uploadStep(/- name: Stop the production server/);
+    const pid = detachedSleep();
+    try {
+      const result = runStep(stop, {
+        UPLOAD_SERVER_PID: String(pid),
+        UPLOAD_SERVER_START: "Thu Jan  1 00:00:00 1970",
+      });
+      expect(result.status, result.stdout).toBe(0);
+      expect(alive(pid)).toBe(true);
+    } finally {
+      process.kill(pid, "SIGKILL");
+    }
+  });
+
+  it("stops nothing when no server was recorded", () => {
+    const stop = uploadStep(/- name: Stop the production server/);
+    const result = runStep(stop, {});
+    expect(result.status, result.stdout).toBe(0);
+    expect(result.stdout).toContain("nothing to stop");
   });
 });
