@@ -1,0 +1,89 @@
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { installedUpstreamFolder, namesSpec, upstreamProblems } from "./upstream-spec-support";
+
+const load = () => import("../a2ui-messages");
+const declared = (): string =>
+  JSON.parse(readFileSync(fileURLToPath(new URL("../../package.json", import.meta.url)), "utf8"))
+    .devDependencies["@a2ui/web_core"];
+
+function fixture(version: string, dirs: string[], files: Record<string, string> = {}) {
+  const root = mkdtempSync(path.join(tmpdir(), "a2ui-fixture-"));
+  writeFileSync(path.join(root, "package.json"), JSON.stringify({ version }));
+  for (const d of dirs) mkdirSync(path.join(root, "src", d), { recursive: true });
+  for (const [f, text] of Object.entries(files)) writeFileSync(path.join(root, "src", f), text);
+  return root;
+}
+
+describe("A2UI copy and declared upstream version agree", () => {
+  it("states the upstream package version it was taken from, equal to the declared one", async () => {
+    const m = await load();
+    expect(m.A2UI_UPSTREAM_PACKAGE_VERSION).toBe(declared());
+  });
+
+  it("composes the envelope version from the one stated spec version", async () => {
+    const m = await load();
+    expect(String(m.A2UI_SPEC_VERSION)).toMatch(/^\d+\.\d+$/);
+    expect(m.A2UI_ENVELOPE_VERSION).toBe(`v${m.A2UI_SPEC_VERSION}`);
+  });
+
+  it("installed upstream package is the declared version and ships the stated spec", async (ctx) => {
+    const m = await load();
+    const folder = installedUpstreamFolder(import.meta.url);
+    if (!folder) {
+      if (process.env.CI) expect.fail("@a2ui/web_core is not installed; CI must install it");
+      ctx.skip("@a2ui/web_core is not installed here");
+    }
+    expect(upstreamProblems(folder!, declared(), m.A2UI_SPEC_VERSION)).toEqual([]);
+  });
+});
+
+describe("upstreamProblems", () => {
+  const named = (spec: string) => `X["S"] = "v${spec}";`;
+
+  it("accepts a release with only the schema folder, and one with a spec versions file", () => {
+    expect(upstreamProblems(fixture("1.2.3", ["v0_9/schemas"]), "1.2.3", "0.9")).toEqual([]);
+    const withList = fixture("1.2.3", ["v0_9/schemas"], { "spec_versions.js": named("0.9") });
+    expect(upstreamProblems(withList, "1.2.3", "0.9")).toEqual([]);
+  });
+
+  it("reports a version that differs from the declared one", () => {
+    expect(upstreamProblems(fixture("1.2.4", ["v0_9/schemas"]), "1.2.3", "0.9")).toHaveLength(1);
+  });
+
+  it("reports a spec the package does not ship", () => {
+    expect(upstreamProblems(fixture("1.2.3", ["v0_8/schemas"]), "1.2.3", "0.9")).toHaveLength(1);
+    const otherList = fixture("1.2.3", ["v0_9/schemas"], { "spec_versions.js": named("1.0") });
+    expect(upstreamProblems(otherList, "1.2.3", "0.9")).toHaveLength(1);
+  });
+});
+
+describe("namesSpec", () => {
+  const spec = "0.9";
+  const quoted = (q: string, s: string) => `X = ${q}${s}${q};`;
+
+  it("finds the spec in single or double quotes, with or without a leading v", () => {
+    for (const q of ["'", '"']) {
+      expect(namesSpec(quoted(q, spec), spec)).toBe(true);
+      expect(namesSpec(quoted(q, `v${spec}`), spec)).toBe(true);
+    }
+  });
+
+  it("does not find the spec inside a longer one, after it or before it", () => {
+    for (const q of ["'", '"']) {
+      for (const other of [`${spec}.1`, `1${spec}`, `${spec}0`]) {
+        expect(namesSpec(quoted(q, other), spec)).toBe(false);
+        expect(namesSpec(quoted(q, `v${other}`), spec)).toBe(false);
+      }
+    }
+  });
+
+  it("does not find a spec that is not quoted on both sides, or read a dot as any character", () => {
+    expect(namesSpec(`X = ${spec};`, spec)).toBe(false);
+    expect(namesSpec(`X = "${spec}';`, spec)).toBe(false);
+    expect(namesSpec(quoted('"', "0x9"), spec)).toBe(false);
+  });
+});
