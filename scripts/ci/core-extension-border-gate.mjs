@@ -564,12 +564,22 @@ export function readCoreToolRegistrations(repoRoot) {
 /** The callee of the one registration form this rule reads: `<object>.registerTool(...)` where the
  *  object is an identifier or a property access whose name ends with `server` (`server`,
  *  `this.server`, `mcpserver`). This is the form the builder's first pattern
- *  (`server\s*\.\s*registerTool\s*\(`) matches as text, read here as syntax. */
-function isServerRegisterTool(callee) {
-  if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== "registerTool") return false;
+ *  (`server\s*\.\s*registerTool\s*\(`) matches as text, read here as syntax. No optional link is
+ *  accepted, as in the builder's syntax reader (readRegistration in scripts/build-authz-inventory.mjs
+ *  refuses a `questionDotToken` on the `.registerTool` access, on the object's access and on the
+ *  call): not `server?.registerTool(...)`, not `server.registerTool?.(...)`, and not an optional link
+ *  anywhere in the object chain (`this?.server.registerTool(...)`). */
+function isServerRegisterTool(call) {
+  if (call.questionDotToken) return false;
+  const callee = call.expression;
+  if (!ts.isPropertyAccessExpression(callee) || callee.questionDotToken || callee.name.text !== "registerTool") return false;
   const obj = callee.expression;
   const last = ts.isIdentifier(obj) ? obj.text : ts.isPropertyAccessExpression(obj) ? obj.name.text : null;
-  return last !== null && last.endsWith("server");
+  if (last === null || !last.endsWith("server")) return false;
+  for (let link = obj; ts.isPropertyAccessExpression(link); link = link.expression) {
+    if (link.questionDotToken) return false;
+  }
+  return true;
 }
 
 /** The tool names one file registers by `server.registerTool("<name>", ...)`, read from the syntax
@@ -581,7 +591,7 @@ export function serverRegisterToolCalls({ file, text }) {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindOf(file));
   const out = new Map();
   const visit = (node) => {
-    if (ts.isCallExpression(node) && isServerRegisterTool(node.expression)) {
+    if (ts.isCallExpression(node) && isServerRegisterTool(node)) {
       const arg = node.arguments[0];
       if (arg && (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) && !out.has(arg.text)) {
         out.set(arg.text, sf.getLineAndCharacterOfPosition(arg.getStart(sf)).line + 1);

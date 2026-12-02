@@ -3046,6 +3046,18 @@ describe("core/extension border — pack-named-core-tool", () => {
     ]);
   });
 
+  it("an optional link anywhere in the call gives no finding, also with a row from a same-name table key; the plain call gives one", () => {
+    const table = 'export const TOOL_META: Record<string, object> = {\n  "quill_ledger_send": {},\n};';
+    const withCall = (call: string) => scan([row("quill_ledger_send")], { [FILE]: `${table}\n${call}\n` });
+    expect([
+      withCall('server?.registerTool("quill_ledger_send", {});'),
+      withCall('server.registerTool?.("quill_ledger_send", {});'),
+      withCall('this?.server.registerTool("quill_ledger_send", {});'),
+      withCall('this.server?.registerTool("quill_ledger_send", {});'),
+      withCall('server.registerTool("quill_ledger_send", {});'),
+    ]).toEqual([[], [], [], [], [`${RULE} ${FILE}:4 quill_ledger_send`]]);
+  });
+
   it("does not read a table key, a passthrough row or a register_ctx row", () => {
     const text = ['export const TOOL_META: Record<string, object> = {\n  "quill_ledger_key": {},\n};', reg("quill_ledger_road")].join("\n");
     expect(scan([row("quill_ledger_key"), row("quill_ledger_road", FILE, "passthrough"), row("quill_ledger_road", FILE, "register_ctx")], { [FILE]: text })).toEqual([]);

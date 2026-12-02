@@ -316,7 +316,8 @@ with `--check` keeps the file equal to the builder's reading at every merged hea
 these rows by matching text, so a row is only a candidate: it counts only when the file, parsed with
 the TypeScript parser, holds a call `<object>.registerTool("<name>", ...)` with that name as the first
 argument (a string literal, or a template without a substitution), where the object is an identifier
-or a property access whose name ends with `server` (`server`, `this.server`). That is the form the
+or a property access whose name ends with `server` (`server`, `this.server`), and no link of the call
+is optional (no `?.` anywhere). That is the form the
 builder's first pattern (`server\s*\.\s*registerTool\s*\(`) matches as text. A comment, a string or a
 template is not a call, so registration-looking text there never counts. A tool name is a finding
 when it STARTS with two or more leading words of one pinned package's name, joined by `_`
@@ -340,8 +341,12 @@ Stated limits.
   `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.mjs` and `.cjs` files) is not read by this rule; core has no
   such row today.
 - A tool name held in a variable is not read (for example the tools the host derives from published
-  agents, read from the database). Nor is a call the builder matches as text but this rule does not
-  see as the form above: an optional call (`server?.registerTool`), an object in parentheses, or an
+  agents, read from the database). Nor is a call with an optional link in the object chain
+  (`this?.server.registerTool(...)`): the builder matches it as text and makes a row, but this rule
+  does not count it. The rule counts no optional link anywhere in the call, as the builder's own
+  syntax reader does (`readRegistration` in `scripts/build-authz-inventory.mjs`). Other forms get no
+  row at all, because the builder's text pattern does not match them: `server?.registerTool(...)`,
+  `server.registerTool?.(...)`, `server.registerTool<T>(...)`, an object in parentheses, and an
   object whose name does not end with `server`.
 - A tool in a file that has no inventory row is not read: the inventory decides the registration
   sites.
