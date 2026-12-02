@@ -167,6 +167,9 @@ const OAS = JSON.stringify({
       component_type: "StartNode",
       id: "upload-walk-start",
       name: "start",
+      // The install refuses a visible Flow input that has no default and is
+      // not declared required here: setup must be able to ask for it.
+      metadata: { cinatra: { required: ["note"] } },
       inputs: [FLOW_INPUT],
       outputs: [FLOW_INPUT],
       branches: ["next"],
