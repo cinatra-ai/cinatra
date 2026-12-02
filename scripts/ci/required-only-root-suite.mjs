@@ -1,16 +1,22 @@
 #!/usr/bin/env node
-// Core's unit suites with only the required extensions present (cinatra#5058).
+// Core's unit and integration suites with only the required extensions present
+// (cinatra#5058).
 //
-// The jobs "Presence-degraded root unit suite" and "Presence-degraded agents
-// unit suite" (build-image.yml) each remove every extension outside
-// `cinatra.extensions` and regenerate the maps. This script then runs
-// one of core's unit suites there (`--suite`, default `root`; see SUITES), each
-// with the exact command its required job runs on the full tree, with the files
+// The jobs "Presence-degraded root unit suite", "Presence-degraded agents unit
+// suite" and "Presence-degraded agents integration suite" (build-image.yml) each
+// remove every extension outside `cinatra.extensions` and regenerate the maps.
+// This script then runs one of core's suites there (`--suite`, default `root`;
+// see SUITES), each with the exact command its required job runs, with the files
 // of that suite's ONE list excluded:
 //   root      `pnpm test:root` at the repository root ("Perpetual core invariants");
 //   agents    `pnpm test` in packages/agents ("Typecheck and unit tests");
 //   packages  `pnpm test` in each workspace package its list names, one after
-//             the other ("Workspace package unit suites").
+//             the other ("Workspace package unit suites");
+//   agents-integration
+//             `pnpm test:integration` in packages/agents with the arguments of
+//             "Agents integration — gated set" (no coverage, no file
+//             parallelism and that job's own known-red carve-out, SUITES.args),
+//             against the database that job's own job provides.
 //
 // THE PACKAGES LIST (required-only-packages-suite.list.json) is DATA: it names
 // the packages (`packages/<name>`, each with a plain `vitest run` test script)
@@ -63,12 +69,39 @@ import { compareFloorWithBase, newKeys, readFileAtBase } from "../audit/lib/floo
 
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const SCRIPT_REL = "scripts/ci/required-only-root-suite.mjs";
-/** The suites: the list, the folder the suite runs in, and the package.json script of that folder it runs. */
+/**
+ * The suites: the list, the folder the suite runs in, the package.json script of
+ * that folder it runs, and the arguments added to that script (`args`, optional).
+ */
 export const SUITES = {
   root: { list: "scripts/ci/required-only-root-suite.list.json", dir: ".", script: "test:root" },
   agents: { list: "scripts/ci/required-only-agents-suite.list.json", dir: "packages/agents", script: "test" },
   // A group: the packages and their folders come from the list (parsePackagesList).
   packages: { list: "scripts/ci/required-only-packages-suite.list.json", group: true, script: "test" },
+  // The arguments of the step "Agents integration tests — gated set
+  // (packages/agents)" after its script's own `vitest run --config ...`: the
+  // files it excludes are that job's known-red carve-out (not files that need an
+  // optional extension), so they are left out here too and are not on the list.
+  // The workflow test holds the two equal.
+  "agents-integration": {
+    list: "scripts/ci/required-only-agents-integration-suite.list.json",
+    dir: "packages/agents",
+    script: "test:integration",
+    args: [
+      "--no-coverage",
+      "--no-file-parallelism",
+      ...[
+        "extension-handler",
+        "lifecycle-repair-dispatch",
+        "lifecycle-repair-successor-batch",
+        "store-auth-policy",
+        "trigger-gate",
+        "trigger-gate-integration",
+        "trigger-handlers",
+        "trigger-schedule",
+      ].flatMap((name) => ["--exclude", `**/${name}.integration.test.ts`]),
+    ],
+  },
 };
 export const LIST_REL = SUITES.root.list;
 export const BASE_VAR = "REQUIRED_ONLY_LIST_BASE";
@@ -255,6 +288,11 @@ export function testArgv(root, suite = suiteOf()) {
   return argv;
 }
 
+/** The suite's whole command after `pnpm exec`: its script, then its `args`. */
+export function suiteArgv(root, suite = suiteOf()) {
+  return [...testArgv(root, suite), ...(suite.args ?? [])];
+}
+
 function vitest(cwd, argv, out) {
   const r = spawnSync("pnpm", ["exec", ...argv, "--reporter=default", "--reporter=json", `--outputFile.json=${out}`], { cwd, stdio: "inherit" });
   let report = null;
@@ -300,7 +338,7 @@ function runPasses({ root, suite, files, shard }) {
   const { tag, list } = suite;
   const listed = Object.keys(files).sort();
   const local = listed.map((f) => suitePath(suite, f));
-  const base = testArgv(root, suite);
+  const base = suiteArgv(root, suite);
   const cwd = join(root, suite.dir);
   const dir = mkdtempSync(join(tmpdir(), "required-only-"));
   const lines = [];
@@ -438,7 +476,7 @@ export async function derive({ root = REPO_ROOT, files } = {}) {
 
 function suiteFiles(root, suite) {
   const out = join(mkdtempSync(join(tmpdir(), "required-only-")), "files.json");
-  const r = spawnSync("pnpm", ["exec", ...testArgv(root, suite), "--filesOnly", `--json=${out}`].map((a) => (a === "run" ? "list" : a)), { cwd: join(root, suite.dir), stdio: "ignore" });
+  const r = spawnSync("pnpm", ["exec", ...suiteArgv(root, suite), "--filesOnly", `--json=${out}`].map((a) => (a === "run" ? "list" : a)), { cwd: join(root, suite.dir), stdio: "ignore" });
   if (r.status !== 0) throw new Error(`vitest list exited ${r.status}`);
   return JSON.parse(readFileSync(out, "utf8")).map((x) => relative(root, x.file).split(sep).join("/"));
 }

@@ -5353,6 +5353,118 @@ jobs:
       - name: Package unit suites with only the required extensions (listed files must still fail)
         run: node scripts/ci/required-only-root-suite.mjs --run --suite packages
 
+  # cinatra#5058: the packages/agents INTEGRATION suite with only the required
+  # extensions present. The database and Redis are this job's own service
+  # containers on RANDOM host ports, as in `agents-integration-db` (cinatra#3267);
+  # no step starts a server or a step-run container, and the prune writes its
+  # record to this job's own $RUNNER_TEMP, so no fixed port, name or path is
+  # shared with a job on the same machine. No Verdaccio: the one registry case
+  # that needs it skips here and stays required in `agents-integration-db`.
+  presence-degraded-agents-integration-suite:
+    name: Presence-degraded agents integration suite (required-only universe)
+    needs: detect
+    if: ${{ needs.detect.outputs.skip_runtime != 'true' }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
+    # 30 = the measured worst setup phase of the required-only jobs (20, clone,
+    # prune, install and map regeneration included) + 1 for the two schema
+    # passes (about 2 s each) + 4 for the suite (the gated set measured 52 s,
+    # rounded up to 1 and doubled for a loaded pool, once for pass 1 and once
+    # for pass 2) + the margin (5).
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18
+        credentials:
+          username: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME || '' }}
+          password: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_TOKEN || '' }}
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+        ports:
+          # Container port only: the runner publishes it on a RANDOM free
+          # host port, read back from `job.services.postgres.ports` in this
+          # job's first step, so two jobs holding a postgres on ONE
+          # self-hosted machine never race for 5432 (cinatra#3267).
+          - "5432"
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:8
+        ports:
+          # Container port only: the runner publishes it on a RANDOM free
+          # host port, read back from `job.services.redis.ports` in this
+          # job's first step, so two jobs holding a redis on ONE
+          # self-hosted machine never race for 6379 (cinatra#3267).
+          - "6379"
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      SUPABASE_SCHEMA: cinatra
+    steps:
+      # The URLs of the RANDOM host ports the runner mapped: `job.services.*` is
+      # unreadable from a job-level `env:` (cinatra#3267).
+      - name: Export the mapped service ports
+        run: |
+          {
+            echo "SUPABASE_DB_URL=postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres"
+            echo "CINATRA_TEST_DB_URL=postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres"
+            echo "REDIS_URL=redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the list check reads the list on the base branch.
+          fetch-depth: 0
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Clone companion extension repos
+        uses: ./.github/actions/clone-extensions
+
+      # The same pruned tree as "Presence-degraded build", in the same order.
+      - name: Prune the presence universe to the declared bootable set
+        run: node scripts/ci/prune-extensions-to-required.mjs --out "$RUNNER_TEMP/pruned-extensions.txt"
+
+      - name: Remove the probe connector (idempotent once it leaves the required set)
+        run: rm -rf extensions/cinatra-ai/media-feeds-connector
+
+      - name: Install dependencies (frozen, against the pruned universe)
+        run: pnpm install --frozen-lockfile
+
+      - name: Regenerate the maps against the pruned presence universe
+        run: node scripts/extensions/generate-extension-manifest.mjs
+
+      # The baseline of `agents-integration-db`, in the same order: the Better
+      # Auth tables first (the store DDL carries FKs to them), then the store.
+      - name: Provision Better Auth tables (public schema)
+        run: node scripts/apply-public-schema.mjs
+
+      - name: Provision the cinatra store schema (bootstrap DDL)
+        run: node --import tsx scripts/ci/apply-store-schema.mjs
+
+      # The command of "Agents integration tests — gated set (packages/agents)"
+      # with its own list, scripts/ci/required-only-agents-integration-suite.list.json,
+      # under the same rules as the unit suites above.
+      - name: Required-only agents integration test list (shrink-only, every file on disk)
+        run: node scripts/ci/required-only-root-suite.mjs --check --suite agents-integration
+
+      - name: Agents integration suite with only the required extensions (listed files must still fail)
+        run: node scripts/ci/required-only-root-suite.mjs --run --suite agents-integration
+
   # Publish a GitHub Release for a semver v* tag with auto-generated notes
   # (merged PRs / commits since the previous tag). A SEPARATE job (least
   # privilege): only this job holds `contents: write`; the heavy build/push
