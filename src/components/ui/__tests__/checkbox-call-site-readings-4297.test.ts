@@ -61,6 +61,7 @@ import {
   everyPinnedExtensionPresent,
   isGeneratedFile,
   readEveryPinnedExtensionPresent,
+  readGeneratedFileRule,
 } from "../../../../scripts/extensions/generated-readings.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
@@ -99,7 +100,7 @@ describe("the recorded readings hold for the live tree", () => {
   const files = listSourceFiles(REPO_ROOT);
   const tree = scanTree(REPO_ROOT, files);
   const allPresent = readEveryPinnedExtensionPresent(REPO_ROOT);
-  const generatedCeiling = ceilingRule(allPresent, (file: string) => isGeneratedFile(file, readRepo(file)));
+  const generatedCeiling = ceilingRule(allPresent, readGeneratedFileRule(REPO_ROOT));
   // Each caller scan parses the whole tree again, so the three run once here, when the block is collected, as the
   // tree scan above does, and not inside a case under the per-test time limit.
   const callerScans = COMPONENT_CALLERS.map((set) => ({ set, found: findCallers(files, readRepo, set.component, set.callerWhen) }));

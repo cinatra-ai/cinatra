@@ -28,6 +28,23 @@ export function isGeneratedFile(file, text) {
 }
 
 /**
+ * isGeneratedFile for the files of the tree at `root`, read from disk. A file
+ * that cannot be read (gone from the tree) is not generated: a hand-added file
+ * and a generated one cannot be told apart once gone, so neither is excused.
+ */
+export function readGeneratedFileRule(root) {
+  return (file) => {
+    let text;
+    try {
+      text = readFileSync(join(root, file), "utf8");
+    } catch {
+      return false;
+    }
+    return isGeneratedFile(file, text);
+  };
+}
+
+/**
  * The ABSENT packages: named by a lock and not present on disk. `locks` are the
  * parsed lock files, `present` the generator's presence read. A package that no
  * lock names is never absent, whether it is on disk or not (a retired or
@@ -83,16 +100,19 @@ export function entriesExcludingAbsentPins(entries, absent) {
 
 /**
  * The stale count lines (`<file> :: <pack> (<list> -> <live>)`) that still
- * count: only a count of a generated file for an absent pack (see
- * absentPinnedPackages) falls by construction and is set aside. With nothing
- * absent (the full tree) every stale count stays.
+ * count: only a count of a generated file (`isGenerated(file)`, which is
+ * isGeneratedFile over the file's text: its place AND its header) for an absent
+ * pack (see absentPinnedPackages) falls by construction and is set aside. A
+ * hand-added file under the generated folder is counted like any other. With
+ * nothing absent (the full tree) every stale count stays.
  */
-export function staleCountsExcusingAbsentPins(staleLines, absent) {
+export function staleCountsExcusingAbsentPins(staleLines, absent, isGenerated) {
+  if (typeof isGenerated !== "function") throw new TypeError("staleCountsExcusingAbsentPins needs the generated-file rule");
   return staleLines.filter((line) => {
     const at = line.indexOf(" :: ");
     if (at < 0) return true;
     const file = line.slice(0, at);
     const pack = line.slice(at + 4, line.lastIndexOf(" ("));
-    return !(file.startsWith(GENERATED_DIR) && absent.has(pack));
+    return !(absent.has(pack) && isGenerated(file));
   });
 }
