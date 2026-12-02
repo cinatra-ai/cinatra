@@ -1188,6 +1188,20 @@ export function checkStepKindGrowth(root, baseRef) {
       return null;
     }
   });
+  // cinatra#5361: the members of a translator table that are not read by name, counted per file
+  // (the files at the head that name the translator type, read at both sides).
+  for (const rel of listTreeFiles(root)) {
+    const text = readFileSync(join(root, rel), "utf8");
+    if (!text.includes(TRANSLATOR_TYPE)) continue;
+    for (const k of translatorCountItems(rel, text)) head.add(k);
+    let baseText = null;
+    try {
+      baseText = execFileSync("git", ["show", `${baseRef}:${rel}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    } catch {
+      baseText = null;
+    }
+    if (baseText !== null) for (const k of translatorCountItems(rel, baseText)) base.add(k);
+  }
   return [...head].filter((k) => !base.has(k)).sort();
 }
 
@@ -1212,32 +1226,68 @@ export const EXTENSION_LOCKS = Object.freeze([
   "cinatra-dev-extensions.lock.json",
 ]);
 
-function typeNamesTranslator(typeNode) {
-  let found = false;
-  const visit = (n) => {
-    if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && n.typeName.text === TRANSLATOR_TYPE) found = true;
-    if (!found) ts.forEachChild(n, visit);
-  };
-  visit(typeNode);
-  return found;
+function isTranslatorRef(n) {
+  if (!ts.isTypeReferenceNode(n)) return false;
+  const name = ts.isIdentifier(n.typeName) ? n.typeName : n.typeName.right; // `A2UI.MidRunTranslator` too
+  return name.text === TRANSLATOR_TYPE;
 }
 
 /**
- * The translator tables of one module: every variable declared with a type that
- * names `MidRunTranslator` and initialized with an object literal (directly or
- * through `Object.freeze`). Returns [{ table, names }]. An entry whose key is not
- * a plain string is a scanner error (fail closed).
+ * A declared type is a TABLE type when it names `MidRunTranslator` inside another
+ * type (a type argument, an index signature, a member): `Record<string, MidRunTranslator>`,
+ * `Map<string, MidRunTranslator>`. The translator type itself (alone or in a top-level
+ * union, as in `MidRunTranslator | undefined`) is one translator, not a table.
+ */
+function isTranslatorTableType(typeNode) {
+  let top = typeNode;
+  while (ts.isParenthesizedTypeNode(top)) top = top.type;
+  const parts = ts.isUnionTypeNode(top) ? top.types : [top];
+  let found = false;
+  const visit = (n) => {
+    if (isTranslatorRef(n)) found = true;
+    if (!found) ts.forEachChild(n, visit);
+  };
+  for (const part of parts) {
+    if (isTranslatorRef(part)) continue;
+    visit(part);
+  }
+  return found;
+}
+
+/** The name the runtime uses for a member's key, or null when the key is not static. */
+function staticKeyName(name) {
+  if (ts.isComputedPropertyName(name)) {
+    const e = unwrapExpression(name.expression);
+    if (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) return e.text;
+    if (ts.isNumericLiteral(e)) return String(Number(e.text));
+    return null;
+  }
+  if (ts.isIdentifier(name) || ts.isStringLiteral(name)) return name.text;
+  if (ts.isNumericLiteral(name)) return String(Number(name.text));
+  return null;
+}
+
+/**
+ * The translator tables of one module: every variable whose declared type (its
+ * annotation, else the type of an `as` or `satisfies` on its value) is a table
+ * type. Returns [{ table, names, unread }]:
+ * - names: one per member that gives the table a statically named entry
+ *   (property, shorthand, method, getter; a setter alone gives none), under the
+ *   name the runtime uses (identifier, string, number, template without
+ *   substitution, also in a computed position); a name repeated is listed once;
+ * - unread: the members whose name is not static (a computed expression, a
+ *   spread), plus one when the value is not an object literal (with or without
+ *   `Object.freeze`). These are counted (translatorCountItems), never a scanner error.
  */
 export function translatorTables(sf) {
   const out = [];
   const visit = (node) => {
-    // The declared type: the annotation, else the type of an `as` or `satisfies` on the initializer.
     const declared =
       ts.isVariableDeclaration(node) && node.initializer
         ? node.type ??
           ((ts.isAsExpression(node.initializer) || ts.isSatisfiesExpression?.(node.initializer)) ? node.initializer.type : null)
         : null;
-    if (declared && typeNamesTranslator(declared)) {
+    if (declared && isTranslatorTableType(declared)) {
       let init = unwrapExpression(node.initializer);
       if (
         ts.isCallExpression(init) &&
@@ -1247,22 +1297,40 @@ export function translatorTables(sf) {
       ) {
         init = unwrapExpression(init.arguments[0]);
       }
-      if (ts.isObjectLiteralExpression(init)) {
-        const table = ts.isIdentifier(node.name) ? node.name.text : "<pattern>";
-        const names = init.properties.map((prop) => {
-          const name = ts.isPropertyAssignment(prop) ? propertyNameText(prop.name) : null;
-          if (name === null) {
-            throw new ScannerError(`${sf.fileName}: translator table ${table} holds an entry that is not a plain string key`);
+      const table = ts.isIdentifier(node.name) ? node.name.text : "<pattern>";
+      const names = [];
+      let unread = 0;
+      if (!ts.isObjectLiteralExpression(init)) {
+        unread = 1;
+      } else {
+        for (const m of init.properties) {
+          if (ts.isSetAccessorDeclaration(m)) continue; // a setter alone gives no entry to look up
+          if (ts.isShorthandPropertyAssignment(m)) {
+            names.push(m.name.text);
+            continue;
           }
-          return name;
-        });
-        out.push({ table, names });
+          const name =
+            ts.isPropertyAssignment(m) || ts.isMethodDeclaration(m) || ts.isGetAccessorDeclaration(m)
+              ? staticKeyName(m.name)
+              : null; // a spread
+          if (name === null) unread += 1;
+          else names.push(name);
+        }
       }
+      out.push({ table, names: [...new Set(names)], unread });
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
   return out;
+}
+
+/** `translator-count :: <file> #1` ... `#<n>` for the n members of the file's tables that are not read by name. */
+export function translatorCountItems(rel, text) {
+  if (!text.includes(TRANSLATOR_TYPE)) return [];
+  let n = 0;
+  for (const t of translatorTables(parseModuleText(rel, text))) n += t.unread;
+  return Array.from({ length: n }, (_, i) => `translator-count :: ${rel} #${i + 1}`);
 }
 
 /** The manifests of the pinned extensions (Map<package name, parsed package.json>). FAIL CLOSED. */
@@ -1786,7 +1854,8 @@ function main() {
     console.error(`${TAG} FAIL — ${kindGrowth.length} step kind item(s) at the head that ${baseRef} does not hold:`);
     kindGrowth.forEach((g) => console.error("  + " + g));
     console.error(
-      "\nCore gains no new step kind, no new admitted kind and no new renderer-id special case (cinatra#5298):\n" +
+      "\nCore gains no new step kind, no new admitted kind and no new renderer-id special case (cinatra#5298),\n" +
+        "and no new translator-table member that is not read by name (translator-count, cinatra#5361):\n" +
         "the agent's step is drawn by core from the data the step emits (A2UI, the schema form).\n" +
         `See ${DOC_REL}.`,
     );

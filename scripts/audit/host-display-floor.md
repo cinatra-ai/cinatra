@@ -204,10 +204,24 @@ family. The generic road is the presentation hint the step emits
 What the check reads (section `translators`):
 
 - every translator table in `src/` and `packages/*/src`: a variable whose
-  declared type (its annotation, or an `as` or `satisfies` on its initializer)
-  names `MidRunTranslator` and whose value is an object literal, with or without
-  `Object.freeze`. Each key is one entry. A key that is not a plain string is a
-  scanner error;
+  declared type (its annotation, or an `as` or `satisfies` on its value)
+  names `MidRunTranslator` (also as `<namespace>.MidRunTranslator`) inside
+  another type, such as `Record<string, MidRunTranslator>`. The type alone, or
+  in a top-level union, is one translator, not a table;
+- each member of the table's object literal (with or without `Object.freeze`)
+  that gives the table a fixed name: a property, a shorthand property, a
+  method or a getter. A setter alone gives no entry. The key may be an
+  identifier, a string or a number, or, in brackets, a string, a number or a
+  template without substitutions. The entry's name is the key the runtime looks
+  up, and a name written twice is one entry;
+- a member whose name is not fixed (a computed expression, a spread), and a
+  table whose value is not an object literal, are counted, never a scanner
+  error. Each file's count gives the items `translator-count :: <file> #1` to
+  `#<n>`. With `HOST_DISPLAY_FLOOR_BASE` set, the files at the head that name
+  the type are read at both sides, and an item the base does not hold is
+  refused, so a second such member fails. Today there are none. (The open
+  cinatra#5352 counts renderer-id comparisons the same way; this is the
+  smallest equivalent, because that code is not on main yet);
 - the manifest of each package that the two locks name, under `extensions/`.
   The users of an entry are the packages whose bindings name it, plus the
   packages that the binding's `id` and `declaredBy` name. The family is the
@@ -223,8 +237,9 @@ with four entries (`drafts-output`, `followups-output`, `recipients-output`,
 An entry that two unrelated extensions name, or that no pinned extension names,
 is not a finding in this stage; the OK line counts both (zero of each today).
 The manifests are read only when core holds a translator table, so the
-removal of the last table needs no extension tree. A missing manifest is a
-scanner error (exit 2). The test is
+removal of the last table needs no extension tree. A scanner error (exit 2)
+stays only for what cannot be read: a lock or a manifest that is missing or
+does not parse, and a file that does not parse. The test is
 `__tests__/host-display-floor-a2ui-translators.test.mjs` (root suite).
 
 Stated limits:
@@ -233,7 +248,10 @@ Stated limits:
   in the change that pins an extension that names it, and that change fails.
 - A family is seen only through what the manifests name. Two packages of one
   family that never name each other count as unrelated.
-- A table whose declared type does not name `MidRunTranslator` is not read.
+- A table whose declared type does not name `MidRunTranslator` (for example a
+  renamed import alias, or no declared type at all) is not read.
+- A change inside a counted member (another expression in the same place) is
+  not seen; only a new counted member is.
 - A branch for one step inside a translator that stays generic (for example a
   fixed heading in the setup form) is not read.
 

@@ -8,6 +8,7 @@
 // list of names or words is used. Every package and translator name here is
 // made up.
 
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -27,8 +28,33 @@ const table = (names, { decl = "const EXAMPLE_TRANSLATORS: Readonly<Record<strin
 const bind = (pkg, translator, local = "output") => ({
   cinatra: { fieldRenderers: [{ id: `${pkg}:${local}`, kind: "example-review", priority: 50, a2uiTranslator: translator }] },
 });
-const tablesOf = (text) =>
-  (gate.translatorTables?.(gate.parseModuleText(TABLE_MODULE, text)) ?? []).map((t) => [t.table, t.names]);
+const tablesOf = (text) => {
+  try {
+    return (gate.translatorTables?.(gate.parseModuleText(TABLE_MODULE, text)) ?? []).map((t) => [t.table, t.names]);
+  } catch (e) {
+    return `threw: ${e.message}`;
+  }
+};
+const countsOf = (text) => {
+  try {
+    return gate.translatorCountItems?.(TABLE_MODULE, text) ?? [];
+  } catch (e) {
+    return `threw: ${e.message}`;
+  }
+};
+/** A typed table whose body is the given member lines, after a few declarations they may use. */
+const members = (lines) =>
+  [
+    'import type { MidRunTranslator } from "./example-translator";',
+    "declare const t: MidRunTranslator;",
+    "declare const key: string;",
+    "declare const MORE: Record<string, MidRunTranslator>;",
+    "const ledgerOutput = t;",
+    "export const EXAMPLE_TRANSLATORS: Record<string, MidRunTranslator> = {",
+    ...lines.map((l) => `  ${l},`),
+    "};",
+    "",
+  ].join("\n");
 const familiesOf = (manifests) =>
   Object.fromEntries([...(gate.translatorFamilies?.(new Map(Object.entries(manifests))) ?? new Map())]);
 
@@ -69,9 +95,111 @@ describe("the translator tables core declares", () => {
     ]);
   });
 
-  it("fails closed on an entry whose key is not a plain string", () => {
-    const text = table(["ledger-output"]).replace('  "ledger-output": t,', "  [key]: t,");
-    expect(() => gate.translatorTables?.(gate.parseModuleText(TABLE_MODULE, text))).toThrow(gate.ScannerError);
+  it("reads every member form that gives the table a named entry", () => {
+    const text = members([
+      '"quill-output": t',
+      "ledgerOutput",
+      '"maple-output"(...a: Parameters<MidRunTranslator>) { return t(...a); }',
+      'get "fern-output"() { return t; }',
+      'set "fern-output"(_v: MidRunTranslator) {}',
+      'set "only-setter-output"(_v: MidRunTranslator) {}',
+    ]);
+    expect(tablesOf(text)).toEqual([["EXAMPLE_TRANSLATORS", ["quill-output", "ledgerOutput", "maple-output", "fern-output"]]]);
+    expect(countsOf(text)).toEqual([]);
+  });
+
+  it("reads every key form under the name the runtime uses", () => {
+    const text = members([
+      "quillOutput: t",
+      '"maple-output": t',
+      "42: t",
+      '["birch-output"]: t',
+      "[7]: t",
+      "[`cedar-output`]: t",
+    ]);
+    expect(tablesOf(text)).toEqual([
+      ["EXAMPLE_TRANSLATORS", ["quillOutput", "maple-output", "42", "birch-output", "7", "cedar-output"]],
+    ]);
+    expect(countsOf(text)).toEqual([]);
+  });
+
+  it("counts a computed member and a spread, and still reads the static entries", () => {
+    const text = members(['"quill-output": t', "[key]: t", "...MORE"]);
+    expect(tablesOf(text)).toEqual([["EXAMPLE_TRANSLATORS", ["quill-output"]]]);
+    expect(countsOf(text)).toEqual([`translator-count :: ${TABLE_MODULE} #1`, `translator-count :: ${TABLE_MODULE} #2`]);
+  });
+
+  it("counts a typed table whose value is not an object literal; a single translator is no table", () => {
+    const text = [
+      'import type { MidRunTranslator } from "./example-translator";',
+      "declare const t: MidRunTranslator;",
+      'export const BUILT: Map<string, MidRunTranslator> = new Map([["quill-output", t]]);',
+      "export const ONE: MidRunTranslator | undefined = t;",
+      "",
+    ].join("\n");
+    expect(tablesOf(text)).toEqual([["BUILT", []]]);
+    expect(countsOf(text)).toEqual([`translator-count :: ${TABLE_MODULE} #1`]);
+  });
+
+  it("reads a namespace-qualified translator type", () => {
+    const text = [
+      'import type * as A2UI from "./example-translator";',
+      "declare const t: A2UI.MidRunTranslator;",
+      'export const Q: Record<string, A2UI.MidRunTranslator> = { "quill-output": t };',
+      "",
+    ].join("\n");
+    expect(tablesOf(text)).toEqual([["Q", ["quill-output"]]]);
+  });
+
+  it("a refactor of the real table to methods gives the same four items", () => {
+    const ADAPTER = "packages/agent-ui-protocol/src/a2ui-adapter.ts";
+    const real = readFileSync(join(String(gate.REPO_ROOT), ADAPTER), "utf8");
+    const refactored = real.replace(/^(\s+)"([a-z-]+)": (translate\w+),$/gm, '$1"$2"(...a: Parameters<MidRunTranslator>) { return $3(...a); },');
+    expect(refactored).not.toBe(real);
+    const manifests = gate.loadPinnedManifests(String(gate.REPO_ROOT));
+    const keysOf = (text) => {
+      const root = mkdtempSync(join(tmpdir(), "a2ui-translators-real-"));
+      roots.push(root);
+      mkdirSync(dirname(join(root, ADAPTER)), { recursive: true });
+      writeFileSync(join(root, ADAPTER), text);
+      try {
+        return Object.keys(gate.findTranslators?.(root, [ADAPTER], cacheOf(root), { manifests })?.translators ?? {}).sort();
+      } catch (e) {
+        return `threw: ${e.message}`;
+      }
+    };
+    const before = keysOf(real);
+    expect(before.length).toBe(4);
+    expect(keysOf(refactored)).toEqual(before);
+  });
+});
+
+describe("a non-static member is refused when its count grows against the base", () => {
+  const FILES = [
+    "packages/agents/src/register-default-renderers.ts",
+    "scripts/extensions/agent-binding-kinds.mjs",
+    "packages/agents/src/hitl-gate-submit.ts",
+    "packages/agents/src/orchestrator-mid-run-hitl.ts",
+  ];
+  it("a second computed member is a new counted item; a static entry is not", () => {
+    const repo = mkdtempSync(join(tmpdir(), "a2ui-translators-base-"));
+    roots.push(repo);
+    const git = (...args) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.org", ...args], { cwd: repo, encoding: "utf8" }).trim();
+    const put = (rel, text) => {
+      mkdirSync(dirname(join(repo, rel)), { recursive: true });
+      writeFileSync(join(repo, rel), text);
+    };
+    git("init", "-q");
+    for (const rel of FILES) put(rel, readFileSync(join(String(gate.REPO_ROOT), rel), "utf8"));
+    put(TABLE_MODULE, members(['"quill-output": t', "[key]: t"]));
+    git("add", "-A");
+    git("commit", "-q", "-m", "base");
+    const base = git("rev-parse", "HEAD");
+    put(TABLE_MODULE, members(['"quill-output": t', '"maple-output": t', "[key]: t"]));
+    expect(gate.checkStepKindGrowth(repo, base)).toEqual([]);
+    put(TABLE_MODULE, members(['"quill-output": t', "[key]: t", "...MORE"]));
+    expect(gate.checkStepKindGrowth(repo, base)).toEqual([`translator-count :: ${TABLE_MODULE} #2`]);
   });
 });
 
