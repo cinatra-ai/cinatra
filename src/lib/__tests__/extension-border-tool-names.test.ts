@@ -29,7 +29,9 @@
 // read as `16`, `0.0` as `0`), through the gate's reader `objectLiteralPropertyNames`,
 // counted the same way. A quoted name and a computed name that is a string or a template
 // without a substitution are string tokens already and stay with the first reading, so
-// each place is reported once.
+// each place is reported once. An object literal that is an assignment target
+// (`({ a: x } = s)`, a `for (... of/in ...)` target, nested or wrapped) is a destructuring
+// pattern and is not read; a default value inside it is an object being built and is read.
 //
 // THE RECORDED LIST beside this file (extension-border-tool-names.recorded.json) holds
 // the crossings core has today: file, tool name and the issue that removes it; an entry of
@@ -42,8 +44,10 @@
 // ratchets the string reading only. The readings are append-only against the base.
 //
 // STATED LIMITS (not read): a tool name built at run time (`${prefix}_send`); a name held
-// in a variable, in a type, interface or class member, in a destructuring pattern, or as
-// any other computed name (`[0]`, `[-1]`, `[key]`); a name in a regular expression; the tools of external
+// in a variable, in a type, interface or class member, or as any other computed name
+// (`[0]`, `[-1]`, `[key]`); an unquoted name in destructuring patterns, in declarations,
+// parameters and assignments (a quoted name there is a string token and is read by the
+// first reading); a name in a regular expression; the tools of external
 // MCP toolboxes (their names come from the remote site at run time); the tools the host
 // derives from published agents (read from the database).
 //
@@ -374,6 +378,54 @@ describe("tool-name border: the comparison (made-up packages)", () => {
     const found = findToolNameCrossings([{ file: "src/lib/zz-core.ts", text }], owners);
     const places = found.flatMap((c) => c.lines.map((line) => `${c.name}@${line}`));
     expect(places.sort()).toEqual(["0@5", "0@6", "acme_widget_send@1", "acme_widget_send@2", "acme_widget_send@3", "acme_widget_send@4"]);
+  });
+
+  describe("an object literal that is an assignment target is not read", () => {
+    const owners = new Map([["acme_widget_send", ["@zz-vendor/acme-connector"]]]);
+    const found = (text: string) => {
+      requirePropertyNameReader();
+      return findToolNameCrossings([{ file: "src/lib/zz-core.ts", text }], owners);
+    };
+    it("on the left side of an assignment", () => {
+      expect(found("({ acme_widget_send: x } = s);")).toEqual([]);
+      expect(found("({ acme_widget_send } = s);")).toEqual([]);
+    });
+    it("on the left side of a compound or logical assignment", () => {
+      expect(found("({ acme_widget_send: x } ||= s);")).toEqual([]);
+      expect(found("({ acme_widget_send: x } += s);")).toEqual([]);
+    });
+    it("nested in an object target", () => {
+      expect(found("({ a: { acme_widget_send: x } } = s);")).toEqual([]);
+      expect(found("({ ...{ acme_widget_send: x } } = s);")).toEqual([]);
+    });
+    it("nested in an array target", () => {
+      expect(found("[{ acme_widget_send: x }] = s;")).toEqual([]);
+      expect(found("[a, ...{ acme_widget_send: x }] = s;")).toEqual([]);
+    });
+    it("as the target of for-of", () => {
+      expect(found("for ({ acme_widget_send: x } of list) {}")).toEqual([]);
+    });
+    it("as the target of for-in", () => {
+      expect(found("for ({ acme_widget_send: x } in o) {}")).toEqual([]);
+    });
+    it("wrapped in parentheses, as, satisfies or a non-null mark", () => {
+      expect(found("(({ acme_widget_send: x }) = s);")).toEqual([]);
+      expect(found("(({ acme_widget_send: x } as T) = s);")).toEqual([]);
+      expect(found("(({ acme_widget_send: x } satisfies T) = s);")).toEqual([]);
+      expect(found("(({ acme_widget_send: x }!) = s);")).toEqual([]);
+    });
+    it("a default value inside a target is an object being built and is read", () => {
+      expect(found("({ a = { acme_widget_send: 1 } } = s);").map((c) => c.lines)).toEqual([[1]]);
+      expect(found("({ a: x = { acme_widget_send: 1 } } = s);").map((c) => c.lines)).toEqual([[1]]);
+      expect(found("[x = { acme_widget_send: 1 }] = s;").map((c) => c.lines)).toEqual([[1]]);
+      expect(found("({ acme_widget_send: x } = { acme_widget_send: 1 });").map((c) => c.lines)).toEqual([[1]]);
+    });
+    it("the real file src/lib/notifications.ts gives no property name at line 121 (an assignment target)", () => {
+      const text = readFileSync(path.join(REPO_ROOT, "src/lib/notifications.ts"), "utf8");
+      expect(text.split("\n")[120]).toContain("({ getActorContext } =");
+      const names = requirePropertyNameReader()({ file: "src/lib/notifications.ts", text });
+      expect(names.filter((n) => n.line === 121)).toEqual([]);
+    });
   });
 
   it("does not read a property name that is no extension tool, or a name outside an object literal", () => {

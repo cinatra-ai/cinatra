@@ -971,21 +971,88 @@ function nonStringPropertyKey(name) {
  *  same files, parser and exclusions as exactStringLiterals. A quoted name (`"x": 1`) and a computed
  *  name that is a string or a template without a substitution (`["x"]: 1`) are string tokens and stay
  *  with exactStringLiterals, so a place is read once. Not read: any other computed name (`[0]`,
- *  `[-1]`, `[key]`), the names of a type, an interface, a class or a destructuring pattern. */
+ *  `[-1]`, `[key]`), the names of a type, an interface or a class, and the names of destructuring
+ *  patterns, in declarations, parameters and assignments (an object literal that is an assignment
+ *  target, below). */
 export function objectLiteralPropertyNames({ file, text }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const out = [];
-  walk(sf, (n) => {
-    if (!ts.isObjectLiteralExpression(n)) return;
-    for (const member of n.properties) {
+  const record = (obj) => {
+    for (const member of obj.properties) {
       const value = member.name ? nonStringPropertyKey(member.name) : null;
       if (value !== null) {
         out.push({ value, line: sf.getLineAndCharacterOfPosition(member.name.getStart(sf)).line + 1 });
       }
     }
-  });
+  };
+  // An object literal that is an assignment TARGET is a destructuring pattern, not an object being
+  // built: its names are not read (the reasoning of isAssignmentTarget in
+  // scripts/build-authz-inventory.mjs, walked top down because this parse keeps no parent links).
+  // A target is the left side of an assignment operator, the initializer of `for (... of/in ...)`
+  // without a declaration, and, inside a target, an array element, a spread and a property value,
+  // through parentheses, `as`, `satisfies`, `<T>` and `!`. A default value inside a target
+  // (`{ a = {...} }`, `{ a: x = {...} }`, `[x = {...}]`) is an expression and is read.
+  const visit = (node, isTarget) => {
+    if (isTarget) {
+      const u = unwrapTarget(node);
+      if (ts.isObjectLiteralExpression(u)) {
+        for (const member of u.properties) {
+          if (ts.isPropertyAssignment(member)) {
+            visit(member.name, false);
+            visit(member.initializer, true);
+          } else if (ts.isShorthandPropertyAssignment(member)) {
+            if (member.objectAssignmentInitializer) visit(member.objectAssignmentInitializer, false);
+          } else if (ts.isSpreadAssignment(member)) {
+            visit(member.expression, true);
+          } else {
+            visit(member, false);
+          }
+        }
+        return;
+      }
+      if (ts.isArrayLiteralExpression(u)) {
+        for (const el of u.elements) visit(ts.isSpreadElement(el) ? el.expression : el, true);
+        return;
+      }
+      visit(u, false);
+      return;
+    }
+    if (ts.isBinaryExpression(node) && isAssignmentOperator(node.operatorToken.kind)) {
+      visit(node.left, true);
+      visit(node.right, false);
+      return;
+    }
+    if ((ts.isForOfStatement(node) || ts.isForInStatement(node)) && !ts.isVariableDeclarationList(node.initializer)) {
+      visit(node.initializer, true);
+      visit(node.expression, false);
+      visit(node.statement, false);
+      return;
+    }
+    if (ts.isObjectLiteralExpression(node)) record(node);
+    ts.forEachChild(node, (c) => visit(c, false));
+  };
+  visit(sf, false);
   return out;
+}
+
+/** True for `=` and every compound and logical assignment operator. */
+function isAssignmentOperator(kind) {
+  return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
+}
+
+/** The expression under parentheses, `!`, `as`, `<T>` and `satisfies`. */
+function unwrapTarget(e) {
+  while (
+    ts.isParenthesizedExpression(e) ||
+    ts.isNonNullExpression(e) ||
+    ts.isAsExpression(e) ||
+    ts.isTypeAssertionExpression(e) ||
+    ts.isSatisfiesExpression(e)
+  ) {
+    e = e.expression;
+  }
+  return e;
 }
 
 /** The object type id grammar of the namespace reading: the product's canonical one,
