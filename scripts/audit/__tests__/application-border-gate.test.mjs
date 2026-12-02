@@ -8,23 +8,13 @@
 //   T-A4 the floor mechanics (stale entry, refused growth, the base guard, the
 //        vocabulary-born admission, the owner of every entry);
 //   T-A5 the test of record over the real tree — this file runs in the root
-//        suite on every pull request, so the floor is held there.
+//        suite on every pull request, so the floor is held there;
+//   T-A6 class 4 — application code that draws a connector's setup page with
+//        the SDK's setup-page modules (cinatra#3968).
 //
 // Fixture trees live under a temporary directory and use an owner outside the
 // organisation's shape (`@example-org/...`); they are removed after the suite.
-//
-// The tests below pass on the tree before cinatra#5060 and with it (the change
-// keeps what they read and drops the class 2 data), so each is declared for the
-// red-first check.
-// red-first-pin: counts top-level value declarations only (functions, classes, variables; not types)
-// red-first-pin: a new top-level function that stores the published words grows the ceiling, and the check refuses it
-// red-first-pin: a module not on class 1 carries no ceiling
-// red-first-pin: the vocabulary-born admission holds only for a file byte-identical at the base
-// red-first-pin: a count that is not a non-negative integer fails (it would hide growth)
-// red-first-pin: the CMS snapshot capture left the class 3 ceilings with its module (cinatra#3862)
-// On the tree before the change, the class 2 section is absent from a floor
-// document, so reading it fails with a TypeError before the assertion.
-// red-first-expect: Cannot convert undefined or null to object
+
 
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
@@ -47,6 +37,8 @@ import {
   writeBaselineDoc,
   fileUnchangedAtRef,
 } from "../application-border-gate.mjs";
+// Class 4 is read through the namespace, so this file loads on a tree without it.
+import * as gate from "../application-border-gate.mjs";
 import {
   ClaimedTypeVocabularyError,
   loadClaimedTypeVocabulary,
@@ -344,6 +336,121 @@ describe("T-A4 the floor mechanics", () => {
   });
 });
 
+describe("T-A6 class 4 — application code draws a connector's setup page (cinatra#3968)", () => {
+  const PAGE = "@cinatra-ai/sdk-ui/connector-setup-page";
+  const COLUMNS = "@cinatra-ai/sdk-ui/connector-setup-columns";
+  const files = {
+    // The application draws the setup form of a made-up connector inside the SDK page shell.
+    "src/components/example-setup.tsx": [
+      `import { ConnectorSetupPage } from "${PAGE}";`,
+      `import { ExampleSchemaForm } from "@/components/example-schema-form";`,
+      `export function ExampleSetup() {`,
+      `  return <ConnectorSetupPage title="Example">{<ExampleSchemaForm />}</ConnectorSetupPage>;`,
+      `}`,
+      "",
+    ].join("\n"),
+    // The fields column filled by a call of the module, through an alias.
+    "src/components/example-columns.tsx": [
+      `import { ConnectorSetupColumns as Columns } from "${COLUMNS}";`,
+      `export function ExampleColumns(p: { rows: string[] }) {`,
+      `  const renderRows = (rows: string[]) => rows.map((r) => <p key={r}>{r}</p>);`,
+      `  return <Columns conformanceId="connector-setup" fields={renderRows(p.rows)} aside={null} />;`,
+      `}`,
+      "",
+    ].join("\n"),
+    // Through a same-module constant and a namespace import.
+    "src/app/example/indirect.tsx": [
+      `import * as Setup from "${COLUMNS}";`,
+      `import { ExampleSchemaForm } from "@/components/example-schema-form";`,
+      `export function Indirect() {`,
+      `  const body = (<ExampleSchemaForm />);`,
+      `  return <Setup.ConnectorSetupColumns conformanceId="connector-setup" fields={body} aside={null} />;`,
+      `}`,
+      "",
+    ].join("\n"),
+    // The error state: no setup content.
+    "src/app/example/error-state.tsx": [
+      `import { ConnectorSetupColumns } from "${COLUMNS}";`,
+      `export function ErrorState() {`,
+      `  return <ConnectorSetupColumns conformanceId="connector-setup" state="error" fields={null} aside={null} />;`,
+      `}`,
+      "",
+    ].join("\n"),
+    // The connector's own page, loaded at run time, in the fields column.
+    "src/app/example/loaded.tsx": [
+      `import { ConnectorSetupColumns } from "${COLUMNS}";`,
+      `export async function Loaded(p: { load: () => Promise<{ default: () => null }> }) {`,
+      `  const mod = await p.load();`,
+      `  const LoadedPage = mod.default;`,
+      `  const page = (<LoadedPage />);`,
+      `  return <ConnectorSetupColumns conformanceId="connector-setup" fields={page} aside={null} />;`,
+      `}`,
+      "",
+    ].join("\n"),
+    // An element of another module with a `fields` attribute.
+    "src/app/example/other.tsx": [
+      `import { Columns } from "@/components/example-layout";`,
+      `import { ExampleSchemaForm } from "@/components/example-schema-form";`,
+      `export function Other() { return <Columns fields={<ExampleSchemaForm />} />; }`,
+      "",
+    ].join("\n"),
+    // A test file is exempt.
+    "src/components/__tests__/example-setup.test.tsx": [
+      `import { ConnectorSetupPage } from "${PAGE}";`,
+      `export const t = <ConnectorSetupPage title="t"><div /></ConnectorSetupPage>;`,
+      "",
+    ].join("\n"),
+  };
+  const live = scanFixture(files);
+
+  it("the SDK page shell given an element the application draws is a new setup key, and the check refuses it", () => {
+    expect(live.setup?.["src/components/example-setup.tsx :: setup :: ConnectorSetupPage"]).toBe(1);
+    expect(diffGrown({}, live.setup ?? {})).toContain(
+      "src/components/example-setup.tsx :: setup :: ConnectorSetupPage (0 -> 1)",
+    );
+  });
+
+  it("the fields column filled by the module's own call is keyed by the SDK export name, also through an alias", () => {
+    expect(live.setup?.["src/components/example-columns.tsx :: setup :: ConnectorSetupColumns"]).toBe(1);
+  });
+
+  it("content reached through a same-module constant and a namespace import is read", () => {
+    expect(live.setup?.["src/app/example/indirect.tsx :: setup :: ConnectorSetupColumns"]).toBe(1);
+  });
+
+  it("an empty fields column, a page loaded at run time, another module's element and a test file yield no setup key", () => {
+    expect(Object.keys(live.setup ?? {}).sort()).toEqual([
+      "src/app/example/indirect.tsx :: setup :: ConnectorSetupColumns",
+      "src/components/example-columns.tsx :: setup :: ConnectorSetupColumns",
+      "src/components/example-setup.tsx :: setup :: ConnectorSetupPage",
+    ]);
+  });
+
+  it("a setup module element also counts inside a module that holds no claimed type id, and adds no ceiling", () => {
+    expect(live.ceilings).toEqual({});
+  });
+
+  it("a new setup key is never admitted by the vocabulary-born admission", () => {
+    const owner = "@example-org/example-connector";
+    const key = "src/components/example-setup.tsx :: setup :: ConnectorSetupPage";
+    const base = { types: {}, ceilings: {}, setup: {} };
+    const committed = { types: {}, ceilings: {}, setup: { [key]: { count: 1, owner } } };
+    expect(baseGrowth(base, committed, { isUnchangedAtBase: () => true })).toEqual([`setup: ${key} (0 -> 1)`]);
+    const grown = { types: {}, ceilings: {}, setup: { [key]: 1 } };
+    expect(() => writeBaselineDoc(base, grown, { isUnchangedAtBase: () => true })).toThrow(/GROWN/);
+  });
+
+  it("a setup section the base floor does not hold yet is introduced without a constraint", () => {
+    const key = "src/components/example-setup.tsx :: setup :: ConnectorSetupPage";
+    const committed = { types: {}, ceilings: {}, setup: { [key]: { count: 1, owner: "x" } } };
+    expect(baseGrowth({ types: {}, ceilings: {} }, committed, { isUnchangedAtBase: () => false })).toEqual([]);
+    const written = writeBaselineDoc({ types: {}, ceilings: {} }, { types: {}, ceilings: {}, setup: { [key]: 1 } }, {
+      isUnchangedAtBase: () => false,
+    });
+    expect(written.setup?.[key]).toEqual({ count: 1, owner: UNASSIGNED_OWNER });
+  });
+});
+
 describe("test of record: the application border floor over the real tree", () => {
   let committed;
   let live;
@@ -365,7 +472,7 @@ describe("test of record: the application border floor over the real tree", () =
     console.log(`[application-border-gate test of record] scan took ${Date.now() - started} ms`);
   }, 120_000);
 
-  for (const section of ["types", "ceilings"]) {
+  for (const section of SECTIONS) {
     it(`${section}: no new finding (a new key or a grown count fails, naming it)`, () => {
       expect(diffGrown(sectionCounts(committed, section), live[section])).toEqual([]);
     });
@@ -375,8 +482,9 @@ describe("test of record: the application border floor over the real tree", () =
     });
   }
 
-  it("the sections are exactly classes 1 and 3 (class 2 is removed, cinatra#5060)", () => {
-    expect(SECTIONS).toEqual(["types", "ceilings"]);
+  it("the sections are exactly classes 1, 3 and 4 (class 2 is removed, cinatra#5060)", () => {
+    expect(SECTIONS).toEqual(["types", "ceilings", "setup"]);
+    expect(Object.keys(committed.setup ?? {}).length).toBeGreaterThan(0);
     expect(committed.names).toBeUndefined();
   });
 
@@ -396,6 +504,16 @@ describe("test of record: the application border floor over the real tree", () =
     // .turbo).
     const writer = "src/lib/artifacts/" + "cms-content-snapshot" + "-capture.ts";
     expect(committed.ceilings[writer]).toBeUndefined();
+  });
+
+  it("every class 4 module is a subpath the SDK package exports", () => {
+    const modules = gate.CONNECTOR_SETUP_PAGE_MODULES ?? [];
+    expect(modules.length).toBeGreaterThan(0);
+    const sdk = JSON.parse(readFileSync(join(REPO_ROOT, "packages", "sdk-ui", "package.json"), "utf8"));
+    for (const specifier of modules) {
+      expect(specifier.startsWith(`${sdk.name}/`), specifier).toBe(true);
+      expect(sdk.exports[`.${specifier.slice(sdk.name.length)}`], specifier).toBeTypeOf("string");
+    }
   });
 
   it("the vocabulary holds more than zero claimed ids", () => {

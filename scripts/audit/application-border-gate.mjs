@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Application border gate — classes 1 and 3 (cinatra#3821).
+// Application border gate — classes 1, 3 and 4 (cinatra#3821, cinatra#3968).
 //
 // THE RULE. The application offers the same roads to every extension. What an
 // artifact holds is the work of the agent extension whose flow creates it; a
@@ -31,6 +31,25 @@
 //     above the ceiling is refused; a count below it is a stale entry. A fix
 //     inside an existing declaration adds no name, so a listed module stays
 //     maintainable while its surface cannot widen.
+//   CLASS 4 (`setup`, cinatra#3968) — application code that draws a
+//     connector's setup page. A connector draws its own setup page; the
+//     application supplies only Sharing. The SDK modules a connector draws that
+//     page with (CONNECTOR_SETUP_PAGE_MODULES) are read by import: a JSX element
+//     whose tag is bound by a static import from one of them (named, aliased or
+//     through a namespace import) is a finding when the application gives it
+//     setup content — its `fields` attribute or its children. Content is EMPTY
+//     when it is `null`, `undefined`, a boolean or white space; it is the
+//     CONNECTOR'S OWN when it is an element of a component the module does not
+//     bind by an import or a declaration (a component loaded at run time, as
+//     the connector's bundled page is), followed through same-module constants.
+//     Every other value is content the application draws. Key
+//     `<file> :: setup :: <SDK export name>`, with its count. A setup entry is
+//     never admitted by the vocabulary-born admission below.
+//     Stated limits (next stage): other attributes (the status column), a
+//     dynamic import or require of the SDK modules, the SDK's own relative
+//     imports, spread attributes, and a setup page drawn without the SDK modules
+//     are not read; names are resolved by text within the module (shadowing is
+//     not followed).
 //
 // THE VOCABULARY is derived, never typed: lib/claimed-type-vocabulary.mjs reads
 // the claims of the extension packages the two locks name from the
@@ -55,7 +74,8 @@
 // `--write-baseline` refuses to write a grown floor; APPLICATION_BORDER_BASE
 // fails closed on a flag-like or unresolvable reference and refuses a committed
 // floor that grew against the base (no constraint when the base holds no
-// floor). ONE growth is admitted, by `--write-baseline` and by the base guard:
+// floor; a section the base floor does not hold yet is being introduced and
+// is not constrained). ONE growth is admitted, by `--write-baseline` and by the base guard:
 // a new class 1 key (and the class 3 ceiling its module then needs)
 // whose file is BYTE-IDENTICAL at the base reference — the code did not
 // change, only the vocabulary did (an extension newly claiming an id the
@@ -96,8 +116,17 @@ const BASELINE_REL = "scripts/audit/application-border-gate.baseline.json";
 const BASELINE_PATH = join(REPO_ROOT, BASELINE_REL);
 const TAG = "[application-border-gate]";
 
-export const SECTIONS = Object.freeze(["types", "ceilings"]);
+export const SECTIONS = Object.freeze(["types", "ceilings", "setup"]);
 export const UNASSIGNED_OWNER = "UNASSIGNED";
+/** The sections the vocabulary-born admission can apply to. */
+const VOCABULARY_SECTIONS = new Set(["types", "ceilings"]);
+/** The SDK modules a connector draws its own setup page with (class 4). */
+export const CONNECTOR_SETUP_PAGE_MODULES = Object.freeze([
+  "@cinatra-ai/sdk-ui/connector-setup-page",
+  "@cinatra-ai/sdk-ui/connector-setup-columns",
+]);
+/** The attribute that carries the setup content of a class 4 element, beside its children. */
+const SETUP_CONTENT_ATTRIBUTE = "fields";
 
 const CODE_FILE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const TEST_PATH_RE =
@@ -203,6 +232,200 @@ export function typeIdLiterals(rel, text, vocabulary, { allowlist = DATA_CONTRAC
   return found;
 }
 
+function unwrapExpression(node) {
+  while (
+    node &&
+    (ts.isParenthesizedExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isNonNullExpression(node) ||
+      ts.isSatisfiesExpression(node) ||
+      ts.isTypeAssertionExpression(node))
+  ) {
+    node = node.expression;
+  }
+  return node;
+}
+
+/** Every binding a module declares by name: imports, function and class declarations, variables. */
+function moduleBindings(sf) {
+  const bindings = new Map();
+  const add = (name, entry) => {
+    if (!bindings.has(name)) bindings.set(name, []);
+    bindings.get(name).push(entry);
+  };
+  const visit = (node) => {
+    if (ts.isImportDeclaration(node) && node.importClause && ts.isStringLiteral(node.moduleSpecifier)) {
+      const specifier = node.moduleSpecifier.text;
+      const clause = node.importClause;
+      if (clause.name) add(clause.name.text, { kind: "import", specifier, exported: "default", typeOnly: clause.isTypeOnly });
+      const named = clause.namedBindings;
+      if (named && ts.isNamespaceImport(named)) {
+        add(named.name.text, { kind: "namespace", specifier, typeOnly: clause.isTypeOnly });
+      } else if (named) {
+        for (const el of named.elements) {
+          add(el.name.text, {
+            kind: "import",
+            specifier,
+            exported: (el.propertyName ?? el.name).text,
+            typeOnly: clause.isTypeOnly || el.isTypeOnly,
+          });
+        }
+      }
+    } else if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) {
+      add(node.name.text, { kind: "declared" });
+    } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+      add(node.name.text, { kind: "variable", initializer: node.initializer });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return bindings;
+}
+
+function isImportBinding(entry) {
+  return entry.kind === "import" || entry.kind === "namespace";
+}
+
+/** The leftmost identifier of `a.b.c` or `a["b"]`, or null. */
+function rootIdentifier(node) {
+  let current = unwrapExpression(node);
+  while (current && (ts.isPropertyAccessExpression(current) || ts.isElementAccessExpression(current))) {
+    current = unwrapExpression(current.expression);
+  }
+  return current && ts.isIdentifier(current) ? current : null;
+}
+
+/**
+ * Is the component a JSX tag names drawn by the application? An intrinsic
+ * element, a component bound by an import or declared in the module, or a
+ * constant bound to one of them is; a component the module receives at run time
+ * (a parameter, a property of a loaded module, an awaited value) is not.
+ */
+function componentOfApplication(tag, bindings, seen) {
+  if (ts.isIdentifier(tag)) {
+    const first = tag.text.charAt(0);
+    if (first !== first.toUpperCase() || tag.text.includes("-")) return true;
+    return bindingIsApplicationComponent(tag.text, bindings, seen);
+  }
+  const root = rootIdentifier(tag);
+  return root ? (bindings.get(root.text) ?? []).some(isImportBinding) : false;
+}
+
+function bindingIsApplicationComponent(name, bindings, seen) {
+  const entries = bindings.get(name);
+  if (!entries) return false;
+  if (seen.has(`component:${name}`)) return false;
+  seen.add(`component:${name}`);
+  return entries.some((entry) => {
+    if (entry.kind !== "variable") return true;
+    const init = unwrapExpression(entry.initializer);
+    if (!init || ts.isAwaitExpression(init)) return false;
+    if (ts.isIdentifier(init)) return bindingIsApplicationComponent(init.text, bindings, seen);
+    if (ts.isPropertyAccessExpression(init) || ts.isElementAccessExpression(init)) {
+      const root = rootIdentifier(init);
+      return root ? (bindings.get(root.text) ?? []).some(isImportBinding) : false;
+    }
+    return true;
+  });
+}
+
+/** Does `node` carry setup content the application draws (see CLASS 4 above)? */
+export function drawsSetupContent(node, bindings, seen = new Set()) {
+  if (!node) return false;
+  if (ts.isJsxText(node)) return !node.containsOnlyTriviaWhiteSpaces;
+  if (ts.isJsxExpression(node)) return node.expression ? drawsSetupContent(node.expression, bindings, seen) : false;
+  const expr = unwrapExpression(node);
+  if (!expr) return false;
+  switch (expr.kind) {
+    case ts.SyntaxKind.NullKeyword:
+    case ts.SyntaxKind.TrueKeyword:
+    case ts.SyntaxKind.FalseKeyword:
+      return false;
+    default:
+      break;
+  }
+  if (ts.isIdentifier(expr)) {
+    if (expr.text === "undefined") return false;
+    const entries = bindings.get(expr.text);
+    // A parameter or a name from outside the module: its content cannot be read here.
+    if (!entries) return true;
+    if (seen.has(`value:${expr.text}`)) return false;
+    seen.add(`value:${expr.text}`);
+    return entries.some((entry) =>
+      entry.kind === "variable" && entry.initializer ? drawsSetupContent(entry.initializer, bindings, seen) : true,
+    );
+  }
+  if (ts.isJsxElement(expr)) {
+    if (componentOfApplication(expr.openingElement.tagName, bindings, seen)) return true;
+    return expr.children.some((child) => drawsSetupContent(child, bindings, seen));
+  }
+  if (ts.isJsxSelfClosingElement(expr)) return componentOfApplication(expr.tagName, bindings, seen);
+  if (ts.isJsxFragment(expr)) return expr.children.some((child) => drawsSetupContent(child, bindings, seen));
+  if (ts.isConditionalExpression(expr)) {
+    return drawsSetupContent(expr.whenTrue, bindings, seen) || drawsSetupContent(expr.whenFalse, bindings, seen);
+  }
+  if (ts.isBinaryExpression(expr)) {
+    const op = expr.operatorToken.kind;
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) return drawsSetupContent(expr.right, bindings, seen);
+    if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken) {
+      return drawsSetupContent(expr.left, bindings, seen) || drawsSetupContent(expr.right, bindings, seen);
+    }
+  }
+  if (ts.isArrayLiteralExpression(expr)) return expr.elements.some((el) => drawsSetupContent(el, bindings, seen));
+  // A call, a member, a literal or any other value: content the module computes.
+  return true;
+}
+
+/** The SDK export a JSX tag names when it is bound by a static import from a class 4 module, or null. */
+function setupModuleExportOf(tag, bindings) {
+  if (ts.isIdentifier(tag)) {
+    const entry = (bindings.get(tag.text) ?? []).find(
+      (e) => e.kind === "import" && !e.typeOnly && CONNECTOR_SETUP_PAGE_MODULES.includes(e.specifier),
+    );
+    return entry ? entry.exported : null;
+  }
+  if (ts.isPropertyAccessExpression(tag) && ts.isIdentifier(tag.expression)) {
+    const ns = (bindings.get(tag.expression.text) ?? []).find(
+      (e) => e.kind === "namespace" && !e.typeOnly && CONNECTOR_SETUP_PAGE_MODULES.includes(e.specifier),
+    );
+    return ns ? tag.name.text : null;
+  }
+  return null;
+}
+
+/** Class 4 elements in one module that the application gives setup content, as Map<SDK export, count>. */
+export function setupPageMounts(rel, text) {
+  const found = new Map();
+  if (!CONNECTOR_SETUP_PAGE_MODULES.some((specifier) => text.includes(specifier))) return found;
+  const sf = parse(rel, text);
+  const bindings = moduleBindings(sf);
+  const visit = (node) => {
+    let opening = null;
+    let children = [];
+    if (ts.isJsxElement(node)) {
+      opening = node.openingElement;
+      children = node.children;
+    } else if (ts.isJsxSelfClosingElement(node)) {
+      opening = node;
+    }
+    if (opening) {
+      const exported = setupModuleExportOf(opening.tagName, bindings);
+      if (exported) {
+        const attribute = opening.attributes.properties.find(
+          (p) => ts.isJsxAttribute(p) && ts.isIdentifier(p.name) && p.name.text === SETUP_CONTENT_ATTRIBUTE,
+        );
+        const fromAttribute = attribute?.initializer ? drawsSetupContent(attribute.initializer, bindings) : false;
+        if (fromAttribute || children.some((child) => drawsSetupContent(child, bindings))) {
+          found.set(exported, (found.get(exported) ?? 0) + 1);
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return found;
+}
+
 function walk(dir, acc) {
   let entries;
   try {
@@ -238,8 +461,8 @@ export function listScanFiles(repoRoot = REPO_ROOT) {
 }
 
 /**
- * Scan the application for classes 1 and 3. Returns
- * { types: {key: count}, ceilings: {file: count}, vocabulary }.
+ * Scan the application for classes 1, 3 and 4. Returns
+ * { types: {key: count}, ceilings: {file: count}, setup: {key: count}, vocabulary }.
  * Options (injectable for tests): `files` (repo-relative), `vocabulary`
  * (default: derived from `repoRoot`'s materialized tree — throws
  * ClaimedTypeVocabularyError when absent), `allowlist`, `allowlistHits`.
@@ -251,6 +474,7 @@ export function scanApplicationBorder(repoRoot = REPO_ROOT, options = {}) {
   const allowlistHits = options.allowlistHits;
   const types = {};
   const ceilings = {};
+  const setup = {};
   for (const rel of [...files].sort()) {
     if (!isInScope(rel) || isExemptFile(rel)) continue;
     // Scan the worktree truth: a file deleted but still in the index is gone.
@@ -262,8 +486,9 @@ export function scanApplicationBorder(repoRoot = REPO_ROOT, options = {}) {
       onFloor = true;
     }
     if (onFloor) ceilings[rel] = countTopLevelValueNames(text, rel);
+    for (const [name, n] of setupPageMounts(rel, text)) setup[`${rel} :: setup :: ${name}`] = n;
   }
-  return { types, ceilings, vocabulary };
+  return { types, ceilings, setup, vocabulary };
 }
 
 /** Keys whose CURRENT count exceeds the baseline count, or are entirely new. */
@@ -291,6 +516,12 @@ export function sectionCounts(doc, section) {
   return Object.fromEntries(Object.entries(doc?.[section] ?? {}).map(([k, v]) => [k, Number(v?.count ?? 0)]));
 }
 
+/** Does a floor document hold `section` (as an object)? */
+export function holdsSection(doc, section) {
+  const value = doc?.[section];
+  return typeof value === "object" && value !== null;
+}
+
 /** The file a floor key names. */
 export function fileOfKey(key) {
   return key.split(" :: ")[0];
@@ -313,12 +544,13 @@ export function countProblems(doc) {
 }
 
 /**
- * The vocabulary-born admission: a NEW `types` key (absent from
+ * The vocabulary-born admission (classes 1 and 3 only): a NEW `types` key (absent from
  * `previousDoc`), or the NEW ceiling its module then needs, whose file is
  * byte-identical at the base. A key already on the previous floor is never
  * admitted to grow.
  */
 function admittedGrowth(section, key, previousDoc, isUnchangedAtBase) {
+  if (!VOCABULARY_SECTIONS.has(section)) return false;
   if (Object.prototype.hasOwnProperty.call(previousDoc?.[section] ?? {}, key)) return false;
   return isUnchangedAtBase(fileOfKey(key));
 }
@@ -347,6 +579,8 @@ export function baseGrowth(baseDoc, committedDoc, { isUnchangedAtBase }) {
     ...countProblems(committedDoc).map((p) => `committed floor: ${p}`),
   ];
   for (const section of SECTIONS) {
+    // A section the base floor does not hold yet is introduced by this change: no constraint.
+    if (!holdsSection(baseDoc, section)) continue;
     for (const entry of diffGrown(sectionCounts(baseDoc, section), sectionCounts(committedDoc, section))) {
       const key = entry.replace(/ \(\d+ -> \d+\)$/, "");
       if (!admittedGrowth(section, key, baseDoc, isUnchangedAtBase)) grown.push(`${section}: ${entry}`);
@@ -382,7 +616,8 @@ export function writeBaselineDoc(committedDoc, live, { isUnchangedAtBase }) {
     }
     const grown = [];
     for (const section of SECTIONS) {
-      for (const entry of diffGrown(sectionCounts(committedDoc, section), live[section])) {
+      if (!holdsSection(committedDoc, section)) continue;
+      for (const entry of diffGrown(sectionCounts(committedDoc, section), live[section] ?? {})) {
         const key = entry.replace(/ \(\d+ -> \d+\)$/, "");
         if (admittedGrowth(section, key, committedDoc, isUnchangedAtBase)) continue;
         grown.push(`${section}: ${entry}`);
@@ -402,16 +637,18 @@ export function writeBaselineDoc(committedDoc, live, { isUnchangedAtBase }) {
     note:
       "Application border floor (cinatra#3821): application code (src/ and packages/*/src) written for one artifact type, " +
       "agent or connector. types = a claimed object type id spelled in application code (class 1); " +
-      "ceilings = the top-level value declarations of each listed module (class 3). Each entry " +
+      "ceilings = the top-level value declarations of each listed module (class 3); " +
+      "setup = an SDK setup-page element the application gives setup content (class 4, cinatra#3968). Each entry " +
       "names its owner, the extension that will own the code. SHRINK-ONLY: regenerate with " +
       "`node scripts/audit/application-border-gate.mjs --write-baseline` (it refuses growth). See " +
       "scripts/audit/extension-coupling-gates.md.",
   };
   for (const section of SECTIONS) {
     const out = {};
-    for (const key of Object.keys(live[section]).sort()) {
+    const counts = live[section] ?? {};
+    for (const key of Object.keys(counts).sort()) {
       const owner = committedDoc?.[section]?.[key]?.owner;
-      out[key] = { count: live[section][key], owner: typeof owner === "string" && owner ? owner : UNASSIGNED_OWNER };
+      out[key] = { count: counts[key], owner: typeof owner === "string" && owner ? owner : UNASSIGNED_OWNER };
     }
     doc[section] = out;
   }
@@ -425,6 +662,7 @@ function summarize(live, allowlistHits) {
     `class 1: ${Object.keys(live.types).length} type-id entr(ies) in ${files(live.types)} file(s) ` +
     `[data-contract allowlisted (reported apart, not counted): ${allowlisted}]; ` +
     `class 3: ${Object.keys(live.ceilings).length} ceiling(s); ` +
+    `class 4: ${Object.keys(live.setup).length} setup-page entr(ies); ` +
     `vocabulary: ${live.vocabulary.ids.size} claimed id(s) under ${live.vocabulary.namespaces.size} namespace(s) ` +
     `from ${live.vocabulary.extensionCount} extension package(s)`
   );
@@ -515,7 +753,8 @@ function main() {
       "\nThe application offers the same roads to every extension and gains no function for one artifact type, one\n" +
         "agent or one connector (cinatra#3821). Write the code in the extension that owns it: the agent extension\n" +
         "creates an artifact and its content, a connector gives tools, an artifact extension declares and draws its\n" +
-        "type. The committed floor cannot grow. See scripts/audit/extension-coupling-gates.md.",
+        "type; a connector draws its own setup page and the application supplies only Sharing (cinatra#3968).\n" +
+        "The committed floor cannot grow. See scripts/audit/extension-coupling-gates.md.",
     );
     process.exit(1);
   }
