@@ -14,7 +14,6 @@ import { useMode } from "@cinatra-ai/sdk-ui/use-mode";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
@@ -282,11 +281,20 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
             </Button>
           </FieldGroup>
 
-          <Field orientation="horizontal">
-            <Checkbox id="appearance-expert" checked={expert} onCheckedChange={(checked) => setExpert(checked === true)} />
-            <FieldLabel htmlFor="appearance-expert">Expert mode</FieldLabel>
-            <FieldDescription>Admits the shadow tokens. The same checks run; expert mode never skips a floor.</FieldDescription>
-          </Field>
+          {/* The drawing's action row: expert mode is a pressed button, not a form choice (specs/neutral/appearance.html). */}
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              type="button"
+              variant={expert ? "secondary" : "outline"}
+              aria-pressed={expert}
+              onClick={() => setExpert((on) => !on)}
+            >
+              Expert mode
+            </Button>
+            <p className="text-sm text-muted-foreground">
+              Admits the shadow tokens. The same checks run; expert mode never skips a floor.
+            </p>
+          </div>
         </CardContent>
       </Card>
 
