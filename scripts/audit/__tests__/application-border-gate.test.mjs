@@ -520,6 +520,68 @@ describe("T-A7 class 4 — every content prop the SDK renders, run-time loaders,
   });
 });
 
+describe("T-A8 class 4 — the content and component principles (cinatra#3968, review round 2)", () => {
+  const COLUMNS = "@cinatra-ai/sdk-ui/connector-setup-columns";
+  const head = `import { ConnectorSetupColumns } from "${COLUMNS}";`;
+  const form = `import { ExampleSchemaForm } from "@/components/example-schema-form";`;
+  const module = (lines, fields) =>
+    [head, ...lines, `export function View(p: { schema: string; ready: boolean }) {`, `  return <ConnectorSetupColumns fields={${fields}} aside={null} />;`, `}`, ""].join("\n");
+  const files = {
+    "src/y/factory-with-argument.tsx": module(
+      // `schema` is a name the module does not bind, as a parameter of an enclosing scope would be.
+      [`import { makeForm } from "@/components/example-form-factory";`, `const Made = makeForm(schema);`],
+      `<Made />`,
+    ),
+    "src/y/member-loader.tsx": module(
+      [`import { lazy } from "react";`, `declare const entry: { load: () => Promise<{ default: () => null }> };`, `const Loaded = lazy(entry.load);`],
+      `<Loaded />`,
+    ),
+    "src/y/call-loader.tsx": module(
+      [
+        `import { lazy } from "react";`,
+        `declare function loaderFor(slug: string): () => Promise<{ default: () => null }>;`,
+        `const Loaded = lazy(loaderFor("example"));`,
+      ],
+      `<Loaded />`,
+    ),
+    "src/y/registry.tsx": module([form, `const Parts = { Form: ExampleSchemaForm };`], `<Parts.Form />`),
+    "src/y/negated-boolean.tsx": module([], `!p.ready`),
+    "src/y/memo-wrapper.tsx": module([form, `import { memo } from "react";`, `const Wrapped = memo(ExampleSchemaForm);`], `<Wrapped />`),
+    "src/y/prop-value.tsx": module([], `p.schema`),
+    "src/y/markup.tsx": module([], `<input name="example" />`),
+  };
+  const live = scanFixture(files);
+  const key = (file) => `src/y/${file}.tsx :: setup :: ConnectorSetupColumns`;
+
+  it("a component an application factory returns for an argument is application content and is refused", () => {
+    expect(live.setup?.[key("factory-with-argument")]).toBe(1);
+  });
+
+  it("a component made from a member loader (run time) is not refused", () => {
+    expect(live.setup?.[key("member-loader")]).toBeUndefined();
+    expect(live.setup?.[key("call-loader")]).toBeUndefined();
+    expect(live.setup?.[key("factory-with-argument")]).toBe(1);
+  });
+
+  it("a component reached through a same-module registry is application content and is refused", () => {
+    expect(live.setup?.[key("registry")]).toBe(1);
+  });
+
+  it("a boolean of any form, and a prop, is no content", () => {
+    expect(live.setup?.[key("negated-boolean")]).toBeUndefined();
+    expect(live.setup?.[key("prop-value")]).toBeUndefined();
+    expect(live.setup?.[key("registry")]).toBe(1);
+  });
+
+  it("markup the module writes itself is application content and is refused", () => {
+    expect(live.setup?.[key("markup")]).toBe(1);
+  });
+
+  it("an application component wrapped by a library call is application content and is refused", () => {
+    expect(live.setup?.[key("memo-wrapper")]).toBe(1);
+  });
+});
+
 describe("test of record: the application border floor over the real tree", () => {
   let committed;
   let live;

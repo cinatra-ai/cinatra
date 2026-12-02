@@ -42,23 +42,38 @@
 //     nested children) and `actions`; the columns' `fields` and `aside` (the
 //     status column; nested children do not reach a rendered prop there).
 //     Header text (`title`, `label`, `description`) and state copy
-//     (`loadingLabel`, `errorLabel`) are not read. Content is EMPTY when it is
-//     `null`, `undefined`, a boolean, white space, or an empty or blank string
-//     (literal, in braces, or a template literal without substitutions); it is
-//     the CONNECTOR'S OWN when it is an element of a component loaded at run
-//     time (isRunTimeComponentValue: an awaited value, a member of a value
-//     that is no import binding such as `mod.default`, a parameter, or a call
-//     given a loader that awaits or imports a module it does not name, and
-//     imports no named module), followed through same-module constants. Every
-//     other value, an ordinary factory call's result included, is content the
-//     application draws. Key `<file> :: setup :: <SDK export name>`, with its
-//     count. A setup entry is never admitted by the vocabulary-born admission
-//     below. Stated limits: a dynamic import or require of the SDK modules,
+//     (`loadingLabel`, `errorLabel`) are not read.
+//     THE CONTENT PRINCIPLE: a value is application content only when the gate
+//     can show it (drawsSetupContent): intrinsic markup, an element of an
+//     application component, a non-blank string or a number, a call of
+//     application code, or an array, conditional, logical expression or
+//     same-module constant holding one. Everything else is no finding:
+//     `null`, `undefined`, booleans of any form, blank strings, parameters and
+//     props, imported values, elements of components loaded at run time.
+//     THE COMPONENT PRINCIPLE: a component is the application's only when it
+//     resolves (through same-module constants, object-literal registries and
+//     member access) to an import from application code (the `@/` alias, a
+//     relative path, a workspace package), a declaration in the module or a
+//     function written in place, or to a call of application code, or to a
+//     library call given such a component or a loader that imports an
+//     application module by a literal specifier (`lazy(() => import("@/…"))`).
+//     A component the gate cannot resolve so (a parameter, an awaited value, a
+//     member of a value that is no import, a library call given a loader of any
+//     other form) is the connector's own, loaded at run time; no loader shapes
+//     are listed. Both principles err towards not failing fine work.
+//     Key `<file> :: setup :: <SDK export name>`, with its count. A setup entry
+//     is never admitted by the vocabulary-born admission below.
+//     Stated limits (each a value the gate cannot show, or a disguise): content
+//     handed in through a parameter or prop (a host wrapper's call site is not
+//     followed), an imported content value, a registry nested deeper than one
+//     level or keyed at run time, a library call given an application function
+//     with a lower-case name, a dynamic import or require of the SDK modules,
 //     the SDK's own relative imports, spread attributes, a same-file alias of
-//     an SDK component (`const Page = ConnectorSetupPage`), and a setup page
-//     drawn without the SDK modules are not read; names are resolved by text
-//     within the module (shadowing is not followed). Next stage:
-//     `createElement(<SDK component>, …)` calls.
+//     an SDK component (`const Page = ConnectorSetupPage`), an escaped
+//     character in the SDK module specifier, and a setup page drawn without the
+//     SDK modules; names are resolved by text within the module (shadowing is
+//     not followed). Next stage: `createElement(<SDK component>, …)` calls,
+//     and the call sites of host wrappers.
 //
 // THE VOCABULARY is derived, never typed: lib/claimed-type-vocabulary.mjs reads
 // the claims of the extension packages the two locks name from the
@@ -321,141 +336,216 @@ function rootIdentifier(node) {
   return current && ts.isIdentifier(current) ? current : null;
 }
 
-/**
- * Is the component a JSX tag names drawn by the application? An intrinsic
- * element, a component bound by an import or declared in the module, or a
- * constant bound to one of them is; a component the module receives at run time
- * is not (see isRunTimeComponentValue).
- */
-function componentOfApplication(tag, bindings, seen) {
-  if (ts.isIdentifier(tag)) {
-    const first = tag.text.charAt(0);
-    if (first !== first.toUpperCase() || tag.text.includes("-")) return true;
-    return bindingIsApplicationComponent(tag.text, bindings, seen);
-  }
-  const root = rootIdentifier(tag);
-  return root ? (bindings.get(root.text) ?? []).some(isImportBinding) : false;
-}
-
-function bindingIsApplicationComponent(name, bindings, seen) {
-  const entries = bindings.get(name);
-  if (!entries) return false;
-  if (seen.has(`component:${name}`)) return false;
-  seen.add(`component:${name}`);
-  return entries.some((entry) => {
-    if (entry.kind !== "variable") return true;
-    const init = unwrapExpression(entry.initializer);
-    if (!init) return false;
-    if (ts.isIdentifier(init)) return bindingIsApplicationComponent(init.text, bindings, seen);
-    return !isRunTimeComponentValue(init, bindings);
-  });
+/** The package name of a bare module specifier (`@scope/name/...` or `name/...`). */
+function packageNameOf(specifier) {
+  const parts = specifier.split("/");
+  return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
 }
 
 /**
- * Is a component's initializer a value loaded at run time? It is when it is
- *   (a) an awaited value;
- *   (b) a member of a value that is not an import binding (`mod.default`);
- *   (c) a call one of whose arguments is a RUN-TIME LOADER: a function (inline,
- *       declared or bound in the module, or a name the module does not bind,
- *       such as a parameter) whose body awaits a value or calls `import()`
- *       with a specifier that is not a string literal, and calls no `import()`
- *       with a string-literal specifier.
- * Every other call result (an ordinary factory, a wrapper of an imported
- * component, a loader that imports a named module) is application content.
+ * Is a module specifier application code? The `@/` alias, a relative path, or
+ * a package of the workspace (`packages/<dir>/package.json` names it).
+ * Libraries outside the workspace are not.
  */
-function isRunTimeComponentValue(init, bindings) {
-  if (ts.isAwaitExpression(init)) return true;
-  if (ts.isPropertyAccessExpression(init) || ts.isElementAccessExpression(init)) {
-    const root = rootIdentifier(init);
-    return root ? !(bindings.get(root.text) ?? []).some(isImportBinding) : true;
-  }
-  if (ts.isCallExpression(init)) return init.arguments.some((arg) => isRunTimeLoader(arg, bindings, new Set()));
-  return false;
+export function isApplicationSpecifier(specifier, workspacePackages) {
+  if (specifier.startsWith("@/") || specifier.startsWith(".")) return true;
+  return workspacePackages.has(packageNameOf(specifier));
 }
 
-function isRunTimeLoader(node, bindings, seen) {
-  const arg = unwrapExpression(node);
-  if (!arg) return false;
-  if (ts.isArrowFunction(arg) || ts.isFunctionExpression(arg)) return loaderBodyIsRunTime(arg.body);
-  if (ts.isIdentifier(arg)) {
-    const entries = bindings.get(arg.text);
-    if (!entries) return true; // a loader handed in at run time (a parameter)
-    if (seen.has(arg.text)) return false;
-    seen.add(arg.text);
+/** The names the workspace packages declare. */
+export function workspacePackageNames(repoRoot) {
+  const names = new Set();
+  let dirs = [];
+  try {
+    dirs = readdirSync(join(repoRoot, "packages"));
+  } catch {
+    return names;
+  }
+  for (const dir of dirs) {
+    const manifest = join(repoRoot, "packages", dir, "package.json");
+    if (!existsSync(manifest)) continue;
+    try {
+      const name = JSON.parse(readFileSync(manifest, "utf8")).name;
+      if (typeof name === "string" && name) names.add(name);
+    } catch {
+      // an unreadable manifest names no package
+    }
+  }
+  return names;
+}
+
+function isFunctionLike(node) {
+  return ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isClassExpression(node);
+}
+
+/** The property `name` of an object literal, as its value expression, or null. */
+function objectLiteralMember(objectLiteral, name) {
+  for (const prop of objectLiteral.properties) {
+    if (ts.isPropertyAssignment(prop) && prop.name && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) && prop.name.text === name) {
+      return prop.initializer;
+    }
+    if (ts.isShorthandPropertyAssignment(prop) && prop.name.text === name) return prop.name;
+  }
+  return null;
+}
+
+/**
+ * THE COMPONENT PRINCIPLE. A component is the APPLICATION'S when the gate can
+ * show that its code is application code: it resolves (through same-module
+ * constants, object-literal registries and member access) to a binding
+ * imported from application code (isApplicationSpecifier), a function or
+ * class declared in the module, or a function or class written in place; or
+ * it is the result of a call whose callee resolves so (an application
+ * factory), or of a call given such a component (a capitalized name) or a
+ * loader function whose body imports an application module by a literal
+ * specifier (`lazy(() => import("@/…"))`). Anything else is NOT the
+ * application's: a parameter, an awaited value, a member of a value that is no
+ * import, a call of a library given a loader of any other form — which is how
+ * a connector's own page reaches the route at run time.
+ */
+function componentIsApplication(node, ctx, seen) {
+  const expr = unwrapExpression(node);
+  if (!expr) return false;
+  if (isFunctionLike(expr)) return true;
+  if (ts.isIdentifier(expr)) {
+    const entries = ctx.bindings.get(expr.text);
+    if (!entries || seen.has(`c:${expr.text}`)) return false;
+    seen.add(`c:${expr.text}`);
     return entries.some((entry) => {
-      if (entry.kind === "declared") return Boolean(entry.node.body) && ts.isFunctionDeclaration(entry.node) && loaderBodyIsRunTime(entry.node.body);
-      if (entry.kind === "variable") return entry.initializer ? isRunTimeLoader(entry.initializer, bindings, seen) : false;
-      return false;
+      if (isImportBinding(entry)) return !entry.typeOnly && isApplicationSpecifier(entry.specifier, ctx.workspacePackages);
+      if (entry.kind === "declared") return true;
+      return entry.initializer ? componentIsApplication(entry.initializer, ctx, seen) : false;
     });
   }
+  if (ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr)) {
+    const root = rootIdentifier(expr);
+    const isAppImport = (entry) =>
+      isImportBinding(entry) && !entry.typeOnly && isApplicationSpecifier(entry.specifier, ctx.workspacePackages);
+    if (root && (ctx.bindings.get(root.text) ?? []).some(isAppImport)) return true;
+    const key = ts.isPropertyAccessExpression(expr)
+      ? expr.name.text
+      : ts.isStringLiteralLike(expr.argumentExpression)
+        ? expr.argumentExpression.text
+        : null;
+    if (key === null) return false;
+    const base = unwrapExpression(expr.expression);
+    const registries = [];
+    if (base && ts.isObjectLiteralExpression(base)) registries.push(base);
+    if (base && ts.isIdentifier(base)) {
+      for (const entry of ctx.bindings.get(base.text) ?? []) {
+        const init = entry.kind === "variable" ? unwrapExpression(entry.initializer) : null;
+        if (init && ts.isObjectLiteralExpression(init)) registries.push(init);
+      }
+    }
+    return registries.some((registry) => {
+      const member = objectLiteralMember(registry, key);
+      return member ? componentIsApplication(member, ctx, seen) : false;
+    });
+  }
+  if (ts.isCallExpression(expr)) {
+    if (calleeIsApplication(expr.expression, ctx, seen)) return true;
+    return expr.arguments.some((arg) => argumentGivesApplicationComponent(arg, ctx, seen));
+  }
   return false;
 }
 
-function loaderBodyIsRunTime(body) {
-  if (!body) return false;
-  let awaits = false;
-  let unnamedImport = false;
-  let namedImport = false;
+/** Does a callee resolve to application code (an application factory or helper)? */
+function calleeIsApplication(callee, ctx, seen) {
+  const expr = unwrapExpression(callee);
+  if (!expr) return false;
+  if (ts.isIdentifier(expr) || ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr)) {
+    return componentIsApplication(expr, ctx, seen);
+  }
+  return false;
+}
+
+function lastName(node) {
+  const expr = unwrapExpression(node);
+  if (ts.isIdentifier(expr)) return expr.text;
+  if (ts.isPropertyAccessExpression(expr)) return expr.name.text;
+  return "";
+}
+
+function argumentGivesApplicationComponent(arg, ctx, seen) {
+  const expr = unwrapExpression(arg);
+  if (!expr) return false;
+  if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) return importsApplicationModule(expr.body, ctx);
+  const name = lastName(expr);
+  const first = name.charAt(0);
+  if (!first || first !== first.toUpperCase() || first === first.toLowerCase()) return false;
+  return componentIsApplication(expr, ctx, seen);
+}
+
+/** Does a function body import an application module by a literal specifier? */
+function importsApplicationModule(body, ctx) {
+  let found = false;
   const visit = (node) => {
-    if (ts.isAwaitExpression(node)) awaits = true;
+    if (found) return;
     if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
       const spec = node.arguments[0] ? unwrapExpression(node.arguments[0]) : null;
-      if (spec && (ts.isStringLiteral(spec) || ts.isNoSubstitutionTemplateLiteral(spec))) namedImport = true;
-      else unnamedImport = true;
+      if (spec && ts.isStringLiteralLike(spec) && isApplicationSpecifier(spec.text, ctx.workspacePackages)) found = true;
     }
     ts.forEachChild(node, visit);
   };
-  visit(body);
-  return (awaits || unnamedImport) && !namedImport;
+  if (body) visit(body);
+  return found;
 }
 
-/** Does `node` carry setup content the application draws (see CLASS 4 above)? */
-export function drawsSetupContent(node, bindings, seen = new Set()) {
+/** Is a JSX tag drawn by the application? An intrinsic element is markup the module writes itself. */
+function tagIsApplication(tag, ctx, seen) {
+  if (ts.isIdentifier(tag)) {
+    const first = tag.text.charAt(0);
+    if (first !== first.toUpperCase() || tag.text.includes("-")) return true;
+  }
+  return componentIsApplication(tag, ctx, seen);
+}
+
+/**
+ * THE CONTENT PRINCIPLE. A value is APPLICATION CONTENT only when the gate can
+ * show it: a JSX element whose tag is an intrinsic element or an application
+ * component (the component principle above), an element or fragment holding such content as a child, a
+ * non-blank string or a number, a call whose callee resolves to application
+ * code (the module computes the content with its own code), or an array,
+ * conditional or logical expression, or a same-module constant, that holds
+ * such a value. Everything else is NOT a finding: `null`, `undefined`,
+ * booleans of any form (`!ready`), blank strings, parameters and props,
+ * imported values, and elements of components loaded at run time. This errs
+ * towards not failing fine work.
+ */
+export function drawsSetupContent(node, ctx, seen = new Set()) {
   if (!node) return false;
   if (ts.isJsxText(node)) return !node.containsOnlyTriviaWhiteSpaces;
-  if (ts.isJsxExpression(node)) return node.expression ? drawsSetupContent(node.expression, bindings, seen) : false;
+  if (ts.isJsxExpression(node)) return node.expression ? drawsSetupContent(node.expression, ctx, seen) : false;
   const expr = unwrapExpression(node);
   if (!expr) return false;
-  // An empty or white-space-only string (literal, or a template literal without substitutions) is no content.
   if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) return expr.text.trim() !== "";
-  switch (expr.kind) {
-    case ts.SyntaxKind.NullKeyword:
-    case ts.SyntaxKind.TrueKeyword:
-    case ts.SyntaxKind.FalseKeyword:
-      return false;
-    default:
-      break;
-  }
-  if (ts.isIdentifier(expr)) {
-    if (expr.text === "undefined") return false;
-    const entries = bindings.get(expr.text);
-    // A parameter or a name from outside the module: its content cannot be read here.
-    if (!entries) return true;
-    if (seen.has(`value:${expr.text}`)) return false;
-    seen.add(`value:${expr.text}`);
-    return entries.some((entry) =>
-      entry.kind === "variable" && entry.initializer ? drawsSetupContent(entry.initializer, bindings, seen) : true,
-    );
-  }
+  if (ts.isTemplateExpression(expr)) return true;
+  if (ts.isNumericLiteral(expr)) return true;
   if (ts.isJsxElement(expr)) {
-    if (componentOfApplication(expr.openingElement.tagName, bindings, seen)) return true;
-    return expr.children.some((child) => drawsSetupContent(child, bindings, seen));
+    return tagIsApplication(expr.openingElement.tagName, ctx, seen) || expr.children.some((c) => drawsSetupContent(c, ctx, seen));
   }
-  if (ts.isJsxSelfClosingElement(expr)) return componentOfApplication(expr.tagName, bindings, seen);
-  if (ts.isJsxFragment(expr)) return expr.children.some((child) => drawsSetupContent(child, bindings, seen));
+  if (ts.isJsxSelfClosingElement(expr)) return tagIsApplication(expr.tagName, ctx, seen);
+  if (ts.isJsxFragment(expr)) return expr.children.some((c) => drawsSetupContent(c, ctx, seen));
   if (ts.isConditionalExpression(expr)) {
-    return drawsSetupContent(expr.whenTrue, bindings, seen) || drawsSetupContent(expr.whenFalse, bindings, seen);
+    return drawsSetupContent(expr.whenTrue, ctx, seen) || drawsSetupContent(expr.whenFalse, ctx, seen);
   }
   if (ts.isBinaryExpression(expr)) {
     const op = expr.operatorToken.kind;
-    if (op === ts.SyntaxKind.AmpersandAmpersandToken) return drawsSetupContent(expr.right, bindings, seen);
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) return drawsSetupContent(expr.right, ctx, seen);
     if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken) {
-      return drawsSetupContent(expr.left, bindings, seen) || drawsSetupContent(expr.right, bindings, seen);
+      return drawsSetupContent(expr.left, ctx, seen) || drawsSetupContent(expr.right, ctx, seen);
     }
+    return false;
   }
-  if (ts.isArrayLiteralExpression(expr)) return expr.elements.some((el) => drawsSetupContent(el, bindings, seen));
-  // A call, a member, a literal or any other value: content the module computes.
-  return true;
+  if (ts.isArrayLiteralExpression(expr)) return expr.elements.some((el) => drawsSetupContent(el, ctx, seen));
+  if (ts.isCallExpression(expr)) return calleeIsApplication(expr.expression, ctx, new Set());
+  if (ts.isIdentifier(expr)) {
+    const entries = ctx.bindings.get(expr.text);
+    if (!entries || seen.has(`v:${expr.text}`)) return false;
+    seen.add(`v:${expr.text}`);
+    return entries.some((entry) => entry.kind === "variable" && Boolean(entry.initializer) && drawsSetupContent(entry.initializer, ctx, seen));
+  }
+  return false;
 }
 
 /** The SDK export a JSX tag names when it is bound by a static import from a class 4 module, or null. */
@@ -476,11 +566,12 @@ function setupModuleExportOf(tag, bindings) {
 }
 
 /** Class 4 elements in one module that the application gives setup content, as Map<SDK export, count>. */
-export function setupPageMounts(rel, text) {
+export function setupPageMounts(rel, text, { workspacePackages = new Set() } = {}) {
   const found = new Map();
   if (!CONNECTOR_SETUP_PAGE_MODULES.some((specifier) => text.includes(specifier))) return found;
   const sf = parse(rel, text);
   const bindings = moduleBindings(sf);
+  const ctx = { bindings, workspacePackages };
   const visit = (node) => {
     let opening = null;
     let children = [];
@@ -500,9 +591,9 @@ export function setupPageMounts(rel, text) {
             ts.isIdentifier(p.name) &&
             reads.props.includes(p.name.text) &&
             Boolean(p.initializer) &&
-            drawsSetupContent(p.initializer, bindings),
+            drawsSetupContent(p.initializer, ctx),
         );
-        const fromChildren = reads.childSyntax && children.some((child) => drawsSetupContent(child, bindings));
+        const fromChildren = reads.childSyntax && children.some((child) => drawsSetupContent(child, ctx));
         if (fromAttribute || fromChildren) {
           found.set(exported, (found.get(exported) ?? 0) + 1);
         }
@@ -563,6 +654,7 @@ export function scanApplicationBorder(repoRoot = REPO_ROOT, options = {}) {
   const types = {};
   const ceilings = {};
   const setup = {};
+  const workspacePackages = options.workspacePackages ?? workspacePackageNames(repoRoot);
   for (const rel of [...files].sort()) {
     if (!isInScope(rel) || isExemptFile(rel)) continue;
     // Scan the worktree truth: a file deleted but still in the index is gone.
@@ -574,7 +666,7 @@ export function scanApplicationBorder(repoRoot = REPO_ROOT, options = {}) {
       onFloor = true;
     }
     if (onFloor) ceilings[rel] = countTopLevelValueNames(text, rel);
-    for (const [name, n] of setupPageMounts(rel, text)) setup[`${rel} :: setup :: ${name}`] = n;
+    for (const [name, n] of setupPageMounts(rel, text, { workspacePackages })) setup[`${rel} :: setup :: ${name}`] = n;
   }
   return { types, ceilings, setup, vocabulary };
 }

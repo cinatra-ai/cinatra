@@ -304,22 +304,31 @@ with the TypeScript compiler API and refuses a new occurrence of:
    application gives it setup content through a prop the SDK renders: the
    page shell's `children` (attribute or nested children) and `actions`, the
    columns' `fields` and `aside` (the status column). Header text and state
-   copy are not read. `null`, `undefined`, a boolean, white space and an empty
-   or blank string are no content; an element of a component loaded at run
-   time (an awaited value, a member of a value that is no import binding, a
-   parameter, or a call given a loader that awaits or imports a module it does
-   not name and imports no named module) is the connector's own; same-module
-   constants are followed; every other value, an ordinary factory call's
-   result included, is content the application draws. Key
-   `file :: setup :: export`, with its count. The floor holds the
-   application's rendering of the schema-config setup forms and the status
-   card the setup route puts into one connector's status column (cinatra#5338);
-   the vocabulary-born admission never applies to it. Stated limits: a dynamic
+   copy are not read. **Content principle:** a value is application content
+   only when the gate can show it: intrinsic markup, an element of an
+   application component, a non-blank string or a number, a call of
+   application code, or an array, conditional, logical expression or
+   same-module constant holding one; booleans of any form, blank strings,
+   parameters, props, imported values and run-time components are no finding.
+   **Component principle:** a component is the application's only when it
+   resolves (through same-module constants, object-literal registries and
+   member access) to an import from application code (`@/`, a relative path,
+   a workspace package), a declaration in the module, a call of application
+   code, or a library call given such a component or a loader importing an
+   application module by a literal specifier; anything the gate cannot
+   resolve so is the connector's own, loaded at run time. Both err towards
+   not failing fine work. Key `file :: setup :: export`, with its count. The
+   floor holds the application's rendering of the schema-config setup forms
+   and the status card the setup route puts into one connector's status
+   column (cinatra#5338); the vocabulary-born admission never applies to it.
+   Stated limits: content handed in through a parameter or prop, an imported
+   content value, a registry nested deeper than one level or keyed at run
+   time, a library call given a lower-case application function, a dynamic
    import or `require` of the SDK modules, the SDK's own relative imports,
-   spread attributes, a same-file alias of an SDK component and a setup page
-   drawn without the SDK modules are not read, and names are resolved by text
-   within a module (shadowing is not followed). Next stage: `createElement`
-   calls of the SDK components.
+   spread attributes, a same-file alias of an SDK component, an escaped
+   character in the SDK module specifier, a setup page drawn without the SDK
+   modules, and shadowing. Next stage: `createElement` calls of the SDK
+   components and the call sites of host wrappers.
 
 `connector-artifact-road-gate.mjs` refuses a new **class 6 road**: from a
 module that faces connectors to a module that creates an artifact.
