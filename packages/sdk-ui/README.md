@@ -137,6 +137,18 @@ import { PlugConnected } from "@cinatra-ai/sdk-ui/icons";
 
 The module is a registry, not a single-glyph file: each glyph exports its `IconNode` path set alongside the component, so a new first-party mark is one node + one `createLucideIcon` line.
 
+### The mode hook: `@cinatra-ai/sdk-ui/use-mode`
+
+Light or dark is the MODE; which theme pack paints it is another setting (cinatra#4727). The application writes the resolved mode on the document root as `data-mode="light|dark"` and the pack as `data-theme="<pack>"`. A component that must know the mode (a code highlighter, a diagram library, a toaster) asks this hook and never a palette's name:
+
+```tsx
+import { useMode } from "@cinatra-ai/sdk-ui/use-mode";
+
+const mode = useMode(); // "light" | "dark", the resolved mode, never "system"
+```
+
+The hook reads the root attribute, so it takes no dependency on the provider library and works in every document the application serves. Exported from its own subpath, never from the root barrel.
+
 ## TypeScript exports
 
 ```ts

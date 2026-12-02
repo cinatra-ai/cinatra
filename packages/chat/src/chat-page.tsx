@@ -22,7 +22,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { authClient } from "@/lib/auth-client";
-import { useTheme } from "next-themes";
+import { useMode } from "@cinatra-ai/sdk-ui/use-mode";
 import type { ThemeName } from "./syntax-highlight";
 import { PromptField, type PromptFieldHandle, type Mentionable, type WidgetSubmitHandle } from "@cinatra-ai/sdk-ui";
 // The widget set is NOT imported from extension packages here. It arrives as
@@ -135,8 +135,9 @@ import { ConversationColumn, CHAT_THREAD_HOST } from "./conversation-column";
 // ---------------------------------------------------------------------------
 
 export function ChatPage({ initialThreadId, initialThreadName, initialAssistantPackage, initialInstanceId, remoteChat, userId, initialMention, initialMode, initialPrompt, widgets = EMPTY_WIDGETS, widgetManifests = EMPTY_WIDGET_MANIFESTS, chatViews = EMPTY_CHAT_VIEWS }: ChatPageProps = {}) {
-  const { resolvedTheme } = useTheme();
-  const theme: ThemeName = resolvedTheme === "dark" ? "github-dark" : "github-light";
+  // The code highlight follows the MODE, never the palette's name (cinatra#4727).
+  const mode = useMode();
+  const theme: ThemeName = mode === "dark" ? "github-dark" : "github-light";
   // Manifest-driven widget runtime — registries/detectors/wizard helpers
   // derived from the props-resolved catalog (see ./widget-runtime).
   const widgetRuntime = useMemo(
