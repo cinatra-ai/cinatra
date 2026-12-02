@@ -191,6 +191,12 @@ const OAS = JSON.stringify({
 // question the cell is named for.
 const RUN_TAG = process.env.E2E_UPLOAD_RUN_TAG ?? Date.now().toString(36);
 
+// THE MADE-UP VENDOR. Every package this walk supplies is published under the
+// scope of the border proof (src/lib/__tests__/made-up-extension-border-proof.test.ts),
+// a scope that occurs nowhere in core: what installs here installs for an
+// extension core does not know (cinatra#5327, part of cinatra#5057).
+const VENDOR = "quorvane";
+
 // The KIND-AT-END naming convention the product enforces on every road: a
 // package of a kind is named `@<vendor>/<slug>-<kind>` (the skill packaging
 // verdict and the artifact validator both refuse anything else), so the run
@@ -199,7 +205,7 @@ function packageName(
   kind: "agent" | "skill" | "connector" | "artifact",
   tag: string = RUN_TAG,
 ): string {
-  return `@acme/upload-walk-${tag}-${kind}`;
+  return `@${VENDOR}/upload-walk-${tag}-${kind}`;
 }
 
 // THE WALK'S OWN SKILL, NAMED. The catalog stores a skill's name as the
@@ -311,7 +317,7 @@ function packageZip(
 // the package the refusal cell is named for. It carries its own name so it never
 // meets the row the install cell wrote, and the name still ends in the kind, as
 // the product requires on every road.
-const UNDECLARED_CONNECTOR_NAME = `@acme/upload-walk-${RUN_TAG}-undeclared-connector`;
+const UNDECLARED_CONNECTOR_NAME = `@${VENDOR}/upload-walk-${RUN_TAG}-undeclared-connector`;
 
 function undeclaredConnectorZip(): Buffer {
   return storedZip([
@@ -331,7 +337,7 @@ const RETIRED_ZIP = storedZip([
   {
     name: "package.json",
     content: JSON.stringify({
-      name: "@acme/upload-walk-retired",
+      name: `@${VENDOR}/upload-walk-retired`,
       version: "1.0.0",
       cinatra: { kind: "workflow" },
     }),
@@ -597,8 +603,9 @@ for (const palette of PALETTES) {
       // listing. Anchored at the END of the path for the same reason the three
       // cells above are.
       const slug = packageName("connector").split("/")[1] as string;
+      const setupPath = `/connectors/${VENDOR}/${slug}/setup`;
       await page.waitForURL(
-        new RegExp(`/connectors/acme/${slug}/setup/?(?:[?#].*)?$`),
+        (url) => url.pathname === setupPath || url.pathname === `${setupPath}/`,
         { timeout: 60_000 },
       );
       await applyPalette(page, palette);
@@ -894,12 +901,14 @@ for (const palette of PALETTES) {
       // title is the flow's own declared name rather than the package name.
       await expect(page.getByTestId("scope-agents-list")).toBeVisible({ timeout: 60_000 });
       const settingsLink = page.locator(
-        `a[href="/workspace/agents/acme/${agentSlug}/settings?tab=skills"]`,
+        `a[href="/workspace/agents/${VENDOR}/${agentSlug}/settings?tab=skills"]`,
       );
       await expect(settingsLink).toHaveCount(1, { timeout: 30_000 });
       await settingsLink.click();
       await page.waitForURL(
-        new RegExp(`/workspace/agents/acme/${agentSlug}/settings\\?(?:.*&)?tab=skills(?:[&#]|$)`),
+        (url) =>
+          url.pathname === `/workspace/agents/${VENDOR}/${agentSlug}/settings` &&
+          url.searchParams.get("tab") === "skills",
         { timeout: 60_000 },
       );
       await applyPalette(page, palette);
@@ -1003,7 +1012,7 @@ for (const palette of PALETTES) {
       await page.goto("/personal/agents");
       await applyPalette(page, palette);
       await expect(
-        page.locator(`a[href^="/personal/agents/acme/${agentSlug}/"]`).first(),
+        page.locator(`a[href^="/personal/agents/${VENDOR}/${agentSlug}/"]`).first(),
       ).toBeVisible({ timeout: 60_000 });
 
       // Back to the organization, and on through the scope's own tab strip as
@@ -1030,7 +1039,7 @@ for (const palette of PALETTES) {
       // THE SENTENCE'S OTHER HALF: the package the install anchored at the
       // workspace has no card at this scope.
       await expect(
-        page.locator(`a[href^="/organizations/${orgId}/agents/acme/${agentSlug}/"]`),
+        page.locator(`a[href^="/organizations/${orgId}/agents/${VENDOR}/${agentSlug}/"]`),
       ).toHaveCount(0);
       await shot(page, `cell4-skill-not-offered-${palette}`);
     });
