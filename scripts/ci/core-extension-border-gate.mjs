@@ -96,8 +96,9 @@
 // CORE'S OWN TOOLS (cinatra#5354, stage 1, rule `pack-named-core-tool`): a tool that core registers
 // itself (the core rows of the authz inventory, AUTHZ_INVENTORY_FILE, on the `mcp` and `register_ctx`
 // roads) under a name that STARTS with two or more leading words of one pinned package's name
-// (packNameTokens) and that the row's file holds as a string token outside comments
-// (exactStringLiterals) is a finding, one per name and file. The passthrough admission sets stay with
+// (packNameTokens) and that the row's file registers in code by the builder's own patterns
+// (inventoryCodeRegistrations: comment-free, the name a real token where the pattern captured it)
+// is a finding, one per name and file. The passthrough admission sets stay with
 // `pack-named-passthrough`; a place that rule reports is not counted again. See the border document.
 //
 // COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
@@ -561,43 +562,99 @@ export function readCoreToolRegistrations(repoRoot) {
   return core;
 }
 
+/** The two text patterns of the inventory builder's `mcp` road (scripts/build-authz-inventory.mjs,
+ *  REGISTER_RE, TOOL_META_BLOCK_RE and TOOL_META_KEY_RE), copied character for character; a test
+ *  compares them with the builder's source. The builder cannot be imported (it runs on load). */
+export const INVENTORY_REGISTER_RE = /server\s*\.\s*registerTool\s*\(\s*["'`]([a-zA-Z0-9_]+)["'`]/g;
+export const INVENTORY_TOOL_META_BLOCK_RE = /(?:[A-Z_]*TOOL_META[A-Z_]*)\s*:\s*Record<[^>]+>\s*=\s*\{([\s\S]*?)\n\}\s*;/g;
+export const INVENTORY_TOOL_META_KEY_RE = /^\s{2,}(?:"([a-z_][a-z0-9_]*)"|([a-z_][a-z0-9_]*))\s*:\s*\{/gm;
+
+/** The tool names one core file registers by the builder's `mcp` patterns, read as code
+ *  (cinatra#5354), as Map<name, line>. The patterns run on the comment-masked text (maskComments
+ *  keeps every position), so a registration inside a comment is not matched. A match counts only
+ *  when the name stands at the captured place as a real token of the syntax tree: for
+ *  `server.registerTool("<name>"`, a string literal or a template without a substitution that STARTS
+ *  at the captured opening quote; for a `*TOOL_META*` key, a quoted property name that starts at the
+ *  captured quote, or an unquoted property name (an identifier that names a property assignment)
+ *  that starts at the captured name. Registration-looking text inside a string or a template is
+ *  therefore not a registration: its quote is not where a token starts. The line is the line of the
+ *  name; the first one counts. */
+export function inventoryCodeRegistrations({ file, text }) {
+  const masked = maskComments(text);
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindOf(file));
+  const tokenAt = new Map();
+  const visit = (node) => {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      tokenAt.set(node.getStart(sf), node.text);
+    } else if (ts.isIdentifier(node) && node.parent && ts.isPropertyAssignment(node.parent) && node.parent.name === node) {
+      tokenAt.set(node.getStart(sf), node.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  const out = new Map();
+  const record = (name, pos) => {
+    if (tokenAt.get(pos) !== name || out.has(name)) return;
+    out.set(name, sf.getLineAndCharacterOfPosition(pos).line + 1);
+  };
+  for (const m of masked.matchAll(new RegExp(INVENTORY_REGISTER_RE.source, "g"))) {
+    // The opening quote stands right before the captured name, which ends one character before the match.
+    record(m[1], m.index + m[0].length - m[1].length - 2);
+  }
+  for (const block of masked.matchAll(new RegExp(INVENTORY_TOOL_META_BLOCK_RE.source, "g"))) {
+    const bodyStart = block.index + block[0].indexOf(block[1]);
+    for (const k of block[1].matchAll(new RegExp(INVENTORY_TOOL_META_KEY_RE.source, "gm"))) {
+      const name = k[1] ?? k[2];
+      if (!name || name === "description" || name === "inputSchema" || name === "title") continue;
+      // The key (its quote, or the bare name) starts after the leading whitespace of the match.
+      record(name, bodyStart + k.index + (k[0].length - k[0].trimStart().length));
+    }
+  }
+  return out;
+}
+
 /** A tool that core registers itself under a name that starts with one pinned pack's name
  *  (cinatra#5354, stage 1). Read: each row of `rows` (readCoreToolRegistrations) on the `mcp` and
  *  `register_ctx` roads. A `passthrough` row is a name in the passthrough route's admission sets;
- *  those sets are pack-named-passthrough's, so they are not read here. A row is only a candidate:
- *  the inventory builder reads raw text, comments included, so a row counts only when the gate's
- *  own comment-free reading of the row's file (exactStringLiterals) holds the tool name as a whole
- *  string token. A name that stands in a comment only is not a finding; a name in a comment and in
- *  code is found once. `readText(file)` gives the text of a repo-relative file, or null when the
- *  file is gone; a gone file fails closed, because the inventory test keeps every row on a file of
- *  the tree, so a row on a gone file means the inventory is stale. One finding per name and file;
- *  the detail is the tool name. */
+ *  those sets are pack-named-passthrough's, so they are not read here. An `mcp` row is only a
+ *  candidate: the inventory builder matches its two patterns on raw text, comments and string
+ *  contents included, and keeps one row per name and file (the smallest line), so the row's line
+ *  may point at a comment while the real registration stands elsewhere. The row counts only when
+ *  inventoryCodeRegistrations finds the same name in the same file by the builder's own patterns on
+ *  comment-free text, with the name standing as a real token at the place the pattern captured it.
+ *  A `register_ctx` row is read by the builder from the syntax tree with a literal name, so it
+ *  counts as it is. EVERY row's file is checked first, before any name is matched: a row on a file
+ *  that is not in the tree fails closed, because the inventory test keeps every row on a file of
+ *  the tree, so such a row means the inventory is stale. `readText(file)` gives the text of a
+ *  repo-relative file, or null. One finding per name and file; the detail is the tool name. */
 export function scanCoreToolRegistrations({ rows, packs, readText }) {
   const tokens = packNameTokens(packs);
+  const texts = new Map();
+  for (const r of rows) {
+    const file = String(r?.file ?? "");
+    if (texts.has(file)) continue;
+    const text = readText(file);
+    if (text === null || text === undefined) {
+      throw new Error(
+        `[core-extension-border] the authz inventory names ${file}, which is not in the tree — the inventory is stale (pnpm authz:inventory); the gate fails closed`,
+      );
+    }
+    texts.set(file, text);
+  }
+  const registrations = new Map();
+  const registered = (file) => {
+    if (!registrations.has(file)) registrations.set(file, inventoryCodeRegistrations({ file, text: texts.get(file) }));
+    return registrations.get(file);
+  };
   const out = [];
   const seen = new Set();
-  const literals = new Map();
-  const literalLines = (file) => {
-    if (!literals.has(file)) {
-      const text = readText(file);
-      if (text === null || text === undefined) {
-        throw new Error(
-          `[core-extension-border] the authz inventory names ${file}, which is not in the tree — the inventory is stale (pnpm authz:inventory); the gate fails closed`,
-        );
-      }
-      const lines = new Map();
-      for (const { value, line } of exactStringLiterals({ file, text })) if (!lines.has(value)) lines.set(value, line);
-      literals.set(file, lines);
-    }
-    return literals.get(file);
-  };
   for (const r of rows) {
     if (r?.road === "passthrough") continue;
     const name = String(r?.primitiveName ?? "");
     const file = String(r?.file ?? "");
     const token = packTokenStartingName(name, tokens);
     if (!token || seen.has(`${file}::${name}`)) continue;
-    const line = literalLines(file).get(name);
+    const line = r.road === "register_ctx" ? (Number.isInteger(r.line) ? r.line : 0) : registered(file).get(name);
     if (line === undefined) continue;
     seen.add(`${file}::${name}`);
     out.push(

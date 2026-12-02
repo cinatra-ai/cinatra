@@ -2985,7 +2985,7 @@ describe("core/extension border — pack-named-core-tool", () => {
     const readText = (file: string) =>
       file in texts
         ? texts[file]
-        : `export const TOOL_META = {\n${rows.filter((r) => r.file === file).map((r) => `  "${r.primitiveName}": {},`).join("\n")}\n};\n`;
+        : `export const TOOL_META: Record<string, object> = {\n${rows.filter((r) => r.file === file).map((r) => `  "${r.primitiveName}": {},`).join("\n")}\n};\n`;
     try {
       return tools.scanCoreToolRegistrations({ rows, packs: PACKS, readText }).map((f) => `${f.rule} ${f.file}::${f.detail}`);
     } catch (e) {
@@ -3002,9 +3002,50 @@ describe("core/extension border — pack-named-core-tool", () => {
     expect(scan([row("quill_ledger_comment_only"), row("quill_ledger_both")], { [FILE]: text })).toEqual([`${RULE} ${FILE}::quill_ledger_both`]);
   });
 
-  it("fails closed on a row whose file is not in the tree (a stale inventory)", () => {
-    const out = scan([row("quill_ledger_gone", "src/lib/gone.ts")], { "src/lib/gone.ts": null });
+  it("a plain constant with the name plus a commented-out registration is no finding", () => {
+    const text = ['const legacyName = "quill_ledger_old";', '// server.registerTool("quill_ledger_old", {});', "export { legacyName };"].join("\n");
+    expect(scan([row("quill_ledger_old")], { [FILE]: text })).toEqual([]);
+  });
+
+  it("registration-looking text inside a string or a template is no finding", () => {
+    const text = [
+      "const help = \"call server.registerTool('quill_ledger_in_string', {}) to add one\";",
+      'const tpl = `server.registerTool("quill_ledger_in_template", {})`;',
+      'const meta = "TOOL_META: Record<string, object> = {\\n  \\"quill_ledger_in_meta\\": {\\n};";',
+      "export { help, tpl, meta };",
+    ].join("\n");
+    expect(scan([row("quill_ledger_in_string"), row("quill_ledger_in_template"), row("quill_ledger_in_meta")], { [FILE]: text })).toEqual([]);
+  });
+
+  it("reads both registration forms as code: a literal or template name, a quoted or an unquoted table key", () => {
+    const text = [
+      "server.registerTool(`quill_ledger_tpl_name`, {});",
+      "export const TOOL_META: Record<string, object> = {",
+      '  "quill_ledger_quoted": {},',
+      "  quill_ledger_bare: {},",
+      "};",
+    ].join("\n");
+    expect(scan([row("quill_ledger_tpl_name"), row("quill_ledger_quoted"), row("quill_ledger_bare")], { [FILE]: text })).toEqual([
+      `${RULE} ${FILE}::quill_ledger_tpl_name`,
+      `${RULE} ${FILE}::quill_ledger_quoted`,
+      `${RULE} ${FILE}::quill_ledger_bare`,
+    ]);
+  });
+
+  it("fails closed on any row whose file is not in the tree (a stale inventory), a generic name included", () => {
+    const out = scan([row("objects_get", "src/lib/gone.ts")], { "src/lib/gone.ts": null });
     expect(out.map((l) => (l.startsWith("threw:") && l.includes("stale") ? "threw: stale" : l))).toEqual(["threw: stale"]);
+  });
+
+  it("uses the inventory builder's own patterns, character for character", () => {
+    const builder = readFileSync(path.join(REPO_ROOT, "scripts/build-authz-inventory.mjs"), "utf8");
+    const mirror = gate as unknown as Record<string, RegExp | undefined>;
+    const sourceOf = (name: string) => new RegExp(`const ${name} = (/.*/[a-z]*);`).exec(builder)?.[1];
+    expect([
+      `${mirror.INVENTORY_REGISTER_RE}`,
+      `${mirror.INVENTORY_TOOL_META_BLOCK_RE}`,
+      `${mirror.INVENTORY_TOOL_META_KEY_RE}`,
+    ]).toEqual([sourceOf("REGISTER_RE"), sourceOf("TOOL_META_BLOCK_RE"), sourceOf("TOOL_META_KEY_RE")]);
   });
 
   it("the real inventory builder on a made-up tree: a registration in code is found, one in a comment only is not", () => {
@@ -3028,6 +3069,8 @@ describe("core/extension border — pack-named-core-tool", () => {
           '  // server.registerTool("quill_ledger_comment_only", {});',
           '  server.registerTool("quill_ledger_invoice_send", {});',
           "}",
+          'export const legacyName = "quill_ledger_old";',
+          '// server.registerTool("quill_ledger_old", {});',
         ].join("\n") + "\n",
       );
       mkdirSync(path.join(root, "src/lib/authz/__generated__"), { recursive: true });
@@ -3035,6 +3078,7 @@ describe("core/extension border — pack-named-core-tool", () => {
       expect(built.status, built.stderr).toBe(0);
       const inventory = readFileSync(path.join(root, "src/lib/authz/__generated__/inventory.json"), "utf8");
       expect(inventory).toContain("quill_ledger_comment_only");
+      expect(inventory).toContain("quill_ledger_old");
       const baselinePath = path.join(root, "ledger.json");
       writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
       const run = gate.scanRepository as unknown as (o: Record<string, unknown>) => { findings: Finding[] };
@@ -3109,7 +3153,7 @@ describe("core/extension border — pack-named-core-tool", () => {
       put("cinatra-dev-extensions.lock.json", lock);
       put("packages/agents/src/synthetic-kind-table.ts", 'const RENDERER_KIND_TABLE = {\n  "list-picker": { renderer: "x" },\n};\n');
       put("src/app/api/route.ts", 'const ALLOWED_TOOLS = new Set(["quill_ledger_invoice_send"]);\n');
-      put(FILE, 'export const TOOL_META = {\n  "quill_ledger_invoice_send": {},\n};\n');
+      put(FILE, 'export const TOOL_META: Record<string, object> = {\n  "quill_ledger_invoice_send": {},\n};\n');
       const baselinePath = path.join(root, "ledger.json");
       writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
       const rows = [row("quill_ledger_invoice_send", "src/app/api/route.ts"), row("quill_ledger_invoice_send")];
