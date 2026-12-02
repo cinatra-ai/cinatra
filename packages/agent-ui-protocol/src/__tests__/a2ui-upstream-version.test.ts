@@ -30,6 +30,14 @@ describe("A2UI copy and declared upstream version agree", () => {
     expect(m.A2UI_ENVELOPE_VERSION).toBe(`v${m.A2UI_SPEC_VERSION}`);
   });
 
+  it("types every message variant's version from the one derived envelope type", () => {
+    // The vitest run does not type-check, so read the declarations as text:
+    // each of the four variants must use the derived type, never a literal.
+    const source = readFileSync(fileURLToPath(new URL("../a2ui-messages.ts", import.meta.url)), "utf8");
+    const versionLines = source.split("\n").filter((line) => line.startsWith("  version:"));
+    expect(versionLines).toEqual(Array(4).fill("  version: A2UiEnvelopeVersion;"));
+  });
+
   it("installed upstream package is the declared version and ships the stated spec", async (ctx) => {
     const m = await load();
     const folder = installedUpstreamFolder(import.meta.url);

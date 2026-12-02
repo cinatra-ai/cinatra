@@ -12,9 +12,9 @@
 // added line (precedent: tests/e2e/wp-settings-catalog/settings-catalog.spec.ts).
 export const A2UI_SPEC_VERSION = "0.9";
 export const A2UI_UPSTREAM_PACKAGE_VERSION = "0.10.6";
-// Compile-time check: must stay assignable to every message's `version`.
-export const A2UI_ENVELOPE_VERSION =
-  `v${A2UI_SPEC_VERSION}` as const satisfies A2UiMessage["version"];
+export const A2UI_ENVELOPE_VERSION = `v${A2UI_SPEC_VERSION}` as const;
+// The one type of every message's `version`, derived from the constant above.
+export type A2UiEnvelopeVersion = typeof A2UI_ENVELOPE_VERSION;
 
 export const A2UI_MESSAGE_TYPES = [
   "createSurface",
@@ -45,7 +45,7 @@ export type ComponentDefinition = {
 // ---------------------------------------------------------------------------
 
 export type CreateSurfaceMessage = {
-  version: "v0.9";
+  version: A2UiEnvelopeVersion;
   createSurface: {
     surfaceId: string;
     /** REQUIRED per A2UI v0.9 spec — identifies which component catalog to use. */
@@ -55,7 +55,7 @@ export type CreateSurfaceMessage = {
 };
 
 export type UpdateComponentsMessage = {
-  version: "v0.9";
+  version: A2UiEnvelopeVersion;
   updateComponents: {
     surfaceId: string;
     components: ComponentDefinition[];
@@ -63,7 +63,7 @@ export type UpdateComponentsMessage = {
 };
 
 export type UpdateDataModelMessage = {
-  version: "v0.9";
+  version: A2UiEnvelopeVersion;
   updateDataModel: {
     surfaceId: string;
     path: string;
@@ -72,7 +72,7 @@ export type UpdateDataModelMessage = {
 };
 
 export type DeleteSurfaceMessage = {
-  version: "v0.9";
+  version: A2UiEnvelopeVersion;
   deleteSurface: {
     surfaceId: string;
   };
