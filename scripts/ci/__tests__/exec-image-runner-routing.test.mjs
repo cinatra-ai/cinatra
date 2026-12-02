@@ -174,6 +174,26 @@ function hostMutationSteps(text) {
   return found;
 }
 
+/**
+ * Whether a host-mutation step's `if:` line lets the step run on a hosted
+ * runner ONLY. The runner predicate must be one conjunct of an AND chain:
+ * an `||` anywhere could OR it with a condition that is true on a
+ * self-hosted runner, and a negated or reworded predicate is not the
+ * predicate. Line-based like the rest of this file; a guard in another shape
+ * fails here and has to be written in this one.
+ */
+function guardIsHostedOnly(guard) {
+  if (typeof guard !== "string") return false;
+  const line = guard.trim().replace(/^if:\s*/, "");
+  const wrapped = /^\$\{\{\s*(.*?)\s*\}\}$/.exec(line);
+  const expr = wrapped ? wrapped[1] : line;
+  if (expr.includes("||") || expr.includes("vars.")) return false;
+  return expr
+    .split("&&")
+    .map((part) => part.trim())
+    .includes("runner.environment == 'github-hosted'");
+}
+
 /** One job's own block WITH its comments — the reasons are what this reads. */
 function rawJobBlock(text, id) {
   const lines = text.split("\n");
@@ -203,11 +223,31 @@ describe("the host-mutation steps are guarded by the runner's environment alone"
       expect(steps.length, workflow).toBe(count);
       for (const step of steps) {
         expect(step.guard, `${workflow} — ${step.name}`).toBeTruthy();
-        expect(step.guard, `${workflow} — ${step.name}`).toContain(
-          "runner.environment == 'github-hosted'",
-        );
-        expect(step.guard, `${workflow} — ${step.name}`).not.toContain("vars.");
+        expect(
+          guardIsHostedOnly(step.guard),
+          `${workflow} — ${step.name}: ${step.guard}`,
+        ).toBe(true);
       }
+    }
+  });
+
+  it("accepts only a guard that requires the hosted runner", () => {
+    for (const guard of [
+      "if: ${{ runner.environment == 'github-hosted' }}",
+      "if: ${{ needs.detect.outputs.skip_runtime != 'true' && runner.environment == 'github-hosted' }}",
+    ]) {
+      expect(guardIsHostedOnly(guard), guard).toBe(true);
+    }
+    for (const guard of [
+      null,
+      "if: ${{ always() || runner.environment == 'github-hosted' }}",
+      "if: ${{ runner.environment == 'github-hosted' || github.event_name == 'push' }}",
+      "if: ${{ !(runner.environment == 'github-hosted') }}",
+      "if: ${{ runner.environment != 'github-hosted' }}",
+      "if: ${{ vars.CI_BUILD_SWAP == '1' && runner.environment == 'github-hosted' }}",
+      "if: ${{ always() }}",
+    ]) {
+      expect(guardIsHostedOnly(guard), String(guard)).toBe(false);
     }
   });
 });

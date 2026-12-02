@@ -810,18 +810,25 @@ jobs:
       - name: Free the application port on the runner
         # The "Free the design port on the runner" step of
         # design-visual-verify.yml (cinatra#3383, cinatra#3416), unchanged but
-        # for the port's name: a server an earlier job of THIS runner left
-        # behind is stopped; a holder this job cannot claim (not a `node ...
-        # server.js`, or outside this runner's work root) fails the step loudly
-        # and nothing is killed.
+        # for the port's name and for two points where it FAILS CLOSED: a
+        # holder is this job's only when it is a `node ... server.js` whose
+        # working directory is PROVEN to be under this runner's own work root,
+        # so an unset RUNNER_WORKSPACE or an unreadable working directory makes
+        # the holder foreign; and a runner with neither lsof nor fuser fails
+        # the step when anything answers on the port, because it cannot tell
+        # whose it is. A holder this job cannot claim fails the step loudly and
+        # nothing is killed.
         run: |
           set -uo pipefail
           if command -v lsof >/dev/null 2>&1; then
             holders="$(lsof -ti "tcp:${E2E_PORT}" -sTCP:LISTEN || true)"
           elif command -v fuser >/dev/null 2>&1; then
             holders="$(fuser "${E2E_PORT}/tcp" 2>/dev/null | tr -s ' ' '\n' || true)"
+          elif (exec 3<>"/dev/tcp/127.0.0.1/${E2E_PORT}") 2>/dev/null; then
+            echo "::error::port ${E2E_PORT} answers, and neither lsof nor fuser is on this runner to name its holder — refusing to start beside it."
+            exit 1
           else
-            echo "::warning::neither lsof nor fuser on this runner — port ${E2E_PORT} not checked"
+            echo "port ${E2E_PORT} is free (no listener answers; neither lsof nor fuser on this runner)"
             exit 0
           fi
           holders="$(printf '%s\n' "${holders}" | tr -d ' ' | grep -E '^[0-9]+$' || true)"
@@ -844,15 +851,17 @@ jobs:
                 continue
                 ;;
             esac
-            if [ -n "${work_root}" ] && [ -n "${cwd}" ]; then
-              case "${cwd}" in
-                "${work_root}"/*) ;;
-                *)
-                  foreign="${foreign} ${pid} [cwd ${cwd}]"
-                  continue
-                  ;;
-              esac
+            if [ -z "${work_root}" ] || [ -z "${cwd}" ]; then
+              foreign="${foreign} ${pid} [owner not provable: work root '${work_root}', cwd '${cwd}']"
+              continue
             fi
+            case "${cwd}" in
+              "${work_root}"/*) ;;
+              *)
+                foreign="${foreign} ${pid} [cwd ${cwd}]"
+                continue
+                ;;
+            esac
             mine="${mine} ${pid}"
           done
           if [ -n "${foreign}" ]; then
@@ -880,6 +889,14 @@ jobs:
       - name: Wait for server ready (prod boot + DB schema provisioning)
         run: |
           for i in $(seq 1 60); do
+            # Only THIS job's server may answer: a server that exited (for
+            # example on EADDRINUSE) fails the step at once, so the probe never
+            # takes another process on the port for ready.
+            if ! kill -0 "${UPLOAD_SERVER_PID}" 2>/dev/null; then
+              echo "::error::the production server (PID ${UPLOAD_SERVER_PID}) exited before it was ready"
+              tail -200 "$UPLOAD_SERVER_LOG"
+              exit 1
+            fi
             code=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:${E2E_PORT}/api/auth/get-session" --max-time 5 2>/dev/null || echo 000)
             if [ "$code" = "200" ]; then echo "server ready after ${i} × 5s"; exit 0; fi
             sleep 5

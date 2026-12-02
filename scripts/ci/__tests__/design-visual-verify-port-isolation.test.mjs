@@ -38,6 +38,7 @@
 
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -249,5 +250,85 @@ describe("the port-freeing step kills only a holder it can claim", () => {
     const firstKill = free.search(/\bkill (?:-9 )?"\$\{pid\}"/);
     expect(firstKill).toBeGreaterThan(-1);
     expect(free.indexOf("exit 1")).toBeLessThan(firstKill);
+  });
+});
+
+// THE SAME STEP IN THE EXTENSIONS UPLOAD JOB (cinatra#5327), FAIL-CLOSED.
+//
+// e2e-app-suites.yml's extensions-upload-e2e job takes this workflow's port
+// derivation and port-freeing step, and two points of that step are closed
+// there: a holder is the job's own only when its working directory is PROVEN
+// to be under the runner's work root (an unset RUNNER_WORKSPACE or an
+// unreadable working directory makes it foreign), and a runner with neither
+// lsof nor fuser refuses to start when anything answers on the port.
+const UPLOAD_WORKFLOW = ".github/workflows/e2e-app-suites.yml";
+const UPLOAD_LINES = readFileSync(join(REPO_ROOT, UPLOAD_WORKFLOW), "utf8").split("\n");
+
+function uploadJobBlock(id) {
+  const jobsLine = UPLOAD_LINES.findIndex((line) => line === "jobs:");
+  const start = UPLOAD_LINES.findIndex(
+    (line, index) => index > jobsLine && JOB_HEADER.exec(line)?.[1] === id,
+  );
+  if (start === -1) return null;
+  let end = start + 1;
+  while (end < UPLOAD_LINES.length && !JOB_HEADER.test(UPLOAD_LINES[end])) end += 1;
+  return UPLOAD_LINES.slice(start, end)
+    .filter((line) => !isComment(line))
+    .join("\n");
+}
+
+describe("the extensions upload job's port-freeing step fails closed", () => {
+  const free = () => {
+    const found = stepScript(uploadJobBlock("extensions-upload-e2e") ?? "", /- name: .*[Ff]ree.*port/);
+    expect(found, "the port-freeing step's run: script").toBeTypeOf("string");
+    return found;
+  };
+
+  it("identifies the holder before it kills, and refuses before the first kill", () => {
+    const script = free();
+    expect(script).toContain("-sTCP:LISTEN");
+    expect(script).toContain("server.js");
+    expect(script).toContain("RUNNER_WORKSPACE");
+    const firstKill = script.search(/\bkill (?:-9 )?"\$\{pid\}"/);
+    expect(firstKill).toBeGreaterThan(-1);
+    expect(script.indexOf("exit 1")).toBeLessThan(firstKill);
+  });
+
+  it("never claims a holder whose work root or working directory it cannot read", () => {
+    const script = free();
+    // The ownership check is not skipped when either side is empty...
+    expect(script).not.toContain('if [ -n "${work_root}" ] && [ -n "${cwd}" ]');
+    // ...it makes the holder foreign, before the holder can be counted as mine.
+    const unprovable = script.indexOf('if [ -z "${work_root}" ] || [ -z "${cwd}" ]; then');
+    expect(unprovable).toBeGreaterThan(-1);
+    expect(script.indexOf('foreign="${foreign}', unprovable)).toBeGreaterThan(unprovable);
+    expect(script.indexOf('foreign="${foreign}', unprovable)).toBeLessThan(
+      script.indexOf('mine="${mine} ${pid}"'),
+    );
+  });
+
+  it("refuses to start on a port that answers when neither lsof nor fuser can name the holder", async () => {
+    const script = free();
+    const holder = createServer();
+    await new Promise((resolve) => holder.listen(0, "127.0.0.1", resolve));
+    const { port } = holder.address();
+    // An empty PATH: no lsof, no fuser — only the shell's own built-ins.
+    const emptyPath = mkdtempSync(join(tmpdir(), "no-tools-"));
+    let status = 0;
+    let stdout = "";
+    try {
+      stdout = execFileSync("/bin/bash", ["-c", script], {
+        env: { PATH: emptyPath, E2E_PORT: String(port) },
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (error) {
+      status = error.status;
+      stdout = String(error.stdout ?? "");
+    } finally {
+      await new Promise((resolve) => holder.close(resolve));
+    }
+    expect(status, stdout).toBe(1);
+    expect(stdout).toContain("::error::");
   });
 });
