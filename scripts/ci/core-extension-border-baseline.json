@@ -24,57 +24,57 @@
     {
       "rule": "pack-named-passthrough",
       "key": "src/app/api/agents/passthrough/answered-gate-provenance.ts::email_outreach_initial_drafts_update",
-      "reason": "A standing run-scoped persist primitive carrying one pack's name. Its write is bound to an answered gate and its scope is derived from the run, so the scope half of the rule already holds and the name is the debt."
+      "reason": "A standing run-scoped persist primitive carrying one pack's name. Its write is bound to an answered gate and its scope is derived from the run, so the scope half of the rule already holds and the name is the debt. cinatra#4513 removes it."
     },
     {
       "rule": "pack-named-passthrough",
       "key": "src/app/api/agents/passthrough/answered-gate-provenance.ts::email_outreach_recipients_update",
-      "reason": "A standing run-scoped persist primitive carrying one pack's name. The removal it performs is bound to an answered gate and scoped by the run, so the name is the debt, not the authority."
+      "reason": "A standing run-scoped persist primitive carrying one pack's name. The removal it performs is bound to an answered gate and scoped by the run, so the name is the debt, not the authority. cinatra#4513 removes it."
     },
     {
       "rule": "pack-named-passthrough",
       "key": "src/app/api/agents/passthrough/route.ts::email_outreach_initial_drafts_update",
-      "reason": "The passthrough allowlist admits this standing draft-edit primitive under a pack-shaped name. Run, declaring package and actor come from the run-bound frame and never from the request body."
+      "reason": "The passthrough allowlist admits this standing draft-edit primitive under a pack-shaped name. Run, declaring package and actor come from the run-bound frame and never from the request body. cinatra#4513 removes it."
     },
     {
       "rule": "pack-named-passthrough",
       "key": "src/app/api/agents/passthrough/route.ts::email_outreach_initial_drafts_update (occurrence 2)",
-      "reason": "The same standing draft-edit primitive is listed a second time in the route's run-scoped frame set, which is what binds its scope to the verified run. Both listings are recorded so a third cannot ride either."
+      "reason": "The same standing draft-edit primitive is listed a second time in the route's run-scoped frame set, which is what binds its scope to the verified run. Both listings are recorded so a third cannot ride either. cinatra#4513 removes it."
     },
     {
       "rule": "pack-named-passthrough",
       "key": "src/app/api/agents/passthrough/route.ts::email_outreach_recipients_update",
-      "reason": "The passthrough allowlist admits this standing recipient-set primitive under a pack-shaped name. Run, declaring package and actor come from the run-bound frame and never from the request body."
+      "reason": "The passthrough allowlist admits this standing recipient-set primitive under a pack-shaped name. Run, declaring package and actor come from the run-bound frame and never from the request body. cinatra#4513 removes it."
     },
     {
       "rule": "pack-named-passthrough",
       "key": "src/app/api/agents/passthrough/route.ts::email_outreach_recipients_update (occurrence 2)",
-      "reason": "The same standing recipient-set primitive is listed a second time in the route's run-scoped frame set, which is what binds its scope to the verified run. Both listings are recorded so a third cannot ride either."
+      "reason": "The same standing recipient-set primitive is listed a second time in the route's run-scoped frame set, which is what binds its scope to the verified run. Both listings are recorded so a third cannot ride either. cinatra#4513 removes it."
     },
     {
       "rule": "pack-named-passthrough",
       "key": "src/app/api/agents/passthrough/route.ts::email_test_delivery_parse_action",
-      "reason": "The passthrough allowlist admits this standing test-delivery primitive under a pack-shaped name. Run, declaring package and submission are derived from the run-bound frame, so only the name crosses."
+      "reason": "The passthrough allowlist admits this standing test-delivery primitive under a pack-shaped name. Run, declaring package and submission are derived from the run-bound frame, so only the name crosses. cinatra#4513 removes it."
     },
     {
       "rule": "pack-named-passthrough",
       "key": "src/app/api/agents/passthrough/route.ts::email_test_delivery_parse_action (occurrence 2)",
-      "reason": "The same standing test-delivery primitive is listed a second time in the route's run-scoped frame set, which is what binds its scope to the verified run. Both listings are recorded so a third cannot ride either."
+      "reason": "The same standing test-delivery primitive is listed a second time in the route's run-scoped frame set, which is what binds its scope to the verified run. Both listings are recorded so a third cannot ride either. cinatra#4513 removes it."
     },
     {
       "rule": "pack-named-passthrough",
       "key": "src/app/api/agents/passthrough/route.ts::email_test_delivery_run_send",
-      "reason": "The passthrough allowlist admits this standing test-delivery primitive under a pack-shaped name. Run, declaring package and submission are derived from the run-bound frame, so only the name crosses."
+      "reason": "The passthrough allowlist admits this standing test-delivery primitive under a pack-shaped name. Run, declaring package and submission are derived from the run-bound frame, so only the name crosses. cinatra#4513 removes it."
     },
     {
       "rule": "pack-named-passthrough",
       "key": "src/app/api/agents/passthrough/route.ts::email_test_delivery_run_send (occurrence 2)",
-      "reason": "The same standing test-delivery primitive is listed a second time in the route's run-scoped frame set, which is what binds its scope to the verified run. Both listings are recorded so a third cannot ride either."
+      "reason": "The same standing test-delivery primitive is listed a second time in the route's run-scoped frame set, which is what binds its scope to the verified run. Both listings are recorded so a third cannot ride either. cinatra#4513 removes it."
     },
     {
       "rule": "pack-shaped-core-domain",
       "key": "packages/agents/src/campaign-recipients-review-renderer.tsx",
-      "reason": "A host-authored renderer for a pack's review screen. It predates the self-owned-renderer road and is recorded at its current size so the host copy can only shrink as the pack takes its pixels back.",
+      "reason": "A host-authored renderer for a pack's review screen. It predates the self-owned-renderer road and is recorded at its current size so the host copy can only shrink as the pack takes its pixels back. cinatra#4852 removes it.",
       "files": {
         "packages/agents/src/campaign-recipients-review-renderer.tsx": 669
       }
@@ -82,7 +82,7 @@
     {
       "rule": "pack-shaped-core-domain",
       "key": "packages/agents/src/email-drafts-review-renderer.tsx",
-      "reason": "A host-authored renderer for a pack's review screen. It predates the self-owned-renderer road and is recorded at its current size so the host copy can only shrink as the pack takes its pixels back.",
+      "reason": "A host-authored renderer for a pack's review screen. It predates the self-owned-renderer road and is recorded at its current size so the host copy can only shrink as the pack takes its pixels back. cinatra#4852 removes it.",
       "files": {
         "packages/agents/src/email-drafts-review-renderer.tsx": 500
       }
@@ -90,7 +90,7 @@
     {
       "rule": "pack-shaped-core-domain",
       "key": "src/lib/blog",
-      "reason": "The standing host-side blog domain: generation, storage, projections and the WordPress road for a flow that belongs to the blog packs. It predates the border contract and is recorded file by file so it can only shrink.",
+      "reason": "The standing host-side blog domain: generation, storage, projections and the WordPress road for a flow that belongs to the blog packs. It predates the border contract and is recorded file by file so it can only shrink. cinatra#4522 removes it.",
       "files": {
         "src/lib/blog/application/use-cases.ts": 180,
         "src/lib/blog/generation.ts": 762,
@@ -993,137 +993,137 @@
     {
       "rule": "pack-type-id-in-core",
       "key": "packages/agent-ui-protocol/src/schema-enricher.ts::@cinatra-ai/email:send-as-aliases",
-      "reason": "standing debt: the schema enricher names a pack-declared type id to enrich one field group instead of reading the declaration."
+      "reason": "standing debt: the schema enricher names a pack-declared type id to enrich one field group instead of reading the declaration. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/drupal:node",
-      "reason": "retired tombstone: the pack moved its pointer type into its own namespace, and the host keeps the former id registered and read-only, so stored rows of it stay listed and fail closed on writes."
+      "reason": "retired tombstone: the pack moved its pointer type into its own namespace, and the host keeps the former id registered and read-only, so stored rows of it stay listed and fail closed on writes. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/email:body",
-      "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here."
+      "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/email:received-reply",
-      "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here."
+      "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/email:sender-identity",
-      "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here."
+      "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/email:sent-email",
-      "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here."
+      "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/email:thread",
-      "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here."
+      "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/linkedin:post-draft",
-      "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here."
+      "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/wordpress:post",
-      "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here."
+      "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "src/lib/email-correlation-queries.ts::@cinatra-ai/email:body",
-      "reason": "standing debt: correlation queries name pack-declared type ids to join stored objects in the host."
+      "reason": "standing debt: correlation queries name pack-declared type ids to join stored objects in the host. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "src/lib/email-correlation-queries.ts::@cinatra-ai/email:received-reply",
-      "reason": "standing debt: correlation queries name pack-declared type ids to join stored objects in the host."
+      "reason": "standing debt: correlation queries name pack-declared type ids to join stored objects in the host. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "src/lib/email-correlation-queries.ts::@cinatra-ai/email:recipient",
-      "reason": "standing debt: correlation queries name pack-declared type ids to join stored objects in the host."
+      "reason": "standing debt: correlation queries name pack-declared type ids to join stored objects in the host. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "src/lib/email-correlation-queries.ts::@cinatra-ai/email:sent-email",
-      "reason": "standing debt: correlation queries name pack-declared type ids to join stored objects in the host."
+      "reason": "standing debt: correlation queries name pack-declared type ids to join stored objects in the host. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "src/lib/member-post-draft-writer-provider.ts::@cinatra-ai/linkedin:post-draft",
-      "reason": "standing debt: the draft writer provider names a pack-declared type id to write the draft it owns."
+      "reason": "standing debt: the draft writer provider names a pack-declared type id to write the draft it owns. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/drupal:node",
-      "reason": "retired tombstone: the retention policy names the former Drupal pointer id, which the host keeps registered as a read-only tombstone for its stored rows."
+      "reason": "retired tombstone: the retention policy names the former Drupal pointer id, which the host keeps registered as a read-only tombstone for its stored rows. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:body",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host."
+      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:received-reply",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host."
+      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:recipient",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host."
+      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:sender-identity",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host."
+      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:sent-email",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host."
+      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/email:thread",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host."
+      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "src/lib/object-history/retention-policy.ts::@cinatra-ai/linkedin:post-draft",
-      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host."
+      "reason": "standing debt: the retention policy names pack-declared type ids to set per-type history windows in the host. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "src/lib/register-email-providers.ts::@cinatra-ai/email:received-reply",
-      "reason": "standing debt: provider registration names pack-declared type ids while the host owns the provider wiring."
+      "reason": "standing debt: provider registration names pack-declared type ids while the host owns the provider wiring. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "src/lib/register-email-providers.ts::@cinatra-ai/email:sender-identity",
-      "reason": "standing debt: provider registration names pack-declared type ids while the host owns the provider wiring."
+      "reason": "standing debt: provider registration names pack-declared type ids while the host owns the provider wiring. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "src/lib/register-email-providers.ts::@cinatra-ai/email:sent-email",
-      "reason": "standing debt: provider registration names pack-declared type ids while the host owns the provider wiring."
+      "reason": "standing debt: provider registration names pack-declared type ids while the host owns the provider wiring. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "src/lib/test-delivery-send-port-impl.ts::@cinatra-ai/email:sent-email",
-      "reason": "standing debt: the test-delivery port names a pack-declared type id to record what it sent."
+      "reason": "standing debt: the test-delivery port names a pack-declared type id to record what it sent. cinatra#4523 removes it."
     },
     {
       "rule": "pack-type-id-in-core",
       "key": "src/lib/trigger-email-send-use-cases.ts::@cinatra-ai/email:body",
-      "reason": "standing debt: the send use cases name pack-declared type ids to read the objects they assemble."
+      "reason": "standing debt: the send use cases name pack-declared type ids to read the objects they assemble. cinatra#4523 removes it."
     },
     {
       "rule": "unbounded-port-member",
