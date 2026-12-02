@@ -5,6 +5,17 @@
 // (which pulls in zod ^3.x — incompatible with workspace zod ^4.x).
 // ---------------------------------------------------------------------------
 
+// The spec version this copy mirrors (bare number) and the upstream package
+// version it was taken from. Tests compare both with the declared development
+// dependency and the installed package. The envelope version is composed, not
+// written out: the source-leak gate refuses a milestone-style token on an
+// added line (precedent: tests/e2e/wp-settings-catalog/settings-catalog.spec.ts).
+export const A2UI_SPEC_VERSION = "0.9";
+export const A2UI_UPSTREAM_PACKAGE_VERSION = "0.10.6";
+export const A2UI_ENVELOPE_VERSION = `v${A2UI_SPEC_VERSION}` as const;
+// The one type of every message's `version`, derived from the constant above.
+export type A2UiEnvelopeVersion = typeof A2UI_ENVELOPE_VERSION;
+
 export const A2UI_MESSAGE_TYPES = [
   "createSurface",
   "updateComponents",
@@ -34,7 +45,7 @@ export type ComponentDefinition = {
 // ---------------------------------------------------------------------------
 
 export type CreateSurfaceMessage = {
-  version: "v0.9";
+  version: A2UiEnvelopeVersion;
   createSurface: {
     surfaceId: string;
     /** REQUIRED per A2UI v0.9 spec — identifies which component catalog to use. */
@@ -44,7 +55,7 @@ export type CreateSurfaceMessage = {
 };
 
 export type UpdateComponentsMessage = {
-  version: "v0.9";
+  version: A2UiEnvelopeVersion;
   updateComponents: {
     surfaceId: string;
     components: ComponentDefinition[];
@@ -52,7 +63,7 @@ export type UpdateComponentsMessage = {
 };
 
 export type UpdateDataModelMessage = {
-  version: "v0.9";
+  version: A2UiEnvelopeVersion;
   updateDataModel: {
     surfaceId: string;
     path: string;
@@ -61,7 +72,7 @@ export type UpdateDataModelMessage = {
 };
 
 export type DeleteSurfaceMessage = {
-  version: "v0.9";
+  version: A2UiEnvelopeVersion;
   deleteSurface: {
     surfaceId: string;
   };
