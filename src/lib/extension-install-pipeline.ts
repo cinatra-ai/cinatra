@@ -31,6 +31,7 @@ import {
 import {
   enforceSkillPackagingGateInertly,
 } from "@/lib/skill-packaging-install-gate";
+import { enforceKindRoleRulesInertly } from "@/lib/extension-kind-role-install-gate";
 import { resolveSignatureVerdict } from "@/lib/extension-signature";
 import {
   computeClosureHash,
@@ -698,6 +699,14 @@ async function runInstallPipelineCore(
     // undeterminable prior digest as LIVE: it never GCs when it cannot prove the
     // dir is disposable. Over-keeping a dir is recovered by a later retry's
     // store gate; over-deleting one is not.
+    isLiveDigest: materializedDirIsLive,
+  });
+
+  // KIND ROLE RULES (cinatra#5304) — the role rules CI runs for every extension
+  // repository, over this package; same inert window and GC contract.
+  await enforceKindRoleRulesInertly(deps, {
+    storeDir: mat.storeDir,
+    packageName: input.packageName,
     isLiveDigest: materializedDirIsLive,
   });
 

@@ -61,7 +61,7 @@ const SELF_HOSTED_BUDGETS = {
     "presence-degraded-build": 34, // 20 + 9 build + 5; its unit suites run in the two jobs below (cinatra#5058 stage 3)
     "presence-degraded-root-suite-1": 45, // 20 + 18 (60% of the 30 root suite, cinatra#5058, as perpetual-core: half the files, room for an uneven split) + 2 listed files + 5
     "presence-degraded-root-suite-2": 45, // as shard 1
-    "presence-degraded-agents-suite": 61, // 20 + 34 agents suite (17 doubled) + 2 listed files + 5
+    "presence-degraded-agents-suite": 67, // 20 + 34 agents suite (17 doubled) + 2 listed files + 6 package suites (3 doubled, cinatra#5310) + 5
   },
   // Sized 2026-09-27, after a loaded pool ended runs of these jobs at their
   // old budgets (15, 10 and 10 minutes), many of them still in their setup
