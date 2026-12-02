@@ -949,8 +949,17 @@ connector's code is not judged here).
    `cinatra.artifact.ui` (views of an artifact, allowed). A binding moved to
    another pack is a new item there and fails. **Stated limits:** a flow
    outside `cinatra/*.json` or assembled at run time is not read for `asks`; a
-   changed entry or `asks` is a new item. **Next stage:** `x-renderer` in
-   schemas; the same rule in `extension-kind-gate.mjs` and on the install road.
+   changed entry or `asks` is a new item. **Third stage (cinatra#5335):**
+   `asks` is also true when a flow names the id by `x-renderer` inside a
+   schema where the product draws a field by it: a value of `properties` of an
+   `InputMessageNode`'s schema (`metadata.cinatra.inputMessageSchema`, else
+   `inputs[0].schema`), or the `json_schema` of a `StartNode` input (unless a
+   `metadata.cinatra.inputRenderers` value for that input wins, as in the
+   compiler). A gate schema's top-level `x-renderer` is not read (the panels
+   replace it with the gate's renderer), nor one deeper in a schema. This
+   changes only `asks`, so a recorded `asks: false` binding that a flow starts
+   to ask through by a schema key fails as a new item. **Next stage:** the same
+   rule in `extension-kind-gate.mjs` and on the install road.
    On the day it landed: 12 items in 3 packages (9 in the email artifacts
    package, 3 in 2 agent packages), 9 of them `asks: true`.
 

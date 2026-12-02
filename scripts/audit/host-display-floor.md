@@ -188,9 +188,31 @@ validator absent at the head is a scanner error (exit 2); a module absent at
 the base holds no item there, so every head item of it is new. The test is
 `__tests__/host-display-floor-step-kinds.test.mjs` (root suite).
 
-Not read (next stage): an `.endsWith(` argument that is not a string literal;
-a renderer-id special case written another way (`===`, `includes`, a `switch`)
-or in another module; a host renderer registered outside the kind table.
+Third stage (cinatra#5335), read the same way, head against base:
+
+- `id-case :: <file> :: <form> <text>` — in the same two modules, each
+  renderer-id special case where one side is the renderer id (`xRenderer`,
+  `<x>.xRenderer` or `<x>["x-renderer"]`, the names both modules hold it
+  under): an equality test (`===`, `!==`, `==`, `!=`; form `==`, the other
+  side), each `case` of a `switch` on it (`switch`), `[a, b].includes(id)`
+  (each element), `<list>.includes(id)` (the list) or `id.includes(<x>)`
+  (`includes`), `id.startsWith(<x>)` (`startsWith`), and `id.endsWith(<x>)`
+  whose argument is not a string literal (`endsWith`). A string literal is
+  written as JSON, any other expression as its source text. A comparison that
+  does not hold the renderer id on one side (a field name, an error name, a
+  `typeof`) is not read.
+- `host-renderer :: <file> :: <id>` — in every in-scope file of `src/` and
+  `packages/*/src` whose text names `fieldRendererRegistry` (at the base:
+  `git grep -F` of that name), each call `fieldRendererRegistry.register(...)`,
+  by the text of the `id` of its object argument (`(argument) <text>` when
+  there is none); a second call with the same id text in the file is
+  `<id> #2`, and so on, so a new call is a new item even with an id
+  expression the file already uses.
+
+Stated limits: a renderer id held under another name or passed through a
+helper, and the registry called under another name, are not read (that needs
+a deliberate disguise). Next stage: renderer-id special cases in other modules
+(the run panels, `execution.ts`); a new bare alias on an existing kind.
 
 ## The one double reading
 

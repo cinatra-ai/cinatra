@@ -44,10 +44,18 @@
 // no list is stored, see checkStepKindGrowth): the keys of the kind table, the
 // elements of KNOWN_FIELD_RENDERER_KINDS in scripts/extensions/agent-binding-kinds.mjs,
 // and the string literals passed to `.endsWith(` in SUFFIX_CASE_MODULES are read
-// at the head and at the base; an item the base does not hold is refused. Limits
-// ("Next stage"): an `.endsWith(` argument that is not a string literal, and any
-// other form of renderer-id special case (`===`, `includes`, a switch), are not
-// read; nor is a host renderer registered outside the kind table.
+// at the head and at the base; an item the base does not hold is refused.
+// Third stage (cinatra#5335), same mechanics: in SUFFIX_CASE_MODULES, every
+// renderer-id special case written as an equality test, a `switch`, an
+// `includes`, a `startsWith`, or an `.endsWith(` whose argument is no string
+// literal, where one side is the renderer id (`xRenderer`, `<x>.xRenderer`,
+// `<x>["x-renderer"]`; see rendererIdCases); and in every in-scope file of `src/`
+// and `packages/*/src` that names `fieldRendererRegistry`, each call
+// `fieldRendererRegistry.register(...)` by the text of its `id` (see
+// hostRendererRegistrations). Stated limits: a renderer id held under another
+// name or passed through a helper, and the registry called under another name,
+// are not read. Next stage: renderer-id special cases in other modules (the run
+// panels, execution); a new bare alias on an existing kind.
 //
 // It names no extension package in code and reads no extension tree: the type
 // checker's compiler host refuses every file under `extensions/` and every
@@ -1135,13 +1143,160 @@ export function suffixCases(sf) {
   return out;
 }
 
+// cinatra#5335 (third stage): the renderer-id special cases written in another
+// form, and the host renderers registered outside the kind table.
+
+/** The name under which both modules of SUFFIX_CASE_MODULES hold a step's renderer id. */
+export const RENDERER_ID_NAME = "xRenderer";
+/** The schema key that carries a renderer id (`schema["x-renderer"]`). */
+export const RENDERER_ID_KEY = "x-renderer";
+/** The host's field-renderer registry; a call `<it>.register({...})` registers a renderer. */
+export const FIELD_RENDERER_REGISTRY = "fieldRendererRegistry";
+
+/** A string literal as JSON, any other expression as its source text with spaces collapsed. */
+function caseText(node) {
+  const text = stringLiteralText(node);
+  return text !== null ? JSON.stringify(text) : node.getText().replace(/\s+/g, " ");
+}
+
+/** `xRenderer`, `<x>.xRenderer` or `<x>["x-renderer"]`: an expression that holds the step's renderer id. */
+function isRendererIdRef(node) {
+  const e = unwrapExpression(node);
+  if (ts.isIdentifier(e)) return e.text === RENDERER_ID_NAME;
+  if (ts.isPropertyAccessExpression(e)) return e.name.text === RENDERER_ID_NAME;
+  if (ts.isElementAccessExpression(e)) return stringLiteralText(e.argumentExpression) === RENDERER_ID_KEY;
+  return false;
+}
+
+const EQUALITY_OPERATORS = new Set([
+  ts.SyntaxKind.EqualsEqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsEqualsToken,
+  ts.SyntaxKind.EqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsToken,
+]);
+
 /**
- * The item keys of the three readings, given `textOf(rel)` (the module's text, or
- * null when it is absent). The kind table and the validator must be present at
- * the head; an absent module at the base yields no item, so every head item of it
- * is new (fail closed).
+ * The renderer-id special cases of a module in the forms other than a string
+ * literal passed to `.endsWith(` (that form is `suffixCases`). Read only where one
+ * side is the renderer id (`isRendererIdRef`); each yields `<form> <text>`:
+ *   `== <other side>`        an equality test (`===`, `!==`, `==`, `!=`);
+ *   `switch <case>`          each `case` of a `switch` on the renderer id;
+ *   `includes <x>`           `[a, b].includes(id)` (each element), `<list>.includes(id)`
+ *                            (the list), or `id.includes(<x>)`;
+ *   `startsWith <x>`         `id.startsWith(<x>)`;
+ *   `endsWith <x>`           `id.endsWith(<x>)` whose argument is not a string literal.
  */
-export function stepKindItems(textOf, { requirePresent = false } = {}) {
+export function rendererIdCases(sf) {
+  const out = [];
+  const visit = (node) => {
+    if (ts.isBinaryExpression(node) && EQUALITY_OPERATORS.has(node.operatorToken.kind)) {
+      const l = isRendererIdRef(node.left);
+      const r = isRendererIdRef(node.right);
+      if (l !== r) out.push(`== ${caseText(unwrapExpression(l ? node.right : node.left))}`);
+    } else if (ts.isSwitchStatement(node) && isRendererIdRef(node.expression)) {
+      for (const clause of node.caseBlock.clauses) {
+        if (ts.isCaseClause(clause)) out.push(`switch ${caseText(unwrapExpression(clause.expression))}`);
+      }
+    } else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const method = node.expression.name.text;
+      const receiver = unwrapExpression(node.expression.expression);
+      const arg = node.arguments[0] ? unwrapExpression(node.arguments[0]) : null;
+      if (method === "includes" && arg && isRendererIdRef(arg) && !isRendererIdRef(receiver)) {
+        if (ts.isArrayLiteralExpression(receiver)) {
+          for (const el of receiver.elements) out.push(`includes ${caseText(unwrapExpression(el))}`);
+        } else {
+          out.push(`includes ${caseText(receiver)}`);
+        }
+      } else if (arg && isRendererIdRef(receiver) && !isRendererIdRef(arg)) {
+        if (method === "includes" || method === "startsWith") out.push(`${method} ${caseText(arg)}`);
+        else if (method === "endsWith" && stringLiteralText(arg) === null) out.push(`endsWith ${caseText(arg)}`);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/**
+ * The host renderers a module registers: each call `fieldRendererRegistry.register(<arg>)`
+ * yields the text of the `id` of its object-literal argument (`caseText`), or
+ * `(argument) <text>` when the argument is no object literal with an `id`. A second
+ * call with the same id in the module yields `<id> #2`, and so on, so a new call
+ * is a new item even where its id expression is one the module already uses.
+ */
+export function hostRendererRegistrations(sf) {
+  const out = [];
+  const seen = new Map();
+  const visit = (node) => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "register" &&
+      ts.isIdentifier(unwrapExpression(node.expression.expression)) &&
+      unwrapExpression(node.expression.expression).text === FIELD_RENDERER_REGISTRY
+    ) {
+      const arg = node.arguments[0] ? unwrapExpression(node.arguments[0]) : null;
+      const idProp =
+        arg && ts.isObjectLiteralExpression(arg)
+          ? arg.properties.find((p) => ts.isPropertyAssignment(p) && propertyNameText(p.name) === "id")
+          : undefined;
+      const base = idProp ? caseText(unwrapExpression(idProp.initializer)) : `(argument) ${arg ? caseText(arg) : "(none)"}`;
+      const n = (seen.get(base) ?? 0) + 1;
+      seen.set(base, n);
+      out.push(n === 1 ? base : `${base} #${n}`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/** An in-scope code file of `src/` or `packages/*\/src` (the tree `listTreeFiles` walks). */
+function isTreeFile(rel) {
+  return (
+    (rel.startsWith("src/") || /^packages\/[^/]+\/src\//.test(rel)) &&
+    CODE_FILE_RE.test(rel) &&
+    !/(^|\/)(?:node_modules|\.next|dist)\//.test(rel) &&
+    !isExemptFile(rel)
+  );
+}
+
+/** The tree files at the head (the working tree) whose text names the registry. */
+export function registryFilesAtHead(root) {
+  return listTreeFiles(root).filter((rel) => readFileSync(join(root, rel), "utf8").includes(FIELD_RENDERER_REGISTRY));
+}
+
+/** The tree files at a base commit whose text names the registry (`git grep -F`); none is a pass of nothing. */
+export function registryFilesAtBase(root, baseRef) {
+  let out;
+  try {
+    out = execFileSync("git", ["grep", "-l", "-F", "-e", FIELD_RENDERER_REGISTRY, baseRef, "--", "src", "packages"], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  } catch (e) {
+    if (e?.status === 1) return []; // no file names it at the base
+    throw new ScannerError(`git grep at ${baseRef} failed: ${String(e?.stderr ?? e).trim()}`);
+  }
+  const prefix = `${baseRef}:`;
+  return out
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => (line.startsWith(prefix) ? line.slice(prefix.length) : line))
+    .filter(isTreeFile)
+    .sort();
+}
+
+/**
+ * The item keys of the readings, given `textOf(rel)` (the module's text, or
+ * null when it is absent) and the files to read for host renderer registrations.
+ * The kind table and the validator must be present at the head; an absent module
+ * at the base yields no item, so every head item of it is new (fail closed).
+ */
+export function stepKindItems(textOf, { requirePresent = false, registryFiles = [] } = {}) {
   const items = new Set();
   const read = (rel, reader, label) => {
     const text = textOf(rel);
@@ -1156,7 +1311,14 @@ export function stepKindItems(textOf, { requirePresent = false } = {}) {
   for (const rel of SUFFIX_CASE_MODULES) {
     const text = textOf(rel);
     if (text === null) continue; // the special cases are gone at this side
-    for (const x of suffixCases(parseModuleText(rel, text))) items.add(`suffix-case :: ${rel} :: ${x}`);
+    const sf = parseModuleText(rel, text);
+    for (const x of suffixCases(sf)) items.add(`suffix-case :: ${rel} :: ${x}`);
+    for (const x of rendererIdCases(sf)) items.add(`id-case :: ${rel} :: ${x}`);
+  }
+  for (const rel of registryFiles) {
+    const text = textOf(rel);
+    if (text === null) continue;
+    for (const x of hostRendererRegistrations(parseModuleText(rel, text))) items.add(`host-renderer :: ${rel} :: ${x}`);
   }
   return items;
 }
@@ -1165,7 +1327,7 @@ export function stepKindItems(textOf, { requirePresent = false } = {}) {
 export function checkStepKindGrowth(root, baseRef) {
   const head = stepKindItems(
     (rel) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), "utf8") : null),
-    { requirePresent: true },
+    { requirePresent: true, registryFiles: registryFilesAtHead(root) },
   );
   const base = stepKindItems((rel) => {
     try {
@@ -1177,7 +1339,7 @@ export function checkStepKindGrowth(root, baseRef) {
     } catch {
       return null;
     }
-  });
+  }, { registryFiles: registryFilesAtBase(root, baseRef) });
   return [...head].filter((k) => !base.has(k)).sort();
 }
 
@@ -1545,7 +1707,8 @@ function main() {
     console.error(`${TAG} FAIL — ${kindGrowth.length} step kind item(s) at the head that ${baseRef} does not hold:`);
     kindGrowth.forEach((g) => console.error("  + " + g));
     console.error(
-      "\nCore gains no new step kind, no new admitted kind and no new renderer-id special case (cinatra#5298):\n" +
+      "\nCore gains no new step kind, no new admitted kind, no new renderer-id special case and no new host renderer\n" +
+        "registration (cinatra#5298, cinatra#5335):\n" +
         "the agent's step is drawn by core from the data the step emits (A2UI, the schema form).\n" +
         `See ${DOC_REL}.`,
     );

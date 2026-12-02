@@ -95,6 +95,62 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
     expect(gate.checkStepKindGrowth(repo, base)).toEqual([]);
   });
 
+  // Third stage (cinatra#5335): the other forms of a renderer-id special case, and
+  // host renderers registered outside the kind table.
+  it("refuses a made-up special case written with an equality test on the renderer id", () => {
+    reset();
+    const text = original(SUBMIT);
+    write(SUBMIT, `${text}\nexport const madeUp = (xRenderer: string) => xRenderer === ":${MADE_UP_KIND}";\n`);
+    expect(gate.checkStepKindGrowth(repo, base)).toEqual([`id-case :: ${SUBMIT} :: == ":${MADE_UP_KIND}"`]);
+  });
+
+  it("refuses made-up special cases written with a switch, includes and a non-literal endsWith on the renderer id", () => {
+    reset();
+    const text = original(SUBMIT);
+    write(
+      SUBMIT,
+      `${text}\nconst MADE_UP = ":${MADE_UP_KIND}";\n` +
+        `export function madeUp(gate: { xRenderer: string }): number {\n` +
+        `  switch (gate.xRenderer) {\n    case "${MADE_UP_KIND}-a": return 1;\n    default: break;\n  }\n` +
+        `  if (["${MADE_UP_KIND}-b"].includes(gate.xRenderer)) return 2;\n` +
+        `  return gate.xRenderer.endsWith(MADE_UP) ? 3 : 0;\n}\n`,
+    );
+    expect(gate.checkStepKindGrowth(repo, base)).toEqual([
+      `id-case :: ${SUBMIT} :: endsWith MADE_UP`,
+      `id-case :: ${SUBMIT} :: includes "${MADE_UP_KIND}-b"`,
+      `id-case :: ${SUBMIT} :: switch "${MADE_UP_KIND}-a"`,
+    ]);
+  });
+
+  it("does not read a comparison that holds no renderer id (a field name, a typeof)", () => {
+    reset();
+    const text = original(SUBMIT);
+    write(SUBMIT, `${text}\nexport const plain = (fieldName: string, xRenderer: unknown) => fieldName === "${MADE_UP_KIND}" || typeof xRenderer === "string";\n`);
+    expect(gate.checkStepKindGrowth(repo, base)).toEqual([]);
+  });
+
+  it("refuses a made-up host renderer registered outside the kind table, in the table's module and in another module", () => {
+    reset();
+    const call = (id) =>
+      `  fieldRendererRegistry.register({ id: ${id}, priority: 1, condition: () => false, renderer: SchemaOnlyFloorRenderer });\n`;
+    edit(TABLE, "export function ensureDefaultFieldRenderersRegistered(): void {\n", `export function ensureDefaultFieldRenderersRegistered(): void {\n${call(`"${MADE_UP_KIND}"`)}${call("b.id")}`);
+    const other = "packages/agents/src/example-org-made-up-host.ts";
+    write(
+      other,
+      `import { fieldRendererRegistry } from "./field-renderer-registry";\nimport { SchemaOnlyFloorRenderer } from "./schema-field-renderer";\n` +
+        `export function madeUp(): void {\n${call(`"${MADE_UP_KIND}-other"`)}}\n`,
+    );
+    try {
+      expect(gate.checkStepKindGrowth(repo, base)).toEqual([
+        `host-renderer :: ${other} :: "${MADE_UP_KIND}-other"`,
+        `host-renderer :: ${TABLE} :: "${MADE_UP_KIND}"`,
+        `host-renderer :: ${TABLE} :: b.id #3`,
+      ]);
+    } finally {
+      rmSync(join(repo, other), { force: true });
+    }
+  });
+
   it("a removed kind passes: nothing has to be ratcheted", () => {
     reset();
     edit(TABLE, '  "list-picker": { renderer: ListPickerRenderer, bareAliases: ["list-picker"] },\n', "");

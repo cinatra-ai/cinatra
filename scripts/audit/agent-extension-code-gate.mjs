@@ -140,17 +140,30 @@
  * that names it in a value of `metadata.cinatra.inputRenderers`, which the
  * compiler puts on the run's input form as `x-renderer`
  * (packages/agents/src/oas-compiler.ts, the InputMessageNode branch and
- * `startRenderers`). False otherwise: no pinned flow asks the user through it
+ * `startRenderers`). Third stage (cinatra#5335): the same holds for a renderer id
+ * named by `x-renderer` inside a schema, at the two places the product draws a
+ * field by that key: (1) a value of `properties` of an `InputMessageNode`'s
+ * schema (`metadata.cinatra.inputMessageSchema`, else `inputs[0].schema`, as the
+ * compiler takes it), which a form that draws the gate field by field resolves
+ * through the renderer registry (grouped-setup-form-renderer.tsx); (2) the
+ * `json_schema` of a `StartNode` input, whose `x-` keys the compiler copies onto
+ * the run's input form (oas-compiler.ts, the input hints), except where a
+ * `metadata.cinatra.inputRenderers` value for the same input wins. A top-level
+ * `x-renderer` of a gate's schema is not read: the panels replace it with the
+ * gate's own renderer. This changes only `asks`; as a changed `asks` is a new
+ * item, a recorded `asks: false` binding that a flow starts to ask through by a
+ * schema key fails. False otherwise: no pinned flow asks the user through it
  * (a step output view, or a binding no pinned flow names). Both kinds are
  * recorded and may only shrink; a binding MOVED to another pack is a new item of
  * that pack and fails. OVERLAP: an agent, skill or workflow pack's item is also
  * an item of `rendererComponents`.
  * Stated limits: a flow file outside `cinatra/*.json` at the pack root, or a flow
  * assembled at run time, is not read for `asks`; an item whose `asks` or entry
- * changes is a new item (the old one is stale). Next stage, not read here:
- * renderer ids named by `x-renderer` inside schemas; the same rule in the
- * extensions' own manifest check (`extension-kind-gate.mjs`) and on the install
- * road; bindings declared by extensions installed after the build.
+ * changes is a new item (the old one is stale); an `x-renderer` deeper in a
+ * schema (a sub-property of an object field, `items`) is not read, as the
+ * product draws no field by it there. Next stage, not read here: the same rule
+ * in the extensions' own manifest check (`extension-kind-gate.mjs`) and on the
+ * install road; bindings declared by extensions installed after the build.
  *
  * Usage: node scripts/audit/agent-extension-code-gate.mjs [--report | --write-baseline | --accept-digests "<reason>" | --seed]
  * Exit codes: 0 = clean, 1 = findings / stale or grown list, 2 = scanner error.
@@ -336,6 +349,21 @@ export function gateRendererIds(flow) {
       const cin = isPlainObject(v.metadata) && isPlainObject(v.metadata.cinatra) ? v.metadata.cinatra : {};
       if (v.component_type === "InputMessageNode" && typeof cin.renderer === "string") ids.add(cin.renderer);
       if (isPlainObject(cin.inputRenderers)) for (const r of Object.values(cin.inputRenderers)) if (typeof r === "string") ids.add(r);
+      // Third stage (cinatra#5335): a renderer id named by `x-renderer` inside a schema,
+      // at the two places the product draws a field by it (see the header).
+      if (v.component_type === "InputMessageNode") {
+        const schema = cin.inputMessageSchema ?? (Array.isArray(v.inputs) && isPlainObject(v.inputs[0]) ? v.inputs[0].schema : undefined);
+        if (isPlainObject(schema) && isPlainObject(schema.properties)) {
+          for (const p of Object.values(schema.properties)) if (isPlainObject(p) && typeof p["x-renderer"] === "string") ids.add(p["x-renderer"]);
+        }
+      } else if (Array.isArray(v.inputs)) {
+        const own = isPlainObject(cin.inputRenderers) ? cin.inputRenderers : {};
+        for (const input of v.inputs) {
+          if (!isPlainObject(input) || !isPlainObject(input.json_schema) || typeof input.json_schema["x-renderer"] !== "string") continue;
+          if (typeof input.title === "string" && Object.hasOwn(own, input.title) && own[input.title]) continue; // the metadata value wins, as in the compiler
+          ids.add(input.json_schema["x-renderer"]);
+        }
+      }
     }
     for (const c of Object.values(v)) walk(c);
   };
