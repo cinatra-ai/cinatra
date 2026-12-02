@@ -296,7 +296,7 @@ test("a malformed list is refused; parsed maps carry no prototype", () => {
   assert.throws(() => parseList(JSON.stringify({ ...recorded(), toolDeclarations: { [READ]: { count: 2, items: ["read"] } } })), /not \{ count, items \}/);
   const parsed = parseList(JSON.stringify({ ...recorded(), toolDeclarations: { __proto__: { count: 1, items: ["a"] }, constructor: { count: 1, items: ["b"] } } }));
   assert.equal(Object.getPrototypeOf(parsed.toolDeclarations), null);
-  assert.deepEqual(CLASSES, ["nonContentFiles", "toolDeclarations", "extensionToolSteps", "unreadableSteps", "uiDependencies", "rendererComponents", "hitlDeclarations", "jsxFiles", "nonContentFileLines", "primitiveCopies", "nonContentFileDigests"]);
+  assert.deepEqual(CLASSES, ["nonContentFiles", "toolDeclarations", "extensionToolSteps", "unreadableSteps", "uiDependencies", "rendererComponents", "hitlDeclarations", "stepRendererComponents", "jsxFiles", "nonContentFileLines", "primitiveCopies", "nonContentFileDigests"]);
 });
 
 test("the agent rule mirrors the product's discovery: the paths its two readers test, at a pack root", () => {
@@ -750,6 +750,14 @@ const rendererRecorded = () => ({
     [SKILL]: { count: 1, items: [`fieldRenderers: ${SKILL}:shape`] },
     [WORKFLOW]: { count: 1, items: [`fieldRenderers: ${WORKFLOW}:cta`] },
   },
+  // The step-screen rule (cinatra#5289) reads every pack's components, any kind.
+  stepRendererComponents: {
+    [CONNECTOR]: { count: 1, items: [`${CONNECTOR}:setup -> ./src/review.tsx (asks: false)`] },
+    "@example-org/note-artifact": { count: 1, items: ["@example-org/note-artifact:show -> ./src/review.tsx (asks: false)"] },
+    [READ]: { count: 1, items: [`${READ}:review -> ./src/review.tsx (asks: false)`] },
+    [SKILL]: { count: 1, items: [`${SKILL}:shape -> ./src/review.tsx (asks: false)`] },
+    [WORKFLOW]: { count: 1, items: [`${WORKFLOW}:cta -> (no entry) (asks: false)`] },
+  },
 });
 
 test("the renderer rule: an entry counts by its component key, in an array of plain objects as the product reads it; any other shape is refused and names the package", () => {
@@ -799,7 +807,7 @@ test("the renderer rule: an entry counts by its component key, in an array of pl
   // The logic names no package: no key of the list appears in the gate's source.
   const source = readFileSync(GATE_SCRIPT, "utf8");
   for (const key of Object.keys(JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8")).rendererComponents ?? {})) assert.ok(!source.includes(key), key);
-  assert.deepEqual(CLASSES.at(-6), "rendererComponents");
+  assert.deepEqual(CLASSES.at(-7), "rendererComponents");
   assert.ok(gate.LATER_CLASSES.has("rendererComponents"));
 });
 
@@ -902,6 +910,10 @@ const hitlRecorded = () => ({
     [SKILL]: { count: 1, items: [`fieldRenderers: ${SKILL}:shape`] },
     [WORKFLOW]: { count: 2, items: [`fieldRenderers: ${WORKFLOW}:cta`, `fieldRenderers: ${WORKFLOW}:plain`] },
   },
+  stepRendererComponents: {
+    [NOTE_ARTIFACT]: { count: 1, items: [`${NOTE_ARTIFACT}:show -> ./src/review.tsx (asks: false)`] },
+    [WORKFLOW]: { count: 1, items: [`${WORKFLOW}:cta -> ./src/review.tsx (asks: false)`] },
+  },
 });
 
 test("the HITL rule: a skill, workflow or connector that is no agent declares no entry, each entry is one item keyed as in the renderer rule; an agent and an artifact are not read; a shape the product does not read is refused and names the package", () => {
@@ -955,7 +967,7 @@ test("the HITL rule: a skill, workflow or connector that is no agent declares no
   // The logic names no package: no key of the list appears in the gate's source.
   const source = readFileSync(GATE_SCRIPT, "utf8");
   for (const key of Object.keys(JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8")).hitlDeclarations ?? {})) assert.ok(!source.includes(key), key);
-  assert.deepEqual(CLASSES.at(-5), "hitlDeclarations");
+  assert.deepEqual(CLASSES.at(-6), "hitlDeclarations");
   assert.ok(gate.LATER_CLASSES.has("hitlDeclarations"));
 });
 
@@ -964,7 +976,7 @@ test("live: an entry of a skill, workflow or connector pack fails until it is re
     const res = runGate(root);
     assert.equal(res.status, 1, res.out);
     assert.match(res.out, /\[hitlDeclarations\] items the list does not hold \(a skill, workflow or connector extension declares no HITL field renderer\):\n  \+ @example-org\/mail-connector: fieldRenderers: @example-org\/mail-connector:setup\n  \+ @example-org\/mail-connector: fieldRenderers: \[1\]\n  \+ @example-org\/pick-skill: fieldRenderers: @example-org\/pick-skill:shape\n  \+ @example-org\/post-workflow: fieldRenderers: @example-org\/post-workflow:cta\n  \+ @example-org\/post-workflow: fieldRenderers: @example-org\/post-workflow:plain\n/);
-    assert.doesNotMatch(res.out.slice(res.out.indexOf("[hitlDeclarations]")), /read-agent|note-artifact|oas-connector/);
+    assert.doesNotMatch(res.out.slice(res.out.indexOf("[hitlDeclarations]"), res.out.indexOf("[stepRendererComponents]")), /read-agent|note-artifact|oas-connector/);
     // A component of the workflow is one finding of the renderer rule and one of this rule.
     assert.match(res.out, /\[rendererComponents\] items the list does not hold[^\n]*\n  \+ @example-org\/post-workflow: fieldRenderers: @example-org\/post-workflow:cta\n/);
     assert.match(runGate(root, ["--report"]).out, /5 hitlDeclarations in 3 key\(s\)/);
@@ -2051,6 +2063,139 @@ test("live base guard: a base list without the digest class seeds it once; then 
     const removed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: reasoned });
     assert.equal(removed.status, 1, removed.out);
     assert.match(removed.out, /\[nonContentFileDigests\] the class is removed/);
+  });
+});
+
+// The step-screen rule (cinatra#5289, first stage): a `cinatra.fieldRenderers`
+// binding that carries a `component` is recorded for a pinned pack of ANY kind;
+// `asks` says whether a pinned flow asks the user through it (an InputMessageNode
+// gate, or a StartNode input). `cinatra.artifact.ui` is not read. The made-up
+// packs below are unknown to core: the agent `read-agent` and the artifact pack
+// `note-artifact`. Read through the module namespace (`gate`) so this file still
+// loads where the gate has no such export.
+const STEP = "stepRendererComponents";
+const REVIEW = `${READ}:review`;
+const gateNode = (renderer) => ({ component_type: "InputMessageNode", id: "approve", metadata: { cinatra: { requiresApproval: true, renderer } } });
+const askingFlow = () => {
+  const flow = callFlow("read_text");
+  flow.flow.nodes.push(gateNode(REVIEW));
+  return flow;
+};
+const stepPacks = ({ agentComponent, artifactComponent }) => {
+  const p = packs();
+  p["read-agent"].files["cinatra/oas.json"] = JSON.stringify(askingFlow());
+  if (agentComponent) p["read-agent"].packageJson.cinatra.fieldRenderers = [withComponent(REVIEW)];
+  p["note-artifact"] = {
+    packageJson: {
+      name: NOTE_ARTIFACT,
+      cinatra: {
+        kind: "artifact",
+        // The sanctioned artifact channel: views of an artifact. Not read by this rule.
+        artifact: { ui: { abiVersion: 1, renderers: { detail: { entry: "./src/renderers/detail.tsx" } } } },
+        fieldRenderers: [artifactComponent ? withComponent(REVIEW) : renderer(REVIEW)],
+      },
+    },
+  };
+  return p;
+};
+const stepItem = (pack, asks = true) => ({ [pack]: { count: 1, items: [`${REVIEW} -> ./src/review.tsx (asks: ${asks})`] } });
+
+test("the step-screen rule reads a binding's component and whether a pinned flow asks the user through it: an InputMessageNode gate or a StartNode input asks, an output view does not", () => {
+  assert.equal(typeof gate.stepRendererBindings, "function", "the gate has no stepRendererBindings");
+  assert.equal(typeof gate.gateRendererIds, "function", "the gate has no gateRendererIds");
+  for (const kind of ["artifact", "connector", "registry", "agent", "skill"]) {
+    const pkg = { name: "@example-org/p", cinatra: { kind, fieldRenderers: [withComponent(REVIEW), renderer(`${READ}:plain`), renderer(`${READ}:odd`, { component: "./x.tsx" })] } };
+    assert.deepEqual(gate.stepRendererBindings(pkg), [{ id: REVIEW, entry: "./src/review.tsx" }, { id: `${READ}:odd`, entry: "(no entry)" }], kind);
+  }
+  // `cinatra.artifact.ui` renderers are another block: not read.
+  assert.deepEqual(gate.stepRendererBindings({ name: "@example-org/p", cinatra: { kind: "artifact", artifact: { ui: { renderers: { detail: { entry: "./d.tsx" } } } } } }), []);
+
+  const flow = {
+    nodes: [
+      gateNode("@example-org/a-agent:gate"),
+      { component_type: "InputMessageNode", metadata: { cinatra: { inputRenderers: { pick: "@example-org/a-agent:pick" } } } },
+      { component_type: "StartNode", metadata: { cinatra: { renderer: "@example-org/a-agent:start-own", inputRenderers: { sender: "@example-org/a-agent:sender" } } } },
+      { component_type: "LlmNode", metadata: { cinatra: { renderer: "@example-org/a-agent:output", inputRenderers: { x: "@example-org/a-agent:llm-in" } } } },
+    ],
+  };
+  assert.deepEqual([...gate.gateRendererIds(flow)].sort(), ["@example-org/a-agent:gate", "@example-org/a-agent:pick", "@example-org/a-agent:sender"]);
+  assert.equal(gate.stepRendererItem({ id: REVIEW, entry: "./r.tsx" }, new Set([REVIEW])), `${REVIEW} -> ./r.tsx (asks: true)`);
+  assert.equal(gate.stepRendererItem({ id: REVIEW, entry: "./r.tsx" }, new Set()), `${REVIEW} -> ./r.tsx (asks: false)`);
+
+  // The logic names no package: no key of the list appears in the gate's source.
+  const source = readFileSync(GATE_SCRIPT, "utf8");
+  for (const key of Object.keys(JSON.parse(readFileSync(join(dirname(GATE_SCRIPT), "agent-extension-code-gate.baseline.json"), "utf8"))[STEP] ?? {})) assert.ok(!source.includes(key), key);
+  assert.ok(CLASSES.includes(STEP));
+  assert.ok(gate.LATER_CLASSES.has(STEP));
+});
+
+test("live, made-up extension: an artifact pack that binds a made-up agent's step to a screen component is refused with what to do instead; the same pack without the component passes", () => {
+  withRoot({ packs: stepPacks({ artifactComponent: true }), list: recorded() }, (root) => {
+    const res = runGate(root);
+    assert.equal(res.status, 1, res.out);
+    assert.match(res.out, /\[stepRendererComponents\] items the list does not hold \([^\n]*an agent step is drawn by core from the data the step emits; an artifact pack carries only views of artifacts\):\n  \+ @example-org\/note-artifact: @example-org\/read-agent:review -> \.\/src\/review\.tsx \(asks: true\)\n/);
+    assert.doesNotMatch(res.out, /renderers\/detail\.tsx/);
+
+    const pack = packDir(root, "note-artifact");
+    const pkg = JSON.parse(readFileSync(join(pack, "package.json"), "utf8"));
+    writeJson(join(pack, "package.json"), { ...pkg, cinatra: { ...pkg.cinatra, fieldRenderers: [renderer(REVIEW)] } });
+    repin(root, "note-artifact", NOTE_ARTIFACT);
+    const ok = runGate(root);
+    assert.equal(ok.status, 0, ok.out);
+  });
+});
+
+test("live, made-up extension: a binding MOVED from an agent pack to an artifact pack is a new item of the artifact pack: the check fails and the writer refuses to record it", () => {
+  const list = () => ({ ...recorded(), rendererComponents: { [READ]: { count: 1, items: [`fieldRenderers: ${REVIEW}`] } }, [STEP]: stepItem(READ) });
+  withRoot({ packs: stepPacks({ agentComponent: true }), list: list() }, (root) => {
+    const before = runGate(root);
+    assert.equal(before.status, 0, before.out);
+
+    // The move: the agent drops the binding, the artifact pack declares the same id with the component.
+    const agent = packDir(root, "read-agent");
+    const agentPkg = JSON.parse(readFileSync(join(agent, "package.json"), "utf8"));
+    writeJson(join(agent, "package.json"), { ...agentPkg, cinatra: { kind: "agent", tools: agentPkg.cinatra.tools } });
+    repin(root, "read-agent", READ);
+    const artifact = packDir(root, "note-artifact");
+    const artifactPkg = JSON.parse(readFileSync(join(artifact, "package.json"), "utf8"));
+    writeJson(join(artifact, "package.json"), { ...artifactPkg, cinatra: { ...artifactPkg.cinatra, fieldRenderers: [withComponent(REVIEW)] } });
+    repin(root, "note-artifact", NOTE_ARTIFACT);
+
+    const moved = runGate(root);
+    assert.equal(moved.status, 1, moved.out);
+    assert.match(moved.out, /\[stepRendererComponents\] items the list does not hold[^\n]*\n  \+ @example-org\/note-artifact: @example-org\/read-agent:review -> \.\/src\/review\.tsx \(asks: true\)\n/);
+    const write = runGate(root, ["--write-baseline"]);
+    assert.equal(write.status, 1, write.out);
+    assert.match(write.out, /REFUSING --write-baseline — the list only shrinks:[\s\S]*\+ \[stepRendererComponents\] @example-org\/note-artifact: @example-org\/read-agent:review -> \.\/src\/review\.tsx \(asks: true\)/);
+  });
+});
+
+test("live base guard: a base list without the stepRendererComponents class seeds it once; then a binding the base does not hold fails, and a removed class fails", () => {
+  withRoot({ packs: stepPacks({ artifactComponent: true }), list: recorded() }, (root) => {
+    writeFile(join(root, "scripts", "audit", "agent-extension-code-gate.mjs"), "// the gate\n");
+    git(root, "init", "-q");
+    const before = commitAll(root, "base without the class");
+    writeList(root, { ...recorded(), [STEP]: stepItem(NOTE_ARTIFACT) });
+    const seed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: before });
+    assert.equal(seed.status, 0, seed.out);
+    const seeded = commitAll(root, "seed the class");
+
+    const pack = packDir(root, "note-artifact");
+    const pkg = JSON.parse(readFileSync(join(pack, "package.json"), "utf8"));
+    writeJson(join(pack, "package.json"), { ...pkg, cinatra: { ...pkg.cinatra, fieldRenderers: [...pkg.cinatra.fieldRenderers, withComponent(`${READ}:more`)] } });
+    repin(root, "note-artifact", NOTE_ARTIFACT);
+    const items = [`${READ}:more -> ./src/review.tsx (asks: false)`, `${REVIEW} -> ./src/review.tsx (asks: true)`];
+    writeList(root, { ...recorded(), [STEP]: { [NOTE_ARTIFACT]: { count: 2, items } } });
+    const grew = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
+    assert.equal(grew.status, 1, grew.out);
+    assert.match(grew.out, /GREW against the base[\s\S]*\[stepRendererComponents\] @example-org\/note-artifact: @example-org\/read-agent:more -> \.\/src\/review\.tsx \(asks: false\) \(the base does not hold it\)/);
+
+    writeJson(join(pack, "package.json"), pkg);
+    repin(root, "note-artifact", NOTE_ARTIFACT);
+    writeList(root, recorded());
+    const removed = runGate(root, [], { AGENT_EXTENSION_CODE_BASE: seeded });
+    assert.equal(removed.status, 1, removed.out);
+    assert.match(removed.out, /\[stepRendererComponents\] the class is removed/);
   });
 });
 
