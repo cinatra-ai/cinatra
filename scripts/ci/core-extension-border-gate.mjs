@@ -45,6 +45,12 @@
 // isTestOrToolingName and FIXTURE_OR_TEST_HELPER_MODULE_RE (fixtures, conformance-fixtures, testing,
 // *.fixture.*, vitest.*, vite.config.*); no product file stands in them today.
 //
+// SINGLE-FAMILY STEP KINDS (cinatra#5364, rule `single-family-step-kind-in-core`): a kind of a
+// step-screen kind table that carries no pack word but that only one extension family uses, read
+// from the pinned manifests (singleFamilyStepKinds: the bindings of `cinatra.fieldRenderers` and the
+// packages a manifest names). Stated limits: a kind no pinned extension uses is not read here, and a
+// family is seen only through what its manifests name.
+//
 // JSON (cinatra#4531, stage 4, rule `pack-slug-in-core-json`): core's own `.json` files in the
 // same directories with the same directory exclusions (so the generated inventories under
 // GENERATED_PATHS, src/lib/authz/__generated__ and src/lib/object-history/__generated__, and the
@@ -577,6 +583,130 @@ export function kindMatchedPacks(kind, packs) {
   return out.sort();
 }
 
+/** `single-family-step-kind-in-core` (cinatra#5364): the rule id of the kinds that exist for one
+ *  extension family, found from what the pinned extensions declare, not from the kind's name. */
+export const SINGLE_FAMILY_KIND_RULE = "single-family-step-kind-in-core";
+
+/** The step kinds that exist for one extension family (cinatra#5364), derived from the manifests of
+ *  the pinned extensions (`manifests`: Map<package name, parsed package.json>). Nothing is listed by
+ *  hand. Two readings of the manifests:
+ *  - THE USERS of a kind: every package whose `cinatra.fieldRenderers` holds a binding of that kind,
+ *    with the packages its binding `id` (`<package>:<local>`) and `declaredBy` name;
+ *  - THE REFERENCES of a package: every pinned package named by a string (a key or a value, at any
+ *    depth) of its `cinatra` block or by a key of its dependency maps, as the whole name or as the
+ *    head of `<name>:<x>` or `<name>/<x>`.
+ *  The FAMILY of a kind is its users and every package that reaches one of them through references
+ *  (the users' dependents, transitively). A kind exists for one family when one package of that set
+ *  reaches every other member of it: one extension and what it is built from. A kind that two
+ *  unrelated extensions use (no package reaches both) is shared, and a kind no extension uses is not
+ *  read here. Returns Map<kind, sorted users> for the single-family kinds only. */
+export function singleFamilyStepKinds(manifests) {
+  const names = new Set(manifests.keys());
+  const ownerOf = (s) => {
+    const t = String(s);
+    if (names.has(t)) return t;
+    const m = /^(@[^/]+\/[^/:]+)[:/]/.exec(t);
+    return m && names.has(m[1]) ? m[1] : null;
+  };
+  const stringsOf = (v, out) => {
+    if (typeof v === "string") out.push(v);
+    else if (Array.isArray(v)) for (const x of v) stringsOf(x, out);
+    else if (v && typeof v === "object") {
+      for (const [k, x] of Object.entries(v)) {
+        out.push(k);
+        stringsOf(x, out);
+      }
+    }
+    return out;
+  };
+  const references = new Map();
+  const dependents = new Map();
+  for (const [name, m] of manifests) {
+    const depKeys = ["dependencies", "peerDependencies", "optionalDependencies"].flatMap((k) =>
+      m?.[k] && typeof m[k] === "object" ? Object.keys(m[k]) : [],
+    );
+    const refs = new Set();
+    for (const s of [...stringsOf(m?.cinatra ?? {}, []), ...depKeys]) {
+      const o = ownerOf(s);
+      if (o && o !== name) refs.add(o);
+    }
+    references.set(name, refs);
+    for (const r of refs) dependents.set(r, new Set([...(dependents.get(r) ?? []), name]));
+  }
+  const users = new Map();
+  for (const [name, m] of manifests) {
+    const bindings = m?.cinatra?.fieldRenderers;
+    if (!Array.isArray(bindings)) continue;
+    for (const b of bindings) {
+      if (typeof b?.kind !== "string") continue;
+      const u = users.get(b.kind) ?? new Set();
+      u.add(name);
+      for (const x of [b.id, b.declaredBy]) {
+        const o = typeof x === "string" ? ownerOf(x) : null;
+        if (o) u.add(o);
+      }
+      users.set(b.kind, u);
+    }
+  }
+  const reach = (from) => {
+    const seen = new Set([from]);
+    const todo = [from];
+    while (todo.length) {
+      for (const x of references.get(todo.pop()) ?? []) {
+        if (seen.has(x)) continue;
+        seen.add(x);
+        todo.push(x);
+      }
+    }
+    return seen;
+  };
+  const out = new Map();
+  for (const [kind, u] of users) {
+    const family = new Set();
+    const todo = [...u];
+    while (todo.length) {
+      const x = todo.pop();
+      if (family.has(x)) continue;
+      family.add(x);
+      for (const d of dependents.get(x) ?? []) todo.push(d);
+    }
+    const members = [...family];
+    if (members.some((r) => members.every((x) => reach(r).has(x)))) out.set(kind, [...u].sort());
+  }
+  return out;
+}
+
+/** The single-family step kinds of the pinned extensions (cinatra#5364): the manifest of each
+ *  package the two locks name, read from `extensions/<scope without @>/<name>/package.json` as
+ *  loadDeclaredTypeIds reads it. FAIL CLOSED: a locked package without a readable manifest throws. */
+export function loadSingleFamilyStepKinds(repoRoot) {
+  const names = new Set();
+  for (const lock of ["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"]) {
+    const p = join(repoRoot, lock);
+    if (!existsSync(p)) continue;
+    for (const row of JSON.parse(readFileSync(p, "utf8")).packages ?? []) {
+      if (row?.packageName) names.add(String(row.packageName));
+    }
+  }
+  const manifests = new Map();
+  const missing = [];
+  for (const name of [...names].sort()) {
+    try {
+      manifests.set(name, JSON.parse(readFileSync(join(repoRoot, "extensions", name.replace(/^@/, ""), "package.json"), "utf8")));
+    } catch {
+      missing.push(name);
+    }
+  }
+  if (names.size === 0 || missing.length) {
+    throw new Error(
+      `[core-extension-border] cannot read the step kinds the extensions declare (${names.size} locked packages, ` +
+        `${missing.length} without a readable manifest under extensions/${missing.length ? `: ${missing.slice(0, 5).join(", ")}` : ""}) — ` +
+        "clone the extension tree first (scripts/ci/sync-dev-extensions.mjs --pinned; CI: the clone-extensions action)",
+    );
+  }
+  return singleFamilyStepKinds(manifests);
+}
+
 /** A step-screen kind table is recognised by its NAME, as the passthrough rule
  *  follows `*TOOLS`, never by one module's file name: a `const`, `let` or `var`
  *  binding (at any depth, in any product file) whose identifier ends in
@@ -749,7 +879,7 @@ export function kindTableShapeDefect(decl) {
  *  its detail the pinned package(s) whose words it carries
  *  (`gmail-sender (@cinatra-ai/gmail-connector)`). Returns the findings and
  *  the number of kind tables the file declares. */
-export function scanStepScreenKindTables({ file, text, packs }) {
+export function scanStepScreenKindTables({ file, text, packs, singleFamilyKinds = new Map() }) {
   if (!/(?:KIND_TABLE|KindTable)/.test(text)) return { findings: [], tables: 0 };
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file));
   const runs = packStepWordRuns(packs);
@@ -787,6 +917,22 @@ export function scanStepScreenKindTables({ file, text, packs }) {
         continue;
       }
       const run = kindCrossesBorder(entry.kind, runs);
+      // cinatra#5364: a kind with no pack word that exists for one extension family. A kind the
+      // word reading finds is reported there only, so a place is reported once.
+      if (!run && singleFamilyKinds.has(entry.kind)) {
+        const users = singleFamilyKinds.get(entry.kind);
+        const f = finding(
+          SINGLE_FAMILY_KIND_RULE,
+          file,
+          lineAt(entry.node),
+          occurrenceDetail(counts, SINGLE_FAMILY_KIND_RULE, `${entry.kind} (${users.join(", ")})`),
+          "core registers a step-screen kind that only one extension family uses; the agent declares its step with a generic kind named for the screen's shape",
+        );
+        f.kind = entry.kind;
+        f.packages = users;
+        findings.push(f);
+        continue;
+      }
       if (!run) continue;
       const matched = kindMatchedPacks(entry.kind, packs);
       const f = finding(
@@ -1310,8 +1456,9 @@ export function scanSinglePackageDeclarationReaders({ file, text, workspaceDirs 
 }
 
 const KIND_KEY_RE = /^(.*?)::(.+?) \((@[^()]+)\)(?: \(occurrence (\d+)\))?$/;
+const KIND_RULES = new Set(["pack-step-kind-in-core", SINGLE_FAMILY_KIND_RULE]);
 
-/** A kind finding keeps the detail its ledger entry recorded while every
+/** A kind finding (of either kind rule) keeps the detail its ledger entry recorded while every
  *  package that entry names still matches the kind (they stay in the pack
  *  universe through the ledger): a pack ADDED to the locks that also matches
  *  the kind does not re-key a standing entry. The kind, the file and the
@@ -1319,15 +1466,15 @@ const KIND_KEY_RE = /^(.*?)::(.+?) \((@[^()]+)\)(?: \(occurrence (\d+)\))?$/;
 export function keepRecordedKindDetails(findings, baselineEntries) {
   const recorded = new Map();
   for (const e of baselineEntries ?? []) {
-    if (e?.rule !== "pack-step-kind-in-core") continue;
+    if (!KIND_RULES.has(e?.rule)) continue;
     const m = KIND_KEY_RE.exec(String(e.key ?? ""));
     if (!m) continue;
-    recorded.set(`${m[1]}::${m[2]}::${m[4] ?? "1"}`, { detail: String(e.key).slice(m[1].length + 2), packages: m[3].split(", ") });
+    recorded.set(`${e.rule}::${m[1]}::${m[2]}::${m[4] ?? "1"}`, { detail: String(e.key).slice(m[1].length + 2), packages: m[3].split(", ") });
   }
   for (const f of findings) {
-    if (f.rule !== "pack-step-kind-in-core" || !f.kind) continue;
+    if (!KIND_RULES.has(f.rule) || !f.kind) continue;
     const occ = /\(occurrence (\d+)\)$/.exec(f.detail)?.[1] ?? "1";
-    const r = recorded.get(`${f.file}::${f.kind}::${occ}`);
+    const r = recorded.get(`${f.rule}::${f.file}::${f.kind}::${occ}`);
     if (r && r.detail !== f.detail && r.packages.every((p) => f.packages.includes(p))) f.detail = r.detail;
   }
   return findings;
@@ -1805,6 +1952,7 @@ export const KNOWN_RULES = new Set([
   "materialized-extension-file",
   "pack-shaped-core-domain",
   "pack-step-kind-in-core",
+  "single-family-step-kind-in-core",
   "unbounded-port-member",
   "port-shape",
   "pack-slug-in-core",
@@ -2025,11 +2173,14 @@ export function scanRepository({
   baselinePath = DEFAULT_BASELINE,
   ports = true,
   declaredTypeIds = null,
+  singleFamilyKinds = null,
 } = {}) {
   const baseline = readBaseline(baselinePath);
   const { packs, workspacePackages, workspaceDirs } = loadPackUniverse(repoRoot, baseline.entries);
   // `declaredTypeIds` is passed only for a fixture tree with no materialized extensions; the real run never sets it.
   const typeIds = declaredTypeIds ?? loadDeclaredTypeIds(repoRoot);
+  // `singleFamilyKinds` likewise (cinatra#5364); the real run reads the manifests.
+  const families = singleFamilyKinds ?? loadSingleFamilyStepKinds(repoRoot);
   const aliases = productPathAliases(repoRoot);
   const findings = [];
   let kindTables = 0;
@@ -2043,7 +2194,7 @@ export function scanRepository({
       findings.push(...scanScopedToolAdmissions({ file, text, packs }));
       findings.push(...scanPackLeafLiterals({ file, text, packs }));
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
-      const kinds = scanStepScreenKindTables({ file, text, packs });
+      const kinds = scanStepScreenKindTables({ file, text, packs, singleFamilyKinds: families });
       findings.push(...kinds.findings);
       kindTables += kinds.tables;
     }
