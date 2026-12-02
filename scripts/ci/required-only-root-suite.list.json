@@ -3,10 +3,7 @@
   "files": {
     "scripts/audit/__tests__/agent-extension-ui-imports-gate.test.mjs": "cinatra#4853",
     "scripts/audit/__tests__/application-border-gate.test.mjs": "cinatra#4853",
-    "scripts/audit/__tests__/connector-artifact-road-gate.test.mjs": "cinatra#5058",
     "scripts/audit/__tests__/core-extension-import-ban.test.mjs": "cinatra#4853",
-    "scripts/audit/__tests__/core-extension-instance-coupling-ban.test.mjs": "cinatra#5058",
-    "scripts/audit/__tests__/core-pack-pin-gate.test.mjs": "cinatra#5058",
     "scripts/audit/__tests__/dev-fixtures-gate.test.mjs": "cinatra#4853",
     "scripts/audit/__tests__/extension-artifact-claim-gate.test.mjs": "cinatra#4853",
     "scripts/audit/__tests__/extension-artifact-display-gate.test.mjs": "cinatra#4853",
@@ -19,7 +16,6 @@
     "scripts/audit/__tests__/required-extensions-cover-host-imports.test.mjs": "cinatra#4853",
     "scripts/design/__tests__/surface-readiness.test.mjs": "cinatra#4853",
     "scripts/extensions/__tests__/connector-known-findings-fleet.test.mjs": "cinatra#4853",
-    "scripts/extensions/__tests__/field-renderer-components-emit.test.mjs": "cinatra#5058",
     "scripts/extensions/__tests__/generate-extension-manifest.test.mjs": "cinatra#4853",
     "src/__tests__/passthrough-wordpress-review-gate-gets-its-targets.test.ts": "cinatra#4853",
     "src/app/api/agents/[agentSlug]/stream/__tests__/widget-stream-require-user-token-policy.test.ts": "cinatra#4853",
@@ -33,7 +29,6 @@
     "src/app/campaigns/__tests__/linkedin-actions-extension-gate.test.ts": "cinatra#4853",
     "src/app/campaigns/__tests__/wordpress-delete-action-extension-gate.test.ts": "cinatra#4853",
     "src/app/design-fixtures/conformance/__tests__/gate-field-fixtures.test.tsx": "cinatra#4853",
-    "src/components/ui/__tests__/checkbox-call-site-readings-4297.test.ts": "cinatra#5058",
     "src/lib/__tests__/agent-run-connector-instance-pin-4220.test.ts": "cinatra#4853",
     "src/lib/__tests__/assistant-widget-handles.test.ts": "cinatra#4853",
     "src/lib/__tests__/auth-route-guard-public-paths.test.ts": "cinatra#4853",
@@ -63,6 +58,6 @@
     "src/lib/artifacts/__tests__/seed-pack-gtm-matcher.test.ts": "cinatra#4853",
     "src/lib/artifacts/__tests__/w3-byte-road-contract.test.ts": "cinatra#4853",
     "src/lib/assistant-runtime/__tests__/hosted-mcp-wire-gate.test.ts": "cinatra#4853",
-    "src/lib/authz/__tests__/drift-gate.test.ts": "cinatra#5058"
+    "src/lib/authz/__tests__/drift-gate.test.ts": "cinatra#5325"
   }
 }

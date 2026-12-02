@@ -53,6 +53,14 @@ because the namespace is spelled shorter than the package. And a pack the ledger
 names stays in the universe after it leaves a lock, so a recorded crossing cannot be
 silenced by unpinning the pack it names.
 
+The text reading of `pack-type-id-in-core` (cinatra#5399) reads parsed tokens, not raw
+text: the whole value of a string literal in any quote, of a template literal without a
+substitution, or of JSX text (trimmed) is a finding when it is an object type id by the
+product's canonical grammar under one of these lock-derived namespaces. An id inside a longer
+text, an id in a comment, and an id-like value with a `.` or `/` in its local part are not
+type ids of this reading. Stated limits: the literal spans of a template with a
+substitution, regular expressions and JSON are not read by it.
+
 `pack-type-id-in-core` also reads the object type ids the pinned extensions DECLARE
 (cinatra#4531): every `cinatra.artifact.objectTypes[].type` in the manifest of each package
 the two locks name, read from the materialized tree. A whole string token of core product

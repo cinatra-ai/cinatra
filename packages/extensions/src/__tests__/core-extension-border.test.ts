@@ -430,6 +430,78 @@ describe("core/extension border — evasions the scanner must not fall for", () 
   });
 });
 
+// cinatra#5399: the text reading of `pack-type-id-in-core` compares the WHOLE value of a parsed string
+// token with the canonical type id grammar under a lock-derived namespace. On the base (a raw-text search
+// for a quote-bounded id) the cases marked RED fail by assertion: a finding where none belongs, or none
+// where one belongs.
+describe("core/extension border — the text reading of type ids reads whole parsed literals", () => {
+  const ids = (file: string, text: string, packs: Set<string> = PACKS) =>
+    gate
+      .scanTextForCrossings({ file, text, packs, workspacePackages: WORKSPACE })
+      .filter((f) => f.rule === "pack-type-id-in-core")
+      .map((f) => `${f.line} ${f.detail}`);
+
+  it("RED: an id inside a longer string literal is no finding; the same id as a whole literal is", () => {
+    const packs = new Set(["@cinatra-ai/zephyr-artifacts"]);
+    expect(ids("src/lib/help.ts", 'const help = \'Use type "@cinatra-ai/zephyr:card" here\';\n', packs)).toEqual([]);
+    expect(ids("src/lib/help.ts", 'const type = "@cinatra-ai/zephyr:card";\n', packs)).toEqual(["1 @cinatra-ai/zephyr:card"]);
+  });
+
+  it("reads a whole-literal id in single quotes, double quotes and a backtick without a substitution", () => {
+    const text = [
+      "const a = '@cinatra-ai/blog-pipeline:idea';",
+      'const b = "@cinatra-ai/blog-pipeline:draft";',
+      "const c = `@cinatra-ai/blog-pipeline:outline`;",
+    ].join("\n");
+    expect(ids("src/lib/x.ts", text)).toEqual([
+      "1 @cinatra-ai/blog-pipeline:idea",
+      "2 @cinatra-ai/blog-pipeline:draft",
+      "3 @cinatra-ai/blog-pipeline:outline",
+    ]);
+  });
+
+  it("RED: reads a whole id written as JSX text", () => {
+    expect(ids("src/app/panel.tsx", "export const P = () => <p>  @cinatra-ai/blog-pipeline:idea </p>;\n")).toEqual([
+      "1 @cinatra-ai/blog-pipeline:idea",
+    ]);
+  });
+
+  it("reads an id written as an object key and inside an `as const` array", () => {
+    const text = [
+      'const LABELS = { "@cinatra-ai/blog-pipeline:idea": "Idea", ["@cinatra-ai/blog-pipeline:draft"]: "Draft" };',
+      'const TYPES = ["@cinatra-ai/blog-pipeline:outline", "@cinatra-ai/screenshot:picture"] as const;',
+    ].join("\n");
+    expect(ids("src/lib/x.ts", text)).toEqual([
+      "1 @cinatra-ai/blog-pipeline:idea",
+      "1 @cinatra-ai/blog-pipeline:draft",
+      "2 @cinatra-ai/blog-pipeline:outline",
+      "2 @cinatra-ai/screenshot:picture",
+    ]);
+  });
+
+  it("RED: an id-like value with a dot or a slash in its local part is not a type id", () => {
+    const text = [
+      'const a = "@cinatra-ai/blog-pipeline:idea.v2";',
+      "const b = '@cinatra-ai/blog-pipeline:ideas/list';",
+      "const c = `@cinatra-ai/blog-pipeline:./draft`;",
+    ].join("\n");
+    expect(ids("src/lib/x.ts", text)).toEqual([]);
+  });
+
+  it("an id in a comment, a URL, a template with a substitution or an id-shaped text of no lock namespace is no finding", () => {
+    const text = [
+      '// "@cinatra-ai/blog-pipeline:idea" is named in a comment',
+      '/* "@cinatra-ai/blog-pipeline:draft" */',
+      'const u = "https://example.invalid/@cinatra-ai/blog-pipeline:idea";',
+      "const t = `${prefix}@cinatra-ai/blog-pipeline:idea`;",
+      'const o = "@cinatra-ai/unpinned:idea";',
+      'const h = "@cinatra-ai/host:wordpress-mcp";',
+      'const w = "@cinatra-ai/agents:run";',
+    ].join("\n");
+    expect(ids("src/lib/x.ts", text)).toEqual([]);
+  });
+});
+
 describe("core/extension border — the ratchet only shrinks", () => {
   const entry = (over: Record<string, unknown> = {}) => ({
     rule: "pack-shaped-core-domain",

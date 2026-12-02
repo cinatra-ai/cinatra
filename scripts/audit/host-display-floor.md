@@ -185,16 +185,52 @@ refuses every item at the head that the base does not hold:
 - `suffix-case :: <file> :: <literal>` — each string literal passed as the first
   argument to a call `<x>.endsWith(...)` in `packages/agents/src/hitl-gate-submit.ts`
   and `packages/agents/src/orchestrator-mid-run-hitl.ts` (the renderer-id
-  special cases of the gate submit and the mid-run classification).
+  special cases of the gate submit and the mid-run classification);
+- `id-case :: <file> :: <form> "<literal>"` — in the same two modules, each
+  comparison of the renderer id (`xRenderer`, `<x>.xRenderer` or
+  `<x>["x-renderer"]`, with `!`, `as` and parentheses removed) with a string
+  literal or a template without substitutions. One rule holds for every form:
+  each compared operand that is not the id gives an item (each element of an
+  array literal on its own); a literal is keyed by the form and the literal. The
+  form names where the id stands:
+
+  | form | the id stands | the compared operand |
+  | --- | --- | --- |
+  | `==`, `!=` | either side of `===`, `==`, `!==`, `!=` (a wrapping `!` turns it) | the other side |
+  | `switch` | the value of a `switch` | each `case` label |
+  | `case` | a `case` label | the `switch` value |
+  | `includes`, `startsWith`, `endsWith` | the receiver: `id.<method>(x)` | the first argument |
+  | `in` | the argument of `includes` on an array literal or on a receiver that is not a string literal | each array element, or the receiver |
+  | `includes(id)`, `startsWith(id)`, `endsWith(id)` | the argument: `":a,:b".includes(id)`, `"<x>".startsWith(id)` | the receiver |
+
+  A call under `!` has `!` in front of its form. A repeat in the module adds
+  ` #2`, ` #3`. A plain literal `endsWith` on the id gives two items: a
+  `suffix-case` item and an `id-case` item, so a negated call or a repeat of a
+  literal that is already there is refused;
+- `id-count :: <file> :: <form> #1` … `#<n>` — the n comparisons of that form
+  without a literal (for example `xRenderer === gate.xRenderer`). A new one
+  adds `#<n+1>`, which the base does not hold, so it is refused; a count that
+  stays or falls adds nothing. No source text of an expression is kept, so a
+  rename inside a comparison passes (cinatra#5335).
 
 A removed item passes; there is nothing to ratchet. The kind table or the
 validator absent at the head is a scanner error (exit 2); a module absent at
 the base holds no item there, so every head item of it is new. The test is
 `__tests__/host-display-floor-step-kinds.test.mjs` (root suite).
 
-Not read (next stage): an `.endsWith(` argument that is not a string literal;
-a renderer-id special case written another way (`===`, `includes`, a `switch`)
-or in another module; a host renderer registered outside the kind table.
+Stated limits: a change inside an existing `id-count` comparison (another
+variable, a constant, a template with a substitution) and a swap of one such
+comparison for another of the same form in the same module are not seen; the
+count stays. The second argument of a call is a position and is not read. The
+id is recognised by its three written forms only; a local alias of it is not
+followed, and the key of `<x>["x-renderer"]` must be the plain string
+(`schema[("x-renderer")]` is not recognised).
+
+Not read (next stage): an `.endsWith(` argument that is not a string literal on
+a receiver other than the renderer id; a method called with brackets
+(`x["startsWith"](...)`); another comparison method (`indexOf`, `has`, a RegExp
+test); a renderer-id special case in another module; a host renderer registered
+outside the kind table.
 
 ## The one double reading
 
