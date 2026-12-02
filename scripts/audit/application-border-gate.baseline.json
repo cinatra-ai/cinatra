@@ -1,5 +1,5 @@
 {
-  "note": "Application border floor (cinatra#3821): application code (src/ and packages/*/src) written for one artifact type, agent or connector. types = a claimed object type id spelled in application code (class 1); ceilings = the top-level value declarations of each listed module (class 3). Each entry names its owner, the extension that will own the code. SHRINK-ONLY: regenerate with `node scripts/audit/application-border-gate.mjs --write-baseline` (it refuses growth). See scripts/audit/extension-coupling-gates.md.",
+  "note": "Application border floor (cinatra#3821): application code (src/ and packages/*/src) written for one artifact type, agent or connector. types = a claimed object type id spelled in application code (class 1); ceilings = the top-level value declarations of each listed module (class 3); setup = an SDK setup-page element the application gives setup content (class 4, cinatra#3968). Each entry names its owner, the extension that will own the code. SHRINK-ONLY: regenerate with `node scripts/audit/application-border-gate.mjs --write-baseline` (it refuses growth). See scripts/audit/extension-coupling-gates.md.",
   "types": {
     "packages/agent-ui-protocol/src/schema-enricher.ts :: type :: @cinatra-ai/email:send-as-aliases": {
       "count": 1,
@@ -130,6 +130,16 @@
     "src/lib/trigger-email-send-use-cases.ts": {
       "count": 25,
       "owner": "@cinatra-ai/email-delivery-agent"
+    }
+  },
+  "setup": {
+    "src/app/connectors/[vendor]/[slug]/[subroute]/page.tsx :: setup :: ConnectorSetupColumns": {
+      "count": 1,
+      "owner": "the connector whose setup page the application wraps with its own status card: it draws its own status column (cinatra#5338)"
+    },
+    "src/components/extensions/schema-config-connector-setup.tsx :: setup :: ConnectorSetupPage": {
+      "count": 1,
+      "owner": "each connector that declares a configuration schema: it draws its own setup page with the generic schema form (cinatra#3968)"
     }
   }
 }
