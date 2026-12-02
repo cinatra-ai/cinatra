@@ -36,7 +36,7 @@ EXPLICITLY bounded that way wherever an identity reading would over-claim.
 | `application-border-gate.mjs` | application code (`src/` + `packages/*/src`) written for one artifact type, agent or connector — a claimed object type id spelled in it (class 1), growth of a listed module (class 3) | `file :: type :: id` counts, and a per-module ceiling | `application-border-gate.baseline.json` — **shrink-only floor**, every entry naming its owner (cinatra#3821; see the dedicated section below) |
 | `connector-artifact-road-gate.mjs` | a road from a module that faces connectors (the connector handler, a capability the application publishes) to a module that creates an artifact (class 6) | `capability id :: creating module` roads, plus the declaration of every published capability | `connector-artifact-road-gate.baseline.json` — **shrink-only floor**, every road naming the item that removes it (cinatra#3821; see the dedicated section below) |
 | `extension-rendering-gate.mjs` | an artifact extension that claims a pinnable artifact-writable type and is not drawn — neither by its own display (a `<package>::detail` entry in the generated display map) nor by a required content-type display that serves every form its manifest declares | claiming extensions | `extension-rendering-gate.baseline.json` — **PINNED EMPTY**, BLOCKING mode since cinatra#3092 (cinatra#3871; see the dedicated section below) |
-| `agent-extension-code-gate.mjs` | in a pack the product treats as an agent (kind `agent`, or a pinned tree with `cinatra/oas.json`), files that are not content (class `nonContentFiles`); in any pinned pack, `cinatra.tools` declarations (`toolDeclarations`), flow steps calling the core tool `extension_tool` (`extensionToolSteps`) and ApiNode steps whose data cannot be read (`unreadableSteps`); in an agent, skill or workflow pack, declared dependencies on a UI package (`uiDependencies`) and `cinatra.fieldRenderers` entries that carry a `component` (`rendererComponents`); in a skill, workflow or connector pack that is no agent, any `cinatra.fieldRenderers` entry (`hitlDeclarations`); in an agent, skill or workflow pack, the `.tsx` and `.jsx` files it tracks (`jsxFiles`), all cinatra#4532; in an agent, the line count of each file of class 1 under `cinatra/` or `src/`, which may not grow (`nonContentFileLines`, cinatra#4885) | the recorded items per `package` (per `package :: cinatra/<file>.json` for the steps) | `agent-extension-code-gate.baseline.json` — **shrink-only items** (cinatra#4885; see the dedicated section below) |
+| `agent-extension-code-gate.mjs` | in a pack the product treats as an agent (kind `agent`, or a pinned tree with `cinatra/oas.json`), files that are not content (class `nonContentFiles`); in any pinned pack, `cinatra.tools` declarations (`toolDeclarations`), flow steps calling the core tool `extension_tool` (`extensionToolSteps`) and ApiNode steps whose data cannot be read (`unreadableSteps`); in an agent, skill or workflow pack, declared dependencies on a UI package (`uiDependencies`) and `cinatra.fieldRenderers` entries that carry a `component` (`rendererComponents`); in a skill, workflow or connector pack that is no agent, any `cinatra.fieldRenderers` entry (`hitlDeclarations`); in any pinned pack, `cinatra.fieldRenderers` entries that carry a `component`, with whether a pinned flow asks the user through them (`stepRendererComponents`, cinatra#5289); in an agent, skill or workflow pack, the `.tsx` and `.jsx` files it tracks (`jsxFiles`), all cinatra#4532; in an agent, the line count of each file of class 1 under `cinatra/` or `src/`, which may not grow (`nonContentFileLines`, cinatra#4885) | the recorded items per `package` (per `package :: cinatra/<file>.json` for the steps) | `agent-extension-code-gate.baseline.json` — **shrink-only items** (cinatra#4885; see the dedicated section below) |
 
 `discovery-dispatcher-bypass-ban.mjs` guards the runtime-discovery dispatcher
 (its documented `SANCTIONED_READERS` allowlist is "sanctioned, never counted" —
@@ -935,6 +935,24 @@ connector's code is not judged here).
    artifact package; a setup surface declared outside a connector. On the day
    it landed: 2 items in 1 agent package. A list may omit the class as it may
    omit class 5 (`LATER_CLASSES`).
+12. **Class 12 (`stepRendererComponents`, cinatra#5289, first stage)** — an
+   agent step is drawn by core from the data the step emits (A2UI); an
+   artifact pack carries only views of artifacts. **What is read:** for every
+   pinned pack of any kind, `package.json#cinatra.fieldRenderers` at the
+   pinned commit (the one place a renderer binding lives; its id is always an
+   agent step `@<scope>/<agent>:<step>`). An entry that carries a `component`
+   is one item per declaring pack: `<binding id> -> <component.entry> (asks:
+   <true|false>)`. `asks` is true when an `InputMessageNode` of a pinned
+   `cinatra/*.json` flow names the id in `metadata.cinatra.renderer` or
+   `metadata.cinatra.inputRenderers`, or a `StartNode` names it in
+   `metadata.cinatra.inputRenderers` (the user is asked there). **Not read:**
+   `cinatra.artifact.ui` (views of an artifact, allowed). A binding moved to
+   another pack is a new item there and fails. **Stated limits:** a flow
+   outside `cinatra/*.json` or assembled at run time is not read for `asks`; a
+   changed entry or `asks` is a new item. **Next stage:** `x-renderer` in
+   schemas; the same rule in `extension-kind-gate.mjs` and on the install road.
+   On the day it landed: 12 items in 3 packages (9 in the email artifacts
+   package, 3 in 2 agent packages), 9 of them `asks: true`.
 
 **The recorded list** (`agent-extension-code-gate.baseline.json`) holds per
 class `key -> { count, items }`. The ITEMS are compared, as a multiset:
@@ -950,7 +968,7 @@ it. `count` is the number of items, kept as information (a list whose
 `count` differs from its items is malformed). That writer refuses a missing
 or malformed list and any item the list does not hold; `--seed` writes the
 first list only when none exists. A class added after the list was seeded
-(`LATER_CLASSES`: `uiDependencies`, `rendererComponents`, `hitlDeclarations`, `jsxFiles`, `nonContentFileLines`, `primitiveCopies`) may be absent from a list, which then
+(`LATER_CLASSES`: `uiDependencies`, `rendererComponents`, `hitlDeclarations`, `stepRendererComponents`, `jsxFiles`, `nonContentFileLines`, `primitiveCopies`) may be absent from a list, which then
 holds none of its items; a base list that does not carry such a class seeds
 it once, in the change that adds the class, and a head list that drops it
 after it reached the base fails as a removed class. The list is compared with its copy on the
