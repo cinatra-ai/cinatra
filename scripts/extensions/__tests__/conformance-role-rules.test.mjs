@@ -3,7 +3,7 @@
 // workflow). Each rule reads ONE package: its manifest and its published files.
 // Fixture packages carry made-up names on purpose: no rule names an extension.
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -309,5 +309,81 @@ describe("rule: an agent declares no host-run code in its manifest", () => {
     const pkg = pkgOf("agent", { tools: [TOOL] });
     pkg.name = "zz-any-name-at-all";
     expect(hostRunHits(pkg).map((f) => f.file)).toEqual(["package.json"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// cinatra#5331: an agent, a skill or a workflow imports no UI package. The
+// shared check reads the imports with the TypeScript parser, through the one
+// reading core's own check (scripts/audit/agent-extension-ui-imports-gate.mjs)
+// uses, so both give the same items for the same package.
+// ---------------------------------------------------------------------------
+
+const UI_IMPORT = "roles.ui-import-in-agent-skill-or-workflow";
+const uiImportHits = (pkg, files) => roleFindings(pkg, files).filter((f) => f.rule === UI_IMPORT);
+const SCREEN = 'import React from "react";\nexport const V = () => <div />;\n';
+
+describe("rule: an agent, a skill or a workflow imports no UI package", () => {
+  it("an agent that imports a UI package is reported, once per file and package", () => {
+    const hits = uiImportHits(pkgOf("agent"), { "src/review.tsx": SCREEN, "src/more.ts": 'export { x } from "react-dom/client";\nimport "react-dom/client";\n' });
+    expect(hits.map((f) => [f.rule, f.file])).toEqual([[UI_IMPORT, "src/more.ts"], [UI_IMPORT, "src/review.tsx"]]);
+    expect(hits[0].detail).toContain('"react-dom/client"');
+    expect(hits[1].detail).toContain('"react"');
+  });
+  it("a skill and a workflow that import a UI package are reported", () => {
+    for (const kind of ["skill", "workflow"]) expect(uiImportHits(pkgOf(kind), { "src/view.tsx": SCREEN }).map((f) => f.file), kind).toEqual(["src/view.tsx"]);
+  });
+  it("a type-only import is reported, as core's check decides", () => {
+    expect(uiImportHits(pkgOf("agent"), { "src/types.ts": 'import type { FC } from "react";\nexport type X = FC;\n' }).map((f) => f.file)).toEqual(["src/types.ts"]);
+  });
+  it("a package of another kind that holds cinatra/oas.json is an agent, as core's check decides", () => {
+    expect(uiImportHits(pkgOf("connector"), { "cinatra/oas.json": "{}", "src/view.tsx": SCREEN }).map((f) => f.file)).toEqual(["src/view.tsx"]);
+  });
+  it("a code file outside the published files is read too; a test file and a declaration file are not", () => {
+    const files = { "tests/doubles/primitives.tsx": SCREEN, "src/view.test.tsx": SCREEN, "src/types.d.ts": 'import type { FC } from "react";\n' };
+    expect(uiImportHits(pkgOf("agent"), files).map((f) => f.file)).toEqual(["tests/doubles/primitives.tsx"]);
+  });
+  // red-first-pin: an artifact pack that imports a UI package is not reported
+  it("an artifact pack that imports a UI package is not reported", () => {
+    expect(uiImportHits(pkgOf("artifact"), { "src/view.tsx": SCREEN })).toEqual([]);
+  });
+  // red-first-pin: a connector's setup page that imports a UI package is not reported
+  it("a connector's setup page that imports a UI package is not reported", () => {
+    const con = pkgOf("connector", { uiSurface: "bundled-react" }, { exports: { "./setup-page": "./src/setup-page.tsx" } });
+    expect(uiImportHits(con, { "src/setup-page.tsx": SCREEN })).toEqual([]);
+  });
+  // red-first-pin: a dynamic import, a require and an import in a comment or a string are not reported, as core's check decides
+  it("a dynamic import, a require and an import in a comment or a string are not reported, as core's check decides", () => {
+    const text = 'const a = import("react");\nconst b = require("react-dom");\n// import "react";\nconst c = \'import x from "react"\';\nexport { a, b, c };\n';
+    expect(uiImportHits(pkgOf("agent"), { "src/a.js": text })).toEqual([]);
+  });
+  it("a code file of an agent that does not parse is an error of the check that names it, never a pass", () => {
+    const dir = writeFixture({ "package.json": JSON.stringify(pkgOf("agent"), null, 2), "README.md": "# Made up\n", "src/broken.ts": "export const V = () => <div />;\n" });
+    try {
+      const result = runConformanceGate({ packageDir: dir, sdkRoot: REPO_ROOT });
+      expect(result.infra).toBe(true);
+      expect(result.message).toMatch(/src\/broken\.ts does not parse/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it("the reading is core's one copy: core's checks import it from the shared rules, and the UI package names are typed once, there", async () => {
+    const rules = await import("../lib/conformance-rules.mjs");
+    const uiGate = await import("../../audit/agent-extension-ui-imports-gate.mjs");
+    const codeGate = await import("../../audit/agent-extension-code-gate.mjs");
+    for (const name of ["uiImportSpecifiers", "isUiImportFile", "isUiSpecifier"]) {
+      expect(rules[name], name).toBeTypeOf("function");
+      expect(uiGate[name], name).toBe(rules[name]);
+    }
+    expect(codeGate.UI_PACKAGES).toBe(rules.UI_PACKAGES);
+    expect(codeGate.isRolePack).toBe(rules.isRolePack);
+    expect(codeGate.isTestFile).toBe(rules.isTestFile);
+    expect(codeGate.ScannerError).toBe(rules.ScannerError);
+    const rulesSource = readFileSync(join(REPO_ROOT, "scripts/extensions/lib/conformance-rules.mjs"), "utf8");
+    const others = ["scripts/audit/agent-extension-ui-imports-gate.mjs", "scripts/audit/agent-extension-code-gate.mjs"].map((p) => readFileSync(join(REPO_ROOT, p), "utf8"));
+    for (const name of rules.UI_PACKAGES) {
+      expect(rulesSource.split(`"${name}"`).length - 1, name).toBe(1);
+      for (const s of others) expect(s.includes(`"${name}"`), name).toBe(false);
+    }
   });
 });

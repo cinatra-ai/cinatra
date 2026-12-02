@@ -58,6 +58,8 @@ import {
   CONNECTOR_KNOWN_FINDINGS_FLOOR,
   checkKindRoles,
   checkAgentKindRoles,
+  uiImportFindings,
+  ScannerError,
 } from "./lib/conformance-rules.mjs";
 import { stripComments } from "../audit/lib/strip-comments.mjs";
 // The assistant validator the dedicated assistant check and ci-validate-agents use
@@ -2270,6 +2272,23 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false }) {
     // host-run code in its manifest). It reads the manifest only.
     ...checkAgentKindRoles(pkg),
   ];
+  // cinatra#5331: the UI imports role rule reads every code file of the
+  // package (core's check reads the whole pinned tree, not only what is
+  // published); links are not read. A missing parser or a file that does not
+  // parse is an error of the check (exit 2), never a pass.
+  try {
+    const regularFiles = allFiles.filter((rel) => {
+      try {
+        return lstatSync(join(packageDir, rel)).isFile();
+      } catch {
+        return false;
+      }
+    });
+    findings.push(...uiImportFindings(pkg, regularFiles, (rel) => readFileSync(join(packageDir, rel), "utf8")));
+  } catch (err) {
+    if (err instanceof ScannerError) return { infra: true, message: err.message };
+    throw err;
+  }
   // cinatra#3821 class 5: floored findings are reported as known (strict fails them).
   // A floor entry of this package with no finding is a note here, never a
   // failure (also under strict); the fleet reading fails it.
