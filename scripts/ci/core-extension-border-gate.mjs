@@ -561,25 +561,33 @@ export function readCoreToolRegistrations(repoRoot) {
   return core;
 }
 
-/** The callee of the one registration form this rule reads: `<object>.registerTool(...)` where the
- *  object is an identifier or a property access whose name ends with `server` (`server`,
- *  `this.server`, `mcpserver`). This is the form the builder's first pattern
- *  (`server\s*\.\s*registerTool\s*\(`) matches as text, read here as syntax. No optional link is
- *  accepted, as in the builder's syntax reader (readRegistration in scripts/build-authz-inventory.mjs
- *  refuses a `questionDotToken` on the `.registerTool` access, on the object's access and on the
- *  call): not `server?.registerTool(...)`, not `server.registerTool?.(...)`, and not an optional link
- *  anywhere in the object chain (`this?.server.registerTool(...)`). */
+/** Whether a call is the one registration form this rule reads (cinatra#5354), a closed shape:
+ *  the call has no `?.` and no type arguments; its callee is a property access `.registerTool` with
+ *  no `?.`; the object of that access is an identifier, or a chain of property accesses with no `?.`
+ *  that ends in an identifier or `this`; and the object's last name ends with `server` (`server`,
+ *  `this.server`, `app.mcpserver`). Any other form is not read. This is a subset of what the
+ *  builder's first pattern (`server\s*\.\s*registerTool\s*\(`) matches as text; like the builder's
+ *  own syntax reader (readRegistration in scripts/build-authz-inventory.mjs), it takes no `?.`. */
 function isServerRegisterTool(call) {
-  if (call.questionDotToken) return false;
+  // The accepted shape, closed: a call with no `?.` and no type arguments, whose callee is a
+  // property access `.registerTool` with no `?.`, whose object is an identifier or a chain made only
+  // of property accesses with no `?.` down to an identifier or `this`, and whose last name ends with
+  // `server`. Any other node anywhere in that object is not read.
+  if (call.questionDotToken || call.typeArguments) return false;
   const callee = call.expression;
   if (!ts.isPropertyAccessExpression(callee) || callee.questionDotToken || callee.name.text !== "registerTool") return false;
   const obj = callee.expression;
-  const last = ts.isIdentifier(obj) ? obj.text : ts.isPropertyAccessExpression(obj) ? obj.name.text : null;
-  if (last === null || !last.endsWith("server")) return false;
-  for (let link = obj; ts.isPropertyAccessExpression(link); link = link.expression) {
+  let last;
+  if (ts.isIdentifier(obj)) last = obj.text;
+  else if (ts.isPropertyAccessExpression(obj)) last = obj.name.text;
+  else return false;
+  if (!last.endsWith("server")) return false;
+  let link = obj;
+  while (ts.isPropertyAccessExpression(link)) {
     if (link.questionDotToken) return false;
+    link = link.expression;
   }
-  return true;
+  return ts.isIdentifier(link) || link.kind === ts.SyntaxKind.ThisKeyword;
 }
 
 /** The tool names one file registers by `server.registerTool("<name>", ...)`, read from the syntax
@@ -1862,6 +1870,9 @@ export function loadPackUniverse(repoRoot, baselineEntries = []) {
         "the gate fails closed rather than scanning with half its rules disabled",
     );
   }
+  // The packages the two locks pin now, before the ledger adds any (cinatra#5354: the
+  // pack-named-core-tool rule reads only these).
+  const pinned = new Set(packs);
   // A pack the ledger already names stays in the universe even after it leaves
   // a lock. Acquisition membership changes; a recorded crossing may not become
   // invisible because the pack it names was unpinned. The host's own reserved
@@ -1891,8 +1902,11 @@ export function loadPackUniverse(repoRoot, baselineEntries = []) {
       }
     }
   }
-  for (const w of workspacePackages) packs.delete(w);
-  return { packs, workspacePackages, workspaceDirs };
+  for (const w of workspacePackages) {
+    packs.delete(w);
+    pinned.delete(w);
+  }
+  return { packs, pinnedPacks: pinned, workspacePackages, workspaceDirs };
 }
 
 /** The object type ids the pinned extensions declare (cinatra#4531): every well-formed
@@ -2168,7 +2182,7 @@ export function scanRepository({
 } = {}) {
   // `coreToolRegistrations` is passed only for a fixture tree without an authz inventory; the real run never sets it.
   const baseline = readBaseline(baselinePath);
-  const { packs, workspacePackages, workspaceDirs } = loadPackUniverse(repoRoot, baseline.entries);
+  const { packs, pinnedPacks, workspacePackages, workspaceDirs } = loadPackUniverse(repoRoot, baseline.entries);
   // `declaredTypeIds` is passed only for a fixture tree with no materialized extensions; the real run never sets it.
   const typeIds = declaredTypeIds ?? loadDeclaredTypeIds(repoRoot);
   const aliases = productPathAliases(repoRoot);
@@ -2222,7 +2236,11 @@ export function scanRepository({
     const abs = join(repoRoot, file);
     return existsSync(abs) ? readFileSync(abs, "utf8") : null;
   };
-  findings.push(...scanCoreToolRegistrations({ rows: coreToolRegistrations ?? readCoreToolRegistrations(repoRoot), packs, readText }));
+  // Only the packages the locks pin now: a package an old ledger entry names but no lock pins
+  // is no family of today.
+  findings.push(
+    ...scanCoreToolRegistrations({ rows: coreToolRegistrations ?? readCoreToolRegistrations(repoRoot), packs: pinnedPacks, readText }),
+  );
   keepRecordedKindDetails(findings, baseline.entries);
   // FAIL CLOSED (cinatra#4852): a tree whose product code holds no step-screen
   // kind table would turn the rule off in silence, so it is refused.

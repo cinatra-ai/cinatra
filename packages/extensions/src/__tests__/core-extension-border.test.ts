@@ -84,6 +84,7 @@ type GateModule = {
     baselinePath?: string;
     ports?: boolean;
     declaredTypeIds?: Map<string, string[]>;
+    coreToolRegistrations?: { primitiveName: string; file: string; road: string; line: number }[];
   }) => {
     findings: Finding[];
     violations: Finding[];
@@ -3056,6 +3057,46 @@ describe("core/extension border — pack-named-core-tool", () => {
       withCall('this.server?.registerTool("quill_ledger_send", {});'),
       withCall('server.registerTool("quill_ledger_send", {});'),
     ]).toEqual([[], [], [], [], [`${RULE} ${FILE}:4 quill_ledger_send`]]);
+  });
+
+  it("reads only the closed callee shape: any other node kind in the object, type arguments or an asserted name are not read", () => {
+    const one = (call: string) => scan([row("quill_ledger_send")], { [FILE]: `${call}\n` });
+    const rejected = [
+      'registries?.[kind].mcpserver.registerTool("quill_ledger_send", {});',
+      'registries[kind].server.registerTool("quill_ledger_send", {});',
+      'getApp().server.registerTool("quill_ledger_send", {});',
+      '(server).registerTool("quill_ledger_send", {});',
+      '(app).server.registerTool("quill_ledger_send", {});',
+      '(app as App).server.registerTool("quill_ledger_send", {});',
+      'app!.server.registerTool("quill_ledger_send", {});',
+      'server!.registerTool("quill_ledger_send", {});',
+      'server.registerTool<Shape>("quill_ledger_send", {});',
+      'server.registerTool("quill_ledger_send" as const, {});',
+    ];
+    expect(rejected.map(one)).toEqual(rejected.map(() => []));
+    const accepted = [
+      'server.registerTool("quill_ledger_send", {});',
+      'this.server.registerTool("quill_ledger_send", {});',
+      'app.mcpserver.registerTool("quill_ledger_send", {});',
+      'this.app.host.server.registerTool("quill_ledger_send", {});',
+    ];
+    expect(accepted.map(one)).toEqual(accepted.map(() => [`${RULE} ${FILE}:1 quill_ledger_send`]));
+  });
+
+  it("reads only the packages the locks pin now: a package that only an old recorded entry names is not read", () => {
+    const OLD = "@cinatra-ai/zephyr-ledger-agent";
+    const root = makeTree({ [FILE]: `${reg("zephyr_ledger_send")}\n${reg("quill_ledger_send")}\n` });
+    try {
+      const baselinePath = path.join(root, "ledger.json");
+      const old = { rule: "pack-package-name-branch", key: `src/lib/old.ts::${OLD}`, reason: "an older crossing recorded in a fixture ledger" };
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [old] }));
+      const rows = [row("zephyr_ledger_send"), row("quill_ledger_send")];
+      const r = run({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), coreToolRegistrations: rows });
+      expect(gate.loadPackUniverse(root, [old]).packs.has(OLD)).toBe(true);
+      expect(r.findings.filter((f) => f.rule === RULE).map((f) => f.detail)).toEqual(["quill_ledger_send"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("does not read a table key, a passthrough row or a register_ctx row", () => {

@@ -313,16 +313,24 @@ What the check reads. The candidates are the rows of the authz inventory
 (`src/lib/authz/__generated__/inventory.json`) that are on the `mcp` road and whose file is not under
 `extensions/`. `scripts/build-authz-inventory.mjs` writes that file, and a test that runs the builder
 with `--check` keeps the file equal to the builder's reading at every merged head. The builder finds
-these rows by matching text, so a row is only a candidate: it counts only when the file, parsed with
-the TypeScript parser, holds a call `<object>.registerTool("<name>", ...)` with that name as the first
-argument (a string literal, or a template without a substitution), where the object is an identifier
-or a property access whose name ends with `server` (`server`, `this.server`), and no link of the call
-is optional (no `?.` anywhere). That is the form the
-builder's first pattern (`server\s*\.\s*registerTool\s*\(`) matches as text. A comment, a string or a
-template is not a call, so registration-looking text there never counts. A tool name is a finding
-when it STARTS with two or more leading words of one pinned package's name, joined by `_`
-(`packNameTokens`, derived from the two locks; `@example-org/quill-ledger-agent` gives `quill_ledger`
-and `quill_ledger_agent`): the name is that run, or the run followed by `_`. One finding per tool
+these rows by matching text, so a row is only a candidate. It counts only when the file, parsed with
+the TypeScript parser, holds a call of exactly this shape, with that name:
+
+- The call has no `?.` and no type arguments.
+- Its callee is a property access `.registerTool` with no `?.`.
+- The object of that access is an identifier, or a chain of property accesses with no `?.` that
+  ends in an identifier or `this`. The object's last name ends with `server` (`server`,
+  `this.server`, `app.mcpserver`).
+- The first argument is the tool name, written as a string literal or as a template without a
+  substitution.
+
+This shape is part of what the builder's first pattern (`server\s*\.\s*registerTool\s*\(`) matches
+as text. A comment, a string or a template is not a call, so registration-looking text there never
+counts. A tool name is a finding when it STARTS with two or more leading words of the name of one
+package that the two locks pin now, joined by `_` (`packNameTokens`;
+`@example-org/quill-ledger-agent` gives `quill_ledger` and `quill_ledger_agent`): the name is that
+run, or the run followed by `_`. A package that only an older ledger entry still names, and that no
+lock pins, is not used (the other rules keep such packages; this one does not). One finding per tool
 name and file; the detail is the tool name. Every row's file is checked before any name is matched:
 a row on a file that is not in the tree fails the check, because the inventory test keeps every row
 on a file of the tree. A missing inventory, or one with no core row, fails the check too.
@@ -340,14 +348,12 @@ Stated limits.
   so only those files have rows. Its `register_ctx` road (`ctx.mcp.registerTool({ name })` in
   `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.mjs` and `.cjs` files) is not read by this rule; core has no
   such row today.
-- A tool name held in a variable is not read (for example the tools the host derives from published
-  agents, read from the database). Nor is a call with an optional link in the object chain
-  (`this?.server.registerTool(...)`): the builder matches it as text and makes a row, but this rule
-  does not count it. The rule counts no optional link anywhere in the call, as the builder's own
-  syntax reader does (`readRegistration` in `scripts/build-authz-inventory.mjs`). Other forms get no
-  row at all, because the builder's text pattern does not match them: `server?.registerTool(...)`,
-  `server.registerTool?.(...)`, `server.registerTool<T>(...)`, an object in parentheses, and an
-  object whose name does not end with `server`.
+- Any other form of registration is not read. Some of these forms still get an inventory row,
+  because the builder matches text: for example `this?.server.registerTool(...)`,
+  `getApp().server.registerTool(...)`, `list[i].server.registerTool(...)`,
+  `(app as App).server.registerTool(...)`, `app!.server.registerTool(...)`, and a name written with
+  an assertion (`server.registerTool("x" as const, ...)`). A tool name held in a variable is not read
+  either (for example the tools the host derives from published agents, read from the database).
 - A tool in a file that has no inventory row is not read: the inventory decides the registration
   sites.
 - A name that holds a package's words only later (`invoice_quill_ledger_send`) and a name that starts
