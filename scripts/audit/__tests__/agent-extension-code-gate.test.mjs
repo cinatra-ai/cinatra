@@ -2152,7 +2152,7 @@ const schemaFlow = ({ startInputs = [], startCinatra = {}, gateProperties = {} }
   },
 });
 
-test("the step-screen rule reads a renderer id on a start input that setup asks for: required, not hidden, not overridden", () => {
+test("the step-screen rule reads a renderer id on a required start input that is not x-hidden, whatever inputRenderers or the hidden list say", () => {
   assert.equal(typeof gate.schemaRendererIds, "function", "the gate has no schemaRendererIds");
   const read = (flow) => [...gate.schemaRendererIds(flow)].sort();
   const flow = schemaFlow({
@@ -2165,7 +2165,7 @@ test("the step-screen rule reads a renderer id on a start input that setup asks 
     ],
     startCinatra: { required: ["shown", "listed", "marked", "won"], hidden: ["listed"], inputRenderers: { won: A("metadata-wins") } },
   });
-  assert.deepEqual(read(flow), [A("start-shown")]);
+  assert.deepEqual(read(flow), [A("start-hidden-by-metadata"), A("start-overridden"), A("start-shown")]);
 });
 
 test("the step-screen rule does not read an optional start input: setup asks only for required inputs", () => {
@@ -2178,7 +2178,7 @@ test("the step-screen rule does not read a property of a gate's schema: the gate
   assert.deepEqual([...gate.schemaRendererIds(flow)], []);
 });
 
-test("live, made-up extension: a recorded binding no flow asks through fails once a required start input names it; optional, in a gate property or in an unread file, it passes", () => {
+test("live, made-up extension: a recorded binding no flow asks through fails once a required start input names it, overridden or listed hidden too; x-hidden, optional, in a gate property or in an unread file, it passes", () => {
   const list = () => ({ ...recorded(), rendererComponents: { [READ]: { count: 1, items: [`fieldRenderers: ${REVIEW}`] } }, [STEP]: stepItem(READ, false) });
   const withFiles = (files) => {
     const p = stepPacks({ agentComponent: true });
@@ -2193,6 +2193,22 @@ test("live, made-up extension: a recorded binding no flow asks through fails onc
     const asked = runGate(root);
     assert.equal(asked.status, 1, asked.out);
     assert.match(asked.out, /\[stepRendererComponents\] items the list does not hold[^\n]*\n  \+ @example-org\/read-agent: @example-org\/read-agent:review -> \.\/src\/review\.tsx \(asks: true\)\n/);
+  });
+  // A template stored with an empty input schema is built from the mounted flow, which
+  // applies neither inputRenderers nor the hidden list: the schema renderer is mounted.
+  const overridden = schemaFlow({ startInputs: [input], startCinatra: { required: ["pick"], inputRenderers: { pick: A("other") } } });
+  const listedHidden = schemaFlow({ startInputs: [input], startCinatra: { required: ["pick"], hidden: ["pick"] } });
+  for (const flow of [overridden, listedHidden]) {
+    withRoot({ packs: withFiles({ "cinatra/oas.json": flow }), list: list() }, (root) => {
+      const asked = runGate(root);
+      assert.equal(asked.status, 1, asked.out);
+      assert.match(asked.out, /\(asks: true\)\n/);
+    });
+  }
+  const keyHidden = schemaFlow({ startInputs: [{ ...input, json_schema: { ...input.json_schema, "x-hidden": true } }], startCinatra: { required: ["pick"] } });
+  withRoot({ packs: withFiles({ "cinatra/oas.json": keyHidden }), list: list() }, (root) => {
+    const res = runGate(root);
+    assert.equal(res.status, 0, res.out);
   });
   const optional = schemaFlow({ startInputs: [input] });
   withRoot({ packs: withFiles({ "cinatra/oas.json": optional }), list: list() }, (root) => {
