@@ -1,0 +1,4 @@
+{
+  "note": "Database row places a boot with only the required extensions writes that name an extension that is not installed (cinatra#5362), each with the issue that removes the write. Keys as scripts/ci/boot-rows-absent-extensions.mjs prints them. Shrink-only: no key is added against the base branch, and a key the boot no longer writes must leave the list.",
+  "findings": {}
+}

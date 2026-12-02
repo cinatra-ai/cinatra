@@ -51,6 +51,9 @@
 // The `psql`, `sh -c` and `node -e` checks are not run: an exact call gets a fixed
 // answer. The anchor-count query answers `2 2 2 0`, or `2 2 2 1` (one anchor without
 // a digest, which drives the script's digest query) when STUB_DIGESTLESS=1.
+// The row dump (cinatra#5362) is the one `exec -i`: its SQL comes on stdin and must
+// equal `rowsSql`; it answers one installed_extension row per package of the real
+// required lock, the rows a required-only boot writes, which name no absent one.
 //
 // Env: STUB_STATE (state file), STUB_IMAGE (the IMAGE the script boots),
 // STUB_SOFT_ENV and STUB_HARD_ENV (comma-separated SOFT_ and HARD_REQUIRED_ENV names),
@@ -245,8 +248,17 @@ function execApp(c, cmd) {
 }
 
 /** Answer an exec in the postgres container; the argv must equal one the script sends. */
-function execPg(cmd) {
+function execPg(cmd, stdin) {
   const base = ["psql", "-U", "postgres", "-d", "postgres"];
+  if (stdin !== null) {
+    if (!equal(cmd, [...base, "-tA", "-v", "ON_ERROR_STOP=1"]) || stdin !== CALLS.rowsSql) die("unknown exec -i in postgres");
+    record("rowsSql");
+    const lock = JSON.parse(readFileSync(path.join(here, "..", "..", "..", "..", "..", "cinatra-required-extensions.lock.json"), "utf8"));
+    for (const { packageName } of lock.packages) {
+      process.stdout.write(`cinatra.installed_extension\t${JSON.stringify({ package_name: packageName, required_in_prod: true })}\n`);
+    }
+    process.exit(0);
+  }
   if (equal(cmd, ["pg_isready", "-U", "postgres", "-q"])) process.exit(0);
   if (equal(cmd, [...base, "-tA", "-F", " ", "-c", CALLS.anchorCountsSql])) {
     record("anchorCountsSql");
@@ -393,10 +405,16 @@ switch (verb) {
     break;
   }
   case "exec": {
-    const [name, ...cmd] = rest;
+    let [name, ...cmd] = rest;
+    let stdin = null;
+    if (name === "-i") {
+      [name, ...cmd] = cmd;
+      stdin = readFileSync(0, "utf8");
+    }
     const c = known(name);
     if (!c.running) refuse(1, `Error response from daemon: container ${name} is not running`);
-    if (c.image === "postgres:18") execPg(cmd);
+    if (c.image === "postgres:18") execPg(cmd, stdin);
+    if (stdin !== null) die("unknown exec -i");
     if (c.image === "redis:8" && equal(cmd, ["redis-cli", "ping"])) {
       process.stdout.write("PONG\n");
       process.exit(0);
