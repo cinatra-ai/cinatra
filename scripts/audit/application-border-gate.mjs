@@ -55,17 +55,24 @@
 //     import("@/…"))`; the loader inline or reached through same-module
 //     constants or a function declaration). A name is resolved from the place
 //     it is used through its enclosing scopes, so a parameter (also
-//     destructured) or an inner declaration shadows a module constant; `var`
-//     is read as block-scoped. Nothing else is a finding.
+//     destructured) or an inner declaration shadows a module constant. Only a
+//     `const` with an initializer is followed; a `let` or `var` binding (whether
+//     reassigned or not), a destructured name and a parameter are values the
+//     gate cannot tell, and give no finding. Nothing else is a finding.
 //     Key `<file> :: setup :: <SDK export name>`, with its count. A setup entry
 //     is never admitted by the vocabulary-born admission below.
 //     NEXT STAGE (not read): any value that is not a JSX element (strings,
 //     numbers, calls such as a factory, props and parameters, imported values,
 //     string concatenation); `createElement` calls; content passed through an
-//     application wrapper component.
+//     application wrapper component. Today this stage holds the schema-config
+//     form (`schema-config-connector-form.tsx`): it fills `fields` with a call
+//     (`renderGroup(...)`) and the status column with a forwarded parameter.
 //     STATED LIMITS: an alias of an SDK component (`const Page =
 //     ConnectorSetupPage`), spread attributes, a dynamic import or require of
-//     the SDK modules, and a setup page drawn without the SDK modules.
+//     the SDK modules, a setup page drawn without the SDK modules, a `let` or
+//     `var` binding (not followed, see above), and an SDK module path spelled
+//     with an escaped character (the module text is searched for the plain
+//     path before it is parsed).
 //
 // THE VOCABULARY is derived, never typed: lib/claimed-type-vocabulary.mjs reads
 // the claims of the extension packages the two locks name from the
@@ -293,6 +300,12 @@ function isScopeNode(node) {
   );
 }
 
+function nearestFunctionScope(node) {
+  let current = node;
+  while (current && !ts.isSourceFile(current) && !ts.isFunctionLike(current)) current = current.parent;
+  return current;
+}
+
 function nearestScope(node) {
   let current = node;
   while (current && !isScopeNode(current)) current = current.parent;
@@ -305,7 +318,10 @@ function nearestScope(node) {
  * destructured names, each in the scope that declares it. `get(identifier)`
  * resolves a name from the place it is used, through the enclosing scopes, so
  * a parameter or an inner declaration shadows a module constant of the same
- * name. `var` is read as block-scoped.
+ * name. Only a `const` with an initializer is followed; a `let`, a `var`, a
+ * catch variable, a destructured name and a parameter are bindings whose value
+ * the gate cannot tell, so they give no finding. A `var` belongs to its
+ * function.
  */
 function moduleBindings(sf) {
   const scopes = new Map();
@@ -342,8 +358,13 @@ function moduleBindings(sf) {
     } else if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) {
       add(nearestScope(node.parent), node.name.text, { kind: "declared", node });
     } else if (ts.isVariableDeclaration(node)) {
-      const scope = nearestScope(node.parent);
-      if (ts.isIdentifier(node.name)) add(scope, node.name.text, { kind: "variable", initializer: node.initializer });
+      const list = ts.isVariableDeclarationList(node.parent) ? node.parent : null;
+      const isConst = Boolean(list && list.flags & ts.NodeFlags.Const);
+      const isBlockScoped = Boolean(list && list.flags & (ts.NodeFlags.Const | ts.NodeFlags.Let));
+      // A `var` belongs to its function (or the module); `let`, `const` and a catch variable to their block.
+      const scope = list && !isBlockScoped ? nearestFunctionScope(node.parent) : nearestScope(node.parent);
+      if (ts.isIdentifier(node.name) && isConst) add(scope, node.name.text, { kind: "variable", initializer: node.initializer });
+      else if (ts.isIdentifier(node.name)) add(scope, node.name.text, { kind: "mutable" });
       else addPattern(scope, node.name, { kind: "binding" });
     } else if (ts.isParameter(node)) {
       addPattern(node.parent, node.name, { kind: "parameter" });

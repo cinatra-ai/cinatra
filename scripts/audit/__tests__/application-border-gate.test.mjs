@@ -514,6 +514,38 @@ describe("T-A6 class 4 — application code draws a connector's setup page (cina
     expect(more["src/s/inner.tsx :: setup :: ConnectorSetupColumns"]).toBeUndefined();
   });
 
+  it("only a const with an initializer is followed: a let, reassigned or not, gives no finding", () => {
+    const SETUP = `import { ConnectorSetupColumns } from "${COLUMNS}";`;
+    const local = `function LocalForm() { return null; }`;
+    const body = (decl) =>
+      [SETUP, local, `export function View() {`, ...decl, `  return <ConnectorSetupColumns fields={content} aside={null} />;`, `}`, ""].join("\n");
+    const more = scanFixture({
+      "src/v/let-reassigned.tsx": body([`  let content: unknown = <LocalForm />;`, `  content = null;`]),
+      "src/v/let-plain.tsx": body([`  let content = <LocalForm />;`]),
+      "src/v/const.tsx": body([`  const content = <LocalForm />;`]),
+    }).setup ?? {};
+    expect(more["src/v/const.tsx :: setup :: ConnectorSetupColumns"]).toBe(1);
+    expect(more["src/v/let-reassigned.tsx :: setup :: ConnectorSetupColumns"]).toBeUndefined();
+    expect(more["src/v/let-plain.tsx :: setup :: ConnectorSetupColumns"]).toBeUndefined();
+  });
+
+  it("a var declared in an inner block hides a module constant in the whole function", () => {
+    const SETUP = `import { ConnectorSetupColumns } from "${COLUMNS}";`;
+    const more = scanFixture({
+      "src/v/var-hoisted.tsx": [
+        SETUP,
+        form,
+        `const content = <ExampleSchemaForm />;`,
+        `export function View(p: { ok: boolean; x: unknown }) {`,
+        `  if (p.ok) { var content = p.x; }`,
+        `  return <ConnectorSetupColumns fields={content} aside={null} />;`,
+        `}`,
+        "",
+      ].join("\n"),
+    }).setup ?? {};
+    expect(more["src/v/var-hoisted.tsx :: setup :: ConnectorSetupColumns"]).toBeUndefined();
+  });
+
   it("a setup module element counts in a module that holds no claimed type id, and adds no ceiling", () => {
     expect(found[pageKey("page-nested")]).toBe(1);
     expect(live.ceilings).toEqual({});

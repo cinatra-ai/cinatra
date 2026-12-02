@@ -314,18 +314,24 @@ with the TypeScript compiler API and refuses a new occurrence of:
    or (iii) a component made by a call given a loader with a literal
    application import path (inline, or through same-module constants or a
    function declaration). Names are resolved through their enclosing scopes,
-   so a parameter or an inner declaration shadows a module constant. Nothing
-   else is a finding.
+   so a parameter or an inner declaration shadows a module constant. Only a
+   `const` with an initializer is followed; a `let` or `var` binding, a
+   destructured name and a parameter give no finding, because the gate cannot
+   tell their value. Nothing else is a finding.
    Key `file :: setup :: export`, with its count; the vocabulary-born
    admission never applies to it. The floor holds the page shell of the
    schema-config setup form and the status card the setup route puts into
    one connector's status column. **Next stage** (not read): any value that is
    not a JSX element (strings, numbers, calls such as a factory, props and
    parameters, imported values, string concatenation), `createElement` calls,
-   and content passed through an application wrapper component. **Stated
-   limits:** an alias of an SDK component, spread attributes, a dynamic
-   import or `require` of the SDK modules, and a setup page drawn without the
-   SDK modules.
+   and content passed through an application wrapper component. Today this
+   stage holds the schema-config form, which fills `fields` with a call
+   (`renderGroup(...)`) and the status column with a forwarded parameter.
+   **Stated limits:** an alias of an SDK component, spread attributes, a
+   dynamic import or `require` of the SDK modules, a setup page drawn without
+   the SDK modules, a `let` or `var` binding, and an SDK module path spelled
+   with an escaped character (the gate searches the module text for the plain
+   path before parsing it).
 
 `connector-artifact-road-gate.mjs` refuses a new **class 6 road**: from a
 module that faces connectors to a module that creates an artifact.
