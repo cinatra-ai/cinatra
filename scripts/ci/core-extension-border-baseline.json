@@ -18,7 +18,8 @@
     "port-shape",
     "single-package-declaration-reader",
     "skill-legacy-exception",
-    "unbounded-port-member"
+    "unbounded-port-member",
+    "pack-identity-outside-product-roots"
   ],
   "entries": [
     {
@@ -1144,6 +1145,571 @@
       "rule": "unbounded-port-member",
       "key": "packages/sdk-extensions/src/host-context.ts::settings.set",
       "reason": "The settings port stores a value of a caller-chosen generic type under a free key string. It stood in the SDK when this rule landed (cinatra#4872)."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "docker/wayflow/context_subflow_template.json::pack-slug-in-core-json: context-selection-agent (@cinatra-ai/context-selection-agent) at /subflow/$referenced_components/ctx-__SLOT__-context_select_gate/metadata/cinatra/renderer",
+      "reason": "The context subflow template the wayflow image loads names the context selection agent's renderer id on its select gate, so the gate is drawn by one agent's screen. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#3470 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/a2a-server-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/apify-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/apollo-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/blog-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/drupal-assistant-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/email-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/github-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/google-oauth-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/linkedin-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/mcp-client-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/media-feeds-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/resend-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/social-media-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/tailscale-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/twenty-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/wordpress-assistant-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-package-name-branch: @cinatra-ai/youtube-connector",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: a2a-server-connector (@cinatra-ai/a2a-server-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: apify-connector (@cinatra-ai/apify-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: apollo-connector (@cinatra-ai/apollo-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: blog-connector (@cinatra-ai/blog-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: drupal-assistant-connector (@cinatra-ai/drupal-assistant-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: email-connector (@cinatra-ai/email-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: github-connector (@cinatra-ai/github-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: google-oauth-connector (@cinatra-ai/google-oauth-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: linkedin-connector (@cinatra-ai/linkedin-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: mcp-client-connector (@cinatra-ai/mcp-client-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: media-feeds-connector (@cinatra-ai/media-feeds-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: resend-connector (@cinatra-ai/resend-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: social-media-connector (@cinatra-ai/social-media-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: tailscale-connector (@cinatra-ai/tailscale-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: twenty-connector (@cinatra-ai/twenty-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: wordpress-assistant-connector (@cinatra-ai/wordpress-assistant-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0004_demote-optional-extension-anchors.mjs::pack-slug-in-core: youtube-connector (@cinatra-ai/youtube-connector)",
+      "reason": "The frozen list of packages this one-shot migration demoted from the prod bootable set; it replays on an existing database. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-package-name-branch: @cinatra-ai/a2a-server-connector",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-package-name-branch: @cinatra-ai/anthropic-connector",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-package-name-branch: @cinatra-ai/apify-connector",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-package-name-branch: @cinatra-ai/apollo-connector",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-package-name-branch: @cinatra-ai/drupal-mcp-connector",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-package-name-branch: @cinatra-ai/gemini-connector",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-package-name-branch: @cinatra-ai/github-connector",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-package-name-branch: @cinatra-ai/gmail-connector",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-package-name-branch: @cinatra-ai/google-calendar-connector",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-package-name-branch: @cinatra-ai/google-oauth-connector",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-package-name-branch: @cinatra-ai/linkedin-connector",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-package-name-branch: @cinatra-ai/openai-connector",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-package-name-branch: @cinatra-ai/tailscale-connector",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-package-name-branch: @cinatra-ai/tailscale-connector (occurrence 2)",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-package-name-branch: @cinatra-ai/wordpress-mcp-connector",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-package-name-branch: @cinatra-ai/youtube-connector",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-slug-in-core: a2a-server-connector (@cinatra-ai/a2a-server-connector)",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-slug-in-core: anthropic-connector (@cinatra-ai/anthropic-connector)",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-slug-in-core: apify-connector (@cinatra-ai/apify-connector)",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-slug-in-core: apollo-connector (@cinatra-ai/apollo-connector)",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-slug-in-core: drupal-mcp-connector (@cinatra-ai/drupal-mcp-connector)",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-slug-in-core: gemini-connector (@cinatra-ai/gemini-connector)",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-slug-in-core: github-connector (@cinatra-ai/github-connector)",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-slug-in-core: gmail-connector (@cinatra-ai/gmail-connector)",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-slug-in-core: google-calendar-connector (@cinatra-ai/google-calendar-connector)",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-slug-in-core: google-oauth-connector (@cinatra-ai/google-oauth-connector)",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-slug-in-core: linkedin-connector (@cinatra-ai/linkedin-connector)",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-slug-in-core: openai-connector (@cinatra-ai/openai-connector)",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-slug-in-core: tailscale-connector (@cinatra-ai/tailscale-connector)",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-slug-in-core: tailscale-connector (@cinatra-ai/tailscale-connector) (occurrence 2)",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-slug-in-core: wordpress-mcp-connector (@cinatra-ai/wordpress-mcp-connector)",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0014_nango-connection-identity-backfill.mjs::pack-slug-in-core: youtube-connector (@cinatra-ai/youtube-connector)",
+      "reason": "The frozen map from Nango connector keys to connector packages that this one-shot backfill uses to find each connection's owner. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0062_email-correlation-data-indexes.mjs::pack-type-id-in-core: @cinatra-ai/email:sent-email",
+      "reason": "The backfill of this migration selects the email pack's sent-mail rows by their type id. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#4523 removes it, as for the same type id in src/lib/email-correlation-queries.ts."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0082_dashboard-twin-scope-tuple-backfill.mjs::pack-slug-in-core: dashboard-artifact (@cinatra-ai/dashboard-artifact)",
+      "reason": "The one-shot backfill selects the dashboard twin rows by the dashboard pack's type id. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "migrations/core/core__0082_dashboard-twin-scope-tuple-backfill.mjs::pack-type-id-in-core: @cinatra-ai/dashboard-artifact:dashboard",
+      "reason": "The one-shot backfill selects the dashboard twin rows by the dashboard pack's type id. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/anthropic-connector",
+      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/audio-artifact",
+      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/binary-artifact",
+      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/crm-connector",
+      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/dashboard-artifact",
+      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/document-artifact",
+      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/gemini-connector",
+      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/gmail-connector",
+      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/google-appointment-schedules-connector",
+      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/google-calendar-connector",
+      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/image-artifact",
+      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/json-artifact",
+      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/markdown-artifact",
+      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/nango-connector",
+      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/openai-connector",
+      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/pdf-artifact",
+      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/text-artifact",
+      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/video-artifact",
+      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/wordpress-mcp-connector",
+      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/zip-artifact",
+      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-slug-in-core: anthropic-connector (@cinatra-ai/anthropic-connector)",
+      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-slug-in-core: audio-artifact (@cinatra-ai/audio-artifact)",
+      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-slug-in-core: binary-artifact (@cinatra-ai/binary-artifact)",
+      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-slug-in-core: crm-connector (@cinatra-ai/crm-connector)",
+      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-slug-in-core: dashboard-artifact (@cinatra-ai/dashboard-artifact)",
+      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-slug-in-core: document-artifact (@cinatra-ai/document-artifact)",
+      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-slug-in-core: drupal-mcp-connector (@cinatra-ai/drupal-mcp-connector)",
+      "reason": "A permanent redirect in next.config.ts maps a connector's old short name to its new one. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-slug-in-core: gemini-connector (@cinatra-ai/gemini-connector)",
+      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-slug-in-core: gmail-connector (@cinatra-ai/gmail-connector)",
+      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-slug-in-core: google-appointment-schedules-connector (@cinatra-ai/google-appointment-schedules-connector)",
+      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-slug-in-core: google-calendar-connector (@cinatra-ai/google-calendar-connector)",
+      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-slug-in-core: image-artifact (@cinatra-ai/image-artifact)",
+      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-slug-in-core: json-artifact (@cinatra-ai/json-artifact)",
+      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-slug-in-core: markdown-artifact (@cinatra-ai/markdown-artifact)",
+      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-slug-in-core: nango-connector (@cinatra-ai/nango-connector)",
+      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-slug-in-core: openai-connector (@cinatra-ai/openai-connector)",
+      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-slug-in-core: pdf-artifact (@cinatra-ai/pdf-artifact)",
+      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-slug-in-core: text-artifact (@cinatra-ai/text-artifact)",
+      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-slug-in-core: video-artifact (@cinatra-ai/video-artifact)",
+      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-slug-in-core: wordpress-mcp-connector (@cinatra-ai/wordpress-mcp-connector)",
+      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-slug-in-core: wordpress-mcp-connector (@cinatra-ai/wordpress-mcp-connector) (occurrence 2)",
+      "reason": "A permanent redirect in next.config.ts maps a connector's old short name to its new one. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "next.config.ts::pack-slug-in-core: zip-artifact (@cinatra-ai/zip-artifact)",
+      "reason": "The build's transpile list in next.config.ts names an artifact pack that the root package depends on. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5318 removes it, with the root dependency edge."
+    },
+    {
+      "rule": "pack-identity-outside-product-roots",
+      "key": "vitest.config.ts::pack-slug-in-core-regex: nango-connector (@cinatra-ai/nango-connector)",
+      "reason": "The root test config replaces the Nango connector's bare package name with a stub for the tests that mock it. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
     }
   ]
 }

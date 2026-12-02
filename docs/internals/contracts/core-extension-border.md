@@ -174,6 +174,10 @@ read, by exact path: `config/build-config.manifest.json`, the hand-kept input of
 its comment and annotation fields may name packs; reading it is a next stage. It landed with one
 entry: the embedded skill that `config/skill-packaging-legacy-exceptions.json` names by its pack.
 
+Outside `src/` and `packages/` (cinatra#5360, stage 1), the rule `pack-identity-outside-product-roots`
+runs the same identity readings, unchanged, over the code files at the repository root, the code
+files under `migrations/core/` and the JSON files under `docker/`.
+
 Not read in this stage (next stages, tracked in the issue): stylesheets, YAML,
 `config/build-config.manifest.json`, JSON in root directories other than `src/`, `packages/` and
 `config/` (`scripts/`, `migrations/`, `tests/`, `public/`, `.github/`, `docker/`),

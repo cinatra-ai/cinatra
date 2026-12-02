@@ -87,6 +87,20 @@
 // positions), and JSON in the other root directories that hold tracked `.json` files today: scripts/
 // (145), migrations/ (86), tests/ (41), public/ (15), .github/ (7), docker/ (7).
 //
+// OUTSIDE THE ROOTS (cinatra#5360, stage 1, rule `pack-identity-outside-product-roots`): the
+// identity readings, unchanged, over the files outside src/ and packages/ that the build, the boot
+// and the migration runner load: the code files (SOURCE_EXTENSIONS) that are direct children of the
+// root (rootCodeFiles: next.config.ts, vitest.config.ts and every other one, a new one by default;
+// declaration, test and spec files are not read), the code files under migrations/core/ at any
+// depth, and the JSON files under docker/ at any depth (SKIP_DIRS holds, so docker/wayflow/tests is
+// not read). A code file takes the text reading (table names, type ids, full package names), the
+// declared type id reading and the leaf reading; a JSON file takes the JSON leaf reading. A finding's
+// detail starts with the reading's own rule id. JSON under config/ is stage 6's. Stated limits: the
+// same as those readings'; JSON under migrations/ (manifest.d) and SQL files are not read. Next stage:
+// config/build-config.manifest.json (358 leaves today; its cure is generation from the manifests),
+// docker-compose*.yml and other YAML, package.json's pack lists, and short names without a kind suffix
+// (cinatra#5356).
+//
 // RETIRED WORD RULES (cinatra#5060): the five `registry-word-in-core*` rules matched host job
 // names, capability ids, capability id arguments and capability constants against a list of border
 // words. An extension may have any name, so a list of words cannot be the border; the rules and their
@@ -1112,6 +1126,58 @@ export function configJsonFiles(repoRoot) {
     .sort();
 }
 
+/** `pack-identity-outside-product-roots` (cinatra#5360, stage 1): the identity readings of the rule
+ *  set, unchanged, over the product files outside src/ and packages/ that the build, the boot and the
+ *  migration runner load. Its own rule id, so the base guard seeds it once and the entries of the
+ *  other rules stay shrink-only. A finding keeps the reading's own rule id as the first part of its
+ *  detail (`<rule>: <detail>`), so two readings of one place stay two keys. */
+export const OUTSIDE_ROOTS_RULE = "pack-identity-outside-product-roots";
+
+/** The root directory whose code files the migration runner loads (node-pg-migrate, migrations/core). */
+export const OUTSIDE_ROOTS_MIGRATIONS_DIR = "migrations/core";
+
+/** The root directory whose JSON files the images load at build or boot. */
+export const OUTSIDE_ROOTS_JSON_DIR = "docker";
+
+/** The code files that are direct children of the repository root (next.config.*, vitest.config.*,
+ *  sentry.*.config.*, eslint.config.*, postcss.config.*, instrumentation-client.*, .pnpmfile.cjs and
+ *  any new one, by default): a source extension, not a declaration file, not a test or spec file.
+ *  Unlike isProductFile, a test runner config is read: vitest.config.ts is loaded by every test run. */
+export function rootCodeFiles(repoRoot) {
+  return readdirSync(repoRoot, { withFileTypes: true })
+    .filter((e) => e.isFile() && SOURCE_EXTENSIONS.has(e.name.slice(e.name.lastIndexOf("."))))
+    .filter((e) => !DECLARATION_FILE_RE.test(e.name) && !/\.(test|spec)\./.test(e.name))
+    .map((e) => e.name)
+    .sort();
+}
+
+/** The files stage 1 reads, repo-relative and sorted, as `{ file, json }`: the root code files, the
+ *  code files under migrations/core (walkProductFiles with isProductFile, so SKIP_DIRS and the test
+ *  name filter hold), and the JSON files under docker/ (walkProductFiles with isProductJsonFile, so
+ *  docker/wayflow/tests and its fixtures are skipped). */
+export function outsideRootsFiles(repoRoot) {
+  const rel = (abs) => relative(repoRoot, abs).split(sep).join("/");
+  const code = [
+    ...rootCodeFiles(repoRoot),
+    ...walkProductFiles(join(repoRoot, OUTSIDE_ROOTS_MIGRATIONS_DIR), [], repoRoot).map(rel),
+  ].map((file) => ({ file, json: false }));
+  const json = walkProductFiles(join(repoRoot, OUTSIDE_ROOTS_JSON_DIR), [], repoRoot, isProductJsonFile).map((abs) => ({ file: rel(abs), json: true }));
+  return [...code, ...json].sort((a, b) => a.file.localeCompare(b.file));
+}
+
+/** The findings of one file outside the roots: a code file through the text, declared type id and
+ *  leaf readings, a JSON file through the JSON leaf reading; each under OUTSIDE_ROOTS_RULE. */
+export function scanOutsideRootsFile({ file, text, json, packs, workspacePackages, declaredTypeIds }) {
+  const found = json
+    ? scanPackLeafJson({ file, text, packs })
+    : [
+        ...scanTextForCrossings({ file, text, packs, workspacePackages }),
+        ...scanDeclaredTypeIds({ file, text, declaredTypeIds, packs, workspacePackages }),
+        ...scanPackLeafLiterals({ file, text, packs }),
+      ];
+  return found.map((f) => ({ ...f, rule: OUTSIDE_ROOTS_RULE, detail: `${f.rule}: ${f.detail}` }));
+}
+
 /** A TypeScript or JavaScript project config, which tsc reads with comments and trailing commas. */
 const PROJECT_CONFIG_JSON_RE = /(?:^|\/)[tj]sconfig(?:\.[^/]*)?\.json$/;
 
@@ -1814,6 +1880,7 @@ export const KNOWN_RULES = new Set([
   "pack-slug-in-core-root-json",
   "pack-slug-in-core-config-json",
   "single-package-declaration-reader",
+  "pack-identity-outside-product-roots",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -2075,6 +2142,11 @@ export function scanRepository({
         rule: PACK_LEAF_CONFIG_JSON_RULE,
       }),
     );
+  }
+  // cinatra#5360, stage 1: the files outside src/ and packages/ the build, the boot and the migration runner load.
+  for (const { file, json } of outsideRootsFiles(repoRoot)) {
+    const text = readFileSync(join(repoRoot, file), "utf8");
+    findings.push(...scanOutsideRootsFile({ file, text, json, packs, workspacePackages, declaredTypeIds: typeIds }));
   }
   keepRecordedKindDetails(findings, baseline.entries);
   // FAIL CLOSED (cinatra#4852): a tree whose product code holds no step-screen

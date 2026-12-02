@@ -31,6 +31,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { CONFIG_JSON_DIR, PRODUCT_ROOTS, configJsonFiles, rootJsonFiles } from "../core-extension-border-gate.mjs";
+import * as borderGate from "../core-extension-border-gate.mjs";
 import { makeFloorRepo } from "../../audit/__tests__/floor-base-fixture.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -251,6 +252,23 @@ describe("gates-pnpm — the border floors are compared with the base branch", (
     const configFiles = configJsonFiles(REPO_ROOT);
     expect(configFiles.length).toBeGreaterThan(0);
     for (const file of configFiles) expect(file.startsWith(`${CONFIG_JSON_DIR}/`) && file.endsWith(".json")).toBe(true);
+  });
+
+  it("names the files the border gate reads outside the roots in the path filter (#5360, stage 1)", () => {
+    const { OUTSIDE_ROOTS_JSON_DIR, OUTSIDE_ROOTS_MIGRATIONS_DIR, outsideRootsFiles = () => [] } = borderGate;
+    const changes = JOBS.get("changes") ?? "";
+    const filter = changes.slice(changes.indexOf("pnpm_suites:"));
+    expect(filter).toContain(`- '*.{ts,tsx,mts,cts,mjs,cjs,js,jsx}'`);
+    expect(filter).toContain(`- '${OUTSIDE_ROOTS_MIGRATIONS_DIR}/**'`);
+    expect(filter).toContain(`- '${OUTSIDE_ROOTS_JSON_DIR}/**/*.json'`);
+    const files = outsideRootsFiles(REPO_ROOT);
+    expect(files.length).toBeGreaterThan(0);
+    for (const { file, json } of files) {
+      const inRoot = !file.includes("/") && /\.(ts|tsx|mts|cts|mjs|cjs|js|jsx)$/.test(file);
+      const inMigrations = file.startsWith(`${OUTSIDE_ROOTS_MIGRATIONS_DIR}/`);
+      const inDocker = json && file.startsWith(`${OUTSIDE_ROOTS_JSON_DIR}/`) && file.endsWith(".json");
+      expect(inRoot || inMigrations || inDocker, file).toBe(true);
+    }
   });
 
   it("adds no job to the workflow", () => {

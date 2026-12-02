@@ -2961,3 +2961,119 @@ describe("core/extension border — pack-slug-in-core-config-json", () => {
     }, 60_000);
   });
 });
+
+// cinatra#5360, stage 1: `pack-identity-outside-product-roots`. The identity readings, unchanged, also
+// read the root code files (next.config.*, vitest.config.* and the rest), the code files under
+// migrations/core/ and the JSON files under docker/. On a tree without the reading every case fails by
+// assertion.
+describe("core/extension border — pack-identity-outside-product-roots", () => {
+  const RULE = "pack-identity-outside-product-roots";
+  const SCOPED = "@cinatra-ai/quill-ledger-connector";
+  const QUILL = "quill-ledger-connector (@cinatra-ai/quill-ledger-connector)";
+  const e = (key: string, rule = RULE) => ({ rule, key, reason: "a standing name recorded in a fixture ledger" });
+
+  // A fixture tree with the pack named in a lock, a kind table (the gate fails closed without one)
+  // and the given files; returns the findings of `rules` as `rule file detail`, sorted.
+  const findingsOf = (files: Record<string, string>, rules = [RULE]): string[] => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-outside-roots-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const lock = JSON.stringify({ packages: [{ packageName: SCOPED }] });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      put(
+        "packages/agents/src/synthetic-kind-table.ts",
+        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+      );
+      for (const [f, text] of Object.entries(files)) put(f, text);
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
+      return r.violations.filter((f) => rules.includes(f.rule)).map((f) => `${f.rule} ${f.file} ${f.detail}`).sort();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const code = `export const PACKAGE = "${SCOPED}";\n`;
+  const codeFindings = (file: string) => [
+    `${RULE} ${file} pack-package-name-branch: ${SCOPED}`,
+    `${RULE} ${file} pack-slug-in-core: ${QUILL}`,
+  ];
+  const json = JSON.stringify({ renderer: `${SCOPED}:picker` });
+
+  it("finds a made-up pack name in a migration file, a root config file and a JSON file under docker/ or config/", () => {
+    const got = findingsOf(
+      {
+        "migrations/core/core__9001_made-up.mjs": code,
+        "next.config.ts": code,
+        "vitest.config.ts": code,
+        "docker/made-up/template.json": json,
+        "config/made-up.json": json,
+      },
+      [RULE, "pack-slug-in-core-config-json"],
+    );
+    expect(got).toEqual(
+      [
+        ...codeFindings("migrations/core/core__9001_made-up.mjs"),
+        ...codeFindings("next.config.ts"),
+        ...codeFindings("vitest.config.ts"),
+        `${RULE} docker/made-up/template.json pack-slug-in-core-json: ${QUILL} at /renderer`,
+        `pack-slug-in-core-config-json config/made-up.json ${QUILL} at /renderer`,
+      ].sort(),
+    );
+  });
+
+  it("does not read the same name in a file kind or place outside the stated set", () => {
+    const got = findingsOf({
+      "next.config.ts": code,
+      "migrations/core/core__9002_made-up.sql": `SELECT '${SCOPED}';\n`,
+      "migrations/manifest.d/core__9002.json": json,
+      "migrations/manifest-reader.mjs": code,
+      "docker-compose.yml": `services:\n  x:\n    image: ${SCOPED}\n`,
+      "docker/made-up/config.yaml": `renderer: ${SCOPED}\n`,
+      "docker/wayflow/tests/fixtures/made-up.json": json,
+      "scripts/made-up.mjs": code,
+      "made-up.test.ts": code,
+      "made-up.d.ts": `declare const x: "${SCOPED}";\n`,
+    });
+    expect(got).toEqual(codeFindings("next.config.ts"));
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = `next.config.ts::pack-slug-in-core: ${QUILL}`;
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then shrink-only", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [e(KEY)], [e(KEY), e(`${KEY} (occurrence 2)`)]);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY} (occurrence 2)`]);
+      const other = "pack-slug-in-core";
+      expect(growth(withoutRule, [], [e(KEY, other)]).growth).toEqual([`new entry: ${other}::${KEY}`]);
+    });
+
+    it("the real tree: every finding of the rule is recorded, nothing else is", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      expect(doc.rules).toContain(RULE);
+      expect(found.length).toBeGreaterThan(0);
+      expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
+    }, 60_000);
+  });
+});
