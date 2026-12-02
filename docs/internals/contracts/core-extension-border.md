@@ -303,6 +303,79 @@ Not read in this stage (next stages, tracked in the issue): a re-export
 and an array re-exported under a name that does not end with `PrimitiveMetadata`. A reader that hides the import on
 purpose behind one of these forms is not blocked by this stage.
 
+### `vendor-short-name-in-core-name` (cinatra#5357, stage 1)
+
+Core never names an installed extension. This rule finds file, folder and route names in core
+that are named after an extension which talks to one outside vendor.
+
+What the check reads: every file and folder name under `src/` and `packages/<name>/src` (route
+segments are the folders under `src/app`), and fails on each name that carries, as whole word
+parts, the short name of a pinned extension whose own code names an outside host carrying that
+short name.
+
+In detail:
+
+- The vendor short names. A short name is a locked package's name without its scope and its kind
+  suffix (`-agent`, `-assistant`, `-connector`, `-artifact(s)`, `-skill`, `-workflow`). A package
+  counts as a vendor when its own code names an outside host whose registrable name carries its
+  short name. The rule reads the code files of each package of the two locks in the materialized
+  `extensions/` tree. It leaves out tests, the `SKIP_DIRS` folders and the folders `test`,
+  `fixtures`, `mocks` and `e2e`. It parses every string literal, template without a substitution
+  and template head, but no comment. It takes the host with the URL shape reading of the
+  outside-system check (`outsideHostOf` in `scripts/audit/core-outside-system-gate.mjs`). The
+  registrable name is the host's last two labels, and its first label must carry the short name as
+  whole word parts (`api.nango.dev` carries `nango`). Hosts under the names that RFC 2606 and
+  RFC 6761 reserve are dropped: `example.com`, `example.net`, `example.org`, and the top-level
+  names `example`, `test`, `invalid`, `localhost` and `local`. IPv4 addresses are dropped too. Core
+  lists no vendor. On main today the reading derives eight short names.
+- The names core defines: every file and folder under `src/` and `packages/<name>/src`, whatever
+  the file extension. A file's name is read without its last extension; a name that starts with a
+  dot keeps its whole name. Every folder under `src/app` counts as a route segment. Left out: the
+  `SKIP_DIRS` folders (`__tests__`, `tests`, `__fixtures__`, `__mocks__`, `__stubs__`,
+  `__snapshots__`, `build`, `dist`, `coverage`, `node_modules` and the like), the generated map
+  folders, the design fixture folder, and file names that mark a test, spec, fixture, story or
+  test runner config (`*.test.*`, `*.spec.*`, `*.fixture.*`, `*.stories.*`, `vitest.*`,
+  `vite.config.*`).
+- The matching. One splitter serves all three kinds of names. It splits on `-`, `_`, `/`, `.`, `:`,
+  spaces and brackets, on camelCase and PascalCase borders, and on borders between letters and
+  digits. A run of parts may join, so `GitHub` carries `github`. Each name gives one finding, keyed
+  `<path>::<kind> <name> carries <short name>`.
+
+A missing anchor fails the check; it never reads nothing in silence:
+
+- `src/`, `src/app` or `packages/` missing, or not a directory;
+- a symlink anywhere the walk goes, roots included (`src/`, `packages/`, `packages/<name>`,
+  `packages/<name>/src`, and any file or folder below them). The walk checks each entry with
+  lstat first and never follows a symlink;
+- one of the two locks missing, or naming no package;
+- a locked package without a real directory under `extensions/`.
+
+The rule had 37 findings when it was seeded: 32 files and 5 routes. Each one stands in the ledger
+with the issue that removes it.
+
+Stated limits:
+
+- The rule finds only vendors whose extension code holds a fixed outside URL. A self-hosted system
+  that the admin gives a URL for (WordPress, Drupal, Plane, Twenty) has no such host, so names after
+  it are not read. A Google service whose host label is `googleapis` is not read either.
+- The registrable name is read as the last two labels, without the public suffix list, so a host
+  under a two-part suffix such as `co.uk` reads the suffix.
+- In an extension, only code files are read (not JSON or other data), and a symlink inside the
+  package is not followed.
+- A locked package whose name has no kind suffix has no short name and is not read.
+- Package folder names, package names and files of a package outside its `src/` are not read.
+- A name that carries the short name only as part of a longer word (`githubs`) is not a finding.
+
+Next stage:
+
+- a field in the extension manifest that names the outside system, so the self-hosted systems
+  become readable too;
+- table names (drizzle's `pgTable` and SQL `CREATE TABLE`), including the tables defined under
+  `migrations/core/`;
+- background job names;
+- SDK exports;
+- the same derived vendor set can serve the single-short-name reading of cinatra#5356.
+
 ### Retired word rules (cinatra#5060)
 
 The five `registry-word-in-core*` rules (host job names, host capability ids, capability id

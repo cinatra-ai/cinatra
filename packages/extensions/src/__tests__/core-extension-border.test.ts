@@ -2961,3 +2961,207 @@ describe("core/extension border — pack-slug-in-core-config-json", () => {
     }, 60_000);
   });
 });
+
+// cinatra#5357, stage 1: core file, folder and route names that carry a vendor extension's short name.
+const { symlinkSync } = await import("node:fs");
+
+describe("core/extension border — vendor-short-name-in-core-name", () => {
+  const RULE = "vendor-short-name-in-core-name";
+  type Vendor = { packages: string[]; host: string };
+  type VendorGate = {
+    deriveVendorShortNames?: (repoRoot: string) => Map<string, Vendor>;
+    scanRepository: (input: {
+      repoRoot: string;
+      baselinePath?: string;
+      ports?: boolean;
+      declaredTypeIds?: Map<string, string[]>;
+      vendorShortNames?: Map<string, Vendor> | null;
+    }) => { findings: Finding[]; violations: Finding[] };
+  };
+  const vgate = gate as unknown as VendorGate;
+  const derive = (root: string) => vgate.deriveVendorShortNames?.(root) ?? new Map<string, Vendor>();
+  const e = (key: string, rule = RULE) => ({ rule, key, reason: "a standing name recorded in a fixture ledger" });
+
+  // Made-up extensions: one calls a host that carries its short name (a vendor), one calls a host
+  // that does not, one names only a placeholder host, and one everyday word names no host at all.
+  const EXTENSIONS: Record<string, string> = {
+    "extensions/example-org/zorblax-connector/src/client.ts":
+      "export const call = (p: string) => fetch(`https://api.zorblax.dev/x/${p}`);\n",
+    "extensions/example-org/plinth-connector/src/client.ts":
+      'export const call = () => fetch("https://api.other-host.io/x");\n// https://api.plinth.io is only a comment\n',
+    "extensions/example-org/quokka-connector/src/client.ts": 'export const base = "https://quokka.example.com";\n',
+    "extensions/example-org/quokka-connector/src/__tests__/client.test.ts": 'fetch("https://api.quokka.io");\n',
+    "extensions/example-org/lantern-artifact/src/index.ts": 'export const kind = "lantern";\n',
+  };
+  const PACKAGES = ["zorblax-connector", "plinth-connector", "quokka-connector", "lantern-artifact"].map((n) => `@example-org/${n}`);
+
+  // A fixture tree with the four extensions locked and materialized, the source roots the rule
+  // requires, a kind table (the gate fails closed without one) and the given files. `links` maps a
+  // symlink path to its target, both relative to the tree.
+  const withTree = <T,>(files: Record<string, string>, read: (root: string) => T, links: Record<string, string> = {}): T => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-vendor-names-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const lock = JSON.stringify({ packages: PACKAGES.map((packageName) => ({ packageName })) });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      put("src/app/page.tsx", "export default function P() { return null; }\n");
+      put(
+        "packages/agents/src/synthetic-kind-table.ts",
+        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+      );
+      for (const [f, text] of Object.entries({ ...EXTENSIONS, ...files })) put(f, text);
+      for (const [link, target] of Object.entries(links)) {
+        mkdirSync(path.dirname(path.join(root, link)), { recursive: true });
+        symlinkSync(path.join(root, target), path.join(root, link));
+      }
+      return read(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  // This rule's findings in a fixture tree, as `file detail`, sorted.
+  const vendorFindings = (files: Record<string, string>, links: Record<string, string> = {}): string[] =>
+    withTree(
+      files,
+      (root) => {
+        const baselinePath = path.join(root, "ledger.json");
+        writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+        const r = vgate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), vendorShortNames: derive(root) });
+        return r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file} ${f.detail}`).sort();
+      },
+      links,
+    );
+
+  it("derives a vendor only from an extension whose own code calls a host that carries its short name", () => {
+    const derived = withTree({}, (root) => [...derive(root).entries()]);
+    expect(derived).toEqual([["zorblax", { packages: ["@example-org/zorblax-connector"], host: "api.zorblax.dev" }]]);
+  });
+
+  it("reports a file of any extension, a folder and a route that carry the vendor's short name, one finding per name", () => {
+    const got = vendorFindings({
+      "src/lib/zorblax-sync.ts": "export const a = 1;\n",
+      "packages/chat/src/zorblax-theme.css": ".a {}\n",
+      "src/components/zorblax-mark.svg": "<svg/>\n",
+      "src/lib/zorblax/index.ts": "export const b = 1;\n",
+      "src/app/api/zorblax/route.ts": "export const c = 1;\n",
+      "src/.zorblax-rc": "x\n",
+    });
+    expect(got).toEqual([
+      "packages/chat/src/zorblax-theme.css file zorblax-theme carries zorblax",
+      "src/.zorblax-rc file .zorblax-rc carries zorblax",
+      "src/app/api/zorblax route zorblax carries zorblax",
+      "src/components/zorblax-mark.svg file zorblax-mark carries zorblax",
+      "src/lib/zorblax folder zorblax carries zorblax",
+      "src/lib/zorblax-sync.ts file zorblax-sync carries zorblax",
+    ]);
+  });
+
+  it("reads no everyday-word short name without a host, no host that does not carry the name, no placeholder, no partial word and no test name", () => {
+    const got = vendorFindings({
+      "src/lib/lantern-utils.ts": "export const a = 1;\n",
+      "src/lib/plinth-client.ts": "export const b = 1;\n",
+      "src/lib/quokka-store.ts": "export const c = 1;\n",
+      "src/lib/zorblaxes.ts": "export const d = 1;\n",
+      "src/lib/zorblax-sync.test.ts": "export const e = 1;\n",
+      "src/lib/__fixtures__/zorblax-f.ts": "export const f = 1;\n",
+      "packages/chat/README-zorblax.md": "outside the package's src\n",
+    });
+    expect(got).toEqual([]);
+  });
+
+  // One word splitter for all three kinds: the same vendor word in each spelling is found in each.
+  // Each spelling stands under its own parent folder, because a file system that ignores case would
+  // merge `ZorblaxSync` with `zorblaxSync` in one folder.
+  it("finds the vendor word in every spelling for every kind of name", () => {
+    const spellings: Record<string, string> = {
+      kebab: "zorblax-sync",
+      snake: "zorblax_sync",
+      camel: "zorblaxSync",
+      pascal: "ZorblaxSync",
+      constant: "ZORBLAX_SYNC",
+      dots: "zorblax.sync",
+      digits: "zorblax2sync",
+    };
+    const files: Record<string, string> = {};
+    for (const [form, sp] of Object.entries(spellings)) {
+      files[`src/lib/spell-${form}/${sp}.ts`] = "export const a = 1;\n";
+      files[`src/lib/dir-${form}/${sp}/x.ts`] = "export const b = 1;\n";
+      files[`src/app/route-${form}/${sp}/page.tsx`] = "export default function P() { return null; }\n";
+    }
+    const got = vendorFindings(files).map((l) => l.replace(/^\S+ /, ""));
+    const missing: string[] = [];
+    for (const [form, sp] of Object.entries(spellings)) {
+      for (const kind of ["file", "folder", "route"]) if (!got.includes(`${kind} ${sp} carries zorblax`)) missing.push(`${kind} ${form}`);
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it("never follows a symlink: a symlinked root or a symlinked child file or folder fails the check", () => {
+    const real = { "elsewhere/zorblax-a.ts": "export const a = 1;\n", "elsewhere/dir/zorblax-b.ts": "export const b = 1;\n" };
+    expect(() => vendorFindings({ ...real, "packages/linked/package.json": "{}\n" }, { "packages/linked/src": "elsewhere" })).toThrow(
+      /packages\/linked\/src is a symlink; a symlink is never followed/,
+    );
+    expect(() => vendorFindings(real, { "src/lib/zorblax-link.ts": "elsewhere/zorblax-a.ts" })).toThrow(
+      /src\/lib\/zorblax-link\.ts is a symlink; a symlink is never followed/,
+    );
+    expect(() => vendorFindings(real, { "src/lib/linked-dir": "elsewhere/dir" })).toThrow(/src\/lib\/linked-dir is a symlink; a symlink is never followed/);
+    expect(() => vendorFindings(real, { "packages/linked": "elsewhere" })).toThrow(/packages\/linked is a symlink; a symlink is never followed/);
+  });
+
+  it("fails when a required anchor is missing instead of reading nothing", () => {
+    const scan = (root: string) => {
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      return vgate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), vendorShortNames: derive(root) });
+    };
+    expect(() => withTree({}, (root) => (rmSync(path.join(root, "src/app"), { recursive: true }), scan(root)))).toThrow(/src\/app\/ is missing/);
+    expect(() => withTree({}, (root) => (rmSync(path.join(root, "extensions/example-org/lantern-artifact"), { recursive: true }), derive(root)))).toThrow(
+      /lantern-artifact is not a real directory/,
+    );
+    expect(() => withTree({}, (root) => (rmSync(path.join(root, "cinatra-dev-extensions.lock.json")), derive(root)))).toThrow(
+      /the lock cinatra-dev-extensions\.lock\.json is missing/,
+    );
+    expect(() => withTree({}, (root) => (writeFileSync(path.join(root, "cinatra-dev-extensions.lock.json"), '{"packages":[]}'), derive(root)))).toThrow(
+      /the lock cinatra-dev-extensions\.lock\.json names no package/,
+    );
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = "src/lib/zorblax-sync.ts::file zorblax-sync carries zorblax";
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then shrink-only", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const other = "src/lib/zorblax-other.ts::file zorblax-other carries zorblax";
+      expect(growth([...gate.KNOWN_RULES], [e(KEY)], [e(KEY), e(other)]).growth).toEqual([`new entry: ${RULE}::${other}`]);
+    });
+
+    it("the real tree: every finding of the rule is recorded with its removing issue, and nothing else is", () => {
+      const r = vgate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      expect(doc.rules).toContain(RULE);
+      const recorded = doc.entries.filter((x: { rule: string }) => x.rule === RULE);
+      expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
+      expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
+      expect(derive(REPO_ROOT).size).toBeGreaterThan(0);
+    }, 120_000);
+  });
+});

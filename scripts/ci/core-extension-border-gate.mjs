@@ -87,6 +87,12 @@
 // positions), and JSON in the other root directories that hold tracked `.json` files today: scripts/
 // (145), migrations/ (86), tests/ (41), public/ (15), .github/ (7), docker/ (7).
 //
+// VENDOR NAMES (cinatra#5357, stage 1, rule `vendor-short-name-in-core-name`): a file, folder or
+// route name that core defines and that carries the short name of a pinned extension whose own code
+// names an outside host carrying that short name. The vendor set is derived from the extensions,
+// never listed in core; what is read, the stated limits and the next stage are in the contract
+// doc's section of the same name.
+//
 // RETIRED WORD RULES (cinatra#5060): the five `registry-word-in-core*` rules matched host job
 // names, capability ids, capability id arguments and capability constants against a list of border
 // words. An extension may have any name, so a list of words cannot be the border; the rules and their
@@ -125,7 +131,7 @@
 //   node scripts/ci/core-extension-border-gate.mjs --write-baseline # regenerate, carrying every existing reason forward
 //   CORE_EXTENSION_BORDER_BASE=<ref> node scripts/ci/core-extension-border-gate.mjs  # also fail if the ledger GREW vs <ref>
 
-import { readFileSync, writeFileSync, readdirSync, existsSync, statSync, realpathSync } from "node:fs";
+import { readFileSync, writeFileSync, readdirSync, existsSync, statSync, realpathSync, lstatSync } from "node:fs";
 import { dirname, join, relative, sep, posix } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -133,6 +139,8 @@ import ts from "typescript";
 import { compareFloorWithBase, readFileAtBase, reportFloorGuard } from "../audit/lib/floor-base-guard.mjs";
 import { readArtifactClaimIds } from "../audit/extension-produces-deps-gate.mjs";
 import { CLAIMED_OBJECT_TYPE_ID_RE } from "../extensions/artifact-objecttypes-claims.mjs";
+// cinatra#5357: the URL shape reading of the outside-system check, for the hosts an extension names.
+import { outsideHostOf } from "../audit/core-outside-system-gate.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = join(__dirname, "..", "..");
@@ -1796,6 +1804,199 @@ export function loadDeclaredTypeIds(repoRoot) {
   return ids;
 }
 
+// ---------------------------------------------------------------------------------------------
+// `vendor-short-name-in-core-name` (cinatra#5357, stage 1): core names no file, folder or route
+// after one outside vendor's extension. See the section of the same name in
+// docs/internals/contracts/core-extension-border.md.
+// ---------------------------------------------------------------------------------------------
+export const VENDOR_NAME_RULE = "vendor-short-name-in-core-name";
+
+/** The domain names RFC 2606 and RFC 6761 reserve for examples, tests and local use. A host under
+ *  one of them names no vendor (placeholders such as `plane.example.com`). */
+const RESERVED_TOP_LEVEL = new Set(["example", "test", "invalid", "localhost", "local"]);
+const RESERVED_REGISTRABLE = new Set(["example.com", "example.net", "example.org"]);
+/** Folders of an extension that hold no product code of it, besides SKIP_DIRS. */
+const EXTENSION_NON_PRODUCT_DIRS = new Set(["test", "fixtures", "mocks", "e2e"]);
+
+function vendorReadFailure(what) {
+  return new Error(`[core-extension-border] ${what} — the ${VENDOR_NAME_RULE} rule fails closed rather than read nothing`);
+}
+
+/** Is `abs` a real directory (not a symlink)? Checked with lstat, so a symlink is never followed. */
+function isRealDirectory(abs) {
+  return existsSync(abs) && lstatSync(abs).isDirectory();
+}
+
+/** The word parts of a name: split on `-`, `_`, `/`, `.`, `:`, spaces, brackets, camelCase and
+ *  PascalCase borders and the borders between letters and digits, lower-cased
+ *  (`nango-system` -> nango, system; `nango2Sync` -> nango, 2, sync). */
+export function nameWordParts(name) {
+  return String(name)
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/([A-Za-z])([0-9])/g, "$1 $2")
+    .replace(/([0-9])([A-Za-z])/g, "$1 $2")
+    .split(/[-_/.:\s[\]()@]+/)
+    .filter(Boolean)
+    .map((p) => p.toLowerCase());
+}
+
+/** True when a run of whole word parts of `parts`, joined, equals the short name without its
+ *  hyphens: `github` is carried by `GitHub` (git + hub) and by `skills-github-pat`, not by `githubs`. */
+export function carriesShortName(parts, shortName) {
+  const want = String(shortName).replace(/-/g, "");
+  for (let i = 0; i < parts.length; i += 1) {
+    let run = "";
+    for (let j = i; j < parts.length && run.length < want.length; j += 1) {
+      run += parts[j];
+      if (run === want) return true;
+    }
+  }
+  return false;
+}
+
+/** The registrable name of a host, read as its last two labels (`api.nango.dev` -> `nango.dev`), or
+ *  null for an IPv4 address or a name RFC 2606 / RFC 6761 reserves. */
+export function registrableNameOf(host) {
+  const labels = String(host).toLowerCase().split(".").filter(Boolean);
+  if (labels.length < 2 || labels.every((l) => /^\d+$/.test(l))) return null;
+  const registrable = labels.slice(-2).join(".");
+  if (RESERVED_TOP_LEVEL.has(labels[labels.length - 1]) || RESERVED_REGISTRABLE.has(registrable)) return null;
+  return registrable;
+}
+
+/** The outside hosts an extension's code names: every string literal, template without a
+ *  substitution and template head of its code files, read with the URL shape of the outside-system
+ *  check (`outsideHostOf`: an absolute http(s) URL whose host has a dot and is neither loopback nor a
+ *  private IPv4 address). Comments are not read. Tests, the SKIP_DIRS folders and the folders `test`,
+ *  `fixtures`, `mocks` and `e2e` are left out; a symlink inside the package is not followed. The
+ *  package directory itself must be a real directory, else the rule fails. Returns Map<host, file>. */
+export function extensionOutsideHosts(packageDir) {
+  if (!isRealDirectory(packageDir)) throw vendorReadFailure(`the locked extension ${packageDir} is not a real directory`);
+  const hosts = new Map();
+  const files = [];
+  const walkDir = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (SKIP_DIRS.has(e.name) || EXTENSION_NON_PRODUCT_DIRS.has(e.name)) continue;
+      const full = join(dir, e.name);
+      if (e.isDirectory()) walkDir(full);
+      else if (e.isFile() && isProductFile(e.name)) files.push(full);
+    }
+  };
+  walkDir(packageDir);
+  for (const abs of files.sort()) {
+    const sf = ts.createSourceFile(abs, readFileSync(abs, "utf8"), ts.ScriptTarget.Latest, false);
+    const visit = (n) => {
+      let host = null;
+      if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) host = outsideHostOf(n.text, true);
+      else if (ts.isTemplateHead(n)) host = outsideHostOf(n.text, false);
+      if (host && !hosts.has(host)) hosts.set(host, relative(packageDir, abs).split(sep).join("/"));
+      ts.forEachChild(n, visit);
+    };
+    visit(sf);
+  }
+  return hosts;
+}
+
+/** The vendor short names (cinatra#5357): a locked package counts as naming an outside vendor when
+ *  its own code names an outside host whose registrable name, without its top-level label, carries
+ *  the package's short name (its leaf without the kind suffix) as whole word parts. Derived from the
+ *  two locks and the materialized extension tree; nothing is listed in core. Returns
+ *  Map<short name, { packages, host }>. A missing lock, a lock without packages and a locked package
+ *  without a real directory under extensions/ fail. */
+export function deriveVendorShortNames(repoRoot) {
+  const vendors = new Map();
+  for (const lock of ["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"]) {
+    const p = join(repoRoot, lock);
+    if (!existsSync(p)) throw vendorReadFailure(`the lock ${lock} is missing`);
+    const rows = JSON.parse(readFileSync(p, "utf8")).packages;
+    if (!Array.isArray(rows) || rows.length === 0) throw vendorReadFailure(`the lock ${lock} names no package`);
+    for (const row of rows) {
+      const name = String(row?.packageName ?? "");
+      const leaf = name.replace(/^@[^/]+\//, "");
+      if (!name || !KIND_SUFFIX_RE.test(leaf)) continue;
+      const shortName = leaf.replace(KIND_SUFFIX_RE, "");
+      for (const host of extensionOutsideHosts(join(repoRoot, "extensions", name.replace(/^@/, ""))).keys()) {
+        const registrable = registrableNameOf(host);
+        if (!registrable || !carriesShortName(nameWordParts(registrable.split(".")[0]), shortName)) continue;
+        const v = vendors.get(shortName) ?? { packages: [], host };
+        if (!v.packages.includes(name)) v.packages.push(name);
+        v.packages.sort();
+        vendors.set(shortName, v);
+        break;
+      }
+    }
+  }
+  return vendors;
+}
+
+/** The file, folder and route names core defines, as { kind, name, file }: every file and folder
+ *  under the roots `src/` and `packages/<name>/src`, whatever the file extension (a file's name
+ *  without its last extension). A folder under `src/app` is a route segment (kind `route`). Left out:
+ *  the SKIP_DIRS folders, GENERATED_PATHS, FIXTURE_PATHS and the file names of isTestOrToolingName.
+ *  Every entry is checked with lstat before it is read: a symlink (file or folder), a root included,
+ *  makes the rule fail, and so do a missing or non-directory `src/`, `src/app` or `packages/`. A
+ *  package without `src/` has no names to read. */
+export function coreDefinedNames(repoRoot) {
+  const out = [];
+  const rel = (abs) => relative(repoRoot, abs).split(sep).join("/");
+  const requireRoot = (abs) => {
+    if (!existsSync(abs)) throw vendorReadFailure(`${rel(abs)}/ is missing`);
+    if (lstatSync(abs).isSymbolicLink()) throw vendorReadFailure(`${rel(abs)} is a symlink; a symlink is never followed`);
+    if (!lstatSync(abs).isDirectory()) throw vendorReadFailure(`${rel(abs)} is not a directory`);
+  };
+  const walkNames = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (SKIP_DIRS.has(e.name)) continue;
+      const full = join(dir, e.name);
+      const r = rel(full);
+      if (e.isSymbolicLink()) throw vendorReadFailure(`${r} is a symlink; a symlink is never followed`);
+      if (e.isDirectory()) {
+        if (GENERATED_PATHS.has(r) || FIXTURE_PATHS.has(r)) continue;
+        out.push({ kind: r.startsWith("src/app/") ? "route" : "folder", name: e.name, file: r });
+        walkNames(full);
+      } else if (e.isFile() && !isTestOrToolingName(e.name)) {
+        // The last extension is cut, but never a leading dot: `.zorblax-rc` keeps its whole name.
+        out.push({ kind: "file", name: e.name.replace(/(?<=.)\.[^.]+$/, ""), file: r });
+      }
+    }
+  };
+  requireRoot(join(repoRoot, "src"));
+  requireRoot(join(repoRoot, "src", "app"));
+  walkNames(join(repoRoot, "src"));
+  const pkgRoot = join(repoRoot, "packages");
+  requireRoot(pkgRoot);
+  for (const e of readdirSync(pkgRoot, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (e.isSymbolicLink()) throw vendorReadFailure(`packages/${e.name} is a symlink; a symlink is never followed`);
+    if (!e.isDirectory() || !existsSync(join(pkgRoot, e.name, "src"))) continue;
+    requireRoot(join(pkgRoot, e.name, "src"));
+    walkNames(join(pkgRoot, e.name, "src"));
+  }
+  return out;
+}
+
+/** The findings of `vendor-short-name-in-core-name`: one per name core defines that carries a
+ *  vendor short name as whole word parts. `vendors` is deriveVendorShortNames' map. */
+export function vendorShortNameFindings({ names, vendors }) {
+  const out = [];
+  const shorts = [...vendors.keys()].sort();
+  for (const n of names) {
+    const carried = shorts.filter((s) => carriesShortName(nameWordParts(n.name), s));
+    if (!carried.length) continue;
+    const by = carried.map((s) => `${vendors.get(s).packages.join(", ")} names ${vendors.get(s).host}`).join("; ");
+    out.push(
+      finding(
+        VENDOR_NAME_RULE,
+        n.file,
+        1,
+        `${n.kind} ${n.name} carries ${carried.join(", ")}`,
+        `core defines a name after an outside vendor's extension (${by}); core never names an installed extension`,
+      ),
+    );
+  }
+  return out;
+}
+
 export const KNOWN_RULES = new Set([
   "pack-table-literal",
   "pack-type-id-in-core",
@@ -1814,6 +2015,8 @@ export const KNOWN_RULES = new Set([
   "pack-slug-in-core-root-json",
   "pack-slug-in-core-config-json",
   "single-package-declaration-reader",
+  // cinatra#5357, stage 1.
+  "vendor-short-name-in-core-name",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -2025,6 +2228,7 @@ export function scanRepository({
   baselinePath = DEFAULT_BASELINE,
   ports = true,
   declaredTypeIds = null,
+  vendorShortNames = null,
 } = {}) {
   const baseline = readBaseline(baselinePath);
   const { packs, workspacePackages, workspaceDirs } = loadPackUniverse(repoRoot, baseline.entries);
@@ -2102,6 +2306,16 @@ export function scanRepository({
     findings.push(...unboundedPortMemberFindings({ reading }), ...portShapeFindings({ reading }));
   }
   findings.push(...trackedExtensionFileFindings(repoRoot));
+  // cinatra#5357, stage 1: file, folder and route names that carry a vendor extension's short name.
+  // A fixture tree of another rule passes `ports: false` or `declaredTypeIds` and lacks the source
+  // roots this rule requires: unless it passes `vendorShortNames` too, the rule does not run there.
+  // The real run passes none of the three and derives the vendors from the locks and the extension
+  // tree.
+  if (vendorShortNames || (ports && !declaredTypeIds)) {
+    findings.push(
+      ...vendorShortNameFindings({ names: coreDefinedNames(repoRoot), vendors: vendorShortNames ?? deriveVendorShortNames(repoRoot) }),
+    );
+  }
   findings.push(...packShapedDomainFindings({ repoRoot, entries: baseline.entries }));
 
   const present = new Set(findings.map(keyOf));
