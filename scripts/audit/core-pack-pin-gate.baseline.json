@@ -1659,9 +1659,6 @@
       "@cinatra-ai/apollo-connector": 1,
       "@cinatra-ai/linkedin-oauth-connector": 1
     },
-    "src/components/ui/__tests__/checkbox-call-site-readings-4297.data.ts": {
-      "@cinatra-ai/email-artifacts": 1
-    },
     "src/lib/__tests__/agent-assigned-skill-cap-pressure.test.ts": {
       "@cinatra-ai/web-scrape-agent": 1
     },

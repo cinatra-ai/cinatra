@@ -7,9 +7,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 // The module is loaded inside each test.
-let LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteOf, suitePath, testArgv;
+let LIST_REL, REPO_ROOT, REQUIRED_ONLY_VAR, SCRIPT_REL, SUITES, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, requiredOnlyTree, runCheck, runSuite, suiteEnv, suiteOf, suitePath, testArgv;
 const load = async () => {
-  ({ LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteOf, suitePath, testArgv } =
+  ({ LIST_REL, REPO_ROOT, REQUIRED_ONLY_VAR, SCRIPT_REL, SUITES, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, requiredOnlyTree, runCheck, runSuite, suiteEnv, suiteOf, suitePath, testArgv } =
     await import("../required-only-root-suite.mjs"));
 };
 
@@ -289,6 +289,22 @@ describe("the two passes", () => {
   it("excludes a path with glob characters as itself", async () => {
     await load();
     expect(literalGlob("src/app/x/[id]/__tests__/a.test.ts")).toBe("src/app/x/\\[id\\]/__tests__/a.test.ts");
+  });
+});
+
+describe("the required-only signal (cinatra#5323)", () => {
+  it("is true only for the exact value the suite's run sets, never when it is absent", async () => {
+    await load();
+    expect(requiredOnlyTree({})).toBe(false);
+    for (const v of ["", "0", "true", "yes", " 1", "1 "]) expect(requiredOnlyTree({ [REQUIRED_ONLY_VAR]: v }), JSON.stringify(v)).toBe(false);
+    expect(requiredOnlyTree({ [REQUIRED_ONLY_VAR]: "1" })).toBe(true);
+  });
+
+  it("the environment of both passes carries it and keeps the rest", async () => {
+    await load();
+    const env = suiteEnv({ PATH: "/x" });
+    expect(env).toEqual({ PATH: "/x", [REQUIRED_ONLY_VAR]: "1" });
+    expect(requiredOnlyTree(env)).toBe(true);
   });
 });
 

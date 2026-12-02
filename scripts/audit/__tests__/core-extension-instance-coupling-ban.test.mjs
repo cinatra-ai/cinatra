@@ -17,17 +17,27 @@ import {
 } from "../core-extension-instance-coupling-ban.mjs";
 import { DATA_CONTRACT_ID_ALLOWLIST } from "../lib/extension-reference-classification.mjs";
 import { GENERATED_MANIFEST_FILES } from "../../extensions/generated-manifest-files.mjs";
+import { REQUIRED_ONLY_VAR, requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..", "..");
 const GATE = join(REPO_ROOT, "scripts/audit/core-extension-instance-coupling-ban.mjs");
+
+// The cases that read the real tree through the gate need every pinned
+// extension on disk (the gate fails closed otherwise). They skip only in the
+// required-only suite (its runner sets the signal); every other run keeps them
+// and fails when an extension is missing (cinatra#5323).
+const REQUIRED_ONLY = requiredOnlyTree();
+it.runIf(REQUIRED_ONLY)(`4 real-tree cases are skipped: ${REQUIRED_ONLY_VAR}=1, only the required extensions are present (cinatra#5323); the full-tree job runs them`, () => {
+  expect(requiredOnlyTree()).toBe(true);
+});
 
 function runGate(extraEnv = {}) {
   return spawnSync("node", [GATE], { cwd: REPO_ROOT, env: { ...process.env, ...extraEnv }, encoding: "utf8" });
 }
 
 describe("core-extension-instance-coupling-ban gate", () => {
-  it("derives extension names from package.json (same source as the import-ban gate)", () => {
+  it.skipIf(REQUIRED_ONLY)("derives extension names from package.json (same source as the import-ban gate)", () => {
     const names = discoverExtensionNames();
     expect(names.size).toBeGreaterThan(50);
     expect(names.has("@cinatra-ai/blog-writing-skill")).toBe(true);
@@ -375,7 +385,7 @@ describe("core-extension-instance-coupling-ban gate", () => {
     expect(baselineGrowth({ "a :: package :: @x/y": 2 }, { "a :: package :: @x/y": 1 })).toEqual([]);
   });
 
-  it("the committed repo state PASSES the gate (baseline PINNED EMPTY)", () => {
+  it.skipIf(REQUIRED_ONLY)("the committed repo state PASSES the gate (baseline PINNED EMPTY)", () => {
     const res = runGate();
     expect(res.status, res.stderr || res.stdout).toBe(0);
     expect(res.stdout).toMatch(/zero hardcoded extension-instance references/);
@@ -395,13 +405,13 @@ describe("core-extension-instance-coupling-ban gate", () => {
     expect(doc.classificationSummary.mechanical.occurrences).toBe(0);
   });
 
-  it("fails CLOSED on a set-but-unresolvable base ref", () => {
+  it.skipIf(REQUIRED_ONLY)("fails CLOSED on a set-but-unresolvable base ref", () => {
     const res = runGate({ CORE_EXT_INSTANCE_BAN_BASE: "refs/does/not/exist-deadbeef" });
     expect(res.status).toBe(1);
     expect(res.stderr).toMatch(/did not resolve|Failing closed/);
   });
 
-  it("rejects a flag-like base ref", () => {
+  it.skipIf(REQUIRED_ONLY)("rejects a flag-like base ref", () => {
     const res = runGate({ CORE_EXT_INSTANCE_BAN_BASE: "--upload-pack=evil" });
     expect(res.status).toBe(1);
     expect(res.stderr).toMatch(/flag-like/);

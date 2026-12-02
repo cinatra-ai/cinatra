@@ -18,13 +18,16 @@ import {
   ODD_NAME,
   REPO_ROOT,
   ScannerError,
+  checkBaseGuard,
   hasControlChar,
   isCoreTestPath,
   loadPinnedPacks,
+  parseFloor,
   runGate,
   scanCorePins,
   writeBaseline,
 } from "../core-pack-pin-gate.mjs";
+import { readPresentExtensionNames } from "../../extensions/generate-extension-manifest.mjs";
 import { fixtureGit, makeFloorRepo } from "./floor-base-fixture.mjs";
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -365,9 +368,32 @@ describe("the list writer only shrinks (--write-baseline)", () => {
 // with).
 // ---------------------------------------------------------------------------
 
+// The generator writes the files under src/lib/generated/ for the extensions
+// present (cinatra#5324); a job with only the required extensions writes them
+// again for that set. A count of such a file for a pack that is not present
+// on disk (the generator's own presence read) falls there by construction and
+// is not a stale count. With every extension present (the full tree) nothing
+// is set aside, so every fallen count still fails.
+const GENERATED = "src/lib/generated/";
+
+/** A stale line `<file> :: <pack> (<list> -> <live>)` of a generated file whose pack is not present. */
+function fellWithAbsentPack(line, present) {
+  const at = line.indexOf(" :: ");
+  const file = line.slice(0, at);
+  const pack = line.slice(at + 4, line.lastIndexOf(" ("));
+  return file.startsWith(GENERATED) && !present.has(pack);
+}
+
 describe("test of record: no core test or fixture names a pinned pack beyond the list", () => {
   it("the real tree holds no raised count, no stale count, and the list did not grow", () => {
     const r = runGate({ root: REPO_ROOT, env: process.env });
-    expect(r.ok, r.lines.join("\n")).toBe(true);
+    const present = readPresentExtensionNames(REPO_ROOT);
+    const guard = checkBaseGuard({
+      root: REPO_ROOT,
+      env: process.env,
+      headFloor: parseFloor(readFileSync(join(REPO_ROOT, BASELINE_REL), "utf8")),
+    });
+    const stale = (r.stale ?? []).filter((line) => !fellWithAbsentPack(line, present));
+    expect({ guard: guard.ok, added: r.added, stale }, r.lines.join("\n")).toEqual({ guard: true, added: [], stale: [] });
   }, 120_000);
 });
