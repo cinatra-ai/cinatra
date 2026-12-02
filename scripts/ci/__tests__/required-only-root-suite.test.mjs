@@ -7,9 +7,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 // The module is loaded inside each test.
-let LIST_REL, REPO_ROOT, REQUIRED_ONLY_VAR, SCRIPT_REL, SUITES, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, requiredOnlyTree, runCheck, runSuite, suiteEnv, suiteOf, suitePath, testArgv;
+let LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteOf, suitePath, testArgv;
 const load = async () => {
-  ({ LIST_REL, REPO_ROOT, REQUIRED_ONLY_VAR, SCRIPT_REL, SUITES, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, requiredOnlyTree, runCheck, runSuite, suiteEnv, suiteOf, suitePath, testArgv } =
+  ({ LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteOf, suitePath, testArgv } =
     await import("../required-only-root-suite.mjs"));
 };
 
@@ -293,15 +293,24 @@ describe("the two passes", () => {
 });
 
 describe("the required-only signal (cinatra#5323)", () => {
-  it("is true only for the exact value the suite's run sets, never when it is absent", async () => {
+  // The names this block reads, loaded inside each test as the others are.
+  let REQUIRED_ONLY_VAR, requiredOnlyTree, suiteEnv;
+  const loadSignal = async () => {
     await load();
+    ({ REQUIRED_ONLY_VAR, requiredOnlyTree, suiteEnv } = await import("../required-only-root-suite.mjs"));
+  };
+  // Each test first asserts the helper exists, so on a script without it the test fails by assertion.
+  it("is true only for the exact value the suite's run sets, never when it is absent", async () => {
+    await loadSignal();
+    expect(typeof requiredOnlyTree).toBe("function");
     expect(requiredOnlyTree({})).toBe(false);
     for (const v of ["", "0", "true", "yes", " 1", "1 "]) expect(requiredOnlyTree({ [REQUIRED_ONLY_VAR]: v }), JSON.stringify(v)).toBe(false);
     expect(requiredOnlyTree({ [REQUIRED_ONLY_VAR]: "1" })).toBe(true);
   });
 
   it("the environment of both passes carries it and keeps the rest", async () => {
-    await load();
+    await loadSignal();
+    expect(typeof suiteEnv).toBe("function");
     const env = suiteEnv({ PATH: "/x" });
     expect(env).toEqual({ PATH: "/x", [REQUIRED_ONLY_VAR]: "1" });
     expect(requiredOnlyTree(env)).toBe(true);

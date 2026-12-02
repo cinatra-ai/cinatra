@@ -358,7 +358,13 @@ describe("T-B4 the floor mechanics and the edge rule", () => {
 // The real-tree cases need every pinned extension on disk. They skip only in
 // the required-only suite (its runner sets the signal); every other run reads
 // the whole tree and fails closed when an extension is missing (cinatra#5323).
-const REQUIRED_ONLY = requiredOnlyTree();
+// The call is guarded so the file still loads on a script without the helper
+// (before cinatra#5323); the case below then fails by assertion.
+const REQUIRED_ONLY = typeof requiredOnlyTree === "function" && requiredOnlyTree();
+it("reads the required-only signal from the suite runner's own helper (cinatra#5323)", () => {
+  expect(typeof requiredOnlyTree).toBe("function");
+  expect(REQUIRED_ONLY).toBe(requiredOnlyTree());
+});
 it.runIf(REQUIRED_ONLY)(`the test of record is skipped: ${REQUIRED_ONLY_VAR}=1, only the required extensions are present (cinatra#5323); the full-tree job runs it`, () => {
   expect(requiredOnlyTree()).toBe(true);
 });
