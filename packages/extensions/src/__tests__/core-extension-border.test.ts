@@ -655,6 +655,7 @@ describe("core/extension border — pack-type-id-in-core reads the declared type
   // packages/objects/src/claims.ts). An extension that declares an id under a workspace package's
   // namespace makes a cross-namespace claim and never owns the type, so core spelling that id is
   // core's own id and no crossing.
+  // red-first-pin: an id a pinned extension claims under a workspace package's namespace is core's own and no finding
   it("an id a pinned extension claims under a workspace package's namespace is core's own and no finding", () => {
     const { root, baselinePath } = fixture(
       {
