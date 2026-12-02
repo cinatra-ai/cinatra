@@ -1,16 +1,14 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
-import { join, dirname, relative } from "node:path";
-import { fileURLToPath } from "node:url";
-import { stripComments } from "../lib/strip-comments.mjs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   discoverSdkCapabilityValues,
   discoverExtensionIdentities,
   authGuardExtensionRouteFindings,
   capabilityRedeclarationFindings,
+  scanCapabilityRedeclarations,
 } from "../identity-coupling-gate.mjs";
-
-const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
 describe("identity-coupling-gate — SDK capability authority", () => {
   it("discovers the SDK *_CAPABILITY / *_CAPABILITY_ID constants from the real SDK source", () => {
@@ -78,35 +76,27 @@ describe("identity-coupling-gate — capability re-declaration findings", () => 
   });
 
   it("the REAL host src/ tree re-declares NONE of the SDK capability ids (end-state — actual tree scan)", () => {
-    // Actually walk src/ and run the matcher against every file, mirroring the
-    // gate's live assertion so a regression fails as a unit test too (not a
-    // synthetic string check).
+    // The gate's own scan over the real src/ tree, so a regression fails as a unit test too.
     const real = discoverSdkCapabilityValues();
     expect(real.size).toBeGreaterThanOrEqual(15);
-    const srcRoot = join(REPO_ROOT, "src");
-    const findings = [];
-    const walk = (dir) => {
-      for (const entry of readdirSync(dir)) {
-        const full = join(dir, entry);
-        let st;
-        try {
-          st = statSync(full);
-        } catch {
-          continue;
-        }
-        if (st.isDirectory()) {
-          if (entry === "node_modules" || entry === ".next" || entry === "dist") continue;
-          walk(full);
-        } else if (/\.(ts|tsx|mts|js|mjs|jsx)$/.test(entry)) {
-          const rel = relative(REPO_ROOT, full).split("\\").join("/");
-          if (/\.(test|spec)\.|\/__tests__\/|\/__mocks__\/|\/tests?\/|\/fixtures?\//.test(rel)) continue;
-          const code = stripComments(readFileSync(full, "utf8"));
-          findings.push(...capabilityRedeclarationFindings(rel, code, real));
-        }
-      }
-    };
-    if (existsSync(srcRoot)) walk(srcRoot);
+    const findings = scanCapabilityRedeclarations(real);
     expect(findings, findings.join("\n")).toEqual([]);
+  });
+
+  it("reads a route or page file under src/app in a folder named test; a real test there is still left out (cinatra#5363)", () => {
+    const root = mkdtempSync(join(tmpdir(), "identity-gate-app-test-folder-"));
+    try {
+      const dir = join(root, "src/app/settings/probe/test");
+      mkdirSync(join(dir, "__tests__"), { recursive: true });
+      const code = `const EMAIL_SEND_CAPABILITY = "email-send";\n`;
+      for (const name of ["route.ts", "page.tsx", "x.test.ts", "__tests__/route.ts"]) writeFileSync(join(dir, name), code);
+      const findings = scanCapabilityRedeclarations(sdkValues, root);
+      expect(findings).toHaveLength(2);
+      expect(findings[0]).toContain("src/app/settings/probe/test/page.tsx");
+      expect(findings[1]).toContain("src/app/settings/probe/test/route.ts");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

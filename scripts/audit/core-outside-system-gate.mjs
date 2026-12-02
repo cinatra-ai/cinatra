@@ -2,7 +2,7 @@
 // CI gate: CORE TALKS TO NO OUTSIDE SYSTEM ITSELF (cinatra#5059, part of cinatra#5056).
 // Two rules: core depends on no vendor SDK (the dependency rule), and core writes no
 // fixed outside URL into a network call (the host rule, `fixed-outside-host-in-call`,
-// stage 2).
+// stage 3).
 //
 // THE DEPENDENCY RULE. Talking to an outside system is connector work. Core may depend
 // only on the packages its committed allow list holds; everything else fails. The check
@@ -283,13 +283,19 @@ export function recordedGrowth(base, head) {
 
 export const HOST_RULE = "fixed-outside-host-in-call";
 /** The stage of the host rule this script reads; the recorded list names it under HOST_STAGE_KEY. */
-export const HOST_RULE_STAGE = 2;
+export const HOST_RULE_STAGE = 3;
 export const HOST_STAGE_KEY = "fixed-outside-host-in-call-stage";
 export const ENDPOINT_FILES_KEY = "first-party-endpoint-files";
 
 const HOST_CODE_FILE_RE = /\.(?:ts|tsx|mts|js|mjs)$/;
 const HOST_TEST_PATH_RE =
   /(?:\.(?:test|spec)\.[mc]?[tj]sx?$|(?:^|\/)(?:__tests__|__fixtures__|__mocks__|__stubs__|tests?|mocks?|fixtures?)\/)/;
+// A route, page or other framework entry file under `src/app` is served by the
+// product whatever its folder is called; only the test double folders leave it out (cinatra#5363).
+const APP_ENTRY_FILE_RE =
+  /^src\/app\/(?:.*\/)?(?:page|route|layout|template|loading|error|global-error|not-found|default)\.[mc]?[jt]sx?$/;
+const TEST_DOUBLE_DIR_RE = /(?:^|\/)(?:__tests__|__fixtures__|__mocks__|__stubs__)\//;
+const isAppEntryFile = (rel) => APP_ENTRY_FILE_RE.test(rel) && !TEST_DOUBLE_DIR_RE.test(rel);
 const HTTP_MODULES = new Set(["http", "https"]);
 const HTTP_METHODS = new Set(["request", "get"]);
 const TRANSPORT = "StreamableHTTPClientTransport";
@@ -299,7 +305,7 @@ export function isHostScanFile(rel) {
   if (!HOST_CODE_FILE_RE.test(rel) || /\.d\.[mc]?ts$/.test(rel)) return false;
   if (!(rel.startsWith("src/") || /^packages\/[^/]+\/src\//.test(rel))) return false;
   if (rel.startsWith("src/lib/generated/")) return false;
-  return !HOST_TEST_PATH_RE.test(rel);
+  return isAppEntryFile(rel) || !HOST_TEST_PATH_RE.test(rel);
 }
 
 function walkFiles(dir, acc) {

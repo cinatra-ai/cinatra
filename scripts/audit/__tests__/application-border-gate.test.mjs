@@ -342,6 +342,20 @@ describe("T-A4 the floor mechanics", () => {
     expect(isExemptFile("src/lib/generated/cms-smuggle.ts")).toBe(false);
     expect(isExemptFile("src/lib/cms-state.ts")).toBe(false);
   });
+
+  it("a route or page file under src/app in a folder named test is read; a real test there is still exempt (cinatra#5363)", () => {
+    for (const rel of ["src/app/settings/probe/test/route.ts", "src/app/settings/probe/tests/page.tsx", "src/app/x/test/layout.tsx"]) {
+      expect(isExemptFile(rel), rel).toBe(false);
+    }
+    for (const rel of [
+      "src/app/settings/probe/test/x.test.ts",
+      "src/app/settings/probe/test/__tests__/route.ts",
+      "src/app/settings/probe/test/route.test.ts",
+      "src/app/settings/probe/test/helper.ts",
+    ]) {
+      expect(isExemptFile(rel), rel).toBe(true);
+    }
+  });
 });
 
 describe("test of record: the application border floor over the real tree", () => {

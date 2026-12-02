@@ -145,10 +145,17 @@ function isExemptFile(rel) {
     PERMANENT_EXEMPT_FILES.has(rel) ||
     /\.(test|spec)\.m?[tj]sx?$/.test(rel) ||
     /\/__tests__\//.test(rel) ||
-    /\/tests?\//.test(rel) ||
+    (/\/tests?\//.test(rel) && !isAppEntryFile(rel)) ||
     /\/__mocks__\//.test(rel)
   );
 }
+
+// A route, page or other framework entry file under `src/app` is served by the
+// product whatever its folder is called; only the test double folders leave it out (cinatra#5363).
+const APP_ENTRY_FILE_RE =
+  /^src\/app\/(?:.*\/)?(?:page|route|layout|template|loading|error|global-error|not-found|default)\.[mc]?[jt]sx?$/;
+const TEST_DOUBLE_DIR_RE = /(?:^|\/)(?:__tests__|__fixtures__|__mocks__|__stubs__)\//;
+const isAppEntryFile = (rel) => APP_ENTRY_FILE_RE.test(rel) && !TEST_DOUBLE_DIR_RE.test(rel);
 
 function walk(dir, acc) {
   for (const entry of readdirSync(dir)) {

@@ -118,6 +118,26 @@ describe("core-extension-instance-coupling-ban gate", () => {
     }
   });
 
+  it("counts a route or page file under src/app in a folder named test; a real test there stays exempt (cinatra#5363)", () => {
+    const root = mkdtempSync(join(tmpdir(), "instance-gate-app-test-folder-"));
+    try {
+      const dir = join(root, "src/app/settings/probe/test");
+      mkdirSync(join(dir, "__tests__"), { recursive: true });
+      const src = 'import { x } from "@scope/sample-connector";\nexport const y = x;\n';
+      for (const name of ["route.ts", "page.tsx", "x.test.ts", "__tests__/route.ts"]) writeFileSync(join(dir, name), src);
+      const extensions = { names: new Set(["@scope/sample-connector"]), dirPaths: new Set() };
+      const occ = scanInstanceCoupling(root, extensions, { allowlist: new Map() });
+      expect(occ["src/app/settings/probe/test/route.ts :: package :: @scope/sample-connector"]).toBe(1);
+      expect(occ["src/app/settings/probe/test/page.tsx :: package :: @scope/sample-connector"]).toBe(1);
+      expect(Object.keys(occ).sort()).toEqual([
+        "src/app/settings/probe/test/page.tsx :: package :: @scope/sample-connector",
+        "src/app/settings/probe/test/route.ts :: package :: @scope/sample-connector",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("the generated-tree exemption is the EXPLICIT emitted list, not a prefix — a hand-added file under src/lib/generated/ IS counted", () => {
     const root = mkdtempSync(join(tmpdir(), "instance-gate-genexempt-"));
     try {

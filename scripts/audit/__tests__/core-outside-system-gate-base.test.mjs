@@ -24,11 +24,11 @@ const host = (name, file) => ({ name, file, issue: "cinatra#1" });
  * A tree whose root manifest matches `recorded` exactly; each recorded host entry
  * gets a core file with that finding. Without a host rule key the list gets an
  * empty one (pass `hosts: false` for a list from before the host rule). The list names
- * host rule stage 2 unless it sets `[HOST_STAGE]` itself (`undefined` leaves the key out,
+ * host rule stage 3 unless it sets `[HOST_STAGE]` itself (`undefined` leaves the key out,
  * as on a base from before stage 2).
  */
 function treeFor(recorded, { hosts = true } = {}) {
-  recorded = hosts ? { [HOST_STAGE]: 2, [HOST_RULE]: [], ...recorded } : recorded;
+  recorded = hosts ? { [HOST_STAGE]: 3, [HOST_RULE]: [], ...recorded } : recorded;
   const code = {};
   for (const h of recorded[HOST_RULE] ?? []) {
     code[h.file] = (code[h.file] ?? "") + `const ${h.name} = "https://api.vendor-zed.example";\nexport const call${h.name} = () => fetch(${h.name});\n`;
