@@ -28,20 +28,38 @@ export function isGeneratedFile(file, text) {
 }
 
 /**
- * Whether every package the locks pin is in `present`. `locks` are the parsed
- * lock files. Throws when the locks pin no package: an empty pin set would make
- * every tree look complete.
+ * The ABSENT packages: named by a lock and not present on disk. `locks` are the
+ * parsed lock files, `present` the generator's presence read. A package that no
+ * lock names is never absent, whether it is on disk or not (a retired or
+ * renamed package is not excused). Throws when the locks pin no package, or a
+ * lock entry has no package name: an empty pin set would make every tree look
+ * complete. In the full tree the result is empty, so nothing is relaxed.
  */
-export function everyPinnedExtensionPresent(locks, present) {
+export function absentPinnedPackages(locks, present) {
   const pinned = locks.flatMap((lock) => lock?.packages ?? []);
   if (pinned.length === 0) throw new Error("the extension locks pin no package");
-  return pinned.every((p) => typeof p?.packageName === "string" && present.has(p.packageName));
+  const absent = new Set();
+  for (const p of pinned) {
+    if (typeof p?.packageName !== "string" || p.packageName.length === 0) throw new Error("a lock entry has no package name");
+    if (!present.has(p.packageName)) absent.add(p.packageName);
+  }
+  return absent;
 }
 
-/** everyPinnedExtensionPresent for the tree at `root`: its two locks and the generator's presence read. */
-export function readEveryPinnedExtensionPresent(root) {
+/** absentPinnedPackages for the tree at `root`: its two locks and the generator's presence read. */
+export function readAbsentPinnedPackages(root) {
   const locks = EXTENSION_LOCKS.map((lock) => JSON.parse(readFileSync(join(root, lock), "utf8")));
-  return everyPinnedExtensionPresent(locks, readPresentExtensionNames(root));
+  return absentPinnedPackages(locks, readPresentExtensionNames(root));
+}
+
+/** Whether every package the locks pin is present (no package is absent). */
+export function everyPinnedExtensionPresent(locks, present) {
+  return absentPinnedPackages(locks, present).size === 0;
+}
+
+/** everyPinnedExtensionPresent for the tree at `root`. */
+export function readEveryPinnedExtensionPresent(root) {
+  return readAbsentPinnedPackages(root).size === 0;
 }
 
 /** The files whose reading is a ceiling: generated files, and only while not every pinned extension is present. */
@@ -54,22 +72,27 @@ export function countHolds(found, recorded, ceiling) {
   return ceiling ? found <= recorded : found === recorded;
 }
 
-/** The entries whose declaring package (`packageName`) is present. */
-export function presentEntries(entries, present) {
-  return entries.filter((e) => present.has(e.packageName));
+/**
+ * The entries a tree must still emit: every entry except one whose declaring
+ * package (`packageName`) is absent (see absentPinnedPackages). With nothing
+ * absent (the full tree) every entry stays.
+ */
+export function entriesExcludingAbsentPins(entries, absent) {
+  return entries.filter((e) => !absent.has(e.packageName));
 }
 
 /**
  * The stale count lines (`<file> :: <pack> (<list> -> <live>)`) that still
- * count: a count of a generated file for a pack that is not present falls by
- * construction and is set aside. With every pack present nothing is set aside.
+ * count: only a count of a generated file for an absent pack (see
+ * absentPinnedPackages) falls by construction and is set aside. With nothing
+ * absent (the full tree) every stale count stays.
  */
-export function staleCountsOfPresentPacks(staleLines, present) {
+export function staleCountsExcusingAbsentPins(staleLines, absent) {
   return staleLines.filter((line) => {
     const at = line.indexOf(" :: ");
     if (at < 0) return true;
     const file = line.slice(0, at);
     const pack = line.slice(at + 4, line.lastIndexOf(" ("));
-    return !(file.startsWith(GENERATED_DIR) && !present.has(pack));
+    return !(file.startsWith(GENERATED_DIR) && absent.has(pack));
   });
 }

@@ -27,8 +27,11 @@ import {
   scanCorePins,
   writeBaseline,
 } from "../core-pack-pin-gate.mjs";
-import { readPresentExtensionNames } from "../../extensions/generate-extension-manifest.mjs";
-import { staleCountsOfPresentPacks } from "../../extensions/generated-readings.mjs";
+import {
+  absentPinnedPackages,
+  readAbsentPinnedPackages,
+  staleCountsExcusingAbsentPins,
+} from "../../extensions/generated-readings.mjs";
 import { fixtureGit, makeFloorRepo } from "./floor-base-fixture.mjs";
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -371,37 +374,61 @@ describe("the list writer only shrinks (--write-baseline)", () => {
 
 // The generator writes the files under src/lib/generated/ for the extensions
 // present (cinatra#5324); a job with only the required extensions writes them
-// again for that set. A count of such a file for a pack that is not present
-// on disk (the generator's own presence read) falls there by construction and
-// is not a stale count. With every extension present (the full tree) nothing
-// is set aside, so every fallen count still fails. The rule is
-// staleCountsOfPresentPacks (scripts/extensions/generated-readings.mjs).
+// again for that set. A count of such a file for an ABSENT pack (named by a
+// lock and not on disk, the generator's own presence read) falls there by
+// construction and is not a stale count. A pack that no lock names is never
+// excused, and with every pinned pack present (the full tree) nothing is set
+// aside, so every fallen count still fails. The rule is absentPinnedPackages
+// and staleCountsExcusingAbsentPins (scripts/extensions/generated-readings.mjs).
 
-describe("a stale count of a generated file is set aside only for a pack that is not present (cinatra#5324)", () => {
-  const GEN_LINE = `src/lib/generated/x.test.ts :: ${DEMO} (2 -> 1)`;
-  const PLAIN_LINE = `src/x.test.ts :: ${DEMO} (2 -> 1)`;
+describe("a stale count of a generated file is set aside only for a pack a lock pins and the disk lacks (cinatra#5324)", () => {
+  const RETIRED = "@example-org/retired-agent";
+  const EXTRA = "@example-org/extra-agent";
+  const line = (file, pack) => `${file} :: ${pack} (1 -> 0)`;
+  const GEN = "src/lib/generated/x.test.ts";
+  const locks = [{ packages: [{ packageName: DEMO }] }, { packages: [{ packageName: OTHER }] }];
+  const staleAfter = (lines, present) => staleCountsExcusingAbsentPins(lines, absentPinnedPackages(locks, present));
 
-  it("keeps every stale count while every pack is present", () => {
-    expect(typeof staleCountsOfPresentPacks).toBe("function");
-    expect(staleCountsOfPresentPacks([GEN_LINE, PLAIN_LINE], new Set([DEMO, OTHER]))).toEqual([GEN_LINE, PLAIN_LINE]);
+  it("keeps every stale count while every pinned pack is present (the full tree)", () => {
+    expect(typeof staleCountsExcusingAbsentPins).toBe("function");
+    expect(typeof absentPinnedPackages).toBe("function");
+    const lines = [line(GEN, DEMO), line("src/x.test.ts", DEMO)];
+    expect(staleAfter(lines, new Set([DEMO, OTHER]))).toEqual(lines);
   });
 
-  it("sets aside only a generated file's count for an absent pack", () => {
-    expect(typeof staleCountsOfPresentPacks).toBe("function");
-    expect(staleCountsOfPresentPacks([GEN_LINE, PLAIN_LINE], new Set([OTHER]))).toEqual([PLAIN_LINE]);
+  it("keeps the count of a pack retired from every lock and from disk, in the full tree", () => {
+    expect(typeof staleCountsExcusingAbsentPins).toBe("function");
+    expect(staleAfter([line(GEN, RETIRED)], new Set([DEMO, OTHER]))).toEqual([line(GEN, RETIRED)]);
+  });
+
+  it("sets aside a generated file's count of a pinned pack missing on disk, never a count outside the generated files", () => {
+    expect(typeof staleCountsExcusingAbsentPins).toBe("function");
+    expect(staleAfter([line(GEN, DEMO), line("src/x.test.ts", DEMO)], new Set([OTHER]))).toEqual([line("src/x.test.ts", DEMO)]);
+  });
+
+  it("keeps the count of a pack on disk that no lock names, and of a retired pack, while another pinned pack is missing", () => {
+    expect(typeof absentPinnedPackages).toBe("function");
+    expect([...absentPinnedPackages(locks, new Set([OTHER, EXTRA]))]).toEqual([DEMO]);
+    expect(staleAfter([line(GEN, EXTRA), line(GEN, RETIRED)], new Set([OTHER, EXTRA]))).toEqual([line(GEN, EXTRA), line(GEN, RETIRED)]);
+  });
+
+  it("refuses locks that pin no package or an entry without a name", () => {
+    expect(typeof absentPinnedPackages).toBe("function");
+    expect(() => absentPinnedPackages([{ packages: [] }, {}], new Set())).toThrow("pin no package");
+    expect(() => absentPinnedPackages([{ packages: [{}] }], new Set())).toThrow("no package name");
   });
 });
 
 describe("test of record: no core test or fixture names a pinned pack beyond the list", () => {
   it("the real tree holds no raised count, no stale count, and the list did not grow", () => {
     const r = runGate({ root: REPO_ROOT, env: process.env });
-    const present = readPresentExtensionNames(REPO_ROOT);
+    const absent = readAbsentPinnedPackages(REPO_ROOT);
     const guard = checkBaseGuard({
       root: REPO_ROOT,
       env: process.env,
       headFloor: parseFloor(readFileSync(join(REPO_ROOT, BASELINE_REL), "utf8")),
     });
-    const stale = staleCountsOfPresentPacks(r.stale ?? [], present);
+    const stale = staleCountsExcusingAbsentPins(r.stale ?? [], absent);
     expect({ guard: guard.ok, added: r.added, stale }, r.lines.join("\n")).toEqual({ guard: true, added: [], stale: [] });
   }, 120_000);
 });
