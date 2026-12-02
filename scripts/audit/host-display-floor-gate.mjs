@@ -58,8 +58,13 @@
 // `!=`), and a repeated site in one module counts on (`#2`). Next stage:
 // renderer-id special cases in other modules (agentic-run-panel.tsx,
 // orchestrator-stepper-panel.tsx, agent-hitl-screen-core.ts, execution.ts in
-// packages/agents/src; a2ui-adapter.ts in packages/agent-ui-protocol/src); a new
-// bare alias on an existing kind.
+// packages/agents/src; a2ui-adapter.ts in packages/agent-ui-protocol/src);
+// renderer-id list matching outside the two modules (gmail-sender-condition.ts)
+// and through a helper (`conditionFor` in register-default-renderers.ts); the
+// value behind an id constant (agent-builder-ids.ts), whose change leaves the
+// call-site text the same; a new bare alias on an existing kind; renderer ids
+// named by `x-renderer` inside a flow's schemas (for the `asks` mark of the
+// agent extension code gate's class stepRendererComponents).
 //
 // It names no extension package in code and reads no extension tree: the type
 // checker's compiler host refuses every file under `extensions/` and every

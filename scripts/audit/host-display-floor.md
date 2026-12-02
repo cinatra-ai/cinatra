@@ -218,8 +218,17 @@ or written `xRenderer!`, and the registry called under another name, are not
 read (that needs a deliberate disguise). Next stage: renderer-id special cases
 in other modules (`packages/agents/src/agentic-run-panel.tsx`,
 `orchestrator-stepper-panel.tsx`, `agent-hitl-screen-core.ts`, `execution.ts`;
-`packages/agent-ui-protocol/src/a2ui-adapter.ts`); a new bare alias on an
-existing kind.
+`packages/agent-ui-protocol/src/a2ui-adapter.ts`); renderer-id list matching
+outside the two modules (`packages/agents/src/gmail-sender-condition.ts`) and
+through a helper (`conditionFor` in `register-default-renderers.ts`); the value
+behind an id constant (`packages/agents/src/agent-builder-ids.ts`), whose
+change leaves the call-site text the same; a new bare alias on an existing
+kind.
+
+Next stage, in `agent-extension-code-gate.mjs`: renderer ids named by
+`x-renderer` inside a flow's schemas, read for the `asks` mark of class
+`stepRendererComponents` along the compiler's own reference graph (only the
+gates it compiles) and without hidden properties.
 
 ## The one double reading
 
