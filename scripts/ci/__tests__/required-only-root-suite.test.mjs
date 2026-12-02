@@ -258,6 +258,7 @@ describe("the workspace packages suite (cinatra#5310)", () => {
   });
 
   it("runs a package whose script is a bare `vitest` as `vitest run`, and refuses other forms", async () => {
+    // red-first-expect: is not a plain `vitest run ...` command ("vitest")
     await ready();
     const root = pkgRepo({ [P]: [] });
     const argvOf = (script) => {

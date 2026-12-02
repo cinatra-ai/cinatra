@@ -8,10 +8,21 @@
     "packages/cli": {},
     "packages/connectors-catalog": {},
     "packages/dashboards": {},
-    "packages/errors": {},
     "packages/execution-plane": {},
     "packages/extension-types": {},
-    "packages/extensions": {},
+    "packages/extensions": {
+      "packages/extensions/src/__tests__/blog-agent-declarations.test.ts": "cinatra#4853",
+      "packages/extensions/src/__tests__/blog-agent-produces-plumbing.test.ts": "cinatra#4853",
+      "packages/extensions/src/__tests__/blog-pipeline-idea-pick-declared-3380.test.ts": "cinatra#4853",
+      "packages/extensions/src/__tests__/blog-text-parity.test.ts": "cinatra#4853",
+      "packages/extensions/src/__tests__/contextslots-require-explicit-context-selection-agent.test.ts": "cinatra#4853",
+      "packages/extensions/src/__tests__/core-extension-border.test.ts": "cinatra#4853",
+      "packages/extensions/src/__tests__/email-outreach-agent-context-slot.test.ts": "cinatra#4853",
+      "packages/extensions/src/__tests__/email-outreach-agent-explicit-context-selection-agent.test.ts": "cinatra#4853",
+      "packages/extensions/src/__tests__/naming-conformance.test.ts": "cinatra#4853",
+      "packages/extensions/src/__tests__/podcast-artifacts-episode-registration.test.ts": "cinatra#4853",
+      "packages/extensions/src/__tests__/w3-media-display-registration.test.ts": "cinatra#4853"
+    },
     "packages/llm": {},
     "packages/marketplace-application-reconcile": {},
     "packages/marketplace-mcp-client": {},
@@ -21,15 +32,23 @@
     "packages/metric-contracts": {},
     "packages/metric-cost-api": {},
     "packages/migrations": {},
-    "packages/notifications": {},
-    "packages/objects": {},
+    "packages/objects": {
+      "packages/objects/src/__tests__/artifact-bridge.test.ts": "cinatra#4853",
+      "packages/objects/src/__tests__/blog-image-artifact-manifest.test.ts": "cinatra#4853",
+      "packages/objects/src/__tests__/seed-pack-content-manifest.test.ts": "cinatra#4853",
+      "packages/objects/src/__tests__/seed-pack-email-legal-manifest.test.ts": "cinatra#4853",
+      "packages/objects/src/__tests__/seed-pack-gtm-manifest.test.ts": "cinatra#4853",
+      "packages/objects/src/__tests__/type-disposition-inventory-parity.test.ts": "cinatra#4853"
+    },
     "packages/org-write-kernel": {},
     "packages/pm-schedule-reconcile": {},
     "packages/projects": {},
     "packages/registries": {},
     "packages/sdk-dashboard": {},
     "packages/sdk-extensions": {},
-    "packages/skills": {},
+    "packages/skills": {
+      "packages/skills/src/graded-skill-packages-declare-their-vendor.test.ts": "cinatra#4853"
+    },
     "packages/streams": {},
     "packages/webhooks": {}
   }
