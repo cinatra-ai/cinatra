@@ -368,6 +368,16 @@
       "timeoutMinutes": 10
     },
     {
+      "context": "Extensions upload browser e2e",
+      "app": "github-actions",
+      "workflow": ".github/workflows/e2e-app-suites.yml",
+      "paths": [
+        "**"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 70
+    },
+    {
       "context": "gates",
       "app": "github-actions",
       "workflow": ".github/workflows/gates.yml",

@@ -36,8 +36,9 @@
 // design-select-workflow.test.mjs and the workflow-shape guards under
 // scripts/audit/__tests__.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -249,5 +250,171 @@ describe("the port-freeing step kills only a holder it can claim", () => {
     const firstKill = free.search(/\bkill (?:-9 )?"\$\{pid\}"/);
     expect(firstKill).toBeGreaterThan(-1);
     expect(free.indexOf("exit 1")).toBeLessThan(firstKill);
+  });
+});
+
+// THE EXTENSIONS UPLOAD JOB (cinatra#5327) takes this workflow's port
+// derivation and nothing that inspects or stops another process. Its server
+// listens on the loopback interface only; a port that is already in use fails
+// the job with the port number and nothing else; and the job stops only the
+// server it started, by its recorded pid while that pid keeps its recorded
+// start time.
+const UPLOAD_WORKFLOW = ".github/workflows/e2e-app-suites.yml";
+const UPLOAD_LINES = readFileSync(join(REPO_ROOT, UPLOAD_WORKFLOW), "utf8").split("\n");
+
+function uploadJobBlock(id) {
+  const jobsLine = UPLOAD_LINES.findIndex((line) => line === "jobs:");
+  const start = UPLOAD_LINES.findIndex(
+    (line, index) => index > jobsLine && JOB_HEADER.exec(line)?.[1] === id,
+  );
+  if (start === -1) return null;
+  let end = start + 1;
+  while (end < UPLOAD_LINES.length && !JOB_HEADER.test(UPLOAD_LINES[end])) end += 1;
+  return UPLOAD_LINES.slice(start, end)
+    .filter((line) => !isComment(line))
+    .join("\n");
+}
+
+const UPLOAD = uploadJobBlock("extensions-upload-e2e") ?? "";
+
+function uploadStep(nameMatcher) {
+  const found = stepScript(UPLOAD, nameMatcher);
+  expect(found, `the step matching ${nameMatcher}`).toBeTypeOf("string");
+  return found;
+}
+
+/**
+ * Runs a step script with bash and returns its exit status and EVERYTHING it
+ * printed: standard output and standard error together, so a test that
+ * compares `output` for equality also sees what went to either stream.
+ */
+function runStep(script, env) {
+  const result = spawnSync("/bin/bash", ["-c", script], {
+    env: { PATH: process.env.PATH, ...env },
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  return { status: result.status, output: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+}
+
+describe("the extensions upload job's server is reachable from this runner only", () => {
+  it("binds the standalone server to the loopback interface", () => {
+    const start = uploadStep(/- name: Start production server/);
+    expect(start).toContain('PORT="$E2E_PORT" HOSTNAME=127.0.0.1 node server.js');
+  });
+
+  it("names no other interface and no other host for the server anywhere in the job", () => {
+    expect(UPLOAD).not.toContain("0.0.0.0");
+    expect(UPLOAD).not.toContain("http://localhost");
+    for (const name of [
+      "E2E_BASE_URL",
+      "BETTER_AUTH_URL",
+      "NEXT_PUBLIC_BETTER_AUTH_URL",
+      "NEXT_PUBLIC_APP_URL",
+      "NEXT_PUBLIC_SITE_URL",
+    ]) {
+      expect(UPLOAD).toContain(`echo "${name}=http://127.0.0.1:\${port}"`);
+    }
+    expect(UPLOAD).toContain('"http://127.0.0.1:${E2E_PORT}/api/auth/get-session"');
+  });
+});
+
+describe("the extensions upload job fails on a busy port and reads no other process", () => {
+  it("carries no step that inspects or stops a holder of the port", () => {
+    for (const word of ["lsof", "fuser", "/proc/", "cmdline", "RUNNER_WORKSPACE"]) {
+      expect(UPLOAD, word).not.toContain(word);
+    }
+  });
+
+  it("fails on a port that answers, naming the port and nothing else", async () => {
+    const busy = uploadStep(/- name: Fail if the derived port/);
+    const holder = createServer();
+    await new Promise((resolve) => holder.listen(0, "127.0.0.1", resolve));
+    const { port } = holder.address();
+    let result;
+    try {
+      result = runStep(busy, { E2E_PORT: String(port) });
+    } finally {
+      await new Promise((resolve) => holder.close(resolve));
+    }
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toBe(
+      `::error::port ${port} is already in use on this runner; this job does not start beside it.\n`,
+    );
+  });
+
+  it("passes on a port nothing answers on", async () => {
+    const busy = uploadStep(/- name: Fail if the derived port/);
+    const probe = createServer();
+    await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const { port } = probe.address();
+    await new Promise((resolve) => probe.close(resolve));
+    const result = runStep(busy, { E2E_PORT: String(port) });
+    expect(result.status, result.output).toBe(0);
+    expect(result.output).toBe(`port ${port} is free\n`);
+  });
+});
+
+describe("the extensions upload job stops only the server it started", () => {
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  // The step compares what `ps` prints, unchanged but for the trailing
+  // newline a command substitution drops, so this reads it the same way.
+  const startedAt = (pid) =>
+    execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" }).replace(
+      /\n+$/,
+      "",
+    );
+  // A process that is NOT this test's child, as the server is not the stop
+  // step's child: the shell that starts it exits at once, so it is reaped by
+  // the system and never lingers as this process's zombie.
+  const detachedSleep = () =>
+    Number(
+      execFileSync("/bin/bash", ["-c", "sleep 60 >/dev/null 2>&1 & echo $!"], {
+        encoding: "utf8",
+      }).trim(),
+    );
+
+  it("stops the recorded pid while it keeps its recorded start time", () => {
+    const stop = uploadStep(/- name: Stop the production server/);
+    const pid = detachedSleep();
+    const result = runStep(stop, {
+      UPLOAD_SERVER_PID: String(pid),
+      UPLOAD_SERVER_START: startedAt(pid),
+    });
+    expect(result.status, result.output).toBe(0);
+    expect(result.output).toBe(`stopped production server PID ${pid}\n`);
+    expect(alive(pid)).toBe(false);
+  });
+
+  it("leaves a process alone whose start time is not the recorded one", () => {
+    const stop = uploadStep(/- name: Stop the production server/);
+    const pid = detachedSleep();
+    try {
+      const result = runStep(stop, {
+        UPLOAD_SERVER_PID: String(pid),
+        UPLOAD_SERVER_START: "Thu Jan  1 00:00:00 1970",
+      });
+      expect(result.status, result.output).toBe(0);
+      expect(result.output).toBe(
+        `the production server (PID ${pid}) has already exited — nothing to stop\n`,
+      );
+      expect(alive(pid)).toBe(true);
+    } finally {
+      process.kill(pid, "SIGKILL");
+    }
+  });
+
+  it("stops nothing when no server was recorded", () => {
+    const stop = uploadStep(/- name: Stop the production server/);
+    const result = runStep(stop, {});
+    expect(result.status, result.output).toBe(0);
+    expect(result.output).toBe("no production server recorded — nothing to stop\n");
   });
 });
