@@ -952,6 +952,29 @@ export function exactStringLiterals({ file, text }) {
   return out;
 }
 
+/** The unquoted property names of object literals in one core file (cinatra#5355, tool names, the
+ *  property-name reading): the identifier name of each member of an `ObjectLiteralExpression` (a
+ *  property, a shorthand property, a method, a getter or a setter), as `{ value, line }`. The same
+ *  files, parser and exclusions as exactStringLiterals. A quoted name (`"x": 1`) and a computed name
+ *  with a literal (`["x"]: 1`) are string tokens and stay with exactStringLiterals, so a place is read
+ *  once. Not read: numeric names, a computed name with an expression, the names of a type, an
+ *  interface, a class or a destructuring pattern. */
+export function objectLiteralPropertyNames({ file, text }) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const out = [];
+  walk(sf, (n) => {
+    if (!ts.isObjectLiteralExpression(n)) return;
+    for (const member of n.properties) {
+      const name = member.name;
+      if (name && ts.isIdentifier(name)) {
+        out.push({ value: name.text, line: sf.getLineAndCharacterOfPosition(name.getStart(sf)).line + 1 });
+      }
+    }
+  });
+  return out;
+}
+
 /** The object type id grammar of the namespace reading: the product's canonical one,
  *  CLAIMED_OBJECT_TYPE_ID_RE of packages/objects/src/claims.ts (`@scope/package:local`, letters, digits,
  *  `_` and `-` in each part), through its one plain-script mirror (scripts/extensions/artifact-objecttypes-claims.mjs;
