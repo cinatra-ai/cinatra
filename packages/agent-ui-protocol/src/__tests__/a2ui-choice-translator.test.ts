@@ -63,7 +63,7 @@ describe("translateChoiceGateToA2Ui", () => {
     });
     expect(byId("root")?.children).toEqual(["question", picker?.id, "submit-btn"]);
     expect(byId("submit-btn")?.action).toEqual({
-      event: { name: "evt-go", context: { token: "t-9", selected: { path: "/selected" }, rows: { path: "/rows" } } },
+      event: { name: "evt-go", context: { token: { literal: "t-9" }, selected: { path: "/selected" }, rows: { path: "/rows" } } },
     });
     expect(data).toMatchObject({ rows, selected: [], minSelected: 2, selection: "several" });
   });
@@ -97,19 +97,139 @@ describe("translateChoiceGateToA2Ui", () => {
     expect(noRetry.components.some((c) => c.component === "Button")).toBe(false);
   });
 
-  it("every literal text on the surface comes from the input", async () => {
-    const own = new Set(["Pick the zorbels?", "No zorbels here.", "Go on", "Read broke.", "Again"]);
-    for (const input of [
-      base,
-      { ...base, rows: [] },
-      { ...base, read: "failed", errorText: "Read broke.", retryAction: { name: "evt-again", label: "Again" } },
+  it("caller context constants are encoded as literals, like the package's other translators", async () => {
+    const { byId } = await run({ ...base, submitAction: { name: "evt-go", label: "Go on", context: { n: 4, flag: true } } });
+    const context = (byId("submit-btn")?.action as { event: { context: Record<string, unknown> } }).event.context;
+    expect(context.n).toEqual({ literal: 4 });
+    expect(context.flag).toEqual({ literal: true });
+  });
+
+  it("refuses a rows path that leaves own properties or collides with the surface's own data", async () => {
+    const translate = await loadTranslate();
+    expect(typeof translate).toBe("function");
+    for (const rowsPath of [
+      "/__proto__/polluted",
+      "/constructor/x",
+      "/a/prototype",
+      "/selected",
+      "/selected/0",
+      "/minSelected",
+      "/selection",
+      "/read/x",
+      "",
+      "rows",
     ]) {
-      const { components } = await run(input);
-      for (const c of components) {
-        for (const key of ["text", "label"]) {
-          if (typeof c[key] === "string") expect(own.has(c[key] as string)).toBe(true);
-        }
-      }
+      expect(() => (translate as Translate)({ ...base, rowsPath }), rowsPath).toThrow();
     }
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    const inherited = await run({ ...base, rowsPath: "/toString/x" });
+    expect(Object.hasOwn(inherited.data, "toString")).toBe(true);
+    expect(typeof Object.prototype.toString).toBe("function");
+    const { data } = await run({ ...base, rowsPath: "/a~1b/c~0d" });
+    expect(data).toMatchObject({ "a/b": { "c~d": rows } });
+  });
+
+  it("is exported by the server entry with the other translators", async () => {
+    const entryPath = "../server";
+    const mod = (await import(/* @vite-ignore */ entryPath)) as Record<string, unknown>;
+    expect(typeof mod.translateChoiceGateToA2Ui).toBe("function");
+  });
+
+  // Walk the known message structure. Structural positions are not text values:
+  // the envelope (version, surfaceId, catalogId), a component's own id, type
+  // name, child ids and style variant, and data-model bindings ({ path }).
+  // Every other string, at any depth, is a text value.
+  const COMPONENT_STRUCTURE = new Set(["id", "component", "child", "children", "variant"]);
+  function collect(node: unknown, out: string[]): void {
+    if (typeof node === "string") out.push(node);
+    else if (Array.isArray(node)) node.forEach((item) => collect(item, out));
+    else if (node && typeof node === "object") {
+      const keys = Object.keys(node);
+      if (keys.length === 1 && keys[0] === "path") return;
+      Object.values(node).forEach((v) => collect(v, out));
+    }
+  }
+  function textValues(messages: A2UiMessage[]): string[] {
+    const out: string[] = [];
+    for (const m of messages) {
+      if ("updateComponents" in m) {
+        for (const c of m.updateComponents.components) {
+          for (const [k, v] of Object.entries(c)) if (!COMPONENT_STRUCTURE.has(k)) collect(v, out);
+        }
+      } else if ("updateDataModel" in m) collect(m.updateDataModel.value, out);
+    }
+    return out;
+  }
+
+  function states(p: string) {
+    const r = [
+      { id: `${p}-id1`, title: `${p} title one`, detail: `${p} detail` },
+      { id: `${p}-id2`, title: `${p} title two` },
+    ];
+    const submitAction = { name: `${p}-submit`, label: `${p} submit`, context: { k: `${p}-const` } };
+    const retryAction = { name: `${p}-retry`, label: `${p} retry` };
+    const common = {
+      surfaceId: `${p}-surface`,
+      question: `${p} question`,
+      selection: "several",
+      minSelected: 1,
+      emptyText: `${p} empty`,
+      submitAction,
+    };
+    const shared = [common.question, "several"];
+    return [
+      {
+        input: { ...common, rows: r, read: "ok" },
+        expected: [...shared, "ok", submitAction.label, submitAction.name, `${p}-const`,
+          ...r.flatMap((row) => Object.values(row)), r[0]!.id, r[1]!.id],
+      },
+      { input: { ...common, rows: [], read: "ok" }, expected: [...shared, "ok", common.emptyText] },
+      {
+        input: { ...common, rows: r, read: "failed", errorText: `${p} error`, retryAction },
+        expected: [...shared, "failed", `${p} error`, retryAction.label, retryAction.name],
+      },
+    ];
+  }
+
+  it("every text value in each state's output is exactly that state's input texts", async () => {
+    const translate = await loadTranslate();
+    expect(typeof translate).toBe("function");
+    for (const { input, expected } of states("Qx")) {
+      const got = textValues((translate as Translate)(input));
+      expect([...got].sort(), JSON.stringify(input)).toEqual([...expected].sort());
+    }
+  });
+
+  it("the text check catches a hard-coded text, also under an option label", async () => {
+    const translate = await loadTranslate();
+    expect(typeof translate).toBe("function");
+    const { input, expected } = states("Qx")[0]!;
+    const sorted = [...expected].sort();
+    const mutate = (change: (components: ComponentDefinition[]) => void) => {
+      const messages = structuredClone((translate as Translate)(input));
+      const update = messages.find((m) => "updateComponents" in m) as { updateComponents: { components: ComponentDefinition[] } };
+      change(update.updateComponents.components);
+      return [...textValues(messages)].sort();
+    };
+    expect(mutate(() => {})).toEqual(sorted);
+    expect(mutate((cs) => cs.push({ id: "extra", component: "Text", text: "Again" }))).not.toEqual(sorted);
+    expect(
+      mutate((cs) => {
+        const picker = cs.find((c) => c.component === "ChoicePicker") as unknown as { options: { label: unknown }[] };
+        picker.options[0]!.label = "Literal";
+      }),
+    ).not.toEqual(sorted);
+  });
+
+  it("changing the input texts leaves no text of the first input in the output", async () => {
+    const translate = await loadTranslate();
+    expect(typeof translate).toBe("function");
+    const first = states("Qx");
+    const second = states("Wy");
+    first.forEach(({ input }, i) => {
+      const firstTexts = new Set(textValues((translate as Translate)(input)));
+      const secondTexts = textValues((translate as Translate)(second[i]!.input));
+      expect(secondTexts.filter((t) => firstTexts.has(t) && !["several", "ok", "failed"].includes(t))).toEqual([]);
+    });
   });
 });

@@ -34,7 +34,7 @@ export type ChoiceAction = {
   name: string;
   /** Button text. */
   label: string;
-  /** Extra context values, passed through unchanged. */
+  /** Extra context constants; each is sent as `{ literal: value }`. */
   context?: Record<string, unknown>;
 };
 
@@ -53,16 +53,51 @@ export type ChoiceGateInput = {
   submitAction: ChoiceAction;
 };
 
-function setAtPointer(target: Record<string, unknown>, pointer: string, value: unknown): void {
-  const keys = pointer.split("/").filter((k) => k.length > 0);
-  if (keys.length === 0) throw new Error("rowsPath must name a key below the root");
+// Keys the surface's own data model uses; rowsPath may not reach into them.
+const OWN_DATA_KEYS = new Set(["selected", "minSelected", "selection", "read"]);
+const FORBIDDEN_SEGMENTS = new Set(["__proto__", "constructor", "prototype"]);
+
+/**
+ * Parse an RFC 6901 JSON Pointer (~1 → "/", ~0 → "~") into segments and refuse
+ * prototype keys. Mirrors parsePointer in packages/agents/src/auditor-apply.ts
+ * (this package does not depend on the agents package).
+ */
+function parseRowsPath(pointer: string): string[] {
+  if (!pointer.startsWith("/")) throw new Error(`rowsPath must be a JSON Pointer starting with "/": ${pointer}`);
+  const segments = pointer
+    .slice(1)
+    .split("/")
+    .map((seg) => seg.split("~1").join("/").split("~0").join("~"));
+  for (const seg of segments) {
+    if (FORBIDDEN_SEGMENTS.has(seg)) throw new Error(`rowsPath segment not allowed: ${seg}`);
+  }
+  if (OWN_DATA_KEYS.has(segments[0] as string)) {
+    throw new Error(`rowsPath collides with the surface's own data: ${pointer}`);
+  }
+  return segments;
+}
+
+/** Set a value at the parsed path, walking own properties only. */
+function setAtSegments(target: Record<string, unknown>, segments: string[], value: unknown): void {
   let node = target;
-  keys.slice(0, -1).forEach((key) => {
-    const next = (node[key] ?? {}) as Record<string, unknown>;
+  segments.slice(0, -1).forEach((key) => {
+    const own = Object.hasOwn(node, key) ? node[key] : undefined;
+    const next: Record<string, unknown> =
+      own && typeof own === "object" && !Array.isArray(own) ? (own as Record<string, unknown>) : {};
     node[key] = next;
     node = next;
   });
-  node[keys[keys.length - 1] as string] = value;
+  node[segments[segments.length - 1] as string] = value;
+}
+
+/**
+ * Encode caller-given context constants as `{ literal }`, as the package's
+ * other translators do (a2ui-translator.ts). This is the form of spec zero
+ * point nine that the mirror follows; the newest spec writes constants bare,
+ * and issue #5293 moves both together.
+ */
+function literalContext(context: Record<string, unknown> | undefined): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(context ?? {}).map(([k, v]) => [k, { literal: v }]));
 }
 
 function actionButton(
@@ -78,7 +113,7 @@ function actionButton(
       component: "Button",
       child: `${id}-label`,
       variant,
-      action: { event: { name: action.name, context: { ...action.context, ...extraContext } } },
+      action: { event: { name: action.name, context: { ...literalContext(action.context), ...extraContext } } },
     },
   ];
 }
@@ -100,6 +135,7 @@ function actionButton(
  */
 export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[] {
   const rowsPath = input.rowsPath ?? "/rows";
+  const rowsSegments = parseRowsPath(rowsPath);
   const components: ComponentDefinition[] = [
     { id: "question", component: "Text", text: input.question },
   ];
@@ -143,8 +179,8 @@ export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[]
     minSelected: input.minSelected,
     read: input.read,
   };
-  setAtPointer(dataModel, CHOICE_SELECTED_PATH, []);
-  setAtPointer(dataModel, rowsPath, input.read === "failed" ? [] : input.rows);
+  dataModel.selected = [];
+  setAtSegments(dataModel, rowsSegments, input.read === "failed" ? [] : input.rows);
 
   return [
     {

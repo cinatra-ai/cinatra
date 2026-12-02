@@ -14,6 +14,8 @@ import "server-only";
 //     (a2ui-adapter.ts — publish side)
 //   - translateHintToA2UiMessages
 //     (a2ui-translator.ts — pure translation utility)
+//   - translateChoiceGateToA2Ui
+//     (a2ui-choice-translator.ts — pure translation utility)
 //
 // Composite exports:
 //   - DualAdapterDispatch class (dual-adapter.ts) — fans out AgentUIAdapter
@@ -55,6 +57,14 @@ export {
   A2UI_DEFAULT_CATALOG_ID,
   type MidRunTranslator,
 } from "./a2ui-translator";
+
+export {
+  translateChoiceGateToA2Ui,
+  CHOICE_SELECTED_PATH,
+  type ChoiceGateInput,
+  type ChoiceRow,
+  type ChoiceAction,
+} from "./a2ui-choice-translator";
 
 // ---------------------------------------------------------------------------
 // Schema enrichment (server-only)
