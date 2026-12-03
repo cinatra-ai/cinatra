@@ -2459,10 +2459,12 @@ export function registrableNameOf(host) {
   return registrable;
 }
 
-/** Whether a whole string is an `http:` or `https:` URL with a host, by the platform's URL parser
- *  (WHATWG `URL`): a string that only begins with an origin and goes on with prose or spaces does not
- *  parse and is not an endpoint (cinatra#5357). */
+/** Whether a whole string is read as an endpoint (cinatra#5357): it contains no whitespace character
+ *  (the platform's URL parser would accept spaces in a path, a query or a fragment, and drops tabs
+ *  and newlines), it parses with the platform's URL parser (WHATWG `URL`), its scheme is `http:` or
+ *  `https:` and it has a host. */
 function isWholeHttpUrl(text) {
+  if (/\s/.test(text)) return false;
   try {
     const url = new URL(text);
     return (url.protocol === "http:" || url.protocol === "https:") && url.hostname !== "";
@@ -2472,7 +2474,7 @@ function isWholeHttpUrl(text) {
 }
 
 /** The outside hosts an extension's code names: every plain string literal and template without a
- *  substitution of its code files that is a whole `http:`/`https:` URL (isWholeHttpUrl), read with the URL shape of the outside-system check
+ *  substitution of its code files that has no whitespace and is a whole `http:`/`https:` URL (isWholeHttpUrl), read with the URL shape of the outside-system check
  *  (`outsideHostOf`: an absolute http(s) URL whose host has a dot and is neither loopback nor a
  *  private IPv4 address). A template with any substitution is not read in this stage, and neither
  *  are other schemes (`wss:`, `ws:` and others); both are a named next stage. Comments are not read. Tests, the SKIP_DIRS folders and the folders `test`,

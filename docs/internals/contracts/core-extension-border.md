@@ -483,9 +483,8 @@ shared predicate (`*.test.*`, `*.spec.*`, `*.fixture.*`, `*.stories.*`, `vitest.
 as every reading of this gate leaves them out; and it fails on each name that carries, as whole word
 parts, the short name of a pinned extension whose own code names, in a plain `http:` or `https:`
 string literal (a string or a template without a substitution), an outside host carrying that
-short name. An endpoint is read only when the whole string literal is an `http:` or `https:` URL
-(it parses as one with the platform's URL parser); a string that only begins with an origin is not
-read. An endpoint written as a template with a substitution, and endpoint literals with any
+short name. An endpoint is read only when the whole string literal contains no whitespace and
+parses as an `http:` or `https:` URL (the platform's URL parser) with a host. An endpoint written as a template with a substitution, and endpoint literals with any
 other scheme (`wss:`, `ws:` and others), are not read in this stage.
 
 In detail:
@@ -497,8 +496,8 @@ In detail:
   `extensions/` tree. It leaves out tests, the `SKIP_DIRS` folders and the folders `test`,
   `fixtures`, `mocks` and `e2e`. It parses every string literal and template without a
   substitution, but no comment; a template with any substitution is not read. A literal counts only
-  when the whole of it parses as an `http:` or `https:` URL with a host (WHATWG `URL`), so a
-  placeholder origin followed by help text, or a sentence that starts with an origin, gives no host. It takes the host with the URL shape reading of the
+  when it contains no whitespace character and the whole of it parses as an `http:` or `https:` URL
+  with a host (WHATWG `URL`). It takes the host with the URL shape reading of the
   outside-system check (`outsideHostOf` in `scripts/audit/core-outside-system-gate.mjs`), which
   reads an absolute URL with the scheme `http:` or `https:` only. The
   registrable name is the host's last two labels, and its first label must carry the short name as
@@ -540,8 +539,15 @@ Stated limits:
 - Only `http:` and `https:` endpoint literals are read. An extension that names its vendor's host
   only with another scheme (for example a `wss:` or `ws:` endpoint) is not derived as a vendor, so
   names after it are not read.
-- An endpoint embedded in prose (a string that starts with an origin and goes on with words) is not
-  read, as the whole string is not a URL.
+- A string with whitespace is not read, so an endpoint embedded in a sentence is not read.
+- A string without whitespace that is a URL but is not used as an endpoint is read: a
+  documentation or console link, a schema or namespace id, an OAuth scope, an example URL. On the
+  pinned extensions today these are links to the vendor's own site (`github.com/settings/developers`,
+  `login.tailscale.com/admin/...`), which name the vendor's host as the rule intends; Google scope
+  and console URLs, an XML namespace (`www.omg.org`), a docs link to another site and placeholders,
+  none of which carries the extension's own short name. A link to a third party's site derives a
+  vendor only when that site's name carries the extension's own short name (an extension named
+  after a standard whose site it links, for example).
 - An endpoint written as a template with a substitution is not read. One pinned connector writes a
   host that way today (`tailscale-connector/src/tailscale-hostname.mjs:612`,
   `https://${host}.${net}.ts.net`); its vendor is derived anyway from a plain literal in the same
