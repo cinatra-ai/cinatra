@@ -4144,3 +4144,66 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
     }, 120_000);
   });
 });
+
+// cinatra#5356, stage 2: one short name of the derived vendor set (vendor-short-name-in-core-name,
+// cinatra#5357) compared with a value of connector or provider identity (rule
+// `vendor-short-name-decision-in-core`).
+describe("core/extension border — vendor-short-name-decision-in-core", () => {
+  const RULE = "vendor-short-name-decision-in-core";
+  type Vendor = { packages: string[]; host: string };
+  type Decide = (input: { file: string; text: string; vendors: Map<string, Vendor> }) => Finding[];
+  const decide = (gate as unknown as { scanVendorIdentityDecisions?: Decide }).scanVendorIdentityDecisions;
+  const VENDORS = new Map<string, Vendor>([["quill", { packages: ["@example-org/quill-connector"], host: "api.quill.dev" }]]);
+  const read = (text: string): string[] => {
+    if (!decide) return ["not a function"];
+    return decide({ file: "src/lib/x.ts", text, vendors: VENDORS }).map((f) => `${f.rule} ${f.line} ${f.detail}`);
+  };
+
+  it("reads a vendor short name compared with an identity value, and a case label of a switch over one", () => {
+    const text = [
+      'export const a = (provider: string) => provider === "quill";',
+      'export const b = (row: { executionProvider: string }) => "quill" !== row.executionProvider;',
+      'export const c = (input: { connectorKey: string }) => input.connectorKey == "quill";',
+      'export const d = (cfg: { vendor: unknown }) => (cfg.vendor as string) === "quill";',
+      "export function e(slug: string) {",
+      "  switch (slug) {",
+      '    case "quill":',
+      "      return 1;",
+      "  }",
+      "  return 0;",
+      "}",
+    ].join("\n");
+    expect(read(text)).toEqual([
+      `${RULE} 1 quill vs provider (comparison)`,
+      `${RULE} 2 quill vs row.executionProvider (comparison)`,
+      `${RULE} 3 quill vs input.connectorKey (comparison)`,
+      `${RULE} 4 quill vs cfg.vendor (comparison)`,
+      `${RULE} 7 quill vs slug (switch case)`,
+    ]);
+  });
+
+  it("does not read another operand, a non-decision string, a name outside the vendor set, a call, an optional chain or a comment", () => {
+    const text = [
+      'export const a = (kind: string) => kind === "quill";',
+      'export const b = (source: { type: string }) => source.type === "quill";',
+      'export const label = "quill";',
+      'export const c = (provider: string) => provider === "notes";',
+      'export const d = (getProvider: () => string) => getProvider() === "quill";',
+      'export const e = (x?: { provider: string }) => x?.provider === "quill";',
+      '// provider === "quill"',
+      'export function f(kind: string) { switch (kind) { case "quill": return 1; } return 0; }',
+    ].join("\n");
+    expect(read(text)).toEqual([]);
+  });
+
+  it("the real tree: every finding is recorded with the issue that removes it, and nothing else is", () => {
+    const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+    const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+    const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
+    expect(doc.rules).toContain(RULE);
+    expect(found.length).toBeGreaterThan(0);
+    expect(entries.map((x) => x.key).sort()).toEqual(found);
+    expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5356")).map((x) => x.key)).toEqual([]);
+  }, 60_000);
+});

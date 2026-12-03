@@ -1662,6 +1662,77 @@ export function scanPackShortNameSets({ file, text, packs }) {
   return out;
 }
 
+/** `vendor-short-name-decision-in-core` (cinatra#5356, stage 2): the rule id of one vendor short
+ *  name compared with a value of connector or provider identity. */
+export const VENDOR_DECISION_RULE = "vendor-short-name-decision-in-core";
+
+/** The last names that mark a value of connector or provider identity (cinatra#5356, stage 2),
+ *  lower case, matched as the END of the operand's last name, case ignored. Derived from what core's
+ *  comparisons with a vendor short name compare today. */
+export const IDENTITY_NAME_ENDINGS = ["provider", "connectorid", "connectorkey", "slug", "vendor", "packagename"];
+
+/** The text of an identity operand, or null: after unwrap, an identifier, or a chain of property
+ *  accesses (no call, no element access, no `?.`) down to an identifier or `this`, whose last name
+ *  ends with one of IDENTITY_NAME_ENDINGS (case ignored). */
+function identityOperandText(node, sf) {
+  const u = node && unwrap(node);
+  if (!u) return null;
+  let link = u;
+  while (ts.isPropertyAccessExpression(link)) {
+    if (link.questionDotToken) return null;
+    link = link.expression;
+  }
+  if (!(ts.isIdentifier(link) || link.kind === ts.SyntaxKind.ThisKeyword)) return null;
+  const last = ts.isIdentifier(u) ? u.text : ts.isPropertyAccessExpression(u) ? u.name.text : null;
+  if (!last) return null;
+  const lower = last.toLowerCase();
+  return IDENTITY_NAME_ENDINGS.some((e) => lower.endsWith(e)) ? u.getText(sf) : null;
+}
+
+/** One vendor short name used as a decision key on an identity value (cinatra#5356, stage 2). Read
+ *  with the TypeScript parser, in the files the leaf rule reads: an equality comparison (`===`,
+ *  `==`, `!==`, `!=`) whose one side is a string literal or a template without a substitution
+ *  (after unwrap) equal to a short name of `vendors` (deriveVendorShortNames), and whose other side
+ *  is an identity operand (identityOperandText); and a `case` label of such a value in a `switch`
+ *  over an identity operand. The detail is the short name and the operand; one finding per place. */
+export function scanVendorIdentityDecisions({ file, text, vendors }) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const out = [];
+  const counts = new Map();
+  const report = (name, operand, node, position) => {
+    const v = vendors.get(name);
+    out.push(
+      finding(
+        VENDOR_DECISION_RULE,
+        file,
+        sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+        occurrenceDetail(counts, VENDOR_DECISION_RULE, `${name} vs ${operand.split(/\s+/).join("")} (${position})`),
+        `core decides on the vendor extension ${v.packages.join(", ")} by its short name; behaviour follows a declaration, never one extension's name`,
+      ),
+    );
+  };
+  walk(sf, (n) => {
+    if (isEquality(n)) {
+      for (const [lit, other] of [[n.left, n.right], [n.right, n.left]]) {
+        const name = stringValue(lit);
+        if (name === null || !vendors.has(name)) continue;
+        const operand = identityOperandText(other, sf);
+        if (operand) report(name, operand, n, "comparison");
+      }
+    } else if (ts.isSwitchStatement(n)) {
+      const operand = identityOperandText(n.expression, sf);
+      if (!operand) return;
+      for (const c of n.caseBlock.clauses) {
+        if (!ts.isCaseClause(c)) continue;
+        const name = stringValue(c.expression);
+        if (name !== null && vendors.has(name)) report(name, operand, c, "switch case");
+      }
+    }
+  });
+  return out;
+}
+
 /** `pack-slug-in-core-json` (cinatra#4531, stage 4): a JSON file of core's own (isProductJsonFile,
  *  in the directories the rule walks) whose string values or object keys name a pack's leaf. Its own
  *  rule id, for the same reason as stages 2 and 3: the base guard seeds the new reading once, and the
@@ -2636,6 +2707,8 @@ export const KNOWN_RULES = new Set([
   "pack-named-core-tool",
   // cinatra#5357, stage 1.
   "vendor-short-name-in-core-name",
+  // cinatra#5356, stage 2: one vendor short name compared with an identity value.
+  "vendor-short-name-decision-in-core",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -2861,6 +2934,8 @@ export function scanRepository({
   const aliases = productPathAliases(repoRoot);
   const findings = [];
   let kindTables = 0;
+  // cinatra#5357 and cinatra#5356: the derived vendor set, read where the vendor rule runs (see below).
+  const vendors = vendorShortNames || (ports && !declaredTypeIds) ? (vendorShortNames ?? deriveVendorShortNames(repoRoot, pinnedPacks)) : null;
 
   for (const root of PRODUCT_ROOTS) {
     for (const abs of walkProductFiles(join(repoRoot, root), [], repoRoot)) {
@@ -2872,6 +2947,7 @@ export function scanRepository({
       findings.push(...scanPackLeafLiterals({ file, text, packs }));
       findings.push(...scanPackShortNameSets({ file, text, packs }));
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
+      if (vendors) findings.push(...scanVendorIdentityDecisions({ file, text, vendors }));
       const kinds = scanStepScreenKindTables({ file, text, packs, singleFamilyKinds: families });
       findings.push(...kinds.findings);
       kindTables += kinds.tables;
@@ -2946,10 +3022,8 @@ export function scanRepository({
   // roots this rule requires: unless it passes `vendorShortNames` too, the rule does not run there.
   // The real run passes none of the three and derives the vendors from the pinned packages of the
   // universe read above and the extension tree.
-  if (vendorShortNames || (ports && !declaredTypeIds)) {
-    findings.push(
-      ...vendorShortNameFindings({ names: coreDefinedNames(repoRoot), vendors: vendorShortNames ?? deriveVendorShortNames(repoRoot, pinnedPacks) }),
-    );
+  if (vendors) {
+    findings.push(...vendorShortNameFindings({ names: coreDefinedNames(repoRoot), vendors }));
   }
   findings.push(...packShapedDomainFindings({ repoRoot, entries: baseline.entries }));
 
