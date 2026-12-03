@@ -3934,7 +3934,7 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       "https:api.quokka.io/v1",
       "https:/api.quokka.io/v1",
       "HTTPS://API.Quokka.IO:443/v1",
-      "https://user:secret@api.quokka.io/v1",
+      "https://reader@api.quokka.io/v1",
       "https://api.quokka.io\\v1",
       "https://api.quokka.io./v1",
       "http://xn--bcher-kva.quokka.io/",
