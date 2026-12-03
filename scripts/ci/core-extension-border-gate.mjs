@@ -355,9 +355,6 @@ export function keyOf(f) {
 }
 
 const TABLE_LITERAL_RE = /ext_cinatra_ai_[a-z0-9_]+/g;
-const TYPE_ID_RE = /["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*):([A-Za-z0-9._/-]+)["'`]/g;
-/** TYPE_ID_RE's shape as one whole token value, without the quotes. */
-const TYPE_ID_TOKEN_RE = /^(@cinatra-ai\/[a-z0-9][a-z0-9.-]*):([A-Za-z0-9._/-]+)$/;
 const BRANCH_RE = /[!=]==\s*["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*)["'`]/g;
 const BRANCH_REVERSED_RE = /["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*)["'`]\s*[!=]==/g;
 const BRANCH_CASE_RE = /\bcase\s+["'`](@cinatra-ai\/[a-z0-9][a-z0-9.-]*)["'`]\s*:/g;
@@ -380,6 +377,18 @@ export function packTypeNamespaces(packs, workspacePackages = new Set()) {
     if (!ns.has(stem)) ns.set(stem, p);
   }
   return ns;
+}
+
+/** The text reading's test (cinatra#5399): the lock-derived namespace (packTypeNamespaces) of `value`
+ *  when the whole value is an object type id by the product's canonical grammar (TYPE_ID_GRAMMAR_RE:
+ *  `@scope/name:local`, letters, digits, `_` and `-` in each part), else null. The host's reserved
+ *  namespace and a workspace package's namespace are core's own. So an id inside a longer text, and an
+ *  id-like value with a `.` or `/` in its local part (a URL, a path), is not a type id of this reading. */
+export function lockTypeIdNamespace(value, namespaces, workspacePackages) {
+  if (!TYPE_ID_GRAMMAR_RE.test(value)) return null;
+  const ns = value.slice(0, value.indexOf(":"));
+  if (ns === HOST_RESERVED_PACKAGE || workspacePackages.has(ns)) return null;
+  return namespaces.has(ns) ? ns : null;
 }
 
 /** A repeated crossing is a SEPARATE crossing. The second and later occurrence
@@ -412,17 +421,16 @@ export function scanTextForCrossings({ file, text, packs, workspacePackages }) {
     );
   }
 
-  for (const m of masked.matchAll(TYPE_ID_RE)) {
-    const pkg = m[1];
-    if (pkg === HOST_RESERVED_PACKAGE) continue;
-    if (workspacePackages.has(pkg)) continue;
-    const owner = namespaces.get(pkg);
-    if (!owner) continue;
+  // The text reading of type ids (cinatra#5399): the WHOLE value of each parsed string token
+  // (exactStringLiterals) that is a type id by the canonical grammar under a lock-derived namespace.
+  for (const { value, line } of text.includes(":") ? exactStringLiterals({ file, text }) : []) {
+    const ns = lockTypeIdNamespace(value, namespaces, workspacePackages);
+    if (!ns) continue;
     push(
       "pack-type-id-in-core",
-      lineOf(masked, m.index),
-      `${pkg}:${m[2]}`,
-      `core hard-codes a type id declared by the pack ${owner}; the calling extension names its type, never this tree`,
+      line,
+      value,
+      `core hard-codes a type id declared by the pack ${namespaces.get(ns)}; the calling extension names its type, never this tree`,
     );
   }
 
@@ -966,6 +974,109 @@ export function exactStringLiterals({ file, text }) {
   return out;
 }
 
+/** The key JavaScript gives an unquoted property name that is not a string, or null. An identifier
+ *  is its own text. A numeric literal: the parser's `text` already is the number written in decimal
+ *  (hex, binary, octal, exponent and `_` separators resolved); `String(Number(...))` turns it into the
+ *  canonical key (`0.0` -> `0`, `1e3` -> `1000`). A bigint literal: the parser's `text` keeps the
+ *  written base and the `n`; `BigInt(...)` without the `n` gives the decimal key (`0x10n` -> `16`). */
+function nonStringPropertyKey(name) {
+  if (ts.isIdentifier(name)) return name.text;
+  if (ts.isNumericLiteral(name)) return String(Number(name.text));
+  if (ts.isBigIntLiteral(name)) return BigInt(name.text.slice(0, -1)).toString();
+  return null;
+}
+
+/** The unquoted property names of object literals in one core file (cinatra#5355, tool names, the
+ *  property-name reading): the name of each member of an `ObjectLiteralExpression` (a property, a
+ *  shorthand property, a method, a getter or a setter) that is an identifier, a numeric literal or a
+ *  bigint literal, by the key JavaScript gives it (nonStringPropertyKey), as `{ value, line }`. The
+ *  same files, parser and exclusions as exactStringLiterals. A quoted name (`"x": 1`) and a computed
+ *  name that is a string or a template without a substitution (`["x"]: 1`) are string tokens and stay
+ *  with exactStringLiterals, so a place is read once. Not read: any other computed name (`[0]`,
+ *  `[-1]`, `[key]`), the names of a type, an interface or a class, and the names of destructuring
+ *  patterns, in declarations, parameters and assignments (an object literal that is an assignment
+ *  target, below). */
+export function objectLiteralPropertyNames({ file, text }) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const out = [];
+  const record = (obj) => {
+    for (const member of obj.properties) {
+      const value = member.name ? nonStringPropertyKey(member.name) : null;
+      if (value !== null) {
+        out.push({ value, line: sf.getLineAndCharacterOfPosition(member.name.getStart(sf)).line + 1 });
+      }
+    }
+  };
+  // An object literal that is an assignment TARGET is a destructuring pattern, not an object being
+  // built: its names are not read (the reasoning of isAssignmentTarget in
+  // scripts/build-authz-inventory.mjs, walked top down because this parse keeps no parent links).
+  // A target is the left side of an assignment operator, the initializer of `for (... of/in ...)`
+  // without a declaration, and, inside a target, an array element, a spread and a property value,
+  // through parentheses, `as`, `satisfies`, `<T>` and `!`. A default value inside a target
+  // (`{ a = {...} }`, `{ a: x = {...} }`, `[x = {...}]`) is an expression and is read.
+  const visit = (node, isTarget) => {
+    if (isTarget) {
+      const u = unwrapTarget(node);
+      if (ts.isObjectLiteralExpression(u)) {
+        for (const member of u.properties) {
+          if (ts.isPropertyAssignment(member)) {
+            visit(member.name, false);
+            visit(member.initializer, true);
+          } else if (ts.isShorthandPropertyAssignment(member)) {
+            if (member.objectAssignmentInitializer) visit(member.objectAssignmentInitializer, false);
+          } else if (ts.isSpreadAssignment(member)) {
+            visit(member.expression, true);
+          } else {
+            visit(member, false);
+          }
+        }
+        return;
+      }
+      if (ts.isArrayLiteralExpression(u)) {
+        for (const el of u.elements) visit(ts.isSpreadElement(el) ? el.expression : el, true);
+        return;
+      }
+      visit(u, false);
+      return;
+    }
+    if (ts.isBinaryExpression(node) && isAssignmentOperator(node.operatorToken.kind)) {
+      visit(node.left, true);
+      visit(node.right, false);
+      return;
+    }
+    if ((ts.isForOfStatement(node) || ts.isForInStatement(node)) && !ts.isVariableDeclarationList(node.initializer)) {
+      visit(node.initializer, true);
+      visit(node.expression, false);
+      visit(node.statement, false);
+      return;
+    }
+    if (ts.isObjectLiteralExpression(node)) record(node);
+    ts.forEachChild(node, (c) => visit(c, false));
+  };
+  visit(sf, false);
+  return out;
+}
+
+/** True for `=` and every compound and logical assignment operator. */
+function isAssignmentOperator(kind) {
+  return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
+}
+
+/** The expression under parentheses, `!`, `as`, `<T>` and `satisfies`. */
+function unwrapTarget(e) {
+  while (
+    ts.isParenthesizedExpression(e) ||
+    ts.isNonNullExpression(e) ||
+    ts.isAsExpression(e) ||
+    ts.isTypeAssertionExpression(e) ||
+    ts.isSatisfiesExpression(e)
+  ) {
+    e = e.expression;
+  }
+  return e;
+}
+
 /** The object type id grammar of the namespace reading: the product's canonical one,
  *  CLAIMED_OBJECT_TYPE_ID_RE of packages/objects/src/claims.ts (`@scope/package:local`, letters, digits,
  *  `_` and `-` in each part), through its one plain-script mirror (scripts/extensions/artifact-objecttypes-claims.mjs;
@@ -1005,7 +1116,7 @@ export function scanDeclaredTypeIds({ file, text, declaredTypeIds, packs, worksp
   const declaredNamespaces = declaredTypeIdNamespaces(declaredTypeIds);
   const out = [];
   const counts = new Map();
-  for (const { value, jsxText, line } of exactStringLiterals({ file, text })) {
+  for (const { value, line } of exactStringLiterals({ file, text })) {
     // The exact reading first; else the namespace reading: the object type id shape under a namespace
     // some pinned extension declares ids in, also when this id is not declared.
     let owners = declaredTypeIds.get(value);
@@ -1013,9 +1124,8 @@ export function scanDeclaredTypeIds({ file, text, declaredTypeIds, packs, worksp
     if (!owners) continue;
     const ns = value.slice(0, value.indexOf(":"));
     if (ns === HOST_RESERVED_PACKAGE || workspacePackages.has(ns)) continue;
-    // The text reading's own test: TYPE_ID_RE's shape on the whole token, under a lock-derived namespace.
-    // That reading needs a quote on both sides, so it never reads JSX text: JSX text is always read here.
-    if (!jsxText && TYPE_ID_TOKEN_RE.test(value) && namespaces.has(ns)) continue;
+    // The text reading's own test (lockTypeIdNamespace) on the same token: that reading reports it.
+    if (lockTypeIdNamespace(value, namespaces, workspacePackages)) continue;
     out.push(
       finding(
         "pack-type-id-in-core",

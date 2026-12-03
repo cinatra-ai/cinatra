@@ -454,7 +454,7 @@ export const CONNECTOR_ARTIFACT_BORDER_FLOOR = Object.freeze({
  *
  * WHY A FLOOR AND NOT THE BASELINE: a connector repository runs this checker
  * through the reusable workflow, whose sparse checkout holds no
- * `conformance-gate.baseline.json`, so that run reads an empty baseline. This
+ * `scripts/audit/extension-conformance-known-findings.json`, so that run reads an empty baseline. This
  * file is in the checkout, so the floor reaches both enforcement points.
  *
  * For a package of kind connector only, a finding whose key is here is

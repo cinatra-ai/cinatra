@@ -37,6 +37,7 @@ import {
   RoadScannerError,
 } from "../connector-artifact-road-gate.mjs";
 import { discoverExtensionDirs } from "../extension-produces-deps-gate.mjs";
+import { REQUIRED_ONLY_VAR, requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
 
 const REPO_ROOT = join(import.meta.dirname, "..", "..", "..");
 const BASELINE_PATH = join(import.meta.dirname, "..", "connector-artifact-road-gate.baseline.json");
@@ -354,12 +355,26 @@ describe("T-B4 the floor mechanics and the edge rule", () => {
   });
 });
 
-describe("test of record: the connector artifact roads over the real tree", () => {
+// The real-tree cases need every pinned extension on disk. They skip only in
+// the required-only suite (its runner sets the signal); every other run reads
+// the whole tree and fails closed when an extension is missing (cinatra#5323).
+// The call is guarded so the file still loads on a script without the helper
+// (before cinatra#5323); the case below then fails by assertion.
+const REQUIRED_ONLY = typeof requiredOnlyTree === "function" && requiredOnlyTree();
+it("reads the required-only signal from the suite runner's own helper (cinatra#5323)", () => {
+  expect(typeof requiredOnlyTree).toBe("function");
+  expect(REQUIRED_ONLY).toBe(requiredOnlyTree());
+});
+it.runIf(REQUIRED_ONLY)(`the test of record is skipped: ${REQUIRED_ONLY_VAR}=1, only the required extensions are present (cinatra#5323); the full-tree job runs it`, () => {
+  expect(requiredOnlyTree()).toBe(true);
+});
+
+describe.skipIf(REQUIRED_ONLY)("test of record: the connector artifact roads over the real tree", () => {
   let committed;
   let live;
 
   beforeAll(() => {
-    // Fail closed on an absent tree: never skip, never a vacuous pass.
+    // Fail closed on an absent tree: no vacuous pass (the one skip is the signal above).
     const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
     const expected = Object.keys(pkg.cinatra?.devExtensions ?? {}).length;
     const found = discoverExtensionDirs(join(REPO_ROOT, "extensions")).length;

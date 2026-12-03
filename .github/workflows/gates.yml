@@ -412,10 +412,12 @@ jobs:
           export APPLICATION_BORDER_BASE="$base"
           export CONNECTOR_ARTIFACT_ROAD_BASE="$base"
           export HOST_DISPLAY_FLOOR_BASE="$base"
+          export CONFORMANCE_BASELINE_BASE="$base"
           status=0
           node scripts/audit/application-border-gate.mjs || status=1
           node scripts/audit/connector-artifact-road-gate.mjs || status=1
           node scripts/audit/host-display-floor-gate.mjs || status=1
+          node scripts/extensions/conformance-gate.mjs --list-against-base || status=1
           exit "$status"
 
       # The core/extension border gate (cinatra#3831) compares its ledger with

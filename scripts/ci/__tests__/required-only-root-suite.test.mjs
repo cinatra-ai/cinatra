@@ -248,13 +248,30 @@ describe("the workspace packages suite (cinatra#5310)", () => {
   it("fails a package without a plain `vitest run` script, a file outside its package and a file not on disk", async () => {
     await ready();
     const root = pkgRepo({ [P]: ["src/a.test.ts", "packages/demo/src/gone.test.ts"] });
-    write(root, `${P}/package.json`, JSON.stringify({ scripts: { test: "vitest" } }));
+    write(root, `${P}/package.json`, JSON.stringify({ scripts: { test: "vitest --watch" } }));
     const r = runCheck({ root, env: ENV, suite: "packages" });
     expect(r.ok).toBe(false);
     const text = r.lines.join("\n");
     expect(text).toMatch(/packages\/demo\] FAIL — packages\/demo\/package\.json "test" is not a plain/);
     expect(text).toMatch(/outside packages\/demo\/[\s\S]*- src\/a\.test\.ts/);
     expect(text).toMatch(/not on disk[\s\S]*- packages\/demo\/src\/gone\.test\.ts/);
+  });
+
+  it("runs a package whose script is a bare `vitest` as `vitest run`, and refuses other forms", async () => {
+    // red-first-expect: is not a plain `vitest run ...` command ("vitest")
+    await ready();
+    const root = pkgRepo({ [P]: [] });
+    const argvOf = (script) => {
+      write(root, `${P}/package.json`, JSON.stringify({ scripts: { test: script } }));
+      return testArgv(root, packageSuite(suiteOf("packages"), P));
+    };
+    expect(argvOf("vitest")).toEqual(["vitest", "run"]);
+    expect(argvOf(" vitest ")).toEqual(["vitest", "run"]);
+    expect(argvOf("vitest run --silent")).toEqual(["vitest", "run", "--silent"]);
+    for (const bad of ["vitest --watch", "vitest watch", "vitest && rm x", "jest"]) expect(() => argvOf(bad), bad).toThrow(/not a plain/);
+    write(root, PKG_LIST, pkgDoc({ [P]: [] }));
+    write(root, `${P}/package.json`, JSON.stringify({ scripts: { test: "vitest" } }));
+    expect(runCheck({ root, env: ENV, suite: "packages" }).ok).toBe(true);
   });
 
   it("takes no --shard", async () => {
@@ -289,6 +306,31 @@ describe("the two passes", () => {
   it("excludes a path with glob characters as itself", async () => {
     await load();
     expect(literalGlob("src/app/x/[id]/__tests__/a.test.ts")).toBe("src/app/x/\\[id\\]/__tests__/a.test.ts");
+  });
+});
+
+describe("the required-only signal (cinatra#5323)", () => {
+  // The names this block reads, loaded inside each test as the others are.
+  let REQUIRED_ONLY_VAR, requiredOnlyTree, suiteEnv;
+  const loadSignal = async () => {
+    await load();
+    ({ REQUIRED_ONLY_VAR, requiredOnlyTree, suiteEnv } = await import("../required-only-root-suite.mjs"));
+  };
+  // Each test first asserts the helper exists, so on a script without it the test fails by assertion.
+  it("is true only for the exact value the suite's run sets, never when it is absent", async () => {
+    await loadSignal();
+    expect(typeof requiredOnlyTree).toBe("function");
+    expect(requiredOnlyTree({})).toBe(false);
+    for (const v of ["", "0", "true", "yes", " 1", "1 "]) expect(requiredOnlyTree({ [REQUIRED_ONLY_VAR]: v }), JSON.stringify(v)).toBe(false);
+    expect(requiredOnlyTree({ [REQUIRED_ONLY_VAR]: "1" })).toBe(true);
+  });
+
+  it("the environment of both passes carries it and keeps the rest", async () => {
+    await loadSignal();
+    expect(typeof suiteEnv).toBe("function");
+    const env = suiteEnv({ PATH: "/x" });
+    expect(env).toEqual({ PATH: "/x", [REQUIRED_ONLY_VAR]: "1" });
+    expect(requiredOnlyTree(env)).toBe(true);
   });
 });
 
