@@ -35,16 +35,23 @@
 // THE PREFIX READING (cinatra#5355, stage 2): in the same files, every token of the two readings
 // above (a string token in any quote, a template without a substitution, JSX text, a quoted or
 // computed string property name, an unquoted property name) that is a prefix of extension tool
-// names, through the gate's `isExtensionToolNamePrefix`. Two sets, both of names the host SERVES
-// (the servable entries of the capability plan of the host's assembled MCP server, and the keys of
-// the primitive-handler map): E, the extension tool names as the readings above derive them, kept
-// when served; S, every served name. A token is a prefix when it ends where a name part ends (its
-// last character is no letter and no digit, as in `gmail_`), a name in E starts with it and is
-// longer, and no name in S outside E starts with it. Who owns the names does not matter: a prefix
-// that several extensions share is a prefix. A token that ends inside a name part (`gmail`,
-// `crm_list`) is an ordinary word or slug and is not read. A prefix entry of the recorded list
-// carries the `count` of its tokens in the file: more fails as growth, fewer is stale and the
-// count must be lowered.
+// names, through the gate's `isExtensionToolNamePrefix`. Two sets, both of names the host SERVES,
+// read from the host's own pass (servedToolNames): on the MCP road, the servable entries of the
+// capability plan of the host's server assembled as the product assembles it, each registration
+// attempt one entry in call order; on the primitive-handler road, the keys of the served handler
+// map. S is every served name. E is a served name that an extension's own registration produced:
+// an entry the host stamped for an extension's replayed tool, the entry of a call a connector
+// module made (the modules the product's own loader builds with the host's options), or a handler
+// key whose served handler is the connector map's. A name the product skips for an extension (a
+// reserved or already registered name), a refused attempt and core's own registration are not in
+// E. A token is a prefix when it ends where a name part ends (its last character is no letter and
+// no digit, as in `gmail_`), a name in E starts with it and is longer, and no name in S outside E
+// starts with it. Who owns the names does not matter: a prefix that several extensions share is a
+// prefix. A token that ends inside a name part (`gmail`, `crm_list`) is an ordinary word or slug
+// and is not read. A prefix entry of the recorded list carries the `count` of its tokens in the
+// file: more fails as growth, fewer is stale and fails until the count is lowered. The prefix
+// reading is judged only with every pinned extension on disk; otherwise its case is skipped by
+// name and nothing of it is judged.
 //
 // THE RECORDED LIST beside this file (extension-border-tool-names.recorded.json) holds
 // the crossings core has today: file, tool name and the issue that removes it; an entry of
@@ -97,6 +104,7 @@
 // red-first-pin: the recorded list may not grow against the base
 // red-first-pin: the recorded list does not grow against the base branch
 // red-first-pin: a prefix entry needs a count, and the count may not grow against the base
+// red-first-pin: an extension's stamped registration is an extension's; refused it is nobody's
 
 import { describe, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -110,6 +118,41 @@ vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   readEffectiveStatusByPackageNames: async (names: string[]) => new Map(names.map((n) => [n, "active" as const])),
 }));
+
+// The connector roads, observed where the product builds them (cinatra#5355, the prefix reading):
+// every module the product's own `loadConnectorMcpModules` builds (with the options the host passes
+// it) registers inside `asConnectorModule`, and the handler map the product's own
+// `loadConnectorPrimitiveHandlers` returns is kept. Nothing else changes.
+const roads = vi.hoisted(() => {
+  const state = { connectorModule: 0, connectorHandlers: [] as Record<string, unknown>[] };
+  const asConnectorModule = async (fn: () => unknown) => {
+    state.connectorModule++;
+    try {
+      return await fn();
+    } finally {
+      state.connectorModule--;
+    }
+  };
+  return { state, asConnectorModule };
+});
+vi.mock("@/lib/connector-mcp-registration.server", async (importOriginal) => {
+  const real = await importOriginal<{
+    loadConnectorMcpModules: (o?: unknown) => Promise<{ registerCapabilities: (s: unknown) => unknown }[]>;
+    loadConnectorPrimitiveHandlers: () => Promise<Record<string, unknown>>;
+  }>();
+  return {
+    ...real,
+    loadConnectorMcpModules: async (options?: unknown) =>
+      (await real.loadConnectorMcpModules(options)).map((mod) => ({
+        registerCapabilities: (server: unknown) => roads.asConnectorModule(() => mod.registerCapabilities(server)),
+      })),
+    loadConnectorPrimitiveHandlers: async () => {
+      const handlers = await real.loadConnectorPrimitiveHandlers();
+      roads.state.connectorHandlers.push(handlers);
+      return handlers;
+    },
+  };
+});
 
 const REPO_ROOT = path.join(__dirname, "..", "..", "..");
 const RECORDED_FILE = "src/lib/__tests__/extension-border-tool-names.recorded.json";
@@ -207,23 +250,26 @@ function readerOf(reading: ReadingId): Reader {
   return (o) => [...strings(o), ...names(o)];
 }
 
+/** The two sets of the prefix reading: `extension`, the names an extension's registration really
+ *  serves; `served`, every name the host serves (servedToolNames). */
+type PrefixSets = { extension: ReadonlySet<string>; served: ReadonlySet<string> };
+
 /** Every string token and every unquoted object-literal property name of the given core files
- *  that is exactly an extension tool name; with `servedNames` (every name the host serves) also
- *  every such token that is a prefix of served extension tool names (the prefix reading). */
+ *  that is exactly an extension tool name; with `prefixSets` also every such token that is a
+ *  prefix of served extension tool names (the prefix reading). */
 export function findToolNameCrossings(
   files: readonly { file: string; text: string }[],
   owners: ReadonlyMap<string, string[]>,
-  servedNames?: ReadonlySet<string>,
+  prefixSets?: PrefixSets,
 ): Crossing[] {
   const byKey = new Map<string, Crossing>();
-  const isPrefix = servedNames ? requirePrefixRule() : null;
-  const extensionNames = new Set([...owners.keys()].filter((n) => servedNames?.has(n)));
+  const isPrefix = prefixSets ? requirePrefixRule() : null;
   for (const reading of READINGS) {
     if (reading === "prefix" && !isPrefix) continue;
     const read = readerOf(reading);
     for (const { file, text } of files) {
       for (const { value, line } of read({ file, text })) {
-        const own = reading === "prefix" ? (isPrefix!(value, extensionNames, servedNames!) ? [] : undefined) : owners.get(value);
+        const own = reading === "prefix" ? (isPrefix!(value, prefixSets!.extension, prefixSets!.served) ? [] : undefined) : owners.get(value);
         if (!own) continue;
         const hit: Crossing = byKey.get(keyOf({ file, name: value, reading })) ?? {
           file,
@@ -548,9 +594,9 @@ describe("tool-name border: the comparison (made-up packages)", () => {
 });
 
 describe("tool-name border: the prefix reading (made-up packages)", () => {
-  const ext = (...names: string[]) => new Map(names.map((n) => [n, ["@zz-vendor/acme-connector"]]));
-  const prefixes = (text: string, owners = ext("acme_widget_send", "acme_widget_list"), served = new Set(owners.keys()), file = "src/lib/zz-core.ts") =>
-    findToolNameCrossings([{ file, text }], owners, served)
+  const ext = (...names: string[]) => new Set(names);
+  const prefixes = (text: string, extension: ReadonlySet<string> = ext("acme_widget_send", "acme_widget_list"), served: ReadonlySet<string> = extension, file = "src/lib/zz-core.ts") =>
+    findToolNameCrossings([{ file, text }], new Map(), { extension, served })
       .filter((c) => c.reading === "prefix")
       .map((c) => `${c.name}@${c.lines.join(",")}`);
 
@@ -563,49 +609,58 @@ describe("tool-name border: the prefix reading (made-up packages)", () => {
     expect(prefixes('n.startsWith("zz_"); n.startsWith("acme_widget_send_");')).toEqual([]);
   });
   it("is no finding when a served name that is no extension tool starts with it (system_screen_ and system_screen_lookup)", () => {
-    const owners = ext("system_screen_export");
-    expect(prefixes('n.startsWith("system_screen_");', owners, new Set(["system_screen_export"]))).toEqual(["system_screen_@1"]);
-    expect(prefixes('n.startsWith("system_screen_");', owners, new Set(["system_screen_export", "system_screen_lookup"]))).toEqual([]);
+    const extension = ext("system_screen_export");
+    expect(prefixes('n.startsWith("system_screen_");', extension, new Set(["system_screen_export"]))).toEqual(["system_screen_@1"]);
+    expect(prefixes('n.startsWith("system_screen_");', extension, new Set(["system_screen_export", "system_screen_lookup"]))).toEqual([]);
   });
   it("is a finding when the tools of several extensions share the prefix: who owns a name does not matter", () => {
-    const owners = new Map([
-      ["acme_send", ["@zz-vendor/acme-connector"]],
-      ["acme_list", ["@zz-vendor/beta-connector"]],
-    ]);
-    expect(prefixes('n.startsWith("acme_");', owners)).toEqual(["acme_@1"]);
+    // acme_send and acme_list come from two different extensions; the sets carry no owner.
+    expect(prefixes('n.startsWith("acme_");', ext("acme_send", "acme_list"))).toEqual(["acme_@1"]);
   });
-  it("reads only served extension names: a refused registration is in neither set", () => {
-    expect(prefixes('n.startsWith("acme_");', ext("acme_bad"), new Set())).toEqual([]);
-  });
-  it("on the real plan builder a refused registration is not served, and the served one still makes the prefix a finding", async () => {
-    const { createMcpRuntimeServer } = await import("@cinatra-ai/mcp-server");
-    let plan: { servable: readonly { registeredName: string }[] } | undefined;
-    await createMcpRuntimeServer({
-      name: "zz-mcp-server",
-      version: "0.0.0",
-      registerCapabilities: (server) => {
-        const register = server.registerTool as unknown as (n: string, c: unknown, h: () => unknown) => unknown;
-        // Connector A serves acme_send; connector B's duplicate and a raw JSON Schema are refused.
-        for (const [name, inputSchema] of [["acme_send", z.object({})], ["acme_send", z.object({})], ["acme_bad", { type: "object" }]] as const) {
-          try {
-            register(name, { inputSchema }, () => ({ content: [] }));
-          } catch {
-            // refused: the plan records the outcome, as the product's pass catches it
-          }
-        }
-      },
-      onCapabilityPlan: (p) => {
-        plan = p;
-      },
+  describe("the sets come from what the host serves (the real plan builder, made-up registrations)", () => {
+    type Reg = { registerTool: (n: string, c: unknown, h: () => unknown) => unknown };
+    const attempt = (server: Reg, name: string, inputSchema: unknown, config: Record<string, unknown> = {}) => {
+      try {
+        server.registerTool(name, { inputSchema, ...config }, () => ({ content: [] }));
+      } catch {
+        // refused: the plan records the outcome, as the product's pass catches it
+      }
+    };
+    const stamp = async (pkg: string, name: string) =>
+      (await import("@cinatra-ai/mcp-server/capability-plan")).primitiveProvenanceStamp({
+        ownerPackage: pkg,
+        resolvedVersion: "1.0.0",
+        dispatchTarget: { kind: "extension-default", packageName: pkg, version: "1.0.0", name },
+      });
+
+    it("two connector modules: the served name is an extension's, the refused duplicate and a refused schema are nobody's", async () => {
+      const sets = await servedOnMcpRoad(async (server: Reg) => {
+        await roads.asConnectorModule(() => attempt(server, "acme_send", z.object({})));
+        await roads.asConnectorModule(() => {
+          attempt(server, "acme_send", z.object({}));
+          attempt(server, "acme_bad", { type: "object" });
+        });
+      });
+      expect([[...sets.extension].sort(), [...sets.served].sort()]).toEqual([["acme_send"], ["acme_send", "system_screen_lookup"]]);
+      expect(prefixes('n.startsWith("acme_");', sets.extension, sets.served)).toEqual(["acme_@1"]);
     });
-    const served = new Set(plan!.servable.map((e) => e.registeredName));
-    expect([...served].sort()).toEqual(["acme_send", "system_screen_lookup"]);
-    const owners = new Map([
-      ["acme_send", ["@zz-vendor/acme-connector", "@zz-vendor/beta-connector"]],
-      ["acme_bad", ["@zz-vendor/acme-connector"]],
-    ]);
-    expect(prefixes('n.startsWith("acme_");', owners, served)).toEqual(["acme_@1"]);
-    expect(prefixes('n.startsWith("acme_b");', owners, served)).toEqual([]);
+    it("an extension's stamped registration is an extension's; refused it is nobody's", async () => {
+      const sets = await servedOnMcpRoad(async (server: Reg) => {
+        attempt(server, "acme_send", z.object({}), await stamp("@zz-vendor/acme-connector", "acme_send"));
+        attempt(server, "acme_bad", { type: "object" }, await stamp("@zz-vendor/acme-connector", "acme_bad"));
+      });
+      expect([[...sets.extension].sort(), [...sets.served].sort()]).toEqual([["acme_send"], ["acme_send", "system_screen_lookup"]]);
+    });
+    it("a name core registers first is core's, whoever claims it later", async () => {
+      const sets = await servedOnMcpRoad(async (server: Reg) => {
+        attempt(server, "acme_status", z.object({}));
+        await roads.asConnectorModule(() => attempt(server, "acme_status", z.object({})));
+        attempt(server, "acme_status", z.object({}), await stamp("@zz-vendor/acme-connector", "acme_status"));
+        await roads.asConnectorModule(() => attempt(server, "acme_send", z.object({})));
+      });
+      expect([[...sets.extension].sort(), [...sets.served].sort()]).toEqual([["acme_send"], ["acme_send", "acme_status", "system_screen_lookup"]]);
+      expect(prefixes('n.startsWith("acme_");', sets.extension, sets.served)).toEqual([]);
+    });
   });
 
   describe("reads the prefix in every token form", () => {
@@ -626,10 +681,9 @@ describe("tool-name border: the prefix reading (made-up packages)", () => {
   });
 
   describe("the recorded count of a prefix entry", () => {
-    const owners = ext("acme_widget_send");
-    const served = new Set(owners.keys());
+    const sets = { extension: ext("acme_widget_send"), served: ext("acme_widget_send") };
     const entry: RecordedEntry = { file: "src/lib/zz-core.ts", name: "acme_", issue: "cinatra#1", reading: "prefix", count: 1 };
-    const compare = (text: string) => compareWithRecorded(findToolNameCrossings([{ file: "src/lib/zz-core.ts", text }], owners, served), [entry]);
+    const compare = (text: string) => compareWithRecorded(findToolNameCrossings([{ file: "src/lib/zz-core.ts", text }], new Map(), sets), [entry]);
     it("matches: neither fresh nor stale", () => {
       const { fresh, stale } = compare('const a = { prefixes: ["acme_"] };');
       expect([fresh.map(keyOf), stale.map(keyOf)]).toEqual([[], []]);
@@ -639,7 +693,7 @@ describe("tool-name border: the prefix reading (made-up packages)", () => {
       expect([fresh.map(keyOf), stale.map(keyOf)]).toEqual([["src/lib/zz-core.ts::acme_ (prefix)"], []]);
     });
     it("fewer tokens than recorded is stale until the count is lowered", () => {
-      const { fresh, stale } = compareWithRecorded(findToolNameCrossings([{ file: "src/lib/zz-core.ts", text: 'n.startsWith("acme_");' }], owners, served), [{ ...entry, count: 2 }]);
+      const { fresh, stale } = compareWithRecorded(findToolNameCrossings([{ file: "src/lib/zz-core.ts", text: 'n.startsWith("acme_");' }], new Map(), sets), [{ ...entry, count: 2 }]);
       expect([fresh.map(keyOf), stale.map(keyOf)]).toEqual([[], ["src/lib/zz-core.ts::acme_ (prefix)"]]);
     });
     it("a prefix entry needs a count, and the count may not grow against the base", () => {
@@ -734,6 +788,30 @@ async function pinnedExtensionsMissingOnDisk(): Promise<string[]> {
 const REQUIRE_EXTENSIONS = process.env.CINATRA_REQUIRE_EXTENSIONS === "1";
 const HAS_EXTENSIONS = hasInstalledExtensions(REPO_ROOT);
 
+/** The pinned extensions not on disk, read once (the presence-degraded build keeps only the required ones). */
+const MISSING_PINNED: string[] = HAS_EXTENSIONS
+  ? await (async () => {
+      const mod = (await import(pathToFileURL(path.join(REPO_ROOT, "packages/cli/src/cinatra-dev-extensions.mjs")).href)) as {
+        loadDevExtensionPins: (repoRoot: string) => Map<string, unknown>;
+      };
+      const { missingPinnedExtensions } = await staleLib();
+      return missingPinnedExtensions([...mod.loadDevExtensionPins(REPO_ROOT).keys()], (scope, name) =>
+        existsSync(path.join(REPO_ROOT, "extensions", scope, name, "package.json")),
+      );
+    })()
+  : [];
+
+/** The host options a connector module factory receives, in the shape the host passes them
+ *  (`ConnectorModuleHostOptions` of src/lib/connector-mcp-registration.server.ts: a `resolveActor`),
+ *  for every module this file builds itself. */
+function connectorModuleHostOptions() {
+  return { resolveActor: async () => ({ userId: undefined as string | undefined, orgId: undefined as string | undefined }) };
+}
+
+/** The host's registration is read once per run: the boot loader activates each extension once. */
+let registeredToolsRead: ReturnType<typeof readRegisteredTools> | undefined;
+const registeredTools = () => (registeredToolsRead ??= readRegisteredTools());
+
 /** A server that records each registered tool name and accepts every other call. */
 function recordingServer(onTool: (name: string) => void): never {
   return new Proxy(
@@ -774,7 +852,7 @@ async function readRegisteredTools() {
   const { GENERATED_CONNECTOR_MCP_MODULES, GENERATED_CONNECTOR_PRIMITIVE_HANDLERS } = await import("@/lib/generated/extensions.server");
   const moduleCounts = new Map<string, number>();
   for (const [slug, entry] of Object.entries(GENERATED_CONNECTOR_MCP_MODULES)) {
-    const mod = (await loadFactory(slug, entry))({}) as { registerCapabilities: (s: never) => unknown };
+    const mod = (await loadFactory(slug, entry))(connectorModuleHostOptions()) as { registerCapabilities: (s: never) => unknown };
     await mod.registerCapabilities(
       recordingServer((name) => {
         registrations.push({ name, owner: slug });
@@ -791,30 +869,77 @@ async function readRegisteredTools() {
   const passCounts = new Map<string, number>();
   await registerAllCapabilities(recordingServer((name) => passCounts.set(name, (passCounts.get(name) ?? 0) + 1)));
   const replayed = new Set([...passCounts.keys()].filter((name) => getEffectiveExtensionMcpTool(name)));
-  return { registrations, coreNames: coreRegisteredNames(passCounts, moduleCounts, replayed), servedNames: await readServedNames(), packs: results.length };
+  return { registrations, coreNames: coreRegisteredNames(passCounts, moduleCounts, replayed), packs: results.length };
 }
 
-/** Every name the host serves: the names `registerTool` accepted into the host's MCP server,
- *  assembled as the product assembles it (`createMcpRuntimeServer`, the one builder of the mount,
- *  the delegated-chat plan and an agent run's served names, with the host's registration pass; its
- *  capability plan's `servable` entries, the reserved built-ins the runtime server adds after the
- *  pass included), and the keys of the primitive-handler map the chat assistant's function tools
- *  and the agent passthrough serve (`collectAllPrimitiveHandlers`). A refused attempt is not served. */
-async function readServedNames(): Promise<Set<string>> {
-  const { registerAllCapabilities } = await import("@/lib/mcp-server");
+/** One plan entry, as far as the prefix reading reads it. */
+type ServedPlanEntry = { registeredName: string; reserved: boolean; identityFailure: string | null; dispatchTarget: { kind: string } | null };
+
+/** The two sets of the prefix reading on the MCP road, for one registration pass `register`, read
+ *  from the host's server assembled as the product assembles it (`createMcpRuntimeServer`, the one
+ *  builder of the mount, the delegated-chat plan and an agent run's served names). Its capability
+ *  plan records each `registerTool` call as one entry, in call order, with its outcome; the reserved
+ *  built-ins the runtime server registers after the pass come last. `served`: every name of a
+ *  servable entry. `extension`: the name of a servable entry that an extension's registration
+ *  produced: an entry the host stamped for an extension's replayed tool (`dispatchTarget.kind`
+ *  `extension-*`, no `identityFailure`), or the entry of a call a connector module made (the module
+ *  runs inside `asConnectorModule`). A name the product skips for an extension (a reserved or
+ *  already registered name) has no extension entry; a refused attempt is not servable; core's own
+ *  registration of a name is never an extension's entry. */
+export async function servedOnMcpRoad(register: (server: never) => unknown): Promise<PrefixSets> {
   const { createMcpRuntimeServer } = await import("@cinatra-ai/mcp-server");
-  let plan: { servable: readonly { registeredName: string }[] } | undefined;
+  const byModule: boolean[] = [];
+  let plan: { entries: readonly ServedPlanEntry[]; servable: readonly ServedPlanEntry[] } | undefined;
   await createMcpRuntimeServer({
     name: "cinatra-mcp-server",
     version: "0.2.0",
-    registerCapabilities: registerAllCapabilities,
+    registerCapabilities: async (server) => {
+      const counted = new Proxy(server, {
+        get(target, prop) {
+          if (prop === "registerTool") {
+            return (...args: unknown[]) => {
+              byModule.push(roads.state.connectorModule > 0);
+              return (target.registerTool as (...a: unknown[]) => unknown)(...args);
+            };
+          }
+          const value = Reflect.get(target, prop, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      await register(counted as never);
+    },
     onCapabilityPlan: (p) => {
       plan = p;
     },
   });
   expect(plan, "the runtime server hands over its capability plan").toBeDefined();
+  const attempts = plan!.entries.filter((e) => !e.reserved);
+  expect(attempts.length, "each registerTool call of the pass is one plan entry").toBe(byModule.length);
+  const servable = new Set(plan!.servable);
+  const extension = new Set<string>();
+  attempts.forEach((e, i) => {
+    if (!servable.has(e)) return;
+    const stamped = e.identityFailure === null && /^extension-/.test(e.dispatchTarget?.kind ?? "");
+    if (stamped || byModule[i]) extension.add(e.registeredName);
+  });
+  return { extension, served: new Set(plan!.servable.map((e) => e.registeredName)) };
+}
+
+/** The two sets of the prefix reading over both roads the host serves tools on: the MCP road with the
+ *  host's registration pass (`registerAllCapabilities`), and the primitive-handler map the chat
+ *  assistant's function tools and the agent passthrough serve (`collectAllPrimitiveHandlers`), where
+ *  a served key is an extension's when the served handler is the one the connector handler map
+ *  produced. */
+async function servedToolNames(): Promise<PrefixSets> {
+  const { registerAllCapabilities } = await import("@/lib/mcp-server");
+  const mcp = await servedOnMcpRoad(registerAllCapabilities as never);
+  roads.state.connectorHandlers.length = 0;
   const { collectAllPrimitiveHandlers } = await import("@/lib/primitive-handlers");
-  return new Set([...plan!.servable.map((e) => e.registeredName), ...Object.keys(await collectAllPrimitiveHandlers())]);
+  const handlers = (await collectAllPrimitiveHandlers()) as Record<string, unknown>;
+  const connector = roads.state.connectorHandlers.at(-1) ?? {};
+  const extension = new Set(mcp.extension);
+  for (const [name, handler] of Object.entries(handlers)) if (connector[name] === handler) extension.add(name);
+  return { extension, served: new Set([...mcp.served, ...Object.keys(handlers)]) };
 }
 
 function coreFiles(): { file: string; text: string }[] {
@@ -831,20 +956,21 @@ describe.skipIf(!HAS_EXTENSIONS && !REQUIRE_EXTENSIONS)("tool-name border: the r
   it("core names no extension tool outside the recorded list, and the list holds no gone entry", async () => {
     expect(HAS_EXTENSIONS, "CINATRA_REQUIRE_EXTENSIONS=1 but extensions/<scope>/<name>/package.json is absent: the sync did not run").toBe(true);
     requireReader();
-    const { registrations, coreNames, servedNames } = await readRegisteredTools();
+    const { registrations, coreNames } = await registeredTools();
     const owners = extensionToolOwners(registrations, coreNames);
     expect(owners.size, "the extensions register tools (the universe is not empty)").toBeGreaterThan(0);
 
     const files = coreFiles();
-    const crossings = findToolNameCrossings(files, owners, servedNames);
+    const crossings = findToolNameCrossings(files, owners);
     const recordedDoc = parseRecordedDoc(readFileSync(path.join(REPO_ROOT, RECORDED_FILE), "utf8"));
     expect(recordedDoc.readings, `${RECORDED_FILE} names every reading of the check in \`readings\``).toEqual([...READINGS]);
-    const recorded = recordedDoc.entries;
+    // The prefix reading is judged by its own case below, with every pinned extension on disk.
+    const recorded = recordedDoc.entries.filter((r) => readingOf(r) !== "prefix");
     const { fresh, stale: undecided } = compareWithRecorded(crossings, recorded);
     const missingPinned = await pinnedExtensionsMissingOnDisk();
     const { decidableStale } = await staleLib();
     // Each entry is decided with the reader of its own reading.
-    const stale = READINGS.flatMap((reading) =>
+    const stale = READINGS.filter((reading) => reading !== "prefix").flatMap((reading) =>
       decidableStale(
         undecided.filter((r) => readingOf(r) === reading),
         files,
@@ -857,6 +983,70 @@ describe.skipIf(!HAS_EXTENSIONS && !REQUIRE_EXTENSIONS)("tool-name border: the r
       "core calls an extension's tool by its name; behaviour follows what the extension registers, never its tool names",
     ).toEqual([]);
     expect(stale.map((r) => `${keyOf(r)} (${r.issue})`), `the crossing is gone: remove the entry from ${RECORDED_FILE}`).toEqual([]);
+  }, 300_000);
+
+  it.skipIf(MISSING_PINNED.length > 0)(
+    "the prefix reading matches the recorded list token for token (judged only with every pinned extension on disk: a missing extension's names would change the sets)",
+    async () => {
+      await registeredTools();
+      const sets = await servedToolNames();
+      expect(sets.extension.size, "the extensions serve tools (the set is not empty)").toBeGreaterThan(0);
+      const crossings = findToolNameCrossings(coreFiles(), new Map(), sets).filter((c) => c.reading === "prefix");
+      const recorded = parseRecordedDoc(readFileSync(path.join(REPO_ROOT, RECORDED_FILE), "utf8")).entries.filter((r) => readingOf(r) === "prefix");
+      const { fresh, stale } = compareWithRecorded(crossings, recorded);
+      expect(
+        fresh.map((c) => `${c.file}:${c.lines.join(",")} "${c.name}" (${c.lines.length} tokens)`),
+        `core names a prefix of extension tool names, or more tokens of one than ${RECORDED_FILE} records`,
+      ).toEqual([]);
+      expect(
+        stale.map((r) => `${keyOf(r)} (recorded ${r.count}, ${r.issue})`),
+        `the prefix is gone or has fewer tokens: lower or remove the entry in ${RECORDED_FILE}`,
+      ).toEqual([]);
+    },
+    300_000,
+  );
+
+  it("an extension that claims core's reserved name serves nothing under it: system_screen_ is no finding", async () => {
+    await registeredTools();
+    const { registerExtensionMcpTool, removeExtensionMcpToolsForPackage } = await import("@/lib/extension-mcp-registry");
+    const { registerAllCapabilities } = await import("@/lib/mcp-server");
+    const pkg = "@zz-vendor/screen-connector";
+    for (const name of ["system_screen_lookup", "system_screen_export"]) {
+      registerExtensionMcpTool(pkg, { name, inputSchema: z.object({}), handler: async () => ({}) });
+    }
+    try {
+      const sets = await servedOnMcpRoad(registerAllCapabilities as never);
+      expect([sets.extension.has("system_screen_lookup"), sets.extension.has("system_screen_export"), sets.served.has("system_screen_lookup")]).toEqual([false, true, true]);
+      const files = [{ file: "src/lib/zz-core.ts", text: 'n.startsWith("system_screen_");' }];
+      expect(findToolNameCrossings(files, new Map(), sets).map(keyOf)).toEqual([]);
+    } finally {
+      removeExtensionMcpToolsForPackage(pkg);
+    }
+  }, 300_000);
+
+  it("a connector module is built with the host's options: a tool it registers only with resolveActor is an extension's", async () => {
+    await registeredTools();
+    const generated = (await import("@/lib/generated/extensions.server")).GENERATED_CONNECTOR_MCP_MODULES as Record<string, unknown>;
+    const { registerAllCapabilities } = await import("@/lib/mcp-server");
+    generated["zz-acme-connector"] = {
+      resolution: "guardedOptional",
+      factory: "createZzAcmeModule",
+      load: async () => ({
+        createZzAcmeModule: (options?: { resolveActor?: unknown }) => ({
+          registerCapabilities: (server: { registerTool: (n: string, c: unknown, h: () => unknown) => unknown }) => {
+            if (typeof options?.resolveActor === "function") server.registerTool("zz_acme_send", { inputSchema: z.object({}) }, async () => ({ content: [] }));
+          },
+        }),
+      }),
+    };
+    try {
+      const sets = await servedOnMcpRoad(registerAllCapabilities as never);
+      expect(sets.extension.has("zz_acme_send")).toBe(true);
+      const files = [{ file: "src/lib/zz-core.ts", text: 'n.startsWith("zz_acme_");' }];
+      expect(findToolNameCrossings(files, new Map(), sets).map(keyOf)).toEqual(["src/lib/zz-core.ts::zz_acme_ (prefix)"]);
+    } finally {
+      delete generated["zz-acme-connector"];
+    }
   }, 300_000);
 
   it("the recorded list does not grow against the base branch", () => {
