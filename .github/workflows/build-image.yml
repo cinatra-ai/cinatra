@@ -5476,7 +5476,8 @@ jobs:
   # cinatra#5058: core's ROOT integration tiers with only the required
   # extensions present: the root package scripts named in
   # scripts/ci/required-only-root-integration-suite.list.json, each a plain
-  # `vitest run` of one vitest/integration config, one after the other. The
+  # `vitest run` of one vitest/integration config, one after the other; then
+  # the integration suites of packages/a2a and packages/dashboards. The
   # database and Redis are this job's own service containers on RANDOM host
   # ports (cinatra#3267); no step starts a server or a step-run container, and
   # the prune writes its record to this job's own $RUNNER_TEMP, so no fixed
@@ -5598,6 +5599,24 @@ jobs:
 
       - name: Root integration tiers with only the required extensions (listed files must still fail)
         run: node scripts/ci/required-only-root-suite.mjs --run --suite root-integration
+
+      # The integration suites of packages/a2a and packages/dashboards, after the
+      # tiers, against the same database and Redis, each with its own list.
+      - name: Required-only a2a integration test list (shrink-only, every file on disk)
+        run: node scripts/ci/required-only-root-suite.mjs --check --suite a2a-integration
+
+      - name: A2A integration suite with only the required extensions (listed files must still fail)
+        run: node scripts/ci/required-only-root-suite.mjs --run --suite a2a-integration
+
+      - name: Required-only dashboards integration test list (shrink-only, every file on disk)
+        run: node scripts/ci/required-only-root-suite.mjs --check --suite dashboards-integration
+
+      # Without DASH_DB_IT and TWIN_DB_IT every file of this suite skips itself.
+      - name: Dashboards integration suite with only the required extensions (listed files must still fail)
+        env:
+          DASH_DB_IT: "1"
+          TWIN_DB_IT: "1"
+        run: node scripts/ci/required-only-root-suite.mjs --run --suite dashboards-integration
 
   # Publish a GitHub Release for a semver v* tag with auto-generated notes
   # (merged PRs / commits since the previous tag). A SEPARATE job (least

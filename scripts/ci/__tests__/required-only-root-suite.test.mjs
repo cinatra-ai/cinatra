@@ -414,6 +414,55 @@ describe("the root integration tiers (cinatra#5058)", () => {
   });
 });
 
+describe("the packages/a2a and packages/dashboards integration suites (cinatra#5058)", () => {
+  const SUITE_DIRS = { "a2a-integration": "packages/a2a", "dashboards-integration": "packages/dashboards" };
+  const COMMAND = ["vitest", "run", "--config", "vitest.integration.config.ts", "--no-coverage", "--no-file-parallelism"];
+  // Every test first asserts the suites exist, so on a script without them the test fails by assertion.
+  const ready = async () => {
+    await load();
+    expect(Object.keys(SUITES)).toEqual(expect.arrayContaining(Object.keys(SUITE_DIRS)));
+  };
+
+  it.each(Object.entries(SUITE_DIRS))("%s reads its own list and runs the package's integration config, one file at a time, in %s", async (name, dir) => {
+    await ready();
+    const s = suiteOf(name);
+    expect(s).toMatchObject({ list: `scripts/ci/required-only-${name}-suite.list.json`, dir });
+    expect(s.group).toBeUndefined();
+    expect(suiteArgv(REPO_ROOT, s)).toEqual(COMMAND);
+    expect(suitePath(s, `${dir}/src/__tests__/a.integration.test.ts`)).toBe("src/__tests__/a.integration.test.ts");
+    expect(suitePath(s, "src/lib/__tests__/a.integration.test.ts")).toBeNull();
+  });
+
+  it("a base whose script does not name the list is its introducing change; growth against a base that has it fails", async () => {
+    await ready();
+    const LIST = SUITES["dashboards-integration"].list;
+    const T = "packages/dashboards/src/__tests__/a.integration.test.ts";
+    const root = repo([]);
+    write(root, T, "export {};\n");
+    write(root, SCRIPT_REL, "// the script before the dashboards integration suite\n");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base 7");
+    write(root, LIST, listDoc([]));
+    const intro = runCheck({ root, env: ENV, suite: "dashboards-integration" });
+    expect(intro.ok, intro.lines.join("\n")).toBe(true);
+    expect(intro.lines.join("\n")).toMatch(/introducing change/);
+    write(root, SCRIPT_REL, `// reads ${LIST}\n`);
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base 8");
+    write(root, LIST, listDoc([T]));
+    const grew = runCheck({ root, env: ENV, suite: "dashboards-integration" });
+    expect(grew.ok).toBe(false);
+    expect(grew.lines.join("\n")).toMatch(/GREW[\s\S]*\+ packages\/dashboards\/src\/__tests__\/a\.integration\.test\.ts/);
+  });
+
+  it.each(Object.entries(SUITE_DIRS))("the committed %s list is readable and every listed file is an integration test of %s", async (name, dir) => {
+    await ready();
+    const r = runCheck({ root: REPO_ROOT, env: {}, suite: name });
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+    for (const f of Object.keys(r.files)) expect(f.startsWith(`${dir}/`) && f.endsWith(".integration.test.ts"), f).toBe(true);
+  });
+});
+
 describe("the two passes", () => {
   const report = (root, rows) => ({ testResults: rows.map(([f, status]) => ({ name: join(root, f), status })) });
 
@@ -628,8 +677,22 @@ describe("the workflow jobs", () => {
           "node scripts/apply-public-schema.mjs",
           "node scripts/ci/required-only-root-suite.mjs --check --suite root-integration",
           "node scripts/ci/required-only-root-suite.mjs --run --suite root-integration",
+          "node scripts/ci/required-only-root-suite.mjs --check --suite a2a-integration",
+          "node scripts/ci/required-only-root-suite.mjs --run --suite a2a-integration",
+          "node scripts/ci/required-only-root-suite.mjs --check --suite dashboards-integration",
+          "node scripts/ci/required-only-root-suite.mjs --run --suite dashboards-integration",
         ]);
         expect(block).not.toContain("/tmp/");
+      });
+
+      it("runs the dashboards integration suite with its database gates on, so its files run and do not skip", () => {
+        const block = job(RI);
+        const step = block.split(/^      - /m).find((s) => s.includes("--run --suite dashboards-integration"));
+        expect(step).toMatch(/^          DASH_DB_IT: "1"$/m);
+        expect(step).toMatch(/^          TWIN_DB_IT: "1"$/m);
+        // Only that step: the root tiers and the a2a suite run without them.
+        expect(block.match(/DASH_DB_IT: "1"/g)).toHaveLength(1);
+        expect(block.match(/TWIN_DB_IT: "1"/g)).toHaveLength(1);
       });
 
       it("has the service containers of the agents integration job, exports the database and Redis URLs, and runs one test file at a time", () => {

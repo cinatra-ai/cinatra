@@ -26,6 +26,12 @@
 //             --config vitest/integration/<n>.config.ts`), one after the other,
 //             against the database and Redis of its own job ("Presence-degraded
 //             root integration suites").
+//   a2a-integration, dashboards-integration
+//             `vitest run --config vitest.integration.config.ts` in packages/a2a
+//             and in packages/dashboards (no coverage, no file parallelism), in
+//             the job of the root integration tiers, after them, against its
+//             database and Redis. No full-tree job runs these two suites today;
+//             the command is the one each config's header names.
 //
 // THE ROOT INTEGRATION LIST (required-only-root-integration-suite.list.json)
 // is a group list like the packages list below, keyed by root package script
@@ -126,6 +132,22 @@ export const SUITES = {
         "trigger-schedule",
       ].flatMap((name) => ["--exclude", `**/${name}.integration.test.ts`]),
     ],
+  },
+  // The integration configs of packages/a2a and packages/dashboards, one file at
+  // a time (the dashboards files share the job's SUPABASE_SCHEMA). packages/
+  // dashboards has no integration script, so its plain `test` script takes the
+  // config as an argument.
+  "a2a-integration": {
+    list: "scripts/ci/required-only-a2a-integration-suite.list.json",
+    dir: "packages/a2a",
+    script: "test:integration",
+    args: ["--no-coverage", "--no-file-parallelism"],
+  },
+  "dashboards-integration": {
+    list: "scripts/ci/required-only-dashboards-integration-suite.list.json",
+    dir: "packages/dashboards",
+    script: "test",
+    args: ["--config", "vitest.integration.config.ts", "--no-coverage", "--no-file-parallelism"],
   },
 };
 export const LIST_REL = SUITES.root.list;
