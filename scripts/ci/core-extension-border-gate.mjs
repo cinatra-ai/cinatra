@@ -174,6 +174,7 @@ import { spawnSync } from "node:child_process";
 import ts from "typescript";
 import { compareFloorWithBase, readFileAtBase, reportFloorGuard } from "../audit/lib/floor-base-guard.mjs";
 import { readArtifactClaimIds } from "../audit/extension-produces-deps-gate.mjs";
+import { Modules } from "../audit/connector-artifact-road-gate.mjs";
 import { CLAIMED_OBJECT_TYPE_ID_RE } from "../extensions/artifact-objecttypes-claims.mjs";
 import { jsonLeafOccurrences, jsonPointer, KIND_SUFFIX_RE, leafParts, packLeafNames, PATH_PART_SEPARATORS } from "./lib/pack-leaf-reading.mjs";
 
@@ -898,10 +899,12 @@ export function loadSingleFamilyStepKinds(repoRoot) {
  *  with the table afterwards is left to tsc through the table's shape. */
 const KIND_TABLE_NAME_RE = /^[A-Za-z0-9_$]*(?:KIND_TABLE|KindTable)$/;
 
+// A `.js`, `.mjs` or `.cjs` file is parsed as JSX (cinatra#5361): Next.js reads JSX in JavaScript
+// files. The compiler already parses a `ScriptKind.JS` file in its JSX variant; naming the kind
+// states that here and keeps it if the compiler's default changes.
 function scriptKindOf(file) {
   if (/\.tsx$/.test(file)) return ts.ScriptKind.TSX;
-  if (/\.jsx$/.test(file)) return ts.ScriptKind.JSX;
-  if (/\.[mc]?js$/.test(file)) return ts.ScriptKind.JS;
+  if (/\.[mc]?jsx?$/.test(file)) return ts.ScriptKind.JSX;
   return ts.ScriptKind.TS;
 }
 
@@ -2634,7 +2637,6 @@ export const PAGE_IMPORT_RULE = "core-page-imports-vendor-named-module";
  *  layout, an API route or one of its special states. */
 export const ROUTE_ENTRY_FILE_RE =
   /^(?:page|layout|route|loading|error|template|default|not-found|global-error|global-not-found|forbidden|unauthorized)\.[cm]?[jt]sx?$/;
-const MODULE_FILE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
 
 /** The module specifiers a file names, as { specifier, line }: static `import … from` (type-only
  *  and side-effect imports included), `export … from` (type-only included), `import x = require()`,
@@ -2667,15 +2669,6 @@ export function moduleSpecifiersOf({ file, text }) {
   return out;
 }
 
-/** The core file a repo-relative module path names: the path itself when it is a file, else the
- *  path with the first file extension that exists, else its index file; null when none exists. */
-function moduleFileOf(repoRoot, path) {
-  const isFile = (p) => existsSync(join(repoRoot, p)) && lstatSync(join(repoRoot, p)).isFile();
-  if (isFile(path)) return path;
-  for (const e of MODULE_FILE_EXTENSIONS) if (isFile(path + e)) return path + e;
-  for (const e of MODULE_FILE_EXTENSIONS) if (isFile(`${path}/index${e}`)) return `${path}/index${e}`;
-  return null;
-}
 
 /** The repo-relative file a workspace package specifier names through the package's own `exports`
  *  map (cinatra#5361, stage 2), or null. Read is exactly one form, the one core's route entry files
@@ -2709,6 +2702,10 @@ export function workspaceExportPath(repoRoot, specifier, workspaceDirs = new Map
  *  imported module imports in turn is not read. */
 export function pageVendorImportFindings({ repoRoot, names, vendorFindings, aliases = [], workspaceDirs = new Map() }) {
   const reported = new Map(vendorFindings.map((f) => [f.file, f.detail]));
+  // The path completion of the application's own module reading (connector-artifact-road-gate.mjs,
+  // `Modules.tryFile`): the path as written, each code extension appended, a JS extension replaced by
+  // its TS counterpart (`.js` -> `.ts`, then `.tsx`), the folder's `index.<ext>`.
+  const modules = new Modules(repoRoot);
   const out = [];
   for (const n of names) {
     if (n.kind !== "file" || !n.file.startsWith("src/app/") || !ROUTE_ENTRY_FILE_RE.test(posix.basename(n.file))) continue;
@@ -2718,7 +2715,7 @@ export function pageVendorImportFindings({ repoRoot, names, vendorFindings, alia
       // tsconfig paths first, as the compiler resolves them; a workspace package's exports map after.
       const path = specifierPath(specifier, n.file, aliases) ?? workspaceExportPath(repoRoot, specifier, workspaceDirs);
       if (path === null) continue;
-      const imported = moduleFileOf(repoRoot, path) ?? path;
+      const imported = modules.tryFile(path) ?? path;
       let named = reported.has(imported) ? imported : null;
       for (let d = posix.dirname(imported); !named && d !== "." && d !== "/" && d !== ""; d = posix.dirname(d)) {
         if (reported.has(d) && own !== d && !own.startsWith(`${d}/`)) named = d;
@@ -3228,7 +3225,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   try {
     main();
   } catch (e) {
-    console.error(e);
+    // A fail-closed refusal of the gate (its message starts with the gate's tag) is printed as its
+    // message, naming the file; anything else keeps its stack.
+    console.error(e instanceof Error && e.message.startsWith("[core-extension-border]") ? e.message : e);
     process.exit(1);
   }
 }

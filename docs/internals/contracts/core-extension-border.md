@@ -594,13 +594,23 @@ What the check reads:
 - The import forms, read with the TypeScript parser: `import … from "…"` and a side-effect
   `import "…"`, `export … from "…"`, `import x = require("…")`, and a dynamic `import("…")`, a
   `require("…")` call or an `import("…")` type whose first argument is a string or a template without
-  a substitution. Type-only imports are read too: a type import still names the module. A file the
-  parser cannot read fails the check.
+  a substitution. Type-only imports are read too: a type import still names the module. A `.js`,
+  `.mjs` or `.cjs` file is parsed as JSX, as Next.js reads it. A file the parser cannot read fails
+  the check with a message that names the file.
 - The resolution: a relative specifier is joined to the page's folder; a specifier that a path alias
   of the root `tsconfig.json` matches (`@/*` -> `./src/*` and the others) goes through the alias's
   first target, as the check's other import reading (`single-package-declaration-reader`) resolves
-  it. The path is completed to a file: the path itself, else the path with a code file extension,
-  else its `index` file.
+  it. The path is completed to a file by the application's own module reading
+  (`Modules.tryFile` in `scripts/audit/connector-artifact-road-gate.mjs`, reused, not copied), in
+  this order, the first file that exists:
+  1. the path as written, when it ends in a code extension (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`,
+     `.jsx`, `.mjs`, `.cjs`);
+  2. the path with each of those extensions appended, in that order;
+  3. a JS extension replaced by its TypeScript counterpart: `.js` -> `.ts`, `.mjs` -> `.mts`,
+     `.cjs` -> `.cts`, `.jsx` -> `.tsx`; then `.js` -> `.tsx`;
+  4. the path as a folder with `index.<ext>`, each code extension in the order above.
+  A path none of these completes is compared as written. None of the specifiers of core's route
+  entry files ends in a JS extension today.
 - A workspace package subpath (stage 2), when no path alias matches it: `@scope/name/<subpath>` of a
   package under `packages/` goes through that package's own `package.json` `exports` map, read
   with `JSON.parse`, in exactly one form: the key `./<subpath>` exactly, with a plain string target
@@ -630,11 +640,16 @@ Stated limits:
   entry files today (0 of them is left unresolved); the only conditional entry in a workspace
   package (`@cinatra-ai/sdk-extensions/test-host-context`) is not imported by them.
 - A bare specifier of a package outside `packages/` (an npm dependency) is not read.
+- A route entry file with a nonstandard extension (`.mtsx`, `.ctsx`, `.mjsx`, `.cjsx`) is not a
+  subject file.
 - A page that imports a module whose name carries no vendor name is never a finding.
 
 Next stage:
 
-- non-page components and server actions under `src/app` (client components next to a page);
+- the files under `src/app` that are not route entry files (client components, server actions and
+  helpers next to a page) and import a vendor-named module, for example
+  `src/app/configuration/llm/apis-page.tsx`, `src/app/setup/model/actions.ts` and
+  `src/app/campaigns/actions.ts`;
 - re-export and import chains past the first hop.
 
 ### Retired word rules (cinatra#5060)

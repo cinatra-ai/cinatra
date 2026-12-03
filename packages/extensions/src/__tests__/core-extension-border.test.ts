@@ -4164,7 +4164,7 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
         return r.violations.filter((f) => f.rule === PAGE_RULE).map((f) => `${f.file} ${f.detail}`).sort();
       });
 
-    it("finds a route entry file that imports a made-up vendor-named core module, in each import form, and no other file", () => {
+    it("finds route entry files that import a made-up vendor-named core module or a file in a vendor-named folder, and no other file", () => {
       const got = pageFindings({
         "src/lib/zorblax/client.ts": "export type T = number;\n",
         "src/app/dash/layout.tsx": 'export { a } from "../../lib/zorblax-sync";\n',
@@ -4178,6 +4178,47 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
         "src/app/dash/loading.tsx imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)",
         VENDOR_PAGE_FINDING,
       ]);
+    });
+
+    // One test per import form the rule reads, each in a page of its own.
+    const FORM_FINDING = "src/app/form/page.tsx imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)";
+    it.each([
+      ["a static import", 'import { a } from "@/lib/zorblax-sync";\nexport default function P() { return a; }\n'],
+      ["a side-effect import", 'import "@/lib/zorblax-sync";\nexport default function P() { return null; }\n'],
+      ["an export … from", 'export { a } from "@/lib/zorblax-sync";\nexport default function P() { return null; }\n'],
+      ["an import … = require()", 'import z = require("@/lib/zorblax-sync");\nexport default function P() { return z.a; }\n'],
+      ["a require() call", 'const z = require("@/lib/zorblax-sync");\nexport default function P() { return z.a; }\n'],
+      ["a dynamic import()", 'export default async function P() { return (await import("@/lib/zorblax-sync")).a; }\n'],
+      ["an import() type", 'export type M = typeof import("@/lib/zorblax-sync");\nexport default function P() { return null; }\n'],
+      ["a type-only import", 'import type { a } from "@/lib/zorblax-sync";\nexport default function P(): typeof a | null { return null; }\n'],
+    ])("reads %s", (_form, text) => {
+      expect(pageFindings({ "src/app/form/page.tsx": text })).toEqual([VENDOR_PAGE_FINDING, FORM_FINDING]);
+    });
+
+    it("resolves a `.js` specifier to the TypeScript source it names (`.ts`, then `.tsx`), as the application's module reading does", () => {
+      const got = pageFindings({
+        "src/lib/zorblax-view.tsx": "export const V = () => null;\n",
+        "src/app/js/page.tsx": 'import { a } from "@/lib/zorblax-sync.js";\nimport { V } from "../../lib/zorblax-view.js";\nexport default function P() { return a ? V() : null; }\n',
+      });
+      expect(got).toEqual([
+        VENDOR_PAGE_FINDING,
+        "src/app/js/page.tsx imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)",
+        "src/app/js/page.tsx imports src/lib/zorblax-view.tsx (file zorblax-view carries zorblax)",
+      ]);
+    });
+
+    it("reads a `page.js` that holds JSX without failing, and finds nothing where it imports nothing vendor-named", () => {
+      const read = () => {
+        try {
+          return pageFindings({
+            "src/lib/plain-utils.ts": "export const b = 1;\n",
+            "src/app/jsx/page.js": 'import { b } from "@/lib/plain-utils";\nexport default function P() { return <div className="x">{b}</div>; }\n',
+          });
+        } catch (err) {
+          return [`threw: ${(err as Error).message}`];
+        }
+      };
+      expect(read()).toEqual([VENDOR_PAGE_FINDING]);
     });
 
     it("a page that imports a core module whose name carries no vendor name is no finding", () => {
