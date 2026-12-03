@@ -7,9 +7,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 // The module is loaded inside each test.
-let LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteOf, suitePath, testArgv;
+let LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
 const load = async () => {
-  ({ LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteOf, suitePath, testArgv } =
+  ({ LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv } =
     await import("../required-only-root-suite.mjs"));
 };
 
@@ -258,7 +258,6 @@ describe("the workspace packages suite (cinatra#5310)", () => {
   });
 
   it("runs a package whose script is a bare `vitest` as `vitest run`, and refuses other forms", async () => {
-    // red-first-expect: is not a plain `vitest run ...` command ("vitest")
     await ready();
     const root = pkgRepo({ [P]: [] });
     const argvOf = (script) => {
@@ -285,6 +284,59 @@ describe("the workspace packages suite (cinatra#5310)", () => {
     expect(r.ok, r.lines.join("\n")).toBe(true);
     expect(Object.keys(r.packages).length).toBeGreaterThan(0);
     for (const dir of Object.keys(r.packages)) expect(testArgv(REPO_ROOT, packageSuite(suiteOf("packages"), dir)), dir).toEqual(["vitest", "run"]);
+  });
+});
+
+describe("the packages/agents integration suite (cinatra#5058)", () => {
+  const INT_LIST = "scripts/ci/required-only-agents-integration-suite.list.json";
+  const T = "packages/agents/src/__tests__/a.integration.test.ts";
+  // Every test first asserts the suite exists, so on a script without it the test fails by assertion.
+  const ready = async () => {
+    await load();
+    expect(Object.keys(SUITES)).toContain("agents-integration");
+  };
+
+  it("reads its own list, in packages/agents, with the `test:integration` script and its arguments", async () => {
+    await ready();
+    const s = suiteOf("agents-integration");
+    expect(s).toMatchObject({ list: INT_LIST, dir: "packages/agents", script: "test:integration" });
+    expect(testArgv(REPO_ROOT, s)).toEqual(["vitest", "run", "--config", "vitest.integration.config.ts"]);
+    expect(suiteArgv(REPO_ROOT, s)).toEqual([...testArgv(REPO_ROOT, s), ...s.args]);
+    expect(s.args.slice(0, 2)).toEqual(["--no-coverage", "--no-file-parallelism"]);
+    expect(suitePath(s, T)).toBe("src/__tests__/a.integration.test.ts");
+  });
+
+  it("a suite without `args` runs its script alone", async () => {
+    await ready();
+    expect(suiteArgv(REPO_ROOT, suiteOf("agents"))).toEqual(["vitest", "run"]);
+  });
+
+  it("a base whose script does not name the integration list is its introducing change; growth against a base that has it fails", async () => {
+    await ready();
+    const root = repo([]);
+    write(root, T, "export {};\n");
+    write(root, SCRIPT_REL, "// the script before the integration suite\n");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base 4");
+    write(root, INT_LIST, listDoc([T]));
+    const intro = runCheck({ root, env: ENV, suite: "agents-integration" });
+    expect(intro.ok, intro.lines.join("\n")).toBe(true);
+    expect(intro.lines.join("\n")).toMatch(/introducing change/);
+    write(root, SCRIPT_REL, `// reads ${INT_LIST}\n`);
+    write(root, INT_LIST, listDoc([]));
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base 5");
+    write(root, INT_LIST, listDoc([T]));
+    const grew = runCheck({ root, env: ENV, suite: "agents-integration" });
+    expect(grew.ok).toBe(false);
+    expect(grew.lines.join("\n")).toMatch(/GREW[\s\S]*\+ packages\/agents\/src\/__tests__\/a\.integration\.test\.ts/);
+  });
+
+  it("the committed integration list is readable and every listed file is an integration test of packages/agents", async () => {
+    await ready();
+    const r = runCheck({ root: REPO_ROOT, env: {}, suite: "agents-integration" });
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+    for (const f of Object.keys(r.files)) expect(f.startsWith("packages/agents/") && f.endsWith(".integration.test.ts"), f).toBe(true);
   });
 });
 
@@ -432,5 +484,55 @@ describe("the workflow jobs", () => {
 
   it("the build job no longer runs the suites itself", () => {
     expect(runs(build).filter((r) => r.includes("required-only-root-suite.mjs"))).toEqual([]);
+  });
+
+  // The packages/agents integration suite (cinatra#5058): its own job, with the
+  // services of "Agents integration — gated set" and the same pruned tree.
+  describe("the agents integration job", () => {
+    const INT = "presence-degraded-agents-integration-suite";
+    const gated = () => job("agents-integration-db");
+    // The `services:` mapping: its line and every deeper line after it.
+    const services = (block) => {
+      const lines = block.split("\n");
+      const at = lines.indexOf("    services:");
+      const end = lines.findIndex((l, i) => i > at && /^ {4}\S/.test(l));
+      return at < 0 ? "" : lines.slice(at, end < 0 ? undefined : end).join("\n");
+    };
+
+    it("prunes like the build job (its record in its own $RUNNER_TEMP), provisions the store, then checks the list and runs both passes", async () => {
+      await load();
+      expect(Object.keys(SUITES)).toContain("agents-integration");
+      const block = job(INT);
+      for (const key of ["needs", "if"]) expect(header(block, key), key).toBe(header(build, key));
+      expect(header(block, "runs-on")).toBe(header(gated(), "runs-on"));
+      expect(block).toMatch(/^          fetch-depth: 0$/m);
+      const ownPrune = ['node scripts/ci/prune-extensions-to-required.mjs --out "$RUNNER_TEMP/pruned-extensions.txt"', ...prune.slice(1)];
+      expect(runs(block)).toEqual([
+        "|", // the port export (its own test below)
+        ...ownPrune,
+        "node scripts/apply-public-schema.mjs",
+        "node --import tsx scripts/ci/apply-store-schema.mjs",
+        "node scripts/ci/required-only-root-suite.mjs --check --suite agents-integration",
+        "node scripts/ci/required-only-root-suite.mjs --run --suite agents-integration",
+      ]);
+      for (const line of [...prune.slice(1), "node scripts/apply-public-schema.mjs", "node --import tsx scripts/ci/apply-store-schema.mjs"]) {
+        expect([...runs(build), ...runs(gated())], line).toContain(line);
+      }
+      expect(block).not.toContain("/tmp/");
+    });
+
+    it("has the service containers of the gated integration job and exports their mapped ports the same way", () => {
+      const block = job(INT);
+      expect(services(block)).toMatch(/^    services:\n      postgres:\n/);
+      expect(services(block)).toBe(services(gated()));
+      const exportsOf = (b) => b.split("\n").filter((l) => l.trim().startsWith('echo "') && l.includes("job.services.")).map((l) => l.trim());
+      expect(exportsOf(block)).toEqual(exportsOf(gated()));
+      expect(exportsOf(block)).toHaveLength(3);
+    });
+
+    it("merge-readiness lists it under the name the workflow produces", () => {
+      const contexts = JSON.parse(readFileSync(new URL("../../../.github/merge-readiness.json", import.meta.url), "utf8")).expected.map((e) => e.context);
+      expect(contexts).toContain(nameOf(INT));
+    });
   });
 });
