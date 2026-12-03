@@ -33,7 +33,7 @@ EXPLICITLY bounded that way wherever an identity reading would over-claim.
 | `extension-import-ban.mjs` | extensions importing host `@/` modules, other extensions, or non-SDK first-party packages | `extension -> module` edges in 3 dimensions | `extension-import-ban.baseline.json` — **PINNED EMPTY** |
 | `required-extensions-cover-host-imports.mjs` | the prod bootable DECLARATION vs the live code surface | packages | live-derived (no baseline) + the **declaration equality guard** |
 | `identity-coupling-gate.mjs` | IDENTITY surface — auth-route-guard public-route exemptions naming a concrete extension; host `src/` re-declaring an SDK-owned capability id literal | dangerous-class findings | **stateless** (no baseline; every finding is a hard fail) |
-| `application-border-gate.mjs` | application code (`src/` + `packages/*/src`) written for one artifact type, agent or connector — a claimed object type id spelled in it (class 1), growth of a listed module (class 3) | `file :: type :: id` counts, and a per-module ceiling | `application-border-gate.baseline.json` — **shrink-only floor**, every entry naming its owner (cinatra#3821; see the dedicated section below) |
+| `application-border-gate.mjs` | application code (`src/` + `packages/*/src`) written for one artifact type, agent or connector — a claimed object type id spelled in it (class 1), growth of a listed module (class 3), an SDK setup-page element it gives setup content (class 4, cinatra#3968) | `file :: type :: id` counts, a per-module ceiling, and `file :: setup :: export` counts | `application-border-gate.baseline.json` — **shrink-only floor**, every entry naming its owner (cinatra#3821; see the dedicated section below) |
 | `connector-artifact-road-gate.mjs` | a road from a module that faces connectors (the connector handler, a capability the application publishes) to a module that creates an artifact (class 6) | `capability id :: creating module` roads, plus the declaration of every published capability | `connector-artifact-road-gate.baseline.json` — **shrink-only floor**, every road naming the item that removes it (cinatra#3821; see the dedicated section below) |
 | `extension-rendering-gate.mjs` | an artifact extension that claims a pinnable artifact-writable type and is not drawn — neither by its own display (a `<package>::detail` entry in the generated display map) nor by a required content-type display that serves every form its manifest declares | claiming extensions | `extension-rendering-gate.baseline.json` — **PINNED EMPTY**, BLOCKING mode since cinatra#3092 (cinatra#3871; see the dedicated section below) |
 | `agent-extension-code-gate.mjs` | in a pack the product treats as an agent (kind `agent`, or a pinned tree with `cinatra/oas.json`), files that are not content (class `nonContentFiles`); in any pinned pack, `cinatra.tools` declarations (`toolDeclarations`), flow steps calling the core tool `extension_tool` (`extensionToolSteps`) and ApiNode steps whose data cannot be read (`unreadableSteps`); in an agent, skill or workflow pack, declared dependencies on a UI package (`uiDependencies`) and `cinatra.fieldRenderers` entries that carry a `component` (`rendererComponents`); in a skill, workflow or connector pack that is no agent, any `cinatra.fieldRenderers` entry (`hitlDeclarations`); in any pinned pack, `cinatra.fieldRenderers` entries that carry a `component`, with whether a pinned flow asks the user through them (`stepRendererComponents`, cinatra#5289); in an agent, skill or workflow pack, the `.tsx` and `.jsx` files it tracks (`jsxFiles`), all cinatra#4532; in an agent, the line count of each file of class 1 under `cinatra/` or `src/`, which may not grow (`nonContentFileLines`, cinatra#4885) | the recorded items per `package` (per `package :: cinatra/<file>.json` for the steps) | `agent-extension-code-gate.baseline.json` — **shrink-only items** (cinatra#4885; see the dedicated section below) |
@@ -301,6 +301,63 @@ with the TypeScript compiler API and refuses a new occurrence of:
    `src/lib/artifacts/page-capture-policy.ts` is refused; a fix inside
    an existing declaration adds no name, so a listed module stays maintainable
    while its surface cannot widen.
+4. **Class 4 (`setup`, cinatra#3968)** — application code that draws a
+   connector's setup page. A connector draws its own setup page; the
+   application supplies only Sharing. A JSX element whose tag is bound by a
+   static import (named, aliased or through a namespace) from one of the SDK
+   modules a connector draws that page with (`CONNECTOR_SETUP_PAGE_MODULES`:
+   the setup page shell and the setup columns) is a finding when the
+   application gives it setup content through a prop the SDK renders: the
+   page shell's `children` (attribute or nested children) and `actions`, the
+   columns' `fields` and `aside` (the status column). Header text and state
+   copy are not read. The value of such a prop is a finding exactly when it,
+   directly or through a same-module constant, a parenthesis, a cast (`as`,
+   `satisfies`, `!`, `<T>`), a conditional (`a ? b : c`), a logical (`&&`,
+   `||`, `??`) or comma expression (its right operand), an array literal and
+   its spread elements (`[...nodes]`), a fragment or an element's children,
+   contains a JSX element whose tag is (i) a lower-case HTML tag,
+   (ii) a component imported from application code (`@/`, a relative path, a
+   workspace package) or declared in the module, also through a one-level
+   object-literal registry (a member may be a value, a function or a method),
+   or (iii) a component made by a call given a loader with a literal
+   application import path (inline, or through same-module constants or a
+   function declaration); a component reached through a conditional, logical
+   or comma expression is read in the same way. Names are resolved by the
+   TypeScript compiler (a program of the one file, no library, no type
+   check), so every shadowing form of the language (a static block, a named
+   function or class expression, a catch clause, a loop head, a parameter and
+   its default, a hoisted declaration, a local over an import) binds as
+   JavaScript binds it. A name is followed only when its symbol has exactly
+   one value declaration (type names and overload signatures do not count)
+   and that declaration is an import, a function or class declaration, or a
+   `const` with an initializer; a `let` or `var` binding, a destructured name,
+   a parameter, a catch variable, a global and a value name declared more
+   than once give no finding, because the gate cannot tell their value. The bookkeeping of followed constants only stops a
+   cycle: a binding read as a bare value is still judged as a JSX tag
+   (`fields={MaybeForm && <MaybeForm />}`). Every JavaScript file is read with
+   JSX, as Next's build reads it (`.js`, `.jsx`, `.mjs`, `.cjs`); a `.ts` file
+   holds no JSX. Nothing else is a finding.
+   Key `file :: setup :: export`, with its count; the vocabulary-born
+   admission never applies to it. The floor holds the page shell of the
+   schema-config setup form and the status card the setup route puts into
+   one connector's status column. **Next stage** (not read): any value that is
+   not a JSX element (strings, numbers, calls such as a factory, props and
+   parameters, imported values, string concatenation), method calls on
+   arrays (`[].concat(...)`, `.map(...)`) and every other call, `createElement`
+   calls, and content passed through an application wrapper component. Today this
+   stage holds the schema-config form
+   (`src/components/extensions/schema-config-connector-form.tsx`), which fills
+   `fields` with a call (`renderGroup(...)`) and forwards the status column
+   through a parameter.
+   **Stated limits:** an alias of an SDK component, spread attributes (also
+   `{...{ fields: <Form /> }}`; an object literal and its spread are not
+   read), a
+   dynamic import or `require` of the SDK modules, a setup page drawn without
+   the SDK modules, a `let` or `var` binding, and an SDK module path spelled
+   with an escaped character (the gate searches the module text for the plain
+   path before parsing it), and a registry reached through an alias (a
+   registry base must be a `const` initialized directly to an object literal;
+   `const Parts = Registry;` then `<Parts.Form />` is not read).
 
 `connector-artifact-road-gate.mjs` refuses a new **class 6 road**: from a
 module that faces connectors to a module that creates an artifact.
