@@ -5,7 +5,7 @@ Check: `scripts/audit/core-outside-system-gate.mjs` (cinatra#5059, part of cinat
 Two rules:
 
 - the dependency rule: core depends on no vendor SDK;
-- the host rule (`fixed-outside-host-in-call`, stage 2): core writes no fixed outside URL
+- the host rule (`fixed-outside-host-in-call`, stage 3): core writes no fixed outside URL
   into a network call.
 
 ## The dependency rule
@@ -22,7 +22,7 @@ its manifest and the issue that removes it. The record can only shrink.
 | File | Holds |
 |---|---|
 | `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files`: a file mapped to its reason (the host rule). |
-| `core-outside-system-gate.recorded.json` | `dependencies`: `{ name, manifest, issue }`. `fixed-outside-host-in-call`: `{ file, name, issue }`. `fixed-outside-host-in-call-stage`: the stage of the host rule the script reads (`HOST_RULE_STAGE`, now 2). |
+| `core-outside-system-gate.recorded.json` | `dependencies`: `{ name, manifest, issue }`. `fixed-outside-host-in-call`: `{ file, name, issue }`. `fixed-outside-host-in-call-stage`: the stage of the host rule the script reads (`HOST_RULE_STAGE`, now 3). |
 
 The recorded dependencies today:
 
@@ -46,7 +46,7 @@ The recorded dependencies today:
     named, a recorded entry without name, manifest or issue, an entry recorded twice, an
     entry that is both recorded and allowed) fails.
 
-## The host rule: `fixed-outside-host-in-call` (stage 2)
+## The host rule: `fixed-outside-host-in-call` (stage 3)
 
 Talking to an outside system is connector work, so a network call in core takes no fixed
 outside URL. The check names no host and holds no list of vendors or words. A URL is
@@ -64,7 +64,12 @@ not match the source text with regular expressions.
 - **Files.** `.ts`, `.tsx`, `.mts`, `.js` and `.mjs` under `src/**` and `packages/*/src/**`.
   Not read: test files, `__tests__`, `__mocks__`, `__fixtures__`, `__stubs__`, `test(s)`,
   `mock(s)` and `fixture(s)` folders, declarations, `src/lib/generated/**`, and a file whose
-  first statement is the `"use client"` directive (browser code).
+  first statement is the `"use client"` directive (browser code). Since stage 3, a route,
+  page or other framework entry file under `src/app` (`route`, `page`, `layout`, `template`,
+  `loading`, `error`, `global-error`, `not-found`, `default`, as `.ts`, `.tsx`, `.js` or
+  `.jsx`) is read whatever its folder is called (`dist` included); only a `__tests__`,
+  `__fixtures__`, `__mocks__` or `__stubs__` folder leaves it out
+  (`scripts/audit/lib/app-entry-file.mjs`, shared with the other border checks; cinatra#5363).
 - **Call positions.**
   - the first argument of `fetch` or `globalThis.fetch`, or of a same-file alias:
     `const x = fetch` / `const x = a ?? fetch`, the same with `globalThis.fetch`, and
@@ -115,6 +120,7 @@ An endpoint file that does not exist fails. Adding a file is a reviewed change.
 | `packages/cli/src/prod-extension-acquisition.mjs` | `url` (the archive download, through `downloadBounded`; stage 2) | cinatra#5070 |
 | `packages/llm/src/tools/anthropic-custom-skills-client.ts` | `ANTHROPIC_API_BASE` (five calls) | cinatra#5117 |
 | `packages/metric-cost-api/src/litellm-sync.ts` | `LITELLM_PRICES_URL` | cinatra#5066 |
+| `src/app/configuration/mcp/llm-access/test/route.ts` | `endpoint` (the key check of one LLM vendor; stage 3) | cinatra#5114 |
 
 ### Next stage / stated limits of the host rule
 
