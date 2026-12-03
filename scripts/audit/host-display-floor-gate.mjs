@@ -62,11 +62,25 @@
 // argument of a call is a position and is not read. The id is recognised by its
 // three written forms only; a local alias of it is not followed, and the key of
 // `<x>["x-renderer"]` must be the plain string (`schema[("x-renderer")]` is not
-// recognised). Not read ("Next stage"): an `.endsWith(` argument that is not a
+// recognised).
+// Last reading of cinatra#5335: host renderers registered outside the kind
+// table. In every code file of `src/` and `packages/*/src` that names
+// `fieldRendererRegistry` (generated sources included; tests, specs, fixtures,
+// stories and type declarations left out), each call
+// `fieldRendererRegistry.register({ id, ... })` is an item: a literal id is keyed
+// by that id; any other id is only counted per file. The head files that name the
+// registry are read at the head and at the base with the same code. An
+// extension's binding is a data row of the generated binding map that reaches the
+// registry through the one binding loop of the kind table's module, so a new
+// binding row adds no item. Stated limits: the registry under another name (an
+// alias, a parameter), `register` called with brackets, and a mutation of the
+// array `list()` returns are not read; a change inside an existing counted
+// registration is not seen; a registration moved to another file is refused (the
+// file is part of its item).
+// Not read ("Next stage"): an `.endsWith(` argument that is not a
 // string literal on another receiver; a method called with brackets
 // (`x["startsWith"](...)`); another comparison method (`indexOf`, `has`, a RegExp
-// test); a special case in another module; a host renderer registered outside
-// the kind table.
+// test); a special case in another module.
 //
 // It names no extension package in code and reads no extension tree: the type
 // checker's compiler host refuses every file under `extensions/` and every
@@ -157,7 +171,7 @@ function toRel(root, abs) {
 }
 
 /** Every in-scope code file under `src/` and `packages/*\/src`, sorted, repository-relative. */
-export function listTreeFiles(root = REPO_ROOT) {
+export function listTreeFiles(root = REPO_ROOT, keep = (rel) => !isExemptFile(rel)) {
   const roots = [];
   if (existsSync(join(root, "src"))) roots.push("src");
   const pkgs = join(root, "packages");
@@ -174,7 +188,7 @@ export function listTreeFiles(root = REPO_ROOT) {
       if (entry.name === "node_modules" || entry.name === ".next" || entry.name === "dist") continue;
       const child = `${rel}/${entry.name}`;
       if (entry.isDirectory()) walk(child);
-      else if (entry.isFile() && CODE_FILE_RE.test(entry.name) && !isExemptFile(child)) out.push(child);
+      else if (entry.isFile() && CODE_FILE_RE.test(entry.name) && keep(child)) out.push(child);
     }
   };
   for (const r of roots) walk(r);
@@ -1301,13 +1315,96 @@ export function rendererIdItems(sf) {
   return items;
 }
 
+// cinatra#5335 (last reading): host renderers registered outside the kind table.
+// The registry adds an entry only through `register` (its list is private), so a
+// registration is a call `fieldRendererRegistry.register({ id, ... })`. An
+// extension's binding is a data row of the generated binding map; it reaches the
+// registry through the one binding loop of the kind table's module and is no call
+// of its own, so a new binding row adds no item here.
+
+/** The host's field-renderer registry: a call `<it>.register(...)` adds an entry. */
+export const FIELD_RENDERER_REGISTRY = "fieldRendererRegistry";
+
+/** A code file that runs in the product, generated sources included: tests, specs, fixtures, stories and type declarations are left out. */
+export function isRegistrationFile(rel) {
+  return (
+    CODE_FILE_RE.test(rel) &&
+    !/\.(?:test|spec)\.[mc]?[tj]sx?$/.test(rel) &&
+    !/(^|\/)(?:__tests__|__fixtures__)(\/|$)/.test(rel) &&
+    !/\.stories\.[mc]?[tj]sx?$/.test(rel) &&
+    !/\.d\.[mc]?ts$/.test(rel)
+  );
+}
+
+/** `fieldRendererRegistry` or `<x>.fieldRendererRegistry`, wrappers removed. */
+function isRegistryRef(node) {
+  const e = unwrapOperand(node);
+  if (!e) return false;
+  if (ts.isIdentifier(e)) return e.text === FIELD_RENDERER_REGISTRY;
+  return ts.isPropertyAccessExpression(e) && e.name.text === FIELD_RENDERER_REGISTRY;
+}
+
+/**
+ * The id of each registration of a module, in source order: the text of the `id`
+ * when the first argument is an object literal whose last `id` is a string literal
+ * (or a template without substitutions) with no spread after it; null otherwise
+ * (a constant, `b.id`, a shorthand `{ id }`, a spread, an argument that is not an
+ * object literal). A null id is only counted.
+ */
+export function hostRendererRegistrations(sf) {
+  const out = [];
+  const visit = (node) => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "register" &&
+      isRegistryRef(node.expression.expression)
+    ) {
+      const arg = node.arguments[0] ? unwrapOperand(node.arguments[0]) : null;
+      let id = null;
+      if (arg && ts.isObjectLiteralExpression(arg)) {
+        for (const p of arg.properties) {
+          if (ts.isPropertyAssignment(p) && propertyNameText(p.name) === "id") id = literalOf(p.initializer);
+          else if (ts.isSpreadAssignment(p) || (ts.isShorthandPropertyAssignment(p) && p.name.text === "id")) id = null;
+        }
+      }
+      out.push(id);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/**
+ * The item keys of a module's registrations, with no source text of any expression:
+ *   `host-renderer :: <file> :: "<id>"`, and ` #2`, ` #3` for a repeat in the file;
+ *   `host-renderer-count :: <file> #1` ... `#<n>` for the n registrations without a literal id.
+ */
+export function hostRendererItems(rel, sf) {
+  const seen = new Map();
+  return hostRendererRegistrations(sf).map((id) => {
+    const key = id === null ? `host-renderer-count :: ${rel}` : `host-renderer :: ${rel} :: ${JSON.stringify(id)}`;
+    const n = (seen.get(key) ?? 0) + 1;
+    seen.set(key, n);
+    return id === null ? `${key} #${n}` : n === 1 ? key : `${key} #${n}`;
+  });
+}
+
+/** The files at the head (the working tree) whose text names the registry. */
+export function registryFilesAtHead(root) {
+  return listTreeFiles(root, isRegistrationFile).filter((rel) =>
+    readFileSync(join(root, rel), "utf8").includes(FIELD_RENDERER_REGISTRY),
+  );
+}
+
 /**
  * The item keys of the three readings, given `textOf(rel)` (the module's text, or
  * null when it is absent). The kind table and the validator must be present at
  * the head; an absent module at the base yields no item, so every head item of it
  * is new (fail closed).
  */
-export function stepKindItems(textOf, { requirePresent = false } = {}) {
+export function stepKindItems(textOf, { requirePresent = false, registryFiles = [] } = {}) {
   const items = new Set();
   const read = (rel, reader, label) => {
     const text = textOf(rel);
@@ -1326,14 +1423,25 @@ export function stepKindItems(textOf, { requirePresent = false } = {}) {
     for (const x of suffixCases(sf)) items.add(`suffix-case :: ${rel} :: ${x}`);
     for (const x of rendererIdItems(sf)) items.add(x.replace(" :: ", ` :: ${rel} :: `));
   }
+  for (const rel of registryFiles) {
+    const text = textOf(rel);
+    if (text === null) continue; // the file is absent at this side: every head item of it is new
+    for (const x of hostRendererItems(rel, parseModuleText(rel, text))) items.add(x);
+  }
   return items;
 }
 
-/** The step kind items at the head that the base commit does not hold, sorted. */
+/**
+ * The step kind items at the head that the base commit does not hold, sorted. The
+ * registration reading takes the head files that name the registry and reads the
+ * same files at the base with the same code; a file only the base holds can add
+ * no head item, so it is not read.
+ */
 export function checkStepKindGrowth(root, baseRef) {
+  const registryFiles = registryFilesAtHead(root);
   const head = stepKindItems(
     (rel) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), "utf8") : null),
-    { requirePresent: true },
+    { requirePresent: true, registryFiles },
   );
   const base = stepKindItems((rel) => {
     try {
@@ -1345,7 +1453,7 @@ export function checkStepKindGrowth(root, baseRef) {
     } catch {
       return null;
     }
-  });
+  }, { registryFiles });
   return [...head].filter((k) => !base.has(k)).sort();
 }
 
@@ -1713,7 +1821,8 @@ function main() {
     console.error(`${TAG} FAIL — ${kindGrowth.length} step kind item(s) at the head that ${baseRef} does not hold:`);
     kindGrowth.forEach((g) => console.error("  + " + g));
     console.error(
-      "\nCore gains no new step kind, no new admitted kind and no new renderer-id special case (cinatra#5298):\n" +
+      "\nCore gains no new step kind, no new admitted kind, no new renderer-id special case and no new host renderer\n" +
+        "registration (cinatra#5298, cinatra#5335):\n" +
         "the agent's step is drawn by core from the data the step emits (A2UI, the schema form).\n" +
         `See ${DOC_REL}.`,
     );

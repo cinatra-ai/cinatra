@@ -13,18 +13,9 @@
 // Fixture trees live under a temporary directory and use an owner outside the
 // organisation's shape (`@example-org/...`); they are removed after the suite.
 //
-// The tests below pass on the tree before cinatra#5060 and with it (the change
-// keeps what they read and drops the class 2 data), so each is declared for the
-// red-first check.
-// red-first-pin: counts top-level value declarations only (functions, classes, variables; not types)
-// red-first-pin: a new top-level function that stores the published words grows the ceiling, and the check refuses it
-// red-first-pin: a module not on class 1 carries no ceiling
-// red-first-pin: the vocabulary-born admission holds only for a file byte-identical at the base
-// red-first-pin: a count that is not a non-negative integer fails (it would hide growth)
-// red-first-pin: the CMS snapshot capture left the class 3 ceilings with its module (cinatra#3862)
-// On the tree before the change, the class 2 section is absent from a floor
-// document, so reading it fails with a TypeError before the assertion.
-// red-first-expect: Cannot convert undefined or null to object
+// Before cinatra#5363 a route under a folder named test is exempt, so the first
+// new test fails on its first assertion.
+// red-first-expect: src/app/settings/probe/test/route.ts: expected true to be false
 
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
@@ -341,6 +332,37 @@ describe("T-A4 the floor mechanics", () => {
     }
     expect(isExemptFile("src/lib/generated/cms-smuggle.ts")).toBe(false);
     expect(isExemptFile("src/lib/cms-state.ts")).toBe(false);
+  });
+
+  it("a route or page file under src/app in a folder named test is read; a real test there is still exempt (cinatra#5363)", () => {
+    for (const rel of ["src/app/settings/probe/test/route.ts", "src/app/settings/probe/tests/page.tsx", "src/app/x/test/layout.tsx"]) {
+      expect(isExemptFile(rel), rel).toBe(false);
+    }
+    for (const rel of [
+      "src/app/settings/probe/test/x.test.ts",
+      "src/app/settings/probe/test/__tests__/route.ts",
+      "src/app/settings/probe/test/route.test.ts",
+      "src/app/settings/probe/test/helper.ts",
+      "src/app/settings/probe/test/page.mts",
+      "src/app/settings/probe/__stubs__/route.ts",
+      "src/app/settings/probe/__fixtures__/route.ts",
+    ]) {
+      expect(isExemptFile(rel), rel).toBe(true);
+    }
+  });
+});
+
+describe("the walk of src/app (cinatra#5363)", () => {
+  it.each([
+    ["dist", true],
+    ["node_modules", false],
+    [".next", false],
+  ])("walks the folder src/app/%s for its entry files only (route read: %s)", (name, read) => {
+    const code = `export const kind = "@example-org/widget:card";\n`;
+    const root = makeTree({ [`src/app/${name}/route.ts`]: code, [`src/app/${name}/helper.ts`]: code });
+    const keys = Object.keys(scanApplicationBorder(root, { domainWords: [] }).types);
+    expect(keys.filter((k) => k.startsWith(`src/app/${name}/route.ts`)).length).toBe(read ? 1 : 0);
+    expect(keys.some((k) => k.startsWith(`src/app/${name}/helper.ts`))).toBe(false);
   });
 });
 
