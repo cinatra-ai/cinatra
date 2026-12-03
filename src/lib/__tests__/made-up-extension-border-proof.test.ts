@@ -36,12 +36,31 @@
 //   agent.gate-renderer-kind        the gate step's renderer id is the made-up agent's own binding to a
 //                                   core renderer kind; the run-time binding collector reads it from the
 //                                   projected install and the field-renderer registry resolves the gate to it
+//   A BRAND-NEW AGENT, BUILT FROM SCRATCH (cinatra#5380, stage 1: what runs in this process, each point
+//   asserted on what the run page draws or on the classifier the panels call):
+//   agent.start-inputs              the run page's rail row for the start input (`buildRunInputRailSteps`,
+//                                   rendered here) shows the label the made-up agent's own flow file declares
+//   agent.gate-class-without-id-ending   the panels' classifiers give a made-up gate id with none of the special
+//                                   endings the generic class, and the mid-run class by its manifest
+//                                   (`midRunHitl: true`); a made-up `:list-picker` id is classed a list step
 //   family.llm-provider-surface / crm-provider / pm-provider / email-send   pass
 //   family.blog-system / social-media-system / email-system / crm-list-reader   pass (cinatra#4850): with two
 //                                   providers and no choice the product returns
 //                                   none; the choice (`setCapabilityProviderChoice`)
 //                                   of the made-up provider makes it the one returned
 //   family.llm-provider-adapter     expected failure, cinatra#5116 (the admin grant)
+//   llm-provider.offered            the made-up connector declares a made-up LLM provider in its
+//                                   `cinatra.llmProvider` block; the lists the setup screens offer
+//                                   (`buildKnownWizardEligibleProviders`, /setup/model;
+//                                   `buildKnownDefaultCapableProviders`, /configuration/llm) hold it.
+//                                   Expected failure, cinatra#5115 (the closed provider list)
+//   llm-provider.default-choice     the default-provider sink's check (`isGlobalDefaultLlmProviderEligible`,
+//                                   the write and the read of `llm_default_provider` in src/lib/database.ts)
+//                                   accepts it. Expected failure, cinatra#5115 (the closed provider list)
+//   llm-provider.serves-call        the runtime's one adapter mint point (`resolveProviderAdapter`,
+//                                   packages/llm/src/registry.ts) gives the made-up adapter, and one
+//                                   `generate` call returns its answer. Expected failure, cinatra#5116
+//                                   (the adapter registration is refused)
 //   skill.step-skill-lookup         the store scan reads the installed skill package, registration
 //                                   registers its skill, and the flow step's skill lookup
 //                                   (`fetchSkillsBySlug`) finds it by the made-up slug and package (cinatra#5302)
@@ -56,6 +75,21 @@
 //   - connector.ui-action THROUGH the action route: the route's authorization
 //     reads the extension access tables, which this harness does not hold; this
 //     stage proves the route's action resolution only.
+//   - the made-up agent RUN TO ITS END (cinatra#5380): the gate's resume, the run
+//     itself and its stored output need a database and the flow runtime
+//     container in one CI job; no current job has both. Also not in this stage:
+//     * the tool offered to a run's model: `restrictStepToolOffers`
+//       (packages/llm/src/index.ts) gets its tool from the run row and its step
+//       policy from the database;
+//     * the gate answer handed to the flow: `approveReviewTaskInternal`
+//       (packages/agents/src/review-task-actions.ts) claims the gate in the
+//       database first;
+//     * the chat assistant offered an extension tool: a sound proof reads the
+//       admission record the install writes, never a store replaced after it;
+//     * a step's own description as the person sees it: a sound proof covers
+//       the page's mapping (instance-screens.tsx) and the stepper's drawing;
+//     * a schema-only step's form: a sound proof asserts the drawn title, help
+//       text and property labels only, not the whole drawn text.
 //
 // THE ONE EXPECTED-FAILURE LIST. A point that does not work for a made-up
 // package stands in `EXPECTED_FAILURES` with the issue that opens it, and in
@@ -63,7 +97,11 @@
 // fail for that reason (a point that starts to work, or fails for another
 // reason, fails the run); an unlisted point must pass. The list only shrinks
 // against the base branch (the last describe block, through the shared floor
-// base guard of scripts/audit/lib/floor-base-guard.mjs).
+// base guard of scripts/audit/lib/floor-base-guard.mjs). One exception: a
+// point that the base copy of this file does not have is new in this change,
+// and its entry is its seed, not growth (the rule a new class of a floor
+// follows in scripts/audit/agent-extension-code-gate.mjs `listGrowth`). An
+// entry for a point the base already has is growth and fails.
 //
 // WHAT IS STUBBED — only outer edges; every decision on the install and consume
 // road is the production function:
@@ -143,6 +181,11 @@ import {
 import { LLM_PROVIDER_ADAPTER_ABI_VERSION } from "@cinatra-ai/sdk-extensions";
 import { ARTIFACT_UI_ABI_VERSION } from "@cinatra-ai/sdk-extensions/artifact-contract";
 import {
+  LLM_PROVIDER_ABI_VERSION,
+  buildKnownDefaultCapableProviders,
+  buildKnownWizardEligibleProviders,
+} from "@cinatra-ai/sdk-extensions/llm-provider-contract";
+import {
   buildClientBundleSignaturePayload,
   type AdmittedClientBundleTuple,
 } from "@cinatra-ai/sdk-extensions/artifact-client-bundle";
@@ -182,6 +225,18 @@ const ARTIFACT_TYPE = `${ARTIFACT}:note`;
 const ARTIFACT_MIME = `text/x-${SLUG}`;
 const DECLARED_TOOL = `${SLUG}_tally`;
 const PROVIDER_ID = `${SLUG}-provider`;
+// The made-up connector's `cinatra.llmProvider` block: the made-up provider id,
+// a made-up model, and both setup flags on, so every setup list may offer it.
+const LLM_PROVIDER_DECLARATION = {
+  abiVersion: LLM_PROVIDER_ABI_VERSION,
+  provider: PROVIDER_ID,
+  capabilities: { function_tools: true, media_input: false, native_mcp: { status: "unsupported" } },
+  models: { default: `${SLUG}-model`, allowed: [`${SLUG}-model`] },
+  defaultCapable: true,
+  wizardEligible: true,
+};
+// The answer the made-up adapter gives to every call.
+const ADAPTER_ANSWER = `${SLUG}:answer`;
 const MEMBER_ORG = "org-made-up";
 // A representation a required SYSTEM renderer owns at the detail slot, taken from
 // the generated build map at run time (never a pinned package name in this file).
@@ -199,6 +254,9 @@ const SYSTEM_OWNED = (() => {
 // BEGIN EXPECTED-FAILURES
 const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
   "family.llm-provider-adapter": "cinatra#5116",
+  "llm-provider.offered": "cinatra#5115",
+  "llm-provider.default-choice": "cinatra#5115",
+  "llm-provider.serves-call": "cinatra#5116",
 };
 // END EXPECTED-FAILURES
 
@@ -210,6 +268,16 @@ const EXPECTED_FAILURE_REASONS: Readonly<Record<string, RegExp>> = {
   // The ctx.capabilities port throws its own guard message: the made-up package
   // is not a first-party host-build extension (src/lib/extension-host-context.ts).
   "family.llm-provider-adapter": /not a first-party host-build extension\) may not register the host-internal system capability/,
+  // The two setup lists answer from a closed list of three provider ids
+  // (packages/sdk-extensions/src/llm-provider-contract.ts `LLM_PROVIDERS` and
+  // `BUILD_KNOWN_LLM_PROVIDER_FLAGS`); neither list holds the made-up id.
+  "llm-provider.offered": /^the setup wizard offers "vellith-provider": no; the default picker offers it: no \(wanted: /,
+  // The sink's check reads the same closed list (src/lib/database.ts
+  // `isGlobalDefaultLlmProviderEligible`); it answers false for the made-up id.
+  "llm-provider.default-choice": /^the default-provider sink accepts "vellith-provider": no \(wanted: /,
+  // The adapter registration was refused (see family.llm-provider-adapter), so
+  // the runtime's mint point returns null for the made-up id.
+  "llm-provider.serves-call": /^the runtime's adapter for "vellith-provider": none \(wanted: /,
 };
 
 const THIS_FILE = fileURLToPath(import.meta.url);
@@ -641,6 +709,10 @@ import {
 import { registerCapabilityProvider, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import { buildToolboxProviderTools } from "@/lib/llm-toolbox-providers";
 import { getLlmProviderSurface, getLlmProviderAdapterSurface } from "@/lib/llm-provider-surfaces";
+// The root suite points the bare `@cinatra-ai/llm` barrel at one leaf, so the
+// registry is read by its path (the function every runtime caller mints an
+// adapter through).
+import { resolveProviderAdapter } from "../../../packages/llm/src/registry";
 import { findEmailSendProvider } from "@/lib/email-send-providers";
 import { resolveBlogSystem } from "@/lib/blog-system-provider";
 import { resolveSocialMediaSystem } from "@/lib/social-media-system-provider";
@@ -675,6 +747,16 @@ import {
 } from "../../../packages/agents/src/field-renderer-bindings.server";
 import { registerFieldRendererBindings } from "../../../packages/agents/src/register-default-renderers";
 import { fieldRendererRegistry } from "../../../packages/agents/src/field-renderer-registry";
+// The brand-new agent's points (cinatra#5380).
+import {
+  resolveTemplateInputSchema,
+  __resetInputSchemaResolverCache,
+} from "../../../packages/agents/src/input-schema-resolver";
+import { buildRunInputSteps } from "../../../packages/agents/src/run-input-steps";
+import { buildRunInputRailSteps } from "../../../packages/agents/src/run-input-rail-steps";
+import { isMidRunListStepGate, isGroupedSetupRenderer } from "../../../packages/agents/src/hitl-gate-submit";
+import { classifyMidRunHitl } from "../../../packages/agents/src/orchestrator-mid-run-hitl";
+import { renderToStaticMarkup } from "react-dom/server";
 import { resolveRuntimeConnectorUiRecord, resolveRuntimeConnectorCardRecord } from "@/lib/extension-install-resolution";
 import { chooseConnectorUiRender } from "@/lib/connector-ui-render";
 import type { ActorContext } from "@/lib/authz/actor-context";
@@ -745,7 +827,14 @@ export function register(ctx) {
   });
   try {
     ctx.capabilities.registerProvider(${JSON.stringify(LLM_PROVIDER_ADAPTER_CAPABILITY)}, {
-      impl: { providerId: ${JSON.stringify(PROVIDER_ID)}, abiVersion: ${JSON.stringify(LLM_PROVIDER_ADAPTER_ABI_VERSION)}, marker: "made-up", createAdapter: () => ({}) },
+      impl: {
+        providerId: ${JSON.stringify(PROVIDER_ID)}, abiVersion: ${JSON.stringify(LLM_PROVIDER_ADAPTER_ABI_VERSION)}, marker: "made-up",
+        createAdapter: () => ({
+          provider: ${JSON.stringify(PROVIDER_ID)},
+          defaultModel: ${JSON.stringify(LLM_PROVIDER_DECLARATION.models.default)},
+          generate: async () => ({ text: ${JSON.stringify(ADAPTER_ANSWER)}, status: "completed", incompleteReason: null, rawBody: "" }),
+        }),
+      },
     });
   } catch (e) {
     globalThis.__vellithEvents.adapterRefused = String(e && e.message);
@@ -803,6 +892,10 @@ export function register(ctx) {
 const GATE_RENDERER = `${AGENT}:${SLUG}-pick`;
 const GATE_RENDERER_KIND = "cta";
 const GATE_FIELD = "choice";
+// The start input's label, declared in the made-up flow file (cinatra#5380).
+const START_LABEL = "Your vellith note";
+// The review task id of a mid-run gate (any id that is not a setup gate's).
+const NEW_AGENT_GATE_TASK = `review-${SLUG}-gate`;
 
 // A flow node of the made-up agent's flow, and an edge between two of them.
 const ref = (local: string) => ({ $component_ref: `${SLUG}-${local}` });
@@ -845,7 +938,7 @@ const AGENT_FLOW = JSON.stringify({
       component_type: "StartNode",
       id: `${SLUG}-start`,
       name: "start",
-      metadata: { cinatra: { required: ["note"] } },
+      metadata: { cinatra: { required: ["note"], inputTitles: { note: START_LABEL } } },
       inputs: noteIo,
       outputs: noteIo,
       branches: ["next"],
@@ -934,12 +1027,13 @@ function signRendererBundle(t: AdmittedClientBundleTuple, integrity: string): st
 type Kind = "connector" | "overreach" | "agent" | "artifact" | "skill";
 type PackageFiles = { manifest: Record<string, unknown>; files: Array<{ name: string; content: string | Buffer }> };
 
-function connectorFiles(name: string, ports: string[], register: string): PackageFiles {
+function connectorFiles(name: string, ports: string[], register: string, extra: Record<string, unknown> = {}): PackageFiles {
   return {
     manifest: {
       name,
       version: VERSION,
       cinatra: {
+        ...extra,
         kind: "connector",
         serverEntry: "./register.mjs",
         requestedHostPorts: ports,
@@ -963,7 +1057,11 @@ function connectorFiles(name: string, ports: string[], register: string): Packag
 }
 
 function packageFiles(kind: Kind): PackageFiles {
-  if (kind === "connector") return connectorFiles(CONNECTOR, CONNECTOR_PORTS, CONNECTOR_REGISTER);
+  // The made-up connector declares its LLM provider as a provider connector
+  // does: the `cinatra.llmProvider` block of its manifest.
+  if (kind === "connector") {
+    return connectorFiles(CONNECTOR, CONNECTOR_PORTS, CONNECTOR_REGISTER, { llmProvider: LLM_PROVIDER_DECLARATION });
+  }
   if (kind === "overreach") return connectorFiles(OVERREACH, ["mcp"], OVERREACH_REGISTER);
   if (kind === "agent") {
     return {
@@ -980,7 +1078,9 @@ function packageFiles(kind: Kind): PackageFiles {
           riskLevel: "low",
           // The made-up agent binds its gate to a renderer kind core defines, as
           // real agents bind theirs (the kind is picked, never brought).
-          fieldRenderers: [{ id: GATE_RENDERER, kind: GATE_RENDERER_KIND, priority: 70 }],
+          // The gate is a mid-run gate by its declaration (cinatra#5380), not by
+          // the ending of its id.
+          fieldRenderers: [{ id: GATE_RENDERER, kind: GATE_RENDERER_KIND, priority: 70, midRunHitl: true }],
           hasApprovalGates: false,
           toolAccess: [],
           ownerOrgId: null,
@@ -1524,6 +1624,55 @@ const POINTS: Record<string, () => Promise<void>> = {
     expect(unbound, "an id nobody bound resolves to nothing").toBeNull();
   },
 
+  // ---- A BRAND-NEW AGENT, BUILT FROM SCRATCH (cinatra#5380, stage 1) ----
+
+  // The start input. A template row whose stored input schema is empty gets
+  // its start fields from the agent's own mounted flow file
+  // (packages/agents/src/input-schema-resolver.ts `resolveTemplateInputSchema`).
+  // The run page turns them into input steps (run-input-steps.ts
+  // `buildRunInputSteps`) and those into its rail rows
+  // (run-input-rail-steps.tsx `buildRunInputRailSteps`, instance-screens.tsx).
+  // The point renders the rows the person sees: one row, showing the label the
+  // flow file declares. A made-up package with no mounted flow gets no row.
+  // red-first-pin: agent.start-inputs — passes
+  "agent.start-inputs": async () => {
+    await projectedAgentDir();
+    __resetInputSchemaResolverCache();
+    const railRows = async (packageName: string) => {
+      const form = await resolveTemplateInputSchema({ packageName, packageVersion: VERSION, inputSchema: {} });
+      const steps = buildRunInputSteps({ required: form.required, properties: form.properties, inputParams: {}, atInputMoment: true });
+      return buildRunInputRailSteps(steps, null).map((r) => renderToStaticMarkup(r.row as never).replace(/<[^>]+>/g, " "));
+    };
+    const rows = await railRows(AGENT);
+    expect(rows, "one rail row for the made-up agent's start input").toHaveLength(1);
+    expect(rows[0], "the row shows the label the flow file declares").toContain(START_LABEL);
+    expect(await railRows(`${SCOPE}/unknown-${SLUG}-agent`), "no mounted flow, no row").toEqual([]);
+  },
+
+  // The class of a gate without a special id ending. Core classes some ids by
+  // their ending (packages/agents/src/hitl-gate-submit.ts: `:list-picker`,
+  // `:setup-form`, `:scrape-schema-review`, `:final-list-review`,
+  // `:context-selector`; orchestrator-mid-run-hitl.ts: `:output`, `-output`
+  // and four of those). The made-up gate's id has none of them. The point reads
+  // the classifiers the panels call: the run panel's list step
+  // (`isMidRunListStepGate`), the grouped setup form (`isGroupedSetupRenderer`)
+  // and the orchestrator stepper's mid-run class (`classifyMidRunHitl`,
+  // orchestrator-stepper-panel.tsx). They give the made-up id the generic
+  // class, and the mid-run class by its manifest (`midRunHitl: true`, read by
+  // the run-time collector). The endings are open to any scope: the made-up
+  // scope's own `:list-picker` id is classed a list step.
+  // red-first-pin: agent.gate-class-without-id-ending — passes
+  "agent.gate-class-without-id-ending": async () => {
+    await projectedAgentDir();
+    __clearInstalledFieldRendererBindingsCache();
+    registerFieldRendererBindings(collectInstalledFieldRendererBindings().filter((b) => b.declaredBy === AGENT));
+    expect(isMidRunListStepGate(GATE_RENDERER, NEW_AGENT_GATE_TASK), "the made-up id is no list step").toBe(false);
+    expect(isGroupedSetupRenderer(GATE_RENDERER, { includeSetupFormSuffix: true }), "nor a grouped setup form").toBe(false);
+    expect(classifyMidRunHitl(GATE_RENDERER), "its manifest makes it a mid-run gate").toBe(true);
+    expect(classifyMidRunHitl(`${AGENT}:unknown-${SLUG}`), "an id with no declaration and no ending is not").toBe(false);
+    expect(isMidRunListStepGate(`${AGENT}:list-picker`, NEW_AGENT_GATE_TASK), "the ending is open to the made-up scope").toBe(true);
+  },
+
   // (g) The family contracts: the made-up SECOND provider registers and a
   // generic consumer chooses it.
   "family.llm-provider-surface": async () => {
@@ -1543,6 +1692,46 @@ const POINTS: Record<string, () => Promise<void>> = {
     expect(owners, "the made-up adapter is the second, after the incumbent").toEqual([INCUMBENT, CONNECTOR]);
     expect((getLlmProviderAdapterSurface(PROVIDER_ID) as { marker?: string } | null)?.marker).toBe("made-up");
     expect((getLlmProviderAdapterSurface(`first-${SLUG}`) as { marker?: string } | null)?.marker).toBe("incumbent");
+  },
+  // The made-up LLM provider (cinatra#5358). The connector declares it in its
+  // `cinatra.llmProvider` block with both setup flags on.
+  // (1) It is offered: the setup wizard (/setup/model page.tsx and its action's
+  // schema) offers `buildKnownWizardEligibleProviders()`; the default picker of
+  // /configuration/llm (apis-page.tsx) and the admin route's schema offer
+  // `buildKnownDefaultCapableProviders()`. Both lists must hold the made-up id.
+  "llm-provider.offered": async () => {
+    const yesNo = (list: readonly string[]) => (list.includes(PROVIDER_ID) ? "yes" : "no");
+    expectObserved(
+      `the setup wizard offers "${PROVIDER_ID}": ${yesNo(buildKnownWizardEligibleProviders())}; ` +
+        `the default picker offers it: ${yesNo(buildKnownDefaultCapableProviders())}`,
+      `the setup wizard offers "${PROVIDER_ID}": yes; the default picker offers it: yes`,
+    );
+  },
+  // (2) It can be the default: every write of the stored default goes through
+  // `writeDefaultLlmProviderToDatabase`, which drops a provider its check
+  // `isGlobalDefaultLlmProviderEligible` refuses; the read
+  // (`readDefaultLlmProviderFromDatabase`) turns such a stored value back into
+  // the fallback by the same check. The check must accept the made-up id. The
+  // module is read by its path: the suite points `@/lib/database` at a stand-in.
+  "llm-provider.default-choice": async () => {
+    const { isGlobalDefaultLlmProviderEligible } = await import("../database");
+    expectObserved(
+      `the default-provider sink accepts "${PROVIDER_ID}": ${isGlobalDefaultLlmProviderEligible(PROVIDER_ID) ? "yes" : "no"}`,
+      `the default-provider sink accepts "${PROVIDER_ID}": yes`,
+    );
+  },
+  // (3) It serves a call: `resolveProviderAdapter` is the one place where any
+  // runtime caller gets an adapter (it calls the connector's `createAdapter`
+  // and wraps the result in the usage meter). For the made-up id it must give
+  // the made-up adapter, and one `generate` call must return its answer.
+  "llm-provider.serves-call": async () => {
+    const adapter = await resolveProviderAdapter(PROVIDER_ID as never);
+    expectObserved(
+      `the runtime's adapter for "${PROVIDER_ID}": ${adapter === null ? "none" : "one"}`,
+      `the runtime's adapter for "${PROVIDER_ID}": one`,
+    );
+    const response = await adapter!.generate({ system: "", prompt: "hello" });
+    expect(response.text, "the call reaches the made-up adapter and returns its answer").toBe(ADAPTER_ANSWER);
   },
   "family.crm-provider": async () => {
     expectEachResolvesToItself((id) => lookupCrmProvider(id), (p) => p.providerId, "CRM");
@@ -1762,10 +1951,13 @@ describe("each extension point reaches its consumer in core, or stands on the ex
 
   // Control: what a listed point builds on works, so the point's failure is its
   // own and not the harness's.
-  it("control: the made-up incumbent adapter is registered first and resolves", () => {
+  it("control: the made-up incumbent adapter is registered first and resolves", async () => {
     const owners = resolveCapabilityProviders(LLM_PROVIDER_ADAPTER_CAPABILITY).map((p) => p.packageName);
     expect(owners[0]).toBe(INCUMBENT);
     expect((getLlmProviderAdapterSurface(`first-${SLUG}`) as { marker?: string } | null)?.marker).toBe("incumbent");
+    // The runtime's mint point gives an adapter for a provider whose adapter is
+    // registered, so "none" for the made-up id is that point's own failure.
+    expect(await resolveProviderAdapter(`first-${SLUG}` as never), "control: the incumbent's adapter").not.toBeNull();
   });
 
   for (const [id, run] of Object.entries(POINTS)) {
@@ -1852,8 +2044,43 @@ export function parseExpectedFailureIds(text: string): string[] {
   return ids;
 }
 
+const POINTS_OPEN = "const POINTS: Record<string, () => Promise<void>> = {";
+
+/** The point ids of the POINTS object in a copy of this file (one `  "<id>": async` line each). */
+export function parsePointIds(text: string): string[] {
+  const lines = text.split("\n");
+  const open = lines.findIndex((l) => l.trim() === POINTS_OPEN);
+  if (open < 0) throw new Error("the POINTS object is missing");
+  const close = lines.findIndex((l, i) => i > open && l === "};");
+  if (close < 0) throw new Error("the POINTS object is not closed");
+  const ids: string[] = [];
+  for (const line of lines.slice(open + 1, close)) {
+    const m = /^ {2}"([^"]+)": async \(\) => \{\s*$/.exec(line);
+    if (m) ids.push(m[1]!);
+  }
+  return ids;
+}
+
+/** The entries the head adds for points the base already has. An entry for a
+ *  point the base does not have is that new point's seed, not growth. */
+export function listGrowth(base: { listed: string[]; points: string[] }, headListed: string[]): string[] {
+  const known = new Set(base.points);
+  return newKeys(base.listed, headListed).filter((id) => known.has(id));
+}
+
 describe("the expected-failure list only shrinks against the base branch", () => {
   const head = parseExpectedFailureIds(readFileSync(THIS_FILE, "utf8"));
+
+  it("every point of this suite is read from this file", () => {
+    expect([...parsePointIds(readFileSync(THIS_FILE, "utf8"))].sort()).toEqual(Object.keys(POINTS).sort());
+  });
+
+  it("an entry for a point the base has is growth; an entry for a new point is its seed", () => {
+    const base = { listed: ["a"], points: ["a", "b"] };
+    expect(listGrowth(base, ["a", "b"]), "b is a point of the base").toEqual(["b"]);
+    expect(listGrowth(base, ["a", "c"]), "c is a new point").toEqual([]);
+    expect(listGrowth(base, []), "a removed entry is not growth").toEqual([]);
+  });
 
   it("the block in this file is the list the suite runs", () => {
     expect([...head].sort()).toEqual(Object.keys(EXPECTED_FAILURES).sort());
@@ -1869,8 +2096,8 @@ describe("the expected-failure list only shrinks against the base branch", () =>
       gate: "made-up-extension-border-proof",
       floorPath: THIS_FILE_REL,
       headFloor: head,
-      parse: (text: string) => parseExpectedFailureIds(text),
-      grown: (base: string[], headIds: string[]) => newKeys(base, headIds),
+      parse: (text: string) => ({ listed: parseExpectedFailureIds(text), points: parsePointIds(text) }),
+      grown: (base: { listed: string[]; points: string[] }, headIds: string[]) => listGrowth(base, headIds),
       repoRoot: REPO_ROOT,
     });
     // The pull request that introduces this file has no copy on its base: the
