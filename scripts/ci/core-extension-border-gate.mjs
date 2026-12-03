@@ -1044,6 +1044,21 @@ export function objectLiteralPropertyNames({ file, text }) {
   return out;
 }
 
+/** True when a token of a core file is a prefix of extension tool names (cinatra#5355, tool names,
+ *  the prefix reading). `token` is one token of the two readings above (exactStringLiterals,
+ *  objectLiteralPropertyNames); `extensionNames` are the served extension tool names; `servedNames`
+ *  are all names the host serves. The token counts when it ends where a name part ends (its last
+ *  character is no letter and no digit, as `_` in `gmail_`), at least one extension tool name starts
+ *  with it and is longer, and no served name that is not an extension tool name starts with it. A
+ *  token that ends inside a name part (`gmail`, `crm_list`) is not read: the same text is an
+ *  ordinary word or a slug. */
+export function isExtensionToolNamePrefix(token, extensionNames, servedNames) {
+  if (!token || /[\p{L}\p{N}]$/u.test(token)) return false;
+  for (const name of servedNames) if (!extensionNames.has(name) && name.startsWith(token)) return false;
+  for (const name of extensionNames) if (name.length > token.length && name.startsWith(token)) return true;
+  return false;
+}
+
 /** True for `=` and every compound and logical assignment operator. */
 function isAssignmentOperator(kind) {
   return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
