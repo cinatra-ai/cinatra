@@ -6,14 +6,18 @@
 //     reads them (the step `id: filter` of the `changes` job, parsed with `yaml`);
 //   - the scripts the `gates-pnpm` job runs, from the `run:` of its steps. Grammar:
 //     words are unquoted (backslash escapes), '…' or "…" (no expansion); `&& || ; | & ( ) \n`
-//     end a command; `#` starts a comment. Command word = first word after leading
-//     `NAME=value`, `if then else elif do while until ! {`, then `pnpm exec` or `npx`.
-//     `node` must be followed by a repository file (a leading `./` removed); `pnpm <name>`
-//     or `pnpm run <name>` of a package.json script reads that body by the same grammar.
-//     FAILS CLOSED, naming the command: a `node` command whose next word is an option,
-//     contains `$`, a backtick or a glob character, or is not a repository file; a
-//     command word with `$` or a backtick; an unterminated quote anywhere in a `run:`.
-//     `echo node <script>` is not a run (command word `echo`);
+//     end a command (`>&` / `<&` stay in a redirection word); `#` starts a comment. Command
+//     word = first word after leading `NAME=value`, `if then else elif do while until ! {`,
+//     then `pnpm exec` or `npx`. `node` must be followed by a repository file (a leading
+//     `./` removed); `pnpm <name>` or `pnpm run <name>` of a root package.json script reads
+//     that body by the same grammar, through chains of any length.
+//     FAILS CLOSED, naming the command or step: a `node` command whose next word is an
+//     option, contains `$`, a backtick or a glob character, or is not a repository file; a
+//     command word with `$` or a backtick; a redirection before the command word; a package
+//     script cycle; an unterminated quote anywhere in a `run:`; a step with a `node` or
+//     `pnpm` command whose working directory (step, job or workflow `defaults.run`) is not
+//     the root; a step whose shell is not bash or sh. `echo node <script>` is not a run
+//     (command word `echo`), nor is a `pnpm` built-in or binary that is not a package script;
 //   - the import graph of each script, read with the TypeScript parser (no comments):
 //     import and export-from declarations, `import x = require()`, `import()` and
 //     `require()` with a string literal or a template without substitutions. Relative
@@ -29,14 +33,17 @@
 //   - the wiring from the filter step to the job: the step `id: filter`, the
 //     `changes` output and the `if:` of `gates-pnpm` that reads it;
 //   - not read: steps of a `uses:` action, lifecycle scripts of `pnpm install`,
-//     `pnpm` or `npx` with options before the script name or `exec` (`pnpm -C dir …`),
-//     node started through another program (`env`, `xargs`, a shell script), commands
-//     inside a quoted string (`bash -c "…"`, `eval`, `"$(…)"`), and heredocs;
+//     `pnpm` or `npx` with options before the script name, `exec` or `node`
+//     (`pnpm -C dir …`), node started through another program (`env`, `xargs`, `time`, a
+//     shell script), and commands inside a quoted string (`bash -c "…"`, `eval`, `"$(…)"`);
+//     heredoc bodies are read as if they were commands, and a backslash before a newline
+//     always joins the lines, even when it is itself escaped;
 //   - not followed: files a script reads at run time (a ledger, a lock, a tree walk),
 //     `import()` or `require()` of a computed specifier (a gate may load a copy of a
 //     file from the base commit that way: it lives outside the tree), type-only
-//     `import("x")` types, and package specifiers that resolve into the workspace
-//     through node_modules rather than a tsconfig alias.
+//     `import("x")` types, package.json `imports` (`#x`) specifiers, and package
+//     specifiers that resolve into the workspace through node_modules rather than a
+//     tsconfig alias.
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -106,7 +113,7 @@ function tokenize(text) {
     } else if (c === "'" || c === '"') {
       let close = i + 1;
       while (close < src.length && src[close] !== c) close += c === '"' && src[close] === "\\" ? 2 : 1;
-      if (close >= src.length) return { commands, error: `unterminated ${c} in: ${src.slice(i, i + 60)}` };
+      if (close >= src.length) return { commands, error: `unterminated ${c} in: ${src.slice(i).split("\n")[0]}` };
       let inner = src.slice(i + 1, close);
       word ??= { text: "", expands: false, substitutes: false };
       if (c === '"') {
@@ -120,6 +127,14 @@ function tokenize(text) {
       if (c === "\\" && i + 1 < src.length) {
         i += 1;
         word.text += src[i];
+      } else if (c === "<" || c === ">") {
+        // A redirection: `>&` / `<&` stay in the word (`2>&1`), so `&` does not end the command.
+        word.redirect = true;
+        word.text += c;
+        if (src[i + 1] === "&") {
+          i += 1;
+          word.text += "&";
+        }
       } else {
         if (EXPANDING.test(c)) word.expands = true;
         if (SUBSTITUTING.test(c)) word.substitutes = true;
@@ -131,10 +146,15 @@ function tokenize(text) {
   return { commands, error: null };
 }
 
-/** The scripts a shell text runs with node: {scripts: [...], unread: [...]}. */
-function nodeScriptsIn(text, where, depth = 0) {
+/**
+ * The scripts a shell text runs with node: {scripts, unread, launches}. `launches` counts the
+ * commands whose command word is `node` or `pnpm`. `chain` holds the package scripts already
+ * entered on the way here: a name seen again is a cycle.
+ */
+function nodeScriptsIn(text, where, packageScripts, chain = []) {
   const scripts = [];
   const unread = [];
+  let launches = 0;
   const { commands, error } = tokenize(text);
   if (error) unread.push(`${where}: ${error}`);
   for (const all of commands) {
@@ -146,11 +166,16 @@ function nodeScriptsIn(text, where, depth = 0) {
     if (text0(0) === "pnpm" && text0(1) === "exec") words = words.slice(2);
     else if (text0(0) === "npx") words = words.slice(1);
     const shown = `${where}: ${all.map((w) => w.text).join(" ")}`;
+    if (words.length > 0 && words[0].redirect) {
+      unread.push(`${shown} (a redirection before the command word is not read)`);
+      continue;
+    }
     if (words.length > 0 && words[0].substitutes) {
       unread.push(`${shown} (the command word is substituted)`);
       continue;
     }
     if (text0(0) === "node") {
+      launches += 1;
       const arg = words[1];
       const path = arg && !arg.expands ? arg.text.replace(/^\.\//, "") : null;
       if (path && !path.startsWith("-") && isRepoFile(path)) scripts.push(path);
@@ -158,28 +183,49 @@ function nodeScriptsIn(text, where, depth = 0) {
       continue;
     }
     if (text0(0) === "pnpm") {
+      launches += 1;
       const name = text0(1) === "run" ? text0(2) : text0(1);
-      if (name !== null && Object.hasOwn(PACKAGE_SCRIPTS, name)) {
-        if (depth > 4) unread.push(`${shown} (package scripts nest too deep)`);
-        else {
-          const inner = nodeScriptsIn(PACKAGE_SCRIPTS[name], `${shown} -> package.json "${name}"`, depth + 1);
-          scripts.push(...inner.scripts);
-          unread.push(...inner.unread);
+      if (name !== null && Object.hasOwn(packageScripts, name)) {
+        if (chain.includes(name)) {
+          unread.push(`${shown} (package script cycle: ${[...chain, name].join(" -> ")})`);
+          continue;
         }
+        const inner = nodeScriptsIn(packageScripts[name], `${shown} -> package.json "${name}"`, packageScripts, [
+          ...chain,
+          name,
+        ]);
+        scripts.push(...inner.scripts);
+        unread.push(...inner.unread);
       }
     }
   }
-  return { scripts, unread };
+  return { scripts, unread, launches };
 }
 
-/** {runs: [{step, script}], unread: [...]} over the `run:` of the given steps. */
-function scriptsRunBy(steps) {
+const atRoot = (dir) => dir === undefined || ["", ".", "./"].includes(String(dir));
+const isShell = (shell) => shell === undefined || ["bash", "sh"].includes(String(shell).split(" ")[0]);
+
+/**
+ * {runs: [{step, script}], unread: [...]} over the `run:` of the given steps. `defaults` is the
+ * job's (else the workflow's) `defaults.run`.
+ */
+function scriptsRunBy(steps, { packageScripts = PACKAGE_SCRIPTS, defaults = {} } = {}) {
   const runs = [];
   const unread = [];
   for (const step of steps) {
     if (step.run === undefined) continue;
     const name = step.name ?? step.id ?? "(unnamed step)";
-    const found = nodeScriptsIn(String(step.run), name);
+    const shell = step.shell ?? defaults.shell;
+    if (!isShell(shell)) {
+      unread.push(`${name}: a run in shell ${shell} is not read by this test`);
+      continue;
+    }
+    const found = nodeScriptsIn(String(step.run), name, packageScripts);
+    const dir = step["working-directory"] ?? defaults["working-directory"];
+    if (found.launches > 0 && !atRoot(dir)) {
+      unread.push(`${name}: a working directory other than the repository root is not read by this test (${dir})`);
+      continue;
+    }
     runs.push(...found.scripts.map((script) => ({ step: name, script })));
     unread.push(...found.unread);
   }
@@ -264,7 +310,9 @@ function walkImports(scripts) {
 const matches = (file, patterns) => patterns.some((p) => globToRegExp(p).test(file));
 const unmatchedBy = (patterns, files) => files.filter((file) => !matches(file, patterns));
 
-const RUN = scriptsRunBy(JOB_STEPS);
+const RUN = scriptsRunBy(JOB_STEPS, {
+  defaults: { ...workflow.defaults?.run, ...workflow.jobs?.["gates-pnpm"]?.defaults?.run },
+});
 const SCRIPTS = [...new Set(RUN.runs.map((r) => r.script))];
 const WALK = walkImports(SCRIPTS);
 
@@ -319,9 +367,44 @@ describe("the readers and the assertion can fail (cinatra#5431)", () => {
     expect(read(`node "${script}"`).runs).toEqual([{ step: "s", script }]);
     expect(read(`node './${script}'`).runs).toEqual([{ step: "s", script }]);
     expect(read(`if true; then X=1 pnpm exec node ${script}; fi`).runs).toEqual([{ step: "s", script }]);
-    for (const bad of [`node --flag ${script}`, `node "$S"`, "node scripts/no-such-file.mjs", "node", `echo 'x`, `$RUNNER ${script}`]) {
+    expect(read(`node ${script} >out 2>&1`).runs).toEqual([{ step: "s", script }]);
+    for (const bad of [
+      `node --flag ${script}`,
+      `node "$S"`,
+      "node scripts/no-such-file.mjs",
+      "node",
+      `echo 'x`,
+      `$RUNNER ${script}`,
+      `2>&1 node ${script}`,
+      `>out node ${script}`,
+    ]) {
       expect(read(bad).unread).toHaveLength(1);
     }
+  });
+
+  it("follows package-script chains of any length and fails closed on a cycle", () => {
+    const script = SCRIPTS[0];
+    const chainOf = (names) =>
+      Object.fromEntries(names.map((n, i) => [n, i + 1 < names.length ? `pnpm ${names[i + 1]}` : `node ${script}`]));
+    for (const names of [["a", "b", "c", "d", "e"], ["a", "b", "c", "d", "e", "f"]]) {
+      const read = scriptsRunBy([{ name: "s", run: "pnpm a" }], { packageScripts: chainOf(names) });
+      expect(read).toEqual({ runs: [{ step: "s", script }], unread: [] });
+    }
+    const cycle = scriptsRunBy([{ name: "s", run: "pnpm run a" }], { packageScripts: { a: "pnpm b", b: "pnpm a" } });
+    expect(cycle.runs).toEqual([]);
+    expect(cycle.unread).toHaveLength(1);
+    expect(cycle.unread[0]).toContain("a -> b -> a");
+  });
+
+  it("fails closed on a working directory other than the root and on a shell it does not read", () => {
+    const script = SCRIPTS[0];
+    const step = { name: "s", run: `node ${script}` };
+    expect(scriptsRunBy([{ ...step, "working-directory": "packages/x" }]).unread).toEqual([
+      "s: a working directory other than the repository root is not read by this test (packages/x)",
+    ]);
+    expect(scriptsRunBy([step], { defaults: { "working-directory": "packages/x" } }).unread).toHaveLength(1);
+    expect(scriptsRunBy([{ ...step, "working-directory": "." }]).runs).toEqual([{ step: "s", script }]);
+    expect(scriptsRunBy([{ ...step, shell: "pwsh" }]).unread).toHaveLength(1);
   });
 
   it("follows code specifiers only: a comment is not followed, a template literal is", () => {
