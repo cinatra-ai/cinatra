@@ -99,6 +99,10 @@ jobs:
               # stage 5 reads every root JSON file, stage 6 every JSON file under config/
               - '*.json'
               - 'config/**/*.json'
+              # cinatra#5360 stage 1 reads every root code file, migrations/core/ and JSON under docker/
+              - '*.{ts,tsx,mts,cts,mjs,cjs,js,jsx}'
+              - 'migrations/core/**'
+              - 'docker/**/*.json'
               - 'scripts/ci/core-extension-border-gate.mjs'
               - 'cinatra-required-extensions.lock.json'
               - 'cinatra-dev-extensions.lock.json'
