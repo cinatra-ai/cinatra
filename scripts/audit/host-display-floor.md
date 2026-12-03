@@ -151,7 +151,11 @@ The mechanics are the sibling gates' own (`vendor-token-core-gate.mjs`):
   key, and writes a new key with owner `UNASSIGNED`;
 - the check fails on an entry whose owner is empty or `UNASSIGNED` — each entry
   names the extension that will own the code, or the item that takes it over
-  (`removedBy` on a display);
+  (`removedBy` on a display). An entry of `stepRenderers` never names an
+  agent package, because an agent never draws its own step. It names the
+  artifact package whose declared view takes the screen, the issue that
+  removes the screen, or the application's generic screen that keeps it
+  (cinatra#5364);
 - `HOST_DISPLAY_FLOOR_BASE=<ref>` fails closed on a flag-like or unresolvable
   reference and refuses a committed floor that grew against the base; it
   imposes nothing when the base holds no baseline (the introducing change).
