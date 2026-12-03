@@ -234,7 +234,6 @@ describe("boot-rows-absent-extensions, the catalog (cinatra#5362 stage 2)", () =
     expect(mod.splitDump("catalog\ttable\tpublic\t\tt\tr1,r2").catalog).toEqual([{ ...obj("table", "public", "", "t"), grantees: ["r1", "r2"] }]);
   });
 
-  // red-first-pin: fails closed when the product's name functions cannot be loaded
   it("fails closed when the product's name functions cannot be loaded", async () => {
     expect(typeof mod.loadNameFunctions).toBe("function");
     await expect(mod.loadNameFunctions(mkdtempSync(join(tmpdir(), "boot-rows-no-manifest-")))).rejects.toThrow();
