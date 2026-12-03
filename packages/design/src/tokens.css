@@ -404,13 +404,17 @@
   --accent-foreground: var(--foreground);
   --destructive: var(--cinatra-red);
   --destructive-foreground: oklch(0.984 0.003 247.858);
+  /* The three status inks are the retro navy, the ink the light palette already
+     uses on the warning fill (cinatra#5190). The near-white ink measured 2.4:1
+     to 2.9:1 on these fills; the navy measures 5.35:1 (success), 6.31:1
+     (warning) and 5.24:1 (info), over the 4.5:1 text floor. The fills stay. */
   --success: oklch(0.65 0.20 145);
-  --success-foreground: oklch(0.984 0.003 247.858);
+  --success-foreground: #15213a;
   /* hue 75 (vs 55 in light): warmer amber reads better on dark surfaces */
   --warning: oklch(0.72 0.16 75);
-  --warning-foreground: oklch(0.984 0.003 247.858);
+  --warning-foreground: #15213a;
   --info: oklch(0.66 0.15 240);
-  --info-foreground: oklch(0.984 0.003 247.858);
+  --info-foreground: #15213a;
   /* The mustard INK, inverted for a dark ground (#3141 item 3/4). The light
      palette reads a darkened mustard on a pale tint; on a dark surface the same
      tint is dark, so the ink is the LIGHT end of the one hue rather than the
