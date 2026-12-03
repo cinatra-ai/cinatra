@@ -9,7 +9,7 @@
 // floor on every pull request of the application.
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -26,8 +26,8 @@ import {
   ownerProblems,
   scanHostDisplayFloor,
   sectionCounts,
-  translatorReadingForPresentTree,
 } from "../host-display-floor-gate.mjs";
+import * as gate from "../host-display-floor-gate.mjs";
 
 const FIXTURE_TIMEOUT = 60_000;
 const RECORD_TIMEOUT = 120_000;
@@ -547,8 +547,12 @@ export const c = () => ({ "kind": "form", slot: "detail", arm: "first-party", fo
 describe("test of record: the host display floor over the real tree", () => {
   // The section `translators` (cinatra#5361) is judged only from every locked manifest. A job with
   // only the required extensions on disk skips its comparison, under a name that says so; the
-  // job with the full extension tree compares it.
-  const translatorReading = translatorReadingForPresentTree(REPO_ROOT);
+  // job with the full extension tree compares it. The locked packages absent from disk are read here.
+  const absentLocked = ["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"]
+    .filter((lock) => existsSync(join(REPO_ROOT, lock)))
+    .flatMap((lock) => JSON.parse(readFileSync(join(REPO_ROOT, lock), "utf8")).packages ?? [])
+    .map((row) => String(row?.packageName ?? ""))
+    .filter((name) => name && !existsSync(join(REPO_ROOT, "extensions", name.replace(/^@/, ""), "package.json")));
   let live;
   let committedFloor;
   let scanSeconds;
@@ -557,7 +561,6 @@ describe("test of record: the host display floor over the real tree", () => {
     live = scanHostDisplayFloor(REPO_ROOT);
     scanSeconds = (Date.now() - started) / 1000;
     committedFloor = JSON.parse(readFileSync(join(REPO_ROOT, BASELINE_REL), "utf8"));
-    if (translatorReading.complete) live.translators = translatorReading.translators;
   }, RECORD_TIMEOUT);
 
   it("the scan completed (its time recorded)", () => {
@@ -565,16 +568,25 @@ describe("test of record: the host display floor over the real tree", () => {
     expect(scanSeconds).toBeGreaterThan(0);
   });
 
-  for (const section of SECTIONS) {
-    const partial = section === "translators" && !translatorReading.complete;
-    const skipped = partial ? ` (skipped: ${translatorReading.absent.length} locked extension(s) absent; the full-tree job compares it)` : "";
-    it.skipIf(partial)(`${section}: no new entry and no stale entry${skipped}`, () => {
+  for (const section of SECTIONS.filter((s) => s !== "translators")) {
+    it(`${section}: no new entry and no stale entry`, () => {
       const c = sectionCounts(section, committedFloor[section]);
       const l = sectionCounts(section, live[section]);
       expect(diffGrown(c, l), `new in ${section} (a display of the application's own may not grow)`).toEqual([]);
       expect(diffShrunk(c, l), `stale in ${section} (ratchet down with --write-baseline)`).toEqual([]);
     });
   }
+
+  const skipped = absentLocked.length ? ` (skipped: ${absentLocked.length} locked extension(s) absent; the full-tree job compares it)` : "";
+  it.skipIf(absentLocked.length > 0)(`translators: no new entry and no stale entry${skipped}`, () => {
+    // red-first-expect: translatorReadingForPresentTree is not a function
+    const reading = gate.translatorReadingForPresentTree(REPO_ROOT);
+    expect(reading.complete).toBe(true);
+    const c = sectionCounts("translators", committedFloor.translators);
+    const l = sectionCounts("translators", reading.translators);
+    expect(diffGrown(c, l), "new in translators").toEqual([]);
+    expect(diffShrunk(c, l), "stale in translators (ratchet down with --write-baseline)").toEqual([]);
+  });
 
   it("every entry names its owner (never empty, never UNASSIGNED)", () => {
     expect(ownerProblems(committedFloor)).toEqual([]);
