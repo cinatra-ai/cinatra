@@ -17,7 +17,8 @@
 // extensions/**, *.json, config/**/*.json), not by this walk. Globs are
 // matched with a small converter (`**`, `*`, `?`, dot files included, as the
 // action runs picomatch with dot: true); the filter uses no other syntax.
-// The workflow is read line-based, as border-floors-base-guard.test.mjs does.
+// The workflow and the filter are read as parsed YAML: the steps of `gates-pnpm` and the `with.filters`
+// of the paths-filter step of `changes`. The local actions the job uses are derived the same way.
 
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
@@ -45,29 +46,48 @@ function globToRegExp(glob) {
   return new RegExp(`^${out}$`);
 }
 
-/** The globs of the `pnpm_suites:` filter: its quoted `- '<glob>'` lines. */
-function filterGlobs(text) {
-  const lines = text.split("\n");
-  const start = lines.findIndex((l) => /^\s+pnpm_suites:\s*$/.test(l));
-  if (start < 0) throw new Error("the pnpm_suites filter is not in the workflow");
-  const indent = /^\s*/.exec(lines[start])[0].length;
-  const globs = [];
-  for (const line of lines.slice(start + 1)) {
-    if (line.trim() !== "" && /^\s*/.exec(line)[0].length <= indent) break;
-    const m = /^\s*-\s+'([^']+)'\s*$/.exec(line);
-    if (m) globs.push(m[1]);
-  }
-  return globs;
+// The `yaml` package is a root dependency: it is loaded here and not by a static import, as
+// extension-suite-gate.test.mjs does, so that this file loads on a tree without it and fails an assertion there.
+const yamlModule = await import("yaml").catch((error) => ({
+  parse() {
+    throw error;
+  },
+}));
+const WORKFLOW_DOC = yamlModule.parse(WORKFLOW);
+
+/** The globs of the `pnpm_suites` filter: the `with.filters` of the paths-filter step of the `changes` job, parsed. */
+function filterGlobs(doc) {
+  const step = (doc.jobs?.changes?.steps ?? []).find((s) => String(s.uses ?? "").startsWith("dorny/paths-filter@"));
+  if (!step) throw new Error("the changes job has no dorny/paths-filter step");
+  const filters = yamlModule.parse(step.with.filters);
+  if (!Array.isArray(filters?.pnpm_suites)) throw new Error("the paths-filter step has no pnpm_suites list");
+  return filters.pnpm_suites;
 }
 
-/** The scripts the two border steps of gates-pnpm run, from the job's own text. */
-function borderScripts(text) {
-  const job = text.slice(text.indexOf("\n  gates-pnpm:"));
-  const from = job.indexOf("name: Border floors");
-  if (from < 0) throw new Error("the border floors step is not in gates-pnpm");
-  const end = job.indexOf("\n  # ----", from);
-  const steps = job.slice(from, end < 0 ? undefined : end);
-  return [...new Set([...steps.matchAll(/\bnode (scripts\/[\w./-]+\.mjs)/g)].map((m) => m[1]))];
+/** The steps of the job gates-pnpm ONLY. */
+function jobSteps(doc) {
+  const steps = doc.jobs?.["gates-pnpm"]?.steps;
+  if (!Array.isArray(steps)) throw new Error("the job gates-pnpm is not in the workflow");
+  return steps;
+}
+
+/** The scripts the steps of gates-pnpm run: every `node scripts/....mjs` of a step's `run`. */
+function borderScripts(doc) {
+  const found = new Set();
+  for (const step of jobSteps(doc)) {
+    for (const m of String(step.run ?? "").matchAll(/\bnode (scripts\/[\w./-]+\.mjs)/g)) found.add(m[1]);
+  }
+  return [...found];
+}
+
+/** The directories of the local actions the steps of gates-pnpm use (`uses: ./.github/actions/<name>`). */
+function localActionFiles(doc, root = REPO_ROOT) {
+  const files = [];
+  for (const step of jobSteps(doc)) {
+    const m = /^\.\/(\.github\/actions\/[\w.-]+)\/?$/.exec(String(step.uses ?? ""));
+    if (m) files.push(`${m[1]}/action.yml`);
+  }
+  return files.filter((f) => existsSync(join(root, f)));
 }
 
 const IMPORT_RE = /(?:^|\n)\s*(?:import|export)\b[^"'`;]*?\bfrom\s*["'](\.{1,2}\/[^"']+)["']|(?:^|\n)\s*import\s*["'](\.{1,2}\/[^"']+)["']/g;
@@ -102,10 +122,13 @@ function unmatched(files, globs) {
 }
 
 describe("the gates-pnpm path filter matches the files the border checks read (cinatra#5431)", () => {
-  const globs = filterGlobs(WORKFLOW);
-  const scripts = borderScripts(WORKFLOW);
+  const globs = filterGlobs(WORKFLOW_DOC);
+  const scripts = borderScripts(WORKFLOW_DOC);
 
-  it("reads the border scripts from the job's two border steps", () => {
+  const actions = localActionFiles(WORKFLOW_DOC);
+
+  it("reads the border scripts and local actions from the steps of the job gates-pnpm", () => {
+    expect(actions).toContain(".github/actions/clone-extensions/action.yml");
     expect(scripts).toEqual(
       expect.arrayContaining([
         "scripts/audit/application-border-gate.mjs",
@@ -118,13 +141,13 @@ describe("the gates-pnpm path filter matches the files the border checks read (c
   });
 
   it("matches every script, imported helper and named baseline file", () => {
-    const files = reachedFiles(scripts);
+    const files = [...new Set([...reachedFiles(scripts), ...actions])];
     expect(files.length).toBeGreaterThan(scripts.length);
     expect(unmatched(files, globs), "files a border check reads that the pnpm_suites filter does not match").toEqual([]);
   });
 
   it("reads the glob forms as the action does (dot files, ** and *)", () => {
-    expect(unmatched([".github/actions/clone-extensions/action.yml", "a.json", ".mcp.json"], ["*.json", ".github/actions/**"])).toEqual([]);
+    expect(unmatched([".github/actions/x/action.yml", "a.json", ".mcp.json"], ["*.json", ".github/actions/**"])).toEqual([]);
     expect(unmatched(["config/x/y.json", "sub/a.json", "scripts/ciX/a.mjs"], ["config/**/*.json", "*.json", "scripts/ci/**"])).toEqual([
       "sub/a.json",
       "scripts/ciX/a.mjs",

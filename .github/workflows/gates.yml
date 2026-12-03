@@ -87,11 +87,11 @@ jobs:
               - 'scripts/audit/**'
               # the helper files the border steps import or read outside
               # scripts/audit: the core/extension border gate's own helpers
-              # (scripts/ci/lib), the conformance gate, its rules and the
+              # (scripts/ci/lib; the gate and its ledger are named above), the conformance gate, its rules and the
               # claim grammar (scripts/extensions), and the action that clones
               # the companion extension tree the application gate reads
               # (cinatra#5431; guarded by border-checks-filter-covers-inputs.test.mjs)
-              - 'scripts/ci/**'
+              - 'scripts/ci/lib/**'
               - 'scripts/extensions/**'
               - '.github/actions/**'
               - 'vitest.config.ts'
