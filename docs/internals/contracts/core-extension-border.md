@@ -229,9 +229,9 @@ rule `pack-skill-name-set-in-core`. They are read from every pinned manifest tha
 `cinatra.kind`, of any kind, an artifact included, because the product's resolver takes such a manifest
 as a provider whenever a caller allows its kind (`allowKinds`, default `skill`); the exclusion of
 artifact packs above applies to short names only. It reads the same closed sets as this rule, with the skill names
-added, and reports a set only when its names belong to two or more different packs and it holds at
-least one skill name that this rule's own names do not hold; a set this rule already explains is not
-reported twice. It is a rule of its own because a finding of this rule cannot change its key: the
+added, each name with all the packs that own it, and reports a set whose matched names are two or more
+and belong to two or more different packs, unless this rule reported the same set with the same
+matched names (then the set is already recorded and is not reported twice). It is a rule of its own because a finding of this rule cannot change its key: the
 check's base guard refuses a changed key by design. The assistant's skill bundle array in
 `src/lib/assistant-runtime/cinatra-assistant-sidecar.ts` is therefore recorded under both rules, and
 cinatra#4524 removes both. Next stage: a skill name that exists only as a `SKILL.md` folder under

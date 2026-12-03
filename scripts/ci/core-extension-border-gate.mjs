@@ -1739,13 +1739,15 @@ export function scanPackShortNameSets({ file, text, packs, declaredNames = new M
   const withSkills = skillNames.size ? packShortNames(packs, merged) : null;
   const out = [];
   const counts = new Map();
-  const read = (set, vocabulary, rule, only) => {
+  // Returns the matched names of the finding it reported for the set, or null when it reported none.
+  const read = (set, vocabulary, rule, reportedBefore = null) => {
     const found = [...new Set(set.values.filter((v) => v !== null && vocabulary.has(v)))].sort();
-    if (found.length < 2 || (only && !found.some(only))) return;
+    if (found.length < 2) return null;
     const owners = [...new Set(found.flatMap((v) => vocabulary.get(v)))].sort();
     // cinatra#5490: one pack may declare several names (its leaf and its manifest names); a set of
     // the names of ONE pack is not a set of extensions.
-    if (owners.length < 2) return;
+    if (owners.length < 2) return null;
+    if (reportedBefore && reportedBefore.join("\n") === found.join("\n")) return null;
     out.push(
       finding(
         rule,
@@ -1755,19 +1757,22 @@ export function scanPackShortNameSets({ file, text, packs, declaredNames = new M
         `core holds a closed set of the extensions ${owners.join(", ")} by their short names; behaviour follows a declaration, never a list of extensions`,
       ),
     );
+    return found;
   };
   for (const set of closedSets(sf)) {
-    read(set, names, PACK_SHORT_NAME_SET_RULE, null);
-    // pack-skill-name-set-in-core: only a set that holds a skill name the rule above does not read.
-    if (withSkills) read(set, withSkills, PACK_SKILL_NAME_SET_RULE, (v) => !names.has(v));
+    const reported = read(set, names, PACK_SHORT_NAME_SET_RULE);
+    // pack-skill-name-set-in-core: steps back only where the rule above reported this same set with
+    // the same matched names.
+    if (withSkills) read(set, withSkills, PACK_SKILL_NAME_SET_RULE, reported);
   }
   return out;
 }
 
 /** `pack-skill-name-set-in-core` (cinatra#5512): a closed set, read as `pack-short-name-set-in-core`
- *  reads it, whose names with the capability skill names added (manifestSkillNames) belong to
- *  two or more packs and hold at least one skill name that the rule above does not read. A rule of its
- *  own: the finding of the rule above cannot change its key, as the base guard refuses a changed key. */
+ *  reads it, that the rule above did not report and whose names, with the capability skill names added
+ *  (manifestSkillNames) and each name's owning packs, are two or more and belong to two or more
+ *  different packs. A rule of its own: the finding of the rule above cannot change its key, as the base
+ *  guard refuses a changed key. */
 export const PACK_SKILL_NAME_SET_RULE = "pack-skill-name-set-in-core";
 
 /** `pack-slug-in-core-json` (cinatra#4531, stage 4): a JSON file of core's own (isProductJsonFile,

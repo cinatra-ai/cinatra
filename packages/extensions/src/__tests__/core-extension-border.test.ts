@@ -950,6 +950,36 @@ describe("core/extension border — a short name is also a name the manifest dec
     }
   });
 
+  // The short-name rule reports no set of names that one pack owns; the skill-name rule then judges
+  // the set with the capability owners added.
+  it("two short names of one pack that two other packs declare as capability skill names are a finding of the skill-name rule", () => {
+    const { root, baselinePath } = tree(
+      {
+        [LEDGER]: { kind: "connector", slug: "alpha", widgetStream: [{ agentSlug: "beta" }] },
+        [RELAY]: { kind: "connector", capabilities: { "a.run": "alpha" } },
+        [NOTES]: { kind: "artifact", capabilities: { "b.run": "beta" }, artifact: { objectTypes: [{ type: "@example-org/notes:note" }] } },
+      },
+      { "src/lib/skills.ts": 'export const S = ["alpha", "beta"];\n' },
+    );
+    try {
+      expect(ruleFindings(root, baselinePath)).toEqual(["pack-skill-name-set-in-core src/lib/skills.ts:1 alpha, beta (array literal)"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("a short name and a capability skill name that one pack owns are no finding", () => {
+    const { root, baselinePath } = tree(
+      { [LEDGER]: { kind: "connector", slug: "alpha", capabilities: { "b.run": "beta" } } },
+      { "src/lib/skills.ts": 'export const S = ["alpha", "beta"];\nexport const T = ["quill-ledger", "beta"];\n' },
+    );
+    try {
+      expect(ruleFindings(root, baselinePath)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("the capabilities of a manifest without a declared kind are not read", () => {
     const { root, baselinePath } = tree({ [RELAY]: { capabilities: { "desk.open": "brisk-desk" } } }, { "src/lib/skills.ts": 'export const S = ["brisk-desk", "quill-ledger"];\n' });
     try {
