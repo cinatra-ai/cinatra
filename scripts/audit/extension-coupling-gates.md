@@ -1074,6 +1074,65 @@ pinned pack with such a file is of kind `agent` (117 pinned packs: 30 agent,
 30 connector, 30 artifact, 27 skill), so the 254 files stay. The test-file name rule then leaves out the `*.test.*`
 and `*.spec.*` files: the list holds 95.
 
+## An extension package does not import the sharing panels (cinatra#3968)
+
+The application draws a connector's Sharing tab; an extension package draws
+no Sharing page of its own. The shared conformance check
+(`scripts/extensions/conformance-gate.mjs`, rule
+`imports.sharing-panels-in-extension` in
+`scripts/extensions/lib/conformance-rules.mjs`) runs in core's enforcing run
+over every pinned package and in each extension repository through the
+reusable workflow, for a package of any kind.
+
+This rule reads ONLY imports of ONE specifier, in the files and forms listed
+below. It does
+not read host-internal `@/` imports; `imports.core-internal` reads those, in
+the package's published source files only (its walk skips `dist/`, `build/`,
+`.next/`, `coverage/` and `node_modules/`).
+
+- **The one specifier.** The SDK package's `name` in
+  `packages/sdk-ui/package.json` joined with the export key
+  `./connector-sharing-panels`: today
+  `@cinatra-ai/sdk-ui/connector-sharing-panels`. The SDK's `exports` is read
+  only to confirm that this key exists; no other key is derived. When the key
+  (or the name) is gone, the check stops with an error (exit 2): "the rule's
+  export key is gone from the SDK: update or retire the rule".
+- **Files read.** The list `uiImportFiles` gives (the UI imports rule's list):
+  every regular file under the package folder, `dist/` and `build/` included;
+  a folder named `.git` or `node_modules` is not entered and a link is not
+  followed. Of those, code files (`.ts .tsx .mts .cts .js .jsx .mjs .cjs`)
+  that are no declaration file (`.d.ts`) and no test file
+  (`*.test.*`, `*.spec.*`). A file whose text holds the specifier is parsed with
+  the TypeScript parser; a finding is a parsed module specifier of a static
+  import (type-only included), `import x = require()`, an export-from, a
+  dynamic `import()`, a `require()` or `module.require()` and a type
+  `import()`, each with a string literal (a template without a substitution
+  included). A string, a comment or `require.resolve` is no finding. A file
+  that holds the specifier and does not parse is an error of the check (exit 2).
+- **Key.** One finding per file and specifier, `file` = `<path> -> <specifier>`,
+  so each crossing has a key of its own in the known-findings list.
+- **Stated limits.** Not followed: another export key of the SDK that
+  resolves to the same file (none exists on main today: the panels' file is
+  the target of `./connector-sharing-panels` only, and no other SDK source
+  file re-exports it); a call through an alias of `require`; an alias in the
+  package's own `imports` field (`#…`); a wildcard (`*`) export pattern of the
+  SDK (none exists on main today); a bundler or `tsconfig` `paths` alias; a
+  specifier built at run time or written with escape sequences; a relative
+  path into `node_modules`.
+- **Next stage.**
+  - Host-internal `@/` imports in a package's published build output:
+    `imports.core-internal` (`scripts/extensions/conformance-gate.mjs`, the
+    `SKIP_DIRS` walk) skips `dist/` and `build/`.
+  - Bundled dependency code under a package's `node_modules/`
+    (`uiImportFiles` in `scripts/extensions/conformance-gate.mjs` does not
+    enter it), while installation requires runtime dependencies to be bundled
+    (`src/lib/extension-package-store-core.ts:445`).
+  - `.github/workflows/extension-conformance-gate.yml:30` (and its
+    `pull_request` paths) does not list `packages/sdk-ui/package.json`, which
+    this rule reads; a workflow change, with the owner's approval.
+  - `packages/sdk-ui/README.md:99-109` still shows the import to connector
+    packages; it goes with the removal of the export.
+
 ## Floors compared with the base branch (cinatra#3832)
 
 A ratchet gate compares a live count or list with a committed floor and fails

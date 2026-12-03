@@ -419,3 +419,82 @@ describe("rule: an agent, a skill or a workflow imports no UI package", () => {
     }
   });
 });
+
+// cinatra#3968: an extension package of any kind does not import the sharing
+// panels. The specifiers come from the SDK's own exports; fixtures name none.
+const SHARING = "imports.sharing-panels-in-extension";
+const PANELS = "@cinatra-ai/sdk-ui/connector-sharing-panels";
+
+function sharingResult(pkg, files = {}, baseline = {}) {
+  const dir = writeFixture({ "package.json": JSON.stringify(pkg, null, 2), "README.md": "# Made up\n", "src/index.ts": "export {};\n", ...files });
+  try {
+    return runConformanceGate({ packageDir: dir, sdkRoot: REPO_ROOT, baseline });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+function sharingHits(pkg, files) {
+  const result = sharingResult(pkg, files);
+  expect(result.infra, result.message).toBe(false);
+  return [...result.blocking, ...result.known, ...result.advisory].filter((f) => f.rule === SHARING);
+}
+
+describe("rule: an extension package does not import the sharing panels", () => {
+  it("a connector that imports the sharing panels is reported, with the file and the specifier in its key", () => {
+    const hits = sharingHits(pkgOf("connector", { uiSurface: "bundled-react" }), { "src/setup-page.tsx": `import { ConnectorSharingPanels } from "${PANELS}";\nexport const P = () => <ConnectorSharingPanels />;\n` });
+    expect(hits.map((f) => f.file)).toEqual([`src/setup-page.tsx -> ${PANELS}`]);
+    expect(hits[0].detail).toContain(JSON.stringify(PANELS));
+  });
+  it("a package of every kind that imports the sharing panels is reported", () => {
+    for (const kind of KINDS) expect(sharingHits(pkgOf(kind), { "src/view.ts": `export * from "${PANELS}";\n` }).map((f) => f.file), kind).toEqual([`src/view.ts -> ${PANELS}`]);
+  });
+  it("each parsed form is reported: export-from, import = require, dynamic import, require, module.require, type-only import and type import()", () => {
+    const forms = {
+      "src/a.ts": `export { CONNECTOR_SHARING_INTRO } from "${PANELS}";\n`,
+      "src/b.ts": `import panels = require("${PANELS}");\nexport { panels };\n`,
+      "src/c.ts": `export const load = () => import(\`${PANELS}\`);\n`,
+      "src/d.cjs": `module.exports = require("${PANELS}");\n`,
+      "src/e.cjs": `module.exports = module.require("${PANELS}");\n`,
+      "src/f.ts": `import type { ConnectorSharingPanelsProps } from "${PANELS}";\nexport type P = ConnectorSharingPanelsProps;\n`,
+      "src/g.ts": `export type P = typeof import("${PANELS}");\n`,
+      "dist/h.js": `import "${PANELS}";\n`,
+    };
+    expect(sharingHits(pkgOf("artifact"), forms).map((f) => f.file)).toEqual(Object.keys(forms).sort().map((rel) => `${rel} -> ${PANELS}`));
+  });
+  // red-first-pin: an import of another SDK subpath or of the SDK's bare name is not reported
+  it("an import of another SDK subpath or of the SDK's bare name is not reported", () => {
+    const text = 'import { PermissionsPanel } from "@cinatra-ai/sdk-ui/permissions-panel";\nimport { Main } from "@cinatra-ai/sdk-ui";\nexport { PermissionsPanel, Main };\n';
+    expect(sharingHits(pkgOf("connector"), { "src/setup-page.tsx": text })).toEqual([]);
+  });
+  // red-first-pin: a string, a comment or a template with a substitution that holds the specifier is not reported
+  it("a string, a comment or a template with a substitution that holds the specifier is not reported", () => {
+    const text = `// import "${PANELS}";\nexport const a = "${PANELS}";\nexport const b = \`\${a}\`;\nexport const c = import(\`${PANELS}\${"x"}\`);\nexport const d = require.resolve("${PANELS}");\n`;
+    expect(sharingHits(pkgOf("connector"), { "src/a.ts": text })).toEqual([]);
+  });
+  // red-first-pin: a test file that imports the sharing panels is not reported
+  it("a test file that imports the sharing panels is not reported", () => {
+    expect(sharingHits(pkgOf("connector"), { "src/setup.test.tsx": `import "${PANELS}";\n` })).toEqual([]);
+  });
+  it("a code file that holds the specifier and does not parse is an error of the check that names it, never a pass", () => {
+    const result = sharingResult(pkgOf("connector"), { "src/broken.ts": `import "${PANELS}";\nexport const V = () => <div />;\n` });
+    expect(result.infra).toBe(true);
+    expect(result.message).toMatch(/src\/broken\.ts does not parse/);
+  });
+  it("a recorded crossing covers its own file and specifier only", () => {
+    const pkg = pkgOf("connector");
+    const files = { "src/a.ts": `import "${PANELS}";\n`, "src/b.ts": `import "${PANELS}";\n` };
+    const result = sharingResult(pkg, files, { [pkg.name]: { [`${SHARING}::src/a.ts -> ${PANELS}`]: "cinatra#3968" } });
+    expect(result.infra).toBe(false);
+    expect(result.known.filter((f) => f.rule === SHARING).map((f) => f.file)).toEqual([`src/a.ts -> ${PANELS}`]);
+    expect(result.blocking.filter((f) => f.rule === SHARING).map((f) => f.file)).toEqual([`src/b.ts -> ${PANELS}`]);
+  });
+  it("the one forbidden specifier is the SDK's name joined with its export key; a missing key is an error of the check", async () => {
+    const rules = await import("../lib/conformance-rules.mjs");
+    const spec = (pkg) => rules.sharingPanelsSpecifier?.(pkg);
+    expect(spec(rules.loadLiveRules(REPO_ROOT).sdkUiPkg)).toBe(PANELS);
+    expect(spec({ name: "@example-org/made-up-sdk", exports: { "./connector-sharing-panels": "./src/p.tsx" } })).toBe("@example-org/made-up-sdk/connector-sharing-panels");
+    for (const gone of [{ name: "@example-org/made-up-sdk", exports: { ".": "./src/index.ts" } }, { name: "@example-org/made-up-sdk" }, { exports: { "./connector-sharing-panels": "./src/p.tsx" } }]) {
+      expect(() => spec(gone), JSON.stringify(gone)).toThrow(/the rule's export key is gone from the SDK.*update or retire the rule/);
+    }
+  });
+});

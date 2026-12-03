@@ -71,6 +71,8 @@ import {
   checkKindRoles,
   checkAgentKindRoles,
   uiImportFindings,
+  sharingPanelsImportFindings,
+  sharingPanelsSpecifier,
   ScannerError,
 } from "./lib/conformance-rules.mjs";
 import { stripComments } from "../audit/lib/strip-comments.mjs";
@@ -2595,9 +2597,15 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // the pinned commit), `dist/` and `build/` included, not only what is
   // published (`uiImportFiles`). Links are not read. A missing parser or a
   // file that does not parse is an error of the check (exit 2), never a pass.
+  // cinatra#3968: the rule that a package of any kind does not import the
+  // sharing panels reads the same files, for the ONE specifier
+  // `sharingPanelsSpecifier` names (an error of the check when the SDK no
+  // longer exports its key).
   try {
     const regularFiles = uiImportFiles(packageDir);
-    findings.push(...uiImportFindings(pkg, regularFiles, (rel) => readFileSync(join(packageDir, rel), "utf8")));
+    const readText = (rel) => readFileSync(join(packageDir, rel), "utf8");
+    findings.push(...uiImportFindings(pkg, regularFiles, readText));
+    findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, [sharingPanelsSpecifier(rules.sdkUiPkg)]));
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;
