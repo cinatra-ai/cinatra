@@ -468,6 +468,114 @@ Next stage.
 - Type ids in a namespace that no extension declares, and shape values. They need a property that
   does not fail when a generic name gets its first user. None is known yet.
 
+### `vendor-short-name-in-core-name` (cinatra#5357, stage 1)
+
+Core never names an installed extension. This rule finds file, folder and route names in core
+that are named after an extension which talks to one outside vendor.
+
+The pinned extensions are the ones the check's existing lock reading yields; this rule reads no lock itself.
+
+What the check reads: every file and folder name under `src/` and `packages/<name>/src` (route
+segments are the folders under `src/app`), except the test and tooling file names of the gate's
+shared predicate (`*.test.*`, `*.spec.*`, `*.fixture.*`, `*.stories.*`, `vitest.*`,
+`vite.config.*`), the folders the gate's walk skips (`node_modules`, `.git`, `.next`, `.turbo`,
+`dist`, `build`, `coverage`, `__tests__`, `tests`, `__stubs__`, `__mocks__`, `__fixtures__`,
+`__snapshots__`), the generated map folders (`src/lib/generated`, `src/lib/authz/__generated__`,
+`src/lib/object-history/__generated__`) and the design fixture folder (`src/app/design-fixtures`),
+as every reading of this gate leaves them out; and it fails on each name that carries, as whole word
+parts, the short name of a pinned extension whose own code names, in a plain `http:` or `https:`
+string literal (a string or a template without a substitution), an outside host carrying that
+short name. An endpoint is read only from a string literal that contains no whitespace and that the platform's URL parser (WHATWG `URL`) parses as an `http:` or `https:` URL; the host is the parser's `hostname`, whatever spelling the literal uses. An endpoint written as a template with a substitution, and endpoint
+literals with any other scheme (`wss:`, `ws:` and others), are not read in this stage.
+
+In detail:
+
+- The vendor short names. A short name is a pinned package's name without its scope and its kind
+  suffix (`-agent`, `-assistant`, `-connector`, `-artifact(s)`, `-skill`, `-workflow`). A package
+  counts as a vendor when its own code names an outside host whose registrable name carries its
+  short name. The rule reads the code files of each pinned package in the materialized
+  `extensions/` tree, at `extensions/<scope without @>/<name>`. It leaves out tests, the `SKIP_DIRS` folders and the folders `test`,
+  `fixtures`, `mocks` and `e2e`. It parses every string literal and template without a
+  substitution, but no comment; a template with any substitution is not read. A literal is read as an
+  endpoint as stated above, and nothing of its own text is read after the parse: the host is the
+  parser's `hostname`. The registrable name is the host's last two
+  labels, and its first label must carry the short name as whole word parts (`api.nango.dev`
+  carries `nango`). A host without a registrable name is dropped: an IPv4 or IPv6 address, a
+  single-label host (`localhost` among them), and a host under the names that RFC 2606 and RFC 6761
+  reserve: `example.com`, `example.net`, `example.org`, and the top-level names `example`, `test`,
+  `invalid`, `localhost` and `local`. A host with non-ASCII letters is read in the parser's
+  punycode form (`xn--...`). Core lists no vendor. On main today the reading derives eight short names.
+- The names core defines: every file and folder under `src/` and `packages/<name>/src`, whatever
+  the file extension. A file's name is read without its last extension; a name that starts with a
+  dot keeps its whole name. Every folder under `src/app` counts as a route segment. Left out: the
+  `SKIP_DIRS` folders (`__tests__`, `tests`, `__fixtures__`, `__mocks__`, `__stubs__`,
+  `__snapshots__`, `build`, `dist`, `coverage`, `node_modules` and the like), the generated map
+  folders, the design fixture folder, and file names that mark a test, spec, fixture, story or
+  test runner config (`*.test.*`, `*.spec.*`, `*.fixture.*`, `*.stories.*`, `vitest.*`,
+  `vite.config.*`).
+- The matching. One splitter serves all three kinds of names and the short name itself. It splits on
+  `-`, `_`, `/`, `.`, `:`, spaces and brackets, on camelCase and PascalCase borders, and on borders
+  between letters and digits, so a short name written with `.` or `_` (`acme_cloud`) matches as one
+  written with `-`. A run of parts may join, so `GitHub` carries `github`. Each name gives one finding, keyed
+  `<path>::<kind> <name> carries <short name>`.
+
+A missing anchor fails the check; it never reads nothing in silence:
+
+- `src/`, `src/app` or `packages/` missing, or not a directory;
+- a symlink anywhere the walk goes, roots included (`src/`, `packages/`, `packages/<name>`,
+  `packages/<name>/src`, and any file or folder below them). The walk checks each entry with
+  lstat first and never follows a symlink, so a symlink whose target is missing fails too;
+- a pinned package without a real directory at `extensions/<scope without @>/<name>`.
+
+The rule had 37 findings when it was seeded: 32 files and 5 routes. Each one stands in the ledger
+with the issue that removes it.
+
+Stated limits:
+
+- The rule finds only vendors whose extension code holds a fixed outside URL. A self-hosted system
+  that the admin gives a URL for (WordPress, Drupal, Plane, Twenty) has no such host, so names after
+  it are not read. A Google service whose host label is `googleapis` is not read either.
+- Only `http:` and `https:` endpoint literals are read. An extension that names its vendor's host
+  only with another scheme (for example a `wss:` or `ws:` endpoint) is not derived as a vendor, so
+  names after it are not read.
+- A string with whitespace is not read, so an endpoint embedded in a sentence is not read.
+- A string without whitespace that is a URL but is not used as an endpoint is read: a
+  documentation or console link, a schema or namespace id, an OAuth scope, an example URL. On the
+  pinned extensions today these are links to the vendor's own site (`github.com/settings/developers`,
+  `login.tailscale.com/admin/...`), which name the vendor's host as the rule intends; Google scope
+  and console URLs, an XML namespace (`www.omg.org`), a docs link to another site and placeholders,
+  none of which carries the extension's own short name. A link to a third party's site derives a
+  vendor only when that site's name carries the extension's own short name (an extension named
+  after a standard whose site it links, for example).
+- An endpoint written as a template with a substitution is not read. One pinned connector writes a
+  host that way today (`tailscale-connector/src/tailscale-hostname.mjs:612`,
+  `https://${host}.${net}.ts.net`); its vendor is derived anyway from a plain literal in the same
+  package (`"https://api.tailscale.com/api/v2"`, `src/tailscale-api.mjs:27`).
+- The registrable name is read as the last two labels, without the public suffix list, so a host
+  under a two-part suffix such as `co.uk` reads the suffix.
+- In an extension, only code files are read (not JSON or other data), and a symlink inside the
+  package is not followed.
+- A pinned package whose name has no kind suffix has no short name and is not read.
+- Package folder names, package names and files of a package outside its `src/` are not read.
+- A name that carries the short name only as part of a longer word (`githubs`) is not a finding.
+- The name splitter does not treat `+` as a word border, so `zorblax+sync` does not carry
+  `zorblax`.
+
+Next stage:
+
+- endpoint templates with a substitution in the vendor derivation;
+- endpoint literals with schemes other than `http:` and `https:` (`wss:`, `ws:` and others) in the
+  vendor derivation;
+- a field in the extension manifest that names the outside system, so the self-hosted systems
+  become readable too;
+- table names (drizzle's `pgTable` and SQL `CREATE TABLE`), including the tables defined under
+  `migrations/core/`;
+- background job names;
+- SDK exports;
+- the same derived vendor set can serve the single-short-name reading of cinatra#5356;
+- an extension checked out at a custom path (`path` in its `cinatra.devExtensions` entry): today
+  only `extensions/<scope without @>/<name>` is read.
+
 ### Retired word rules (cinatra#5060)
 
 The five `registry-word-in-core*` rules (host job names, host capability ids, capability id
