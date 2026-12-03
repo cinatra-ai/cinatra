@@ -22,17 +22,39 @@
 // `packages/`, the same file kinds, skipped folders and exclusions), through the gate's
 // own reader `exactStringLiterals`. A token counts only when it is EXACTLY one
 // extension tool name; a longer token that contains the name does not.
+// THE PROPERTY-NAME READING (cinatra#5355, stage 1): in the same files, the unquoted
+// property names of object literal members (a property, a shorthand property, a method, a
+// getter or a setter) written as an identifier (`gmail_aliases_list: "discovery"`), a
+// numeric literal or a bigint literal, by the key JavaScript gives them (`0x10` and `0x10n`
+// read as `16`, `0.0` as `0`), through the gate's reader `objectLiteralPropertyNames`,
+// counted the same way. A quoted name and a computed name that is a string or a template
+// without a substitution are string tokens already and stay with the first reading, so
+// each place is reported once. An object literal that is an assignment target
+// (`({ a: x } = s)`, a `for (... of/in ...)` target, nested or wrapped) is a destructuring
+// pattern and is not read; a default value inside it is an object being built and is read.
 //
 // THE RECORDED LIST beside this file (extension-border-tool-names.recorded.json) holds
-// the crossings core has today: file, tool name and the issue that removes it. It only
-// shrinks: a crossing not on it fails, an entry whose crossing is gone fails until it is
-// removed, and the list may not gain an entry against the base branch
-// (scripts/audit/lib/floor-base-guard.mjs).
+// the crossings core has today: file, tool name and the issue that removes it; an entry of
+// the property-name reading says so (`"reading": "property-name"`). It only shrinks: a
+// crossing not on it fails, an entry whose crossing is gone fails until it is removed, and
+// the list may not gain an entry against the base branch (scripts/audit/lib/floor-base-guard.mjs).
+// The list's `readings` names the readings it ratchets. As in the border gate's ledger
+// (its `rules`), a reading the base's list does not name is seeded once by the change that
+// adds it, and a reading the base names never gains an entry; a list without `readings`
+// ratchets the string reading only. The readings are append-only against the base.
 //
-// STATED LIMITS (not read): a tool name built at run time (`${prefix}_send`), held in an
-// identifier or object key without quotes, or written in a regular expression; the tools
-// of external MCP toolboxes (their names come from the remote site at run time); the
-// tools the host derives from published agents (read from the database).
+// STATED LIMITS (not read): a tool name built at run time (`${prefix}_send`); a name held
+// in a variable, in a type, interface or class member, or as any other computed name
+// (`[0]`, `[-1]`, `[key]`); an unquoted name in destructuring patterns, in declarations,
+// parameters and assignments (a quoted name there is a string token and is read by the
+// first reading); a name in a regular expression; the tools of external
+// MCP toolboxes (their names come from the remote site at run time); the tools the host
+// derives from published agents (read from the database).
+//
+// NEXT STAGE (cinatra#5355, not read yet): the keys of core's JSON files
+// (src/lib/authz/__generated__/inventory.json), a name prefix that only one extension's
+// tools carry, the ability ids of a site plugin, and the wrapper tool names in
+// packages/objects/src/taxonomy.ts.
 //
 // WHEN THE PINNED SET IS NOT ON DISK. The stale-entry check ("the crossing is gone") is
 // decided from the names the extensions register, so it can only be decided when every
@@ -49,7 +71,7 @@
 // scripts/ci/sync-dev-extensions.mjs --pinned`). Without it the case is skipped,
 // unless CINATRA_REQUIRE_EXTENSIONS=1, which turns a missing tree into a failure.
 //
-// red-first-expect: Cannot find module
+// red-first-expect: the border gate exports objectLiteralPropertyNames
 // red-first-pin: counts a name only when an extension registers it and core does not
 // red-first-pin: a name that core registers more often than the extension roads is core's
 // red-first-pin: compares the crossings with the recorded list both ways
@@ -57,7 +79,8 @@
 // red-first-pin: the recorded list does not grow against the base branch
 
 import { describe, expect, it, vi } from "vitest";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -71,10 +94,12 @@ const REPO_ROOT = path.join(__dirname, "..", "..", "..");
 const RECORDED_FILE = "src/lib/__tests__/extension-border-tool-names.recorded.json";
 const TEST_FILE = "src/lib/__tests__/extension-border-tool-names.test.ts";
 
+type Reader = (o: { file: string; text: string }) => { value: string; line: number }[];
 type Gate = {
   PRODUCT_ROOTS: string[];
   walkProductFiles: (dir: string, acc?: string[], repoRoot?: string | null) => string[];
-  exactStringLiterals?: (o: { file: string; text: string }) => { value: string; line: number }[];
+  exactStringLiterals?: Reader;
+  objectLiteralPropertyNames?: Reader;
 };
 type FloorGuard = {
   compareFloorWithBase: (o: Record<string, unknown>) => { status: string; ok: boolean; ref?: string; lines: string[] };
@@ -95,10 +120,17 @@ type StaleLib = {
 /** The stale-entry rules live in scripts/audit/lib/tool-names-stale-entries.mjs. */
 const staleLib = async () => (await import(pathToFileURL(path.join(REPO_ROOT, "scripts/audit/lib/tool-names-stale-entries.mjs")).href)) as unknown as StaleLib;
 
-type Crossing = { file: string; name: string; owners: string[]; lines: number[] };
-type RecordedEntry = { file: string; name: string; issue: string };
+/** The readings of the check: the string tokens (stage of cinatra#4531) and the unquoted
+ *  property names of object literals (cinatra#5355). */
+const READINGS = ["string", "property-name"] as const;
+type ReadingId = (typeof READINGS)[number];
+type Crossing = { file: string; name: string; owners: string[]; lines: number[]; reading?: ReadingId };
+type RecordedEntry = { file: string; name: string; issue: string; reading?: ReadingId };
+type RecordedDoc = { readings: ReadingId[] | null; entries: RecordedEntry[] };
 
-const keyOf = (e: { file: string; name: string }) => `${e.file}::${e.name}`;
+const readingOf = (e: { reading?: ReadingId }): ReadingId => e.reading ?? "string";
+const keyOf = (e: { file: string; name: string; reading?: ReadingId }) =>
+  readingOf(e) === "string" ? `${e.file}::${e.name}` : `${e.file}::${e.name} (${readingOf(e)})`;
 
 /** name -> owners, for every name an extension registers and core does not. */
 export function extensionToolOwners(
@@ -133,18 +165,36 @@ function requireReader() {
   return gate.exactStringLiterals!;
 }
 
-/** Every string token of the given core files that is exactly an extension tool name. */
+function requirePropertyNameReader() {
+  expect(typeof gate.objectLiteralPropertyNames, "the border gate exports objectLiteralPropertyNames").toBe("function");
+  return gate.objectLiteralPropertyNames!;
+}
+
+/** The gate's reader of one reading. */
+function readerOf(reading: ReadingId): Reader {
+  return reading === "string" ? requireReader() : requirePropertyNameReader();
+}
+
+/** Every string token and every unquoted object-literal property name of the given core files
+ *  that is exactly an extension tool name. */
 export function findToolNameCrossings(files: readonly { file: string; text: string }[], owners: ReadonlyMap<string, string[]>): Crossing[] {
-  const read = requireReader();
   const byKey = new Map<string, Crossing>();
-  for (const { file, text } of files) {
-    for (const { value, line } of read({ file, text })) {
-      const own = owners.get(value);
-      if (!own) continue;
-      const key = keyOf({ file, name: value });
-      const hit = byKey.get(key) ?? { file, name: value, owners: own, lines: [] };
-      hit.lines.push(line);
-      byKey.set(key, hit);
+  for (const reading of READINGS) {
+    const read = readerOf(reading);
+    for (const { file, text } of files) {
+      for (const { value, line } of read({ file, text })) {
+        const own = owners.get(value);
+        if (!own) continue;
+        const hit: Crossing = byKey.get(keyOf({ file, name: value, reading })) ?? {
+          file,
+          name: value,
+          owners: own,
+          lines: [],
+          ...(reading === "string" ? {} : { reading }),
+        };
+        hit.lines.push(line);
+        byKey.set(keyOf(hit), hit);
+      }
     }
   }
   return [...byKey.values()].sort((a, b) => keyOf(a).localeCompare(keyOf(b)));
@@ -159,20 +209,49 @@ export function compareWithRecorded(crossings: readonly Crossing[], recorded: re
   };
 }
 
-export function parseRecorded(text: string): RecordedEntry[] {
-  const doc = JSON.parse(text) as { entries?: unknown };
+const isReading = (r: unknown): r is ReadingId => (READINGS as readonly unknown[]).includes(r);
+
+/** The recorded list with its `readings` (null when the list has none). */
+export function parseRecordedDoc(text: string): RecordedDoc {
+  const doc = JSON.parse(text) as { entries?: unknown; readings?: unknown };
   if (!Array.isArray(doc.entries)) throw new Error("the recorded list has no `entries` array");
-  return doc.entries.map((e: RecordedEntry) => {
+  let readings: ReadingId[] | null = null;
+  if (doc.readings !== undefined) {
+    if (!Array.isArray(doc.readings) || !doc.readings.every(isReading)) {
+      throw new Error(`the recorded list's \`readings\` names a reading the check does not have: ${JSON.stringify(doc.readings)}`);
+    }
+    readings = doc.readings;
+  }
+  const entries = doc.entries.map((e: RecordedEntry) => {
     if (typeof e?.file !== "string" || typeof e?.name !== "string" || !/^cinatra#\d+$/.test(String(e?.issue))) {
       throw new Error(`a recorded entry needs file, name and issue (cinatra#<n>): ${JSON.stringify(e)}`);
     }
-    return { file: e.file, name: e.name, issue: e.issue };
+    if (e.reading !== undefined && (!isReading(e.reading) || e.reading === "string")) {
+      throw new Error(`a recorded entry names an unknown reading (leave it out for the string reading): ${JSON.stringify(e)}`);
+    }
+    return { file: e.file, name: e.name, issue: e.issue, ...(e.reading ? { reading: e.reading } : {}) };
   });
+  return { readings, entries };
 }
 
-export function recordedGrowth(base: readonly RecordedEntry[], head: readonly RecordedEntry[]): string[] {
-  const known = new Set(base.map(keyOf));
-  return head.map(keyOf).filter((k) => !known.has(k)).sort();
+export function parseRecorded(text: string): RecordedEntry[] {
+  return parseRecordedDoc(text).entries;
+}
+
+/** The growth of the list against the base. A reading the base ratchets (its `readings`, or the
+ *  string reading alone when the base has none) gains no entry and is not dropped; an entry of a
+ *  reading the base does not ratchet is the one-time seed of the change that adds the reading. */
+export function recordedGrowth(base: RecordedDoc, head: RecordedDoc): string[] {
+  const ratcheted = new Set<ReadingId>(base.readings ?? ["string"]);
+  const known = new Set(base.entries.map(keyOf));
+  const grown: string[] = [];
+  for (const r of ratcheted) {
+    if (!(head.readings ?? ["string"]).includes(r)) grown.push(`a reading of the base is gone at the head (the readings are append-only): ${r}`);
+  }
+  for (const e of head.entries) {
+    if (!known.has(keyOf(e)) && ratcheted.has(readingOf(e))) grown.push(keyOf(e));
+  }
+  return grown.sort();
 }
 
 describe("tool-name border: the comparison (made-up packages)", () => {
@@ -239,9 +318,178 @@ describe("tool-name border: the comparison (made-up packages)", () => {
 
   it("the recorded list may not grow against the base", () => {
     const base = [{ file: "src/a.ts", name: "acme_send", issue: "cinatra#1" }];
-    expect(recordedGrowth(base, [])).toEqual([]);
-    expect(recordedGrowth(base, [...base, { file: "src/b.ts", name: "acme_send", issue: "cinatra#1" }])).toEqual(["src/b.ts::acme_send"]);
+    const doc = (entries: RecordedEntry[], readings: ReadingId[] | null = null): RecordedDoc => ({ readings, entries });
+    expect(recordedGrowth(doc(base), doc([]))).toEqual([]);
+    expect(recordedGrowth(doc(base), doc([...base, { file: "src/b.ts", name: "acme_send", issue: "cinatra#1" }]))).toEqual(["src/b.ts::acme_send"]);
     expect(() => parseRecorded('{"entries":[{"file":"src/a.ts","name":"x"}]}')).toThrow(/issue/);
+  });
+
+  it("finds an extension tool name written as an unquoted or a quoted property name", () => {
+    requirePropertyNameReader();
+    const owners = new Map([["acme_widget_send", ["@zz-vendor/acme-connector"]]]);
+    const text = [
+      'const a = { acme_widget_send: "discovery" };',
+      'const b = { "acme_widget_send": "discovery" };',
+      "const c = { acme_widget_send };",
+      "const d = { acme_widget_send() { return 1; } };",
+    ].join("\n");
+    expect(findToolNameCrossings([{ file: "src/lib/zz-core.ts", text }], owners)).toEqual([
+      { file: "src/lib/zz-core.ts", name: "acme_widget_send", owners: ["@zz-vendor/acme-connector"], lines: [2] },
+      { file: "src/lib/zz-core.ts", name: "acme_widget_send", owners: ["@zz-vendor/acme-connector"], lines: [1, 3, 4], reading: "property-name" },
+    ]);
+  });
+
+  it("finds an extension tool name written as a numeric property name, by the key JavaScript gives it", () => {
+    requirePropertyNameReader();
+    const own = ["@zz-vendor/digit-connector"];
+    const owners = new Map([["0", own], ["16", own], ["1000", own], ["0.5", own]]);
+    const text = ["const a = { 0: h };", "const b = { 0.0: h };", "const c = { 0x10: h };", "const d = { 1e3: h };", "const e = { 1_000: h };", "const f = { .5: h };"].join("\n");
+    expect(findToolNameCrossings([{ file: "src/lib/zz-core.ts", text }], owners)).toEqual([
+      { file: "src/lib/zz-core.ts", name: "0", owners: own, lines: [1, 2], reading: "property-name" },
+      { file: "src/lib/zz-core.ts", name: "0.5", owners: own, lines: [6], reading: "property-name" },
+      { file: "src/lib/zz-core.ts", name: "1000", owners: own, lines: [4, 5], reading: "property-name" },
+      { file: "src/lib/zz-core.ts", name: "16", owners: own, lines: [3], reading: "property-name" },
+    ]);
+  });
+
+  it("finds an extension tool name written as a bigint property name, by the key JavaScript gives it", () => {
+    requirePropertyNameReader();
+    const own = ["@zz-vendor/digit-connector"];
+    const owners = new Map([["7", own], ["16", own]]);
+    const text = ["const a = { 7n: h };", "const b = { 0x10n: h };"].join("\n");
+    expect(findToolNameCrossings([{ file: "src/lib/zz-core.ts", text }], owners)).toEqual([
+      { file: "src/lib/zz-core.ts", name: "16", owners: own, lines: [2], reading: "property-name" },
+      { file: "src/lib/zz-core.ts", name: "7", owners: own, lines: [1], reading: "property-name" },
+    ]);
+  });
+
+  it("reports each place once, whatever form its property name has", () => {
+    requirePropertyNameReader();
+    const own = ["@zz-vendor/acme-connector"];
+    const owners = new Map([["acme_widget_send", own], ["0", own]]);
+    const text = [
+      "const a = { acme_widget_send: h };",
+      'const b = { "acme_widget_send": h };',
+      'const c = { ["acme_widget_send"]: h };',
+      "const d = { [`acme_widget_send`]: h };",
+      "const e = { 0: h };",
+      'const f = { "0": h };',
+    ].join("\n");
+    const found = findToolNameCrossings([{ file: "src/lib/zz-core.ts", text }], owners);
+    const places = found.flatMap((c) => c.lines.map((line) => `${c.name}@${line}`));
+    expect(places.sort()).toEqual(["0@5", "0@6", "acme_widget_send@1", "acme_widget_send@2", "acme_widget_send@3", "acme_widget_send@4"]);
+  });
+
+  describe("an object literal that is an assignment target is not read", () => {
+    const owners = new Map([["acme_widget_send", ["@zz-vendor/acme-connector"]]]);
+    const found = (text: string) => {
+      requirePropertyNameReader();
+      return findToolNameCrossings([{ file: "src/lib/zz-core.ts", text }], owners);
+    };
+    it("on the left side of an assignment", () => {
+      expect(found("({ acme_widget_send: x } = s);")).toEqual([]);
+      expect(found("({ acme_widget_send } = s);")).toEqual([]);
+    });
+    it("on the left side of a compound or logical assignment", () => {
+      expect(found("({ acme_widget_send: x } ||= s);")).toEqual([]);
+      expect(found("({ acme_widget_send: x } += s);")).toEqual([]);
+    });
+    it("nested in an object target", () => {
+      expect(found("({ a: { acme_widget_send: x } } = s);")).toEqual([]);
+      expect(found("({ ...{ acme_widget_send: x } } = s);")).toEqual([]);
+    });
+    it("nested in an array target", () => {
+      expect(found("[{ acme_widget_send: x }] = s;")).toEqual([]);
+      expect(found("[a, ...{ acme_widget_send: x }] = s;")).toEqual([]);
+    });
+    it("as the target of for-of", () => {
+      expect(found("for ({ acme_widget_send: x } of list) {}")).toEqual([]);
+    });
+    it("as the target of for-in", () => {
+      expect(found("for ({ acme_widget_send: x } in o) {}")).toEqual([]);
+    });
+    it("wrapped in parentheses, as, satisfies or a non-null mark", () => {
+      expect(found("(({ acme_widget_send: x }) = s);")).toEqual([]);
+      expect(found("(({ acme_widget_send: x } as T) = s);")).toEqual([]);
+      expect(found("(({ acme_widget_send: x } satisfies T) = s);")).toEqual([]);
+      expect(found("(({ acme_widget_send: x }!) = s);")).toEqual([]);
+    });
+    it("a default value inside a target is an object being built and is read", () => {
+      expect(found("({ a = { acme_widget_send: 1 } } = s);").map((c) => c.lines)).toEqual([[1]]);
+      expect(found("({ a: x = { acme_widget_send: 1 } } = s);").map((c) => c.lines)).toEqual([[1]]);
+      expect(found("[x = { acme_widget_send: 1 }] = s;").map((c) => c.lines)).toEqual([[1]]);
+      expect(found("({ acme_widget_send: x } = { acme_widget_send: 1 });").map((c) => c.lines)).toEqual([[1]]);
+    });
+  });
+
+  it("does not read a property name that is no extension tool, or a name outside an object literal", () => {
+    requirePropertyNameReader();
+    const owners = new Map([["acme_widget_send", ["@zz-vendor/acme-connector"]]]);
+    const text = [
+      'const a = { zz_other_tool: "discovery", acme_widget_send_v2: 1 };',
+      "type T = { acme_widget_send: string };",
+      "const { acme_widget_send: x } = y;",
+      "y.acme_widget_send();",
+    ].join("\n");
+    expect(findToolNameCrossings([{ file: "src/lib/zz-core.ts", text }], owners)).toEqual([]);
+  });
+
+  it("does not read a property name in a test file", () => {
+    requirePropertyNameReader();
+    const owners = new Map([["acme_widget_send", ["@zz-vendor/acme-connector"]]]);
+    const root = mkdtempSync(path.join(tmpdir(), "zz-tool-names-"));
+    try {
+      mkdirSync(path.join(root, "src", "lib", "__tests__"), { recursive: true });
+      writeFileSync(path.join(root, "src", "lib", "__tests__", "zz-core.test.ts"), 'const a = { acme_widget_send: "x" };\n');
+      writeFileSync(path.join(root, "src", "lib", "zz-core.spec.ts"), 'const a = { acme_widget_send: "x" };\n');
+      writeFileSync(path.join(root, "src", "lib", "zz-core.ts"), 'const a = { acme_widget_send: "x" };\n');
+      const files = gate.walkProductFiles(path.join(root, "src"), [], root).map((abs) => ({
+        file: path.relative(root, abs).split(path.sep).join("/"),
+        text: readFileSync(abs, "utf8"),
+      }));
+      expect(findToolNameCrossings(files, owners).map(keyOf)).toEqual(["src/lib/zz-core.ts::acme_widget_send (property-name)"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reports a recorded property-name entry whose crossing is gone as stale", () => {
+    requirePropertyNameReader();
+    const owners = new Map([["acme_widget_send", ["@zz-vendor/acme-connector"]]]);
+    const files = [{ file: "src/lib/zz-core.ts", text: 'const a = { other_key: "x" };\nrun("acme_widget_send");' }];
+    const recorded = parseRecorded(
+      JSON.stringify({
+        readings: ["string", "property-name"],
+        entries: [
+          { file: "src/lib/zz-core.ts", name: "acme_widget_send", issue: "cinatra#1" },
+          { file: "src/lib/zz-core.ts", name: "acme_widget_send", issue: "cinatra#1", reading: "property-name" },
+        ],
+      }),
+    );
+    const { fresh, stale } = compareWithRecorded(findToolNameCrossings(files, owners), recorded);
+    expect(fresh).toEqual([]);
+    expect(stale.map(keyOf)).toEqual(["src/lib/zz-core.ts::acme_widget_send (property-name)"]);
+  });
+
+  it("seeds a reading the base list does not name once, and then never lets it grow", () => {
+    requirePropertyNameReader();
+    const str = { file: "src/a.ts", name: "acme_send", issue: "cinatra#1" };
+    const prop: RecordedEntry = { file: "src/b.ts", name: "acme_send", issue: "cinatra#1", reading: "property-name" };
+    const prop2: RecordedEntry = { file: "src/c.ts", name: "acme_send", issue: "cinatra#1", reading: "property-name" };
+    const both: ReadingId[] = ["string", "property-name"];
+    // The base has no `readings`: it ratchets the string reading; the property-name entries are the seed.
+    expect(recordedGrowth({ readings: null, entries: [str] }, { readings: both, entries: [str, prop] })).toEqual([]);
+    // A string entry is still growth in the seeding change.
+    expect(recordedGrowth({ readings: null, entries: [str] }, { readings: both, entries: [str, { ...str, file: "src/d.ts" }, prop] })).toEqual(["src/d.ts::acme_send"]);
+    // Once the base names the reading it gains no entry, also after its last entry left.
+    expect(recordedGrowth({ readings: both, entries: [str, prop] }, { readings: both, entries: [str, prop, prop2] })).toEqual(["src/c.ts::acme_send (property-name)"]);
+    expect(recordedGrowth({ readings: both, entries: [str] }, { readings: both, entries: [str, prop] })).toEqual(["src/b.ts::acme_send (property-name)"]);
+    // A reading of the base is never dropped.
+    expect(recordedGrowth({ readings: both, entries: [str] }, { readings: null, entries: [str] })).toEqual([
+      "a reading of the base is gone at the head (the readings are append-only): property-name",
+    ]);
+    expect(() => parseRecordedDoc('{"readings":["zz"],"entries":[]}')).toThrow(/reading/);
+    expect(() => parseRecordedDoc('{"entries":[{"file":"src/a.ts","name":"x","issue":"cinatra#1","reading":"zz"}]}')).toThrow(/reading/);
   });
 });
 
@@ -406,11 +654,21 @@ describe.skipIf(!HAS_EXTENSIONS && !REQUIRE_EXTENSIONS)("tool-name border: the r
 
     const files = coreFiles();
     const crossings = findToolNameCrossings(files, owners);
-    const recorded = parseRecorded(readFileSync(path.join(REPO_ROOT, RECORDED_FILE), "utf8"));
+    const recordedDoc = parseRecordedDoc(readFileSync(path.join(REPO_ROOT, RECORDED_FILE), "utf8"));
+    expect(recordedDoc.readings, `${RECORDED_FILE} names every reading of the check in \`readings\``).toEqual([...READINGS]);
+    const recorded = recordedDoc.entries;
     const { fresh, stale: undecided } = compareWithRecorded(crossings, recorded);
     const missingPinned = await pinnedExtensionsMissingOnDisk();
     const { decidableStale } = await staleLib();
-    const stale = decidableStale(undecided, files, missingPinned, requireReader());
+    // Each entry is decided with the reader of its own reading.
+    const stale = READINGS.flatMap((reading) =>
+      decidableStale(
+        undecided.filter((r) => readingOf(r) === reading),
+        files,
+        missingPinned,
+        readerOf(reading),
+      ),
+    );
     expect(
       fresh.map((c) => `${c.file}:${c.lines.join(",")} names "${c.name}" (${c.owners.join(", ")})`),
       "core calls an extension's tool by its name; behaviour follows what the extension registers, never its tool names",
@@ -419,12 +677,12 @@ describe.skipIf(!HAS_EXTENSIONS && !REQUIRE_EXTENSIONS)("tool-name border: the r
   }, 300_000);
 
   it("the recorded list does not grow against the base branch", () => {
-    const head = parseRecorded(readFileSync(path.join(REPO_ROOT, RECORDED_FILE), "utf8"));
+    const head = parseRecordedDoc(readFileSync(path.join(REPO_ROOT, RECORDED_FILE), "utf8"));
     const result = floorGuard.compareFloorWithBase({
       gate: "extension-border-tool-names",
       floorPath: RECORDED_FILE,
       headFloor: head,
-      parse: (text: string) => parseRecorded(text),
+      parse: (text: string) => parseRecordedDoc(text),
       grown: recordedGrowth,
       repoRoot: REPO_ROOT,
     });
