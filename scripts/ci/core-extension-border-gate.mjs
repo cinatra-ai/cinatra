@@ -2457,34 +2457,42 @@ export function registrableNameOf(host) {
   return registrable;
 }
 
-/** The fixed host part of an `http:`/`https:` template whose authority continues after a
- *  substitution (cinatra#5357): `https://${tenant}.acme.dev/x` gives `acme.dev`. Read only when the
- *  head is the scheme and an open authority (no `/`, `?` or `#` yet). The fixed text is the literal
- *  after the LAST substitution inside the authority, up to its first `/`, `?` or `#` (or its end),
- *  without a port; the host is what follows its first `.`. Nothing when that leaves fewer than two
- *  labels or a character no host name has. */
-export function templateHostTail(tpl) {
-  if (!/^https?:\/\/[^/?#]*$/i.test(tpl.head.text)) return null;
-  let fixed = null;
-  for (const span of tpl.templateSpans) {
-    const text = span.literal.text;
-    const end = text.search(/[/?#]/);
-    fixed = end < 0 ? text : text.slice(0, end);
-    if (end >= 0) break;
-  }
-  if (fixed === null) return null;
-  const dot = fixed.indexOf(".");
-  if (dot < 0) return null;
-  const host = fixed.slice(dot + 1).replace(/:\d+$/, "").toLowerCase();
-  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host)) return null;
-  return host;
+/** The fixed host of an `http:`/`https:` template endpoint (cinatra#5357), parsed by the
+ *  platform's URL parser (WHATWG `URL`). The template's fixed text parts are joined with every
+ *  substitution replaced by a one-digit placeholder, which is valid both as a host label and as a
+ *  port; this is done twice, with `0` and with `1`, and a host label that differs between the two
+ *  parses holds a substitution. Only a LEADING run of whole substituted labels is dropped
+ *  (`https://${tenant}.acme.dev:${port}/x` gives `acme.dev`); a substitution in any later label, a
+ *  string the parser rejects, another scheme, or a host whose labels are all substituted
+ *  (`https://${host}/x`, `${base}/x`) gives nothing. The remaining host is judged by the same rule
+ *  as a plain literal's host (`outsideHostOf`). */
+export function templateEndpointHost(tpl) {
+  const parse = (placeholder) => {
+    try {
+      return new URL(tpl.head.text + tpl.templateSpans.map((s) => placeholder + s.literal.text).join(""));
+    } catch {
+      return null;
+    }
+  };
+  const a = parse("0");
+  const b = parse("1");
+  if (!a || !b || a.protocol !== b.protocol || (a.protocol !== "http:" && a.protocol !== "https:")) return null;
+  const la = a.hostname.split(".");
+  const lb = b.hostname.split(".");
+  if (la.length !== lb.length) return null;
+  let i = 0;
+  while (i < la.length && la[i] === "0" && lb[i] === "1") i += 1;
+  for (let k = i; k < la.length; k += 1) if (la[k] !== lb[k]) return null;
+  const fixed = la.slice(i);
+  if (fixed.length < 2) return null;
+  return outsideHostOf(`${a.protocol}//${fixed.join(".")}`, true);
 }
 
 /** The outside hosts an extension's code names: every string literal, template without a
  *  substitution and template head of its code files, read with the URL shape of the outside-system
  *  check (`outsideHostOf`: an absolute http(s) URL whose host has a dot and is neither loopback nor a
  *  private IPv4 address), and the fixed host part of a template whose authority continues after a
- *  substitution (templateHostTail). Only `http:` and `https:` literals are read in this stage; other schemes
+ *  substitution (templateEndpointHost). Only `http:` and `https:` literals are read in this stage; other schemes
  *  (`wss:`, `ws:` and others) are a named next stage. Comments are not read. Tests, the SKIP_DIRS folders and the folders `test`,
  *  `fixtures`, `mocks` and `e2e` are left out; a symlink inside the package is not followed. The
  *  package directory itself must be a real directory, else the rule fails. Returns Map<host, file>. */
@@ -2507,7 +2515,7 @@ export function extensionOutsideHosts(packageDir) {
       let host = null;
       if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) host = outsideHostOf(n.text, true);
       else if (ts.isTemplateHead(n)) host = outsideHostOf(n.text, false);
-      else if (ts.isTemplateExpression(n)) host = templateHostTail(n);
+      else if (ts.isTemplateExpression(n)) host = templateEndpointHost(n);
       if (host && !hosts.has(host)) hosts.set(host, relative(packageDir, abs).split(sep).join("/"));
       ts.forEachChild(n, visit);
     };

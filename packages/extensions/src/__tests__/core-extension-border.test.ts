@@ -3871,14 +3871,22 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
     );
   });
 
-  it("derives a vendor from a template whose host continues after a substitution, by the fixed text after it", () => {
-    const tenant = "export const call = (t: string) => fetch(`https://${t}.quokka.io/v1`);\n";
-    expect(withTree({ "extensions/example-org/quokka-connector/src/client.ts": tenant }, (root) => derive(root).get("quokka"))).toEqual({
-      packages: ["@example-org/quokka-connector"],
-      host: "quokka.io",
-    });
-    const open = "export const call = (t: string, u: string) => fetch(`https://${t}${u}/v1`);\n";
-    expect(withTree({ "extensions/example-org/quokka-connector/src/client.ts": open }, (root) => derive(root).has("quokka"))).toBe(false);
+  it("reads a template endpoint with the platform's URL parser: a substituted host prefix, a port, a path, userinfo and http count; a whole substituted host and wss do not", () => {
+    const CLIENT = "extensions/example-org/quokka-connector/src/client.ts";
+    const hostOf = (template: string) =>
+      withTree({ [CLIENT]: `export const call = (t: string, port: string, p: string, user: string, pw: string, host: string) => fetch(${template});\n` }, (root) =>
+        derive(root).get("quokka")?.host ?? null,
+      );
+    expect([
+      hostOf("`https://${t}.quokka.io:${port}/v1/${p}`"),
+      hostOf("`https://api.quokka.io:${port}/v1`"),
+      hostOf("`https://${t}.quokka.io/v1/${p}`"),
+      hostOf("`https://${user}:${pw}@${t}.quokka.io/x`"),
+      hostOf("`http://${t}.quokka.io/x`"),
+      hostOf("`https://${host}/x`"),
+      hostOf("`wss://${t}.quokka.io/x`"),
+      hostOf("`https://api.${host}.io/x`"),
+    ]).toEqual(["quokka.io", "api.quokka.io", "quokka.io", "quokka.io", "quokka.io", null, null, null]);
   });
 
   it("compares a short name with `.` or `_` the same way as one with `-`, on both sides", () => {

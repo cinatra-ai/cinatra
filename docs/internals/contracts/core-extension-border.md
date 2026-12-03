@@ -493,10 +493,14 @@ In detail:
   short name. The rule reads the code files of each package of the two locks in the materialized
   `extensions/` tree. It leaves out tests, the `SKIP_DIRS` folders and the folders `test`,
   `fixtures`, `mocks` and `e2e`. It parses every string literal, template without a substitution
-  and template head, but no comment. A template whose host continues after a substitution
-  (`https://${tenant}.acme.dev/x`) gives the fixed host text after the last substitution inside
-  the authority, from its first `.` (`acme.dev`), and nothing when that text holds fewer than two
-  labels. It takes the host with the URL shape reading of the
+  and template head, but no comment. The host is also read when a template endpoint
+  substitutes a leading part of the host, a port, userinfo, a path or a query: the template is
+  parsed by the platform's URL parser (WHATWG `URL`) with each substitution replaced by a one-digit
+  placeholder (twice, `0` and `1`, so a label holding a substitution is known), the leading
+  substituted labels are dropped, and the rest of the host is judged as a plain literal's host
+  (`https://${tenant}.acme.dev:${port}/x` gives `acme.dev`). A template whose scheme or whole host
+  is a substitution (`${base}/x`, `https://${host}/x`), or whose later host labels hold a
+  substitution, gives nothing. It takes the host with the URL shape reading of the
   outside-system check (`outsideHostOf` in `scripts/audit/core-outside-system-gate.mjs`), which
   reads an absolute URL with the scheme `http:` or `https:` only. The
   registrable name is the host's last two labels, and its first label must carry the short name as
