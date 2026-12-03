@@ -37,13 +37,15 @@ afterAll(() => {
 
 const AGENT = "@example-org/sample-agent";
 const HOST_RUN_KEY = "roles.host-run-code-declared-in-agent::package.json";
+const MIGRATIONS_DIR_KEY = "roles.migrations-dir-declared-in-agent::package.json";
 
-/** A made-up agent package; with `tool`, its manifest declares a tool module (one blocking finding). */
-function agentPackage({ tool }) {
+/** A made-up agent package; with `tool`, its manifest declares a tool module (one blocking finding); with `migrationsDir`, a migrations directory. */
+function agentPackage({ tool, migrationsDir }) {
   const root = mkdtempSync(join(tmpdir(), "conformance-baseline-"));
   temps.push(root);
   const cinatra = { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] };
   if (tool) cinatra.tools = [{ name: "lookup", module: "./cinatra/tools/lookup.json" }];
+  if (migrationsDir !== undefined) cinatra.migrationsDir = migrationsDir;
   const files = {
     "package.json": JSON.stringify({ name: AGENT, version: "0.0.1", license: "Apache-2.0", files: ["cinatra"], cinatra }),
     "README.md": "# Sample agent\n",
@@ -101,6 +103,16 @@ describe("the list in the run", () => {
     expect(result.conform).toBe(false);
     expect(result.blocking.map((f) => `${f.rule}::${f.file}`)).toEqual([HOST_RUN_KEY]);
     expect(result.known).toEqual([]);
+  });
+
+  it("a package recorded for a tool module that also declares cinatra.migrationsDir fails: the recorded tool finding does not cover it", async () => {
+    const m = await gate();
+    const pkg = agentPackage({ tool: true, migrationsDir: "./migrations" });
+    const result = m.runConformanceGate({ packageDir: pkg, sdkRoot: REPO_ROOT, baseline: { [AGENT]: { [HOST_RUN_KEY]: "example#1" } } });
+    expect(result.conform).toBe(false);
+    expect(result.blocking.map((f) => `${f.rule}::${f.file}`)).toEqual([MIGRATIONS_DIR_KEY]);
+    // control: the recorded tool-module finding stays KNOWN
+    expect(result.known.map((f) => `${f.rule}::${f.file}`)).toEqual([HOST_RUN_KEY]);
   });
 
   it("a recorded entry whose finding is gone fails and says to remove the entry; an empty list leaves the package alone", async () => {
