@@ -530,10 +530,15 @@ with the TypeScript compiler API and refuses a new occurrence of:
    and that declaration is an import, a function or class declaration, or a
    `const` with an initializer; a `let` or `var` binding, a destructured name,
    a parameter, a catch variable, a global and a value name declared more
-   than once give no finding, because the gate cannot tell their value. The
-   bookkeeping of followed constants and functions only stops a cycle: a
-   binding read as a bare value is still judged as a JSX tag
-   (`fields={MaybeForm && <MaybeForm />}`). Every JavaScript file is read with
+   than once give no finding, because the gate cannot tell their value. A
+   called function is read through every `return` of its body (also inside
+   `if`, `switch`, `try` and loops; a nested function's returns are its own).
+   The bookkeeping of followed constants and walked functions only stops a
+   cycle, and each reading role keeps its own: a binding read as a bare value
+   is still judged as a JSX tag (`fields={MaybeForm && <MaybeForm />}`), and
+   so is a component whose body is being walked through a call
+   (`const Local = ({ d }) => (d ? <Local d={d - 1} /> : <Library />)`, then
+   `fields={Local({ d: 1 })}`). Every JavaScript file is read with
    JSX, as Next's build reads it (`.js`, `.jsx`, `.mjs`, `.cjs`); a `.ts` file
    holds no JSX. Nothing else is a finding.
    Key `file :: setup :: export`, with its count. The floor holds the page
@@ -544,8 +549,10 @@ with the TypeScript compiler API and refuses a new occurrence of:
    (`aside={aside}` in
    `src/components/extensions/schema-config-connector-form.tsx`, whose value
    is set by its callers in other files), content passed through an
-   application wrapper component, and a call of an imported function.
-   **Stated limits:** an element drawn with `createElement`, the SDK element
+   application wrapper component, a call of an imported function, and an
+   awaited call (`await pick()`).
+   **Stated limits:** an element drawn with `createElement`, a function
+   reached through a const alias (`const alias = renderGroup; alias()`), the SDK element
    through an alias (`const Columns = ConnectorSetupColumns`), spread
    attributes (also `{...{ fields: <Form /> }}`), a dynamic import or
    `require` of the SDK modules, a setup page drawn without the SDK modules, a

@@ -71,13 +71,19 @@
 //     is an import, a function or class declaration, or a `const` with an
 //     initializer; a `let` or `var` binding, a destructured name, a parameter
 //     and a catch variable are values the gate cannot tell, and give no
-//     finding. Nothing else is a finding.
+//     finding. A called function is read through every `return` of its body
+//     (also inside `if`, `switch`, `try` and loops; a nested function's
+//     returns are its own), and each reading role keeps its own cycle state,
+//     so a component whose body is being walked is still judged as a JSX tag.
+//     Nothing else is a finding.
 //     Key `<file> :: setup :: <SDK export name>`, with its count.
 //     NEXT STAGE (not read): content passed in through a parameter or a prop
 //     (`aside={aside}` in `schema-config-connector-form.tsx`, whose value is
 //     set by its callers in other files), content passed through an
-//     application wrapper component, and a call of an imported function.
-//     STATED LIMITS: an element drawn with `createElement`, the SDK element
+//     application wrapper component, a call of an imported function, and an
+//     awaited call (`await pick()`).
+//     STATED LIMITS: an element drawn with `createElement`, a function
+//     reached through a const alias (`const alias = renderGroup; alias()`), the SDK element
 //     through an alias (`const Columns = ConnectorSetupColumns`), spread
 //     attributes, a dynamic import or require of the SDK modules, a setup page
 //     drawn without the SDK modules, a registry reached through anything but a
@@ -363,19 +369,32 @@ function moduleBindings(sf) {
   };
 }
 
+/** One key object per (reading role, binding or node), so the roles never share cycle state. */
+const ROLE_KEYS = new Map();
+function roleKey(role, target) {
+  if (!ROLE_KEYS.has(role)) ROLE_KEYS.set(role, new WeakMap());
+  const keys = ROLE_KEYS.get(role);
+  if (!keys.has(target)) keys.set(target, {});
+  return keys.get(target);
+}
+
 /**
- * Follow `entry` once on the current path: the set holds only the bindings the
- * reading is inside, so it guards against a cycle and nothing else. A binding
- * read before as a bare value is still judged when it appears as a JSX tag
- * (cinatra#3968).
+ * Follow `target` once on the current path IN ONE READING ROLE: `content` (a
+ * constant read as setup content), `component` (a binding judged as a JSX
+ * tag), `call` (a function body walked for what it returns) and `loader`.
+ * The set holds only the (role, target) pairs the reading is inside, so it
+ * guards against a cycle and nothing else: a binding read before as a bare
+ * value, or a component whose body is being walked through a call, is still
+ * judged when it appears as a JSX tag (cinatra#3968).
  */
-function followOnce(path, entry, read) {
-  if (path.has(entry)) return false;
-  path.add(entry);
+function followOnce(path, role, target, read) {
+  const key = roleKey(role, target);
+  if (path.has(key)) return false;
+  path.add(key);
   try {
     return read();
   } finally {
-    path.delete(entry);
+    path.delete(key);
   }
 }
 
@@ -547,7 +566,7 @@ function componentIsApplication(node, ctx, seen) {
     return entries.some((entry) => {
       if (isImportBinding(entry)) return !entry.typeOnly && isApplicationSpecifier(entry.specifier, ctx.workspacePackages);
       if (entry.kind === "declared") return true;
-      return entry.initializer ? followOnce(seen, entry, () => componentIsApplication(entry.initializer, ctx, seen)) : false;
+      return entry.initializer ? followOnce(seen, "component", entry, () => componentIsApplication(entry.initializer, ctx, seen)) : false;
     });
   }
   if (ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr)) {
@@ -563,7 +582,7 @@ function componentIsApplication(node, ctx, seen) {
       const init = entry.kind === "variable" ? unwrapExpression(entry.initializer) : null;
       if (key === null || !init || !ts.isObjectLiteralExpression(init)) return false;
       const member = objectLiteralMember(init, key);
-      return member ? followOnce(seen, member, () => componentIsApplication(member, ctx, seen)) : false;
+      return member ? followOnce(seen, "component", member, () => componentIsApplication(member, ctx, seen)) : false;
     });
   }
   if (ts.isCallExpression(expr)) {
@@ -587,7 +606,7 @@ function isApplicationLoader(node, ctx, seen) {
     return (
       entry.kind === "variable" &&
       Boolean(entry.initializer) &&
-      followOnce(seen, entry, () => isApplicationLoader(entry.initializer, ctx, seen))
+      followOnce(seen, "loader", entry, () => isApplicationLoader(entry.initializer, ctx, seen))
     );
   });
 }
@@ -633,12 +652,12 @@ function returnedExpressions(fn) {
 function moduleFunctionOf(node, ctx) {
   const expr = unwrapExpression(node);
   if (!expr) return null;
-  if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) return { key: expr, fn: expr };
+  if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) return expr;
   if (!ts.isIdentifier(expr)) return null;
   for (const entry of ctx.bindings.get(expr) ?? []) {
-    if (entry.kind === "declared" && ts.isFunctionDeclaration(entry.node) && entry.node.body) return { key: entry, fn: entry.node };
+    if (entry.kind === "declared" && ts.isFunctionDeclaration(entry.node) && entry.node.body) return entry.node;
     const init = entry.kind === "variable" ? unwrapExpression(entry.initializer) : null;
-    if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) return { key: entry, fn: init };
+    if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) return init;
   }
   return null;
 }
@@ -659,8 +678,8 @@ function callContainsApplicationElement(call, ctx, seen) {
     target = moduleFunctionOf(call.arguments[0], ctx);
   }
   if (!target) return false;
-  return followOnce(seen, target.key, () =>
-    returnedExpressions(target.fn).some((value) => containsApplicationElement(value, ctx, seen)),
+  return followOnce(seen, "call", target, () =>
+    returnedExpressions(target).some((value) => containsApplicationElement(value, ctx, seen)),
   );
 }
 
@@ -712,7 +731,7 @@ export function containsApplicationElement(node, ctx, seen = new Set()) {
       (entry) =>
         entry.kind === "variable" &&
         Boolean(entry.initializer) &&
-        followOnce(seen, entry, () => containsApplicationElement(entry.initializer, ctx, seen)),
+        followOnce(seen, "content", entry, () => containsApplicationElement(entry.initializer, ctx, seen)),
     );
   }
   return false;

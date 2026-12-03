@@ -23,6 +23,8 @@
 //   T-A10 the reading-born admission of the floor: a new setup key of a file
 //        unchanged at the base, in an unchanged scanning context (the
 //        workspace packages).
+//   T-A11 class 4 stage 2: the call reader walks every return of a callee and
+//        still judges every tag, also of a component whose body it walks.
 // red-first-pin: the type-only wrappers are read through in a tag, in a constant and in a content value
 // red-first-pin: stated limit: a status column passed in through a parameter is not followed to its call sites
 //
@@ -973,6 +975,69 @@ describe("T-A10 the reading-born admission: a new setup key of a file unchanged 
     const base = { ceilings: { "a.ts": { count: 1, owner: "x" } }, setup: {} };
     const committed = { ceilings: { "a.ts": { count: 1, owner: "x" }, "b.ts": { count: 1, owner: "x" } }, setup: { [KEY]: { count: 1, owner: "x" } } };
     expect(baseGrowth(base, committed, { isUnchangedAtBase: unchanged })).toEqual(["ceilings: b.ts (0 -> 1)"]);
+  });
+});
+
+describe("T-A11 class 4 — the call reader walks every return and still judges every tag (cinatra#3968, stage 2)", () => {
+  const COLUMNS = "@cinatra-ai/sdk-ui/connector-setup-columns";
+  const head = [
+    `import { ConnectorSetupColumns } from "${COLUMNS}";`,
+    `import { Library } from "example-library";`,
+    `function LocalForm() { return null; }`,
+  ];
+  const el = (fields) => `<ConnectorSetupColumns fields={${fields}} aside={null} />`;
+  const key = (rel) => `${rel} :: setup :: ConnectorSetupColumns`;
+  const scanOne = (rel, lines) => scanFixture({ [rel]: [...head, ...lines, ""].join("\n") }).setup ?? {};
+
+  it("a recursive local component called as a function is judged as a JSX tag while its body is walked (the reviewer's case)", () => {
+    const rel = "src/k/recursive.tsx";
+    const lines = [`const Local = ({ d }) => (d ? <Local d={d - 1} /> : <Library />);`, `export const v = ${el("Local({ d: 1 })")};`];
+    expect(scanOne(rel, lines)[key(rel)]).toBe(1);
+  });
+
+  it.each([
+    ["mutual recursion of two local functions", [`function a(n) { return n ? b(n - 1) : <Library />; }`, `function b(n) { return n ? a(n - 1) : <LocalForm />; }`], `a(2)`],
+    ["a callee that returns another local function's call", [`const inner = () => <LocalForm />;`, `const outer = () => inner();`], `outer()`],
+    ["a callee that returns a conditional", [`const pick = (x) => (x ? <Library /> : <LocalForm />);`], `pick(1)`],
+    ["a callee that returns a logical expression", [`const pick = (x) => x && <LocalForm />;`], `pick(1)`],
+    ["a callee that returns an array", [`const pick = () => [<Library key="a" />, <LocalForm key="b" />];`], `pick()`],
+    ["a callee that returns a fragment", [`const pick = () => <><Library /><LocalForm /></>;`], `pick()`],
+    ["a callee that returns a constant of its body", [`function pick() { const node = <LocalForm />; return node; }`], `pick()`],
+    ["a function declaration with an early return and a later one", [`function pick(x) { if (!x) return null; return <LocalForm />; }`], `pick(1)`],
+    ["a const arrow function with a return inside switch", [`const pick = (x) => { switch (x) { case 1: return <LocalForm />; default: return null; } };`], `pick(1)`],
+    ["a function expression with a return inside try and for", [`const pick = function (x) { try { for (const i of x) { if (i) return <LocalForm />; } } catch { return null; } return null; };`], `pick([1])`],
+    ["an async function (its returned element)", [`async function pick() { return <LocalForm />; }`], `pick()`],
+    ["a call in parentheses", [`const renderGroup = (x) => <LocalForm key={x} />;`], `(renderGroup(1))`],
+    ["a call cast with as", [`const renderGroup = (x) => <LocalForm key={x} />;`], `renderGroup(1) as unknown`],
+    ["a call with a non-null assertion", [`const renderGroup = (x) => <LocalForm key={x} />;`], `renderGroup(1)!`],
+    ["a callee in parentheses", [`const renderGroup = (x) => <LocalForm key={x} />;`], `(renderGroup)(1)`],
+    [".map given a callback in parentheses", [], `[1].map(((i) => <LocalForm key={i} />))`],
+    [".map given a callback cast with as", [`const row = (i) => <LocalForm key={i} />;`], `[1].map(row as typeof row)`],
+    [".flatMap given a callback with a non-null assertion", [`const row = (i) => [<LocalForm key={i} />];`], `[1].flatMap(row!)`],
+  ])("%s is a finding", (_name, lines, fields) => {
+    const rel = "src/k/form.tsx";
+    expect(scanOne(rel, [...lines, `export const v = ${el(fields)};`])[key(rel)]).toBe(1);
+  });
+
+  it.each([
+    ["a nested function's return is not the callee's", [`function pick() { const later = () => <LocalForm />; void later; return null; }`], `pick()`],
+    ["mutual recursion that reaches only a library element ends", [`function a(n) { return n ? b(n - 1) : <Library />; }`, `function b(n) { return a(n); }`], `a(2)`],
+    ["a callee that returns its parameter", [`const pass = (x) => x;`], `pass(null)`],
+    ["stated limit: a function reached through a const alias", [`const renderGroup = () => <LocalForm />;`, `const alias = renderGroup;`], `alias()`],
+    ["stated limit: a method of a module object", [`const helpers = { render: () => <LocalForm /> };`], `helpers.render()`],
+  ])("%s gives no finding", (_name, lines, fields) => {
+    const rel = "src/k/none.tsx";
+    const control = "src/k/control.tsx";
+    expect(scanOne(control, [`export const v = ${el("<LocalForm />")};`])[key(control)]).toBe(1);
+    expect(scanOne(rel, [...lines, `export const v = ${el(fields)};`])[key(rel)]).toBeUndefined();
+  });
+
+  it("next stage: an awaited same-module call is not read", () => {
+    const control = "src/k/await-control.tsx";
+    const rel = "src/k/await.tsx";
+    const fn = `async function pick() { return <LocalForm />; }`;
+    expect(scanOne(control, [fn, `export const v = ${el("pick()")};`])[key(control)]).toBe(1);
+    expect(scanOne(rel, [fn, `export async function V() { return ${el("await pick()")}; }`])[key(rel)]).toBeUndefined();
   });
 });
 
