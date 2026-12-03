@@ -59,7 +59,8 @@ road reads. It is not in the branch protection list. The job of
      host's own registration, reads the tools the pinned extensions register,
      and fails when a string in core's code, or an unquoted property name of
      an object literal there, is exactly one of those names, or a prefix of
-     them (such as `gmail_`), and is not on the list. It runs in the root unit
+     them (such as `gmail_`, also at the head of a template with a
+     substitution), and is not on the list. It runs in the root unit
      suite, job "Perpetual core invariants (loops, ratchets, unit tiers)",
      which clones the extensions; its repository case is skipped when the
      extension tree is not on disk (`CINATRA_REQUIRE_EXTENSIONS=1` makes that a
@@ -100,7 +101,13 @@ road reads. It is not in the branch protection list. The job of
      check keeps no type id list of its own; its ceilings are derived from that
      ledger.
    - Not held yet: the short names come from the lock files, not from the
-     manifests, and the tool-name test does not read a name built at run time.
+     manifests. The tool-name test reads a name built at run time only from
+     its fixed head: the head of a template with a substitution
+     (`` `gmail_${verb}` ``) and a string literal of a `+` chain
+     (`"gmail_" + verb`), when that head is a prefix of extension tool names.
+     It does not read a head held in a variable, a prefix built from two
+     parts, a separator inside the substitution, a fixed part after a
+     substitution, or a name assembled by `concat()`, `join()` or `+=`.
 2. **Only connectors talk to outside systems: core names no outside host and
    depends on no vendor SDK.**
    - `scripts/audit/core-outside-system-gate.mjs`. It reads the dependencies of

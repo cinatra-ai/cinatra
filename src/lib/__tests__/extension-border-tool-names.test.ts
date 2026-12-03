@@ -52,6 +52,14 @@
 // file: more fails as growth, fewer is stale and fails until the count is lowered. The prefix
 // reading is judged only with every pinned extension on disk; otherwise its case is skipped by
 // name and nothing of it is judged.
+// A TOOL NAME BUILT AT RUN TIME (cinatra#5490, a stage of the prefix reading): the prefix reading
+// also reads the head text of every template with a substitution, tagged or not (`acme_` of
+// `` `acme_${verb}` ``), in the same files, with `typescript`'s `createSourceFile`
+// (templateHeads), by the same rule and the same two sets. A concatenation whose head is a string
+// literal (`"acme_" + verb`) is read already: the literal is a whole string token of the first
+// reading. The real names use one separator, `_`; the rule takes any character that is no letter
+// and no digit, so a head ends exactly at a name-part boundary, and a head that a name core serves
+// also starts with (`blog_`, `email_` today) is no finding.
 //
 // THE RECORDED LIST beside this file (extension-border-tool-names.recorded.json) holds
 // the crossings core has today: file, tool name and the issue that removes it; an entry of
@@ -63,16 +71,20 @@
 // adds it, and a reading the base names never gains an entry; a list without `readings`
 // ratchets the string reading only. The readings are append-only against the base.
 //
-// STATED LIMITS (not read): a tool name built at run time (`${prefix}_send`); a name held
-// in a variable, in a type, interface or class member, or as any other computed name
+// STATED LIMITS (not read): a tool name built at run time other than from a fixed head that is a
+// prefix (below); a name held in a variable, in a type, interface or class member, or as any other
+// computed name
 // (`[0]`, `[-1]`, `[key]`); an unquoted name in destructuring patterns, in declarations,
 // parameters and assignments (a quoted name there is a string token and is read by the
 // first reading); a name in a regular expression; the tools of external
 // MCP toolboxes (their names come from the remote site at run time); the tools the host
 // derives from published agents (read from the database); the tools of an extension version
-// other than the pinned one (below). For the prefix reading also: a prefix at the head of a
-// template with a substitution (`` `gmail_${verb}` ``), or built, cut or held in a variable; a
-// prefix that ends inside a name part.
+// other than the pinned one (below). For the prefix reading also: a prefix held in a variable
+// (`` `${p}_${verb}` ``, `p + verb`), or cut; a prefix built from two parts (`"gmail" + "_" + verb`,
+// `` `gmail${"_"}${verb}` ``); a separator inside the substitution (`` `gmail${sep}${verb}` ``); a
+// fixed part after a substitution (`` `${ns}gmail_${verb}` ``); a name assembled by `concat()`,
+// `join()` or `+=`; a head that is a whole tool name with a suffix after it; a prefix that ends
+// inside a name part.
 //
 // THE ROADS BY WHICH THE HOST SERVES AN EXTENSION'S TOOL NAME (the scope of the prefix reading's
 // sets; the repository holds the pinned version of each extension only):
@@ -101,9 +113,8 @@
 //
 // NEXT STAGE (cinatra#5355, not read yet): the keys and values of core's JSON files (today only
 // the generated src/lib/authz/__generated__/inventory.json holds extension tool names, and the
-// product walk skips it as generated); a prefix at the head of a template with a substitution;
-// the ability ids of a site plugin (a remote site's tools); the wrapper tool names in
-// packages/objects/src/taxonomy.ts (string tokens already read; no extension registers them
+// product walk skips it as generated); the ability ids of a site plugin (a remote site's tools);
+// the wrapper tool names in packages/objects/src/taxonomy.ts (string tokens already read; no extension registers them
 // today); and a count per entry for the string and property-name readings, which today record
 // one entry per file and name, so a further token of a recorded name in the same file passes
 // (for example a second `gmail_aliases_list:` key beside the one at
@@ -131,6 +142,7 @@
 // red-first-pin: the recorded list does not grow against the base branch
 // red-first-pin: a prefix entry needs a count, and the count may not grow against the base
 // red-first-pin: an extension's stamped registration is an extension's; refused it is nobody's
+// red-first-pin: the head of a template with a substitution is a finding
 
 import { describe, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -138,6 +150,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
+import ts from "typescript";
 
 vi.mock("@/lib/static-bundle-lifecycle", () => ({ ensureStaticBundleLifecycleAnchors: async () => undefined }));
 vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
@@ -209,6 +222,8 @@ type Gate = {
   exactStringLiterals?: Reader;
   objectLiteralPropertyNames?: Reader;
   isExtensionToolNamePrefix?: (token: string, extensionNames: ReadonlySet<string>, servedNames: ReadonlySet<string>) => boolean;
+  DECLARATION_FILE_RE: RegExp;
+  FIXTURE_OR_TEST_HELPER_MODULE_RE: RegExp;
 };
 type FloorGuard = {
   compareFloorWithBase: (o: Record<string, unknown>) => { status: string; ok: boolean; ref?: string; lines: string[] };
@@ -285,13 +300,37 @@ function requirePrefixRule() {
   return gate.isExtensionToolNamePrefix!;
 }
 
-/** The gate's reader of one reading. The prefix reading reads the tokens of both other readings. */
+/** The gate's reader of one reading. The prefix reading reads the tokens of both other readings and
+ *  the head of each template with a substitution (templateHeads). */
 function readerOf(reading: ReadingId): Reader {
   if (reading === "string") return requireReader();
   if (reading === "property-name") return requirePropertyNameReader();
   const strings = requireReader();
   const names = requirePropertyNameReader();
-  return (o) => [...strings(o), ...names(o)];
+  return (o) => [...strings(o), ...names(o), ...templateHeads(o)];
+}
+
+/** The head text of every template with a substitution in one core file (cinatra#5490, the prefix
+ *  reading of a tool name built at run time): `acme_` of `` `acme_${verb}` ``, tagged or not, as
+ *  `{ value, line }`. The same files and exclusions as the gate's readers (a declaration file, a
+ *  fixture or test helper module is not read; a file that does not parse already fails in
+ *  `exactStringLiterals`), parsed with `typescript`'s `createSourceFile`. A string literal of a `+`
+ *  chain (`"acme_" + verb`) is a whole string token of `exactStringLiterals` already and is not read
+ *  again here. An empty head (`` `${a}_${b}` ``) and the fixed parts after a substitution are not
+ *  tokens. */
+export function templateHeads({ file, text }: { file: string; text: string }): { value: string; line: number }[] {
+  if (gate.DECLARATION_FILE_RE.test(file) || gate.FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return [];
+  const kind = /\.tsx$/.test(file) ? ts.ScriptKind.TSX : /\.jsx$/.test(file) ? ts.ScriptKind.JSX : /\.[mc]?js$/.test(file) ? ts.ScriptKind.JS : ts.ScriptKind.TS;
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false, kind);
+  const out: { value: string; line: number }[] = [];
+  const visit = (n: ts.Node) => {
+    if (ts.isTemplateExpression(n) && n.head.text) {
+      out.push({ value: n.head.text, line: sf.getLineAndCharacterOfPosition(n.head.getStart(sf)).line + 1 });
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
 }
 
 /** The two sets of the prefix reading: `extension`, the names an extension's registration really
@@ -719,8 +758,38 @@ describe("tool-name border: the prefix reading (made-up packages)", () => {
     ] as const) {
       it(form, () => expect(prefixes(text, undefined, undefined, file)).toEqual(["acme_@1"]));
     }
-    it("not inside a longer string, and not at the head of a template with a substitution", () => {
-      expect(prefixes('const a = "use acme_ tools"; const b = `acme_${verb}`;')).toEqual([]);
+    it("not inside a longer string", () => {
+      expect(prefixes('const a = "use acme_ tools";')).toEqual([]);
+    });
+  });
+
+  describe("a tool name built at run time (cinatra#5490): the head of a template, a string literal of a + chain", () => {
+    const zorblax = ext("zorblax_send");
+    it("the head of a template with a substitution is a finding", () => {
+      expect(prefixes("const name = `zorblax_${x}`;", zorblax)).toEqual(["zorblax_@1"]);
+      expect(prefixes("const name = tag`zorblax_${x}`;", zorblax)).toEqual(["zorblax_@1"]);
+      expect(prefixes("const name = `zorblax_${x}_${y}`;", zorblax)).toEqual(["zorblax_@1"]);
+    });
+    it("the string literal at the head of a + chain is a finding, read once", () => {
+      expect(prefixes('const name = "zorblax_" + x;', zorblax)).toEqual(["zorblax_@1"]);
+      expect(prefixes("const name = 'zorblax_' + x + '_v';", zorblax)).toEqual(["zorblax_@1"]);
+    });
+    it("a head longer or shorter than the prefix is no finding", () => {
+      expect(prefixes("const a = `zorblax_s${x}`; const b = `zorblax${x}`; const c = `zorbla${x}`; const d = `zorblax_send_${x}`;", zorblax)).toEqual([]);
+      expect(prefixes('const a = "zorblax" + x; const b = "zorblax_s" + x;', zorblax)).toEqual([]);
+    });
+    it("a fixed part after a substitution, or an empty head, is no finding (a stated limit)", () => {
+      expect(prefixes("const a = `${ns}zorblax_${x}`; const b = `${a}_${b}`;", zorblax)).toEqual([]);
+    });
+    it("a head that a name core serves also starts with is no finding", () => {
+      expect(prefixes("const name = `zorblax_${x}`;", zorblax, new Set(["zorblax_send", "zorblax_status"]))).toEqual([]);
+    });
+    it("a template without a substitution stays with the token reading, read once", () => {
+      expect(prefixes("const name = `zorblax_`;", zorblax)).toEqual(["zorblax_@1"]);
+    });
+    it("a template head in a declaration file or a fixture module is not read", () => {
+      expect(prefixes("const name = `zorblax_${x}`;", zorblax, undefined, "src/lib/zz-core.d.ts")).toEqual([]);
+      expect(prefixes("const name = `zorblax_${x}`;", zorblax, undefined, "src/lib/fixtures.ts")).toEqual([]);
     });
   });
 
