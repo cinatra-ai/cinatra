@@ -25,13 +25,18 @@
 // fails closed on a base it cannot read, fails on any crossing outside the
 // ledger and fails on a stale entry.
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
+
+// A test that scans the product's own tree takes about 30 s on a CI runner since the vendor-name rule reads every
+// pinned extension (cinatra#5357); the package's default limit is 30 s, so such a test failed by its clock, not by an
+// assertion. The limit of this file is raised; a test that names its own limit keeps it.
+vi.setConfig({ testTimeout: 120_000 });
 
 const REPO_ROOT = path.join(__dirname, "..", "..", "..", "..");
 const GATE_PATH = path.join(REPO_ROOT, "scripts", "ci", "core-extension-border-gate.mjs");
