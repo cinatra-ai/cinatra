@@ -448,12 +448,9 @@ Both floors only shrink, with the mechanics of the sibling gates:
 
 The application border floor holds the ceilings and the setup entries; the
 road floor holds
-four roads (`@cinatra-ai/host:cms-review` to the CMS snapshot capture and to
-the preview capture store, `@cinatra-ai/host:blog-routing` to the artifact
-creation module, `@cinatra-ai/host:email-routing` to its own registering
-module), and the connector handler reaches no creating module. The items that
-empty the floors are filed apart. The baseline files are the authoritative
-current count.
+one road, `@cinatra-ai/host:email-routing` to its own registering module
+(`src/lib/register-email-providers.ts`). The item that removes it is filed
+apart. The baseline files are the authoritative current content.
 
 **Enforcement.** The tests of record in
 `scripts/audit/__tests__/application-border-gate.test.mjs` and
