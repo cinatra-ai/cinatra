@@ -38,6 +38,12 @@ afterAll(() => {
 const AGENT = "@example-org/sample-agent";
 const HOST_RUN_KEY = "roles.host-run-code-declared-in-agent::package.json";
 const MIGRATIONS_DIR_KEY = "roles.migrations-dir-declared-in-agent::package.json";
+// cinatra#5424: each crossing of the agent rule has a key of its own, `rule::file::item`.
+const toolKey = (name) => `${HOST_RUN_KEY}::cinatra.tools[${JSON.stringify(name)}]`;
+const rendererKey = (id) => `${HOST_RUN_KEY}::cinatra.fieldRenderers[${JSON.stringify(id)}]`;
+const SERVER_ENTRY_KEY = `${HOST_RUN_KEY}::cinatra.serverEntry`;
+const VIEWS_KEY = `${HOST_RUN_KEY}::cinatra.views`;
+const LOOKUP_KEY = toolKey("lookup");
 
 /** A made-up agent package; with `tool`, its manifest declares a tool module (one blocking finding); with `migrationsDir`, a migrations directory. */
 function agentPackage({ tool, migrationsDir }) {
@@ -57,6 +63,189 @@ function agentPackage({ tool, migrationsDir }) {
   }
   return root;
 }
+
+/** A made-up agent package whose `cinatra` block carries `extra` and which ships `shipped` (cinatra#5424). */
+function agentWith(extra, shipped = {}) {
+  const root = mkdtempSync(join(tmpdir(), "conformance-baseline-"));
+  temps.push(root);
+  const cinatra = { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [], ...extra };
+  const files = {
+    "package.json": JSON.stringify({ name: AGENT, version: "0.0.1", license: "Apache-2.0", files: ["cinatra", "src"], cinatra }),
+    "README.md": "# Sample agent\n",
+    "cinatra/oas.json": JSON.stringify({ ok: true }),
+    ...shipped,
+  };
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, rel)), { recursive: true });
+    writeFileSync(join(root, rel), text);
+  }
+  return root;
+}
+
+const TOOL = (name) => ({ name, module: `./cinatra/tools/${name}.mjs` });
+const RENDERER = (id) => ({ id, kind: "made-up", component: { entry: `./src/renderers/${id.split(":").pop()}`, propsApiVersion: 1 } });
+const VIEWS = { abiVersion: 1, entries: [{ viewType: "made_up", entry: "./src/views/made-up", propsApiVersion: 1 }] };
+
+describe("one key per crossing of the agent rule (cinatra#5424)", () => {
+  async function run(extra, recorded, shipped) {
+    const m = await gate();
+    expect(m.findingKey, "the check exports findingKey").toBeTypeOf("function");
+    const result = m.runConformanceGate({ packageDir: agentWith(extra, shipped), sdkRoot: REPO_ROOT, baseline: { [AGENT]: Object.fromEntries(recorded.map((k) => [k, "example#1"])) } });
+    // Only this rule's findings and the list's own: the made-up views entry resolves to no file,
+    // which another rule of the check reports.
+    const ours = (f) => f.rule === "roles.host-run-code-declared-in-agent" || f.rule.startsWith("baseline.");
+    return { result, blocking: result.blocking.filter(ours).map(m.findingKey).sort(), known: result.known.filter(ours).map(m.findingKey).sort() };
+  }
+
+  it("an agent recorded for tool A that also declares tool B fails for B; A stays known", async () => {
+    const r = await run({ tools: [TOOL("alpha"), TOOL("beta")] }, [toolKey("alpha")]);
+    expect(r.result.conform).toBe(false);
+    expect(r.blocking).toEqual([toolKey("beta")]);
+    expect(r.known).toEqual([toolKey("alpha")]);
+  });
+
+  it("an agent recorded for a tool that also declares a server entry fails for the server entry", async () => {
+    const r = await run({ tools: [TOOL("alpha")], serverEntry: "./src/register.ts" }, [toolKey("alpha")]);
+    expect(r.result.conform).toBe(false);
+    expect(r.blocking).toEqual([SERVER_ENTRY_KEY]);
+    expect(r.known).toEqual([toolKey("alpha")]);
+  });
+
+  it("an agent recorded for renderer X that also declares renderer Y, or views, fails for each of them", async () => {
+    const r = await run({ fieldRenderers: [RENDERER("made-up:x"), RENDERER("made-up:y")], views: VIEWS }, [rendererKey("made-up:x")]);
+    expect(r.blocking).toEqual([rendererKey("made-up:y"), VIEWS_KEY].sort());
+    expect(r.known).toEqual([rendererKey("made-up:x")]);
+  });
+
+  it("controls: each form recorded under its own key is known and the package conforms", async () => {
+    const keys = [toolKey("alpha"), toolKey("beta"), SERVER_ENTRY_KEY, rendererKey("made-up:x"), VIEWS_KEY];
+    // The package ships every file its manifest names, so this rule's crossings are its only findings.
+    const shipped = {
+      "cinatra/tools/alpha.mjs": "export default () => 1;\n",
+      "cinatra/tools/beta.mjs": "export default () => 1;\n",
+      "src/register.ts": "export default function register() {}\n",
+      "src/renderers/x.ts": "export default {};\n",
+      "src/views/made-up.ts": "export default {};\n",
+    };
+    const r = await run({ tools: [TOOL("alpha"), TOOL("beta")], serverEntry: "./src/register.ts", fieldRenderers: [RENDERER("made-up:x")], views: VIEWS }, keys, shipped);
+    expect(r.blocking).toEqual([]);
+    expect(r.known).toEqual([...keys].sort());
+    expect(r.result.blocking).toEqual([]);
+    expect(r.result.conform).toBe(true);
+  });
+
+  it("removing tool A leaves B's entry valid: the list without A's entry holds, nothing is stale and nothing is new", async () => {
+    const m = await gate();
+    expect(m.baselineGrowth, "the check exports baselineGrowth").toBeTypeOf("function");
+    const r = await run({ tools: [TOOL("beta")] }, [toolKey("beta")]);
+    expect(r.blocking).toEqual([]);
+    expect(r.known).toEqual([toolKey("beta")]);
+    const before = { [AGENT]: { [toolKey("alpha")]: "example#1", [toolKey("beta")]: "example#1" } };
+    expect(m.baselineGrowth(before, { [AGENT]: { [toolKey("beta")]: "example#1" } })).toEqual([]);
+    // the entry of the removed tool is reported stale, under the file package.json
+    const stale = await run({ tools: [TOOL("beta")] }, [toolKey("alpha"), toolKey("beta")]);
+    expect(stale.result.blocking.map((f) => [f.rule, f.file])).toEqual([["baseline.recorded-finding-gone", "package.json"]]);
+  });
+
+  it("the list against the base admits no new key by itself, an itemized key under a shared base key included", async () => {
+    const m = await gate();
+    expect(m.baselineGrowth, "the check exports baselineGrowth").toBeTypeOf("function");
+    const base = { [AGENT]: { [HOST_RUN_KEY]: "example#1" } };
+    expect(m.baselineGrowth(base, { [AGENT]: { [toolKey("alpha")]: "example#1", [SERVER_ENTRY_KEY]: "example#1" } })).toEqual([
+      `${AGENT}: ${SERVER_ENTRY_KEY} (the base does not hold it)`,
+      `${AGENT}: ${toolKey("alpha")} (the base does not hold it)`,
+    ]);
+  });
+
+  // The split of the shared key is admitted only where it is PROVEN at the base: the pinned
+  // manifests are the same (the lock files did not change), the base's own reading reports the
+  // same number of crossings of that rule and file under the shared key, and the head's reading
+  // reports exactly that item.
+  const manifest = (extra) => ({ name: AGENT, cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [], ...extra } });
+  const baseReadOf = (rules) => (pkg) => rules.checkAgentKindRoles(pkg).map(({ rule, file, detail }) => ({ rule, file, detail }));
+
+  it("the reviewer's case: a recorded tool stays, a server entry is added and both item keys are recorded: growth", async () => {
+    const m = await gate();
+    expect(m.provenSplitKeys, "the check exports provenSplitKeys").toBeTypeOf("function");
+    const rules = await import("../lib/conformance-rules.mjs");
+    const base = { [AGENT]: { [HOST_RUN_KEY]: "example#1" } };
+    const head = { [AGENT]: { [toolKey("alpha")]: "example#1", [SERVER_ENTRY_KEY]: "example#1" } };
+    // the server entry came with a new pin of the package: the lock files changed
+    const withServer = manifest({ tools: [TOOL("alpha")], serverEntry: "./src/register.ts" });
+    const read = { manifestOf: () => withServer, baseRead: baseReadOf(rules), headRead: rules.checkAgentKindRoles };
+    expect(m.provenSplitKeys({ base, head, locksEqual: false, ...read })).toEqual([]);
+    // the same pin: the manifest has no server entry, so only the tool's key is proven
+    const toolOnly = manifest({ tools: [TOOL("alpha")] });
+    const same = m.provenSplitKeys({ base, head, locksEqual: true, manifestOf: () => toolOnly, baseRead: baseReadOf(rules), headRead: rules.checkAgentKindRoles });
+    expect(same).toEqual([{ pkg: AGENT, key: toolKey("alpha") }]);
+    // a reading the base did not have (the head reads one more crossing than the base): nothing is proven
+    const newReading = m.provenSplitKeys({ base, head, locksEqual: true, manifestOf: () => withServer, baseRead: (pkg) => baseReadOf(rules)(pkg).slice(0, 1), headRead: rules.checkAgentKindRoles });
+    expect(newReading).toEqual([]);
+  });
+
+  it("the reviewer's equal-count substitution: the base reads the tool, the head reads only the server entry: nothing is admitted", async () => {
+    const m = await gate();
+    expect(m.baseCrossingOf, "the check exports baseCrossingOf").toBeTypeOf("function");
+    const rules = await import("../lib/conformance-rules.mjs");
+    const both = manifest({ tools: [TOOL("alpha")], serverEntry: "./src/register.ts" });
+    const base = { [AGENT]: { [HOST_RUN_KEY]: "example#1" } };
+    const head = { [AGENT]: { [SERVER_ENTRY_KEY]: "example#1" } };
+    const baseRead = (pkg) => baseReadOf(rules)(pkg).filter((f) => f.detail.includes("declares the tool"));
+    const headRead = (pkg) => rules.checkAgentKindRoles(pkg).filter((f) => f.item === "cinatra.serverEntry");
+    expect(baseRead(both)).toHaveLength(1);
+    expect(headRead(both)).toHaveLength(1);
+    expect(m.provenSplitKeys({ base, head, locksEqual: true, manifestOf: () => both, baseRead, headRead })).toEqual([]);
+    // a removal together with an addition admits nothing either
+    const headBoth = { [AGENT]: { [toolKey("alpha")]: "example#1", [SERVER_ENTRY_KEY]: "example#1" } };
+    expect(m.provenSplitKeys({ base, head: headBoth, locksEqual: true, manifestOf: () => both, baseRead, headRead: rules.checkAgentKindRoles })).toEqual([]);
+  });
+
+  it("a base finding maps to its crossing one to one, for each of the four forms; a form without an identity maps to none", async () => {
+    const m = await gate();
+    expect(m.baseCrossingOf, "the check exports baseCrossingOf").toBeTypeOf("function");
+    const rules = await import("../lib/conformance-rules.mjs");
+    const all = manifest({
+      tools: [TOOL("alpha"), TOOL('we"ird')],
+      serverEntry: "./src/register.ts",
+      fieldRenderers: [RENDERER("made-up:x"), RENDERER("made-up:y")],
+      views: VIEWS,
+    });
+    const head = rules.checkAgentKindRoles(all);
+    const items = head.map((f) => f.item);
+    expect(items).toEqual([
+      'cinatra.tools["alpha"]',
+      'cinatra.tools["we\\"ird"]',
+      "cinatra.serverEntry",
+      'cinatra.fieldRenderers["made-up:x"]',
+      'cinatra.fieldRenderers["made-up:y"]',
+      "cinatra.views",
+    ]);
+    // the base reader's finding (rule, file, detail; no item) maps to the head's item
+    expect(baseReadOf(rules)(all).map(m.baseCrossingOf)).toEqual(items);
+    expect(new Set(items).size).toBe(items.length);
+    // an entry without a name or id, and a value that is not an array, carry no identity
+    const odd = manifest({ tools: ["not-an-object"], fieldRenderers: { x: {} } });
+    expect(baseReadOf(rules)(odd).map(m.baseCrossingOf)).toEqual([null, null]);
+    expect(m.baseCrossingOf({ rule: "roles.host-run-code-declared-in-agent", file: "package.json", detail: "some other wording" })).toBe(null);
+  });
+
+  it("a split proven at the base is admitted, crossing by crossing; another package, an unknown manifest or a base without the shared key prove nothing", async () => {
+    const m = await gate();
+    expect(m.provenSplitKeys, "the check exports provenSplitKeys").toBeTypeOf("function");
+    const rules = await import("../lib/conformance-rules.mjs");
+    const both = manifest({ tools: [TOOL("alpha"), TOOL("beta")] });
+    const base = { [AGENT]: { [HOST_RUN_KEY]: "example#1" } };
+    const head = { [AGENT]: { [toolKey("alpha")]: "example#1", [toolKey("beta")]: "example#1" } };
+    const read = { manifestOf: () => both, baseRead: baseReadOf(rules), headRead: rules.checkAgentKindRoles };
+    expect(m.provenSplitKeys({ base, head, locksEqual: true, ...read })).toEqual([
+      { pkg: AGENT, key: toolKey("alpha") },
+      { pkg: AGENT, key: toolKey("beta") },
+    ]);
+    expect(m.provenSplitKeys({ base, head: { "@example-org/other-agent": head[AGENT] }, locksEqual: true, ...read })).toEqual([]);
+    expect(m.provenSplitKeys({ base, head, locksEqual: true, ...read, manifestOf: () => null })).toEqual([]);
+    expect(m.provenSplitKeys({ base: { [AGENT]: { [toolKey("alpha")]: "example#1" } }, head, locksEqual: true, ...read })).toEqual([]);
+  });
+});
 
 describe("core's run enforces", () => {
   it("the core workflow sets CONFORMANCE_ENFORCE to \"1\"", () => {
@@ -87,7 +276,7 @@ describe("the list in the run", () => {
     const m = await gate();
     expect(m.parseBaseline, "the check exports parseBaseline").toBeTypeOf("function");
     const pkg = agentPackage({ tool: true });
-    const result = m.runConformanceGate({ packageDir: pkg, sdkRoot: REPO_ROOT, baseline: { [AGENT]: { [HOST_RUN_KEY]: "example#1" } } });
+    const result = m.runConformanceGate({ packageDir: pkg, sdkRoot: REPO_ROOT, baseline: { [AGENT]: { [LOOKUP_KEY]: "example#1" } } });
     expect(result.blocking).toEqual([]);
     expect(result.conform).toBe(true);
     expect(result.known.map((f) => `${f.rule}::${f.file}`)).toEqual([HOST_RUN_KEY]);
@@ -98,7 +287,7 @@ describe("the list in the run", () => {
     const m = await gate();
     expect(m.parseBaseline, "the check exports parseBaseline").toBeTypeOf("function");
     const pkg = agentPackage({ tool: true });
-    const other = { "@example-org/other-agent": { [HOST_RUN_KEY]: "example#1" } };
+    const other = { "@example-org/other-agent": { [LOOKUP_KEY]: "example#1" } };
     const result = m.runConformanceGate({ packageDir: pkg, sdkRoot: REPO_ROOT, baseline: other });
     expect(result.conform).toBe(false);
     expect(result.blocking.map((f) => `${f.rule}::${f.file}`)).toEqual([HOST_RUN_KEY]);
@@ -108,7 +297,7 @@ describe("the list in the run", () => {
   it("a package recorded for a tool module that also declares cinatra.migrationsDir fails: the recorded tool finding does not cover it", async () => {
     const m = await gate();
     const pkg = agentPackage({ tool: true, migrationsDir: "./migrations" });
-    const result = m.runConformanceGate({ packageDir: pkg, sdkRoot: REPO_ROOT, baseline: { [AGENT]: { [HOST_RUN_KEY]: "example#1" } } });
+    const result = m.runConformanceGate({ packageDir: pkg, sdkRoot: REPO_ROOT, baseline: { [AGENT]: { [LOOKUP_KEY]: "example#1" } } });
     expect(result.conform).toBe(false);
     expect(result.blocking.map((f) => `${f.rule}::${f.file}`)).toEqual([MIGRATIONS_DIR_KEY]);
     // control: the recorded tool-module finding stays KNOWN
@@ -119,7 +308,7 @@ describe("the list in the run", () => {
     const m = await gate();
     expect(m.parseBaseline, "the check exports parseBaseline").toBeTypeOf("function");
     const pkg = agentPackage({ tool: false });
-    const result = m.runConformanceGate({ packageDir: pkg, sdkRoot: REPO_ROOT, baseline: { [AGENT]: { [HOST_RUN_KEY]: "example#1" } } });
+    const result = m.runConformanceGate({ packageDir: pkg, sdkRoot: REPO_ROOT, baseline: { [AGENT]: { [LOOKUP_KEY]: "example#1" } } });
     expect(result.conform).toBe(false);
     expect(result.blocking).toHaveLength(1);
     expect(result.blocking[0].rule).toBe("baseline.recorded-finding-gone");
@@ -130,14 +319,14 @@ describe("the list in the run", () => {
     expect(own.conform).toBe(true);
     expect(own.blocking).toEqual([]);
     // --strict ignores the list, its entries included.
-    const strict = m.runConformanceGate({ packageDir: pkg, sdkRoot: REPO_ROOT, strict: true, baseline: { [AGENT]: { [HOST_RUN_KEY]: "example#1" } } });
+    const strict = m.runConformanceGate({ packageDir: pkg, sdkRoot: REPO_ROOT, strict: true, baseline: { [AGENT]: { [LOOKUP_KEY]: "example#1" } } });
     expect(strict.conform).toBe(true);
   });
 });
 
 describe("the list against the base", () => {
-  const ONE = { [AGENT]: { [HOST_RUN_KEY]: "example#1" } };
-  const TWO = { [AGENT]: { [HOST_RUN_KEY]: "example#1", "roles.ui-import-in-agent-skill-or-workflow::src/view.ts": "example#2" } };
+  const ONE = { [AGENT]: { [LOOKUP_KEY]: "example#1" } };
+  const TWO = { [AGENT]: { [LOOKUP_KEY]: "example#1", "roles.ui-import-in-agent-skill-or-workflow::src/view.ts": "example#2" } };
   const NAMES_LIST = `const LIST = "${LIST_REL}";\n`;
 
   /** A fixture repository: `base` files at origin/main, the head list on top; compared with the base named by the check's own variable. */
@@ -162,6 +351,19 @@ describe("the list against the base", () => {
       expect(shrunk.status).toBe("held");
       const emptied = await compare({ base: { [LIST_REL]: ONE, [SCRIPT_REL]: NAMES_LIST }, headList: {} });
       expect(emptied.ok, emptied.lines.join("\n")).toBe(true);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "a split of the shared key that cannot be proven at the base (no pinned manifests on disk) fails as growth (cinatra#5424)",
+    async () => {
+      const shared = { [AGENT]: { [HOST_RUN_KEY]: "example#1" } };
+      const split = { [AGENT]: { [toolKey("alpha")]: "example#1", [SERVER_ENTRY_KEY]: "example#1" } };
+      const r = await compare({ base: { [LIST_REL]: shared, [SCRIPT_REL]: NAMES_LIST }, headList: split });
+      expect(r.ok, r.lines.join("\n")).toBe(false);
+      expect(r.status).toBe("grew");
+      expect(r.growth).toEqual([`${AGENT}: ${SERVER_ENTRY_KEY} (the base does not hold it)`, `${AGENT}: ${toolKey("alpha")} (the base does not hold it)`]);
     },
     TIMEOUT,
   );

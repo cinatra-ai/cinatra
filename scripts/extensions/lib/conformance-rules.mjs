@@ -544,7 +544,12 @@ export const CONNECTOR_ONLY_EXPORT_SUBPATHS = Object.freeze(["./setup-page", "./
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const kindOf = (pkg) => pkg?.cinatra?.kind;
 const kindLabel = (pkg) => JSON.stringify(kindOf(pkg) ?? null);
-const finding = (rule, file, detail) => ({ rule, file, detail });
+/**
+ * A finding. `item` (cinatra#5424) names the one crossing inside `file` when a
+ * rule can report several crossings in the same file: the known-findings key
+ * is then `rule::file::item`, so a recorded crossing never covers another one.
+ */
+const finding = (rule, file, detail, item) => (item === undefined ? { rule, file, detail } : { rule, file, detail, item });
 
 /** Only an artifact declares a display: `cinatra.artifact` that carries `ui`. */
 export function artifactDisplayFindings(pkg) {
@@ -687,6 +692,15 @@ export function checkKindRoles(pkg, publishedFiles) {
 //     refuses a malformed one at install, so `null` and `""` are findings too.
 //     Its findings carry the rule `roles.migrations-dir-declared-in-agent`
 //     (key `roles.migrations-dir-declared-in-agent::package.json`).
+// KEYS (cinatra#5424): each crossing has a key of its own in the known-findings
+// list, `roles.host-run-code-declared-in-agent::package.json::<item>`, where
+// <item> is `cinatra.tools["<declared name>"]` per tool entry,
+// `cinatra.serverEntry`, `cinatra.fieldRenderers["<declared id>"]` per renderer
+// entry with a component, and `cinatra.views` (the field). An entry without a
+// string name or id is named by its JSON value; a value of `tools` or
+// `fieldRenderers` that is not an array is the item `cinatra.tools` or
+// `cinatra.fieldRenderers`. No item holds an index or a list, so removing one
+// crossing leaves the keys of the others as they are.
 // Fields the host does not read for an agent, or reads only under a condition
 // the manifest cannot show, are not in the rule (see the pull request text).
 // ---------------------------------------------------------------------------
@@ -707,13 +721,16 @@ function toolDeclarationFindings(pkg, block) {
   const tools = hasOwn(block, "tools") ? block.tools : null;
   if (absent(tools)) return [];
   if (!Array.isArray(tools)) {
-    return [finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `cinatra.tools of a package of kind ${kindLabel(pkg)} is not an array (a form not read yet, never a pass); an agent declares no tool module.`)];
+    return [finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `cinatra.tools of a package of kind ${kindLabel(pkg)} is not an array (a form not read yet, never a pass); an agent declares no tool module.`, "cinatra.tools")];
   }
   return tools.map((t, i) => {
     const what = isPlainObject(t) && typeof t.name === "string"
       ? `the tool ${JSON.stringify(t.name)}${typeof t.module === "string" ? ` (module ${JSON.stringify(t.module)})` : ""}`
       : `the entry cinatra.tools[${i}]`;
-    return finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares ${what}: a tool module is program code the host runs. An agent declares no host-run code; a tool belongs in a skill or a connector.`);
+    // The item is the tool's declared name (the product refuses a name declared twice); an entry
+    // without a string name is named by its own declared value. Never its index.
+    const item = `cinatra.tools[${isPlainObject(t) && typeof t.name === "string" ? JSON.stringify(t.name) : JSON.stringify(t)}]`;
+    return finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares ${what}: a tool module is program code the host runs. An agent declares no host-run code; a tool belongs in a skill or a connector.`, item);
   });
 }
 
@@ -721,7 +738,7 @@ function toolDeclarationFindings(pkg, block) {
 function serverEntryFindings(pkg, block) {
   const entry = hasOwn(block, "serverEntry") ? block.serverEntry : null;
   if (absent(entry) || entry === "") return [];
-  return [finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares cinatra.serverEntry ${JSON.stringify(entry)}: the host imports and runs a declared server entry. An agent declares no host-run code.`)];
+  return [finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares cinatra.serverEntry ${JSON.stringify(entry)}: the host imports and runs a declared server entry. An agent declares no host-run code.`, "cinatra.serverEntry")];
 }
 
 /** `cinatra.fieldRenderers`: an entry that carries the key `component` (the product's own test is `component !== undefined`). A value that is not an array is a finding. */
@@ -729,13 +746,16 @@ function rendererComponentFindings(pkg, block) {
   const declared = hasOwn(block, "fieldRenderers") ? block.fieldRenderers : null;
   if (absent(declared)) return [];
   if (!Array.isArray(declared)) {
-    return [finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `cinatra.fieldRenderers of a package of kind ${kindLabel(pkg)} is not an array (a form not read yet, never a pass); an agent declares no renderer component.`)];
+    return [finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `cinatra.fieldRenderers of a package of kind ${kindLabel(pkg)} is not an array (a form not read yet, never a pass); an agent declares no renderer component.`, "cinatra.fieldRenderers")];
   }
   const found = [];
   declared.forEach((e, i) => {
     if (!isPlainObject(e) || e.component === undefined) return;
     const what = typeof e.id === "string" ? `the renderer ${JSON.stringify(e.id)}` : `the entry cinatra.fieldRenderers[${i}]`;
-    found.push(finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares a renderer component for ${what}: the host loads the component it names. An agent declares no host-run code; the host draws a HITL step with its one generic gate.`));
+    // The item is the renderer's declared id (the host keys its components by id); an entry without
+    // a string id is named by its own declared value. Never its index.
+    const item = `cinatra.fieldRenderers[${typeof e.id === "string" ? JSON.stringify(e.id) : JSON.stringify(e)}]`;
+    found.push(finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares a renderer component for ${what}: the host loads the component it names. An agent declares no host-run code; the host draws a HITL step with its one generic gate.`, item));
   });
   return found;
 }
@@ -744,7 +764,7 @@ function rendererComponentFindings(pkg, block) {
 function chatViewFindings(pkg, block) {
   const views = hasOwn(block, "views") ? block.views : null;
   if (absent(views)) return [];
-  return [finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares cinatra.views: the host loads each entry as a chat view component. An agent declares no host-run code.`)];
+  return [finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares cinatra.views: the host loads each entry as a chat view component. An agent declares no host-run code.`, "cinatra.views")];
 }
 
 /** `cinatra.migrationsDir`: the key with any value is a finding (the product's own test is `!== undefined`). */
