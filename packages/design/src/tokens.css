@@ -466,7 +466,7 @@
   --r-card: 18px;
   --r-panel: 12px;
   --r-control: 8px;
-  --r-chip: 8px;
+  --r-chip: 0.5rem; /* 8px, written as the one --r-chip value the pill proof reads (cinatra#3062) */
   --card: var(--surface);
   --card-foreground: var(--foreground);
   --popover: var(--surface-strong);
@@ -537,7 +537,7 @@
   --r-card: 18px;
   --r-panel: 12px;
   --r-control: 8px;
-  --r-chip: 8px;
+  --r-chip: 0.5rem; /* 8px, written as the one --r-chip value the pill proof reads (cinatra#3062) */
   --card: var(--surface);
   --card-foreground: var(--foreground);
   --popover: var(--surface-strong);
