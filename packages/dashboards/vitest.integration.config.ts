@@ -9,9 +9,18 @@ import base from "./vitest.config";
 //     npx vitest run --no-coverage --config vitest.integration.config.ts \
 //       src/__tests__/twin-writer-substrate.integration.test.ts
 const baseTest = (base as { test?: Record<string, unknown> }).test ?? {};
+const baseResolve = (base as { resolve?: Record<string, unknown> }).resolve ?? {};
 
 export default {
   ...base,
+  resolve: {
+    ...baseResolve,
+    // Vite 8 native: read tsconfig.json `paths`, as the root and agents configs
+    // do. Root `src/` files reached from these tests import workspace packages
+    // the root has no node_modules link for (e.g. @cinatra-ai/artifacts). Vite
+    // runs `alias` BEFORE this, so the base config's aliases continue to win.
+    tsconfigPaths: true,
+  },
   test: {
     ...baseTest,
     include: ["src/**/*.integration.test.ts"],
