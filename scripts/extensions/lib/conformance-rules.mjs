@@ -305,8 +305,9 @@ export function loadLiveRules(sdkRepoRoot) {
     mcpApprovalModes: new Set(mcpApprovalModes),
     sdkExtensionsExports: Object.keys(sdkExtensionsPkg.exports ?? {}),
     sdkUiExports: Object.keys(sdkUiPkg.exports ?? {}),
-    // cinatra#3968: the specifiers under which the SDK exposes the sharing panels.
-    sharingPanelsSpecifiers: sharingPanelsSpecifiers(sdkUiPkg),
+    // cinatra#3968: the SDK's parsed package.json; conformance-gate.mjs derives
+    // the sharing panels' specifiers from its `exports` (sharingPanelsSpecifiers).
+    sdkUiPkg,
   };
 }
 
@@ -927,11 +928,10 @@ export function uiImportFindings(pkg, files, readText) {
 //
 // The application draws a connector's Sharing tab; a package of any kind draws
 // no Sharing page of its own. The SDK subpath the panels are exported under is
-// the one anchor. Every specifier that reaches the same file is derived from
-// the SDK's own `package.json` `exports`, so a second subpath or the bare name
-// pointed at the panels' file is read without an edit here. The host's own
-// sharing modules live in application code (`@/…`), which `imports.core-internal`
-// already refuses for every extension package.
+// the one anchor. conformance-gate.mjs derives every specifier that resolves to
+// the same file from the SDK's `package.json` `exports` with the export walker
+// it already has (`sharingPanelsSpecifiers`), and adds the package's own
+// `imports` aliases of them. This rule reads only those specifiers.
 // ---------------------------------------------------------------------------
 
 /** The SDK subpath the sharing panels are exported under: the anchor of the derivation. */
@@ -940,32 +940,6 @@ export const SHARING_PANELS_SUBPATH = "./connector-sharing-panels";
 export const SHARING_PANELS_RULES = Object.freeze({
   sharingPanelsImport: "imports.sharing-panels-in-extension",
 });
-
-/** The target paths of one `exports` value (a path, or a conditions object). */
-function exportTargets(value) {
-  if (typeof value === "string") return [value];
-  if (value && typeof value === "object" && !Array.isArray(value)) return Object.values(value).flatMap(exportTargets);
-  return [];
-}
-
-/**
- * The module specifiers under which the SDK package `sdkUiPkg` (its parsed
- * `package.json`) exposes the sharing panels, sorted: every key of `exports`
- * whose target is a target of `SHARING_PANELS_SUBPATH`, as `<name>` for "."
- * and `<name>/<subpath>` otherwise. Empty when the SDK no longer exports the
- * anchor (then any import of it is an undeclared subpath).
- */
-export function sharingPanelsSpecifiers(sdkUiPkg) {
-  const name = sdkUiPkg?.name;
-  const exp = sdkUiPkg?.exports;
-  if (typeof name !== "string" || !exp || typeof exp !== "object" || Array.isArray(exp)) return [];
-  const anchor = new Set(exportTargets(exp[SHARING_PANELS_SUBPATH]));
-  if (anchor.size === 0) return [];
-  return Object.keys(exp)
-    .filter((key) => exportTargets(exp[key]).some((t) => anchor.has(t)))
-    .map((key) => (key === "." ? name : `${name}/${key.replace(/^\.\//, "")}`))
-    .sort();
-}
 
 /**
  * The module specifiers `text` (the code file `rel`) loads or names, sorted,
@@ -999,7 +973,7 @@ export function moduleSpecifiers(rel, text, label = rel) {
 /**
  * RULE (cinatra#3968): a code file of an extension package of any kind does
  * not import the sharing panels under any of `specifiers`
- * (`sharingPanelsSpecifiers`). `files` and `readText` as for
+ * (conformance-gate.mjs `sharingPanelsSpecifiers`). `files` and `readText` as for
  * `uiImportFindings`. A file whose text holds none of the specifiers is not
  * parsed; one that holds one is parsed, and only a parsed specifier is a
  * finding. One finding per file and specifier, its `file` `<path> -> <specifier>`,

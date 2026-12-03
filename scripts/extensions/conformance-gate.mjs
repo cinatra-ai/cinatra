@@ -70,6 +70,7 @@ import {
   checkAgentKindRoles,
   uiImportFindings,
   sharingPanelsImportFindings,
+  SHARING_PANELS_SUBPATH,
   ScannerError,
 } from "./lib/conformance-rules.mjs";
 import { stripComments } from "../audit/lib/strip-comments.mjs";
@@ -770,8 +771,12 @@ function resolveExportTargetFile(pkgDir, target) {
  *  - a conditions object with no always-matched branch is NOT guaranteed to
  *    resolve at all (a `require`-only or custom-condition-only subpath is not
  *    importable), and a `null` target is a deliberately BLOCKED subpath.
+ * `opts.anyConsumer` (cinatra#3968) asks for what ANY consumer can select, not
+ * the host's import alone: a type-only import takes `types`, a `require()`
+ * takes `require`, so neither is skipped, and only `default` ends the walk
+ * (`import` and `require` each match a different consumer).
  * Depth-capped: a malformed manifest must produce a finding, never a hang. */
-function selectExportTargets(pkgDir, node, depth = 0) {
+function selectExportTargets(pkgDir, node, depth = 0, opts = {}) {
   if (depth > 8) return { targets: [], guaranteed: false };
   if (node === null) return { targets: [null], guaranteed: false };
   if (typeof node === "string") return { targets: [node], guaranteed: true };
@@ -787,7 +792,7 @@ function selectExportTargets(pkgDir, node, depth = 0) {
     for (const entry of node) {
       if (entry === null) continue;
       if (typeof entry === "string" && !isUiEntryContained(entry)) continue;
-      const selected = selectExportTargets(pkgDir, entry, depth + 1);
+      const selected = selectExportTargets(pkgDir, entry, depth + 1, opts);
       fallbackTargets.push(...selected.targets);
       if (selected.guaranteed) {
         // This entry always resolves, so nothing after it is reachable.
@@ -814,11 +819,11 @@ function selectExportTargets(pkgDir, node, depth = 0) {
   const targets = [];
   let guaranteed = false;
   for (const [condition, value] of Object.entries(node)) {
-    if (isDeclarationOnlyCondition(condition)) continue;
-    if (isImportUnreachableCondition(condition)) continue;
-    const r = selectExportTargets(pkgDir, value, depth + 1);
+    if (!opts.anyConsumer && isDeclarationOnlyCondition(condition)) continue;
+    if (!opts.anyConsumer && isImportUnreachableCondition(condition)) continue;
+    const r = selectExportTargets(pkgDir, value, depth + 1, opts);
     targets.push(...r.targets);
-    if (isAlwaysMatchedCondition(condition) && r.guaranteed) {
+    if ((opts.anyConsumer ? condition === "default" : isAlwaysMatchedCondition(condition)) && r.guaranteed) {
       // The condition matches AND its value always resolves, so every later key
       // is unreachable. When the value does NOT always resolve — an `import`
       // branch that is itself a `require`-only object, say — Node falls through
@@ -881,6 +886,93 @@ function readExportsField(pkgDir, exportsField) {
     map.set(subpath, selectExportTargets(pkgDir, node));
   }
   return { kind: "subpaths", map, offending: [] };
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#3968: the specifiers under which the SDK exposes the sharing panels,
+// derived with the export walker above (`selectExportTargets`, any consumer).
+// ---------------------------------------------------------------------------
+
+/** Every string target `node` can select for any consumer (strings, conditions at any depth, fallback arrays; a `null` target selects nothing). */
+function anyConsumerTargets(node) {
+  return selectExportTargets(null, node, 0, { anyConsumer: true }).targets.filter((t) => typeof t === "string");
+}
+
+/** `node` with every `*` of its string targets replaced by `sub`, as Node substitutes a pattern match. */
+function substitutePattern(node, sub, depth = 0) {
+  if (depth > 8) return null;
+  if (typeof node === "string") return node.split("*").join(sub);
+  if (Array.isArray(node)) return node.map((n) => substitutePattern(n, sub, depth + 1));
+  if (node && typeof node === "object") return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, substitutePattern(v, sub, depth + 1)]));
+  return node;
+}
+
+/** The value the map `map` (an `exports` subpath map or an `imports` map) gives `key`, as Node resolves it: the exact key, else the one-`*` pattern key with the longest prefix that matches, its targets substituted; undefined when none. */
+function mappedValue(map, key) {
+  if (Object.prototype.hasOwnProperty.call(map, key)) return map[key];
+  let best = null;
+  for (const k of Object.keys(map)) {
+    const star = k.indexOf("*");
+    if (star === -1 || k.indexOf("*", star + 1) !== -1) continue;
+    const pre = k.slice(0, star);
+    const post = k.slice(star + 1);
+    if (key.length >= k.length && key.startsWith(pre) && key.endsWith(post) && (!best || pre.length > best.pre.length)) best = { k, pre, post };
+  }
+  return best ? substitutePattern(map[best.k], key.slice(best.pre.length, key.length - best.post.length)) : undefined;
+}
+
+/** The keys of `map` (a one-`*` pattern key as the concrete key it matches) whose resolution can select one of `wanted`. */
+function keysReaching(map, wanted) {
+  const out = new Set();
+  for (const [key, node] of Object.entries(map)) {
+    const star = key.indexOf("*");
+    if (star === -1) {
+      if (anyConsumerTargets(node).some((t) => wanted.has(t))) out.add(key);
+      continue;
+    }
+    if (key.indexOf("*", star + 1) !== -1) continue;
+    for (const t of anyConsumerTargets(node)) {
+      const ts = t.indexOf("*");
+      if (ts === -1 || t.indexOf("*", ts + 1) !== -1) continue;
+      const pre = t.slice(0, ts);
+      const post = t.slice(ts + 1);
+      for (const w of wanted) {
+        if (w.length <= pre.length + post.length || !w.startsWith(pre) || !w.endsWith(post)) continue;
+        const concrete = `${key.slice(0, star)}${w.slice(pre.length, w.length - post.length)}${key.slice(star + 1)}`;
+        // The concrete key counts only when Node's own choice of key for it reaches the file.
+        if (anyConsumerTargets(mappedValue(map, concrete)).some((x) => wanted.has(x))) out.add(concrete);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * The module specifiers under which the SDK package `sdkUiPkg` (its parsed
+ * `package.json`) exposes the sharing panels, sorted. The anchor is the file
+ * `exports[SHARING_PANELS_SUBPATH]` resolves to; every `exports` key (a
+ * pattern key as the concrete subpath it matches) that can resolve to that
+ * file for any consumer counts, as `<name>` for "." and `<name>/<subpath>`
+ * otherwise. Empty when `exports` is absent, mixed, or does not resolve the
+ * anchor.
+ */
+export function sharingPanelsSpecifiers(sdkUiPkg) {
+  const name = sdkUiPkg?.name;
+  const exp = sdkUiPkg?.exports;
+  if (typeof name !== "string" || exp === undefined || exp === null) return [];
+  const map = typeof exp === "string" || Array.isArray(exp) || isExportsConditionsObject(exp) ? { ".": exp } : exp;
+  if (typeof map !== "object" || Object.keys(map).some((k) => !k.startsWith("."))) return [];
+  const anchor = new Set(anyConsumerTargets(mappedValue(map, SHARING_PANELS_SUBPATH)));
+  if (anchor.size === 0) return [];
+  return [...keysReaching(map, anchor)].map((k) => (k === "." ? name : `${name}/${k.replace(/^\.\//, "")}`)).sort();
+}
+
+/** The keys of the package's own `imports` field (`#…`) that resolve to one of `specifiers`, sorted. */
+export function importAliasesOf(pkg, specifiers) {
+  const imp = pkg?.imports;
+  if (!imp || typeof imp !== "object" || Array.isArray(imp) || specifiers.length === 0) return [];
+  const map = Object.fromEntries(Object.entries(imp).filter(([k]) => k.startsWith("#")));
+  return [...keysReaching(map, new Set(specifiers))].sort();
 }
 
 /** The `exports` key the HOST'S GENERATOR derives for a renderer entry: the
@@ -2407,12 +2499,14 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // file that does not parse is an error of the check (exit 2), never a pass.
   // cinatra#3968: the rule that a package of any kind does not import the
   // sharing panels reads the same files, with the specifiers derived from the
-  // SDK's exports (`rules.sharingPanelsSpecifiers`).
+  // SDK's exports (`sharingPanelsSpecifiers`) and the package's own `imports`
+  // aliases of them (`importAliasesOf`).
   try {
     const regularFiles = uiImportFiles(packageDir);
     const readText = (rel) => readFileSync(join(packageDir, rel), "utf8");
     findings.push(...uiImportFindings(pkg, regularFiles, readText));
-    findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, rules.sharingPanelsSpecifiers));
+    const panels = sharingPanelsSpecifiers(rules.sdkUiPkg);
+    findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, [...panels, ...importAliasesOf(pkg, panels)]));
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;

@@ -1084,29 +1084,64 @@ no Sharing page of its own. The shared conformance check
 over every pinned package and in each extension repository through the
 reusable workflow, for a package of any kind.
 
-- **Specifiers, derived.** The SDK subpath `./connector-sharing-panels` is the
-  anchor; every key of `packages/sdk-ui/package.json` `exports` whose target
-  is a target of the anchor counts, as `<sdk name>/<subpath>` (the bare name
-  for `.`). Today: `@cinatra-ai/sdk-ui/connector-sharing-panels`. With the
-  anchor gone the list is empty; an import of it is then an undeclared SDK
-  subpath. The host's own sharing modules are application code (`@/…`), which
-  `imports.core-internal` refuses already.
-- **What it reads.** The files of the UI imports rule (every regular file of
-  the package, `dist/` and `build/` included; no test, no declaration file, no
-  link). A file whose text holds a specifier is parsed with the TypeScript
-  parser; a finding is a parsed module specifier of a static import (type-only
-  included), `import x = require()`, an export-from, a dynamic `import()`, a
-  `require()` or `module.require()` and a type `import()`, each with a string
-  literal (a template without a substitution included). A string, a comment or
-  `require.resolve` is no finding. A file that holds a specifier and does not
-  parse is an error of the check (exit 2).
+This rule reads ONLY imports of the SDK's sharing-panels export (and the
+package's own `imports` aliases of it), in the files listed below. It does
+not read host-internal `@/` imports; `imports.core-internal` reads those, in
+the package's published source files only (its walk skips `dist/`, `build/`,
+`.next/`, `coverage/` and `node_modules/`).
+
+- **Specifiers, derived.** The anchor is the file
+  `packages/sdk-ui/package.json` `exports["./connector-sharing-panels"]`
+  resolves to. Every `exports` key that can resolve to that file counts, as
+  `<sdk name>/<subpath>` (the bare name for `.`). The walk is the gate's own
+  export walker (`selectExportTargets`) for any consumer: a string, a
+  conditions object at any depth (`types` and `require` included; only
+  `default` ends a conditions object), a fallback array, and a `null` target,
+  which selects nothing. A one-`*` pattern key counts as the concrete subpath
+  whose substitution gives the file, when Node's choice of key for that
+  subpath reaches the file. Today: `@cinatra-ai/sdk-ui/connector-sharing-panels`.
+  With no anchor the list is empty.
+- **The package's own aliases.** A key of the package's `imports` field
+  (`#…`, a one-`*` pattern as its concrete key) that resolves to a derived
+  specifier counts too.
+- **Files read.** The list `uiImportFiles` gives (the UI imports rule's list):
+  every regular file under the package folder, `dist/` and `build/` included;
+  a folder named `.git` or `node_modules` is not entered and a link is not
+  followed. Of those, code files (`.ts .tsx .mts .cts .js .jsx .mjs .cjs`)
+  that are no declaration file (`.d.ts`) and no test file
+  (`*.test.*`, `*.spec.*`). A file whose text holds a specifier is parsed with
+  the TypeScript parser; a finding is a parsed module specifier of a static
+  import (type-only included), `import x = require()`, an export-from, a
+  dynamic `import()`, a `require()` or `module.require()` and a type
+  `import()`, each with a string literal (a template without a substitution
+  included). A string, a comment or `require.resolve` is no finding. A file
+  that holds a specifier and does not parse is an error of the check (exit 2).
 - **Key.** One finding per file and specifier, `file` = `<path> -> <specifier>`,
   so each crossing has a key of its own in the known-findings list.
-- **Stated limits.** A specifier built at run time, written with escape
-  sequences, or reached through a relative path into `node_modules` or through
-  the package's own alias is not followed. A second SDK module that re-exports
-  the panels under another file is not derived (the reusable workflow's sparse
-  checkout holds the SDK's `package.json` only); none does today.
+- **Stated limits.** Not followed: a specifier built at run time or written
+  with escape sequences; a relative path into `node_modules`; an alias of the
+  package's bundler or `tsconfig` `paths`; an `imports` fallback array of bare
+  specifiers; a target or key with more than one `*`; the folder (`./x/`)
+  exports form. A second SDK file that re-exports the panels is not derived
+  (the reusable workflow's sparse checkout holds the SDK's `package.json`
+  only); none does today. Without `exports`, the SDK's `main`, `module` and
+  `typesVersions` are not read (the list is empty; every SDK subpath import is
+  then an undeclared subpath). The SDK's own `imports` field and a
+  self-reference by its own name resolve only inside the SDK, never in an
+  extension package.
+- **Next stage.**
+  - Host-internal `@/` imports in a package's published build output:
+    `imports.core-internal` (`scripts/extensions/conformance-gate.mjs`, the
+    `SKIP_DIRS` walk) skips `dist/` and `build/`.
+  - Bundled dependency code under a package's `node_modules/`
+    (`uiImportFiles` in `scripts/extensions/conformance-gate.mjs` does not
+    enter it), while installation requires runtime dependencies to be bundled
+    (`src/lib/extension-package-store-core.ts:445`).
+  - `.github/workflows/extension-conformance-gate.yml:30` (and its
+    `pull_request` paths) does not list `packages/sdk-ui/package.json`, which
+    this rule reads; a workflow change, with the owner's approval.
+  - `packages/sdk-ui/README.md:99-109` still shows the import to connector
+    packages; it goes with the removal of the export.
 
 ## Floors compared with the base branch (cinatra#3832)
 

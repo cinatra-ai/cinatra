@@ -488,13 +488,37 @@ describe("rule: an extension package does not import the sharing panels", () => 
     expect(result.known.filter((f) => f.rule === SHARING).map((f) => f.file)).toEqual([`src/a.ts -> ${PANELS}`]);
     expect(result.blocking.filter((f) => f.rule === SHARING).map((f) => f.file)).toEqual([`src/b.ts -> ${PANELS}`]);
   });
-  it("the specifiers are derived from the SDK's exports: every subpath whose target is the panels' file", async () => {
+  it("the live SDK's exports give exactly the one subpath today", async () => {
+    const gate = await import("../conformance-gate.mjs");
     const rules = await import("../lib/conformance-rules.mjs");
-    const derive = (pkg) => rules.sharingPanelsSpecifiers?.(pkg);
-    expect(rules.loadLiveRules(REPO_ROOT).sharingPanelsSpecifiers).toEqual([PANELS]);
-    const sdk = (exports) => ({ name: "@example-org/made-up-sdk", exports });
-    expect(derive(sdk({ ".": "./src/index.ts", "./connector-sharing-panels": "./src/p.tsx", "./again": { import: "./src/p.tsx" }, "./other": "./src/o.tsx" }))).toEqual(["@example-org/made-up-sdk/again", "@example-org/made-up-sdk/connector-sharing-panels"]);
-    expect(derive(sdk({ ".": "./src/p.tsx", "./connector-sharing-panels": { types: "./src/p.tsx", default: "./src/p.tsx" } }))).toEqual(["@example-org/made-up-sdk", "@example-org/made-up-sdk/connector-sharing-panels"]);
-    expect(derive(sdk({ ".": "./src/index.ts" }))).toEqual([]);
+    expect(gate.sharingPanelsSpecifiers?.(rules.loadLiveRules(REPO_ROOT).sdkUiPkg)).toEqual([PANELS]);
+  });
+  // The derivation walks the exports the way the gate's own export walker does, for any consumer.
+  const SDK = "@example-org/made-up-sdk";
+  const P = "./src/p.tsx";
+  const ANCHOR = "./connector-sharing-panels";
+  const DERIVE_TABLE = [
+    ["a string target", { [ANCHOR]: P, "./alias": P, "./other": "./src/o.tsx" }, ["alias", "connector-sharing-panels"]],
+    ["a conditions object", { [ANCHOR]: P, "./alias": { import: P, default: "./src/o.tsx" } }, ["alias", "connector-sharing-panels"]],
+    ["nested conditions", { [ANCHOR]: P, "./alias": { node: { browser: { import: P } }, default: "./src/o.tsx" } }, ["alias", "connector-sharing-panels"]],
+    ["a fallback array", { [ANCHOR]: P, "./alias": ["./src/p.tsx"] }, ["alias", "connector-sharing-panels"]],
+    ["an array of condition objects", { [ANCHOR]: P, "./alias": [{ node: P }, "./src/o.tsx"] }, ["alias", "connector-sharing-panels"]],
+    ["a types and a require condition", { [ANCHOR]: P, "./t": { types: P, default: "./src/o.tsx" }, "./r": { require: P } }, ["connector-sharing-panels", "r", "t"]],
+    ["a null target is excluded", { [ANCHOR]: P, "./blocked": null, "./blocked-array": [null] }, ["connector-sharing-panels"]],
+    ["the anchor through conditions and an array", { [ANCHOR]: [{ import: P }], ".": { default: P } }, ["", "connector-sharing-panels"]],
+    ["a wildcard pattern that matches the panels' file", { [ANCHOR]: P, "./*": "./src/*.tsx", "./raw/*": "./src/*" }, ["connector-sharing-panels", "p", "raw/p.tsx"]],
+    ["the anchor reached only through a pattern", { "./*": "./src/*.tsx" }, ["connector-sharing-panels"]],
+    ["a pattern that cannot match the file", { [ANCHOR]: P, "./lib/*": "./lib/*.js" }, ["connector-sharing-panels"]],
+    ["no anchor", { ".": "./src/index.ts" }, []],
+  ];
+  it.each(DERIVE_TABLE)("the specifiers are derived from the SDK's exports: %s", async (_label, exports, subpaths) => {
+    const gate = await import("../conformance-gate.mjs");
+    const want = subpaths.map((s) => (s === "" ? SDK : `${SDK}/${s}`)).sort();
+    expect(gate.sharingPanelsSpecifiers?.({ name: SDK, exports })).toEqual(want);
+  });
+  it("an alias of the panels in the package's own imports field is reported where it is imported", () => {
+    const pkg = pkgOf("connector", {}, { imports: { "#sharing": PANELS, "#ui/*": "@cinatra-ai/sdk-ui/*", "#other": "@cinatra-ai/sdk-ui/permissions-panel" } });
+    const files = { "src/a.ts": 'import "#sharing";\n', "src/b.ts": 'import "#ui/connector-sharing-panels";\n', "src/c.ts": 'import "#other";\n' };
+    expect(sharingHits(pkg, files).map((f) => f.file)).toEqual(["src/a.ts -> #sharing", "src/b.ts -> #ui/connector-sharing-panels"]);
   });
 });
