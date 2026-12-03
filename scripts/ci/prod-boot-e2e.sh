@@ -509,6 +509,39 @@ WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema') 
 ORDER BY 1 \gexec
 SQL
 ) || fail "could not dump the rows of the fresh database."
+# The same database's own catalog after the boot (cinatra#5362 stage 2), one
+# line per object: catalog, kind, schema, table, name. Appended to the rows dump.
+CATALOG_SQL=$(cat <<'SQL'
+SELECT concat_ws(chr(9), 'catalog', k, s, t, n) FROM (
+  SELECT 'schema' AS k, '' AS s, '' AS t, nspname AS n FROM pg_namespace
+  UNION ALL SELECT 'role', '', '', rolname FROM pg_roles
+  UNION ALL SELECT CASE WHEN c.relkind IN ('r', 'p') THEN 'table' WHEN c.relkind IN ('i', 'I') THEN 'index'
+                        WHEN c.relkind = 'S' THEN 'sequence' WHEN c.relkind IN ('v', 'm') THEN 'view'
+                        WHEN c.relkind = 'c' THEN 'type' ELSE 'relation' END,
+                   ns.nspname, '', c.relname
+    FROM pg_class c JOIN pg_namespace ns ON ns.oid = c.relnamespace
+  UNION ALL SELECT 'column', ns.nspname, c.relname, a.attname
+    FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace ns ON ns.oid = c.relnamespace
+    WHERE a.attnum > 0 AND NOT a.attisdropped
+  UNION ALL SELECT 'constraint', ns.nspname, coalesce(c.relname, ''), co.conname
+    FROM pg_constraint co JOIN pg_namespace ns ON ns.oid = co.connamespace LEFT JOIN pg_class c ON c.oid = co.conrelid
+  UNION ALL SELECT 'trigger', ns.nspname, c.relname, tg.tgname
+    FROM pg_trigger tg JOIN pg_class c ON c.oid = tg.tgrelid JOIN pg_namespace ns ON ns.oid = c.relnamespace
+    WHERE NOT tg.tgisinternal
+  UNION ALL SELECT 'type', ns.nspname, '', ty.typname
+    FROM pg_type ty JOIN pg_namespace ns ON ns.oid = ty.typnamespace
+    WHERE ty.typrelid = 0 AND ty.typcategory <> 'A'
+  UNION ALL SELECT 'function', ns.nspname, '', p.proname
+    FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
+) x
+WHERE k IN ('schema', 'role')
+   OR (s NOT IN ('pg_catalog', 'information_schema') AND s NOT LIKE 'pg\_toast%' AND s NOT LIKE 'pg\_temp%')
+ORDER BY 1;
+SQL
+)
+BOOT_CATALOG=$(docker exec "$PG" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 -c "$CATALOG_SQL") \
+  || fail "could not dump the catalog of the fresh database."
+BOOT_ROWS+=$'\n'"${BOOT_CATALOG}"
 ROW_FINDINGS=$(node "${CHECK_DIR}/boot-rows-absent-extensions.mjs" --repo-root "${CHECK_DIR}/../.." <<<"$BOOT_ROWS" 2>&1) \
   || fail "the required-only boot wrote rows named after an absent extension:"$'\n'"${ROW_FINDINGS}"
 printf '%s\n' "$ROW_FINDINGS" | sed 's/^/    /'

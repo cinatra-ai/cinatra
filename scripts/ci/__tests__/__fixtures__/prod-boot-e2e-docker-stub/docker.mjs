@@ -55,6 +55,8 @@
 // equal `rowsSql`; it answers one installed_extension row per package of the real
 // required lock, plus one row per place the committed list records (the value at the
 // key's JSON Pointer is the package the key names), so the list is neither grown nor stale.
+// The catalog dump (`catalogSql`, stage 2) answers the schema and the tables of those
+// rows, plus one object per catalog place the list records (as often as its count).
 //
 // Env: STUB_STATE (state file), STUB_IMAGE (the IMAGE the script boots),
 // STUB_SOFT_ENV and STUB_HARD_ENV (comma-separated SOFT_ and HARD_REQUIRED_ENV names),
@@ -248,6 +250,16 @@ function execApp(c, cmd) {
   die("unknown exec node code");
 }
 
+/** The keys of the committed boot-row list. */
+function listedKeys() {
+  return Object.keys(JSON.parse(readFileSync(path.join(here, "..", "..", "..", "boot-rows-absent-extensions.list.json"), "utf8")).findings);
+}
+
+/** A catalog key starts with an object kind; a row key with `<schema>.<table>`. */
+function isCatalogKey(key) {
+  return !key.split(" ")[0].includes(".");
+}
+
 /** Answer an exec in the postgres container; the argv must equal one the script sends. */
 function execPg(cmd, stdin) {
   const base = ["psql", "-U", "postgres", "-d", "postgres"];
@@ -258,8 +270,7 @@ function execPg(cmd, stdin) {
     for (const { packageName } of lock.packages) {
       process.stdout.write(`cinatra.installed_extension\t${JSON.stringify({ package_name: packageName, required_in_prod: true })}\n`);
     }
-    const list = JSON.parse(readFileSync(path.join(here, "..", "..", "..", "boot-rows-absent-extensions.list.json"), "utf8"));
-    for (const key of Object.keys(list.findings)) {
+    for (const key of listedKeys().filter((k) => !isCatalogKey(k))) {
       const [, table, pointer, pkg] = key.match(/^(\S+) (\S+) -> (.+)$/);
       const row = {};
       let at = row;
@@ -273,6 +284,24 @@ function execPg(cmd, stdin) {
     process.exit(0);
   }
   if (equal(cmd, ["pg_isready", "-U", "postgres", "-q"])) process.exit(0);
+  if (equal(cmd, [...base, "-tA", "-v", "ON_ERROR_STOP=1", "-c", CALLS.catalogSql])) {
+    record("catalogSql");
+    const line = (kind, schema, table, name) => `catalog\t${kind}\t${schema}\t${table}\t${name}`;
+    const out = [line("schema", "", "", "cinatra"), line("table", "cinatra", "", "installed_extension")];
+    for (const key of listedKeys()) {
+      if (!isCatalogKey(key)) {
+        const [schema, table] = key.split(" ")[0].split(".");
+        out.push(line("table", schema, "", table));
+        continue;
+      }
+      const [, kind, place, count] = key.match(/^(\S+) (\S+) -> .+?(?: \(x(\d+)\))?$/);
+      const parts = place.split(".");
+      const name = parts.pop();
+      for (let i = 0; i < Number(count ?? 1); i += 1) out.push(line(kind, parts[0] ?? "", parts[1] ?? "", name));
+    }
+    process.stdout.write(`${[...new Set(out)].join("\n")}\n`);
+    process.exit(0);
+  }
   if (equal(cmd, [...base, "-tA", "-F", " ", "-c", CALLS.anchorCountsSql])) {
     record("anchorCountsSql");
     process.stdout.write(process.env.STUB_DIGESTLESS === "1" ? "2 2 2 1\n" : "2 2 2 0\n");

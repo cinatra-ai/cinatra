@@ -111,3 +111,84 @@ describe("boot-rows-absent-extensions (cinatra#5362)", () => {
     );
   });
 });
+
+describe("boot-rows-absent-extensions, the catalog (cinatra#5362 stage 2)", () => {
+  const MANIFEST = resolve(HERE, "..", "..", "..", "packages", "sdk-extensions", "src", "manifest.ts");
+  const LONGER = "@madeup-vendor/plane-connector-extra-connector";
+  const obj = (kind, schema, table, name) => ({ kind, schema, table, name });
+  const names = async () => {
+    const m = await import(MANIFEST);
+    return { tablePrefix: m.extensionTablePrefix, roleName: m.extensionDatabaseRoleName };
+  };
+  const catalog = async (objects) => {
+    expect(typeof mod.catalogFindings).toBe("function");
+    return mod.catalogFindings(objects, { packs: new Set([REQUIRED, LONGER, ...absent]), absent, ...(await names()) });
+  };
+
+  it("flags an object named by the product's own name of a made-up absent extension, one key per object", async () => {
+    const m = await import(MANIFEST);
+    const table = `${m.extensionTablePrefix(ABSENT)}items`;
+    expect(
+      await catalog([
+        obj("table", "public", "", table),
+        obj("index", "public", "", `${table}_idx`),
+        obj("role", "", "", m.extensionDatabaseRoleName(ABSENT)),
+        obj("column", "public", "notes", "spare-flow-agent"),
+      ]),
+    ).toEqual([
+      `column public.notes.spare-flow-agent -> ${ABSENT_AGENT}`,
+      `index public.${table}_idx -> ${ABSENT}`,
+      `role ${m.extensionDatabaseRoleName(ABSENT)} -> ${ABSENT}`,
+      `table public.${table} -> ${ABSENT}`,
+    ]);
+  });
+
+  it("gives a name to the package of the longest prefix, and reads no required package or ordinary word", async () => {
+    const m = await import(MANIFEST);
+    expect(
+      await catalog([
+        obj("table", "public", "", `${m.extensionTablePrefix(LONGER)}items`),
+        obj("table", "public", "", `${m.extensionTablePrefix(REQUIRED)}items`),
+        obj("table", "public", "", "plane_connector_settings"),
+        obj("column", "public", "x", "airplane"),
+      ]),
+    ).toEqual([]);
+  });
+
+  it("counts objects of one kind that share a name (an overloaded function)", async () => {
+    const m = await import(MANIFEST);
+    const fn = `${m.extensionTablePrefix(ABSENT)}touch`;
+    expect(await catalog([obj("function", "public", "", fn), obj("function", "public", "", fn)])).toEqual([
+      `function public.${fn} -> ${ABSENT} (x2)`,
+    ]);
+  });
+
+  it("judges nothing from an empty catalog or one that lacks a table the rows came from", async () => {
+    expect(typeof mod.judge).toBe("function");
+    const n = await names();
+    const base = { rows: [anchor], required, absent, listed: {}, names: n };
+    expect(() => mod.judge({ ...base, catalog: [] })).toThrow(/no object/);
+    expect(() => mod.judge({ ...base, catalog: [obj("schema", "", "", "cinatra")] })).toThrow(/lacks 1 table/);
+    const m = await import(MANIFEST);
+    const verdict = mod.judge({
+      ...base,
+      catalog: [obj("table", "cinatra", "", "installed_extension"), obj("table", "public", "", `${m.extensionTablePrefix(ABSENT)}items`)],
+    });
+    expect(verdict.ok).toBe(false);
+    expect(verdict.unlisted).toEqual([`table public.${m.extensionTablePrefix(ABSENT)}items -> ${ABSENT}`]);
+  });
+
+  it("splits the dump in rows and catalog objects, and refuses a malformed catalog line", () => {
+    expect(typeof mod.splitDump).toBe("function");
+    const { rowsText, catalog: objects } = mod.splitDump(`cinatra.t\t{}\ncatalog\ttable\tcinatra\t\tt`);
+    expect(rowsText).toBe("cinatra.t\t{}");
+    expect(objects).toEqual([obj("table", "cinatra", "", "t")]);
+    expect(() => mod.splitDump("catalog\tnot-a-kind\ts\t\tn")).toThrow(/not a catalog object/);
+  });
+
+  it("prod-boot-e2e.sh appends the catalog dump to the rows it pipes to the reader", () => {
+    const text = readFileSync(SCRIPT, "utf8");
+    expect(text).toContain('BOOT_CATALOG=$(docker exec "$PG" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 -c "$CATALOG_SQL")');
+    expect(text).toContain(`BOOT_ROWS+=$'\\n'"\${BOOT_CATALOG}"`);
+  });
+});

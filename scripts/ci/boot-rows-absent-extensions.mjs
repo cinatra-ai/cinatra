@@ -35,24 +35,48 @@
 // [(key)] -> <package(s)>`, array indexes written `*` (row order and array
 // order are not identities). No row value is printed.
 //
+// STAGE 2, THE CATALOG (cinatra#5362). The same step also dumps the fresh
+// database's own catalog after the boot, one line per object,
+// `catalog<TAB><kind><TAB><schema><TAB><table><TAB><name>` (CATALOG_KINDS; the
+// schema is empty for a schema or a role, the table is set for a column, a
+// constraint and a trigger). Each object's OWN name is read in two forms:
+//   - the product's extension-owned name: the name starts with
+//     `extensionTablePrefix(p)` or equals `extensionDatabaseRoleName(p)`
+//     (packages/sdk-extensions/src/manifest.ts, called for every package of
+//     both locks; never rebuilt here). The owner is the package with the
+//     LONGEST such prefix, so `ext_<scope>_<a>_b_...` of a package `a-b` is not
+//     read as a package `a`. An owner outside the required lock is a finding;
+//   - the leaf reading above (a hyphenated leaf as a whole part, for a quoted
+//     name).
+// A catalog key: `<kind> <schema>.<table>.<name> -> <package(s)>` (empty parts
+// left out), and ` (x<n>)` when n objects of one kind share that name (an
+// overloaded function): a count that grows, or shrinks, changes the key.
+// A catalog that is empty, or that lacks a table the rows came from, is an
+// error: nothing is judged from an incomplete dump.
+//
 // STATED LIMITS: a package in neither lock is not read (as in
 // boot-log-extension-imports.mjs); a package whose leaf has no kind suffix is
 // not read (as in the border gate); a leaf joined to other characters inside a
 // value (prose, `<leaf>.`) is not a part; numbers, booleans and null are not
 // read; a row the boot writes after the dump (a later request, a timer) is not
 // read; views, sequences and the schemas pg_catalog, information_schema and
-// pg_toast* are not read.
+// pg_toast* are not read. The catalog: the bare underscore form of a leaf
+// (`<a>_<b>_agent` without the `ext_` prefix) is not read; objects of the
+// schemas pg_catalog, information_schema, pg_toast* and pg_temp* are not read
+// (schemas and roles are); the product's name functions are loaded from the
+// checkout's TypeScript source, so the runner needs a Node that strips types
+// (22.18 or later; an older one fails closed).
 //
-// CLI: node scripts/ci/boot-rows-absent-extensions.mjs --repo-root <dir> < rows
+// CLI: node scripts/ci/boot-rows-absent-extensions.mjs --repo-root <dir> < rows-and-catalog
 //   exit 0: no unlisted finding, no stale entry, the list does not grow;
 //   exit 1: findings or list defects, printed; exit 2: unreadable input or lock.
 
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { compareFloorWithBase, newKeys, readFileAtBase } from "../audit/lib/floor-base-guard.mjs";
 import { DEV_LOCK, REQUIRED_LOCK, readLockPackages } from "./boot-log-extension-imports.mjs";
-import { jsonLeafOccurrences, jsonPointer, packLeafNames } from "./lib/pack-leaf-reading.mjs";
+import { jsonLeafOccurrences, jsonPointer, leafParts, packLeafNames } from "./lib/pack-leaf-reading.mjs";
 
 export const TAG = "[boot-rows-absent-extensions]";
 export const LIST_REL = "scripts/ci/boot-rows-absent-extensions.list.json";
@@ -85,6 +109,58 @@ export function parseRows(text) {
     rows.push({ table, row });
   }
   return rows;
+}
+
+/** The object kinds of the catalog dump. */
+export const CATALOG_KINDS = new Set(["schema", "role", "table", "index", "sequence", "view", "type", "relation", "column", "constraint", "trigger", "function"]);
+
+/** The dump split in its row lines and its catalog objects `{ kind, schema, table, name }`; throws on a malformed catalog line. */
+export function splitDump(text) {
+  const rowLines = [];
+  const catalog = [];
+  for (const [i, line] of String(text).split("\n").entries()) {
+    if (!line.startsWith("catalog\t")) {
+      rowLines.push(line);
+      continue;
+    }
+    const f = line.split("\t");
+    if (f.length !== 5 || !CATALOG_KINDS.has(f[1]) || !f[4]) throw new Error(`line ${i + 1} is not a catalog object (catalog, kind, schema, table, name)`);
+    catalog.push({ kind: f[1], schema: f[2], table: f[3], name: f[4] });
+  }
+  return { rowsText: rowLines.join("\n"), catalog };
+}
+
+/** The product's name functions (packages/sdk-extensions/src/manifest.ts), loaded from the checkout. */
+export async function loadNameFunctions(repoRoot) {
+  const m = await import(pathToFileURL(join(repoRoot, "packages", "sdk-extensions", "src", "manifest.ts")).href);
+  if (typeof m.extensionTablePrefix !== "function" || typeof m.extensionDatabaseRoleName !== "function") {
+    throw new Error("packages/sdk-extensions/src/manifest.ts exports no extensionTablePrefix or extensionDatabaseRoleName");
+  }
+  return { tablePrefix: m.extensionTablePrefix, roleName: m.extensionDatabaseRoleName };
+}
+
+/**
+ * The finding keys (sorted) of the catalog objects whose own name names a package of `absent`.
+ * `packs` is every package of both locks; `tablePrefix` and `roleName` are the product's functions.
+ */
+export function catalogFindings(catalog, { packs, absent, tablePrefix, roleName }) {
+  const prefixes = [...packs].map((p) => ({ p, prefix: tablePrefix(p), role: roleName(p) }));
+  const leaves = packLeafNames(absent);
+  const counts = new Map();
+  for (const o of catalog) {
+    const owners = new Set();
+    let best = null;
+    for (const x of prefixes) {
+      if ((o.name.startsWith(x.prefix) || o.name === x.role) && (!best || x.prefix.length > best.prefix.length)) best = x;
+    }
+    if (best && absent.has(best.p)) owners.add(best.p);
+    for (const leaf of leafParts(o.name, leaves)) for (const p of leaves.get(leaf)) owners.add(p);
+    if (!owners.size) continue;
+    const place = [o.schema, o.table, o.name].filter(Boolean).join(".");
+    const key = `${o.kind} ${place} -> ${[...owners].sort().join(", ")}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return [...counts].map(([k, n]) => (n > 1 ? `${k} (x${n})` : k)).sort();
 }
 
 /** A text value that is itself a JSON object or array is read as that document (recursively). */
@@ -155,17 +231,25 @@ export function checkBase({ repoRoot, env, listed }) {
  * The verdict on one dump against the list: `{ ok, lines, findings, unlisted, stale }`.
  * Throws (exit 2) when the dump reads nothing.
  */
-export function judge({ rows, required, absent, listed }) {
+export function judge({ rows, required, absent, listed, catalog, names }) {
   if (rows.length === 0) throw new Error("the dump holds no row; the check read nothing");
   const named = rowFindings(rows, required);
   if (named.length === 0) throw new Error(`no row of the ${rows.length} read names a required extension; the reading reads nothing`);
   const findings = rowFindings(rows, absent);
+  if (catalog !== undefined) {
+    if (catalog.length === 0) throw new Error("the catalog dump holds no object; the check read nothing");
+    const tables = new Set(catalog.filter((o) => o.kind === "table").map((o) => `${o.schema}.${o.name}`));
+    const missing = [...new Set(rows.map((r) => r.table))].filter((t) => !tables.has(t)).sort();
+    if (missing.length) throw new Error(`the catalog dump lacks ${missing.length} table(s) the rows came from (${missing.slice(0, 3).join(", ")}); it is incomplete`);
+    findings.push(...catalogFindings(catalog, { packs: new Set([...required, ...absent]), absent, ...names }));
+    findings.sort();
+  }
   const unlisted = findings.filter((k) => !Object.hasOwn(listed, k));
   const stale = Object.keys(listed).filter((k) => !findings.includes(k)).sort();
   const lines = [];
   if (unlisted.length) {
     lines.push(
-      `${TAG} FAIL — ${unlisted.length} row place(s) the required-only boot wrote name an extension that is not installed.`,
+      `${TAG} FAIL — ${unlisted.length} place(s) the required-only boot wrote name an extension that is not installed.`,
       `${TAG} Remove the write, or record each in ${LIST_REL} under "findings" with the issue that removes it:`,
       ...unlisted.map((k) => `    ${JSON.stringify(k)}: "<repo#N>",`),
     );
@@ -173,23 +257,28 @@ export function judge({ rows, required, absent, listed }) {
   if (stale.length) lines.push(`${TAG} FAIL — ${stale.length} listed place(s) the boot no longer writes; REMOVE them from ${LIST_REL}:`, ...stale.map((k) => `  - ${k}`));
   const tables = new Set(rows.map((r) => r.table)).size;
   if (!unlisted.length && !stale.length) {
-    lines.push(`${TAG} OK — ${rows.length} rows of ${tables} tables read; ${findings.length} place(s) name an absent extension, all listed; ${named.length} place(s) name a required one.`);
+    lines.push(`${TAG} OK — ${rows.length} rows of ${tables} tables read${catalog ? ` and ${catalog.length} catalog objects` : ""}; ${findings.length} place(s) name an absent extension, all listed; ${named.length} place(s) name a required one.`);
   }
   return { ok: unlisted.length === 0 && stale.length === 0, lines, findings, unlisted, stale };
 }
 
-function main(argv) {
+async function main(argv) {
   const at = argv.indexOf("--repo-root");
   const repoRoot = at >= 0 && argv[at + 1] ? argv[at + 1] : process.cwd();
   let sets;
   let listed;
   let rows;
+  let catalog;
+  let names;
   try {
     sets = lockSets(repoRoot);
     const p = join(repoRoot, LIST_REL);
     if (!existsSync(p)) throw new Error(`${LIST_REL} is missing; an absent list is not an empty one`);
     listed = parseList(readFileSync(p, "utf8"));
-    rows = parseRows(readFileSync(0, "utf8"));
+    const dump = splitDump(readFileSync(0, "utf8"));
+    rows = parseRows(dump.rowsText);
+    catalog = dump.catalog;
+    names = await loadNameFunctions(repoRoot);
   } catch (err) {
     console.error(`${TAG} cannot read its input: ${err.message}`);
     return 2;
@@ -198,7 +287,7 @@ function main(argv) {
   for (const line of guard.lines) (guard.ok ? console.log : console.error)(line);
   let verdict;
   try {
-    verdict = judge({ rows, ...sets, listed });
+    verdict = judge({ rows, ...sets, listed, catalog, names });
   } catch (err) {
     console.error(`${TAG} ${err.message}`);
     return 2;
@@ -208,5 +297,5 @@ function main(argv) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-  process.exitCode = main(process.argv.slice(2));
+  process.exitCode = await main(process.argv.slice(2));
 }
