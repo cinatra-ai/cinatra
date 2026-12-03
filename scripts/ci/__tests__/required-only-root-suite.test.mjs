@@ -709,7 +709,7 @@ describe("an early return on an absent extension (cinatra#5058)", () => {
   const GUARDED = [
     'import { existsSync } from "node:fs";',
     'import path from "node:path";',
-    'const DIR = path.join(process.cwd(), "extensions", "cinatra-ai", "x-connector");',
+    'const DIR = path.join(process.cwd(), "extensions", "example-org", "x-connector");',
     'it("reads the tree", () => {',
     '  if (!existsSync(DIR)) return;',
     "  expect(1).toBe(1);",
@@ -745,7 +745,7 @@ describe("an early return on an absent extension (cinatra#5058)", () => {
     await ready();
     const root = eRepo();
     const G = "packages/agents/src/__tests__/new.test.ts";
-    write(root, G, ['import fs from "node:fs";', 'const HAS = fs.existsSync("extensions/cinatra-ai/y-agent/package.json");', 'const RUN = Boolean(process.env.X) && HAS;', 'beforeAll(() => {', '  if (!RUN) {', '    return;', '  }', '});', ''].join("\n"));
+    write(root, G, ['import fs from "node:fs";', 'const HAS = fs.existsSync("extensions/example-org/y-agent/package.json");', 'const RUN = Boolean(process.env.X) && HAS;', 'beforeAll(() => {', '  if (!RUN) {', '    return;', '  }', '});', ''].join("\n"));
     const r = checkEarlyReturns({ root, env: ENV });
     expect(r.ok).toBe(false);
     expect(r.lines.join("\n")).toMatch(/1 test file\(s\) return early[\s\S]*- packages\/agents\/src\/__tests__\/new\.test\.ts \(line 5\)/);
