@@ -112,9 +112,10 @@
 // short name, a bracketed key that is not a string (`[key]`), comparisons in separate statements (an
 // if/else-if chain, two `if`s), a ternary, a call argument (`list.includes("quill")`), a set built by
 // spreads or conditional spreads, and a short name joined to other text are not read; two short names
-// that are everyday words in one set are read. Next stage: a table built from conditional spreads
-// (`...(x ? { quill: 1 } : {})`), and a single short name in a decision position once a property
-// separates a vendor from an everyday word without a word list.
+// that are everyday words in one set are read. An entry-tuple table (`new Map([["quill", a], ...])`),
+// a tuple type, object type keys and enum members are not read either: no place in core holds two
+// short names in them, or in conditional spreads, today. Next stage: a single short name in a
+// decision position once a property separates a vendor from an everyday word without a word list.
 //
 // VENDOR NAMES (cinatra#5357, stage 1, rule `vendor-short-name-in-core-name`): a file, folder or
 // route name that core defines and that carries the short name of a pinned extension whose own code

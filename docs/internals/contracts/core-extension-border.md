@@ -233,11 +233,15 @@ key that is not a string (`[key]`, a template with a substitution), comparisons 
 chain, two `if`s on the same value), a ternary (`p === "a" ? 1 : p === "b" ? 2 : 0`), a call argument
 (`list.includes("quill")`), a set built from spreads (`[...base, "quill"]` reads only its own
 members), and a short name joined to other text are not read. Two short names in one set are read
-also when both are everyday words.
+also when both are everyday words. Three more set forms are not read, because no place in core holds
+two short names in them today (a reading for them waits for a real place): a table built from
+conditional spreads (`[...(x ? ["quill"] : []), "brisk"]`, `{ ...(x ? { quill: 1 } : {}), brisk: 2 }`);
+an entry-tuple table (`new Map([["quill", a], ["brisk", b]])`, `Object.fromEntries([...])`); and a
+tuple type, the keys of an object type literal or interface, and enum members.
 
-Next stage: a table built from conditional spreads (`{ ...(x ? { quill: 1 } : {}), ...(y ? { brisk: 2 }
-: {}) }`); and a single short name in a decision position, once a property that the product declares
-separates a vendor name from an everyday word (a word list is not such a property).
+Next stage: a single short name in a decision position, once a property that the product declares
+separates a vendor name from an everyday word (a word list is not such a property; the vendor set of
+`vendor-short-name-in-core-name`, cinatra#5357, is the candidate).
 
 ### `unbounded-port-member` (cinatra#4872)
 
