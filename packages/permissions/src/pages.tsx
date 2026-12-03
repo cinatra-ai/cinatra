@@ -7,6 +7,7 @@ import { getAuthSession } from "@/lib/auth-session";
 import { resolvePostAuthDestination, buildSetupSignUpPath, sanitizeNextPath } from "@/lib/auth-redirect-target";
 import { Main } from "@/components/layout/main";
 import { BrandMark } from "@/components/brand-mark";
+import { BrandingSlot } from "@/components/branding-slot";
 import { PasswordToggleA11y, ForgotPasswordBelowField } from "@/components/password-toggle-a11y";
 import { FORGOT_PASSWORD_LINK_CLASS } from "@/lib/password-toggle-a11y";
 
@@ -87,7 +88,11 @@ export async function PermissionsAuthPage({
     <Main className="flex min-h-screen items-start justify-center pt-10">
       <div className="flex w-full max-w-md flex-col items-center">
         <div className="mb-8 flex items-center">
-          <BrandMark size={30} />
+          {/* The branding slot (cinatra#4730): the operator's mark and the fixed
+              "built with Cinatra" line on the sign-in page when the slot is filled. */}
+          <BrandingSlot size={30} className="items-center">
+            <BrandMark size={30} />
+          </BrandingSlot>
         </div>
         {showBootstrapRegistration ? (
           <div className="grid gap-5">
