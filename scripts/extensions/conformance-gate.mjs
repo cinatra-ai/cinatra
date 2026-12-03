@@ -2309,7 +2309,7 @@ export function baselineGrowth(base, head) {
 }
 
 // ---------------------------------------------------------------------------
-// The split of a shared key (cinatra#5424), PROVEN AT THE BASE, never assumed.
+// The split of a shared key (cinatra#5424), admitted by crossing identity against the BASE reader, never assumed.
 // Before cinatra#5424 the agent rule's crossings of one package shared the key
 // `rule::file`; now each has `rule::file::item`. A head entry `rule::file::item`
 // that the base list does not hold is admitted only when all of these hold:
@@ -2319,25 +2319,68 @@ export function baselineGrowth(base, head) {
 //   - the package's pinned manifest is on disk (`extensions/<scope>/<dir>`, as
 //     CI's clone-back puts it);
 //   - the BASE's own copy of the manifest rules (read from git at the base),
-//     run over that manifest, reports n >= 1 findings of that rule and file,
-//     all under the shared key; the head's rules report the same number n of
-//     that rule and file, one of them with exactly this item.
-// So an item is admitted only when it is a crossing the base already recorded
+//     run over that manifest, reports findings of that rule and file, all
+//     under the shared key, each mapped to its crossing by `baseCrossingOf`
+//     (the identity the base finding's message names); the head's rules
+//     report the same crossings as items, as an EQUAL multiset; the entry's
+//     item is one of them.
+// So an item is admitted only when it is a crossing the base reader found
 // under the shared key: a crossing added with a new pin, or one that only a new
-// reading of the head finds, is growth. Anything that cannot be read proves
+// reading of the head finds (also in place of another one), admits nothing. Anything that cannot be read proves
 // nothing (the entry stays growth). Once the base holds no shared key that the
 // head itemizes, nothing is admitted. The proof reads the manifest rules only
 // (`checkAgentKindRoles`), so a split of a rule that reads files is growth.
+// LIMIT: the base finding carries no item; its identity is read from the
+// message the base's rule writes (four forms, see `baseCrossingOf`). A base
+// whose wording differs maps to null and admits nothing; a base reader written
+// to name one crossing while reading another is deliberate evasion, not read.
 // ---------------------------------------------------------------------------
 
 /** The lock files that pin the extension packages. */
 export const PIN_LOCK_FILES = Object.freeze(["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"]);
 const MANIFEST_RULES_REL = "scripts/extensions/lib/conformance-rules.mjs";
 
+// A JSON string literal, as `JSON.stringify` writes one into a finding's message.
+const JSON_STRING = String.raw`"(?:[^"\\]|\\.)*"`;
+const BASE_CROSSING_FORMS = [
+  [new RegExp(`declares the tool (${JSON_STRING})(?: \\(module |: )`), (m) => `cinatra.tools[${m[1]}]`],
+  [/declares cinatra\.serverEntry /, () => "cinatra.serverEntry"],
+  [new RegExp(`declares a renderer component for the renderer (${JSON_STRING}): `), (m) => `cinatra.fieldRenderers[${m[1]}]`],
+  [/declares cinatra\.views: /, () => "cinatra.views"],
+];
+
 /**
- * The head entries that split a shared base key and are proven at the base, as
- * `{ pkg, key }`. `manifestOf(pkg)` gives the pinned manifest or null;
- * `baseRead` / `headRead` run the base's and the head's manifest rules over it.
+ * The crossing a finding of the BASE's agent rule names, as the head's item, or
+ * null. The base finding carries `rule`, `file` and `detail` only; its
+ * identity is in the detail, which the rule writes in one of four forms: the
+ * tool's declared name as a JSON string, the field `cinatra.serverEntry`, the
+ * renderer's declared id as a JSON string, the field `cinatra.views`. The JSON
+ * string is the same text the head's item holds, so the mapping is one to one.
+ * A finding in any other wording (an entry without a name or id, a value that
+ * is not an array, a changed message) maps to null and proves nothing.
+ */
+export function baseCrossingOf(f) {
+  if (typeof f?.detail !== "string") return null;
+  const hits = BASE_CROSSING_FORMS.map(([re, to]) => {
+    const m = re.exec(f.detail);
+    return m ? to(m) : null;
+  }).filter((x) => x !== null);
+  return hits.length === 1 ? hits[0] : null;
+}
+
+const sameMultiset = (a, b) => a.length === b.length && [...a].sort().join("\n") === [...b].sort().join("\n");
+
+/**
+ * The head entries that split a shared base key, admitted by crossing IDENTITY,
+ * as `{ pkg, key }`. Per package and shared key `rule::file` the base list
+ * holds: the base reader's findings of that rule and file (all under the shared
+ * key) are mapped to crossings by `baseCrossingOf`, the head reader's findings
+ * give their items; only when the two multisets are EQUAL as wholes (and no
+ * base finding maps to null) are the package's head keys `rule::file::item`
+ * admitted, each whose item is in that multiset. Any difference (an addition,
+ * a removal, a substitution) admits nothing for that package.
+ * `manifestOf(pkg)` gives the pinned manifest or null; `baseRead` / `headRead`
+ * run the base's and the head's manifest rules over it.
  */
 export function provenSplitKeys({ base, head, locksEqual, manifestOf, baseRead, headRead }) {
   const admitted = [];
@@ -2345,28 +2388,34 @@ export function provenSplitKeys({ base, head, locksEqual, manifestOf, baseRead, 
   const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
   for (const pkg of Object.keys(head).sort()) {
     const had = has(base, pkg) ? base[pkg] : {};
+    const bySharedKey = new Map();
     for (const key of Object.keys(head[pkg]).sort()) {
       if (has(had, key)) continue;
       const parts = key.split("::");
       if (parts.length < 3) continue;
-      const [rule, file] = parts;
-      const shared = `${rule}::${file}`;
+      const shared = `${parts[0]}::${parts[1]}`;
       if (!has(had, shared)) continue;
-      let atBase;
-      let atHead;
+      if (!bySharedKey.has(shared)) bySharedKey.set(shared, []);
+      bySharedKey.get(shared).push({ key, item: parts.slice(2).join("::") });
+    }
+    for (const [shared, keys] of bySharedKey) {
+      const [rule, file] = shared.split("::");
+      let baseItems;
+      let headItems;
       try {
         const manifest = manifestOf(pkg);
         if (!manifest) continue;
         const same = (f) => f.rule === rule && f.file === file;
-        atBase = baseRead(manifest).filter(same);
-        atHead = headRead(manifest).filter(same);
+        const atBase = baseRead(manifest).filter(same);
+        if (atBase.length === 0 || atBase.some((f) => findingKey(f) !== shared)) continue;
+        baseItems = atBase.map(baseCrossingOf);
+        headItems = headRead(manifest).filter(same).map((f) => f.item);
       } catch {
         continue;
       }
-      if (atBase.length === 0 || atBase.length !== atHead.length) continue;
-      if (atBase.some((f) => findingKey(f) !== shared)) continue;
-      if (!atHead.some((f) => findingKey(f) === key)) continue;
-      admitted.push({ pkg, key });
+      if (baseItems.includes(null) || headItems.includes(undefined)) continue;
+      if (!sameMultiset(baseItems, headItems)) continue;
+      for (const { key, item } of keys) if (headItems.includes(item)) admitted.push({ pkg, key });
     }
   }
   return admitted;
@@ -2457,7 +2506,7 @@ export async function checkBaselineAgainstBase({ repoRoot = DEFAULT_SDK_ROOT, en
     if (proven.length > 0) {
       const admitted = new Set(proven.map(({ pkg, key }) => `${pkg}: ${key} (the base does not hold it)`));
       const growth = result.growth.filter((g) => !admitted.has(g));
-      const notices = proven.map(({ pkg, key }) => `[${gate}] NOTICE — ${pkg}: ${key} splits the base entry of its rule and file; the crossing is proven at the base (cinatra#5424).`);
+      const notices = proven.map(({ pkg, key }) => `[${gate}] NOTICE — ${pkg}: ${key} splits the base entry of its rule and file; the base's reader names the same crossings of this package (cinatra#5424).`);
       if (growth.length === 0) {
         return { ...result, status: "held", ok: true, growth, lines: [`[${gate}] floor base guard: ${BASELINE_REL} does not grow against the base "${result.ref}".`, ...notices] };
       }

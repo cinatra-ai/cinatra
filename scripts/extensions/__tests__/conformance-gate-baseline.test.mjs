@@ -183,6 +183,52 @@ describe("one key per crossing of the agent rule (cinatra#5424)", () => {
     expect(newReading).toEqual([]);
   });
 
+  it("the reviewer's equal-count substitution: the base reads the tool, the head reads only the server entry: nothing is admitted", async () => {
+    const m = await gate();
+    expect(m.baseCrossingOf, "the check exports baseCrossingOf").toBeTypeOf("function");
+    const rules = await import("../lib/conformance-rules.mjs");
+    const both = manifest({ tools: [TOOL("alpha")], serverEntry: "./src/register.ts" });
+    const base = { [AGENT]: { [HOST_RUN_KEY]: "example#1" } };
+    const head = { [AGENT]: { [SERVER_ENTRY_KEY]: "example#1" } };
+    const baseRead = (pkg) => baseReadOf(rules)(pkg).filter((f) => f.detail.includes("declares the tool"));
+    const headRead = (pkg) => rules.checkAgentKindRoles(pkg).filter((f) => f.item === "cinatra.serverEntry");
+    expect(baseRead(both)).toHaveLength(1);
+    expect(headRead(both)).toHaveLength(1);
+    expect(m.provenSplitKeys({ base, head, locksEqual: true, manifestOf: () => both, baseRead, headRead })).toEqual([]);
+    // a removal together with an addition admits nothing either
+    const headBoth = { [AGENT]: { [toolKey("alpha")]: "example#1", [SERVER_ENTRY_KEY]: "example#1" } };
+    expect(m.provenSplitKeys({ base, head: headBoth, locksEqual: true, manifestOf: () => both, baseRead, headRead: rules.checkAgentKindRoles })).toEqual([]);
+  });
+
+  it("a base finding maps to its crossing one to one, for each of the four forms; a form without an identity maps to none", async () => {
+    const m = await gate();
+    expect(m.baseCrossingOf, "the check exports baseCrossingOf").toBeTypeOf("function");
+    const rules = await import("../lib/conformance-rules.mjs");
+    const all = manifest({
+      tools: [TOOL("alpha"), TOOL('we"ird')],
+      serverEntry: "./src/register.ts",
+      fieldRenderers: [RENDERER("made-up:x"), RENDERER("made-up:y")],
+      views: VIEWS,
+    });
+    const head = rules.checkAgentKindRoles(all);
+    const items = head.map((f) => f.item);
+    expect(items).toEqual([
+      'cinatra.tools["alpha"]',
+      'cinatra.tools["we\\"ird"]',
+      "cinatra.serverEntry",
+      'cinatra.fieldRenderers["made-up:x"]',
+      'cinatra.fieldRenderers["made-up:y"]',
+      "cinatra.views",
+    ]);
+    // the base reader's finding (rule, file, detail; no item) maps to the head's item
+    expect(baseReadOf(rules)(all).map(m.baseCrossingOf)).toEqual(items);
+    expect(new Set(items).size).toBe(items.length);
+    // an entry without a name or id, and a value that is not an array, carry no identity
+    const odd = manifest({ tools: ["not-an-object"], fieldRenderers: { x: {} } });
+    expect(baseReadOf(rules)(odd).map(m.baseCrossingOf)).toEqual([null, null]);
+    expect(m.baseCrossingOf({ rule: "roles.host-run-code-declared-in-agent", file: "package.json", detail: "some other wording" })).toBe(null);
+  });
+
   it("a split proven at the base is admitted, crossing by crossing; another package, an unknown manifest or a base without the shared key prove nothing", async () => {
     const m = await gate();
     expect(m.provenSplitKeys, "the check exports provenSplitKeys").toBeTypeOf("function");
