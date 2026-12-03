@@ -84,6 +84,7 @@ type GateModule = {
     baselinePath?: string;
     ports?: boolean;
     declaredTypeIds?: Map<string, string[]>;
+    singleFamilyKinds?: Map<string, string[]>;
   }) => {
     findings: Finding[];
     violations: Finding[];
@@ -109,10 +110,17 @@ type GateModule = {
   rulesListDefects: (doc: unknown, opts?: { requireList?: boolean }) => string[];
   packStepWordRuns: (packs: Iterable<string>) => Set<string>;
   kindCrossesBorder: (kind: string, runs: Set<string>) => string | null;
-  scanStepScreenKindTables: (input: { file: string; text: string; packs: Set<string> }) => {
+  scanStepScreenKindTables: (input: {
+    file: string;
+    text: string;
+    packs: Set<string>;
+    singleFamilyKinds?: Map<string, string[]>;
+  }) => {
     findings: Finding[];
     tables: number;
   };
+  SINGLE_FAMILY_KIND_RULE?: string;
+  singleFamilyStepKinds?: (manifests: Map<string, unknown>) => Map<string, string[]>;
 };
 
 const gate: GateModule = (await import(pathToFileURL(GATE_PATH).href)) as unknown as GateModule;
@@ -1142,15 +1150,181 @@ describe("core/extension border — pack-step-kind-in-core", () => {
       mkdirSync(path.join(root, "packages", "agents", "src"), { recursive: true });
       const baselinePath = path.join(root, "ledger.json");
       writeFileSync(baselinePath, JSON.stringify(withRules(ALL(), [kindEntry()])));
-      expect(() => gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() })).toThrow(/no step-screen kind table/);
+      expect(() => gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map() })).toThrow(/no step-screen kind table/);
       writeFileSync(path.join(root, TABLE_FILE), table(["list-picker", "acme-invoice-approval"]));
-      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
       expect(r.stale).toEqual([`pack-step-kind-in-core::${KIND_KEY}`]);
       expect(gate.staleVerdict(r.stale).ok).toBe(false);
       expect(r.violations.map((f) => f.detail)).toEqual(["acme-invoice-approval (@cinatra-ai/acme-invoice-agent)"]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+// cinatra#5364: a step kind with no pack word in its name is still found when
+// only one extension family uses it. The family comes from what the pinned
+// extensions declare in their manifests (their bindings and the packages they
+// name), never from a list of words or kinds.
+describe("core/extension border — a step kind that one extension family uses", () => {
+  const RULE = "single-family-step-kind-in-core";
+  const bind = (kind: string, id: string) => ({ cinatra: { fieldRenderers: [{ id, kind, priority: 50 }] } });
+  const derive = (manifests: Record<string, unknown>) =>
+    gate.singleFamilyStepKinds?.(new Map(Object.entries(manifests))) ?? new Map<string, string[]>();
+
+  it("finds a kind with no package word that one made-up extension uses", () => {
+    const kinds = derive({
+      "@example-org/quill-agent": bind("ledger-pick", "@example-org/quill-agent:pick"),
+      "@example-org/maple-artifact": {},
+    });
+    expect([...kinds]).toEqual([["ledger-pick", ["@example-org/quill-agent"]]]);
+  });
+
+  it("finds a kind that an extension and the packs it names use together", () => {
+    const kinds = derive({
+      "@example-org/quill-agent": { cinatra: { uses: ["@example-org/quill-artifacts"] } },
+      "@example-org/quill-artifacts": bind("ledger-pick", "@example-org/quill-agent:pick"),
+    });
+    expect([...kinds]).toEqual([["ledger-pick", ["@example-org/quill-agent", "@example-org/quill-artifacts"]]]);
+  });
+
+  it("passes a kind that two unrelated made-up extensions use, and a kind that none uses", () => {
+    const kinds = derive({
+      "@example-org/quill-agent": bind("row-choice", "@example-org/quill-agent:choose"),
+      "@other-org/maple-agent": bind("row-choice", "@other-org/maple-agent:choose"),
+    });
+    expect([...kinds]).toEqual([]);
+  });
+
+  it("passes a kind of one shared extension that two unrelated extensions build on", () => {
+    const kinds = derive({
+      "@example-org/topic-agent": bind("topic-pick", "@example-org/topic-agent:pick"),
+      "@example-org/quill-agent": { cinatra: { steps: [{ agent: "@example-org/topic-agent" }] } },
+      "@other-org/maple-agent": { dependencies: { "@example-org/topic-agent": "1.0.0" } },
+    });
+    expect([...kinds]).toEqual([]);
+  });
+
+  it("finds the kind in the kind table, reports a kind the word reading finds only once, and leaves an unused kind", () => {
+    const text = [
+      "const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: R }>> = {",
+      '  "ledger-pick": { renderer: A },',
+      '  "acme-invoice-review": { renderer: B },',
+      '  "note-input": { renderer: C },',
+      "};",
+      "",
+    ].join("\n");
+    const r = gate.scanStepScreenKindTables({
+      file: "packages/agents/src/synthetic-kind-table.ts",
+      text,
+      packs: new Set(["@cinatra-ai/acme-invoice-agent"]),
+      singleFamilyKinds: new Map([
+        ["ledger-pick", ["@example-org/quill-agent"]],
+        ["acme-invoice-review", ["@cinatra-ai/acme-invoice-agent"]],
+      ]),
+    });
+    expect(r.findings.map((f) => [f.rule, f.detail, f.line])).toEqual([
+      [RULE, "ledger-pick", 2],
+      ["pack-step-kind-in-core", "acme-invoice-review (@cinatra-ai/acme-invoice-agent)", 3],
+    ]);
+  });
+
+  it("reads the manifests of the pinned extensions of a made-up tree", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "single-family-kind-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const manifests: Record<string, unknown> = {
+        "@example-org/quill-agent": bind("ledger-pick", "@example-org/quill-agent:pick"),
+        "@example-org/maple-agent": bind("row-choice", "@example-org/maple-agent:choose"),
+        "@other-org/fern-agent": bind("row-choice", "@other-org/fern-agent:choose"),
+      };
+      const lock = JSON.stringify({ packages: Object.keys(manifests).map((packageName) => ({ packageName })) });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      for (const [name, m] of Object.entries(manifests)) {
+        put(`extensions/${name.replace(/^@/, "")}/package.json`, JSON.stringify({ name, ...(m as object) }));
+      }
+      put(
+        "packages/agents/src/synthetic-kind-table.ts",
+        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: R }>> = {\n  "ledger-pick": { renderer: A },\n  "row-choice": { renderer: B },\n  "note-input": { renderer: C },\n};\n',
+      );
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
+      expect(r.violations.filter((f) => f.rule === RULE).map((f) => [f.detail, f.message.includes("(@example-org/quill-agent)")])).toEqual([["ledger-pick", true]]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // The users of a kind are data of its entry, never part of its key: one user
+  // leaving the kind (unpinned, or no longer binding it) while another still
+  // binds it is a normal shrink that lands with no new key and no stale entry.
+  describe("the users of a recorded kind may shrink", () => {
+    const A = "@example-org/quill-agent";
+    const B = "@example-org/quill-artifacts";
+    const TABLE = "packages/agents/src/synthetic-kind-table.ts";
+    const run = (kinds: [string, string[]][], entries: unknown[]) => {
+      const root = mkdtempSync(path.join(tmpdir(), "single-family-shrink-"));
+      try {
+        spawnSync("git", ["init", "-q"], { cwd: root });
+        const lock = JSON.stringify({ packages: [A, B].map((packageName) => ({ packageName })) });
+        writeFileSync(path.join(root, "cinatra-required-extensions.lock.json"), lock);
+        writeFileSync(path.join(root, "cinatra-dev-extensions.lock.json"), lock);
+        mkdirSync(path.join(root, "packages", "agents", "src"), { recursive: true });
+        writeFileSync(
+          path.join(root, TABLE),
+          'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: R }>> = {\n  "ledger-pick": { renderer: A },\n  "row-choice": { renderer: B },\n};\n',
+        );
+        const baselinePath = path.join(root, "ledger.json");
+        writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries }));
+        return gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map(kinds) });
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    };
+    const ledgerOf = (findings: Finding[]) =>
+      findings.filter((f) => f.rule === RULE).map((f) => ({ rule: f.rule, key: `${f.file}::${f.detail}`, reason: "fixture" }));
+    const seeded = () => ledgerOf(run([["ledger-pick", [A, B]]], []).findings);
+
+    it("baseline `kind (A, B)`, A leaves and B stays: no new key, no stale entry", () => {
+      const before = seeded();
+      expect(before).toHaveLength(1);
+      const r = run([["ledger-pick", [B]]], before);
+      expect(r.violations.filter((f) => f.rule === RULE)).toEqual([]);
+      expect(r.stale).toEqual([]);
+      const after = ledgerOf(r.findings);
+      const doc = (entries: unknown[]) => ({ rules: [...gate.KNOWN_RULES], entries });
+      expect(gate.baselineGrowth(doc(before), doc(after))).toEqual([]);
+      expect(after).toEqual(before);
+    });
+
+    it("A and B both leave: the entry is stale", () => {
+      const before = seeded();
+      const r = run([], before);
+      expect(r.stale).toEqual(before.map((e) => `${RULE}::${e.key}`));
+      expect(gate.staleVerdict(r.stale).ok).toBe(false);
+    });
+
+    it("a new single-family kind is refused as before", () => {
+      const before = seeded();
+      const r = run([["ledger-pick", [B]], ["row-choice", [A]]], before);
+      expect(r.violations.filter((f) => f.rule === RULE).map((f) => [f.file, f.detail])).toEqual([[TABLE, "row-choice"]]);
+      expect(r.stale).toEqual([]);
+    });
+  });
+
+  it("the product's own tree gives exactly the recorded entries of the rule", () => {
+    const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+    const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+    const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    const recorded = doc.entries.filter((e: { rule: string }) => e.rule === RULE).map((e: { key: string }) => e.key).sort();
+    expect(recorded.length).toBeGreaterThan(0);
+    expect(found).toEqual(recorded);
   });
 });
 
@@ -1346,7 +1520,7 @@ describe("core/extension border — pack-step-kind-in-core reads the syntax tree
       const baselinePath = path.join(root, "ledger.json");
       const entries = [{ rule: "pack-step-kind-in-core", key: LEDGER_KEY, reason: "fixture" }];
       writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries }));
-      return { repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map<string, string[]>() };
+      return { repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map<string, string[]>(), singleFamilyKinds: new Map<string, string[]>() };
     };
 
     it("keeps the kind's row live after the pack is unpinned, and stale once the kind is gone", () => {
@@ -2336,7 +2510,7 @@ describe("core/extension border — single-package-declaration-reader", () => {
         const baselinePath = path.join(root, "ledger.json");
         const STALE = `src/lib/gone.ts::${QUILL}`;
         writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [e(STALE)] }));
-        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
+        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
         expect(r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`)).toEqual([`src/lib/reader.ts:1 ${QUILL}`]);
         expect(r.stale).toEqual([`${RULE}::${STALE}`]);
         expect(gate.staleVerdict(r.stale).ok).toBe(false);
@@ -2462,7 +2636,7 @@ describe("core/extension border — pack-slug-in-core-template-span", () => {
         const baselinePath = path.join(root, "ledger.json");
         const STALE = `src/lib/gone.ts::${QUILL}`;
         writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [e(STALE)] }));
-        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
+        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
         expect(r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`)).toEqual([`src/lib/route.ts:1 ${QUILL}`]);
         expect(r.stale).toEqual([`${RULE}::${STALE}`]);
       } finally {
@@ -2602,7 +2776,7 @@ describe("core/extension border — pack-slug-in-core-regex", () => {
         const baselinePath = path.join(root, "ledger.json");
         const STALE = `src/lib/gone.ts::${QUILL}`;
         writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [e(STALE)] }));
-        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
+        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
         expect(r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`)).toEqual([`src/lib/route.ts:1 ${QUILL}`]);
         expect(r.stale).toEqual([`${RULE}::${STALE}`]);
       } finally {
@@ -2737,7 +2911,7 @@ describe("core/extension border — pack-slug-in-core-json", () => {
         const baselinePath = path.join(root, "ledger.json");
         const STALE = `src/lib/gone.json::${QUILL} at /a`;
         writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [e(STALE)] }));
-        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
+        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
         const v = r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`).sort();
         expect(v.length).toBe(2);
         expect(v[0]).toBe(`packages/agents/package.json:1 ${QUILL} at /dependencies/@example-org~1quill-ledger-connector (key)`);
@@ -2791,7 +2965,7 @@ describe("core/extension border — pack-slug-in-core-root-json", () => {
       for (const [f, text] of Object.entries(files)) put(f, text);
       const baselinePath = path.join(root, "ledger.json");
       writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
-      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
       return r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`).sort();
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -2941,7 +3115,7 @@ describe("core/extension border — pack-slug-in-core-config-json", () => {
       for (const [f, text] of Object.entries(files)) put(f, text);
       const baselinePath = path.join(root, "ledger.json");
       writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
-      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
       return r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`).sort();
     } finally {
       rmSync(root, { recursive: true, force: true });
