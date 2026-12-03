@@ -286,7 +286,7 @@ function execPg(cmd, stdin) {
   if (equal(cmd, ["pg_isready", "-U", "postgres", "-q"])) process.exit(0);
   if (equal(cmd, [...base, "-tA", "-v", "ON_ERROR_STOP=1", "-c", CALLS.catalogSql])) {
     record("catalogSql");
-    const line = (kind, schema, table, name) => `catalog\t${kind}\t${schema}\t${table}\t${name}`;
+    const line = (kind, schema, table, name) => `catalog\t${kind}\t${schema}\t${table}\t${name}\t`;
     const tables = new Set([line("schema", "", "", "cinatra"), line("table", "cinatra", "", "installed_extension")]);
     const out = [];
     for (const key of listedKeys()) {

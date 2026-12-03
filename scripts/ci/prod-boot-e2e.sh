@@ -510,30 +510,35 @@ ORDER BY 1 \gexec
 SQL
 ) || fail "could not dump the rows of the fresh database."
 # The same database's own catalog after the boot (cinatra#5362 stage 2), one
-# line per object: catalog, kind, schema, table, name (a tab or line break inside a
-# quoted name becomes a space, so one name is one field). Appended to the rows dump.
+# line per object: catalog, kind, schema, table, name, the roles a relation is
+# granted to (the migration host grants a declared table to its extension's own
+# role). A tab or line break inside a quoted name becomes a space, so one name
+# is one field. Appended to the rows dump.
 CATALOG_SQL=$(cat <<'SQL'
 SELECT concat_ws(chr(9), 'catalog', k, translate(s, chr(9) || chr(10) || chr(13), '   '),
-                 translate(t, chr(9) || chr(10) || chr(13), '   '), translate(n, chr(9) || chr(10) || chr(13), '   ')) FROM (
-  SELECT 'schema' AS k, '' AS s, '' AS t, nspname AS n FROM pg_namespace
-  UNION ALL SELECT 'role', '', '', rolname FROM pg_roles
+                 translate(t, chr(9) || chr(10) || chr(13), '   '), translate(n, chr(9) || chr(10) || chr(13), '   '),
+                 translate(g, chr(9) || chr(10) || chr(13), '   ')) FROM (
+  SELECT 'schema' AS k, '' AS s, '' AS t, nspname AS n, '' AS g FROM pg_namespace
+  UNION ALL SELECT 'role', '', '', rolname, '' FROM pg_roles
   UNION ALL SELECT CASE WHEN c.relkind IN ('r', 'p') THEN 'table' WHEN c.relkind IN ('i', 'I') THEN 'index'
                         WHEN c.relkind = 'S' THEN 'sequence' WHEN c.relkind IN ('v', 'm') THEN 'view'
                         WHEN c.relkind = 'c' THEN 'type' ELSE 'relation' END,
-                   ns.nspname, '', c.relname
+                   ns.nspname, '', c.relname,
+                   coalesce((SELECT string_agg(DISTINCT r.rolname, ',') FROM aclexplode(c.relacl) a
+                             JOIN pg_roles r ON r.oid = a.grantee), '')
     FROM pg_class c JOIN pg_namespace ns ON ns.oid = c.relnamespace
-  UNION ALL SELECT 'column', ns.nspname, c.relname, a.attname
+  UNION ALL SELECT 'column', ns.nspname, c.relname, a.attname, ''
     FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace ns ON ns.oid = c.relnamespace
     WHERE a.attnum > 0 AND NOT a.attisdropped
-  UNION ALL SELECT 'constraint', ns.nspname, coalesce(c.relname, ''), co.conname
+  UNION ALL SELECT 'constraint', ns.nspname, coalesce(c.relname, ''), co.conname, ''
     FROM pg_constraint co JOIN pg_namespace ns ON ns.oid = co.connamespace LEFT JOIN pg_class c ON c.oid = co.conrelid
-  UNION ALL SELECT 'trigger', ns.nspname, c.relname, tg.tgname
+  UNION ALL SELECT 'trigger', ns.nspname, c.relname, tg.tgname, ''
     FROM pg_trigger tg JOIN pg_class c ON c.oid = tg.tgrelid JOIN pg_namespace ns ON ns.oid = c.relnamespace
     WHERE NOT tg.tgisinternal
-  UNION ALL SELECT 'type', ns.nspname, '', ty.typname
+  UNION ALL SELECT 'type', ns.nspname, '', ty.typname, ''
     FROM pg_type ty JOIN pg_namespace ns ON ns.oid = ty.typnamespace
     WHERE ty.typrelid = 0 AND ty.typcategory <> 'A'
-  UNION ALL SELECT 'function', ns.nspname, '', p.proname
+  UNION ALL SELECT 'function', ns.nspname, '', p.proname, ''
     FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
 ) x
 WHERE k IN ('schema', 'role')

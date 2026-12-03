@@ -203,6 +203,37 @@ describe("boot-rows-absent-extensions, the catalog (cinatra#5362 stage 2)", () =
     expect(verdict.ok).toBe(true);
   });
 
+  it("nested prefixes: the product's grant decides the owner, else a name a required package also matches is ambiguous", async () => {
+    expect(typeof mod.catalogFindings).toBe("function");
+    const m = await import(MANIFEST);
+    const owner = "@madeup-vendor/plane-connector";
+    const nested = "@madeup-vendor/plane-connector-extra-connector";
+    const args = { packs: new Set([owner, nested, ABSENT_AGENT]), absent: new Set([nested, ABSENT_AGENT]), tablePrefix: m.extensionTablePrefix, roleName: m.extensionDatabaseRoleName };
+    const name = `${m.extensionTablePrefix(owner)}extra_connector_items`;
+    expect(name).toBe(`${m.extensionTablePrefix(nested)}items`);
+    const table = (grantees) => ({ ...obj("table", "public", "", name), grantees });
+    expect(mod.catalogFindings([table([])], args)).toEqual([]);
+    expect(mod.catalogFindings([table([m.extensionDatabaseRoleName(owner)])], args)).toEqual([]);
+    expect(mod.catalogFindings([table([m.extensionDatabaseRoleName(nested)])], args)).toEqual([`table public.${name} -> ${nested}`]);
+    const alone = `${m.extensionTablePrefix(ABSENT_AGENT)}runs`;
+    expect(mod.catalogFindings([obj("table", "public", "", alone)], args)).toEqual([`table public.${alone} -> ${ABSENT_AGENT}`]);
+  });
+
+  it("a leaf a required package shares under another scope is ambiguous, in the rows and in the catalog", async () => {
+    expect(typeof mod.unsharedLeaves).toBe("function");
+    const m = await import(MANIFEST);
+    const twin = "@madeup-other/plane-connector";
+    expect(mod.rowFindings([{ table: "cinatra.notes", row: { v: "plane-connector" } }], absent, new Set([twin]))).toEqual([]);
+    const args = { packs: new Set([twin, ...absent]), absent, tablePrefix: m.extensionTablePrefix, roleName: m.extensionDatabaseRoleName };
+    expect(mod.catalogFindings([obj("column", "public", "notes", "plane-connector")], args)).toEqual([]);
+  });
+
+  it("reads the grantees of a catalog line", () => {
+    expect(typeof mod.splitDump).toBe("function");
+    expect(() => mod.splitDump("catalog\ttable\tpublic\t\tt\tr1,r2")).not.toThrow();
+    expect(mod.splitDump("catalog\ttable\tpublic\t\tt\tr1,r2").catalog).toEqual([{ ...obj("table", "public", "", "t"), grantees: ["r1", "r2"] }]);
+  });
+
   // red-first-pin: fails closed when the product's name functions cannot be loaded
   it("fails closed when the product's name functions cannot be loaded", async () => {
     expect(typeof mod.loadNameFunctions).toBe("function");
