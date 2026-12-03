@@ -719,6 +719,35 @@ describe("core/extension border — an empty development lock is accepted, as th
       expect(() => scan(t)).toThrow(/no named package in cinatra-dev-extensions\.lock\.json at packages\[1\]/);
     });
   });
+
+  // The rows the loader decides at its name step (readPinLock): it refuses a row that is not an
+  // object and accepts any packageName that is a string, also empty, whitespace or without a scope.
+  const shaped = (packageName: string) => ({ packageName, repo: "example-org/other", resolvedSha: "1".repeat(40) });
+
+  it("a row that is not an object fails with the lock and the row index, as the loader refuses it", () => {
+    for (const row of [null, 7, "@example-org/quill-ledger-agent"]) {
+      withTree({ required: twoRows(row), dev: empty }, (t) => {
+        expect(() => scan(t)).toThrow(/no named package in cinatra-required-extensions\.lock\.json at packages\[1\]/);
+      });
+    }
+  });
+
+  it("a fully shaped row with an empty packageName beside valid pins is accepted, as the loader accepts it, and is no pack", () => {
+    withTree({ required: twoRows(shaped("")), dev: empty }, (t) => {
+      expect(() => scan(t)).not.toThrow();
+      expect(scan(t).violations).toEqual([]);
+      expect([...gate.loadPackUniverse(t.root).packs]).toEqual([PACK]);
+    });
+  });
+
+  it("a row whose packageName is whitespace or has no scope is accepted, as the loader accepts any string", () => {
+    for (const name of ["  ", "quill-ledger-tools"]) {
+      withTree({ required: twoRows(shaped(name)), dev: empty }, (t) => {
+        expect(() => scan(t)).not.toThrow();
+        expect(gate.loadPackUniverse(t.root).packs.has(name)).toBe(true);
+      });
+    }
+  });
 });
 
 // cinatra#5490: a short name is also a name an extension declares for itself in its manifest

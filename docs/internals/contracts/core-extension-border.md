@@ -53,6 +53,11 @@ because the namespace is spelled shorter than the package. And a pack the ledger
 names stays in the universe after it leaves a lock, so a recorded crossing cannot be
 silenced by unpinning the pack it names.
 
+A lock row fails the check where the product's loader (`readPinLock` in
+`packages/cli/src/cinatra-dev-extensions.mjs`) refuses it at its name step: a row that is "not an
+object with a packageName" string; a row with an empty packageName is accepted, as the loader
+accepts it, and names no pack (cinatra#5490).
+
 The text reading of `pack-type-id-in-core` (cinatra#5399) reads parsed tokens, not raw
 text: the whole value of a string literal in any quote, of a template literal without a
 substitution, or of JSX text (trimmed) is a finding when it is an object type id by the

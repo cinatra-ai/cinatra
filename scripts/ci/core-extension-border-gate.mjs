@@ -2361,14 +2361,19 @@ export function loadPackUniverse(repoRoot, baselineEntries = []) {
     const doc = JSON.parse(readFileSync(p, "utf8"));
     let named = 0;
     for (const [i, row] of (Array.isArray(doc.packages) ? doc.packages : []).entries()) {
-      // cinatra#5490: a row without a package name as text is refused, as the product's loader
-      // (loadDevExtensionPins, readPinLock) refuses it, never skipped or read as a name.
-      if (typeof row?.packageName !== "string" || !row.packageName) {
+      // cinatra#5490: the product's loader's own row condition (packages/cli/src/cinatra-dev-extensions.mjs
+      // readPinLock, `if (!p || typeof p !== "object" || typeof p.packageName !== "string")`): a row that
+      // is not an object, or whose packageName is missing or not a string, is refused.
+      if (!row || typeof row !== "object" || typeof row.packageName !== "string") {
         throw new Error(
           `[core-extension-border] cannot read the pack universe: no named package in ${lock} at packages[${i}] ` +
-            "(its packageName is not a non-empty text; the product's loader refuses such a row) — the gate fails closed",
+            "(not an object with a packageName string; the product's loader refuses such a row) — the gate fails closed",
         );
       }
+      // The loader accepts an empty packageName (it checks only that it is a string). It names no
+      // package, so it is skipped and is no pack or short name; loadDeclaredTypeIds and
+      // loadSingleFamilyStepKinds skip it as well (`if (row?.packageName)`).
+      if (!row.packageName) continue;
       packs.add(row.packageName);
       named += 1;
     }
