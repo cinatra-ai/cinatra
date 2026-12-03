@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Application border gate — classes 1, 3 and 4 (cinatra#3821, cinatra#3968).
+// Application border gate — classes 3 and 4 (cinatra#3821, cinatra#3968; class 1 moved to one place,
+// cinatra#4531).
 //
 // THE RULE. The application offers the same roads to every extension. What an
 // artifact holds is the work of the agent extension whose flow creates it; a
@@ -9,28 +10,34 @@
 //
 // WHAT THIS GATE REFUSES, over application code (`src/` and every
 // `packages/*/src`; .ts .tsx .mts .cts .js .jsx .mjs .cjs):
-//   CLASS 1 (`types`)  — a string literal (or a template literal without
-//     substitutions) whose text EQUALS an object type id an extension claims,
-//     or has the id shape `<namespace>:<local>` under a namespace a claim
-//     declares, in any position. Key `<file> :: type :: <id>`, with its count.
-//     COUNT ONCE beside the display boundary gate (G1,
-//     artifact-ui-boundary-gate.mjs): G1 reads a type id only in a `.tsx`
-//     module and only in a keying position; this gate reads every other
-//     position of every module. It imports G1's own classifyIdentity and
-//     keyingKindOf and skips exactly a literal G1 classifies as an object type
-//     in a keying position, so the partition is G1's definition and cannot
-//     drift from it; a literal G1 counts is still refused by G1.
+//   CLASS 1 (`types`) was a stored list of the object type ids an extension
+//     claims, spelled in application code. It was removed (cinatra#4531): the
+//     same crossings are recorded ONCE, by the rule `pack-type-id-in-core` of
+//     the core/extension border gate (scripts/ci/core-extension-border-gate.mjs),
+//     which reads the type ids under the lock-derived namespaces and the ids
+//     and the namespaces the pinned extensions declare. A type id held in core
+//     is reported by that gate only.
 //   CLASS 2 (`names`) was a module whose path carried a word of a hand-kept
 //     word list. It was removed (cinatra#5060): an extension may have any
 //     name, so a list of words cannot be the border. The domain modules that
 //     list found are tracked by their clean-up issues (cinatra#4513 to
 //     cinatra#4530), not by a check.
-//   CLASS 3 (`ceilings`) — every module on the class 1 floor
-//     carries a CEILING: its count of top-level value declarations (the names
-//     of top-level functions, classes and variables, exported or not). A count
-//     above the ceiling is refused; a count below it is a stale entry. A fix
-//     inside an existing declaration adds no name, so a listed module stays
-//     maintainable while its surface cannot widen.
+//   CLASS 3 (`ceilings`) — every module the core/extension border ledger
+//     (scripts/ci/core-extension-border-baseline.json) records under
+//     `pack-type-id-in-core` carries a CEILING: its count of top-level value
+//     declarations (the names of top-level functions, classes and variables,
+//     exported or not). The set of ceilings is DERIVED, not listed: every file
+//     that ledger records under that rule which is application code in scope,
+//     not exempt and present. The floor must hold exactly the keys of that set,
+//     whatever their counts (a module that measures 0 needs its key too): a
+//     measured module without a ceiling key (a deleted ceiling, a renamed or
+//     new module) is MISSING and refused, as is a count above the ceiling; a
+//     count below it is a stale entry, and so is a ceiling key whose module the
+//     core ledger no longer records (the module left the border debt) or that
+//     is gone. So a ceiling leaves the floor only when its reason is gone. A
+//     fix inside an existing declaration adds no name, so a listed module stays
+//     maintainable while its surface cannot widen. The gate reads the core
+//     ledger, never scans for type ids itself, so it needs no extension tree.
 //   CLASS 4 (`setup`, cinatra#3968) — application code that draws a
 //     connector's setup page. A connector draws its own setup page; the
 //     application supplies only Sharing. The SDK modules a connector draws that
@@ -59,8 +66,7 @@
 //     `const` with an initializer is followed; a `let` or `var` binding (whether
 //     reassigned or not), a destructured name and a parameter are values the
 //     gate cannot tell, and give no finding. Nothing else is a finding.
-//     Key `<file> :: setup :: <SDK export name>`, with its count. A setup entry
-//     is never admitted by the vocabulary-born admission below.
+//     Key `<file> :: setup :: <SDK export name>`, with its count.
 //     NEXT STAGE (not read): any value that is not a JSX element (strings,
 //     numbers, calls such as a factory, props and parameters, imported values,
 //     string concatenation); `createElement` calls; content passed through an
@@ -74,10 +80,6 @@
 //     with an escaped character (the module text is searched for the plain
 //     path before it is parsed).
 //
-// THE VOCABULARY is derived, never typed: lib/claimed-type-vocabulary.mjs reads
-// the claims of the extension packages the two locks name from the
-// materialized tree, and throws (exit 2) on an absent or under-populated tree.
-//
 // EXEMPT, each with its reason (also in scripts/audit/extension-coupling-gates.md):
 //   - the generator-emitted files (PERMANENT_EXEMPT_FILES): generator output
 //     from the manifests, byte-pinned by `generate-extension-manifest.mjs
@@ -86,52 +88,38 @@
 //   - tests, specs, `__tests__`, `__fixtures__`, `__mocks__` (the test
 //     doubles), `test/` and `tests/`, stories and `.d.ts` declarations: the
 //     surfaces that police the boundary or declare types only;
-//   - documents (`.md`);
-//   - class 1 only: the owner-ruled DATA_CONTRACT_ID_ALLOWLIST ids, reported
-//     apart exactly as the instance-coupling ban reports them (the one place
-//     owner rulings on such ids live — no second exception list).
+//   - documents (`.md`).
 //
 // THE FLOOR (application-border-gate.baseline.json) only shrinks, with the
-// mechanics of the sibling gates: a new key or a grown count fails; a key whose
-// count fell is STALE and fails until `--write-baseline` ratchets it down;
-// `--write-baseline` refuses to write a grown floor; APPLICATION_BORDER_BASE
-// fails closed on a flag-like or unresolvable reference and refuses a committed
-// floor that grew against the base (no constraint when the base holds no
-// floor; a section the base floor does not hold yet is being introduced and
-// is not constrained). ONE growth is admitted, by `--write-baseline` and by the base guard:
-// a new class 1 key (and the class 3 ceiling its module then needs)
-// whose file is BYTE-IDENTICAL at the base reference — the code did not
-// change, only the vocabulary did (an extension newly claiming an id the
-// application already spells). Every entry names its `owner`, the extension that will own the
-// code; `--write-baseline` writes a new entry with owner UNASSIGNED and the
+// mechanics of the sibling gates: a new key, a grown count or a missing ceiling
+// key fails; a key whose count fell, or a ceiling whose module left the core
+// ledger, is STALE and fails until `--write-baseline` ratchets it down;
+// `--write-baseline` refuses to write a grown floor and never writes a new key
+// (also at count 0); APPLICATION_BORDER_BASE fails closed on a flag-like or
+// unresolvable reference and refuses a committed floor that grew against the
+// base (a new key, also at count 0, or a raised count; no constraint when the
+// base holds no floor; a section the base floor does not hold yet is being
+// introduced and is not constrained). A floor that carries a section other
+// than `ceilings` and `setup` fails (a `types` section is class 1, recorded by
+// the core ledger). Every entry names its `owner`, the extension that will own
+// the code; `--write-baseline` writes a new entry with owner UNASSIGNED and the
 // check fails on any UNASSIGNED or empty owner.
 //
 // Usage:
 //   node scripts/audit/application-border-gate.mjs                  # check (default)
 //   node scripts/audit/application-border-gate.mjs --write-baseline # ratchet the floor down
 //   APPLICATION_BORDER_BASE=<ref> node ...   # also fail if the committed floor GREW vs <ref>
-// Exit 0 = clean, 1 = findings, 2 = scanner error.
+// Exit 0 = clean, 1 = findings, 2 = scanner error (a file or the core ledger cannot be read).
 
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, dirname, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import tsDefault from "typescript";
-import {
-  PERMANENT_EXEMPT_FILES,
-  DATA_CONTRACT_ID_ALLOWLIST,
-} from "./lib/extension-reference-classification.mjs";
-import {
-  classifyIdentity,
-  keyingKindOf,
-  IDENTITY_CLASS,
-  OBJECT_TYPE_ID_RE,
-} from "./lib/artifact-presentation-identity.mjs";
-import {
-  ClaimedTypeVocabularyError,
-  loadClaimedTypeVocabulary,
-  namespaceOf,
-} from "./lib/claimed-type-vocabulary.mjs";
+import { PERMANENT_EXEMPT_FILES } from "./lib/extension-reference-classification.mjs";
+import { OBJECT_TYPE_ID_RE } from "./lib/artifact-presentation-identity.mjs";
+import { namespaceOf } from "./lib/claimed-type-vocabulary.mjs";
+import { FLOOR_FILE as CORE_LEDGER_REL, readBaseline as readCoreLedger } from "../ci/core-extension-border-gate.mjs";
 import { appDirWalk, appEntryReading } from "./lib/app-entry-file.mjs";
 const ts = tsDefault;
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -140,10 +128,10 @@ const BASELINE_REL = "scripts/audit/application-border-gate.baseline.json";
 const BASELINE_PATH = join(REPO_ROOT, BASELINE_REL);
 const TAG = "[application-border-gate]";
 
-export const SECTIONS = Object.freeze(["types", "ceilings", "setup"]);
+export const SECTIONS = Object.freeze(["ceilings", "setup"]);
+/** The rule of the core/extension border gate that records a type id held in core. */
+export const TYPE_ID_RULE = "pack-type-id-in-core";
 export const UNASSIGNED_OWNER = "UNASSIGNED";
-/** The sections the vocabulary-born admission can apply to. */
-const VOCABULARY_SECTIONS = new Set(["types", "ceilings"]);
 /** The SDK modules a connector draws its own setup page with (class 4). */
 export const CONNECTOR_SETUP_PAGE_MODULES = Object.freeze([
   "@cinatra-ai/sdk-ui/connector-setup-page",
@@ -227,54 +215,12 @@ export function countTopLevelValueNames(text, rel) {
   return names.size;
 }
 
-/** Is `rel` byte-identical in the worktree and at `ref`? */
-export function fileUnchangedAtRef(repoRoot, ref, rel) {
-  let atRef;
-  try {
-    atRef = execFileSync("git", ["show", `${ref}:${rel}`], {
-      cwd: repoRoot,
-      stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: 64 * 1024 * 1024,
-    });
-  } catch {
-    return false;
-  }
-  const path = join(repoRoot, rel);
-  if (!existsSync(path)) return false;
-  return Buffer.compare(atRef, readFileSync(path)) === 0;
-}
-
-/** Is `value` a class 1 id: a claimed id, or the id shape under a claimed namespace? */
+/** Is `value` a claimed id, or the id shape under a claimed namespace? (Read by
+ *  connector-artifact-road-gate.mjs for its `typeHint` form; this gate no longer reads type ids.) */
 export function isVocabularyId(value, vocabulary) {
   if (typeof value !== "string" || value.length === 0) return false;
   if (vocabulary.ids.has(value)) return true;
   return OBJECT_TYPE_ID_RE.test(value) && vocabulary.namespaces.has(namespaceOf(value));
-}
-
-/** Class 1 literals in one module, as Map<id, count>; allowlisted ids go to `allowlistHits`. */
-export function typeIdLiterals(rel, text, vocabulary, { allowlist = DATA_CONTRACT_ID_ALLOWLIST, allowlistHits } = {}) {
-  const found = new Map();
-  if (!text.includes(":")) return found;
-  const sf = parse(rel, text);
-  const visit = (node) => {
-    if (ts.isStringLiteralLike(node)) {
-      const value = node.text;
-      if (isVocabularyId(value, vocabulary)) {
-        const leftToG1 =
-          classifyIdentity(value, rel) === IDENTITY_CLASS.OBJECT_TYPE && keyingKindOf(node, ts) !== null;
-        if (!leftToG1) {
-          if (allowlist.has(value)) {
-            if (allowlistHits) allowlistHits.set(value, (allowlistHits.get(value) ?? 0) + 1);
-          } else {
-            found.set(value, (found.get(value) ?? 0) + 1);
-          }
-        }
-      }
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
-  return found;
 }
 
 function unwrapExpression(node) {
@@ -708,36 +654,75 @@ export function listScanFiles(repoRoot = REPO_ROOT) {
   return files;
 }
 
+/** The files the core/extension border ledger records under TYPE_ID_RULE (its key is `<file>::<id>`).
+ *  Throws when the ledger is absent: the ceilings cannot be judged without it. */
+export function recordedTypeIdFiles(repoRoot = REPO_ROOT) {
+  const files = new Set();
+  for (const entry of readCoreLedger(join(repoRoot, CORE_LEDGER_REL)).entries) {
+    if (entry?.rule === TYPE_ID_RULE) files.add(String(entry.key).split("::")[0]);
+  }
+  return files;
+}
+
 /**
- * Scan the application for classes 1, 3 and 4. Returns
- * { types: {key: count}, ceilings: {file: count}, setup: {key: count}, vocabulary }.
- * Options (injectable for tests): `files` (repo-relative), `vocabulary`
- * (default: derived from `repoRoot`'s materialized tree — throws
- * ClaimedTypeVocabularyError when absent), `allowlist`, `allowlistHits`.
+ * Scan the application for classes 3 and 4. Returns
+ * { ceilings: {file: count}, setup: {key: count}, recordedFiles }. THE SET OF
+ * CEILINGS is derived, never listed: every file the core ledger records under
+ * TYPE_ID_RULE (recordedTypeIdFiles) that is application code in scope
+ * (isInScope), not exempt (isExemptFile) and present on disk. The floor does not
+ * choose the set: a recorded module with no ceiling in the floor is measured all
+ * the same, so the check reads its ceiling as MISSING and fails (ceilingFindings);
+ * a ceiling whose module is no longer recorded, or is gone, is left out and is stale.
+ * Options (injectable for tests): `files` (repo-relative, class 4), `recordedFiles`
+ * (default: recordedTypeIdFiles), `workspacePackages`.
  */
 export function scanApplicationBorder(repoRoot = REPO_ROOT, options = {}) {
-  const vocabulary = options.vocabulary ?? loadClaimedTypeVocabulary(repoRoot);
+  const recordedFiles = options.recordedFiles ?? recordedTypeIdFiles(repoRoot);
   const files = options.files ?? listScanFiles(repoRoot);
-  const allowlist = options.allowlist ?? DATA_CONTRACT_ID_ALLOWLIST;
-  const allowlistHits = options.allowlistHits;
-  const types = {};
   const ceilings = {};
   const setup = {};
+  for (const rel of [...recordedFiles].sort()) {
+    if (!isInScope(rel) || isExemptFile(rel)) continue;
+    if (!existsSync(join(repoRoot, rel))) continue;
+    ceilings[rel] = countTopLevelValueNames(readFileSync(join(repoRoot, rel), "utf8"), rel);
+  }
   const workspacePackages = options.workspacePackages ?? workspacePackageNames(repoRoot);
   for (const rel of [...files].sort()) {
     if (!isInScope(rel) || isExemptFile(rel)) continue;
     // Scan the worktree truth: a file deleted but still in the index is gone.
     if (!existsSync(join(repoRoot, rel))) continue;
-    let onFloor = false;
     const text = readFileSync(join(repoRoot, rel), "utf8");
-    for (const [id, n] of typeIdLiterals(rel, text, vocabulary, { allowlist, allowlistHits })) {
-      types[`${rel} :: type :: ${id}`] = n;
-      onFloor = true;
-    }
-    if (onFloor) ceilings[rel] = countTopLevelValueNames(text, rel);
     for (const [name, n] of setupPageMounts(rel, text, { workspacePackages })) setup[`${rel} :: setup :: ${name}`] = n;
   }
-  return { types, ceilings, setup, vocabulary };
+  return { ceilings, setup, recordedFiles };
+}
+
+/**
+ * The findings of the plain run over the ceilings. The floor must hold exactly the
+ * KEYS of the derived set (scanApplicationBorder), whatever their counts, so a
+ * module that measures 0 needs its key too:
+ *   `missing` — a measured module with no ceiling key (a deleted ceiling whose
+ *               module the core ledger still records, a renamed or a new module);
+ *   `grown`   — a key in both whose count is above its ceiling;
+ *   `stale`   — a key in both whose count is below its ceiling, or a ceiling key
+ *               whose module is not measured (no longer recorded, gone, renamed away).
+ * Every one fails the run.
+ */
+export function ceilingFindings(committedDoc, live) {
+  const floor = sectionCounts(committedDoc, "ceilings");
+  const measured = live.ceilings;
+  const missing = [];
+  const grown = [];
+  const stale = [];
+  for (const [k, c] of Object.entries(measured)) {
+    if (!Object.hasOwn(floor, k)) missing.push(`${k} (no ceiling; the module measures ${c})`);
+    else if (c > floor[k]) grown.push(`${k} (${floor[k]} -> ${c})`);
+  }
+  for (const [k, c] of Object.entries(floor)) {
+    if (!Object.hasOwn(measured, k)) stale.push(`${k} (${c} -> not measured: no longer recorded under ${TYPE_ID_RULE}, or gone)`);
+    else if (measured[k] < c) stale.push(`${k} (${c} -> ${measured[k]})`);
+  }
+  return { missing: missing.sort(), grown: grown.sort(), stale: stale.sort() };
 }
 
 /** Keys whose CURRENT count exceeds the baseline count, or are entirely new. */
@@ -792,16 +777,13 @@ export function countProblems(doc) {
   return problems.sort();
 }
 
-/**
- * The vocabulary-born admission (classes 1 and 3 only): a NEW `types` key (absent from
- * `previousDoc`), or the NEW ceiling its module then needs, whose file is
- * byte-identical at the base. A key already on the previous floor is never
- * admitted to grow.
- */
-function admittedGrowth(section, key, previousDoc, isUnchangedAtBase) {
-  if (!VOCABULARY_SECTIONS.has(section)) return false;
-  if (Object.prototype.hasOwnProperty.call(previousDoc?.[section] ?? {}, key)) return false;
-  return isUnchangedAtBase(fileOfKey(key));
+/** Every section of a floor document other than `note` and SECTIONS: a `types` section is class 1,
+ *  which the core/extension border ledger records (cinatra#4531), so a floor that carries one fails. */
+export function sectionProblems(doc) {
+  return Object.keys(doc ?? {})
+    .filter((k) => k !== "note" && !SECTIONS.includes(k))
+    .map((k) => `the floor carries the section "${k}", which this gate does not read (type ids are recorded by ${TYPE_ID_RULE})`)
+    .sort();
 }
 
 /** Every entry whose owner is empty or UNASSIGNED. */
@@ -817,22 +799,24 @@ export function ownerProblems(doc) {
 }
 
 /**
- * Growth of `committed` against `base`, section by section, minus the one
- * admitted growth: a NEW `types` key, or the new ceiling its module then needs,
- * whose file is byte-identical at the base (`isUnchangedAtBase(file)`) — the
- * vocabulary moved, the code did not. An invalid count on either side fails.
+ * Growth of `committed` against `base`, section by section: a new key (also at
+ * count 0) or a raised count. A section the base floor does not hold yet is
+ * introduced by this change and is not constrained. An invalid count on either
+ * side fails.
  */
-export function baseGrowth(baseDoc, committedDoc, { isUnchangedAtBase }) {
+export function baseGrowth(baseDoc, committedDoc) {
   const grown = [
     ...countProblems(baseDoc).map((p) => `base floor: ${p}`),
     ...countProblems(committedDoc).map((p) => `committed floor: ${p}`),
   ];
   for (const section of SECTIONS) {
-    // A section the base floor does not hold yet is introduced by this change: no constraint.
     if (!holdsSection(baseDoc, section)) continue;
-    for (const entry of diffGrown(sectionCounts(baseDoc, section), sectionCounts(committedDoc, section))) {
-      const key = entry.replace(/ \(\d+ -> \d+\)$/, "");
-      if (!admittedGrowth(section, key, baseDoc, isUnchangedAtBase)) grown.push(`${section}: ${entry}`);
+    const base = sectionCounts(baseDoc, section);
+    const committed = sectionCounts(committedDoc, section);
+    for (const entry of diffGrown(base, committed)) grown.push(`${section}: ${entry}`);
+    // A new key is growth even at count 0 (diffGrown sees no rise from an absent 0).
+    for (const [k, c] of Object.entries(committed)) {
+      if (c === 0 && !Object.hasOwn(base, k)) grown.push(`${section}: ${k} (new key at count 0)`);
     }
   }
   return grown.sort();
@@ -854,10 +838,11 @@ export function baseRefProblem(ref, repoRoot, variable) {
 
 /**
  * The floor document `--write-baseline` writes. Refuses (throws) a floor that
- * grew against `committedDoc`, except the vocabulary-born admission. Existing
- * owners are kept; a new entry is written with owner UNASSIGNED.
+ * grew against `committedDoc` (a new key, also at count 0, or a raised count);
+ * a section `committedDoc` does not hold yet is introduced. Existing owners are
+ * kept; a new entry is written with owner UNASSIGNED.
  */
-export function writeBaselineDoc(committedDoc, live, { isUnchangedAtBase }) {
+export function writeBaselineDoc(committedDoc, live) {
   if (committedDoc) {
     const invalid = countProblems(committedDoc);
     if (invalid.length) {
@@ -866,16 +851,16 @@ export function writeBaselineDoc(committedDoc, live, { isUnchangedAtBase }) {
     const grown = [];
     for (const section of SECTIONS) {
       if (!holdsSection(committedDoc, section)) continue;
-      for (const entry of diffGrown(sectionCounts(committedDoc, section), live[section] ?? {})) {
-        const key = entry.replace(/ \(\d+ -> \d+\)$/, "");
-        if (admittedGrowth(section, key, committedDoc, isUnchangedAtBase)) continue;
-        grown.push(`${section}: ${entry}`);
+      const counts = live[section] ?? {};
+      for (const entry of diffGrown(sectionCounts(committedDoc, section), counts)) grown.push(`${section}: ${entry}`);
+      // A new key is never written, also at count 0.
+      for (const [k, c] of Object.entries(counts)) {
+        if (c === 0 && !Object.hasOwn(committedDoc[section], k)) grown.push(`${section}: ${k} (new key at count 0)`);
       }
     }
     if (grown.length) {
       const err = new Error(
-        `refusing to write a GROWN floor (shrink-only; move the code into the extension that owns it instead; a new ` +
-          `class 1 key born of a vocabulary change is admitted only with APPLICATION_BORDER_BASE set to the base branch):\n` +
+        `refusing to write a GROWN floor (shrink-only; move the code into the extension that owns it instead):\n` +
           grown.map((g) => `  + ${g}`).join("\n"),
       );
       err.grown = grown;
@@ -885,8 +870,9 @@ export function writeBaselineDoc(committedDoc, live, { isUnchangedAtBase }) {
   const doc = {
     note:
       "Application border floor (cinatra#3821): application code (src/ and packages/*/src) written for one artifact type, " +
-      "agent or connector. types = a claimed object type id spelled in application code (class 1); " +
-      "ceilings = the top-level value declarations of each listed module (class 3); " +
+      "agent or connector. ceilings = the top-level value declarations of each module that the core/extension " +
+      "border ledger records under pack-type-id-in-core (class 3; the type ids themselves are recorded there once, " +
+      "cinatra#4531); " +
       "setup = an SDK setup-page element the application gives setup content (class 4, cinatra#3968). Each entry " +
       "names its owner, the extension that will own the code. SHRINK-ONLY: regenerate with " +
       "`node scripts/audit/application-border-gate.mjs --write-baseline` (it refuses growth). See " +
@@ -904,16 +890,11 @@ export function writeBaselineDoc(committedDoc, live, { isUnchangedAtBase }) {
   return doc;
 }
 
-function summarize(live, allowlistHits) {
-  const files = (o) => new Set(Object.keys(o).map(fileOfKey)).size;
-  const allowlisted = [...allowlistHits.values()].reduce((a, b) => a + b, 0);
+function summarize(live) {
   return (
-    `class 1: ${Object.keys(live.types).length} type-id entr(ies) in ${files(live.types)} file(s) ` +
-    `[data-contract allowlisted (reported apart, not counted): ${allowlisted}]; ` +
-    `class 3: ${Object.keys(live.ceilings).length} ceiling(s); ` +
-    `class 4: ${Object.keys(live.setup).length} setup-page entr(ies); ` +
-    `vocabulary: ${live.vocabulary.ids.size} claimed id(s) under ${live.vocabulary.namespaces.size} namespace(s) ` +
-    `from ${live.vocabulary.extensionCount} extension package(s)`
+    `class 3: ${Object.keys(live.ceilings).length} ceiling(s) over the modules of ${live.recordedFiles.size} file(s) ` +
+    `the core/extension border ledger records under ${TYPE_ID_RULE} (class 1 is recorded there, cinatra#4531); ` +
+    `class 4: ${Object.keys(live.setup).length} setup-page entr(ies)`
   );
 }
 
@@ -927,36 +908,37 @@ function main() {
       process.exit(1);
     }
   }
-  const allowlistHits = new Map();
   let live;
   try {
-    live = scanApplicationBorder(REPO_ROOT, { allowlistHits });
+    live = scanApplicationBorder(REPO_ROOT);
   } catch (err) {
-    const why = err instanceof ClaimedTypeVocabularyError ? err.message : err?.stack ?? String(err);
-    console.error(`${TAG} scanner error: ${why}`);
+    console.error(`${TAG} scanner error: ${err?.message ?? String(err)}`);
     process.exit(2);
   }
   const committed = existsSync(BASELINE_PATH) ? JSON.parse(readFileSync(BASELINE_PATH, "utf8")) : null;
-  // Byte identity is read at the base reference only: without APPLICATION_BORDER_BASE
-  // nothing is admitted (a file committed with a new literal is identical at HEAD).
-  const isUnchangedAtBase = baseRef ? (rel) => fileUnchangedAtRef(REPO_ROOT, baseRef, rel) : () => false;
 
   if (args.includes("--write-baseline")) {
     let doc;
     try {
-      doc = writeBaselineDoc(committed, live, { isUnchangedAtBase });
+      doc = writeBaselineDoc(committed, live);
     } catch (err) {
       console.error(`${TAG} FAIL — ${err.message}`);
       process.exit(1);
     }
     writeFileSync(BASELINE_PATH, JSON.stringify(doc, null, 2) + "\n");
     const unassigned = ownerProblems(doc).length;
-    console.log(`${TAG} floor written — ${summarize(live, allowlistHits)}; ${unassigned} entr(ies) without an owner.`);
+    console.log(`${TAG} floor written — ${summarize(live)}; ${unassigned} entr(ies) without an owner.`);
     return;
   }
 
   if (!committed) {
     console.error(`${TAG} FAIL — no floor at ${BASELINE_REL}. Run with --write-baseline first.`);
+    process.exit(1);
+  }
+  const sections = sectionProblems(committed);
+  if (sections.length) {
+    console.error(`${TAG} FAIL — ${sections.length} unknown floor section(s):`);
+    sections.forEach((e) => console.error(`  ! ${e}`));
     process.exit(1);
   }
   const invalidCounts = countProblems(committed);
@@ -979,7 +961,7 @@ function main() {
       baseText = null; // the reference resolves but holds no floor: the introducing change, no constraint
     }
     if (baseText) {
-      const grew = baseGrowth(JSON.parse(baseText), committed, { isUnchangedAtBase });
+      const grew = baseGrowth(JSON.parse(baseText), committed);
       if (grew.length) {
         console.error(`${TAG} FAIL — the committed floor GREW vs ${baseRef} (shrink-only; no regenerate can raise it):`);
         grew.forEach((g) => console.error(`  + ${g}`));
@@ -989,8 +971,17 @@ function main() {
   }
 
   let failed = false;
+  const ceilings = ceilingFindings(committed, live);
+  if (ceilings.missing.length) {
+    failed = true;
+    console.error(
+      `${TAG} FAIL — ${ceilings.missing.length} MISSING ceiling(s): a module the core ledger records under ${TYPE_ID_RULE} ` +
+        "has no ceiling key in the floor (a ceiling leaves the floor only when its module leaves that ledger or is gone):",
+    );
+    ceilings.missing.forEach((e) => console.error(`  + ${e}`));
+  }
   for (const section of SECTIONS) {
-    const grown = diffGrown(sectionCounts(committed, section), live[section]);
+    const grown = section === "ceilings" ? ceilings.grown : diffGrown(sectionCounts(committed, section), live[section]);
     if (grown.length) {
       failed = true;
       console.error(`${TAG} FAIL — ${grown.length} NEW ${section} finding(s) in application code:`);
@@ -1008,7 +999,7 @@ function main() {
     process.exit(1);
   }
   for (const section of SECTIONS) {
-    const stale = diffShrunk(sectionCounts(committed, section), live[section]);
+    const stale = section === "ceilings" ? ceilings.stale : diffShrunk(sectionCounts(committed, section), live[section]);
     if (stale.length) {
       failed = true;
       console.error(
@@ -1026,7 +1017,7 @@ function main() {
   }
   if (failed) process.exit(1);
 
-  console.log(`${TAG} OK — ${summarize(live, allowlistHits)}; 0 new, 0 stale (shrink-only floor — cinatra#3821; see scripts/audit/extension-coupling-gates.md).`);
+  console.log(`${TAG} OK — ${summarize(live)}; 0 missing, 0 new, 0 stale (shrink-only floor — cinatra#3821; see scripts/audit/extension-coupling-gates.md).`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
