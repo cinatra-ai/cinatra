@@ -53,10 +53,11 @@
 // (CONNECTOR_ARTIFACT_BORDER_FLOOR, CONNECTOR_KNOWN_FINDINGS_FLOOR): per
 // package, file and rule, reported as KNOWN, shrink-only.
 
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   loadLiveRules,
   isSdkAbiRangeAdmitted,
@@ -2295,26 +2296,138 @@ function partitionAgainstBaseline(pkgName, findings, baseline, strict) {
   return { blocking, known, advisory };
 }
 
-/**
- * The entries of `head` the `base` list does not hold, as `<pkg>: <key>` lines.
- * THE RE-KEY (cinatra#5424): a head key `rule::file::item` is not growth when the
- * base holds `rule::file` for the same package: the shared key of several
- * crossings is split into one key per crossing. Once the base holds no shared
- * key of that rule and file, the per-crossing keys only shrink.
- */
+/** The entries of `head` the `base` list does not hold, as `<pkg>: <key>` lines. */
 export function baselineGrowth(base, head) {
   const lines = [];
+  for (const pkg of Object.keys(head).sort()) {
+    const had = Object.prototype.hasOwnProperty.call(base, pkg) ? base[pkg] : {};
+    for (const key of Object.keys(head[pkg]).sort()) {
+      if (!Object.prototype.hasOwnProperty.call(had, key)) lines.push(`${pkg}: ${key} (the base does not hold it)`);
+    }
+  }
+  return lines;
+}
+
+// ---------------------------------------------------------------------------
+// The split of a shared key (cinatra#5424), PROVEN AT THE BASE, never assumed.
+// Before cinatra#5424 the agent rule's crossings of one package shared the key
+// `rule::file`; now each has `rule::file::item`. A head entry `rule::file::item`
+// that the base list does not hold is admitted only when all of these hold:
+//   - the base list holds `rule::file` for the same package;
+//   - the lock files that pin the extension packages are the same at the base
+//     and the head, so the pinned manifests are the same;
+//   - the package's pinned manifest is on disk (`extensions/<scope>/<dir>`, as
+//     CI's clone-back puts it);
+//   - the BASE's own copy of the manifest rules (read from git at the base),
+//     run over that manifest, reports n >= 1 findings of that rule and file,
+//     all under the shared key; the head's rules report the same number n of
+//     that rule and file, one of them with exactly this item.
+// So an item is admitted only when it is a crossing the base already recorded
+// under the shared key: a crossing added with a new pin, or one that only a new
+// reading of the head finds, is growth. Anything that cannot be read proves
+// nothing (the entry stays growth). Once the base holds no shared key that the
+// head itemizes, nothing is admitted. The proof reads the manifest rules only
+// (`checkAgentKindRoles`), so a split of a rule that reads files is growth.
+// ---------------------------------------------------------------------------
+
+/** The lock files that pin the extension packages. */
+export const PIN_LOCK_FILES = Object.freeze(["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"]);
+const MANIFEST_RULES_REL = "scripts/extensions/lib/conformance-rules.mjs";
+
+/**
+ * The head entries that split a shared base key and are proven at the base, as
+ * `{ pkg, key }`. `manifestOf(pkg)` gives the pinned manifest or null;
+ * `baseRead` / `headRead` run the base's and the head's manifest rules over it.
+ */
+export function provenSplitKeys({ base, head, locksEqual, manifestOf, baseRead, headRead }) {
+  const admitted = [];
+  if (locksEqual !== true) return admitted;
   const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
   for (const pkg of Object.keys(head).sort()) {
     const had = has(base, pkg) ? base[pkg] : {};
     for (const key of Object.keys(head[pkg]).sort()) {
       if (has(had, key)) continue;
       const parts = key.split("::");
-      if (parts.length > 2 && has(had, `${parts[0]}::${parts[1]}`)) continue;
-      lines.push(`${pkg}: ${key} (the base does not hold it)`);
+      if (parts.length < 3) continue;
+      const [rule, file] = parts;
+      const shared = `${rule}::${file}`;
+      if (!has(had, shared)) continue;
+      let atBase;
+      let atHead;
+      try {
+        const manifest = manifestOf(pkg);
+        if (!manifest) continue;
+        const same = (f) => f.rule === rule && f.file === file;
+        atBase = baseRead(manifest).filter(same);
+        atHead = headRead(manifest).filter(same);
+      } catch {
+        continue;
+      }
+      if (atBase.length === 0 || atBase.length !== atHead.length) continue;
+      if (atBase.some((f) => findingKey(f) !== shared)) continue;
+      if (!atHead.some((f) => findingKey(f) === key)) continue;
+      admitted.push({ pkg, key });
     }
   }
-  return lines;
+  return admitted;
+}
+
+/** The pinned manifests on disk, by package name: `extensions/<scope>/<dir>/package.json`. */
+function pinnedManifests(repoRoot) {
+  const out = new Map();
+  const root = join(repoRoot, "extensions");
+  if (!existsSync(root)) return out;
+  for (const scope of readdirSync(root)) {
+    const scopeDir = join(root, scope);
+    if (!statSync(scopeDir).isDirectory()) continue;
+    for (const dir of readdirSync(scopeDir)) {
+      const file = join(scopeDir, dir, "package.json");
+      if (!existsSync(file)) continue;
+      try {
+        const pkg = JSON.parse(readFileSync(file, "utf8"));
+        if (typeof pkg?.name === "string") out.set(pkg.name, pkg);
+      } catch {
+        // an unreadable manifest proves nothing
+      }
+    }
+  }
+  return out;
+}
+
+/** The proven splits of a grown list against `ref`; `[]` when anything cannot be read. */
+async function proveSplitsAtBase({ repoRoot, ref, base, head }) {
+  const { readFileAtBase } = await import("../audit/lib/floor-base-guard.mjs");
+  const locksEqual = PIN_LOCK_FILES.every((p) => {
+    const atBase = readFileAtBase(repoRoot, ref, p);
+    const atHead = join(repoRoot, p);
+    return atBase.ok && existsSync(atHead) && readFileSync(atHead, "utf8") === atBase.text;
+  });
+  if (!locksEqual) return [];
+  const rulesAtBase = readFileAtBase(repoRoot, ref, MANIFEST_RULES_REL);
+  if (!rulesAtBase.ok) return [];
+  const tmp = mkdtempSync(join(tmpdir(), "conformance-base-rules-"));
+  try {
+    const at = join(tmp, "conformance-rules.mjs");
+    writeFileSync(at, rulesAtBase.text);
+    let baseRules;
+    try {
+      baseRules = await import(pathToFileURL(at).href);
+    } catch {
+      return [];
+    }
+    if (typeof baseRules.checkAgentKindRoles !== "function") return [];
+    const manifests = pinnedManifests(repoRoot);
+    return provenSplitKeys({
+      base,
+      head,
+      locksEqual,
+      manifestOf: (pkg) => manifests.get(pkg) ?? null,
+      baseRead: baseRules.checkAgentKindRoles,
+      headRead: checkAgentKindRoles,
+    });
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -2338,6 +2451,19 @@ export async function checkBaselineAgainstBase({ repoRoot = DEFAULT_SDK_ROOT, en
     repoRoot,
     env,
   });
+  if (result.status === "grew" && result.ref && result.baseFloor) {
+    const head = headList ?? parseBaseline(readFileSync(join(repoRoot, BASELINE_REL), "utf8"));
+    const proven = await proveSplitsAtBase({ repoRoot, ref: result.ref, base: result.baseFloor, head });
+    if (proven.length > 0) {
+      const admitted = new Set(proven.map(({ pkg, key }) => `${pkg}: ${key} (the base does not hold it)`));
+      const growth = result.growth.filter((g) => !admitted.has(g));
+      const notices = proven.map(({ pkg, key }) => `[${gate}] NOTICE — ${pkg}: ${key} splits the base entry of its rule and file; the crossing is proven at the base (cinatra#5424).`);
+      if (growth.length === 0) {
+        return { ...result, status: "held", ok: true, growth, lines: [`[${gate}] floor base guard: ${BASELINE_REL} does not grow against the base "${result.ref}".`, ...notices] };
+      }
+      return { ...result, growth, lines: [result.lines[0], ...growth.map((g) => `  + ${g}`), ...notices] };
+    }
+  }
   if (result.status === "unreadable" && result.ref && !readFileAtBase(repoRoot, result.ref, BASELINE_REL).ok) {
     const scriptAtBase = readFileAtBase(repoRoot, result.ref, SCRIPT_REL);
     const introducing = scriptAtBase.ok ? !scriptAtBase.text.includes(BASELINE_REL) : /is not on the base/.test(scriptAtBase.reason);

@@ -64,15 +64,16 @@ function agentPackage({ tool, migrationsDir }) {
   return root;
 }
 
-/** A made-up agent package whose `cinatra` block carries `extra` (cinatra#5424). */
-function agentWith(extra) {
+/** A made-up agent package whose `cinatra` block carries `extra` and which ships `shipped` (cinatra#5424). */
+function agentWith(extra, shipped = {}) {
   const root = mkdtempSync(join(tmpdir(), "conformance-baseline-"));
   temps.push(root);
   const cinatra = { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [], ...extra };
   const files = {
-    "package.json": JSON.stringify({ name: AGENT, version: "0.0.1", license: "Apache-2.0", files: ["cinatra"], cinatra }),
+    "package.json": JSON.stringify({ name: AGENT, version: "0.0.1", license: "Apache-2.0", files: ["cinatra", "src"], cinatra }),
     "README.md": "# Sample agent\n",
     "cinatra/oas.json": JSON.stringify({ ok: true }),
+    ...shipped,
   };
   for (const [rel, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, rel)), { recursive: true });
@@ -86,10 +87,10 @@ const RENDERER = (id) => ({ id, kind: "made-up", component: { entry: `./src/rend
 const VIEWS = { abiVersion: 1, entries: [{ viewType: "made_up", entry: "./src/views/made-up", propsApiVersion: 1 }] };
 
 describe("one key per crossing of the agent rule (cinatra#5424)", () => {
-  async function run(extra, recorded) {
+  async function run(extra, recorded, shipped) {
     const m = await gate();
     expect(m.findingKey, "the check exports findingKey").toBeTypeOf("function");
-    const result = m.runConformanceGate({ packageDir: agentWith(extra), sdkRoot: REPO_ROOT, baseline: { [AGENT]: Object.fromEntries(recorded.map((k) => [k, "example#1"])) } });
+    const result = m.runConformanceGate({ packageDir: agentWith(extra, shipped), sdkRoot: REPO_ROOT, baseline: { [AGENT]: Object.fromEntries(recorded.map((k) => [k, "example#1"])) } });
     // Only this rule's findings and the list's own: the made-up views entry resolves to no file,
     // which another rule of the check reports.
     const ours = (f) => f.rule === "roles.host-run-code-declared-in-agent" || f.rule.startsWith("baseline.");
@@ -118,9 +119,19 @@ describe("one key per crossing of the agent rule (cinatra#5424)", () => {
 
   it("controls: each form recorded under its own key is known and the package conforms", async () => {
     const keys = [toolKey("alpha"), toolKey("beta"), SERVER_ENTRY_KEY, rendererKey("made-up:x"), VIEWS_KEY];
-    const r = await run({ tools: [TOOL("alpha"), TOOL("beta")], serverEntry: "./src/register.ts", fieldRenderers: [RENDERER("made-up:x")], views: VIEWS }, keys);
+    // The package ships every file its manifest names, so this rule's crossings are its only findings.
+    const shipped = {
+      "cinatra/tools/alpha.mjs": "export default () => 1;\n",
+      "cinatra/tools/beta.mjs": "export default () => 1;\n",
+      "src/register.ts": "export default function register() {}\n",
+      "src/renderers/x.ts": "export default {};\n",
+      "src/views/made-up.ts": "export default {};\n",
+    };
+    const r = await run({ tools: [TOOL("alpha"), TOOL("beta")], serverEntry: "./src/register.ts", fieldRenderers: [RENDERER("made-up:x")], views: VIEWS }, keys, shipped);
     expect(r.blocking).toEqual([]);
     expect(r.known).toEqual([...keys].sort());
+    expect(r.result.blocking).toEqual([]);
+    expect(r.result.conform).toBe(true);
   });
 
   it("removing tool A leaves B's entry valid: the list without A's entry holds, nothing is stale and nothing is new", async () => {
@@ -136,17 +147,57 @@ describe("one key per crossing of the agent rule (cinatra#5424)", () => {
     expect(stale.result.blocking.map((f) => [f.rule, f.file])).toEqual([["baseline.recorded-finding-gone", "package.json"]]);
   });
 
-  it("the re-key from the shared key: a base entry `rule::file` admits the head's `rule::file::item` entries of the same package, and nothing else", async () => {
+  it("the list against the base admits no new key by itself, an itemized key under a shared base key included", async () => {
     const m = await gate();
     expect(m.baselineGrowth, "the check exports baselineGrowth").toBeTypeOf("function");
     const base = { [AGENT]: { [HOST_RUN_KEY]: "example#1" } };
-    expect(m.baselineGrowth(base, { [AGENT]: { [toolKey("alpha")]: "example#1", [SERVER_ENTRY_KEY]: "example#1" } })).toEqual([]);
-    expect(m.baselineGrowth(base, { "@example-org/other-agent": { [toolKey("alpha")]: "example#1" } })).toEqual([
-      `@example-org/other-agent: ${toolKey("alpha")} (the base does not hold it)`,
+    expect(m.baselineGrowth(base, { [AGENT]: { [toolKey("alpha")]: "example#1", [SERVER_ENTRY_KEY]: "example#1" } })).toEqual([
+      `${AGENT}: ${SERVER_ENTRY_KEY} (the base does not hold it)`,
+      `${AGENT}: ${toolKey("alpha")} (the base does not hold it)`,
     ]);
-    expect(m.baselineGrowth({ [AGENT]: { [toolKey("alpha")]: "example#1" } }, { [AGENT]: { [toolKey("beta")]: "example#1" } })).toEqual([
-      `${AGENT}: ${toolKey("beta")} (the base does not hold it)`,
+  });
+
+  // The split of the shared key is admitted only where it is PROVEN at the base: the pinned
+  // manifests are the same (the lock files did not change), the base's own reading reports the
+  // same number of crossings of that rule and file under the shared key, and the head's reading
+  // reports exactly that item.
+  const manifest = (extra) => ({ name: AGENT, cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [], ...extra } });
+  const baseReadOf = (rules) => (pkg) => rules.checkAgentKindRoles(pkg).map(({ rule, file, detail }) => ({ rule, file, detail }));
+
+  it("the reviewer's case: a recorded tool stays, a server entry is added and both item keys are recorded: growth", async () => {
+    const m = await gate();
+    expect(m.provenSplitKeys, "the check exports provenSplitKeys").toBeTypeOf("function");
+    const rules = await import("../lib/conformance-rules.mjs");
+    const base = { [AGENT]: { [HOST_RUN_KEY]: "example#1" } };
+    const head = { [AGENT]: { [toolKey("alpha")]: "example#1", [SERVER_ENTRY_KEY]: "example#1" } };
+    // the server entry came with a new pin of the package: the lock files changed
+    const withServer = manifest({ tools: [TOOL("alpha")], serverEntry: "./src/register.ts" });
+    const read = { manifestOf: () => withServer, baseRead: baseReadOf(rules), headRead: rules.checkAgentKindRoles };
+    expect(m.provenSplitKeys({ base, head, locksEqual: false, ...read })).toEqual([]);
+    // the same pin: the manifest has no server entry, so only the tool's key is proven
+    const toolOnly = manifest({ tools: [TOOL("alpha")] });
+    const same = m.provenSplitKeys({ base, head, locksEqual: true, manifestOf: () => toolOnly, baseRead: baseReadOf(rules), headRead: rules.checkAgentKindRoles });
+    expect(same).toEqual([{ pkg: AGENT, key: toolKey("alpha") }]);
+    // a reading the base did not have (the head reads one more crossing than the base): nothing is proven
+    const newReading = m.provenSplitKeys({ base, head, locksEqual: true, manifestOf: () => withServer, baseRead: (pkg) => baseReadOf(rules)(pkg).slice(0, 1), headRead: rules.checkAgentKindRoles });
+    expect(newReading).toEqual([]);
+  });
+
+  it("a split proven at the base is admitted, crossing by crossing; another package, an unknown manifest or a base without the shared key prove nothing", async () => {
+    const m = await gate();
+    expect(m.provenSplitKeys, "the check exports provenSplitKeys").toBeTypeOf("function");
+    const rules = await import("../lib/conformance-rules.mjs");
+    const both = manifest({ tools: [TOOL("alpha"), TOOL("beta")] });
+    const base = { [AGENT]: { [HOST_RUN_KEY]: "example#1" } };
+    const head = { [AGENT]: { [toolKey("alpha")]: "example#1", [toolKey("beta")]: "example#1" } };
+    const read = { manifestOf: () => both, baseRead: baseReadOf(rules), headRead: rules.checkAgentKindRoles };
+    expect(m.provenSplitKeys({ base, head, locksEqual: true, ...read })).toEqual([
+      { pkg: AGENT, key: toolKey("alpha") },
+      { pkg: AGENT, key: toolKey("beta") },
     ]);
+    expect(m.provenSplitKeys({ base, head: { "@example-org/other-agent": head[AGENT] }, locksEqual: true, ...read })).toEqual([]);
+    expect(m.provenSplitKeys({ base, head, locksEqual: true, ...read, manifestOf: () => null })).toEqual([]);
+    expect(m.provenSplitKeys({ base: { [AGENT]: { [toolKey("alpha")]: "example#1" } }, head, locksEqual: true, ...read })).toEqual([]);
   });
 });
 
@@ -254,6 +305,19 @@ describe("the list against the base", () => {
       expect(shrunk.status).toBe("held");
       const emptied = await compare({ base: { [LIST_REL]: ONE, [SCRIPT_REL]: NAMES_LIST }, headList: {} });
       expect(emptied.ok, emptied.lines.join("\n")).toBe(true);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "a split of the shared key that cannot be proven at the base (no pinned manifests on disk) fails as growth (cinatra#5424)",
+    async () => {
+      const shared = { [AGENT]: { [HOST_RUN_KEY]: "example#1" } };
+      const split = { [AGENT]: { [toolKey("alpha")]: "example#1", [SERVER_ENTRY_KEY]: "example#1" } };
+      const r = await compare({ base: { [LIST_REL]: shared, [SCRIPT_REL]: NAMES_LIST }, headList: split });
+      expect(r.ok, r.lines.join("\n")).toBe(false);
+      expect(r.status).toBe("grew");
+      expect(r.growth).toEqual([`${AGENT}: ${SERVER_ENTRY_KEY} (the base does not hold it)`, `${AGENT}: ${toolKey("alpha")} (the base does not hold it)`]);
     },
     TIMEOUT,
   );
