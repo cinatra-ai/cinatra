@@ -27,10 +27,12 @@ import {
   type Rgba,
 } from "@/lib/color-contrast";
 import type { Mode } from "@cinatra-ai/sdk-ui/use-mode";
+import { DEFAULT_THEME_PACK } from "@/lib/mode";
 import { deltaE2000 } from "./color-difference";
 import {
   MODES_FOR_VALIDATION,
   OVERRIDE_SCOPES,
+  THEME_PACKS,
   isThemePack,
   type OperatorBranding,
   type OperatorThemeSet,
@@ -60,18 +62,21 @@ export type ContrastRule = "text-contrast" | "non-text-contrast" | "focus-ring";
 export type TokenPair = readonly [ink: string, ground: string];
 
 // PAIR NOTES. The contract names the pairs as (ink, bg), (muted, panel),
-// (accent-ink, accent), (ok, ok-soft) and so on. In this pack the text ink is
+// (accent-ink, accent), (ok, ok-soft) and so on. Both packs (cinatra#4728) use
+// the application's names, so one list serves both: the text ink is
 // `--foreground`, the grounds are `--background`, `--surface`, `--surface-strong`,
 // `--surface-muted`, `--toolbar` and `--sidebar`; the muted ink is
 // `--muted-foreground`; every filled status colour carries its own `*-foreground`.
 // A pair the retro pack itself does not reach as a non-text mark is NOT listed
 // (`--warning` and `--success` are tints on the page ground, `--mustard-ink`
-// reads on `--warning`). Three text pairs the pack fails in dark today
-// (`--success-foreground`, `--warning-foreground` and `--info-foreground` on
-// their fills, 2.4 to 2.9:1) stay listed: a pair is refused only when the diff
-// touches one of its tokens, so the pack's own defect does not block an
-// unrelated override, and an operator who touches those tokens must clear the
-// floor. `validate-overrides.test.ts` pins the exact set of pack-failing pairs.
+// reads on `--warning`). A pair a pack fails today stays listed: in retro, three
+// text pairs in dark (`--success-foreground`, `--warning-foreground` and
+// `--info-foreground` on their fills, 2.4 to 2.9:1, cinatra#5190); in neutral,
+// the dark control boundary and the warning/destructive separation. A pair is
+// refused only when the diff touches one of its tokens, so the pack's own defect
+// does not block an unrelated override, and an operator who touches those tokens
+// must clear the floor. `validate-overrides.test.ts` pins the exact set of
+// pack-failing pairs for each pack.
 export const TEXT_PAIRS: readonly TokenPair[] = [
   ["--foreground", "--background"],
   ["--foreground", "--surface"],
@@ -443,10 +448,10 @@ export function validateOperatorTheme(input: unknown, options: ValidateOptions =
     return { ok: false, value: null, measurements: [], refusals: [{ rule: "shape", token: "set", message: "the override set must be an object" }] };
   }
 
-  let pack: ThemePack = "retro";
+  let pack: ThemePack = DEFAULT_THEME_PACK;
   if (input.pack !== undefined) {
     if (isThemePack(input.pack)) pack = input.pack;
-    else refusals.push({ rule: "shape", token: "pack", message: `pack must be one of: retro` });
+    else refusals.push({ rule: "shape", token: "pack", message: `pack must be one of: ${THEME_PACKS.join(", ")}` });
   }
 
   const rawOverrides = input.overrides === undefined ? {} : input.overrides;
