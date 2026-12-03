@@ -21,8 +21,7 @@ async function open(page: Page, theme: string): Promise<void> {
   await page.goto("/design-fixtures/conformance", { waitUntil: "domcontentloaded" });
   await expect(page.locator("[data-review-settled-fixture]")).toHaveCount(3);
   await expect.poll(() => page.evaluate(
-    (value) => document.documentElement.classList.contains(value)
-      && document.documentElement.classList.contains(value === "dark" ? "cinatra" : "dark") === false,
+    (value) => document.documentElement.getAttribute("data-mode") === (value === "dark" ? "dark" : "light"),
     theme,
   )).toBe(true);
   await page.evaluate(async () => { await document.fonts.ready; });

@@ -85,7 +85,9 @@ const RULES = topLevelRules(GLOBALS_CSS);
 function paletteBlock(selector: string): Decls {
   const out: Decls = new Map();
   for (const rule of RULES) {
-    if (rule.selector !== selector) continue;
+    // A pack block lists its selectors (cinatra#4728): the retro blocks keep
+    // `.cinatra` and `.dark` as one part of the list.
+    if (!rule.selector.split(",").map((part) => part.trim()).includes(selector)) continue;
     for (const part of rule.body.split(";")) {
       const m = /^\s*(--[A-Za-z0-9-]+)\s*:\s*([\s\S]+)$/.exec(part);
       if (m) out.set(m[1]!, m[2]!.replace(/\s+/g, " ").trim());

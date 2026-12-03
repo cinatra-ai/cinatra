@@ -119,9 +119,10 @@ html.light {
   --dc-shadow-lg: var(--shadow-strong);
 }
 
-/* The dark block keys on the MODE axis, `data-mode="dark"` on the root
-   (cinatra#4727), and still on the legacy `.dark` class until #4728 removes
-   it. The dark token defects behind this block are #4641's. */
+/* The dark block keys on the MODE axis, `data-mode="dark"` (cinatra#4727).
+   The application no longer sets the `.dark` class on the root (cinatra#4728);
+   the class form stays for the review island's dark frame, which still
+   carries it. The dark token defects behind this block are #4641's. */
 .dark,
 html.dark,
 [data-mode="dark"],
