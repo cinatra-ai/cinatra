@@ -112,7 +112,7 @@ describe("T-A1 class 1 is recorded once, by pack-type-id-in-core of the core/ext
       "src/lib/widget-store.ts": 'export const KIND = "@example-org/widget:card";\nexport const ITEM = "@example-org/widget:line_item";\n',
     };
     const root = makeTree(files, { git: true }); // the core gate lists the tracked extension files through git
-    const core = scanRepository({ repoRoot: root, baselinePath: join(root, CORE_LEDGER), ports: false });
+    const core = scanRepository({ repoRoot: root, baselinePath: join(root, CORE_LEDGER), ports: false, coreToolRegistrations: [] });
     expect(core.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`)).toEqual([
       "src/lib/widget-store.ts:1 @example-org/widget:card",
       "src/lib/widget-store.ts:2 @example-org/widget:line_item",
