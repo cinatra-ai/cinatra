@@ -1362,6 +1362,12 @@ jobs:
   # "Guard prerequisite gates" step hard-fails immediately if ANY `needs:`
   # job's result isn't `success`. Docs-only/draft PRs (`detect` succeeds with
   # `skip: true`) still skip this job entirely, exactly as before.
+  # One exception, the same rule `build` applies (scripts/ci/ci-result-gate.mjs):
+  # `test` may be `skipped` when `detect` switched it off itself
+  # (`skip_feedback: 'true'`, the output `test`'s own `if:` reads). The other
+  # prerequisites run whenever this job runs, so they must still be `success`;
+  # `failure` and `cancelled` are never accepted, and the coverage script below
+  # reads only committed files, so it stays meaningful without `test`.
   #
   # RESOLVED (was a KNOWN MISMATCH flagged, not fixed, when this job was
   # first wired in #2209): the gate script's SELF_WORKFLOW/SELF_JOB constants
@@ -1389,9 +1395,9 @@ jobs:
       # prerequisite gate did not succeed — see DEPENDENCY-HONEST above.
       # No-ops on the success path (zero extra latency there).
       - name: Guard prerequisite gates (detect + test + extension-lifecycle-db-tests + perpetual-loops-invariants + agents-integration-db + e2e-rbac)
-        if: ${{ needs.detect.result != 'success' || needs.test.result != 'success' || needs['extension-lifecycle-db-tests'].result != 'success' || needs['perpetual-loops-invariants'].result != 'success' || needs['agents-integration-db'].result != 'success' || needs['e2e-rbac'].result != 'success' }}
+        if: ${{ needs.detect.result != 'success' || (needs.test.result != 'success' && !(needs.test.result == 'skipped' && needs.detect.outputs.skip_feedback == 'true')) || needs['extension-lifecycle-db-tests'].result != 'success' || needs['perpetual-loops-invariants'].result != 'success' || needs['agents-integration-db'].result != 'success' || needs['e2e-rbac'].result != 'success' }}
         run: |
-          echo "::error::Prerequisite gate failed — detect=${{ needs.detect.result }} test=${{ needs.test.result }} extension-lifecycle-db-tests=${{ needs['extension-lifecycle-db-tests'].result }} perpetual-loops-invariants=${{ needs['perpetual-loops-invariants'].result }} agents-integration-db=${{ needs['agents-integration-db'].result }} e2e-rbac=${{ needs['e2e-rbac'].result }}. A green coverage-completeness gate must not be reachable when the CI it depends on failed (cinatra#1943, codex finding recorded in #2703). Refusing to report this gate green."
+          echo "::error::Prerequisite gate failed — detect=${{ needs.detect.result }} test=${{ needs.test.result }} (skip_feedback=${{ needs.detect.outputs.skip_feedback }}) extension-lifecycle-db-tests=${{ needs['extension-lifecycle-db-tests'].result }} perpetual-loops-invariants=${{ needs['perpetual-loops-invariants'].result }} agents-integration-db=${{ needs['agents-integration-db'].result }} e2e-rbac=${{ needs['e2e-rbac'].result }}. A green coverage-completeness gate must not be reachable when the CI it depends on failed (cinatra#1943, codex finding recorded in #2703). Refusing to report this gate green."
           exit 1
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -187,6 +187,32 @@ test("cancellation blocks the actual late archive fan-out after its dependencies
   assert.equal(evaluate(condition(block), needs, true), false);
 });
 
+test("the archive guard accepts a unit job only when detect switched it off, as the job's own condition says", () => {
+  const block = buildJob("archive-acceptance-gate");
+  assert.equal(condition(buildJob("test")), "needs.detect.outputs.skip_feedback != 'true'");
+  const guard = block.match(/^        if: \$\{\{ (.+) \}\}$/m)[1];
+  const needs = (skipFeedback, testResult, other = "success") => ({
+    detect: { result: "success", outputs: { skip: "false", skip_feedback: skipFeedback } },
+    test: { result: testResult },
+    "extension-lifecycle-db-tests": { result: other }, "perpetual-loops-invariants": { result: "success" },
+    "agents-integration-db": { result: "success" }, "e2e-rbac": { result: "success" },
+  });
+  // The guard step runs (and exits 1) exactly when a prerequisite is not acceptable.
+  assert.equal(evaluate(guard, needs("true", "skipped")), false, "a selected skip of test is accepted");
+  assert.equal(evaluate(guard, needs("false", "success")), false, "all green is accepted");
+  assert.equal(evaluate(guard, needs("false", "skipped")), true, "a skip detect did not select is refused");
+  for (const result of ["failure", "cancelled"]) {
+    for (const skipFeedback of ["true", "false"]) {
+      assert.equal(evaluate(guard, needs(skipFeedback, result)), true, `test ${result} is refused`);
+    }
+  }
+  assert.equal(evaluate(guard, needs("true", "skipped", "skipped")), true,
+    "a prerequisite whose condition reads no skip_feedback may not be skipped");
+  const failedDetect = needs("true", "skipped");
+  failedDetect.detect.result = "failure";
+  assert.equal(evaluate(guard, failedDetect), true, "a detect failure stays red");
+});
+
 test("both short fan-ins still report selected failed or cancelled dependencies as red", async () => {
   const { prerequisiteFailures } = await import("../ci-result-gate.mjs");
   const required = ["image", "test", "skills-unit", "a2a-unit", "execution-plane-unit",
