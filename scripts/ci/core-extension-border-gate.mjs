@@ -176,6 +176,8 @@ import { compareFloorWithBase, readFileAtBase, reportFloorGuard } from "../audit
 import { readArtifactClaimIds } from "../audit/extension-produces-deps-gate.mjs";
 import { CLAIMED_OBJECT_TYPE_ID_RE } from "../extensions/artifact-objecttypes-claims.mjs";
 import { jsonLeafOccurrences, jsonPointer, KIND_SUFFIX_RE, leafParts, packLeafNames, PATH_PART_SEPARATORS } from "./lib/pack-leaf-reading.mjs";
+// cinatra#5357: the product's pinned-sync reading of the two extension locks, for the vendor names.
+import { loadDevExtensionPins } from "../../packages/cli/src/cinatra-dev-extensions.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = join(__dirname, "..", "..");
@@ -2510,29 +2512,34 @@ export function extensionOutsideHosts(packageDir) {
  *  its own code names an outside host whose registrable name, without its top-level label, carries
  *  the package's short name (its leaf without the kind suffix) as whole word parts. Derived from the
  *  two locks and the materialized extension tree; nothing is listed in core. Returns
- *  Map<short name, { packages, host }>. A missing lock, a lock without packages and a locked package
- *  without a real directory under extensions/ fail. */
+ *  Map<short name, { packages, host }>. The two locks are read with the product's own pinned-sync
+ *  loader (`loadDevExtensionPins`), so the rule accepts exactly the lock states pinned sync accepts:
+ *  an empty development lock is valid when the required lock and `cinatra.devExtensions` cover the
+ *  whole set, and every state the loader refuses (a lock that is missing, not JSON, without a
+ *  `packages` list, an empty required lock, a malformed or duplicate row, a package pinned in both
+ *  locks, an unpinned config entry) fails. A locked package without a real directory under
+ *  extensions/ fails too. */
 export function deriveVendorShortNames(repoRoot) {
+  let pins;
+  try {
+    pins = loadDevExtensionPins(repoRoot);
+  } catch (err) {
+    throw vendorReadFailure(`the extension locks cannot be read: ${err.message}`);
+  }
+  if (pins.size === 0) throw vendorReadFailure("the two extension locks name no package");
   const vendors = new Map();
-  for (const lock of ["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"]) {
-    const p = join(repoRoot, lock);
-    if (!existsSync(p)) throw vendorReadFailure(`the lock ${lock} is missing`);
-    const rows = JSON.parse(readFileSync(p, "utf8")).packages;
-    if (!Array.isArray(rows) || rows.length === 0) throw vendorReadFailure(`the lock ${lock} names no package`);
-    for (const row of rows) {
-      const name = String(row?.packageName ?? "");
-      const leaf = name.replace(/^@[^/]+\//, "");
-      if (!name || !KIND_SUFFIX_RE.test(leaf)) continue;
-      const shortName = leaf.replace(KIND_SUFFIX_RE, "");
-      for (const host of extensionOutsideHosts(join(repoRoot, "extensions", name.replace(/^@/, ""))).keys()) {
-        const registrable = registrableNameOf(host);
-        if (!registrable || !carriesShortName(nameWordParts(registrable.split(".")[0]), shortName)) continue;
-        const v = vendors.get(shortName) ?? { packages: [], host };
-        if (!v.packages.includes(name)) v.packages.push(name);
-        v.packages.sort();
-        vendors.set(shortName, v);
-        break;
-      }
+  for (const name of pins.keys()) {
+    const leaf = name.replace(/^@[^/]+\//, "");
+    if (!KIND_SUFFIX_RE.test(leaf)) continue;
+    const shortName = leaf.replace(KIND_SUFFIX_RE, "");
+    for (const host of extensionOutsideHosts(join(repoRoot, "extensions", name.replace(/^@/, ""))).keys()) {
+      const registrable = registrableNameOf(host);
+      if (!registrable || !carriesShortName(nameWordParts(registrable.split(".")[0]), shortName)) continue;
+      const v = vendors.get(shortName) ?? { packages: [], host };
+      if (!v.packages.includes(name)) v.packages.push(name);
+      v.packages.sort();
+      vendors.set(shortName, v);
+      break;
     }
   }
   return vendors;

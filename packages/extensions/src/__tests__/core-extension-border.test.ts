@@ -3748,6 +3748,14 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
     "extensions/example-org/lantern-artifact/src/index.ts": 'export const kind = "lantern";\n',
   };
   const PACKAGES = ["zorblax-connector", "plinth-connector", "quokka-connector", "lantern-artifact"].map((n) => `@example-org/${n}`);
+  // The two locks in the form the product's pinned-sync loader reads (loadDevExtensionPins): rows with
+  // a repo slug and a commit sha, the packages split between the locks with no overlap, and every
+  // package a `cinatra.devExtensions` entry of package.json.
+  const lockJson = (names: string[]) =>
+    JSON.stringify({ packages: names.map((packageName) => ({ packageName, repo: packageName.slice(1), resolvedSha: "a".repeat(40) })) });
+  const CONFIG = JSON.stringify({ cinatra: { devExtensions: Object.fromEntries(PACKAGES.map((n) => [n, `https://github.com/${n.slice(1)}.git`])) } });
+  const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
+  const DEV_LOCK = "cinatra-dev-extensions.lock.json";
 
   // A fixture tree with the four extensions locked and materialized, the source roots the rule
   // requires, a kind table (the gate fails closed without one) and the given files. `links` maps a
@@ -3760,9 +3768,9 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
     };
     try {
       spawnSync("git", ["init", "-q"], { cwd: root });
-      const lock = JSON.stringify({ packages: PACKAGES.map((packageName) => ({ packageName })) });
-      put("cinatra-required-extensions.lock.json", lock);
-      put("cinatra-dev-extensions.lock.json", lock);
+      put("package.json", CONFIG);
+      put(REQUIRED_LOCK, lockJson(PACKAGES.slice(0, 2)));
+      put(DEV_LOCK, lockJson(PACKAGES.slice(2)));
       put("src/app/page.tsx", "export default function P() { return null; }\n");
       put(
         "packages/agents/src/synthetic-kind-table.ts",
@@ -3982,12 +3990,50 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
     expect(() => withTree({}, (root) => (rmSync(path.join(root, "extensions/example-org/lantern-artifact"), { recursive: true }), derive(root)))).toThrow(
       /lantern-artifact is not a real directory/,
     );
-    expect(() => withTree({}, (root) => (rmSync(path.join(root, "cinatra-dev-extensions.lock.json")), derive(root)))).toThrow(
-      /the lock cinatra-dev-extensions\.lock\.json is missing/,
+    expect(() => withTree({}, (root) => (rmSync(path.join(root, DEV_LOCK)), derive(root)))).toThrow(
+      /the extension locks cannot be read: .*requires the committed cinatra-dev-extensions\.lock\.json, which could not be read/,
     );
-    expect(() => withTree({}, (root) => (writeFileSync(path.join(root, "cinatra-dev-extensions.lock.json"), '{"packages":[]}'), derive(root)))).toThrow(
-      /the lock cinatra-dev-extensions\.lock\.json names no package/,
-    );
+  });
+
+  // The two locks are read as the product's pinned-sync loader reads them (loadDevExtensionPins):
+  // the lock generator writes an empty development lock when the required lock covers every
+  // `cinatra.devExtensions` entry, and the loader accepts it.
+  it("reads the two locks as pinned sync does: an empty development lock is valid, an empty set or an empty required lock fails", () => {
+    const outcome = (files: Record<string, string>) =>
+      withTree(files, (root) => {
+        try {
+          return { vendors: [...(vgate.deriveVendorShortNames?.(root) ?? new Map([["not a function", null]])).entries()] };
+        } catch (err) {
+          return { error: String((err as Error).message) };
+        }
+      });
+    const zorblax = ["zorblax", { packages: ["@example-org/zorblax-connector"], host: "api.zorblax.dev" }];
+    // Required lock holds every package, development lock is empty: accepted, vendors from the required lock.
+    expect(outcome({ [REQUIRED_LOCK]: lockJson(PACKAGES), [DEV_LOCK]: lockJson([]) })).toEqual({ vendors: [zorblax] });
+    // The vendor's package only in the development lock is read there too.
+    expect(outcome({ [REQUIRED_LOCK]: lockJson(PACKAGES.slice(1)), [DEV_LOCK]: lockJson(PACKAGES.slice(0, 1)) })).toEqual({ vendors: [zorblax] });
+    // Both lists empty: no package at all, a clear failure.
+    expect(outcome({ [REQUIRED_LOCK]: lockJson([]), [DEV_LOCK]: lockJson([]) })).toEqual({
+      error: expect.stringMatching(/the extension locks cannot be read: .*cinatra-required-extensions\.lock\.json has no "packages" entries/),
+    });
+    // An empty required lock with a full development lock: the loader refuses an empty required lock.
+    expect(outcome({ [REQUIRED_LOCK]: lockJson([]), [DEV_LOCK]: lockJson(PACKAGES) })).toEqual({
+      error: expect.stringMatching(/cinatra-required-extensions\.lock\.json has no "packages" entries/),
+    });
+    // What the loader refuses still fails: not JSON, no packages list, a row without packageName,
+    // a package in both locks.
+    const refused = [
+      { [DEV_LOCK]: "{" },
+      { [DEV_LOCK]: '{"packages":{}}' },
+      { [DEV_LOCK]: JSON.stringify({ packages: [{ repo: "example-org/x", resolvedSha: "a".repeat(40) }] }) },
+      { [DEV_LOCK]: lockJson(PACKAGES) },
+    ].map((files) => outcome(files));
+    expect(refused.map((r) => ("error" in r ? r.error.replace(/^\[core-extension-border\] the extension locks cannot be read: .*/s, "refused") : r))).toEqual([
+      "refused",
+      "refused",
+      "refused",
+      "refused",
+    ]);
   });
 
   describe("the ledger of this rule", () => {

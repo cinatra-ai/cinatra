@@ -523,7 +523,12 @@ A missing anchor fails the check; it never reads nothing in silence:
 - a symlink anywhere the walk goes, roots included (`src/`, `packages/`, `packages/<name>`,
   `packages/<name>/src`, and any file or folder below them). The walk checks each entry with
   lstat first and never follows a symlink, so a symlink whose target is missing fails too;
-- one of the two locks missing, or naming no package;
+- a lock state that pinned sync refuses. The two locks are read with the product's own loader
+  (`loadDevExtensionPins` in `packages/cli/src/cinatra-dev-extensions.mjs`), so the rule fails where
+  pinned sync fails: a lock that is missing or not JSON, a lock without a `packages` list, an empty
+  required lock, a malformed or duplicate row, a package in both locks, a `cinatra.devExtensions`
+  entry without a pin. An empty development lock is valid, as the lock generator writes it when
+  the required lock covers every entry;
 - a locked package without a real directory under `extensions/`.
 
 The rule had 37 findings when it was seeded: 32 files and 5 routes. Each one stands in the ledger
