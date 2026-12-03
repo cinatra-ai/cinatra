@@ -94,9 +94,13 @@ road reads. It is not in the branch protection list. The job of
      invariants (loops, ratchets, unit tiers)". It reads public-route
      exemptions that name an extension and capability id literals that core
      re-declares. It has no list.
-   - Not held yet (cinatra#4531, open): one rule that reads every identifier
-     from the manifests. The short names come from the lock files, and the
-     tool-name test does not read a name built at run time.
+   - Type ids are recorded in one place: the rule `pack-type-id-in-core` of
+     `scripts/ci/core-extension-border-gate.mjs`, with its ledger
+     `scripts/ci/core-extension-border-baseline.json`. The application border
+     check keeps no type id list of its own; its ceilings are derived from that
+     ledger.
+   - Not held yet: the short names come from the lock files, not from the
+     manifests, and the tool-name test does not read a name built at run time.
 2. **Only connectors talk to outside systems: core names no outside host and
    depends on no vendor SDK.**
    - `scripts/audit/core-outside-system-gate.mjs`. It reads the dependencies of
@@ -118,11 +122,15 @@ road reads. It is not in the branch protection list. The job of
      cinatra#5116). It runs in the root unit suite, job "Perpetual core invariants
      (loops, ratchets, unit tiers)". Against the base, an entry for a point the
      base already has fails; the entry of a point new in the change is its seed.
+   - `tests/e2e/extensions-upload/upload-any-kind.spec.ts`, job "Extensions
+     upload browser e2e" (`extensions-upload-e2e`) of
+     `.github/workflows/e2e-app-suites.yml`. The job builds the production
+     application, starts it, and uploads a made-up connector, agent, artifact
+     and skill through the Upload Extension screen. The job is listed as an
+     expected check in `.github/merge-readiness.json`; it is not in the branch
+     protection list.
    - Not held yet: cinatra#5057 (open) for the points and families not proven
-     yet, and cinatra#5327 (open) for a made-up extension of each kind on a
-     started application. A browser test for the upload exists
-     (`tests/e2e/extensions-upload/upload-any-kind.spec.ts`) and no workflow
-     runs it.
+     yet.
 4. **Core's own tests and boot pass with only the required extensions
    present.**
    - `scripts/ci/required-only-root-suite.mjs`, run by the jobs
@@ -146,7 +154,10 @@ road reads. It is not in the branch protection list. The job of
      boots the image that carries only the required extensions on a fresh
      database, reads the start log for an extension import that fails
      (`scripts/ci/boot-log-extension-imports.mjs`) and every row the boot wrote
-     for the name of an extension that is not installed
+     for the name of an extension that is not installed, and the database
+     objects (tables, columns, constraints, triggers, schemas, roles and the
+     like) that the boot created with such a name, read from the catalog of
+     the same database
      (`scripts/ci/boot-rows-absent-extensions.mjs`). List:
      `scripts/ci/boot-rows-absent-extensions.list.json`; a key added against
      the base fails.
