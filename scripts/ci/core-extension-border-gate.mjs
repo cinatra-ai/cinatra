@@ -98,7 +98,9 @@
 //
 // SHORT NAME SETS (cinatra#5356, stage 1, rule `pack-short-name-set-in-core`): the short name of an
 // extension is its package leaf without the kind suffix (`quill` of `@scope/quill-connector`), derived
-// from the locks; a short name carried only by artifact packs is not read (it names a kind of content,
+// from the locks, and every name its manifest declares for itself (cinatra#5490, MANIFEST_NAME_FIELDS:
+// `cinatra.slug`, `cinatra.llmProvider.provider`, `cinatra.widgetStream.agentSlug`, read from the
+// extension tree; an unreadable manifest fails the check); a short name carried only by artifact packs is not read (it names a kind of content,
 // which core may name too). A closed set in a product source file whose string members are EXACTLY the
 // short names of two or more packs is a finding, once per set: the elements of an array literal (also
 // inside `new Set([...])` and `z.enum([...])`), the members of a union type (flattened through
@@ -1483,16 +1485,73 @@ export const PACK_SHORT_NAME_SET_RULE = "pack-short-name-set-in-core";
  *  the pack universe, never hand-listed. An artifact pack names a kind of content (`text`, `image`),
  *  which core may name as a concept of its own, so a short name carried only by artifact packs is left
  *  out; a short name that an agent, assistant, connector, skill or workflow also carries is read. */
-export function packShortNames(packs) {
+export function packShortNames(packs, declaredNames = new Map()) {
   const names = new Map();
+  const add = (short, p) => names.set(short, [...new Set([...(names.get(short) ?? []), String(p)])].sort());
   for (const p of packs) {
     const leaf = String(p).replace(/^@[^/]+\//, "");
     const m = KIND_SUFFIX_RE.exec(leaf);
     if (!m || m[1].startsWith("artifact")) continue;
-    const short = leaf.slice(0, m.index);
-    names.set(short, [...(names.get(short) ?? []), String(p)].sort());
+    add(leaf.slice(0, m.index), p);
+  }
+  // cinatra#5490: the names the pinned extensions declare for themselves in their manifests
+  // (loadManifestShortNames) are short names too.
+  for (const [short, owners] of declaredNames) for (const p of owners) add(short, p);
+  return names;
+}
+
+/** The manifest fields that hold a name an extension declares for ITSELF (cinatra#5490), each read
+ *  as text from the `cinatra` block of the extension's own package.json: its slug, the provider id it
+ *  registers as an LLM provider, and the route slug of its widget agent. Display text (displayName,
+ *  labels, descriptions) is not a name and is not read. */
+export const MANIFEST_NAME_FIELDS = [
+  ["cinatra.slug", (c) => [c.slug]],
+  ["cinatra.llmProvider.provider", (c) => [c.llmProvider?.provider]],
+  ["cinatra.widgetStream.agentSlug", (c) => [c.widgetStream].flat().map((w) => w?.agentSlug)],
+];
+
+/** The names the manifests of the pinned extensions declare (MANIFEST_NAME_FIELDS), as
+ *  Map<name, declaring packages (sorted)>. `manifests` is Map<package name, parsed package.json>. A
+ *  pack that is an artifact (by its kind suffix, as packShortNames, or its declared `cinatra.kind`) is
+ *  left out for the reason packShortNames gives. */
+export function manifestShortNames(manifests, fields = MANIFEST_NAME_FIELDS) {
+  const names = new Map();
+  for (const [p, manifest] of manifests) {
+    const leaf = String(p).replace(/^@[^/]+\//, "");
+    const c = manifest?.cinatra;
+    if (!c || typeof c !== "object" || /-artifacts?$/.test(leaf) || c.kind === "artifact") continue;
+    for (const [, read] of fields) {
+      for (const v of read(c)) {
+        if (typeof v === "string" && v) names.set(v, [...new Set([...(names.get(v) ?? []), String(p)])].sort());
+      }
+    }
   }
   return names;
+}
+
+/** manifestShortNames over the manifest of every pinned package, read with JSON.parse from
+ *  `extensions/<scope without @>/<name>/package.json` (the place the pinned sync writes). FAIL CLOSED:
+ *  a manifest that cannot be read or parsed throws, as a missing extension directory does for the
+ *  declared type ids, because a missing manifest would drop its names without saying so. */
+export function loadManifestShortNames(repoRoot, pinnedPacks, fields = MANIFEST_NAME_FIELDS) {
+  const manifests = new Map();
+  const unread = [];
+  for (const p of [...pinnedPacks].sort()) {
+    try {
+      manifests.set(p, JSON.parse(readFileSync(join(repoRoot, "extensions", String(p).replace(/^@/, ""), "package.json"), "utf8")));
+    } catch {
+      unread.push(p);
+    }
+  }
+  if (unread.length) {
+    throw new Error(
+      `[core-extension-border] cannot read the manifest names of the pinned extensions (${unread.length} without a readable ` +
+        `package.json under extensions/: ${unread.slice(0, 5).join(", ")}) — clone the extension tree first ` +
+        "(scripts/ci/sync-dev-extensions.mjs --pinned; CI: the clone-extensions action); the gate fails closed rather than " +
+        "read the short names without them",
+    );
+  }
+  return manifestShortNames(manifests, fields);
 }
 
 const EQUALITY_TOKENS = new Set([
@@ -1639,16 +1698,19 @@ function closedSets(sf) {
  *  extensions is a decision written for those extensions: a list of site systems, of LLM providers, of
  *  agent lanes. One finding per set, at the line where the set starts; its detail is the short names
  *  found, sorted, with the position. The same files, parser and exclusions as scanPackLeafLiterals. */
-export function scanPackShortNameSets({ file, text, packs }) {
+export function scanPackShortNameSets({ file, text, packs, declaredNames = new Map() }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
-  const names = packShortNames(packs);
+  const names = packShortNames(packs, declaredNames);
   const out = [];
   const counts = new Map();
   for (const set of closedSets(sf)) {
     const found = [...new Set(set.values.filter((v) => v !== null && names.has(v)))].sort();
     if (found.length < 2) continue;
     const owners = [...new Set(found.flatMap((v) => names.get(v)))].sort();
+    // cinatra#5490: one pack may declare several names (its leaf and its manifest names); a set of
+    // the names of ONE pack is not a set of extensions.
+    if (owners.length < 2) continue;
     out.push(
       finding(
         PACK_SHORT_NAME_SET_RULE,
@@ -1812,20 +1874,7 @@ const PROJECT_CONFIG_JSON_RE = /(?:^|\/)[tj]sconfig(?:\.[^/]*)?\.json$/;
 export function scanPackLeafJson({ file, text, packs, rule = PACK_LEAF_JSON_RULE, excludedPointers = [] }) {
   const skip = new Set(excludedPointers);
   const leaves = packLeafNames(packs);
-  let doc;
-  let unread = null;
-  text = text.replace(/^\uFEFF/, ""); // a byte order mark, as Node's own JSON loading drops it
-  if (PROJECT_CONFIG_JSON_RE.test(file)) {
-    const r = ts.parseConfigFileTextToJson(file, text);
-    if (r.error) unread = compact(ts.flattenDiagnosticMessageText(r.error.messageText, " "));
-    else doc = r.config;
-  } else {
-    try {
-      doc = JSON.parse(text);
-    } catch (e) {
-      unread = compact(e.message);
-    }
-  }
+  const { doc, unread } = parseProductJson(file, text);
   if (unread !== null) {
     return [
       finding(
@@ -1851,6 +1900,50 @@ export function scanPackLeafJson({ file, text, packs, rule = PACK_LEAF_JSON_RULE
       ),
     );
   }
+  return out;
+}
+
+/** One JSON file of core's own, parsed as the JSON rules read it: `JSON.parse` after a byte order
+ *  mark is dropped (as Node's own JSON loading drops it); a `tsconfig*.json` or `jsconfig*.json`
+ *  with TypeScript's own config reader, which accepts comments and trailing commas as tsc does.
+ *  `{ doc, unread: null }`, or `{ doc: undefined, unread: <why it does not parse> }`. */
+export function parseProductJson(file, text) {
+  text = text.replace(/^\uFEFF/, "");
+  if (PROJECT_CONFIG_JSON_RE.test(file)) {
+    const r = ts.parseConfigFileTextToJson(file, text);
+    if (r.error) return { doc: undefined, unread: compact(ts.flattenDiagnosticMessageText(r.error.messageText, " ")) };
+    return { doc: r.config, unread: null };
+  }
+  try {
+    return { doc: JSON.parse(text), unread: null };
+  } catch (e) {
+    return { doc: undefined, unread: compact(e.message) };
+  }
+}
+
+/** The object keys of one JSON file of core's own (cinatra#5355, tool names, the json-key reading):
+ *  every key of every object, at any depth and inside arrays, as `JSON.parse` gives it, as
+ *  `{ value, line: 1 }` (the parse gives no positions). The file is parsed by parseProductJson; a
+ *  file that does not parse fails closed with its name, as the source readers do. Not read: string
+ *  values, numbers, booleans and null; of a key written twice in one object only the last (as
+ *  `JSON.parse` keeps it). */
+export function jsonObjectKeys({ file, text }) {
+  const { doc, unread } = parseProductJson(file, text);
+  if (unread !== null) {
+    throw new Error(`[core-extension-border] ${file} does not parse as JSON (${unread}) — the json-key reading fails closed rather than skipping the file`);
+  }
+  const out = [];
+  const visit = (v) => {
+    if (Array.isArray(v)) {
+      for (const x of v) visit(x);
+    } else if (v !== null && typeof v === "object") {
+      for (const [key, x] of Object.entries(v)) {
+        out.push({ value: key, line: 1 });
+        visit(x);
+      }
+    }
+  };
+  visit(doc);
   return out;
 }
 
@@ -2370,8 +2463,20 @@ export function loadPackUniverse(repoRoot, baselineEntries = []) {
     read += 1;
     const doc = JSON.parse(readFileSync(p, "utf8"));
     let named = 0;
-    for (const row of doc.packages ?? []) {
-      if (!row?.packageName) continue;
+    for (const [i, row] of (Array.isArray(doc.packages) ? doc.packages : []).entries()) {
+      // cinatra#5490: the product's loader's own row condition (packages/cli/src/cinatra-dev-extensions.mjs
+      // readPinLock, `if (!p || typeof p !== "object" || typeof p.packageName !== "string")`): a row that
+      // is not an object, or whose packageName is missing or not a string, is refused.
+      if (!row || typeof row !== "object" || typeof row.packageName !== "string") {
+        throw new Error(
+          `[core-extension-border] cannot read the pack universe: no named package in ${lock} at packages[${i}] ` +
+            "(not an object with a packageName string; the product's loader refuses such a row) — the gate fails closed",
+        );
+      }
+      // The loader accepts an empty packageName (it checks only that it is a string). It names no
+      // package, so it is skipped and is no pack or short name; loadDeclaredTypeIds and
+      // loadSingleFamilyStepKinds skip it as well (`if (row?.packageName)`).
+      if (!row.packageName) continue;
       packs.add(row.packageName);
       named += 1;
     }
@@ -2929,6 +3034,9 @@ export function scanRepository({
   const { packs, pinnedPacks, workspacePackages, workspaceDirs } = loadPackUniverse(repoRoot, baseline.entries);
   // `declaredTypeIds` is passed only for a fixture tree with no materialized extensions; the real run never sets it.
   const typeIds = declaredTypeIds ?? loadDeclaredTypeIds(repoRoot);
+  // cinatra#5490: the names the pinned manifests declare, read where the extension tree is read (a
+  // fixture tree that passes `declaredTypeIds` has none).
+  const declaredNames = declaredTypeIds ? new Map() : loadManifestShortNames(repoRoot, pinnedPacks);
   // `singleFamilyKinds` likewise (cinatra#5364); the real run reads the manifests.
   const families = singleFamilyKinds ?? loadSingleFamilyStepKinds(repoRoot);
   const aliases = productPathAliases(repoRoot);
@@ -2945,7 +3053,7 @@ export function scanRepository({
       findings.push(...scanDeclaredTypeIds({ file, text, declaredTypeIds: typeIds, packs, workspacePackages }));
       findings.push(...scanScopedToolAdmissions({ file, text, packs }));
       findings.push(...scanPackLeafLiterals({ file, text, packs }));
-      findings.push(...scanPackShortNameSets({ file, text, packs }));
+      findings.push(...scanPackShortNameSets({ file, text, packs, declaredNames }));
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
       if (vendors) findings.push(...scanVendorIdentityDecisions({ file, text, vendors }));
       const kinds = scanStepScreenKindTables({ file, text, packs, singleFamilyKinds: families });

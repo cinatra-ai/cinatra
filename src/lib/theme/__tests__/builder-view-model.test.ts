@@ -53,11 +53,12 @@ describe("pairRows and the count line", () => {
     expect(primary?.dark?.ok).toBe(true);
     expect(primary?.ok).toBe(true);
     expect(primary?.affected).toBe(false);
-    // The pack's own dark defect shows as a failing row that nothing touches.
+    // The warning pair passes in both modes since cinatra#5190 moved the dark ink onto the navy; the row stays untouched.
     const warning = rows.find((row) => row.token === "--warning-foreground" && row.against === "--warning");
     expect(warning?.light?.ok).toBe(true);
-    expect(warning?.dark?.ok).toBe(false);
-    expect(warning?.ok).toBe(false);
+    expect(warning?.dark?.ok).toBe(true);
+    expect(warning?.ok).toBe(true);
+    expect(warning?.affected).toBe(false);
     expect(formatReading(warning?.dark, "text-contrast")).toMatch(/^\d\.\d\d:1$/);
     expect(formatFloor(warning!)).toBe("4.5:1");
     expect(formatReading(undefined, "text-contrast")).toBe("no reading");

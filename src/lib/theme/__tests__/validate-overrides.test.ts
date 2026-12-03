@@ -221,15 +221,16 @@ describe("the contrast floors", () => {
 });
 
 describe("the retro pack against its own floors", () => {
-  it("passes every listed pair in light; in dark exactly three status inks fall short and raise no refusal", () => {
+  it("passes every listed pair in light and in dark and raises no refusal (the three dark status inks were fixed by cinatra#5190)", () => {
     const { measurements, refusals } = measureOperatorTheme(emptyOperatorTheme("retro"));
     expect(refusals).toEqual([]);
     const failing = measurements.filter((m) => !m.ok).map((m) => `${m.mode} ${m.token} on ${m.against}`).sort();
-    expect(failing).toEqual([
-      "dark --info-foreground on --info",
-      "dark --success-foreground on --success",
-      "dark --warning-foreground on --warning",
-    ]);
+    expect(failing).toEqual([]);
+    for (const token of ["--success-foreground", "--warning-foreground", "--info-foreground"]) {
+      const m = measurements.find((x) => x.mode === "dark" && x.token === token);
+      expect(m, `dark ${token}`).toBeDefined();
+      expect(m!.measured, `dark ${token} on ${m!.against}`).toBeGreaterThanOrEqual(4.5);
+    }
     expect(measurements.every((m) => !m.affected)).toBe(true);
     // The pair lists themselves.
     expect(TEXT_PAIRS.length).toBeGreaterThan(20);
