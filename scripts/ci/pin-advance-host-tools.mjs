@@ -368,6 +368,35 @@ export function collectPassthroughHostTools(flow) {
   return calls;
 }
 
+/**
+ * Every passthrough ApiNode of a flow with its `data` as the product reads it
+ * (readStepData): `{ nodeId, data }`; `{ nodeId, data: null, unreadable }` when
+ * `data` is text that is not a JSON object; `{ nodeId, data: null }` when there
+ * is no `data` object or text. The same nodes as
+ * collectPassthroughHostTools, without its deduplication. The border check reads
+ * the shape values of the flows with it (cinatra#5354).
+ */
+export function collectPassthroughSteps(flow) {
+  const steps = [];
+  const walk = (value) => {
+    if (Array.isArray(value)) {
+      for (const v of value) walk(v);
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+    if (value.component_type === "ApiNode" && isPassthroughUrl(value.url)) {
+      const nodeId = typeof value.id === "string" && value.id ? value.id : String(value.name ?? "(no id)");
+      const reading = readStepData(value.data);
+      if (reading.data) steps.push({ nodeId, data: reading.data });
+      else if (reading.text) steps.push({ nodeId, data: null, unreadable: "data is text that is not a JSON object" });
+      else steps.push({ nodeId, data: null });
+    }
+    for (const v of Object.values(value)) walk(v);
+  };
+  walk(flow);
+  return steps;
+}
+
 // ---------------------------------------------------------------------------
 // The lock reader.
 

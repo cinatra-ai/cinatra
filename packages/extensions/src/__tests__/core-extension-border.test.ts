@@ -352,6 +352,19 @@ describe("core/extension border — the repository itself", () => {
     expect(workspacePackages.has("@cinatra-ai/extensions")).toBe(true);
     expect(packs.has("@cinatra-ai/extensions")).toBe(false);
   });
+
+  // cinatra#5354: the scan above is the real run, so it holds the findings of
+  // `pack-flow-shape-in-core`; they are exactly the recorded entries, each
+  // naming the issue that removes it.
+  it("pack-flow-shape-in-core: every finding is recorded with its removing issue, and nothing else is", () => {
+    const RULE = "pack-flow-shape-in-core";
+    const found = result.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+    const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
+    expect(doc.rules).toContain(RULE);
+    expect(entries.map((x) => x.key).sort()).toEqual(found);
+    expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason)).map((x) => x.key)).toEqual([]);
+  });
 });
 
 // THE CONVERGENCE ROUND. Each test below was written RED against the first
@@ -3982,6 +3995,134 @@ describe("core/extension border — pack-named-core-tool", () => {
     expect(entries.map((x) => x.key).sort()).toEqual(found);
     expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5354")).map((x) => x.key)).toEqual([]);
   }, 60_000);
+});
+
+// cinatra#5354, `pack-flow-shape-in-core`: a string literal in core that equals a shape value that
+// only one extension family's flows name. Every case runs the whole check (scanRepository) on a
+// made-up tree with made-up packages under the made-up scope `example-org`.
+describe("core/extension border — pack-flow-shape-in-core", () => {
+  const RULE = "pack-flow-shape-in-core";
+  const CORE = "src/lib/acme/shaper.ts";
+  type Step = { input?: Record<string, unknown>; result_shape?: unknown };
+  type Pkg = { kind?: string; deps?: string[]; steps?: Step[]; flow?: string | null };
+  const flowOf = (steps: Step[]) =>
+    JSON.stringify({
+      component_type: "Flow",
+      $referenced_components: Object.fromEntries(
+        steps.map((s, i) => [
+          `step_${i}`,
+          {
+            component_type: "ApiNode",
+            id: `step_${i}`,
+            url: "{{CINATRA_BASE_URL}}/api/agents/passthrough",
+            data: { tool: "objects_save", input: s.input ?? {}, ...(s.result_shape === undefined ? {} : { result_shape: s.result_shape }) },
+          },
+        ]),
+      ),
+    });
+  /** The rule's findings on a made-up tree (as `file:line detail`), or the error the check threw. */
+  const findingsOf = (pkgs: Record<string, Pkg>, core: string): string[] => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-flow-shapes-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const lock = JSON.stringify({ packages: Object.keys(pkgs).map((packageName) => ({ packageName })) });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      for (const [name, p] of Object.entries(pkgs)) {
+        const dir = `extensions/${name.replace(/^@/, "")}`;
+        const cinatra = { kind: p.kind ?? "agent", dependencies: (p.deps ?? []).map((packageName) => ({ packageName, kind: "agent" })) };
+        put(`${dir}/package.json`, JSON.stringify({ name, cinatra }));
+        const flow = p.flow === undefined ? flowOf(p.steps ?? []) : p.flow;
+        if (flow !== null) put(`${dir}/cinatra/oas.json`, flow);
+      }
+      put(
+        "packages/agents/src/synthetic-kind-table.ts",
+        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+      );
+      put(CORE, core);
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      const run = gate.scanRepository as unknown as (o: Record<string, unknown>) => { findings: Finding[] };
+      return run({
+        repoRoot: root,
+        baselinePath,
+        ports: false,
+        declaredTypeIds: new Map(),
+        singleFamilyKinds: new Map(),
+        coreToolRegistrations: [],
+        flowShapeRule: true,
+      })
+        .findings.filter((f) => f.rule === RULE)
+        .map((f) => `${f.file}:${f.line} ${f.detail}`);
+    } catch (e) {
+      return [`threw: ${(e as Error).message}`];
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const QUILL = "@example-org/quill-agent";
+  const MAPLE = "@example-org/maple-agent";
+  const compare = ['export function shapeOf(raw: { _shape?: string; result_shape?: string }) {', '  if (raw._shape === "ledger_rows") return 1;', '  if (raw.result_shape === "row_summary") return 2;', "  return 0;", "}", ""].join("\n");
+
+  it("is a known rule of the check", () => {
+    expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+  });
+
+  it("finds a shape value that one made-up agent's flow names and core compares, for both shape fields", () => {
+    const pkgs = { [QUILL]: { steps: [{ input: { _shape: "ledger_rows" } }, { result_shape: "row_summary" }] }, [MAPLE]: {} };
+    expect(findingsOf(pkgs, compare)).toEqual([`${CORE}:2 ledger_rows`, `${CORE}:3 row_summary`]);
+  });
+
+  it("finds a shape value that one extension and the package it depends on name together", () => {
+    const pkgs = { [QUILL]: { deps: ["@example-org/quill-drafts-agent"], steps: [{ input: { _shape: "ledger_rows" } }] }, "@example-org/quill-drafts-agent": { steps: [{ input: { _shape: "ledger_rows" } }] } };
+    expect(findingsOf(pkgs, compare)).toEqual([`${CORE}:2 ledger_rows`]);
+  });
+
+  it("passes a shape value that two unrelated made-up packs name", () => {
+    const pkgs = { [QUILL]: { steps: [{ input: { _shape: "ledger_rows" } }, { result_shape: "row_summary" }] }, [MAPLE]: { steps: [{ input: { _shape: "ledger_rows" } }] } };
+    expect(findingsOf(pkgs, compare)).toEqual([`${CORE}:3 row_summary`]);
+  });
+
+  it("passes a core literal that no flow names, and a flow value that core does not spell", () => {
+    const pkgs = { [QUILL]: { steps: [{ input: { _shape: "row_summary" } }, { result_shape: "unspelled_shape" }] }, [MAPLE]: {} };
+    expect(findingsOf(pkgs, compare)).toEqual([`${CORE}:3 row_summary`]);
+  });
+
+  it("does not read a shape value in a comment, and reports a second literal in the same file as its own occurrence", () => {
+    const text = `${compare}// "ledger_rows" in a comment\nexport const again = "ledger_rows";\n`;
+    const pkgs = { [QUILL]: { steps: [{ input: { _shape: "ledger_rows" } }] }, [MAPLE]: {} };
+    expect(findingsOf(pkgs, text)).toEqual([`${CORE}:2 ledger_rows`, `${CORE}:7 ledger_rows (occurrence 2)`]);
+  });
+
+  it("fails closed, naming the node, on a flow shape that is not a plain string (an object, a template)", () => {
+    for (const step of [{ input: { _shape: { name: "ledger_rows" } } }, { result_shape: "{{ shapeName }}" }]) {
+      const out = findingsOf({ [QUILL]: { steps: [step] }, [MAPLE]: {} }, compare);
+      expect(out).toHaveLength(1);
+      expect(out[0]).toMatch(/^threw: .*quill-agent\/cinatra\/oas\.json: node "step_0" has data\.(input\._shape|result_shape) .*not a plain string value/);
+    }
+  });
+
+  it("fails closed, naming the file, on a flow file that does not parse and on an agent without a flow file", () => {
+    const bad = findingsOf({ [QUILL]: { flow: "{ not json" }, [MAPLE]: {} }, compare);
+    expect(bad).toHaveLength(1);
+    expect(bad[0]).toMatch(/^threw: .*extensions\/example-org\/quill-agent\/cinatra\/oas\.json does not parse/);
+    const none = findingsOf({ [QUILL]: { flow: null }, [MAPLE]: { steps: [{ input: { _shape: "ledger_rows" } }] } }, compare);
+    expect(none).toHaveLength(1);
+    expect(none[0]).toMatch(/^threw: .*the agent @example-org\/quill-agent has no flow file/);
+  });
+
+  it("is a rule of its own: seeded once against a base that does not list it, then a new entry is refused", () => {
+    const e = (key: string) => ({ rule: RULE, key: `${CORE}::${key}`, reason: "a standing crossing recorded in a fixture ledger" });
+    const all = [...gate.KNOWN_RULES];
+    const without = all.filter((r) => r !== RULE);
+    expect(all).toContain(RULE);
+    expect(gate.baselineGrowth({ rules: without, entries: [] }, { rules: all, entries: [e("ledger_rows")] })).toEqual([]);
+    expect(gate.baselineGrowth({ rules: all, entries: [] }, { rules: all, entries: [e("ledger_rows")] })).toEqual([`new entry: ${RULE}::${CORE}::ledger_rows`]);
+  });
 });
 
 // cinatra#5357, stage 1: core file, folder and route names that carry a vendor extension's short name.

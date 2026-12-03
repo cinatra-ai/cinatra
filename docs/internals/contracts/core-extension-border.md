@@ -26,7 +26,7 @@ map is the materializer crossing. Comments are masked before every scan, so a co
 that names a pack to explain a gap states knowledge without encoding it. The
 materialized `extensions/` tree is never walked; it is a pack's own source at a pin. Only the
 manifest of each locked package is read there, for the declared type ids and the step kinds the
-extensions use (below).
+extensions use, and its flow file `cinatra/oas.json`, for the shape values the flows name (below).
 
 `scripts/ci/core-extension-border-baseline.json` is the shrink-only ledger of the
 crossings that stood when the gate landed. Each entry names one file and one detail
@@ -493,7 +493,64 @@ Next stage.
   above stand there.
 - The `register_ctx` road.
 - Type ids in a namespace that no extension declares, and shape values. They need a property that
-  does not fail when a generic name gets its first user. None is known yet.
+  does not fail when a generic name gets its first user. None is known yet. (Shape values that an
+  extension's flow names are read by `pack-flow-shape-in-core`, below.)
+
+### `pack-flow-shape-in-core` (cinatra#5354)
+
+A flow step can ask the passthrough route to shape its input or its result with a named shape
+(`_shape`, `result_shape`). A shape that exists for one extension family is that family's knowledge;
+core compares the name to run family code. This rule finds such a name in core from what the pinned
+flows name, not from a list.
+
+What the check reads.
+
+- The extensions' side: for each package the two locks name, its manifest
+  (`extensions/<scope without @>/<name>/package.json`) and its flow file `cinatra/oas.json` beside it,
+  the file the product loads an agent's flow from. The flow is read with `JSON.parse`; its passthrough
+  steps are read by the pin-advance check's step reader (`collectPassthroughSteps` in
+  `scripts/ci/pin-advance-host-tools.mjs`: every `ApiNode` whose URL path ends in
+  `/api/agents/passthrough`, its `data` an object or a string that parses to one, as the product
+  reads it). The shape values are the string values of `data.input._shape` and `data.result_shape`.
+- The users of a value are the packages whose flows name it. The family test is the one of
+  `single-family-step-kind-in-core` (the users and every package that reaches one through its
+  manifest's references; one family when one member reaches every other). Only values of one family
+  are read.
+- Core's side: the files the other literal rules read (product code under `src/` and `packages/`,
+  the same walk and exclusions), parsed with the TypeScript parser. A whole string token (a string
+  literal, a template without a substitution, JSX text) whose value equals such a value is a finding.
+  No condition on where the literal stands: on main the two values match only the two shape
+  comparisons in `src/app/api/agents/passthrough/route.ts`, nothing else.
+
+The key is the file and the value (a repeat in one file carries its ordinal); the users are named in
+the message only, so a user that leaves is a shrink with no new key. The rule landed with two entries,
+`email_outreach_context_setup` (only the email outreach agent's flow names it) and
+`test_delivery_send` (only the email test delivery agent's flow names it), both in the route and both
+removed by cinatra#4513 with the email family's other passthrough arms.
+
+Fails closed, with the file and the node: a flow file that does not parse, a passthrough step whose
+`data` is text that is not a JSON object, a shape field that is present but is not a non-empty string
+or holds a template (`{{`), and a package of `cinatra.kind` `agent` without a flow file. A locked
+package without a readable manifest fails as well. A package of another kind without a flow file
+names no shape.
+
+Stated limits.
+
+- A shape built from pieces (a concatenation, a template with a substitution) is not read, in core
+  or in a flow.
+- A comparison in a file outside the scan (tests, fixtures, generated maps, declaration files,
+  `scripts/`) is not read.
+- A value that only prompt text names (a model step's `data.system`) or that only a shape field of
+  another name carries is not read; a value that no pinned flow names is not read.
+- A value that is a common word would match unrelated literals: the rule then needs a position
+  condition (a literal compared with or assigned to a `_shape`, `result_shape` or `shape` property).
+  No such value stands in a pinned flow today.
+
+Next stage.
+
+- The keys of the tool tables in `packages/agents/src/mcp/schemas.ts`, for the tool-name list.
+- The three campaign type ids that only prompt text names (`@cinatra-ai/campaigns:recipients`,
+  `:email-draft-bundle`, `:email-followup-bundle`): they have no exact reading on the extensions' side.
 
 ### `vendor-short-name-in-core-name` (cinatra#5357, stage 1)
 

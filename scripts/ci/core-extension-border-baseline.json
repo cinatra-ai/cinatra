@@ -3,6 +3,7 @@
   "schemaVersion": 1,
   "rules": [
     "materialized-extension-file",
+    "pack-flow-shape-in-core",
     "pack-named-core-tool",
     "pack-named-passthrough",
     "pack-package-name-branch",
@@ -25,6 +26,16 @@
     "vendor-short-name-in-core-name"
   ],
   "entries": [
+    {
+      "rule": "pack-flow-shape-in-core",
+      "key": "src/app/api/agents/passthrough/route.ts::email_outreach_context_setup",
+      "reason": "The passthrough's objects_save shaper compares this shape value, which only the email outreach agent's flow names. It is one of the email family's passthrough arms in the route; cinatra#4513 removes it. It stood in the route when this rule landed (cinatra#5354)."
+    },
+    {
+      "rule": "pack-flow-shape-in-core",
+      "key": "src/app/api/agents/passthrough/route.ts::test_delivery_send",
+      "reason": "The passthrough reshapes the test-delivery send result when the flow asks for this shape value, which only the email test delivery agent's flow names. It is one of the email family's passthrough arms in the route; cinatra#4513 removes it. It stood in the route when this rule landed (cinatra#5354)."
+    },
     {
       "rule": "pack-named-passthrough",
       "key": "src/app/api/agents/passthrough/answered-gate-provenance.ts::email_outreach_initial_drafts_update",
