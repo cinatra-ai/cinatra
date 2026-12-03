@@ -1052,6 +1052,7 @@ describe("the workflow jobs", () => {
       it("runs the dashboards integration suite with its database gates on, so its files run and do not skip", () => {
         const block = job(RI);
         const step = block.split(/^      - /m).find((s) => s.includes("--run --suite dashboards-integration"));
+        expect(step, "the step that runs the dashboards integration suite").toBeTypeOf("string");
         expect(step).toMatch(/^          DASH_DB_IT: "1"$/m);
         expect(step).toMatch(/^          TWIN_DB_IT: "1"$/m);
         // Only that step: the root tiers and the a2a suite run without them.
