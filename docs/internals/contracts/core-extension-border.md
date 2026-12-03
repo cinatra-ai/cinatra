@@ -601,7 +601,7 @@ is a size ratchet, not a content one: a module may be edited inside its recorded
 and the text rules still run over every file inside it. A tree missing either committed
 lock is refused rather than scanned, because an empty pack universe would turn the type
 id and passthrough rules off without saying so — and each lock must name at least one
-package, so one lock cannot cover for an empty other. The check refuses an empty development lock, which the product's loader accepts; no such lock exists today (cinatra#ISSUE-TBD). A missing ledger is refused for
+package, so one lock cannot cover for an empty other. The check refuses an empty development lock, which the product's loader accepts; no such lock exists today (cinatra#5493). A missing ledger is refused for
 the same reason: an absent ledger is not an empty one. The ledger-growth check needs the
 default branch in the checkout; where a shallow clone cannot produce it, the check is
 skipped and the named-and-justified rules still stand.
