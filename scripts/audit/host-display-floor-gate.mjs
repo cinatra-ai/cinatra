@@ -9,7 +9,7 @@
 // shrink, it may never grow. The same holds for the host's own renderers
 // registered for one agent's step.
 //
-// WHAT THIS GATE HOLDS (seven sections of one committed baseline,
+// WHAT THIS GATE HOLDS (eight sections of one committed baseline,
 // scripts/audit/host-display-floor-gate.baseline.json):
 //   handlerKinds       the CLOSED LIST of the host's own handler kinds: the
 //                      string-literal members of `handler` on the dispatch
@@ -30,6 +30,9 @@
 //                      `arm` (the review's host form mount), per module.
 //   translators        the entries of core's A2UI translator table that one
 //                      extension family names (see findTranslators).
+//   specialCases       today's renderer-id special cases and host renderers
+//                      registered outside the kind table (specialCaseItems),
+//                      each with the issue that removes it (cinatra#5361).
 //
 // MECHANICS (the sibling gates' own, vendor-token-core-gate.mjs):
 //   - a new key or a grown count is refused;
@@ -147,6 +150,7 @@ export const SECTIONS = Object.freeze([
   "mimeConstructions",
   "hostMounts",
   "translators",
+  "specialCases",
 ]);
 export const UNASSIGNED = "UNASSIGNED";
 
@@ -1428,6 +1432,19 @@ export function stepKindItems(textOf, { requirePresent = false, registryFiles = 
   };
   read(KIND_TABLE_MODULE, kindTableKinds, "kind-table");
   read(ADMITTED_KINDS_MODULE, admittedKinds, "admitted-kind");
+  for (const x of specialCaseItems(textOf, registryFiles)) items.add(x);
+  return items;
+}
+
+/**
+ * The special-case items of the step kind reading (the renderer-id special cases and
+ * the host renderers registered outside the kind table): `suffix-case`, `id-case`,
+ * `id-count`, `host-renderer` and `host-renderer-count`, in reading order. `textOf(rel)` gives a
+ * module's text or null when it is absent (then it holds no item). The section
+ * `specialCases` records today's items with the issue that removes each (cinatra#5361).
+ */
+export function specialCaseItems(textOf, registryFiles = []) {
+  const items = new Set();
   for (const rel of SUFFIX_CASE_MODULES) {
     const text = textOf(rel);
     if (text === null) continue; // the special cases are gone at this side
@@ -1440,7 +1457,7 @@ export function stepKindItems(textOf, { requirePresent = false, registryFiles = 
     if (text === null) continue; // the file is absent at this side: every head item of it is new
     for (const x of hostRendererItems(rel, parseModuleText(rel, text))) items.add(x);
   }
-  return items;
+  return [...items];
 }
 
 /**
@@ -1893,7 +1910,7 @@ export function listDispatchConsumers(root = REPO_ROOT, { options } = {}) {
 
 /**
  * Scan the tree and return the LIVE floor, in the baseline's shape without owners:
- * { handlerKinds, displays, stepRenderers, ceilings, mimeConstructions, hostMounts },
+ * { handlerKinds, displays, stepRenderers, ceilings, mimeConstructions, hostMounts, specialCases },
  * plus `model` (the dispatch model) and `consumers`. Throws ScannerError. The
  * section `translators` is read by findTranslators, which needs the manifests of
  * every pinned extension; the gate's command line adds it (readLiveFloor).
@@ -1924,6 +1941,9 @@ export function scanHostDisplayFloor(root = REPO_ROOT, { files } = {}) {
   }
 
   const { mimeConstructions, hostMounts } = findStaticHalf(tree, cache);
+  const textAt = (rel) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), "utf8") : null);
+  const specialCases = {};
+  for (const k of specialCaseItems(textAt, registryFilesAtHead(root)).sort()) specialCases[k] = {};
   return {
     handlerKinds: sortKeys(handlerKinds),
     displays: sortKeys(displays),
@@ -1931,6 +1951,7 @@ export function scanHostDisplayFloor(root = REPO_ROOT, { files } = {}) {
     ceilings: sortKeys(ceilings),
     mimeConstructions: sortKeys(mimeConstructions),
     hostMounts: sortKeys(hostMounts),
+    specialCases,
     model,
     consumers,
   };
@@ -2122,7 +2143,7 @@ function okLine(live) {
     `${TAG} OK — ${kinds}, ${n("displays")} host display(s), ${n("stepRenderers")} step renderer(s), ` +
     `${n("ceilings")} ceiling(s), ${n("hostMounts")} host mount site(s), ${n("mimeConstructions")} mime construction(s), ` +
     `${n("translators")} translator(s) for one family (${live.translatorOutcomes.shared} shared, ` +
-    `${live.translatorOutcomes.unnamed} named by no pinned extension); ` +
+    `${live.translatorOutcomes.unnamed} named by no pinned extension), ${n("specialCases")} recorded special case(s); ` +
     `0 new, 0 stale (shrink-only floor — cinatra#3821; see ${DOC_REL}).`
   );
 }
