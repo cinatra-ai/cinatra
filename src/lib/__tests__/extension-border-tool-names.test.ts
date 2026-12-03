@@ -69,9 +69,35 @@
 // parameters and assignments (a quoted name there is a string token and is read by the
 // first reading); a name in a regular expression; the tools of external
 // MCP toolboxes (their names come from the remote site at run time); the tools the host
-// derives from published agents (read from the database). For the prefix reading also: a
-// prefix at the head of a template with a substitution (`` `gmail_${verb}` ``), or built, cut
-// or held in a variable; a prefix that ends inside a name part.
+// derives from published agents (read from the database); the tools of an extension version
+// other than the pinned one (below). For the prefix reading also: a prefix at the head of a
+// template with a substitution (`` `gmail_${verb}` ``), or built, cut or held in a variable; a
+// prefix that ends inside a name part.
+//
+// THE ROADS BY WHICH THE HOST SERVES AN EXTENSION'S TOOL NAME (the scope of the prefix reading's
+// sets; the repository holds the pinned version of each extension only):
+//   - MCP server, default plan (`registerAllCapabilities` without a request context; the mount for
+//     a plain bearer or a chat delegation, `buildDelegatedChatCapabilityPlan` behind the chat
+//     assistant, and the delegated-widget mode, each a subset of it): READ (servedOnMcpRoad).
+//   - In-process self-invoker (`buildHostSelfPrimitiveHandlers`, the default part: platform and
+//     connector modules and the default extension replay): READ.
+//   - Primitive-handler map (`collectAllPrimitiveHandlers`: the chat assistant's function tools,
+//     src/app/api/agents/passthrough/route.ts, the agents package's actions and handlers, the
+//     objects port): READ.
+//   - Run-bound serving: an agent run's verified run id (src/lib/mcp-server.ts:500
+//     `listAgentRunServedToolNames`, the mount for an agent-run delegation) appends the versioned-
+//     only names of the version the run's dependent pins (src/lib/extension-edge-bound-serving.ts:917-927).
+//     LIMIT: the dependent comes from the run's database row (`readAgentRunById`, :368) and its
+//     install row's dependency edges, and the version's names from the version-keyed registry,
+//     which only a non-default record of the runtime package store fills
+//     (src/lib/runtime-package-loader.ts:705 `beginVersionKeyedRegistration`); the repository holds
+//     neither (the locks pin one version per extension).
+//   - Self-invoker retained union (src/lib/mcp-server.ts:614 `listServableVersionKeyedMcpTools`):
+//     LIMIT, the same version-keyed registry.
+//   - External MCP toolboxes (src/lib/external-mcp-toolbox-loader.server.ts): LIMIT, their tool
+//     names come from the remote site at run time.
+//   - Published agents' tools (packages/agents/src/mcp/agent-tools-registry.ts,
+//     `readPublishedAgentTemplates`): LIMIT, read from the database.
 //
 // NEXT STAGE (cinatra#5355, not read yet): the keys and values of core's JSON files (today only
 // the generated src/lib/authz/__generated__/inventory.json holds extension tool names, and the
@@ -124,7 +150,7 @@ vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
 // it) registers inside `asConnectorModule`, and the handler map the product's own
 // `loadConnectorPrimitiveHandlers` returns is kept. Nothing else changes.
 const roads = vi.hoisted(() => {
-  const state = { connectorModule: 0, connectorHandlers: [] as Record<string, unknown>[] };
+  const state = { connectorModule: 0, connectorHandlers: [] as Record<string, unknown>[], selfModuleNames: new Set<string>() };
   const asConnectorModule = async (fn: () => unknown) => {
     state.connectorModule++;
     try {
@@ -150,6 +176,24 @@ vi.mock("@/lib/connector-mcp-registration.server", async (importOriginal) => {
       const handlers = await real.loadConnectorPrimitiveHandlers();
       roads.state.connectorHandlers.push(handlers);
       return handlers;
+    },
+  };
+});
+
+// The self-invoker's capture (buildHostSelfPrimitiveHandlers) records the names a connector module
+// registers there, the same way.
+vi.mock("@/lib/extension-mcp-registry", async (importOriginal) => {
+  const real = await importOriginal<{ createSelfPrimitiveRecordingServer: (...a: unknown[]) => { registerTool: (...a: unknown[]) => unknown } }>();
+  return {
+    ...real,
+    createSelfPrimitiveRecordingServer: (...args: unknown[]) => {
+      const server = real.createSelfPrimitiveRecordingServer(...args);
+      const register = server.registerTool;
+      server.registerTool = (...a: unknown[]) => {
+        if (roads.state.connectorModule > 0) roads.state.selfModuleNames.add(a[0] as string);
+        return register(...a);
+      };
+      return server;
     },
   };
 });
@@ -886,7 +930,7 @@ type ServedPlanEntry = { registeredName: string; reserved: boolean; identityFail
  *  runs inside `asConnectorModule`). A name the product skips for an extension (a reserved or
  *  already registered name) has no extension entry; a refused attempt is not servable; core's own
  *  registration of a name is never an extension's entry. */
-export async function servedOnMcpRoad(register: (server: never) => unknown): Promise<PrefixSets> {
+export async function servedOnMcpRoad(register: (server: never) => unknown): Promise<{ extension: Set<string>; served: Set<string> }> {
   const { createMcpRuntimeServer } = await import("@cinatra-ai/mcp-server");
   const byModule: boolean[] = [];
   let plan: { entries: readonly ServedPlanEntry[]; servable: readonly ServedPlanEntry[] } | undefined;
@@ -925,14 +969,24 @@ export async function servedOnMcpRoad(register: (server: never) => unknown): Pro
   return { extension, served: new Set(plan!.servable.map((e) => e.registeredName)) };
 }
 
-/** The two sets of the prefix reading over both roads the host serves tools on: the MCP road with the
- *  host's registration pass (`registerAllCapabilities`), and the primitive-handler map the chat
- *  assistant's function tools and the agent passthrough serve (`collectAllPrimitiveHandlers`), where
- *  a served key is an extension's when the served handler is the one the connector handler map
- *  produced. */
+/** The two sets of the prefix reading over the roads the host serves tools on that the repository
+ *  holds (the scope table in the header): the MCP road with the host's registration pass
+ *  (`registerAllCapabilities`, the default plan); the self-invoker's map
+ *  (`buildHostSelfPrimitiveHandlers`), where a captured name is an extension's when its planned
+ *  entry carries the host's extension stamp or a connector module registered it; and the
+ *  primitive-handler map the chat assistant's function tools and the agent passthrough serve
+ *  (`collectAllPrimitiveHandlers`), where a served key is an extension's when the served handler is
+ *  the one the connector handler map produced. */
 async function servedToolNames(): Promise<PrefixSets> {
-  const { registerAllCapabilities } = await import("@/lib/mcp-server");
+  const { registerAllCapabilities, buildHostSelfPrimitiveHandlers } = await import("@/lib/mcp-server");
   const mcp = await servedOnMcpRoad(registerAllCapabilities as never);
+  roads.state.selfModuleNames.clear();
+  const captured = (await buildHostSelfPrimitiveHandlers()) as Map<string, { planned: ServedPlanEntry }>;
+  for (const [name, { planned }] of captured) {
+    mcp.served.add(name);
+    const stamped = planned.identityFailure === null && /^extension-/.test(planned.dispatchTarget?.kind ?? "");
+    if (stamped || roads.state.selfModuleNames.has(name)) mcp.extension.add(name);
+  }
   roads.state.connectorHandlers.length = 0;
   const { collectAllPrimitiveHandlers } = await import("@/lib/primitive-handlers");
   const handlers = (await collectAllPrimitiveHandlers()) as Record<string, unknown>;
@@ -1019,6 +1073,22 @@ describe.skipIf(!HAS_EXTENSIONS && !REQUIRE_EXTENSIONS)("tool-name border: the r
       expect([sets.extension.has("system_screen_lookup"), sets.extension.has("system_screen_export"), sets.served.has("system_screen_lookup")]).toEqual([false, true, true]);
       const files = [{ file: "src/lib/zz-core.ts", text: 'n.startsWith("system_screen_");' }];
       expect(findToolNameCrossings(files, new Map(), sets).map(keyOf)).toEqual([]);
+    } finally {
+      removeExtensionMcpToolsForPackage(pkg);
+    }
+  }, 300_000);
+
+  it("the self-invoker's map is read: an extension tool it serves while the MCP road refuses its schema is an extension's", async () => {
+    await registeredTools();
+    const { registerExtensionMcpTool, removeExtensionMcpToolsForPackage } = await import("@/lib/extension-mcp-registry");
+    const pkg = "@zz-vendor/self-connector";
+    // A raw JSON Schema: the MCP road's schema admission skips it; the in-process self-invoker serves it.
+    registerExtensionMcpTool(pkg, { name: "zz_self_send", inputSchema: { type: "object" }, handler: async () => ({}) });
+    try {
+      const sets = await servedToolNames();
+      expect([sets.extension.has("zz_self_send"), sets.served.has("zz_self_send")]).toEqual([true, true]);
+      const files = [{ file: "src/lib/zz-core.ts", text: 'n.startsWith("zz_self_");' }];
+      expect(findToolNameCrossings(files, new Map(), sets).map(keyOf)).toEqual(["src/lib/zz-core.ts::zz_self_ (prefix)"]);
     } finally {
       removeExtensionMcpToolsForPackage(pkg);
     }
