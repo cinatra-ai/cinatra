@@ -55,7 +55,7 @@
 // A TOOL NAME BUILT AT RUN TIME (cinatra#5490, a stage of the prefix reading): the prefix reading
 // also reads the head text of every template with a substitution, tagged or not (`acme_` of
 // `` `acme_${verb}` ``), in the same files, with `typescript`'s `createSourceFile`
-// (templateHeads), by the same rule and the same two sets. A concatenation whose head is a string
+// (`templateHeads` of scripts/ci/lib/template-heads.mjs), by the same rule and the same two sets. A concatenation whose head is a string
 // literal (`"acme_" + verb`) is read already: the literal is a whole string token of the first
 // reading. The real names use one separator, `_`; the rule takes any character that is no letter
 // and no digit, so a head ends exactly at a name-part boundary, and a head that a name core serves
@@ -142,7 +142,6 @@
 // red-first-pin: the recorded list does not grow against the base branch
 // red-first-pin: a prefix entry needs a count, and the count may not grow against the base
 // red-first-pin: an extension's stamped registration is an extension's; refused it is nobody's
-// red-first-pin: the head of a template with a substitution is a finding
 
 import { describe, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -150,7 +149,6 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
-import ts from "typescript";
 
 vi.mock("@/lib/static-bundle-lifecycle", () => ({ ensureStaticBundleLifecycleAnchors: async () => undefined }));
 vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
@@ -231,6 +229,13 @@ type FloorGuard = {
 };
 const gate = (await import(pathToFileURL(path.join(REPO_ROOT, "scripts/ci/core-extension-border-gate.mjs")).href)) as unknown as Gate;
 const floorGuard = (await import(pathToFileURL(path.join(REPO_ROOT, "scripts/audit/lib/floor-base-guard.mjs")).href)) as unknown as FloorGuard;
+/** The template-head reading (cinatra#5490). Read like the gate's readers: a module that does not
+ *  load leaves its reader missing, and the cases that need it fail on `requireTemplateHeads`. */
+const TEMPLATE_HEADS_FILE = "scripts/ci/lib/template-heads.mjs";
+const templateHeadsModule = await import(pathToFileURL(path.join(REPO_ROOT, TEMPLATE_HEADS_FILE)).href).then(
+  (mod: { templateHeads?: Reader }) => ({ templateHeads: mod.templateHeads, loadError: null as string | null }),
+  (error: unknown) => ({ templateHeads: undefined as Reader | undefined, loadError: String(error) }),
+);
 
 type StaleLib = {
   missingPinnedExtensions: (pinned: Iterable<string>, hasManifest: (scope: string, name: string) => boolean) => string[];
@@ -307,30 +312,22 @@ function readerOf(reading: ReadingId): Reader {
   if (reading === "property-name") return requirePropertyNameReader();
   const strings = requireReader();
   const names = requirePropertyNameReader();
-  return (o) => [...strings(o), ...names(o), ...templateHeads(o)];
+  return (o) => [...strings(o), ...names(o), ...coreTemplateHeads(o)];
 }
 
-/** The head text of every template with a substitution in one core file (cinatra#5490, the prefix
- *  reading of a tool name built at run time): `acme_` of `` `acme_${verb}` ``, tagged or not, as
- *  `{ value, line }`. The same files and exclusions as the gate's readers (a declaration file, a
- *  fixture or test helper module is not read; a file that does not parse already fails in
- *  `exactStringLiterals`), parsed with `typescript`'s `createSourceFile`. A string literal of a `+`
- *  chain (`"acme_" + verb`) is a whole string token of `exactStringLiterals` already and is not read
- *  again here. An empty head (`` `${a}_${b}` ``) and the fixed parts after a substitution are not
- *  tokens. */
-export function templateHeads({ file, text }: { file: string; text: string }): { value: string; line: number }[] {
-  if (gate.DECLARATION_FILE_RE.test(file) || gate.FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return [];
-  const kind = /\.tsx$/.test(file) ? ts.ScriptKind.TSX : /\.jsx$/.test(file) ? ts.ScriptKind.JSX : /\.[mc]?js$/.test(file) ? ts.ScriptKind.JS : ts.ScriptKind.TS;
-  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false, kind);
-  const out: { value: string; line: number }[] = [];
-  const visit = (n: ts.Node) => {
-    if (ts.isTemplateExpression(n) && n.head.text) {
-      out.push({ value: n.head.text, line: sf.getLineAndCharacterOfPosition(n.head.getStart(sf)).line + 1 });
-    }
-    ts.forEachChild(n, visit);
-  };
-  visit(sf);
-  return out;
+/** The template heads (scripts/ci/lib/template-heads.mjs, cinatra#5490) of one core file, with the
+ *  gate readers' exclusions: a declaration file, a fixture or test helper module is not read; a file
+ *  that does not parse already fails in `exactStringLiterals`. */
+function coreTemplateHeads(o: { file: string; text: string }): { value: string; line: number }[] {
+  const read = requireTemplateHeads();
+  if (gate.DECLARATION_FILE_RE.test(o.file) || gate.FIXTURE_OR_TEST_HELPER_MODULE_RE.test(o.file)) return [];
+  return read(o);
+}
+
+function requireTemplateHeads() {
+  const { templateHeads, loadError } = templateHeadsModule;
+  expect(typeof templateHeads, `${TEMPLATE_HEADS_FILE} exports templateHeads${loadError ? ` (it does not load: ${loadError})` : ""}`).toBe("function");
+  return templateHeads!;
 }
 
 /** The two sets of the prefix reading: `extension`, the names an extension's registration really
