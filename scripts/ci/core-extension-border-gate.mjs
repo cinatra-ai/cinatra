@@ -1810,13 +1810,27 @@ export function ownerOfPath(path) {
  *  `aliases` is a list of `{ pattern, target }` with repo-relative targets; a `*` in the pattern is
  *  carried into the target. */
 export function specifierOwner(specifier, file, { workspaceDirs = new Map(), aliases = [] } = {}) {
+  const path = specifierPath(specifier, file, aliases);
+  if (path !== null) return ownerOfPath(path);
+  const segs = specifier.split("/");
+  const name = specifier.startsWith("@") ? segs.slice(0, 2).join("/") : segs[0];
+  if (workspaceDirs.has(name)) return workspaceDirs.get(name);
+  return `npm:${name}`;
+}
+
+/** The repo-relative path an import specifier names (cinatra#4873, cinatra#5361), or null for a
+ *  bare specifier that no path alias matches: a relative specifier is joined to the importing
+ *  file's folder; an aliased one is resolved through the alias's first target, an exact pattern
+ *  before the wildcard pattern with the longest prefix, as the compiler matches them. The path is
+ *  not completed with a file extension or an index file. */
+export function specifierPath(specifier, file, aliases = []) {
   if (specifier.startsWith("./") || specifier.startsWith("../") || specifier === "." || specifier === "..") {
-    return ownerOfPath(posix.join(posix.dirname(file), specifier));
+    return posix.join(posix.dirname(file), specifier);
   }
   // As the compiler matches `paths`: an exact pattern first, else the wildcard pattern with the
   // longest prefix before its `*`.
   const exact = aliases.find((a) => !a.pattern.includes("*") && a.pattern === specifier);
-  if (exact) return ownerOfPath(exact.target);
+  if (exact) return exact.target;
   let best = null;
   for (const a of aliases) {
     const star = a.pattern.indexOf("*");
@@ -1831,12 +1845,9 @@ export function specifierOwner(specifier, file, { workspaceDirs = new Map(), ali
     // takes its place.
     const middle = specifier.slice(best.head.length, specifier.length - best.tail.length);
     const at = best.target.indexOf("*");
-    return ownerOfPath(at < 0 ? best.target : best.target.slice(0, at) + middle + best.target.slice(at + 1));
+    return at < 0 ? best.target : best.target.slice(0, at) + middle + best.target.slice(at + 1);
   }
-  const segs = specifier.split("/");
-  const name = specifier.startsWith("@") ? segs.slice(0, 2).join("/") : segs[0];
-  if (workspaceDirs.has(name)) return workspaceDirs.get(name);
-  return `npm:${name}`;
+  return null;
 }
 
 /** The path aliases of the product's tsconfig.json (`compilerOptions.paths`), each with its FIRST
@@ -2612,7 +2623,99 @@ export function vendorShortNameFindings({ names, vendors }) {
   return out;
 }
 
+// ---------------------------------------------------------------------------------------------
+// `core-page-imports-vendor-named-module` (cinatra#5361, stage 1): a route entry file of the app
+// router imports a core module whose path `vendor-short-name-in-core-name` reports. See the section
+// of the same name in docs/internals/contracts/core-extension-border.md.
+// ---------------------------------------------------------------------------------------------
+export const PAGE_IMPORT_RULE = "core-page-imports-vendor-named-module";
+
+/** The route entry files of the Next.js app router: the files that make a route segment a page, a
+ *  layout, an API route or one of its special states. */
+export const ROUTE_ENTRY_FILE_RE =
+  /^(?:page|layout|route|loading|error|template|default|not-found|global-error|global-not-found|forbidden|unauthorized)\.[cm]?[jt]sx?$/;
+const MODULE_FILE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+
+/** The module specifiers a file names, as { specifier, line }: static `import … from` (type-only
+ *  and side-effect imports included), `export … from` (type-only included), `import x = require()`,
+ *  and a dynamic `import()`, a `require()` call or an `import("…")` type whose first argument is a
+ *  string literal or a template without a substitution. A file the parser cannot read fails closed. */
+export function moduleSpecifiersOf({ file, text }) {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file));
+  const broken = (sf.parseDiagnostics ?? [])[0];
+  if (broken) {
+    throw new Error(
+      `[core-extension-border] ${file} does not parse (${compact(ts.flattenDiagnosticMessageText(broken.messageText, " "))}) — ` +
+        `the ${PAGE_IMPORT_RULE} rule fails closed rather than skipping the file`,
+    );
+  }
+  const out = [];
+  const add = (lit) => {
+    if (lit && (ts.isStringLiteral(lit) || ts.isNoSubstitutionTemplateLiteral(lit))) {
+      out.push({ specifier: lit.text, line: sf.getLineAndCharacterOfPosition(lit.getStart(sf)).line + 1 });
+    }
+  };
+  const visit = (n) => {
+    if (ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) add(n.moduleSpecifier);
+    else if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference)) add(n.moduleReference.expression);
+    else if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === "require"))) {
+      add(n.arguments[0]);
+    } else if (ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument)) add(n.argument.literal);
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/** The core file a repo-relative module path names: the path itself when it is a file, else the
+ *  path with the first file extension that exists, else its index file; null when none exists. */
+function moduleFileOf(repoRoot, path) {
+  const isFile = (p) => existsSync(join(repoRoot, p)) && lstatSync(join(repoRoot, p)).isFile();
+  if (isFile(path)) return path;
+  for (const e of MODULE_FILE_EXTENSIONS) if (isFile(path + e)) return path + e;
+  for (const e of MODULE_FILE_EXTENSIONS) if (isFile(`${path}/index${e}`)) return `${path}/index${e}`;
+  return null;
+}
+
+/** The findings of `core-page-imports-vendor-named-module`: a route entry file (ROUTE_ENTRY_FILE_RE)
+ *  under `src/app`, as `names` lists it (coreDefinedNames, so with that walk's exclusions), names in
+ *  an import form of moduleSpecifiersOf a relative or tsconfig-aliased specifier (specifierPath) whose
+ *  module file, or a folder on that file's path, is a name `vendorFindings` reports. A folder the
+ *  page itself stands in is the page's own name and is left to `vendor-short-name-in-core-name`.
+ *  One hop: what the imported module imports in turn is not read. */
+export function pageVendorImportFindings({ repoRoot, names, vendorFindings, aliases = [] }) {
+  const reported = new Map(vendorFindings.map((f) => [f.file, f.detail]));
+  const out = [];
+  for (const n of names) {
+    if (n.kind !== "file" || !n.file.startsWith("src/app/") || !ROUTE_ENTRY_FILE_RE.test(posix.basename(n.file))) continue;
+    const own = posix.dirname(n.file);
+    const counts = new Map();
+    for (const { specifier, line } of moduleSpecifiersOf({ file: n.file, text: readFileSync(join(repoRoot, n.file), "utf8") })) {
+      const path = specifierPath(specifier, n.file, aliases);
+      if (path === null) continue;
+      const imported = moduleFileOf(repoRoot, path) ?? path;
+      let named = reported.has(imported) ? imported : null;
+      for (let d = posix.dirname(imported); !named && d !== "." && d !== "/" && d !== ""; d = posix.dirname(d)) {
+        if (reported.has(d) && own !== d && !own.startsWith(`${d}/`)) named = d;
+      }
+      if (!named) continue;
+      out.push(
+        finding(
+          PAGE_IMPORT_RULE,
+          n.file,
+          line,
+          occurrenceDetail(counts, PAGE_IMPORT_RULE, `imports ${imported} (${reported.get(named)})`),
+          "a core page imports a module core names after an outside vendor's extension; core never names an installed extension",
+        ),
+      );
+    }
+  }
+  return out;
+}
+
 export const KNOWN_RULES = new Set([
+  // cinatra#5361, stage 1.
+  "core-page-imports-vendor-named-module",
   "pack-table-literal",
   "pack-type-id-in-core",
   "pack-package-name-branch",
@@ -2946,9 +3049,11 @@ export function scanRepository({
   // The real run passes none of the three and derives the vendors from the pinned packages of the
   // universe read above and the extension tree.
   if (vendorShortNames || (ports && !declaredTypeIds)) {
-    findings.push(
-      ...vendorShortNameFindings({ names: coreDefinedNames(repoRoot), vendors: vendorShortNames ?? deriveVendorShortNames(repoRoot, pinnedPacks) }),
-    );
+    const names = coreDefinedNames(repoRoot);
+    const vendorFindings = vendorShortNameFindings({ names, vendors: vendorShortNames ?? deriveVendorShortNames(repoRoot, pinnedPacks) });
+    findings.push(...vendorFindings);
+    // cinatra#5361, stage 1: a route entry file that imports a module the line above reports.
+    findings.push(...pageVendorImportFindings({ repoRoot, names, vendorFindings, aliases }));
   }
   findings.push(...packShapedDomainFindings({ repoRoot, entries: baseline.entries }));
 

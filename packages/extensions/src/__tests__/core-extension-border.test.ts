@@ -4143,4 +4143,74 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       expect(derive(REPO_ROOT, vgate.loadPackUniverse?.(REPO_ROOT).pinnedPacks ?? []).size).toBeGreaterThan(0);
     }, 120_000);
   });
+
+  // cinatra#5361, stage 1: a route entry file under src/app that imports a core module whose own
+  // path the rule above reports. The made-up tree maps `@/*` to `./src/*` as the product does.
+  describe("core-page-imports-vendor-named-module", () => {
+    const PAGE_RULE = "core-page-imports-vendor-named-module";
+    const TSCONFIG = { "tsconfig.json": JSON.stringify({ compilerOptions: { paths: { "@/*": ["./src/*"] } } }) };
+    // A made-up vendor-named module and one page that imports it: each fixture below carries it, so
+    // a fixture without the rule reports nothing and fails by assertion.
+    const VENDOR_PAGE = {
+      "src/lib/zorblax-sync.ts": "export const a = 1;\n",
+      "src/app/dash/page.tsx": 'import { a } from "@/lib/zorblax-sync";\nexport default function P() { return a; }\n',
+    };
+    const VENDOR_PAGE_FINDING = "src/app/dash/page.tsx imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)";
+    const pageFindings = (files: Record<string, string>): string[] =>
+      withTree({ ...TSCONFIG, ...VENDOR_PAGE, ...files }, (root) => {
+        const baselinePath = path.join(root, "ledger.json");
+        writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+        const r = vgate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map(), vendorShortNames: derive(root) });
+        return r.violations.filter((f) => f.rule === PAGE_RULE).map((f) => `${f.file} ${f.detail}`).sort();
+      });
+
+    it("finds a route entry file that imports a made-up vendor-named core module, in each import form, and no other file", () => {
+      const got = pageFindings({
+        "src/lib/zorblax/client.ts": "export type T = number;\n",
+        "src/app/dash/layout.tsx": 'export { a } from "../../lib/zorblax-sync";\n',
+        "src/app/dash/loading.tsx": 'export default async function L() { return (await import("@/lib/zorblax-sync")).a; }\n',
+        "src/app/api/dash/route.ts": 'import type { T } from "@/lib/zorblax/client";\nexport const GET = (): T => 1;\n',
+        "src/app/dash/panel.tsx": 'import { a } from "@/lib/zorblax-sync";\nexport const Panel = () => a;\n',
+      });
+      expect(got).toEqual([
+        "src/app/api/dash/route.ts imports src/lib/zorblax/client.ts (folder zorblax carries zorblax)",
+        "src/app/dash/layout.tsx imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)",
+        "src/app/dash/loading.tsx imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)",
+        VENDOR_PAGE_FINDING,
+      ]);
+    });
+
+    it("a page that imports a core module whose name carries no vendor name is no finding", () => {
+      const got = pageFindings({
+        "src/lib/plain-utils.ts": "export const b = 1;\n",
+        "src/lib/lantern-utils.ts": "export const c = 1;\n",
+        "src/app/neutral/page.tsx": 'import { b } from "@/lib/plain-utils";\nimport { c } from "@/lib/lantern-utils";\nexport default function P() { return b + c; }\n',
+        // A page inside a vendor-named route folder that imports its own neighbour: the folder is
+        // the page's own name, which the vendor-name rule reports.
+        "src/app/zorblax/panel.tsx": "export const Panel = () => null;\n",
+        "src/app/zorblax/page.tsx": 'import { Panel } from "./panel";\nexport default Panel;\n',
+      });
+      expect(got).toEqual([VENDOR_PAGE_FINDING]);
+    });
+
+    it("scope: one hop only, so a page that imports a neutral module re-exporting a vendor-named one is not read", () => {
+      const got = pageFindings({
+        "src/lib/neutral-index.ts": 'export * from "./zorblax-sync";\n',
+        "src/app/hop/page.tsx": 'import { a } from "@/lib/neutral-index";\nexport default function P() { return a; }\n',
+      });
+      expect(got).toEqual([VENDOR_PAGE_FINDING]);
+    });
+
+    it("is a rule of its own, and on the real tree every finding is recorded with its removing issue, and nothing else is", () => {
+      expect(gate.KNOWN_RULES.has(PAGE_RULE)).toBe(true);
+      const r = vgate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === PAGE_RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      expect(found).toContain("src/app/setup/secrets/page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)");
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      expect(doc.rules).toContain(PAGE_RULE);
+      const recorded = doc.entries.filter((x: { rule: string }) => x.rule === PAGE_RULE);
+      expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
+      expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
+    }, 120_000);
+  });
 });
