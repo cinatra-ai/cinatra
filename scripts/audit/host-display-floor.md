@@ -255,6 +255,36 @@ a receiver other than the renderer id; a method called with brackets
 (`x["startsWith"](...)`); another comparison method (`indexOf`, `has`, a RegExp
 test); a renderer-id special case in another module.
 
+## Special cases recorded with their removing issue (cinatra#5361, next stage)
+
+The step kind reading above refuses a new special case against the base, and it
+stores no list. Section `specialCases` records the special cases that stand
+today, each with the issue that removes it. It is a shrink-only list like the
+others.
+
+What the check reads: the special-case items of the step kind reading
+(`specialCaseItems`), read at the head only. These are the `suffix-case`,
+`id-case` and `id-count` items of `packages/agents/src/hitl-gate-submit.ts` and
+`packages/agents/src/orchestrator-mid-run-hitl.ts`, and the `host-renderer` and
+`host-renderer-count` items of every code file that names
+`fieldRendererRegistry`. The keys are the same as in the reading above. It
+needs no extension tree. A new item is refused, also without a base. A removed
+item is stale until `--write-baseline` drops it.
+
+Each owner names the issue that removes the special case. A special case that
+the application keeps as a generic road says so instead, in the form
+`application generic …` (the binding loop, the setup form's own id, the lookup
+of a declared binding, the host's own renderers). The list landed with these
+removing issues: cinatra#5291 (the list picker), cinatra#3470 (the list
+curator's review steps), cinatra#5444 (the email output steps that the mid-run
+classification finds by the id suffix `:output` or `-output`) and cinatra#5445
+(the setup form step found by the id suffix `:setup-form`). The test is
+`__tests__/host-display-floor-special-cases.test.mjs` (root suite).
+
+Stated limits: the list holds the items of the step kind reading only, so a
+special case in another module or in another form is not recorded (see the
+limits above). A rename inside an `id-count` comparison keeps its key.
+
 ## A2UI translators for one extension family (cinatra#5361, stage 1)
 
 An agent's binding in its manifest (`cinatra.fieldRenderers[]`) can name an
