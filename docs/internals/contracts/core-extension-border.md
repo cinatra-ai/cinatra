@@ -585,12 +585,15 @@ or not, and that rule alone decides whether a module is named after a vendor.
 
 What the check reads:
 
-- The subject files: the route entry files under `src/app`, as the walk of
-  `vendor-short-name-in-core-name` lists them (so with its exclusions, the design fixture folder
-  among them): `page`, `layout`, `route`, `loading`, `error`, `template`, `default`, `not-found`,
-  `global-error`, `global-not-found`, `forbidden` and `unauthorized`, each with a `.ts`, `.tsx`,
-  `.js`, `.jsx`, `.mjs`, `.cjs`, `.mts` or `.cts` extension. Other files next to them (client
-  components, server actions) are not read in this stage.
+- The subject files: the served route entry files under `src/app`, as the repository's shared route
+  reader `scripts/audit/lib/app-entry-file.mjs` (cinatra#5363) defines them; this rule has no list
+  of its own. A file is one when `appEntryReading` reads it (today: `page`, `route`, `layout`,
+  `template`, `loading`, `error`, `global-error`, `not-found` and `default`, with the framework's
+  served extensions `.ts`, `.tsx`, `.js` and `.jsx`, outside a test double folder). A folder is
+  walked unless `appDirWalk` skips it, given whether this gate's own walk prunes it: so a page under
+  a folder named `dist`, `tests` or `design-fixtures` is read, and `node_modules`, `.next` and the
+  test double folders are not. A `page.mts` or `route.mjs` is a helper, not an entry file. Other
+  files next to the entry files (client components, server actions) are not read in this stage.
 - The import forms, read with the TypeScript parser: `import … from "…"` and a side-effect
   `import "…"`, `export … from "…"`, `import x = require("…")`, and a dynamic `import("…")`, a
   `require("…")` call or an `import("…")` type whose first argument is a string or a template without
@@ -611,13 +614,14 @@ What the check reads:
   4. the path as a folder with `index.<ext>`, each code extension in the order above.
   A path none of these completes is compared as written. None of the specifiers of core's route
   entry files ends in a JS extension today.
-- A workspace package subpath (stage 2), when no path alias matches it: `@scope/name/<subpath>` of a
-  package under `packages/` goes through that package's own `package.json` `exports` map, read
-  with `JSON.parse`, in exactly one form: the key `./<subpath>` exactly, with a plain string target
-  that starts with `./` and holds no `..` segment and no `*`. This is the only form core's route
-  entry files use today (20 specifiers, for example `@cinatra-ai/sdk-ui/nango` ->
-  `./src/nango.ts`); all 20 resolve. The bare package root is resolved through its `tsconfig.json`
-  alias, as above. A `package.json` that does not parse fails the check.
+- Any other specifier (stage 2) goes to the application's module reading, `Modules.resolve` in the
+  same file, reused: a workspace package under `packages/` (`@scope/name` or `@scope/name/<subpath>`)
+  is resolved through its `package.json` `exports` map: the exact key (`.` for the bare package);
+  for a conditional target the `import` condition, else `default`, else `node`, else the first
+  string; a string `exports` for the bare package; else `packages/<dir>/src/<subpath>` (or
+  `src/index`); each then completed as above. Core's route entry files use only the exact key with a
+  string target today (20 specifiers, for example `@cinatra-ai/sdk-ui/nango` -> `./src/nango.ts`);
+  all 20 resolve.
 - A finding: the resolved module file, or a folder on its path, is a name
   `vendor-short-name-in-core-name` reports. A folder that the page itself stands in is the page's
   own name and is left to that rule. Each import gives one finding, keyed
@@ -633,15 +637,12 @@ Stated limits:
   vendor-named one is not read.
 - A specifier built at run time (a dynamic `import()` or `require()` with a variable or a template
   with a substitution) is not read.
-- Of a workspace package's `exports` map only the exact string form above is read. A wildcard key
-  (`./x/*`), a conditional target (`{ "types": …, "default": … }`), an array target, a key ending in
-  `/`, a target with `..` or `*`, a subpath the map does not list, and a package without an
-  `exports` object derive nothing. None of these forms occurs among the specifiers of core's route
-  entry files today (0 of them is left unresolved); the only conditional entry in a workspace
-  package (`@cinatra-ai/sdk-extensions/test-host-context`) is not imported by them.
+- A workspace package specifier is read exactly as the application's module reading reads it: a
+  wildcard `exports` key is not matched (the specifier then falls back to
+  `packages/<dir>/src/<subpath>`), an array target is not read, and a target is joined to the
+  package folder as written.
 - A bare specifier of a package outside `packages/` (an npm dependency) is not read.
-- A route entry file with a nonstandard extension (`.mtsx`, `.ctsx`, `.mjsx`, `.cjsx`) is not a
-  subject file.
+- `require` is read by its name: a `require` that is renamed or aliased is not read.
 - A page that imports a module whose name carries no vendor name is never a finding.
 
 Next stage:
@@ -650,7 +651,8 @@ Next stage:
   helpers next to a page) and import a vendor-named module, for example
   `src/app/configuration/llm/apis-page.tsx`, `src/app/setup/model/actions.ts` and
   `src/app/campaigns/actions.ts`;
-- re-export and import chains past the first hop.
+- re-export and import chains past the first hop;
+- an extensionless type import that resolves only to a declaration file (`.d.ts`, `.d.mts`).
 
 ### Retired word rules (cinatra#5060)
 

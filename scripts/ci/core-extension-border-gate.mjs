@@ -175,6 +175,7 @@ import ts from "typescript";
 import { compareFloorWithBase, readFileAtBase, reportFloorGuard } from "../audit/lib/floor-base-guard.mjs";
 import { readArtifactClaimIds } from "../audit/extension-produces-deps-gate.mjs";
 import { Modules } from "../audit/connector-artifact-road-gate.mjs";
+import { appDirWalk, appEntryReading } from "../audit/lib/app-entry-file.mjs";
 import { CLAIMED_OBJECT_TYPE_ID_RE } from "../extensions/artifact-objecttypes-claims.mjs";
 import { jsonLeafOccurrences, jsonPointer, KIND_SUFFIX_RE, leafParts, packLeafNames, PATH_PART_SEPARATORS } from "./lib/pack-leaf-reading.mjs";
 
@@ -2633,10 +2634,29 @@ export function vendorShortNameFindings({ names, vendors }) {
 // ---------------------------------------------------------------------------------------------
 export const PAGE_IMPORT_RULE = "core-page-imports-vendor-named-module";
 
-/** The route entry files of the Next.js app router: the files that make a route segment a page, a
- *  layout, an API route or one of its special states. */
-export const ROUTE_ENTRY_FILE_RE =
-  /^(?:page|layout|route|loading|error|template|default|not-found|global-error|global-not-found|forbidden|unauthorized)\.[cm]?[jt]sx?$/;
+/** The served route entry files under `src/app`, repo-relative and sorted, as the repository's shared
+ *  route reader defines them (scripts/audit/lib/app-entry-file.mjs, cinatra#5363): a file is one when
+ *  `appEntryReading` reads it, and a folder is walked unless `appDirWalk` skips it, given whether this
+ *  gate's own walk prunes it (SKIP_DIRS, GENERATED_PATHS, FIXTURE_PATHS). So a page under a folder
+ *  named `dist` or `tests` is read, a test double folder is not. A symlink fails closed, as in
+ *  coreDefinedNames. */
+export function routeEntryFiles(repoRoot) {
+  const out = [];
+  const walkDir = (abs, rel) => {
+    for (const e of readdirSync(abs, { withFileTypes: true })) {
+      const r = `${rel}/${e.name}`;
+      if (e.isSymbolicLink()) throw vendorReadFailure(`${r} is a symlink; a symlink is never followed`);
+      if (e.isDirectory()) {
+        const pruned = SKIP_DIRS.has(e.name) || GENERATED_PATHS.has(r) || FIXTURE_PATHS.has(r);
+        if (appDirWalk(r, pruned) !== "skip") walkDir(join(abs, e.name), r);
+      } else if (e.isFile() && appEntryReading(r) === "read") {
+        out.push(r);
+      }
+    }
+  };
+  walkDir(join(repoRoot, "src", "app"), "src/app");
+  return out.sort();
+}
 
 /** The module specifiers a file names, as { specifier, line }: static `import … from` (type-only
  *  and side-effect imports included), `export … from` (type-only included), `import x = require()`,
@@ -2669,53 +2689,27 @@ export function moduleSpecifiersOf({ file, text }) {
   return out;
 }
 
-
-/** The repo-relative file a workspace package specifier names through the package's own `exports`
- *  map (cinatra#5361, stage 2), or null. Read is exactly one form, the one core's route entry files
- *  use: `@scope/name/<subpath>` (or `name/<subpath>`) of a workspace package (`workspaceDirs`), whose
- *  `package.json` `exports` object has the key `./<subpath>` exactly, with a plain string target that
- *  starts with `./` and holds no `..` segment and no `*`. Every other form derives nothing: the bare
- *  package (`.`), a wildcard key, a conditional or array target, a key ending in `/`, a package
- *  without an `exports` object. A `package.json` that does not parse fails closed. */
-export function workspaceExportPath(repoRoot, specifier, workspaceDirs = new Map()) {
-  const segs = specifier.split("/");
-  const nameLength = specifier.startsWith("@") ? 2 : 1;
-  const name = segs.slice(0, nameLength).join("/");
-  const subpath = segs.slice(nameLength).join("/");
-  if (!workspaceDirs.has(name) || subpath === "") return null;
-  const dir = workspaceDirs.get(name);
-  const manifest = JSON.parse(readFileSync(join(repoRoot, dir, "package.json"), "utf8"));
-  const exportsMap = manifest?.exports;
-  if (!exportsMap || typeof exportsMap !== "object" || Array.isArray(exportsMap)) return null;
-  const target = Object.hasOwn(exportsMap, `./${subpath}`) ? exportsMap[`./${subpath}`] : null;
-  if (typeof target !== "string" || !target.startsWith("./") || target.includes("*")) return null;
-  if (target.split("/").includes("..")) return null;
-  return posix.join(dir, target);
-}
-
-/** The findings of `core-page-imports-vendor-named-module`: a route entry file (ROUTE_ENTRY_FILE_RE)
- *  under `src/app`, as `names` lists it (coreDefinedNames, so with that walk's exclusions), names in
- *  an import form of moduleSpecifiersOf a relative or tsconfig-aliased specifier (specifierPath), or
- *  a workspace package subpath its `exports` map names (workspaceExportPath), whose module file, or a
- *  folder on that file's path, is a name `vendorFindings` reports. A folder the page itself stands
- *  in is the page's own name and is left to `vendor-short-name-in-core-name`. One hop: what the
- *  imported module imports in turn is not read. */
-export function pageVendorImportFindings({ repoRoot, names, vendorFindings, aliases = [], workspaceDirs = new Map() }) {
+/** The findings of `core-page-imports-vendor-named-module`: a route entry file (routeEntryFiles)
+ *  names, in an import form of moduleSpecifiersOf, a module whose file, or a folder on that file's
+ *  path, is a name `vendorFindings` reports. The module is resolved by the repository's own
+ *  readings: a relative or tsconfig-aliased specifier through the product's tsconfig paths
+ *  (specifierPath) and the application's path completion (`Modules.tryFile`); any other specifier by
+ *  the application's module reading (`Modules.resolve`, which reads a workspace package's `exports`
+ *  map). A folder the page itself stands in is the page's own name and is left to
+ *  `vendor-short-name-in-core-name`. One hop: what the imported module imports in turn is not read. */
+export function pageVendorImportFindings({ repoRoot, vendorFindings, aliases = [] }) {
   const reported = new Map(vendorFindings.map((f) => [f.file, f.detail]));
-  // The path completion of the application's own module reading (connector-artifact-road-gate.mjs,
-  // `Modules.tryFile`): the path as written, each code extension appended, a JS extension replaced by
-  // its TS counterpart (`.js` -> `.ts`, then `.tsx`), the folder's `index.<ext>`.
   const modules = new Modules(repoRoot);
   const out = [];
-  for (const n of names) {
-    if (n.kind !== "file" || !n.file.startsWith("src/app/") || !ROUTE_ENTRY_FILE_RE.test(posix.basename(n.file))) continue;
-    const own = posix.dirname(n.file);
+  for (const file of routeEntryFiles(repoRoot)) {
+    const own = posix.dirname(file);
     const counts = new Map();
-    for (const { specifier, line } of moduleSpecifiersOf({ file: n.file, text: readFileSync(join(repoRoot, n.file), "utf8") })) {
-      // tsconfig paths first, as the compiler resolves them; a workspace package's exports map after.
-      const path = specifierPath(specifier, n.file, aliases) ?? workspaceExportPath(repoRoot, specifier, workspaceDirs);
-      if (path === null) continue;
-      const imported = modules.tryFile(path) ?? path;
+    for (const { specifier, line } of moduleSpecifiersOf({ file, text: readFileSync(join(repoRoot, file), "utf8") })) {
+      // tsconfig paths first, as the compiler resolves them; a path no file completes is compared as
+      // written. Any other specifier goes to the application's module reading.
+      const path = specifierPath(specifier, file, aliases);
+      const imported = path === null ? modules.resolve(file, specifier) : (modules.tryFile(path) ?? path);
+      if (imported === null) continue;
       let named = reported.has(imported) ? imported : null;
       for (let d = posix.dirname(imported); !named && d !== "." && d !== "/" && d !== ""; d = posix.dirname(d)) {
         if (reported.has(d) && own !== d && !own.startsWith(`${d}/`)) named = d;
@@ -2724,7 +2718,7 @@ export function pageVendorImportFindings({ repoRoot, names, vendorFindings, alia
       out.push(
         finding(
           PAGE_IMPORT_RULE,
-          n.file,
+          file,
           line,
           occurrenceDetail(counts, PAGE_IMPORT_RULE, `imports ${imported} (${reported.get(named)})`),
           "a core page imports a module core names after an outside vendor's extension; core never names an installed extension",
@@ -3075,7 +3069,7 @@ export function scanRepository({
     const vendorFindings = vendorShortNameFindings({ names, vendors: vendorShortNames ?? deriveVendorShortNames(repoRoot, pinnedPacks) });
     findings.push(...vendorFindings);
     // cinatra#5361, stage 1: a route entry file that imports a module the line above reports.
-    findings.push(...pageVendorImportFindings({ repoRoot, names, vendorFindings, aliases, workspaceDirs }));
+    findings.push(...pageVendorImportFindings({ repoRoot, vendorFindings, aliases }));
   }
   findings.push(...packShapedDomainFindings({ repoRoot, entries: baseline.entries }));
 

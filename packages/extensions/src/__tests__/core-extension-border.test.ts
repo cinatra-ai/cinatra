@@ -4207,18 +4207,45 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       ]);
     });
 
-    it("reads a `page.js` that holds JSX without failing, and finds nothing where it imports nothing vendor-named", () => {
+    it("reads a `page.js` that holds JSX: its own import of a vendor-named module is a finding, a second one without a crossing is none", () => {
       const read = () => {
         try {
           return pageFindings({
             "src/lib/plain-utils.ts": "export const b = 1;\n",
-            "src/app/jsx/page.js": 'import { b } from "@/lib/plain-utils";\nexport default function P() { return <div className="x">{b}</div>; }\n',
+            "src/app/jsx/page.js": 'import { a } from "@/lib/zorblax-sync";\nexport default function P() { return <div className="x">{a}</div>; }\n',
+            "src/app/jsx-plain/page.js": 'import { b } from "@/lib/plain-utils";\nexport default function P() { return <div className="x">{b}</div>; }\n',
           });
         } catch (err) {
           return [`threw: ${(err as Error).message}`];
         }
       };
-      expect(read()).toEqual([VENDOR_PAGE_FINDING]);
+      expect(read()).toEqual([VENDOR_PAGE_FINDING, "src/app/jsx/page.js imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)"]);
+    });
+
+    // The route entry files are the shared route reader's (scripts/audit/lib/app-entry-file.mjs):
+    // a page under a folder this gate's walk skips (`dist`, `tests`) is served and read; a test
+    // double folder is not; `page.mts` is no entry file, because the framework serves only ts, tsx,
+    // js and jsx.
+    it("reads a route entry file under a folder named `dist` or `tests`, and not one in a test double folder", () => {
+      const got = pageFindings({
+        "src/app/x/dist/page.tsx": 'import { a } from "@/lib/zorblax-sync";\nexport default function P() { return a; }\n',
+        "src/app/x/tests/route.ts": 'import { a } from "@/lib/zorblax-sync";\nexport const GET = () => a;\n',
+        "src/app/x/__mocks__/page.tsx": 'import { a } from "@/lib/zorblax-sync";\nexport default function P() { return a; }\n',
+      });
+      expect(got).toEqual([
+        VENDOR_PAGE_FINDING,
+        "src/app/x/dist/page.tsx imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)",
+        "src/app/x/tests/route.ts imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)",
+      ]);
+    });
+
+    it("a `page.mts` or `route.mjs` is a helper, not a route entry file, so its import of a vendor-named module is no finding", () => {
+      const got = pageFindings({
+        "src/app/x/dist/page.tsx": 'import { a } from "@/lib/zorblax-sync";\nexport default function P() { return a; }\n',
+        "src/app/helper/page.mts": 'import { a } from "@/lib/zorblax-sync";\nexport const h = a;\n',
+        "src/app/helper/route.mjs": 'import { a } from "@/lib/zorblax-sync";\nexport const h = a;\n',
+      });
+      expect(got).toEqual([VENDOR_PAGE_FINDING, "src/app/x/dist/page.tsx imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)"]);
     });
 
     it("a page that imports a core module whose name carries no vendor name is no finding", () => {
@@ -4275,23 +4302,30 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       expect(got).toEqual([VENDOR_PAGE_FINDING, PKG_FINDING]);
     });
 
-    it("scope: a specifier the exact string form does not resolve derives nothing (no key, bare package, wildcard, conditional, `..`)", () => {
+    // A workspace package specifier is resolved by the application's module reading
+    // (`Modules.resolve` of connector-artifact-road-gate.mjs), not by a reading of this rule's own.
+    it("resolves the bare package and a conditional target (`import`, else `default`) as the application's module reading does", () => {
       const got = pageFindings({
         ...PKG({
           ".": "./src/zorblax-bridge.ts",
-          "./w/*": "./src/*.ts",
-          "./cond": { types: "./src/zorblax-bridge.ts", default: "./src/zorblax-bridge.ts" },
-          "./up": "./../../src/lib/zorblax-sync.ts",
+          "./cond": { types: "./src/plain.d.ts", default: "./src/zorblax/client.ts" },
         }),
-        "src/app/other/page.tsx": [
-          'import "@made/pkg/missing";',
-          'import "@made/pkg";',
-          'import "@made/pkg/w/zorblax-bridge";',
-          'import "@made/pkg/cond";',
-          'import "@made/pkg/up";',
-          "export default function P() { return null; }",
-          "",
-        ].join("\n"),
+        "packages/made/src/zorblax/client.ts": "export const y = 1;\n",
+        "src/app/root/page.tsx": 'import "@made/pkg";\nexport default function P() { return null; }\n',
+        "src/app/cond/page.tsx": 'import "@made/pkg/cond";\nexport default function P() { return null; }\n',
+      });
+      expect(got).toEqual([
+        "src/app/cond/page.tsx imports packages/made/src/zorblax/client.ts (folder zorblax carries zorblax)",
+        VENDOR_PAGE_FINDING,
+        PKG_FINDING,
+        "src/app/root/page.tsx imports packages/made/src/zorblax-bridge.ts (file zorblax-bridge carries zorblax)",
+      ]);
+    });
+
+    it("a wildcard key or a subpath the map does not list derives nothing when the package's `src/<subpath>` holds no file", () => {
+      const got = pageFindings({
+        ...PKG({ "./w/*": "./src/*.ts" }),
+        "src/app/other/page.tsx": 'import "@made/pkg/missing";\nimport "@made/pkg/w/zorblax-bridge";\nexport default function P() { return null; }\n',
       });
       expect(got).toEqual([VENDOR_PAGE_FINDING, PKG_FINDING]);
     });
