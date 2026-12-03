@@ -9,7 +9,7 @@
 // shrink, it may never grow. The same holds for the host's own renderers
 // registered for one agent's step.
 //
-// WHAT THIS GATE HOLDS (six sections of one committed baseline,
+// WHAT THIS GATE HOLDS (seven sections of one committed baseline,
 // scripts/audit/host-display-floor-gate.baseline.json):
 //   handlerKinds       the CLOSED LIST of the host's own handler kinds: the
 //                      string-literal members of `handler` on the dispatch
@@ -28,6 +28,8 @@
 //                      the dispatch) — pinned empty.
 //   hostMounts         an object literal `kind: "form"` with a first-party
 //                      `arm` (the review's host form mount), per module.
+//   translators        the entries of core's A2UI translator table that one
+//                      extension family names (see findTranslators).
 //
 // MECHANICS (the sibling gates' own, vendor-token-core-gate.mjs):
 //   - a new key or a grown count is refused;
@@ -44,14 +46,54 @@
 // no list is stored, see checkStepKindGrowth): the keys of the kind table, the
 // elements of KNOWN_FIELD_RENDERER_KINDS in scripts/extensions/agent-binding-kinds.mjs,
 // and the string literals passed to `.endsWith(` in SUFFIX_CASE_MODULES are read
-// at the head and at the base; an item the base does not hold is refused. Limits
-// ("Next stage"): an `.endsWith(` argument that is not a string literal, and any
-// other form of renderer-id special case (`===`, `includes`, a switch), are not
-// read; nor is a host renderer registered outside the kind table.
+// at the head and at the base; an item the base does not hold is refused.
+// cinatra#5335 adds the renderer-id comparisons in those modules (`===`, `!==`,
+// a switch, `includes`, `startsWith`, `endsWith`, on `xRenderer`, `<x>.xRenderer`
+// or `<x>["x-renderer"]`), with the id in any position: either side of an
+// equality, the switch value or a case label, the receiver or the argument of a
+// call. One rule for every form: each compared operand that is not the id (each
+// element of an array literal) gives an item; a string literal is keyed by the
+// form and that literal, anything else is only counted per module and form, so a
+// count that grows is refused. A literal `endsWith` on the id gives two items: a
+// `suffix-case` item (the literal) and an `id-case` item (form and literal), so a
+// negated call or a repeat of a literal that is already there is refused.
+// Stated limits: a change inside an existing comparison without a literal
+// (another variable, a constant, a template with a substitution), and a swap of
+// one such comparison for another of the same form in the same module, are not
+// seen (a key made of source text would refuse a harmless rename). The second
+// argument of a call is a position and is not read. The id is recognised by its
+// three written forms only; a local alias of it is not followed, and the key of
+// `<x>["x-renderer"]` must be the plain string (`schema[("x-renderer")]` is not
+// recognised).
+// Last reading of cinatra#5335: host renderers registered outside the kind
+// table. In every code file of `src/` and `packages/*/src` that names
+// `fieldRendererRegistry` (generated sources included; tests, specs, fixtures,
+// stories and type declarations left out), each call
+// `fieldRendererRegistry.register({ id, ... })` is an item: a literal id is keyed
+// by that id; any other id is only counted per file. The head files that name the
+// registry are read at the head and at the base with the same code. An
+// extension's binding is a data row of the generated binding map that reaches the
+// registry through the one binding loop of the kind table's module, so a new
+// binding row adds no item. Stated limits: the registry under another name (an
+// alias, a parameter), `register` called with brackets, and a mutation of the
+// array `list()` returns are not read; a change inside an existing counted
+// registration is not seen; a registration moved to another file is refused (the
+// file is part of its item).
+// Not read ("Next stage"): an `.endsWith(` argument that is not a
+// string literal on another receiver; a method called with brackets
+// (`x["startsWith"](...)`); another comparison method (`indexOf`, `has`, a RegExp
+// test); a special case in another module.
 //
-// It names no extension package in code and reads no extension tree: the type
-// checker's compiler host refuses every file under `extensions/` and every
-// third-party file under `node_modules/` (TypeScript's own lib files excepted).
+// A2UI TRANSLATORS (cinatra#5361, stage 1; section `translators`): an entry of
+// the table A2UI_MID_RUN_TRANSLATOR_KINDS in packages/agent-ui-protocol/src/a2ui-adapter.ts
+// is a finding when the pinned extensions whose bindings name it form one
+// family. Only for this reading, the gate reads the manifest (`package.json`) of
+// each package the two locks name under `extensions/`; a missing manifest is a
+// scanner error.
+//
+// It names no extension package in code: the type checker's compiler host
+// refuses every file under `extensions/` and every third-party file under
+// `node_modules/` (TypeScript's own lib files excepted).
 //
 // Exit 0 clean, 1 findings, 2 scanner error (a module the derivation needs is
 // absent, a type it reads cannot be resolved, or a parse fails — never a pass).
@@ -75,6 +117,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = join(__dirname, "..", "..");
 export const BASELINE_REL = "scripts/audit/host-display-floor-gate.baseline.json";
 export const DOC_REL = "scripts/audit/host-display-floor.md";
+/** This script's own path, read at the base to decide whether a section is new. */
+export const SCRIPT_REL = "scripts/audit/host-display-floor-gate.mjs";
 const TAG = "[host-display-floor-gate]";
 
 // The places the derivation reads. Each is a repository path, never a package.
@@ -102,6 +146,7 @@ export const SECTIONS = Object.freeze([
   "ceilings",
   "mimeConstructions",
   "hostMounts",
+  "translators",
 ]);
 export const UNASSIGNED = "UNASSIGNED";
 
@@ -138,7 +183,7 @@ function toRel(root, abs) {
 }
 
 /** Every in-scope code file under `src/` and `packages/*\/src`, sorted, repository-relative. */
-export function listTreeFiles(root = REPO_ROOT) {
+export function listTreeFiles(root = REPO_ROOT, keep = (rel) => !isExemptFile(rel)) {
   const roots = [];
   if (existsSync(join(root, "src"))) roots.push("src");
   const pkgs = join(root, "packages");
@@ -155,7 +200,7 @@ export function listTreeFiles(root = REPO_ROOT) {
       if (entry.name === "node_modules" || entry.name === ".next" || entry.name === "dist") continue;
       const child = `${rel}/${entry.name}`;
       if (entry.isDirectory()) walk(child);
-      else if (entry.isFile() && CODE_FILE_RE.test(entry.name) && !isExemptFile(child)) out.push(child);
+      else if (entry.isFile() && CODE_FILE_RE.test(entry.name) && keep(child)) out.push(child);
     }
   };
   for (const r of roots) walk(r);
@@ -1135,13 +1180,243 @@ export function suffixCases(sf) {
   return out;
 }
 
+// cinatra#5335 (third stage): the renderer-id special cases written in the other
+// forms. An item never holds the source text of an expression: a text key refuses
+// a harmless rename. Each compared operand that is a string literal is keyed by
+// the form and that literal; every other operand is only counted.
+
+/** The name under which both modules of SUFFIX_CASE_MODULES hold a step's renderer id. */
+export const RENDERER_ID_NAME = "xRenderer";
+/** The schema key that carries a renderer id (`schema["x-renderer"]`). */
+export const RENDERER_ID_KEY = "x-renderer";
+
+/** An operand without the wrappers that leave its value alone: parentheses, `as`, `satisfies`, `<T>x` and `x!`. */
+function unwrapOperand(e) {
+  let x = e;
+  while (x && (ts.isNonNullExpression(x) || unwrapExpression(x) !== x)) {
+    x = ts.isNonNullExpression(x) ? x.expression : unwrapExpression(x);
+  }
+  return x;
+}
+
+/** The text of a string literal (or a template without substitutions), unwrapped; null for anything else. */
+function literalOf(node) {
+  return node ? stringLiteralText(unwrapOperand(node)) : null;
+}
+
+/** `xRenderer`, `<x>.xRenderer` or `<x>["x-renderer"]` (wrappers removed): the step's renderer id. */
+function isRendererIdRef(node) {
+  const e = unwrapOperand(node);
+  if (!e) return false;
+  if (ts.isIdentifier(e)) return e.text === RENDERER_ID_NAME;
+  if (ts.isPropertyAccessExpression(e)) return e.name.text === RENDERER_ID_NAME;
+  if (ts.isElementAccessExpression(e)) return stringLiteralText(e.argumentExpression) === RENDERER_ID_KEY;
+  return false;
+}
+
+/** Whether a value reaches its condition negated: an odd number of `!` around it (through wrappers). */
+function isNegated(node) {
+  let negated = false;
+  let x = node;
+  for (let p = x.parent; p; x = p, p = p.parent) {
+    if (ts.isPrefixUnaryExpression(p) && p.operator === ts.SyntaxKind.ExclamationToken) negated = !negated;
+    else if (!(ts.isNonNullExpression(p) || (unwrapExpression(p) !== p && p.expression === x))) break;
+  }
+  return negated;
+}
+
+const EQUALITY_OPERATORS = new Set([
+  ts.SyntaxKind.EqualsEqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsEqualsToken,
+  ts.SyntaxKind.EqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsToken,
+]);
+const NEGATED_OPERATORS = new Set([ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken]);
+
+const ID_METHODS = new Set(["includes", "startsWith", "endsWith"]);
+
+/**
+ * The renderer-id special cases of a module. A comparison is read when the renderer id
+ * (`isRendererIdRef`) is one of its sides. Its form names the position of the id:
+ *   `==` / `!=`      an equality test, the id on either side (`===`, `==` / `!==`, `!=`;
+ *                    a wrapping `!` turns it);
+ *   `switch`         a `case` label of a `switch` on the id;
+ *   `case`           the id as a `case` label; the `switch` value is compared;
+ *   `includes`, `startsWith`, `endsWith`   a call on the id: `id.<method>(x)`;
+ *   `in`             the id as argument of `includes` on an array literal or on any
+ *                    receiver that is not a string literal (`<list>.includes(id)`);
+ *   `includes(id)`, `startsWith(id)`, `endsWith(id)`   the id as argument of a call
+ *                    on a string literal (`":a,:b".includes(id)`), or of `startsWith` /
+ *                    `endsWith` on any other receiver;
+ * a call under an odd number of `!` has the form `!<form>`.
+ * One rule for every form: each compared operand that is not the id (the other side of
+ * an equality, the case label or the switch value, the receiver or the first argument
+ * of a call, each element of an array literal among them) yields `{ form, literal }`.
+ * `literal` is its text when it is a string literal or a template without
+ * substitutions, else null (a counted comparison). A comparison of the id with the id
+ * yields one counted entry. A literal `endsWith` on the id is also read by
+ * `suffixCases`: such a call gives two items.
+ */
+export function rendererIdCases(sf) {
+  const out = [];
+  const compare = (form, operands) => {
+    let any = false;
+    for (const op of operands) {
+      const e = unwrapOperand(op);
+      if (!e || isRendererIdRef(e)) continue;
+      for (const x of ts.isArrayLiteralExpression(e) ? e.elements : [e]) {
+        any = true;
+        out.push({ form, literal: literalOf(x) });
+      }
+    }
+    if (!any) out.push({ form, literal: null });
+  };
+  const visit = (node) => {
+    if (ts.isBinaryExpression(node) && EQUALITY_OPERATORS.has(node.operatorToken.kind)) {
+      if (isRendererIdRef(node.left) || isRendererIdRef(node.right)) {
+        const negated = NEGATED_OPERATORS.has(node.operatorToken.kind) !== isNegated(node);
+        compare(negated ? "!=" : "==", [node.left, node.right]);
+      }
+    } else if (ts.isSwitchStatement(node)) {
+      const onId = isRendererIdRef(node.expression);
+      for (const clause of node.caseBlock.clauses) {
+        if (!ts.isCaseClause(clause)) continue;
+        if (onId) compare("switch", [clause.expression]);
+        else if (isRendererIdRef(clause.expression)) compare("case", [node.expression]);
+      }
+    } else if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      ID_METHODS.has(node.expression.name.text)
+    ) {
+      const method = node.expression.name.text;
+      const receiver = unwrapOperand(node.expression.expression);
+      const arg = node.arguments[0];
+      const not = isNegated(node) ? "!" : "";
+      if (isRendererIdRef(receiver)) {
+        // Only the first argument is compared; a second one is a position.
+        compare(`${not}${method}`, arg ? [arg] : []);
+      } else if (arg && isRendererIdRef(arg)) {
+        const onText = literalOf(receiver) !== null;
+        const form = method === "includes" && !onText ? "in" : `${method}(id)`;
+        compare(`${not}${form}`, [receiver]);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/**
+ * The item keys of `rendererIdCases`, with no source text of any expression:
+ *   `id-case :: <form> <literal as JSON>`, and ` #2`, ` #3` for a repeat in the module;
+ *   `id-count :: <form> #1` ... `#<n>` for the n comparisons of that form without a literal.
+ * Read head against base, a new site is a new item and a count that grows adds `#<n+1>`;
+ * a count that stays or falls adds nothing, so no list is stored.
+ */
+export function rendererIdItems(sf) {
+  const seen = new Map();
+  const items = [];
+  for (const { form, literal } of rendererIdCases(sf)) {
+    const key = literal === null ? `id-count :: ${form}` : `id-case :: ${form} ${JSON.stringify(literal)}`;
+    const n = (seen.get(key) ?? 0) + 1;
+    seen.set(key, n);
+    items.push(literal === null ? `${key} #${n}` : n === 1 ? key : `${key} #${n}`);
+  }
+  return items;
+}
+
+// cinatra#5335 (last reading): host renderers registered outside the kind table.
+// The registry adds an entry only through `register` (its list is private), so a
+// registration is a call `fieldRendererRegistry.register({ id, ... })`. An
+// extension's binding is a data row of the generated binding map; it reaches the
+// registry through the one binding loop of the kind table's module and is no call
+// of its own, so a new binding row adds no item here.
+
+/** The host's field-renderer registry: a call `<it>.register(...)` adds an entry. */
+export const FIELD_RENDERER_REGISTRY = "fieldRendererRegistry";
+
+/** A code file that runs in the product, generated sources included: tests, specs, fixtures, stories and type declarations are left out. */
+export function isRegistrationFile(rel) {
+  return (
+    CODE_FILE_RE.test(rel) &&
+    !/\.(?:test|spec)\.[mc]?[tj]sx?$/.test(rel) &&
+    !/(^|\/)(?:__tests__|__fixtures__)(\/|$)/.test(rel) &&
+    !/\.stories\.[mc]?[tj]sx?$/.test(rel) &&
+    !/\.d\.[mc]?ts$/.test(rel)
+  );
+}
+
+/** `fieldRendererRegistry` or `<x>.fieldRendererRegistry`, wrappers removed. */
+function isRegistryRef(node) {
+  const e = unwrapOperand(node);
+  if (!e) return false;
+  if (ts.isIdentifier(e)) return e.text === FIELD_RENDERER_REGISTRY;
+  return ts.isPropertyAccessExpression(e) && e.name.text === FIELD_RENDERER_REGISTRY;
+}
+
+/**
+ * The id of each registration of a module, in source order: the text of the `id`
+ * when the first argument is an object literal whose last `id` is a string literal
+ * (or a template without substitutions) with no spread after it; null otherwise
+ * (a constant, `b.id`, a shorthand `{ id }`, a spread, an argument that is not an
+ * object literal). A null id is only counted.
+ */
+export function hostRendererRegistrations(sf) {
+  const out = [];
+  const visit = (node) => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "register" &&
+      isRegistryRef(node.expression.expression)
+    ) {
+      const arg = node.arguments[0] ? unwrapOperand(node.arguments[0]) : null;
+      let id = null;
+      if (arg && ts.isObjectLiteralExpression(arg)) {
+        for (const p of arg.properties) {
+          if (ts.isPropertyAssignment(p) && propertyNameText(p.name) === "id") id = literalOf(p.initializer);
+          else if (ts.isSpreadAssignment(p) || (ts.isShorthandPropertyAssignment(p) && p.name.text === "id")) id = null;
+        }
+      }
+      out.push(id);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/**
+ * The item keys of a module's registrations, with no source text of any expression:
+ *   `host-renderer :: <file> :: "<id>"`, and ` #2`, ` #3` for a repeat in the file;
+ *   `host-renderer-count :: <file> #1` ... `#<n>` for the n registrations without a literal id.
+ */
+export function hostRendererItems(rel, sf) {
+  const seen = new Map();
+  return hostRendererRegistrations(sf).map((id) => {
+    const key = id === null ? `host-renderer-count :: ${rel}` : `host-renderer :: ${rel} :: ${JSON.stringify(id)}`;
+    const n = (seen.get(key) ?? 0) + 1;
+    seen.set(key, n);
+    return id === null ? `${key} #${n}` : n === 1 ? key : `${key} #${n}`;
+  });
+}
+
+/** The files at the head (the working tree) whose text names the registry. */
+export function registryFilesAtHead(root) {
+  return listTreeFiles(root, isRegistrationFile).filter((rel) =>
+    readFileSync(join(root, rel), "utf8").includes(FIELD_RENDERER_REGISTRY),
+  );
+}
+
 /**
  * The item keys of the three readings, given `textOf(rel)` (the module's text, or
  * null when it is absent). The kind table and the validator must be present at
  * the head; an absent module at the base yields no item, so every head item of it
  * is new (fail closed).
  */
-export function stepKindItems(textOf, { requirePresent = false } = {}) {
+export function stepKindItems(textOf, { requirePresent = false, registryFiles = [] } = {}) {
   const items = new Set();
   const read = (rel, reader, label) => {
     const text = textOf(rel);
@@ -1156,16 +1431,29 @@ export function stepKindItems(textOf, { requirePresent = false } = {}) {
   for (const rel of SUFFIX_CASE_MODULES) {
     const text = textOf(rel);
     if (text === null) continue; // the special cases are gone at this side
-    for (const x of suffixCases(parseModuleText(rel, text))) items.add(`suffix-case :: ${rel} :: ${x}`);
+    const sf = parseModuleText(rel, text);
+    for (const x of suffixCases(sf)) items.add(`suffix-case :: ${rel} :: ${x}`);
+    for (const x of rendererIdItems(sf)) items.add(x.replace(" :: ", ` :: ${rel} :: `));
+  }
+  for (const rel of registryFiles) {
+    const text = textOf(rel);
+    if (text === null) continue; // the file is absent at this side: every head item of it is new
+    for (const x of hostRendererItems(rel, parseModuleText(rel, text))) items.add(x);
   }
   return items;
 }
 
-/** The step kind items at the head that the base commit does not hold, sorted. */
+/**
+ * The step kind items at the head that the base commit does not hold, sorted. The
+ * registration reading takes the head files that name the registry and reads the
+ * same files at the base with the same code; a file only the base holds can add
+ * no head item, so it is not read.
+ */
 export function checkStepKindGrowth(root, baseRef) {
+  const registryFiles = registryFilesAtHead(root);
   const head = stepKindItems(
     (rel) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), "utf8") : null),
-    { requirePresent: true },
+    { requirePresent: true, registryFiles },
   );
   const base = stepKindItems((rel) => {
     try {
@@ -1177,8 +1465,349 @@ export function checkStepKindGrowth(root, baseRef) {
     } catch {
       return null;
     }
-  });
+  }, { registryFiles });
   return [...head].filter((k) => !base.has(k)).sort();
+}
+
+// ---------------------------------------------------------------------------
+// A2UI translators that serve one extension family (cinatra#5361, stage 1).
+//
+// An agent's binding (`cinatra.fieldRenderers[]` of its manifest) may name an
+// `a2uiTranslator`. Core looks that name up in its translator table and runs
+// core's own function, which builds the step's whole A2UI component tree. The
+// check reads the entries of that one table, found by its exported name in its
+// module with the TypeScript parser. An entry is a finding (section
+// `translators`) when the pinned extensions whose bindings name it form one
+// family: one of them reaches every other through the packages its manifest
+// names. Every anchor fails closed with a message that says what it could not read.
+// ---------------------------------------------------------------------------
+
+/** The module that declares core's A2UI translator table, and the table's exported name. */
+export const TRANSLATOR_TABLE_MODULE = "packages/agent-ui-protocol/src/a2ui-adapter.ts";
+export const TRANSLATOR_TABLE_NAME = "A2UI_MID_RUN_TRANSLATOR_KINDS";
+/** The locks that name the pinned extensions; each manifest is read under `extensions/`. */
+export const EXTENSION_LOCKS = Object.freeze([
+  "cinatra-required-extensions.lock.json",
+  "cinatra-dev-extensions.lock.json",
+]);
+
+/** Strip parentheses, `as` (also `as const`), `satisfies`, `<T>x` assertions and exactly `Object.freeze(x)`, at every level. */
+export function stripTableValue(expr) {
+  let x = expr;
+  for (;;) {
+    if (!x) return null;
+    if (ts.isParenthesizedExpression(x) || ts.isAsExpression(x) || ts.isTypeAssertionExpression(x) || ts.isSatisfiesExpression?.(x)) {
+      x = x.expression;
+    } else if (
+      ts.isCallExpression(x) &&
+      ts.isPropertyAccessExpression(x.expression) &&
+      ts.isIdentifier(x.expression.expression) &&
+      x.expression.expression.text === "Object" &&
+      x.expression.name.text === "freeze" &&
+      x.arguments.length === 1
+    ) {
+      x = x.arguments[0];
+    } else {
+      return x;
+    }
+  }
+}
+
+/**
+ * The runtime key (the property name string) of a number or bigint literal, with
+ * an optional sign, or null. The parser already gives a number literal's text in
+ * decimal (hex, octal, binary, exponent and separators resolved), so String(Number())
+ * is the runtime's own ToString. A bigint keeps its spelling, so BigInt() reads it.
+ * `+` on a bigint throws at run time: not fixed.
+ */
+function numericKey(e, sign) {
+  if (ts.isNumericLiteral(e)) {
+    const n = Number(e.text);
+    return String(sign === "-" ? -n : n);
+  }
+  if (ts.isBigIntLiteral(e)) {
+    if (sign === "+") return null;
+    const n = BigInt(e.text.slice(0, -1).replace(/_/g, ""));
+    return String(sign === "-" ? -n : n);
+  }
+  return null;
+}
+
+function stripParens(e) {
+  let x = e;
+  while (ts.isParenthesizedExpression(x)) x = x.expression;
+  return x;
+}
+
+/**
+ * The name the runtime uses for a property name that is fixed in the source, or
+ * null (not fixed). Fixed: an identifier; a string literal; a number or bigint
+ * literal (`0x10` -> "16", `1e3` -> "1000", `1_000` -> "1000", `1n` -> "1"); in
+ * brackets, a string, a template without substitutions, a number or bigint
+ * literal, or one of those numbers with a single `-` or `+` (`[-1]` -> "-1",
+ * `[+1]` -> "1", `[-0]` -> "0"; `[+1n]` throws at run time, so it is not fixed).
+ * Every other computed expression is not fixed.
+ */
+function fixedKeyName(name) {
+  if (ts.isComputedPropertyName(name)) {
+    const e = stripParens(name.expression);
+    if (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) return e.text;
+    if (ts.isNumericLiteral(e) || ts.isBigIntLiteral(e)) return numericKey(e, "");
+    if (
+      ts.isPrefixUnaryExpression(e) &&
+      (e.operator === ts.SyntaxKind.MinusToken || e.operator === ts.SyntaxKind.PlusToken)
+    ) {
+      return numericKey(stripParens(e.operand), e.operator === ts.SyntaxKind.MinusToken ? "-" : "+");
+    }
+    return null;
+  }
+  if (ts.isIdentifier(name) || ts.isStringLiteral(name)) return name.text;
+  if (ts.isNumericLiteral(name) || ts.isBigIntLiteral(name)) return numericKey(name, "");
+  return null;
+}
+
+/**
+ * The entry names of the table, read from the module's text (`text` is null when
+ * the module is absent). FAIL CLOSED with a ScannerError when: the module is
+ * absent or does not parse; it holds no top-level `const` exported under the
+ * table's name (`export const` or a local `export { <local> as <name> }`), or more than one; the value (through parentheses, `as`, `satisfies`,
+ * `<T>x` and `Object.freeze(...)` only) is not an object literal; or a member has
+ * no fixed name (fixedKeyName: a spread, a computed key other than a literal, or
+ * a `__proto__:` that sets the prototype). A member with a fixed name is one entry: a property, a shorthand
+ * property, a method or a getter (a setter alone gives no entry to look up).
+ * The entry's name is the key the runtime looks up; a name written twice is one entry.
+ */
+export function readTranslatorTable(text, rel = TRANSLATOR_TABLE_MODULE, tableName = TRANSLATOR_TABLE_NAME) {
+  const where = `the translator table ${tableName} in ${rel}`;
+  if (text === null) throw new ScannerError(`${rel} is absent: the check cannot read ${where}`);
+  const sf = parseModuleText(rel, text); // a file that does not parse is a ScannerError
+  // The exported name, through `export const <name>` or a local `export { <local> as <name> }`.
+  const locals = new Set();
+  for (const st of sf.statements) {
+    if (!ts.isExportDeclaration(st) || st.moduleSpecifier || !st.exportClause || !ts.isNamedExports(st.exportClause)) continue;
+    for (const el of st.exportClause.elements) if (el.name.text === tableName) locals.add((el.propertyName ?? el.name).text);
+  }
+  const decls = [];
+  for (const st of sf.statements) {
+    if (!ts.isVariableStatement(st) || (st.declarationList.flags & ts.NodeFlags.Const) === 0) continue;
+    const exported = (ts.getModifiers?.(st) ?? st.modifiers ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+    for (const d of st.declarationList.declarations) {
+      if (!ts.isIdentifier(d.name)) continue;
+      if ((exported && d.name.text === tableName) || locals.has(d.name.text)) decls.push(d);
+    }
+  }
+  if (decls.length !== 1) {
+    throw new ScannerError(`${rel} holds ${decls.length} top-level exported const named ${tableName}; the check reads exactly one`);
+  }
+  const value = stripTableValue(decls[0].initializer);
+  if (!value || !ts.isObjectLiteralExpression(value)) {
+    throw new ScannerError(`the value of ${where} is not an object literal; the check cannot read its entries`);
+  }
+  const names = [];
+  for (const m of value.properties) {
+    if (ts.isSetAccessorDeclaration(m)) continue; // a setter alone gives no entry to look up
+    // `__proto__: x` (not in brackets, not shorthand) sets the object's prototype and adds no
+    // entry the lookup can read by its own name: not fixed.
+    const setsPrototype =
+      ts.isPropertyAssignment(m) && !ts.isComputedPropertyName(m.name) && fixedKeyName(m.name) === "__proto__";
+    const name = ts.isShorthandPropertyAssignment(m)
+      ? m.name.text
+      : (ts.isPropertyAssignment(m) && !setsPrototype) || ts.isMethodDeclaration(m) || ts.isGetAccessorDeclaration(m)
+        ? fixedKeyName(m.name)
+        : null; // a spread, or a prototype set by `__proto__:`
+    if (name === null) {
+      const { line } = sf.getLineAndCharacterOfPosition(m.getStart(sf));
+      throw new ScannerError(
+        `${rel}:${line + 1}: a member of ${where} has no fixed name (a spread, a computed key that is not a literal, ` +
+          "or a `__proto__:` that sets the prototype); the check cannot read it",
+      );
+    }
+    names.push(name);
+  }
+  return [...new Set(names)];
+}
+
+/**
+ * The manifests of the pinned extensions that are on disk, and the pinned
+ * packages that are not: { names, manifests: Map<package name, parsed package.json>,
+ * absent: [package name] }. A package is absent when its folder under
+ * `extensions/` holds no `package.json`; a manifest that is there but does not
+ * parse is a ScannerError.
+ */
+export function readPinnedManifests(root) {
+  const names = new Set();
+  for (const lock of EXTENSION_LOCKS) {
+    const p = join(root, lock);
+    if (!existsSync(p)) continue;
+    for (const row of JSON.parse(readFileSync(p, "utf8")).packages ?? []) {
+      if (row?.packageName) names.add(String(row.packageName));
+    }
+  }
+  const manifests = new Map();
+  const absent = [];
+  for (const name of [...names].sort()) {
+    const file = join(root, "extensions", name.replace(/^@/, ""), "package.json");
+    if (!existsSync(file)) {
+      absent.push(name);
+      continue;
+    }
+    try {
+      manifests.set(name, JSON.parse(readFileSync(file, "utf8")));
+    } catch (e) {
+      throw new ScannerError(`the manifest of ${name} under extensions/ does not parse (${e.message})`);
+    }
+  }
+  return { names, manifests, absent };
+}
+
+/** The manifests of every pinned extension (Map<package name, parsed package.json>). FAIL CLOSED on any absent one. */
+export function loadPinnedManifests(root) {
+  const { names, manifests, absent } = readPinnedManifests(root);
+  if (names.size === 0 || absent.length > 0) {
+    throw new ScannerError(
+      `cannot read the translators the pinned extensions name (${names.size} locked package(s), ${absent.length} ` +
+        `without a readable manifest under extensions/${absent.length ? `: ${absent.slice(0, 5).join(", ")}` : ""}); ` +
+        "clone the extension tree first (scripts/ci/sync-dev-extensions.mjs --pinned; CI: the clone-extensions action)",
+    );
+  }
+  return manifests;
+}
+
+/**
+ * The users of each translator name and whether they form one family.
+ * Users of a name: each package whose `cinatra.fieldRenderers[]` holds a binding
+ * with that `a2uiTranslator`, plus the packages the binding's `id`
+ * (`<package>:<local>`) and `declaredBy` name. References of a package: each
+ * pinned package that a string of its `cinatra` block (a key or a value, at any
+ * depth) or a key of its dependency maps names, whole or as the head of
+ * `<name>:<x>` or `<name>/<x>`. The family is the users plus every package that
+ * reaches one of them; it is ONE family when one member reaches all the others.
+ * Returns Map<name, { users: string[], single: boolean }> for named translators.
+ */
+export function translatorFamilies(manifests) {
+  const names = new Set(manifests.keys());
+  const ownerOf = (s) => {
+    const t = String(s);
+    if (names.has(t)) return t;
+    const m = /^(@[^/]+\/[^/:]+)[:/]/.exec(t);
+    return m && names.has(m[1]) ? m[1] : null;
+  };
+  const stringsOf = (v, acc) => {
+    if (typeof v === "string") acc.push(v);
+    else if (Array.isArray(v)) for (const x of v) stringsOf(x, acc);
+    else if (v && typeof v === "object") {
+      for (const [k, x] of Object.entries(v)) {
+        acc.push(k);
+        stringsOf(x, acc);
+      }
+    }
+    return acc;
+  };
+  const references = new Map();
+  const dependents = new Map();
+  for (const [name, m] of manifests) {
+    const depKeys = ["dependencies", "peerDependencies", "optionalDependencies"].flatMap((k) =>
+      m?.[k] && typeof m[k] === "object" ? Object.keys(m[k]) : [],
+    );
+    const refs = new Set();
+    for (const s of [...stringsOf(m?.cinatra ?? {}, []), ...depKeys]) {
+      const o = ownerOf(s);
+      if (o && o !== name) refs.add(o);
+    }
+    references.set(name, refs);
+    for (const r of refs) dependents.set(r, new Set([...(dependents.get(r) ?? []), name]));
+  }
+  const users = new Map();
+  for (const [name, m] of manifests) {
+    const bindings = m?.cinatra?.fieldRenderers;
+    if (!Array.isArray(bindings)) continue;
+    for (const b of bindings) {
+      if (typeof b?.a2uiTranslator !== "string") continue;
+      const u = users.get(b.a2uiTranslator) ?? new Set();
+      u.add(name);
+      for (const x of [b.id, b.declaredBy]) {
+        const o = typeof x === "string" ? ownerOf(x) : null;
+        if (o) u.add(o);
+      }
+      users.set(b.a2uiTranslator, u);
+    }
+  }
+  const reach = (from) => {
+    const seen = new Set([from]);
+    const todo = [from];
+    while (todo.length) {
+      for (const x of references.get(todo.pop()) ?? []) {
+        if (seen.has(x)) continue;
+        seen.add(x);
+        todo.push(x);
+      }
+    }
+    return seen;
+  };
+  const out = new Map();
+  for (const [name, u] of users) {
+    const family = new Set();
+    const todo = [...u];
+    while (todo.length) {
+      const x = todo.pop();
+      if (family.has(x)) continue;
+      family.add(x);
+      for (const d of dependents.get(x) ?? []) todo.push(d);
+    }
+    const members = [...family];
+    const single = members.some((r) => {
+      const seen = reach(r);
+      return members.every((x) => seen.has(x));
+    });
+    out.set(name, { users: [...u].sort(), single });
+  }
+  return out;
+}
+
+/**
+ * The translator reading: { translators, counts }. `translators` is the section
+ * of one-family entries (key `<module> :: <table> :: <entry>`, value { users });
+ * `counts` holds the number of entries per outcome (`single`, `shared`,
+ * `unnamed`). `manifests` overrides the pinned manifests (tests). Throws
+ * ScannerError (fail closed).
+ */
+export function findTranslators(root, { manifests } = {}) {
+  const p = join(root, TRANSLATOR_TABLE_MODULE);
+  const names = readTranslatorTable(existsSync(p) ? readFileSync(p, "utf8") : null);
+  const translators = {};
+  const counts = { single: 0, shared: 0, unnamed: 0 };
+  // Every locked manifest is read whatever the table holds (an empty table too): a missing one fails.
+  const families = translatorFamilies(manifests ?? loadPinnedManifests(root));
+  for (const name of names) {
+    const f = families.get(name);
+    if (!f) counts.unnamed += 1;
+    else if (!f.single) counts.shared += 1;
+    else {
+      counts.single += 1;
+      translators[`${TRANSLATOR_TABLE_MODULE} :: ${TRANSLATOR_TABLE_NAME} :: ${name}`] = { users: f.users };
+    }
+  }
+  return { translators, counts };
+}
+
+/**
+ * The translator reading for the tests of record, which also run in a job with
+ * only the required extensions on disk. It never judges a family from a partial
+ * tree. Returns { complete, absent, tableNames, translators, counts }:
+ * - complete (every locked manifest present): `translators` and `counts` are the
+ *   gate's own reading (findTranslators);
+ * - partial: `translators` and `counts` are null, because a manifest that is
+ *   absent can make an entry shared or one family. Only `tableNames` (the entries
+ *   of the table, which need no manifest) is read.
+ * The gate itself never uses this: it reads every locked manifest or fails.
+ */
+export function translatorReadingForPresentTree(root) {
+  const { absent } = readPinnedManifests(root);
+  const p = join(root, TRANSLATOR_TABLE_MODULE);
+  const tableNames = readTranslatorTable(existsSync(p) ? readFileSync(p, "utf8") : null);
+  if (absent.length > 0) return { complete: false, absent, tableNames, translators: null, counts: null };
+  const { translators, counts } = findTranslators(root);
+  return { complete: true, absent, tableNames, translators, counts };
 }
 
 // ---------------------------------------------------------------------------
@@ -1265,7 +1894,9 @@ export function listDispatchConsumers(root = REPO_ROOT, { options } = {}) {
 /**
  * Scan the tree and return the LIVE floor, in the baseline's shape without owners:
  * { handlerKinds, displays, stepRenderers, ceilings, mimeConstructions, hostMounts },
- * plus `model` (the dispatch model) and `consumers`. Throws ScannerError.
+ * plus `model` (the dispatch model) and `consumers`. Throws ScannerError. The
+ * section `translators` is read by findTranslators, which needs the manifests of
+ * every pinned extension; the gate's command line adds it (readLiveFloor).
  */
 export function scanHostDisplayFloor(root = REPO_ROOT, { files } = {}) {
   const options = readCompilerOptions(root);
@@ -1459,7 +2090,22 @@ export function checkBaseGuard(root, baseRef, committed) {
     baseText = null; // the reference resolves but holds no baseline: the introducing change
   }
   if (!baseText) return { ok: true, introducing: true };
-  const grew = checkFloor(JSON.parse(baseText), committed).grown;
+  const baseFloor = JSON.parse(baseText);
+  // A section absent from the base's baseline is seeded (taken as committed) only when the
+  // base's own copy of this script does not know the section: the introducing change. When the
+  // base's script knows it, an absent section is an empty one, and any entry is growth.
+  let baseScript = null;
+  try {
+    baseScript = execFileSync("git", ["show", `${baseRef}:${SCRIPT_REL}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  } catch {
+    baseScript = null;
+  }
+  for (const s of SECTIONS) {
+    if (s in baseFloor) continue;
+    const known = baseScript !== null && baseScript.includes(`"${s}"`);
+    baseFloor[s] = known ? {} : committed?.[s] ?? {};
+  }
+  const grew = checkFloor(baseFloor, committed).grown;
   if (grew.length > 0) {
     return {
       ok: false,
@@ -1474,9 +2120,20 @@ function okLine(live) {
   const kinds = n("handlerKinds") === 0 ? "no host handler kind" : `${n("handlerKinds")} host handler kind(s)`;
   return (
     `${TAG} OK — ${kinds}, ${n("displays")} host display(s), ${n("stepRenderers")} step renderer(s), ` +
-    `${n("ceilings")} ceiling(s), ${n("hostMounts")} host mount site(s), ${n("mimeConstructions")} mime construction(s); ` +
+    `${n("ceilings")} ceiling(s), ${n("hostMounts")} host mount site(s), ${n("mimeConstructions")} mime construction(s), ` +
+    `${n("translators")} translator(s) for one family (${live.translatorOutcomes.shared} shared, ` +
+    `${live.translatorOutcomes.unnamed} named by no pinned extension); ` +
     `0 new, 0 stale (shrink-only floor — cinatra#3821; see ${DOC_REL}).`
   );
+}
+
+/** The whole live floor the gate checks: the scan plus the section `translators` (cinatra#5361). */
+export function readLiveFloor(root = REPO_ROOT) {
+  const live = scanHostDisplayFloor(root);
+  const { translators, counts } = findTranslators(root);
+  live.translators = sortKeys(translators);
+  live.translatorOutcomes = counts;
+  return live;
 }
 
 function main() {
@@ -1484,7 +2141,7 @@ function main() {
   let live;
   const started = Date.now();
   try {
-    live = scanHostDisplayFloor();
+    live = readLiveFloor();
   } catch (e) {
     console.error(`${TAG} SCANNER ERROR — ${e instanceof ScannerError ? e.message : e?.stack ?? e}`);
     process.exit(2);
@@ -1545,7 +2202,8 @@ function main() {
     console.error(`${TAG} FAIL — ${kindGrowth.length} step kind item(s) at the head that ${baseRef} does not hold:`);
     kindGrowth.forEach((g) => console.error("  + " + g));
     console.error(
-      "\nCore gains no new step kind, no new admitted kind and no new renderer-id special case (cinatra#5298):\n" +
+      "\nCore gains no new step kind, no new admitted kind, no new renderer-id special case and no new host renderer\n" +
+        "registration (cinatra#5298, cinatra#5335):\n" +
         "the agent's step is drawn by core from the data the step emits (A2UI, the schema form).\n" +
         `See ${DOC_REL}.`,
     );
@@ -1559,6 +2217,12 @@ function main() {
         "application's own, grow one, or put the host's display above an extension's: draw the content in the\n" +
         `extension that owns the type (or the agent's step in its extension). See ${DOC_REL}.`,
     );
+    if (grown.some((g) => g.startsWith("translators :: "))) {
+      console.error(
+        "A translator in core's A2UI table that only one extension family names is a screen written for that\n" +
+          "family: the step emits its data and core draws it on the generic A2UI road (cinatra#5361).",
+      );
+    }
   }
   if (stale.length > 0) {
     failed = true;

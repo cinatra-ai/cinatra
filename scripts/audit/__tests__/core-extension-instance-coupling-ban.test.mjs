@@ -17,17 +17,33 @@ import {
 } from "../core-extension-instance-coupling-ban.mjs";
 import { DATA_CONTRACT_ID_ALLOWLIST } from "../lib/extension-reference-classification.mjs";
 import { GENERATED_MANIFEST_FILES } from "../../extensions/generated-manifest-files.mjs";
+import { REQUIRED_ONLY_VAR, requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..", "..");
 const GATE = join(REPO_ROOT, "scripts/audit/core-extension-instance-coupling-ban.mjs");
+
+// The cases that read the real tree through the gate need every pinned
+// extension on disk (the gate fails closed otherwise). They skip only in the
+// required-only suite (its runner sets the signal); every other run keeps them
+// and fails when an extension is missing (cinatra#5323).
+// The call is guarded so the file still loads on a script without the helper
+// (before cinatra#5323); the case below then fails by assertion.
+const REQUIRED_ONLY = typeof requiredOnlyTree === "function" && requiredOnlyTree();
+it("reads the required-only signal from the suite runner's own helper (cinatra#5323)", () => {
+  expect(typeof requiredOnlyTree).toBe("function");
+  expect(REQUIRED_ONLY).toBe(requiredOnlyTree());
+});
+it.runIf(REQUIRED_ONLY)(`4 real-tree cases are skipped: ${REQUIRED_ONLY_VAR}=1, only the required extensions are present (cinatra#5323); the full-tree job runs them`, () => {
+  expect(requiredOnlyTree()).toBe(true);
+});
 
 function runGate(extraEnv = {}) {
   return spawnSync("node", [GATE], { cwd: REPO_ROOT, env: { ...process.env, ...extraEnv }, encoding: "utf8" });
 }
 
 describe("core-extension-instance-coupling-ban gate", () => {
-  it("derives extension names from package.json (same source as the import-ban gate)", () => {
+  it.skipIf(REQUIRED_ONLY)("derives extension names from package.json (same source as the import-ban gate)", () => {
     const names = discoverExtensionNames();
     expect(names.size).toBeGreaterThan(50);
     expect(names.has("@cinatra-ai/blog-writing-skill")).toBe(true);
@@ -115,6 +131,46 @@ describe("core-extension-instance-coupling-ban gate", () => {
       // (owner ruling on #36) — none of its files may appear in the scan.
       expect(GENERATED_MANIFEST_FILES, f).not.toContain(f);
       expect(/\.(test|spec)\.|\/__tests__\/|\/__mocks__\//.test(f)).toBe(false);
+    }
+  });
+
+  it("counts a route or page file under src/app in a folder named test; a real test there stays exempt (cinatra#5363)", () => {
+    const root = mkdtempSync(join(tmpdir(), "instance-gate-app-test-folder-"));
+    try {
+      const dir = join(root, "src/app/settings/probe/test");
+      for (const sub of ["__tests__", "../__stubs__", "../__fixtures__"]) mkdirSync(join(dir, sub), { recursive: true });
+      const src = 'import { x } from "@scope/sample-connector";\nexport const y = x;\n';
+      const names = ["route.ts", "page.tsx", "x.test.ts", "__tests__/route.ts", "page.mts", "../__stubs__/route.ts", "../__fixtures__/route.ts"];
+      for (const name of names) writeFileSync(join(dir, name), src);
+      const extensions = { names: new Set(["@scope/sample-connector"]), dirPaths: new Set() };
+      const occ = scanInstanceCoupling(root, extensions, { allowlist: new Map() });
+      expect(occ["src/app/settings/probe/test/route.ts :: package :: @scope/sample-connector"]).toBe(1);
+      expect(occ["src/app/settings/probe/test/page.tsx :: package :: @scope/sample-connector"]).toBe(1);
+      expect(Object.keys(occ).sort()).toEqual([
+        "src/app/settings/probe/test/page.tsx :: package :: @scope/sample-connector",
+        "src/app/settings/probe/test/route.ts :: package :: @scope/sample-connector",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ["dist", true],
+    ["vendor", true],
+    ["node_modules", false],
+    [".next", false],
+  ])("walks the folder src/app/%s for its entry files only (route counted: %s)", (name, read) => {
+    const root = mkdtempSync(join(tmpdir(), "instance-gate-app-walk-"));
+    try {
+      mkdirSync(join(root, "src/app", name), { recursive: true });
+      const src = 'import { x } from "@scope/sample-connector";\nexport const y = x;\n';
+      for (const file of ["route.ts", "helper.ts"]) writeFileSync(join(root, "src/app", name, file), src);
+      const extensions = { names: new Set(["@scope/sample-connector"]), dirPaths: new Set() };
+      const occ = scanInstanceCoupling(root, extensions, { allowlist: new Map() });
+      expect(Object.keys(occ)).toEqual(read ? [`src/app/${name}/route.ts :: package :: @scope/sample-connector`] : []);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
@@ -375,7 +431,7 @@ describe("core-extension-instance-coupling-ban gate", () => {
     expect(baselineGrowth({ "a :: package :: @x/y": 2 }, { "a :: package :: @x/y": 1 })).toEqual([]);
   });
 
-  it("the committed repo state PASSES the gate (baseline PINNED EMPTY)", () => {
+  it.skipIf(REQUIRED_ONLY)("the committed repo state PASSES the gate (baseline PINNED EMPTY)", () => {
     const res = runGate();
     expect(res.status, res.stderr || res.stdout).toBe(0);
     expect(res.stdout).toMatch(/zero hardcoded extension-instance references/);
@@ -395,13 +451,13 @@ describe("core-extension-instance-coupling-ban gate", () => {
     expect(doc.classificationSummary.mechanical.occurrences).toBe(0);
   });
 
-  it("fails CLOSED on a set-but-unresolvable base ref", () => {
+  it.skipIf(REQUIRED_ONLY)("fails CLOSED on a set-but-unresolvable base ref", () => {
     const res = runGate({ CORE_EXT_INSTANCE_BAN_BASE: "refs/does/not/exist-deadbeef" });
     expect(res.status).toBe(1);
     expect(res.stderr).toMatch(/did not resolve|Failing closed/);
   });
 
-  it("rejects a flag-like base ref", () => {
+  it.skipIf(REQUIRED_ONLY)("rejects a flag-like base ref", () => {
     const res = runGate({ CORE_EXT_INSTANCE_BAN_BASE: "--upload-pack=evil" });
     expect(res.status).toBe(1);
     expect(res.stderr).toMatch(/flag-like/);

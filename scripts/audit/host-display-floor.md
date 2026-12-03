@@ -181,16 +181,161 @@ refuses every item at the head that the base does not hold:
 - `suffix-case :: <file> :: <literal>` — each string literal passed as the first
   argument to a call `<x>.endsWith(...)` in `packages/agents/src/hitl-gate-submit.ts`
   and `packages/agents/src/orchestrator-mid-run-hitl.ts` (the renderer-id
-  special cases of the gate submit and the mid-run classification).
+  special cases of the gate submit and the mid-run classification);
+- `id-case :: <file> :: <form> "<literal>"` — in the same two modules, each
+  comparison of the renderer id (`xRenderer`, `<x>.xRenderer` or
+  `<x>["x-renderer"]`, with `!`, `as` and parentheses removed) with a string
+  literal or a template without substitutions. One rule holds for every form:
+  each compared operand that is not the id gives an item (each element of an
+  array literal on its own); a literal is keyed by the form and the literal. The
+  form names where the id stands:
+
+  | form | the id stands | the compared operand |
+  | --- | --- | --- |
+  | `==`, `!=` | either side of `===`, `==`, `!==`, `!=` (a wrapping `!` turns it) | the other side |
+  | `switch` | the value of a `switch` | each `case` label |
+  | `case` | a `case` label | the `switch` value |
+  | `includes`, `startsWith`, `endsWith` | the receiver: `id.<method>(x)` | the first argument |
+  | `in` | the argument of `includes` on an array literal or on a receiver that is not a string literal | each array element, or the receiver |
+  | `includes(id)`, `startsWith(id)`, `endsWith(id)` | the argument: `":a,:b".includes(id)`, `"<x>".startsWith(id)` | the receiver |
+
+  A call under `!` has `!` in front of its form. A repeat in the module adds
+  ` #2`, ` #3`. A plain literal `endsWith` on the id gives two items: a
+  `suffix-case` item and an `id-case` item, so a negated call or a repeat of a
+  literal that is already there is refused;
+- `id-count :: <file> :: <form> #1` … `#<n>` — the n comparisons of that form
+  without a literal (for example `xRenderer === gate.xRenderer`). A new one
+  adds `#<n+1>`, which the base does not hold, so it is refused; a count that
+  stays or falls adds nothing. No source text of an expression is kept, so a
+  rename inside a comparison passes (cinatra#5335);
+- `host-renderer :: <file> :: "<id>"` — a host renderer registered outside the
+  kind table, with a literal id. The registry adds an entry only through its
+  `register` method, so a registration is a call
+  `fieldRendererRegistry.register({ id, ... })` (or `<x>.fieldRendererRegistry.register`).
+  It is read in every code file of `src/` and `packages/*/src` whose text names
+  `fieldRendererRegistry`, generated sources included; tests, specs, fixtures,
+  stories and type declarations are left out. A repeat in the file adds ` #2`,
+  ` #3`;
+- `host-renderer-count :: <file> #1` … `#<n>` — the n registrations of the file
+  whose id is not a literal (a constant, `b.id`, a shorthand `{ id }`, a spread,
+  an argument that is not an object literal). A new one adds `#<n+1>`, so it is
+  refused; a rename of a local variable passes. Today the product has six, all
+  counted, in `packages/agents/src/register-default-renderers.ts`: four
+  host-internal entries keyed by constants and two in the binding loop.
+
+An extension's field renderer is not a core registration. It is a data row of
+the generated binding map (`GENERATED_FIELD_RENDERER_BINDINGS`), and every row
+reaches the registry through the one binding loop of the kind table's module.
+A new row is data, not a call, so it adds no item. The head files that name the
+registry are read at the head and at the base with the same code; a file only
+the base holds cannot add a head item, so it is not read.
 
 A removed item passes; there is nothing to ratchet. The kind table or the
 validator absent at the head is a scanner error (exit 2); a module absent at
 the base holds no item there, so every head item of it is new. The test is
 `__tests__/host-display-floor-step-kinds.test.mjs` (root suite).
 
-Not read (next stage): an `.endsWith(` argument that is not a string literal;
-a renderer-id special case written another way (`===`, `includes`, a `switch`)
-or in another module; a host renderer registered outside the kind table.
+Stated limits: a change inside an existing `id-count` comparison (another
+variable, a constant, a template with a substitution) and a swap of one such
+comparison for another of the same form in the same module are not seen; the
+count stays. The second argument of a call is a position and is not read. The
+id is recognised by its three written forms only; a local alias of it is not
+followed, and the key of `<x>["x-renderer"]` must be the plain string
+(`schema[("x-renderer")]` is not recognised).
+
+Stated limits of the registration reading: the registry under another name (an
+alias, a parameter), `register` called with brackets, and a change to the array
+that `list()` returns are not read (each needs a deliberate disguise). A change
+inside an existing counted registration is not seen; the count stays. A
+registration moved to another file is refused, because the file is part of its
+item.
+
+Not read (next stage): an `.endsWith(` argument that is not a string literal on
+a receiver other than the renderer id; a method called with brackets
+(`x["startsWith"](...)`); another comparison method (`indexOf`, `has`, a RegExp
+test); a renderer-id special case in another module.
+
+## A2UI translators for one extension family (cinatra#5361, stage 1)
+
+An agent's binding in its manifest (`cinatra.fieldRenderers[]`) can name an
+`a2uiTranslator`. Core looks that name up in its translator table and runs its
+own function, which builds the step's whole A2UI component tree. A translator
+that only one extension family names is a screen written in core for that
+family. The generic road is the presentation hint the step emits
+(`translateHintToA2UiMessages`) and the schema-driven setup form.
+
+What the check reads (section `translators`): the entries of one table,
+`A2UI_MID_RUN_TRANSLATOR_KINDS` in `packages/agent-ui-protocol/src/a2ui-adapter.ts`,
+found by its exported name with the TypeScript parser, and the manifest of each
+package that the two locks name, under `extensions/`.
+
+- The table is the one top-level `const` exported under that name (`export
+  const`, or a local `export { <local> as <name> }`). Its value is read through
+  parentheses, `as` (also `as const`), `satisfies`, `<T>x` and
+  `Object.freeze(...)` only, and must be an object literal.
+- Each member is one entry under the key the runtime looks up: a property, a
+  shorthand property, a method or a getter (a setter alone gives no entry). A
+  key is fixed when it is an identifier, a string, or a number or bigint in any
+  spelling (`0x10` gives "16", `1e3` gives "1000", `1_000` gives "1000", `1n`
+  gives "1"). In brackets, a key is fixed when it is a string, a template
+  without substitutions, or a number or bigint with at most one `-` or `+`
+  (`[-1]` gives "-1", `[+1]` gives "1", `[-0]` gives "0"). `[+1n]` is not
+  fixed, because it throws at run time. Every other key is not fixed. So is
+  `__proto__:` without brackets, because it sets the prototype and adds no
+  entry. A name written twice is one entry.
+- The users of an entry are the packages whose bindings name it, plus the
+  packages that the binding's `id` and `declaredBy` name. The family is the
+  users plus every package that reaches one of them through the packages its
+  manifest names (its `cinatra` block and its dependency maps). An entry is a
+  finding when one member of the family reaches all the others. Key:
+  `<module> :: <table> :: <entry>`.
+
+The check fails closed (exit 2, with a message that says what it could not
+read) when: the module is absent or does not parse; it holds no `const`
+exported under the table's name, or more than one; the value is not an object
+literal through the wrappers above; a member has no fixed name (a spread, a
+key in brackets that is not one of the fixed forms above, or a `__proto__:`
+that sets the prototype); or a locked package has no readable manifest.
+
+The section is a shrink-only list like the others: a new entry fails, a
+removed entry is stale until `--write-baseline` drops it, and the base guard
+refuses a list that grew against the base. A section that is missing from the
+base's baseline is taken from this change only when the base's own copy of
+this script does not name that section; when it does, a missing section counts
+as empty. The list landed with four entries (`drafts-output`,
+`followups-output`, `recipients-output`, `send-output`). Each names
+cinatra#5376, the issue that deletes them. An entry that two unrelated
+extensions name, or that no pinned extension names, is not a finding in this
+stage; the OK line counts both (zero of each today). The test is
+`__tests__/host-display-floor-a2ui-translators.test.mjs` (root suite).
+
+The gate reads the manifest of every locked extension, whatever the table
+holds (an empty table too), or it fails. The tests of record also run in a job
+with only the required extensions on disk. A family is never judged from such a
+partial tree, because an absent manifest can make an entry shared or one
+family. There, the tests check only what needs no manifest: every recorded
+entry is still an entry of the table. The comparison of the findings is
+skipped under a name that says so, and the job with the full extension tree
+runs it.
+
+Stated limits:
+
+- The check does not read the lookup. Any other table or other way of choosing
+  a mid-run translator by name is not read.
+- Only `Object.freeze(...)` spelled out by that name is read through. A freeze
+  through another name (for example `const { freeze } = Object` or an alias of
+  `Object`) leaves a value that is not an object literal, and the check stops.
+- A branch for one step inside a translator that stays generic (for example a
+  fixed heading in the setup form) is not read.
+- An entry that no pinned extension names yet passes. It becomes a finding in
+  the change that pins an extension that names it, and that change fails.
+
+Next stage: any other table or other mechanism that chooses a mid-run
+translator by name (a second table beside this one, a switch); writes into the
+table after its declaration; a renderer-id special case in `a2ui-adapter.ts`
+(today the setup form's `xRenderer !==` comparison); a new presentation hint
+type for one step; vendor forms in application pages and direct imports of one
+card component (cinatra#5361).
 
 ## The one double reading
 
@@ -218,8 +363,10 @@ the two merge in either order.
   `kind: "mime"` (a value passed through from elsewhere). The class 8 test still
   drives every exported dispatch function, but not a caller that ignores the
   dispatch.
-- A host renderer for one step registered outside the kind table (the direct
-  registrations of generic builder ids in the same module).
+- A host renderer for one step registered outside the kind table by a form the
+  step-kinds gate does not read: the registry under another name, `register`
+  called with brackets, or a mutation of the array `list()` returns. A call
+  `fieldRendererRegistry.register({ id, ... })` is read (cinatra#5335).
 - `src/components/artifacts/artifact-inline-preview.tsx`: a neutral preview
   that draws an image by the media type's transport class for one dashboard
   portlet. It is neither a dispatch branch nor a step renderer, so it is a

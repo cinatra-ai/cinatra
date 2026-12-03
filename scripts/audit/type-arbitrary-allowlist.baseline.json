@@ -16,15 +16,11 @@
     "packages/agents/src/upload-repository-link-form.tsx",
     "packages/permissions/src/user-impersonation-panel.tsx",
     "packages/permissions/src/impersonation-banner.tsx",
-    "packages/extensions/src/screens/extension-resolution-panel.tsx",
     "packages/permissions/src/pages.tsx",
-    "packages/metric-cost-api/src/components/legacy-cost-list.tsx",
-    "packages/chat/src/markdown-render.ts",
-    "packages/agents/src/markdown-render-core.ts"
+    "packages/chat/src/markdown-render.ts"
   ],
   "notes": {
     "packages/chat/src/chat-messages-view.tsx": "cinatra#918 moved the conversation renderer (and its pre-existing text-[15px]/text-[8px]/text-[0.8rem] sites) out of chat-page.tsx into the lazily-loaded view: the same grandfathered sites, new file. The normalization stays tracked in cinatra#886.",
-    "packages/chat/src/markdown-render.ts": ".ts template-literal HTML builder (chat markdown renderer): text-[0.8rem] code blocks and tracking-[0.1em] table headers; normalization decisions tracked in cinatra#886 like the JSX sites.",
-    "packages/agents/src/markdown-render-core.ts": "cinatra#2934 moved the markup half of the chat markdown renderer down into the agents package so the per-run prompt window draws the same assistant prose /chat draws. The tracking-[0.1em] table header came with it: the same grandfathered site, new file, as cinatra#918. Still tracked in cinatra#886; changing it here would restyle every /chat table, a design decision that belongs to that migration."
+    "packages/chat/src/markdown-render.ts": ".ts template-literal HTML builder (chat markdown renderer): text-[0.8rem] code blocks and tracking-[0.1em] table headers; normalization decisions tracked in cinatra#886 like the JSX sites."
   }
 }

@@ -22,17 +22,92 @@
 // `packages/`, the same file kinds, skipped folders and exclusions), through the gate's
 // own reader `exactStringLiterals`. A token counts only when it is EXACTLY one
 // extension tool name; a longer token that contains the name does not.
+// THE PROPERTY-NAME READING (cinatra#5355, stage 1): in the same files, the unquoted
+// property names of object literal members (a property, a shorthand property, a method, a
+// getter or a setter) written as an identifier (`gmail_aliases_list: "discovery"`), a
+// numeric literal or a bigint literal, by the key JavaScript gives them (`0x10` and `0x10n`
+// read as `16`, `0.0` as `0`), through the gate's reader `objectLiteralPropertyNames`,
+// counted the same way. A quoted name and a computed name that is a string or a template
+// without a substitution are string tokens already and stay with the first reading, so
+// each place is reported once. An object literal that is an assignment target
+// (`({ a: x } = s)`, a `for (... of/in ...)` target, nested or wrapped) is a destructuring
+// pattern and is not read; a default value inside it is an object being built and is read.
+// THE PREFIX READING (cinatra#5355, stage 2): in the same files, every token of the two readings
+// above (a string token in any quote, a template without a substitution, JSX text, a quoted or
+// computed string property name, an unquoted property name) that is a prefix of extension tool
+// names, through the gate's `isExtensionToolNamePrefix`. Two sets, both of names the host SERVES,
+// read from the host's own pass (servedToolNames): on the MCP road, the servable entries of the
+// capability plan of the host's server assembled as the product assembles it, each registration
+// attempt one entry in call order; on the primitive-handler road, the keys of the served handler
+// map. S is every served name. E is a served name that an extension's own registration produced:
+// an entry the host stamped for an extension's replayed tool, the entry of a call a connector
+// module made (the modules the product's own loader builds with the host's options), or a handler
+// key whose served handler is the connector map's. A name the product skips for an extension (a
+// reserved or already registered name), a refused attempt and core's own registration are not in
+// E. A token is a prefix when it ends where a name part ends (its last character is no letter and
+// no digit, as in `gmail_`), a name in E starts with it and is longer, and no name in S outside E
+// starts with it. Who owns the names does not matter: a prefix that several extensions share is a
+// prefix. A token that ends inside a name part (`gmail`, `crm_list`) is an ordinary word or slug
+// and is not read. A prefix entry of the recorded list carries the `count` of its tokens in the
+// file: more fails as growth, fewer is stale and fails until the count is lowered. The prefix
+// reading is judged only with every pinned extension on disk; otherwise its case is skipped by
+// name and nothing of it is judged.
 //
 // THE RECORDED LIST beside this file (extension-border-tool-names.recorded.json) holds
-// the crossings core has today: file, tool name and the issue that removes it. It only
-// shrinks: a crossing not on it fails, an entry whose crossing is gone fails until it is
-// removed, and the list may not gain an entry against the base branch
-// (scripts/audit/lib/floor-base-guard.mjs).
+// the crossings core has today: file, tool name and the issue that removes it; an entry of
+// the property-name reading says so (`"reading": "property-name"`). It only shrinks: a
+// crossing not on it fails, an entry whose crossing is gone fails until it is removed, and
+// the list may not gain an entry against the base branch (scripts/audit/lib/floor-base-guard.mjs).
+// The list's `readings` names the readings it ratchets. As in the border gate's ledger
+// (its `rules`), a reading the base's list does not name is seeded once by the change that
+// adds it, and a reading the base names never gains an entry; a list without `readings`
+// ratchets the string reading only. The readings are append-only against the base.
 //
-// STATED LIMITS (not read): a tool name built at run time (`${prefix}_send`), held in an
-// identifier or object key without quotes, or written in a regular expression; the tools
-// of external MCP toolboxes (their names come from the remote site at run time); the
-// tools the host derives from published agents (read from the database).
+// STATED LIMITS (not read): a tool name built at run time (`${prefix}_send`); a name held
+// in a variable, in a type, interface or class member, or as any other computed name
+// (`[0]`, `[-1]`, `[key]`); an unquoted name in destructuring patterns, in declarations,
+// parameters and assignments (a quoted name there is a string token and is read by the
+// first reading); a name in a regular expression; the tools of external
+// MCP toolboxes (their names come from the remote site at run time); the tools the host
+// derives from published agents (read from the database); the tools of an extension version
+// other than the pinned one (below). For the prefix reading also: a prefix at the head of a
+// template with a substitution (`` `gmail_${verb}` ``), or built, cut or held in a variable; a
+// prefix that ends inside a name part.
+//
+// THE ROADS BY WHICH THE HOST SERVES AN EXTENSION'S TOOL NAME (the scope of the prefix reading's
+// sets; the repository holds the pinned version of each extension only):
+//   - MCP server, default plan (`registerAllCapabilities` without a request context; the mount for
+//     a plain bearer or a chat delegation, `buildDelegatedChatCapabilityPlan` behind the chat
+//     assistant, and the delegated-widget mode, each a subset of it): READ (servedOnMcpRoad).
+//   - In-process self-invoker (`buildHostSelfPrimitiveHandlers`, the default part: platform and
+//     connector modules and the default extension replay): READ.
+//   - Primitive-handler map (`collectAllPrimitiveHandlers`: the chat assistant's function tools,
+//     src/app/api/agents/passthrough/route.ts, the agents package's actions and handlers, the
+//     objects port): READ.
+//   - Run-bound serving: an agent run's verified run id (src/lib/mcp-server.ts:500
+//     `listAgentRunServedToolNames`, the mount for an agent-run delegation) appends the versioned-
+//     only names of the version the run's dependent pins (src/lib/extension-edge-bound-serving.ts:917-927).
+//     LIMIT: the dependent comes from the run's database row (`readAgentRunById`, :368) and its
+//     install row's dependency edges, and the version's names from the version-keyed registry,
+//     which only a non-default record of the runtime package store fills
+//     (src/lib/runtime-package-loader.ts:705 `beginVersionKeyedRegistration`); the repository holds
+//     neither (the locks pin one version per extension).
+//   - Self-invoker retained union (src/lib/mcp-server.ts:614 `listServableVersionKeyedMcpTools`):
+//     LIMIT, the same version-keyed registry.
+//   - External MCP toolboxes (src/lib/external-mcp-toolbox-loader.server.ts): LIMIT, their tool
+//     names come from the remote site at run time.
+//   - Published agents' tools (packages/agents/src/mcp/agent-tools-registry.ts,
+//     `readPublishedAgentTemplates`): LIMIT, read from the database.
+//
+// NEXT STAGE (cinatra#5355, not read yet): the keys and values of core's JSON files (today only
+// the generated src/lib/authz/__generated__/inventory.json holds extension tool names, and the
+// product walk skips it as generated); a prefix at the head of a template with a substitution;
+// the ability ids of a site plugin (a remote site's tools); the wrapper tool names in
+// packages/objects/src/taxonomy.ts (string tokens already read; no extension registers them
+// today); and a count per entry for the string and property-name readings, which today record
+// one entry per file and name, so a further token of a recorded name in the same file passes
+// (for example a second `gmail_aliases_list:` key beside the one at
+// packages/mcp-server/src/capability-plan.ts:220).
 //
 // WHEN THE PINNED SET IS NOT ON DISK. The stale-entry check ("the crossing is gone") is
 // decided from the names the extensions register, so it can only be decided when every
@@ -49,17 +124,20 @@
 // scripts/ci/sync-dev-extensions.mjs --pinned`). Without it the case is skipped,
 // unless CINATRA_REQUIRE_EXTENSIONS=1, which turns a missing tree into a failure.
 //
-// red-first-expect: Cannot find module
 // red-first-pin: counts a name only when an extension registers it and core does not
 // red-first-pin: a name that core registers more often than the extension roads is core's
 // red-first-pin: compares the crossings with the recorded list both ways
 // red-first-pin: the recorded list may not grow against the base
 // red-first-pin: the recorded list does not grow against the base branch
+// red-first-pin: a prefix entry needs a count, and the count may not grow against the base
+// red-first-pin: an extension's stamped registration is an extension's; refused it is nobody's
 
 import { describe, expect, it, vi } from "vitest";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
+import { z } from "zod";
 
 vi.mock("@/lib/static-bundle-lifecycle", () => ({ ensureStaticBundleLifecycleAnchors: async () => undefined }));
 vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
@@ -67,14 +145,70 @@ vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
   readEffectiveStatusByPackageNames: async (names: string[]) => new Map(names.map((n) => [n, "active" as const])),
 }));
 
+// The connector roads, observed where the product builds them (cinatra#5355, the prefix reading):
+// every module the product's own `loadConnectorMcpModules` builds (with the options the host passes
+// it) registers inside `asConnectorModule`, and the handler map the product's own
+// `loadConnectorPrimitiveHandlers` returns is kept. Nothing else changes.
+const roads = vi.hoisted(() => {
+  const state = { connectorModule: 0, connectorHandlers: [] as Record<string, unknown>[], selfModuleNames: new Set<string>() };
+  const asConnectorModule = async (fn: () => unknown) => {
+    state.connectorModule++;
+    try {
+      return await fn();
+    } finally {
+      state.connectorModule--;
+    }
+  };
+  return { state, asConnectorModule };
+});
+vi.mock("@/lib/connector-mcp-registration.server", async (importOriginal) => {
+  const real = await importOriginal<{
+    loadConnectorMcpModules: (o?: unknown) => Promise<{ registerCapabilities: (s: unknown) => unknown }[]>;
+    loadConnectorPrimitiveHandlers: () => Promise<Record<string, unknown>>;
+  }>();
+  return {
+    ...real,
+    loadConnectorMcpModules: async (options?: unknown) =>
+      (await real.loadConnectorMcpModules(options)).map((mod) => ({
+        registerCapabilities: (server: unknown) => roads.asConnectorModule(() => mod.registerCapabilities(server)),
+      })),
+    loadConnectorPrimitiveHandlers: async () => {
+      const handlers = await real.loadConnectorPrimitiveHandlers();
+      roads.state.connectorHandlers.push(handlers);
+      return handlers;
+    },
+  };
+});
+
+// The self-invoker's capture (buildHostSelfPrimitiveHandlers) records the names a connector module
+// registers there, the same way.
+vi.mock("@/lib/extension-mcp-registry", async (importOriginal) => {
+  const real = await importOriginal<{ createSelfPrimitiveRecordingServer: (...a: unknown[]) => { registerTool: (...a: unknown[]) => unknown } }>();
+  return {
+    ...real,
+    createSelfPrimitiveRecordingServer: (...args: unknown[]) => {
+      const server = real.createSelfPrimitiveRecordingServer(...args);
+      const register = server.registerTool;
+      server.registerTool = (...a: unknown[]) => {
+        if (roads.state.connectorModule > 0) roads.state.selfModuleNames.add(a[0] as string);
+        return register(...a);
+      };
+      return server;
+    },
+  };
+});
+
 const REPO_ROOT = path.join(__dirname, "..", "..", "..");
 const RECORDED_FILE = "src/lib/__tests__/extension-border-tool-names.recorded.json";
 const TEST_FILE = "src/lib/__tests__/extension-border-tool-names.test.ts";
 
+type Reader = (o: { file: string; text: string }) => { value: string; line: number }[];
 type Gate = {
   PRODUCT_ROOTS: string[];
   walkProductFiles: (dir: string, acc?: string[], repoRoot?: string | null) => string[];
-  exactStringLiterals?: (o: { file: string; text: string }) => { value: string; line: number }[];
+  exactStringLiterals?: Reader;
+  objectLiteralPropertyNames?: Reader;
+  isExtensionToolNamePrefix?: (token: string, extensionNames: ReadonlySet<string>, servedNames: ReadonlySet<string>) => boolean;
 };
 type FloorGuard = {
   compareFloorWithBase: (o: Record<string, unknown>) => { status: string; ok: boolean; ref?: string; lines: string[] };
@@ -95,10 +229,18 @@ type StaleLib = {
 /** The stale-entry rules live in scripts/audit/lib/tool-names-stale-entries.mjs. */
 const staleLib = async () => (await import(pathToFileURL(path.join(REPO_ROOT, "scripts/audit/lib/tool-names-stale-entries.mjs")).href)) as unknown as StaleLib;
 
-type Crossing = { file: string; name: string; owners: string[]; lines: number[] };
-type RecordedEntry = { file: string; name: string; issue: string };
+/** The readings of the check: the string tokens (stage of cinatra#4531), the unquoted
+ *  property names of object literals and the prefixes of extension tool names (cinatra#5355). */
+const READINGS = ["string", "property-name", "prefix"] as const;
+type ReadingId = (typeof READINGS)[number];
+type Crossing = { file: string; name: string; owners: string[]; lines: number[]; reading?: ReadingId };
+/** `count`: the number of tokens a prefix entry records in its file (the prefix reading only). */
+type RecordedEntry = { file: string; name: string; issue: string; reading?: ReadingId; count?: number };
+type RecordedDoc = { readings: ReadingId[] | null; entries: RecordedEntry[] };
 
-const keyOf = (e: { file: string; name: string }) => `${e.file}::${e.name}`;
+const readingOf = (e: { reading?: ReadingId }): ReadingId => e.reading ?? "string";
+const keyOf = (e: { file: string; name: string; reading?: ReadingId }) =>
+  readingOf(e) === "string" ? `${e.file}::${e.name}` : `${e.file}::${e.name} (${readingOf(e)})`;
 
 /** name -> owners, for every name an extension registers and core does not. */
 export function extensionToolOwners(
@@ -133,46 +275,127 @@ function requireReader() {
   return gate.exactStringLiterals!;
 }
 
-/** Every string token of the given core files that is exactly an extension tool name. */
-export function findToolNameCrossings(files: readonly { file: string; text: string }[], owners: ReadonlyMap<string, string[]>): Crossing[] {
-  const read = requireReader();
+function requirePropertyNameReader() {
+  expect(typeof gate.objectLiteralPropertyNames, "the border gate exports objectLiteralPropertyNames").toBe("function");
+  return gate.objectLiteralPropertyNames!;
+}
+
+function requirePrefixRule() {
+  expect(typeof gate.isExtensionToolNamePrefix, "the border gate exports isExtensionToolNamePrefix").toBe("function");
+  return gate.isExtensionToolNamePrefix!;
+}
+
+/** The gate's reader of one reading. The prefix reading reads the tokens of both other readings. */
+function readerOf(reading: ReadingId): Reader {
+  if (reading === "string") return requireReader();
+  if (reading === "property-name") return requirePropertyNameReader();
+  const strings = requireReader();
+  const names = requirePropertyNameReader();
+  return (o) => [...strings(o), ...names(o)];
+}
+
+/** The two sets of the prefix reading: `extension`, the names an extension's registration really
+ *  serves; `served`, every name the host serves (servedToolNames). */
+type PrefixSets = { extension: ReadonlySet<string>; served: ReadonlySet<string> };
+
+/** Every string token and every unquoted object-literal property name of the given core files
+ *  that is exactly an extension tool name; with `prefixSets` also every such token that is a
+ *  prefix of served extension tool names (the prefix reading). */
+export function findToolNameCrossings(
+  files: readonly { file: string; text: string }[],
+  owners: ReadonlyMap<string, string[]>,
+  prefixSets?: PrefixSets,
+): Crossing[] {
   const byKey = new Map<string, Crossing>();
-  for (const { file, text } of files) {
-    for (const { value, line } of read({ file, text })) {
-      const own = owners.get(value);
-      if (!own) continue;
-      const key = keyOf({ file, name: value });
-      const hit = byKey.get(key) ?? { file, name: value, owners: own, lines: [] };
-      hit.lines.push(line);
-      byKey.set(key, hit);
+  const isPrefix = prefixSets ? requirePrefixRule() : null;
+  for (const reading of READINGS) {
+    if (reading === "prefix" && !isPrefix) continue;
+    const read = readerOf(reading);
+    for (const { file, text } of files) {
+      for (const { value, line } of read({ file, text })) {
+        const own = reading === "prefix" ? (isPrefix!(value, prefixSets!.extension, prefixSets!.served) ? [] : undefined) : owners.get(value);
+        if (!own) continue;
+        const hit: Crossing = byKey.get(keyOf({ file, name: value, reading })) ?? {
+          file,
+          name: value,
+          owners: own,
+          lines: [],
+          ...(reading === "string" ? {} : { reading }),
+        };
+        hit.lines.push(line);
+        byKey.set(keyOf(hit), hit);
+      }
     }
   }
   return [...byKey.values()].sort((a, b) => keyOf(a).localeCompare(keyOf(b)));
 }
 
+/** A crossing not on the list, or (an entry with a `count`) with more tokens than recorded, is
+ *  fresh; an entry whose crossing is gone, or (with a `count`) has fewer tokens, is stale. */
 export function compareWithRecorded(crossings: readonly Crossing[], recorded: readonly RecordedEntry[]) {
-  const found = new Set(crossings.map(keyOf));
-  const known = new Set(recorded.map(keyOf));
+  const found = new Map(crossings.map((c) => [keyOf(c), c.lines.length]));
+  const known = new Map(recorded.map((r) => [keyOf(r), r.count]));
   return {
-    fresh: crossings.filter((c) => !known.has(keyOf(c))),
-    stale: recorded.filter((r) => !found.has(keyOf(r))),
+    fresh: crossings.filter((c) => {
+      if (!known.has(keyOf(c))) return true;
+      const count = known.get(keyOf(c));
+      return count !== undefined && c.lines.length > count;
+    }),
+    stale: recorded.filter((r) => {
+      if (!found.has(keyOf(r))) return true;
+      return r.count !== undefined && found.get(keyOf(r))! < r.count;
+    }),
   };
 }
 
-export function parseRecorded(text: string): RecordedEntry[] {
-  const doc = JSON.parse(text) as { entries?: unknown };
+const isReading = (r: unknown): r is ReadingId => (READINGS as readonly unknown[]).includes(r);
+
+/** The recorded list with its `readings` (null when the list has none). */
+export function parseRecordedDoc(text: string): RecordedDoc {
+  const doc = JSON.parse(text) as { entries?: unknown; readings?: unknown };
   if (!Array.isArray(doc.entries)) throw new Error("the recorded list has no `entries` array");
-  return doc.entries.map((e: RecordedEntry) => {
+  let readings: ReadingId[] | null = null;
+  if (doc.readings !== undefined) {
+    if (!Array.isArray(doc.readings) || !doc.readings.every(isReading)) {
+      throw new Error(`the recorded list's \`readings\` names a reading the check does not have: ${JSON.stringify(doc.readings)}`);
+    }
+    readings = doc.readings;
+  }
+  const entries = doc.entries.map((e: RecordedEntry) => {
     if (typeof e?.file !== "string" || typeof e?.name !== "string" || !/^cinatra#\d+$/.test(String(e?.issue))) {
       throw new Error(`a recorded entry needs file, name and issue (cinatra#<n>): ${JSON.stringify(e)}`);
     }
-    return { file: e.file, name: e.name, issue: e.issue };
+    if (e.reading !== undefined && (!isReading(e.reading) || e.reading === "string")) {
+      throw new Error(`a recorded entry names an unknown reading (leave it out for the string reading): ${JSON.stringify(e)}`);
+    }
+    if (e.reading === "prefix" ? !(Number.isInteger(e.count) && e.count! > 0) : e.count !== undefined) {
+      throw new Error(`a prefix entry needs a count (a positive integer), and only a prefix entry has one: ${JSON.stringify(e)}`);
+    }
+    return { file: e.file, name: e.name, issue: e.issue, ...(e.reading ? { reading: e.reading } : {}), ...(e.count !== undefined ? { count: e.count } : {}) };
   });
+  return { readings, entries };
 }
 
-export function recordedGrowth(base: readonly RecordedEntry[], head: readonly RecordedEntry[]): string[] {
-  const known = new Set(base.map(keyOf));
-  return head.map(keyOf).filter((k) => !known.has(k)).sort();
+export function parseRecorded(text: string): RecordedEntry[] {
+  return parseRecordedDoc(text).entries;
+}
+
+/** The growth of the list against the base. A reading the base ratchets (its `readings`, or the
+ *  string reading alone when the base has none) gains no entry and is not dropped; an entry of a
+ *  reading the base does not ratchet is the one-time seed of the change that adds the reading. */
+export function recordedGrowth(base: RecordedDoc, head: RecordedDoc): string[] {
+  const ratcheted = new Set<ReadingId>(base.readings ?? ["string"]);
+  const known = new Map(base.entries.map((e) => [keyOf(e), e.count]));
+  const grown: string[] = [];
+  for (const r of ratcheted) {
+    if (!(head.readings ?? ["string"]).includes(r)) grown.push(`a reading of the base is gone at the head (the readings are append-only): ${r}`);
+  }
+  for (const e of head.entries) {
+    if (!ratcheted.has(readingOf(e))) continue;
+    if (!known.has(keyOf(e))) grown.push(keyOf(e));
+    else if (e.count !== undefined && e.count > (known.get(keyOf(e)) ?? 0)) grown.push(`${keyOf(e)} (${known.get(keyOf(e))} -> ${e.count})`);
+  }
+  return grown.sort();
 }
 
 describe("tool-name border: the comparison (made-up packages)", () => {
@@ -239,9 +462,292 @@ describe("tool-name border: the comparison (made-up packages)", () => {
 
   it("the recorded list may not grow against the base", () => {
     const base = [{ file: "src/a.ts", name: "acme_send", issue: "cinatra#1" }];
-    expect(recordedGrowth(base, [])).toEqual([]);
-    expect(recordedGrowth(base, [...base, { file: "src/b.ts", name: "acme_send", issue: "cinatra#1" }])).toEqual(["src/b.ts::acme_send"]);
+    const doc = (entries: RecordedEntry[], readings: ReadingId[] | null = null): RecordedDoc => ({ readings, entries });
+    expect(recordedGrowth(doc(base), doc([]))).toEqual([]);
+    expect(recordedGrowth(doc(base), doc([...base, { file: "src/b.ts", name: "acme_send", issue: "cinatra#1" }]))).toEqual(["src/b.ts::acme_send"]);
     expect(() => parseRecorded('{"entries":[{"file":"src/a.ts","name":"x"}]}')).toThrow(/issue/);
+  });
+
+  it("finds an extension tool name written as an unquoted or a quoted property name", () => {
+    requirePropertyNameReader();
+    const owners = new Map([["acme_widget_send", ["@zz-vendor/acme-connector"]]]);
+    const text = [
+      'const a = { acme_widget_send: "discovery" };',
+      'const b = { "acme_widget_send": "discovery" };',
+      "const c = { acme_widget_send };",
+      "const d = { acme_widget_send() { return 1; } };",
+    ].join("\n");
+    expect(findToolNameCrossings([{ file: "src/lib/zz-core.ts", text }], owners)).toEqual([
+      { file: "src/lib/zz-core.ts", name: "acme_widget_send", owners: ["@zz-vendor/acme-connector"], lines: [2] },
+      { file: "src/lib/zz-core.ts", name: "acme_widget_send", owners: ["@zz-vendor/acme-connector"], lines: [1, 3, 4], reading: "property-name" },
+    ]);
+  });
+
+  it("finds an extension tool name written as a numeric property name, by the key JavaScript gives it", () => {
+    requirePropertyNameReader();
+    const own = ["@zz-vendor/digit-connector"];
+    const owners = new Map([["0", own], ["16", own], ["1000", own], ["0.5", own]]);
+    const text = ["const a = { 0: h };", "const b = { 0.0: h };", "const c = { 0x10: h };", "const d = { 1e3: h };", "const e = { 1_000: h };", "const f = { .5: h };"].join("\n");
+    expect(findToolNameCrossings([{ file: "src/lib/zz-core.ts", text }], owners)).toEqual([
+      { file: "src/lib/zz-core.ts", name: "0", owners: own, lines: [1, 2], reading: "property-name" },
+      { file: "src/lib/zz-core.ts", name: "0.5", owners: own, lines: [6], reading: "property-name" },
+      { file: "src/lib/zz-core.ts", name: "1000", owners: own, lines: [4, 5], reading: "property-name" },
+      { file: "src/lib/zz-core.ts", name: "16", owners: own, lines: [3], reading: "property-name" },
+    ]);
+  });
+
+  it("finds an extension tool name written as a bigint property name, by the key JavaScript gives it", () => {
+    requirePropertyNameReader();
+    const own = ["@zz-vendor/digit-connector"];
+    const owners = new Map([["7", own], ["16", own]]);
+    const text = ["const a = { 7n: h };", "const b = { 0x10n: h };"].join("\n");
+    expect(findToolNameCrossings([{ file: "src/lib/zz-core.ts", text }], owners)).toEqual([
+      { file: "src/lib/zz-core.ts", name: "16", owners: own, lines: [2], reading: "property-name" },
+      { file: "src/lib/zz-core.ts", name: "7", owners: own, lines: [1], reading: "property-name" },
+    ]);
+  });
+
+  it("reports each place once, whatever form its property name has", () => {
+    requirePropertyNameReader();
+    const own = ["@zz-vendor/acme-connector"];
+    const owners = new Map([["acme_widget_send", own], ["0", own]]);
+    const text = [
+      "const a = { acme_widget_send: h };",
+      'const b = { "acme_widget_send": h };',
+      'const c = { ["acme_widget_send"]: h };',
+      "const d = { [`acme_widget_send`]: h };",
+      "const e = { 0: h };",
+      'const f = { "0": h };',
+    ].join("\n");
+    const found = findToolNameCrossings([{ file: "src/lib/zz-core.ts", text }], owners);
+    const places = found.flatMap((c) => c.lines.map((line) => `${c.name}@${line}`));
+    expect(places.sort()).toEqual(["0@5", "0@6", "acme_widget_send@1", "acme_widget_send@2", "acme_widget_send@3", "acme_widget_send@4"]);
+  });
+
+  describe("an object literal that is an assignment target is not read", () => {
+    const owners = new Map([["acme_widget_send", ["@zz-vendor/acme-connector"]]]);
+    const found = (text: string) => {
+      requirePropertyNameReader();
+      return findToolNameCrossings([{ file: "src/lib/zz-core.ts", text }], owners);
+    };
+    it("on the left side of an assignment", () => {
+      expect(found("({ acme_widget_send: x } = s);")).toEqual([]);
+      expect(found("({ acme_widget_send } = s);")).toEqual([]);
+    });
+    it("on the left side of a compound or logical assignment", () => {
+      expect(found("({ acme_widget_send: x } ||= s);")).toEqual([]);
+      expect(found("({ acme_widget_send: x } += s);")).toEqual([]);
+    });
+    it("nested in an object target", () => {
+      expect(found("({ a: { acme_widget_send: x } } = s);")).toEqual([]);
+      expect(found("({ ...{ acme_widget_send: x } } = s);")).toEqual([]);
+    });
+    it("nested in an array target", () => {
+      expect(found("[{ acme_widget_send: x }] = s;")).toEqual([]);
+      expect(found("[a, ...{ acme_widget_send: x }] = s;")).toEqual([]);
+    });
+    it("as the target of for-of", () => {
+      expect(found("for ({ acme_widget_send: x } of list) {}")).toEqual([]);
+    });
+    it("as the target of for-in", () => {
+      expect(found("for ({ acme_widget_send: x } in o) {}")).toEqual([]);
+    });
+    it("wrapped in parentheses, as, satisfies or a non-null mark", () => {
+      expect(found("(({ acme_widget_send: x }) = s);")).toEqual([]);
+      expect(found("(({ acme_widget_send: x } as T) = s);")).toEqual([]);
+      expect(found("(({ acme_widget_send: x } satisfies T) = s);")).toEqual([]);
+      expect(found("(({ acme_widget_send: x }!) = s);")).toEqual([]);
+    });
+    it("a default value inside a target is an object being built and is read", () => {
+      expect(found("({ a = { acme_widget_send: 1 } } = s);").map((c) => c.lines)).toEqual([[1]]);
+      expect(found("({ a: x = { acme_widget_send: 1 } } = s);").map((c) => c.lines)).toEqual([[1]]);
+      expect(found("[x = { acme_widget_send: 1 }] = s;").map((c) => c.lines)).toEqual([[1]]);
+      expect(found("({ acme_widget_send: x } = { acme_widget_send: 1 });").map((c) => c.lines)).toEqual([[1]]);
+    });
+  });
+
+  it("does not read a property name that is no extension tool, or a name outside an object literal", () => {
+    requirePropertyNameReader();
+    const owners = new Map([["acme_widget_send", ["@zz-vendor/acme-connector"]]]);
+    const text = [
+      'const a = { zz_other_tool: "discovery", acme_widget_send_v2: 1 };',
+      "type T = { acme_widget_send: string };",
+      "const { acme_widget_send: x } = y;",
+      "y.acme_widget_send();",
+    ].join("\n");
+    expect(findToolNameCrossings([{ file: "src/lib/zz-core.ts", text }], owners)).toEqual([]);
+  });
+
+  it("does not read a property name in a test file", () => {
+    requirePropertyNameReader();
+    const owners = new Map([["acme_widget_send", ["@zz-vendor/acme-connector"]]]);
+    const root = mkdtempSync(path.join(tmpdir(), "zz-tool-names-"));
+    try {
+      mkdirSync(path.join(root, "src", "lib", "__tests__"), { recursive: true });
+      writeFileSync(path.join(root, "src", "lib", "__tests__", "zz-core.test.ts"), 'const a = { acme_widget_send: "x" };\n');
+      writeFileSync(path.join(root, "src", "lib", "zz-core.spec.ts"), 'const a = { acme_widget_send: "x" };\n');
+      writeFileSync(path.join(root, "src", "lib", "zz-core.ts"), 'const a = { acme_widget_send: "x" };\n');
+      const files = gate.walkProductFiles(path.join(root, "src"), [], root).map((abs) => ({
+        file: path.relative(root, abs).split(path.sep).join("/"),
+        text: readFileSync(abs, "utf8"),
+      }));
+      expect(findToolNameCrossings(files, owners).map(keyOf)).toEqual(["src/lib/zz-core.ts::acme_widget_send (property-name)"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reports a recorded property-name entry whose crossing is gone as stale", () => {
+    requirePropertyNameReader();
+    const owners = new Map([["acme_widget_send", ["@zz-vendor/acme-connector"]]]);
+    const files = [{ file: "src/lib/zz-core.ts", text: 'const a = { other_key: "x" };\nrun("acme_widget_send");' }];
+    const recorded = parseRecorded(
+      JSON.stringify({
+        readings: ["string", "property-name"],
+        entries: [
+          { file: "src/lib/zz-core.ts", name: "acme_widget_send", issue: "cinatra#1" },
+          { file: "src/lib/zz-core.ts", name: "acme_widget_send", issue: "cinatra#1", reading: "property-name" },
+        ],
+      }),
+    );
+    const { fresh, stale } = compareWithRecorded(findToolNameCrossings(files, owners), recorded);
+    expect(fresh).toEqual([]);
+    expect(stale.map(keyOf)).toEqual(["src/lib/zz-core.ts::acme_widget_send (property-name)"]);
+  });
+
+  it("seeds a reading the base list does not name once, and then never lets it grow", () => {
+    requirePropertyNameReader();
+    const str = { file: "src/a.ts", name: "acme_send", issue: "cinatra#1" };
+    const prop: RecordedEntry = { file: "src/b.ts", name: "acme_send", issue: "cinatra#1", reading: "property-name" };
+    const prop2: RecordedEntry = { file: "src/c.ts", name: "acme_send", issue: "cinatra#1", reading: "property-name" };
+    const both: ReadingId[] = ["string", "property-name"];
+    // The base has no `readings`: it ratchets the string reading; the property-name entries are the seed.
+    expect(recordedGrowth({ readings: null, entries: [str] }, { readings: both, entries: [str, prop] })).toEqual([]);
+    // A string entry is still growth in the seeding change.
+    expect(recordedGrowth({ readings: null, entries: [str] }, { readings: both, entries: [str, { ...str, file: "src/d.ts" }, prop] })).toEqual(["src/d.ts::acme_send"]);
+    // Once the base names the reading it gains no entry, also after its last entry left.
+    expect(recordedGrowth({ readings: both, entries: [str, prop] }, { readings: both, entries: [str, prop, prop2] })).toEqual(["src/c.ts::acme_send (property-name)"]);
+    expect(recordedGrowth({ readings: both, entries: [str] }, { readings: both, entries: [str, prop] })).toEqual(["src/b.ts::acme_send (property-name)"]);
+    // A reading of the base is never dropped.
+    expect(recordedGrowth({ readings: both, entries: [str] }, { readings: null, entries: [str] })).toEqual([
+      "a reading of the base is gone at the head (the readings are append-only): property-name",
+    ]);
+    expect(() => parseRecordedDoc('{"readings":["zz"],"entries":[]}')).toThrow(/reading/);
+    expect(() => parseRecordedDoc('{"entries":[{"file":"src/a.ts","name":"x","issue":"cinatra#1","reading":"zz"}]}')).toThrow(/reading/);
+  });
+});
+
+describe("tool-name border: the prefix reading (made-up packages)", () => {
+  const ext = (...names: string[]) => new Set(names);
+  const prefixes = (text: string, extension: ReadonlySet<string> = ext("acme_widget_send", "acme_widget_list"), served: ReadonlySet<string> = extension, file = "src/lib/zz-core.ts") =>
+    findToolNameCrossings([{ file, text }], new Map(), { extension, served })
+      .filter((c) => c.reading === "prefix")
+      .map((c) => `${c.name}@${c.lines.join(",")}`);
+
+  it("reads a token that ends where a name part ends, and not one that ends inside a name part", () => {
+    expect(prefixes('n.startsWith("acme_"); n.startsWith("acme_widget_");')).toEqual(["acme_@1", "acme_widget_@1"]);
+    expect(prefixes('const a = "acme"; const b = "acme_widget"; const c = { acme: 1 };')).toEqual([]);
+    expect(prefixes('n.startsWith("acme.");', ext("acme.widget.send"))).toEqual(["acme.@1"]);
+  });
+  it("needs an extension tool name that starts with the token and is longer", () => {
+    expect(prefixes('n.startsWith("zz_"); n.startsWith("acme_widget_send_");')).toEqual([]);
+  });
+  it("is no finding when a served name that is no extension tool starts with it (system_screen_ and system_screen_lookup)", () => {
+    const extension = ext("system_screen_export");
+    expect(prefixes('n.startsWith("system_screen_");', extension, new Set(["system_screen_export"]))).toEqual(["system_screen_@1"]);
+    expect(prefixes('n.startsWith("system_screen_");', extension, new Set(["system_screen_export", "system_screen_lookup"]))).toEqual([]);
+  });
+  it("is a finding when the tools of several extensions share the prefix: who owns a name does not matter", () => {
+    // acme_send and acme_list come from two different extensions; the sets carry no owner.
+    expect(prefixes('n.startsWith("acme_");', ext("acme_send", "acme_list"))).toEqual(["acme_@1"]);
+  });
+  describe("the sets come from what the host serves (the real plan builder, made-up registrations)", () => {
+    type Reg = { registerTool: (n: string, c: unknown, h: () => unknown) => unknown };
+    const attempt = (server: Reg, name: string, inputSchema: unknown, config: Record<string, unknown> = {}) => {
+      try {
+        server.registerTool(name, { inputSchema, ...config }, () => ({ content: [] }));
+      } catch {
+        // refused: the plan records the outcome, as the product's pass catches it
+      }
+    };
+    const stamp = async (pkg: string, name: string) =>
+      (await import("@cinatra-ai/mcp-server/capability-plan")).primitiveProvenanceStamp({
+        ownerPackage: pkg,
+        resolvedVersion: "1.0.0",
+        dispatchTarget: { kind: "extension-default", packageName: pkg, version: "1.0.0", name },
+      });
+
+    it("two connector modules: the served name is an extension's, the refused duplicate and a refused schema are nobody's", async () => {
+      const sets = await servedOnMcpRoad(async (server: Reg) => {
+        await roads.asConnectorModule(() => attempt(server, "acme_send", z.object({})));
+        await roads.asConnectorModule(() => {
+          attempt(server, "acme_send", z.object({}));
+          attempt(server, "acme_bad", { type: "object" });
+        });
+      });
+      expect([[...sets.extension].sort(), [...sets.served].sort()]).toEqual([["acme_send"], ["acme_send", "system_screen_lookup"]]);
+      expect(prefixes('n.startsWith("acme_");', sets.extension, sets.served)).toEqual(["acme_@1"]);
+    });
+    it("an extension's stamped registration is an extension's; refused it is nobody's", async () => {
+      const sets = await servedOnMcpRoad(async (server: Reg) => {
+        attempt(server, "acme_send", z.object({}), await stamp("@zz-vendor/acme-connector", "acme_send"));
+        attempt(server, "acme_bad", { type: "object" }, await stamp("@zz-vendor/acme-connector", "acme_bad"));
+      });
+      expect([[...sets.extension].sort(), [...sets.served].sort()]).toEqual([["acme_send"], ["acme_send", "system_screen_lookup"]]);
+    });
+    it("a name core registers first is core's, whoever claims it later", async () => {
+      const sets = await servedOnMcpRoad(async (server: Reg) => {
+        attempt(server, "acme_status", z.object({}));
+        await roads.asConnectorModule(() => attempt(server, "acme_status", z.object({})));
+        attempt(server, "acme_status", z.object({}), await stamp("@zz-vendor/acme-connector", "acme_status"));
+        await roads.asConnectorModule(() => attempt(server, "acme_send", z.object({})));
+      });
+      expect([[...sets.extension].sort(), [...sets.served].sort()]).toEqual([["acme_send"], ["acme_send", "acme_status", "system_screen_lookup"]]);
+      expect(prefixes('n.startsWith("acme_");', sets.extension, sets.served)).toEqual([]);
+    });
+  });
+
+  describe("reads the prefix in every token form", () => {
+    for (const [form, text, file] of [
+      ["double quotes", 'n.startsWith("acme_");'],
+      ["single quotes", "n.startsWith('acme_');"],
+      ["a template without a substitution", "n.startsWith(`acme_`);"],
+      ["a quoted property name", 'const p = { "acme_": 1 };'],
+      ["a computed string property name", 'const p = { ["acme_"]: 1 };'],
+      ["an unquoted property name", "const p = { acme_: 1 };"],
+      ["JSX text", "const p = <b>acme_</b>;", "src/lib/zz-core.tsx"],
+    ] as const) {
+      it(form, () => expect(prefixes(text, undefined, undefined, file)).toEqual(["acme_@1"]));
+    }
+    it("not inside a longer string, and not at the head of a template with a substitution", () => {
+      expect(prefixes('const a = "use acme_ tools"; const b = `acme_${verb}`;')).toEqual([]);
+    });
+  });
+
+  describe("the recorded count of a prefix entry", () => {
+    const sets = { extension: ext("acme_widget_send"), served: ext("acme_widget_send") };
+    const entry: RecordedEntry = { file: "src/lib/zz-core.ts", name: "acme_", issue: "cinatra#1", reading: "prefix", count: 1 };
+    const compare = (text: string) => compareWithRecorded(findToolNameCrossings([{ file: "src/lib/zz-core.ts", text }], new Map(), sets), [entry]);
+    it("matches: neither fresh nor stale", () => {
+      const { fresh, stale } = compare('const a = { prefixes: ["acme_"] };');
+      expect([fresh.map(keyOf), stale.map(keyOf)]).toEqual([[], []]);
+    });
+    it("a further token of a recorded prefix in the same file fails as growth", () => {
+      const { fresh, stale } = compare('const a = { prefixes: ["acme_"] };\nconst b = { prefixes: ["acme_"] };');
+      expect([fresh.map(keyOf), stale.map(keyOf)]).toEqual([["src/lib/zz-core.ts::acme_ (prefix)"], []]);
+    });
+    it("fewer tokens than recorded is stale until the count is lowered", () => {
+      const { fresh, stale } = compareWithRecorded(findToolNameCrossings([{ file: "src/lib/zz-core.ts", text: 'n.startsWith("acme_");' }], new Map(), sets), [{ ...entry, count: 2 }]);
+      expect([fresh.map(keyOf), stale.map(keyOf)]).toEqual([[], ["src/lib/zz-core.ts::acme_ (prefix)"]]);
+    });
+    it("a prefix entry needs a count, and the count may not grow against the base", () => {
+      const doc = (entries: RecordedEntry[]): RecordedDoc => ({ readings: ["string", "property-name", "prefix"], entries });
+      expect(recordedGrowth(doc([entry]), doc([{ ...entry, count: 2 }]))).toEqual(["src/lib/zz-core.ts::acme_ (prefix) (1 -> 2)"]);
+      expect(recordedGrowth(doc([{ ...entry, count: 2 }]), doc([entry]))).toEqual([]);
+      expect(recordedGrowth({ readings: ["string", "property-name"], entries: [] }, doc([entry]))).toEqual([]);
+      expect(() => parseRecordedDoc(JSON.stringify(doc([{ ...entry, count: undefined }])))).toThrow(/count/);
+      expect(() => parseRecordedDoc(JSON.stringify(doc([{ file: "src/a.ts", name: "x", issue: "cinatra#1", count: 1 }])))).toThrow(/count/);
+    });
   });
 });
 
@@ -326,6 +832,30 @@ async function pinnedExtensionsMissingOnDisk(): Promise<string[]> {
 const REQUIRE_EXTENSIONS = process.env.CINATRA_REQUIRE_EXTENSIONS === "1";
 const HAS_EXTENSIONS = hasInstalledExtensions(REPO_ROOT);
 
+/** The pinned extensions not on disk, read once (the presence-degraded build keeps only the required ones). */
+const MISSING_PINNED: string[] = HAS_EXTENSIONS
+  ? await (async () => {
+      const mod = (await import(pathToFileURL(path.join(REPO_ROOT, "packages/cli/src/cinatra-dev-extensions.mjs")).href)) as {
+        loadDevExtensionPins: (repoRoot: string) => Map<string, unknown>;
+      };
+      const { missingPinnedExtensions } = await staleLib();
+      return missingPinnedExtensions([...mod.loadDevExtensionPins(REPO_ROOT).keys()], (scope, name) =>
+        existsSync(path.join(REPO_ROOT, "extensions", scope, name, "package.json")),
+      );
+    })()
+  : [];
+
+/** The host options a connector module factory receives, in the shape the host passes them
+ *  (`ConnectorModuleHostOptions` of src/lib/connector-mcp-registration.server.ts: a `resolveActor`),
+ *  for every module this file builds itself. */
+function connectorModuleHostOptions() {
+  return { resolveActor: async () => ({ userId: undefined as string | undefined, orgId: undefined as string | undefined }) };
+}
+
+/** The host's registration is read once per run: the boot loader activates each extension once. */
+let registeredToolsRead: ReturnType<typeof readRegisteredTools> | undefined;
+const registeredTools = () => (registeredToolsRead ??= readRegisteredTools());
+
 /** A server that records each registered tool name and accepts every other call. */
 function recordingServer(onTool: (name: string) => void): never {
   return new Proxy(
@@ -366,7 +896,7 @@ async function readRegisteredTools() {
   const { GENERATED_CONNECTOR_MCP_MODULES, GENERATED_CONNECTOR_PRIMITIVE_HANDLERS } = await import("@/lib/generated/extensions.server");
   const moduleCounts = new Map<string, number>();
   for (const [slug, entry] of Object.entries(GENERATED_CONNECTOR_MCP_MODULES)) {
-    const mod = (await loadFactory(slug, entry))({}) as { registerCapabilities: (s: never) => unknown };
+    const mod = (await loadFactory(slug, entry))(connectorModuleHostOptions()) as { registerCapabilities: (s: never) => unknown };
     await mod.registerCapabilities(
       recordingServer((name) => {
         registrations.push({ name, owner: slug });
@@ -386,6 +916,86 @@ async function readRegisteredTools() {
   return { registrations, coreNames: coreRegisteredNames(passCounts, moduleCounts, replayed), packs: results.length };
 }
 
+/** One plan entry, as far as the prefix reading reads it. */
+type ServedPlanEntry = { registeredName: string; reserved: boolean; identityFailure: string | null; dispatchTarget: { kind: string } | null };
+
+/** The two sets of the prefix reading on the MCP road, for one registration pass `register`, read
+ *  from the host's server assembled as the product assembles it (`createMcpRuntimeServer`, the one
+ *  builder of the mount, the delegated-chat plan and an agent run's served names). Its capability
+ *  plan records each `registerTool` call as one entry, in call order, with its outcome; the reserved
+ *  built-ins the runtime server registers after the pass come last. `served`: every name of a
+ *  servable entry. `extension`: the name of a servable entry that an extension's registration
+ *  produced: an entry the host stamped for an extension's replayed tool (`dispatchTarget.kind`
+ *  `extension-*`, no `identityFailure`), or the entry of a call a connector module made (the module
+ *  runs inside `asConnectorModule`). A name the product skips for an extension (a reserved or
+ *  already registered name) has no extension entry; a refused attempt is not servable; core's own
+ *  registration of a name is never an extension's entry. */
+export async function servedOnMcpRoad(register: (server: never) => unknown): Promise<{ extension: Set<string>; served: Set<string> }> {
+  const { createMcpRuntimeServer } = await import("@cinatra-ai/mcp-server");
+  const byModule: boolean[] = [];
+  let plan: { entries: readonly ServedPlanEntry[]; servable: readonly ServedPlanEntry[] } | undefined;
+  await createMcpRuntimeServer({
+    name: "cinatra-mcp-server",
+    version: "0.2.0",
+    registerCapabilities: async (server) => {
+      const counted = new Proxy(server, {
+        get(target, prop) {
+          if (prop === "registerTool") {
+            return (...args: unknown[]) => {
+              byModule.push(roads.state.connectorModule > 0);
+              return (target.registerTool as (...a: unknown[]) => unknown)(...args);
+            };
+          }
+          const value = Reflect.get(target, prop, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      await register(counted as never);
+    },
+    onCapabilityPlan: (p) => {
+      plan = p;
+    },
+  });
+  expect(plan, "the runtime server hands over its capability plan").toBeDefined();
+  const attempts = plan!.entries.filter((e) => !e.reserved);
+  expect(attempts.length, "each registerTool call of the pass is one plan entry").toBe(byModule.length);
+  const servable = new Set(plan!.servable);
+  const extension = new Set<string>();
+  attempts.forEach((e, i) => {
+    if (!servable.has(e)) return;
+    const stamped = e.identityFailure === null && /^extension-/.test(e.dispatchTarget?.kind ?? "");
+    if (stamped || byModule[i]) extension.add(e.registeredName);
+  });
+  return { extension, served: new Set(plan!.servable.map((e) => e.registeredName)) };
+}
+
+/** The two sets of the prefix reading over the roads the host serves tools on that the repository
+ *  holds (the scope table in the header): the MCP road with the host's registration pass
+ *  (`registerAllCapabilities`, the default plan); the self-invoker's map
+ *  (`buildHostSelfPrimitiveHandlers`), where a captured name is an extension's when its planned
+ *  entry carries the host's extension stamp or a connector module registered it; and the
+ *  primitive-handler map the chat assistant's function tools and the agent passthrough serve
+ *  (`collectAllPrimitiveHandlers`), where a served key is an extension's when the served handler is
+ *  the one the connector handler map produced. */
+async function servedToolNames(): Promise<PrefixSets> {
+  const { registerAllCapabilities, buildHostSelfPrimitiveHandlers } = await import("@/lib/mcp-server");
+  const mcp = await servedOnMcpRoad(registerAllCapabilities as never);
+  roads.state.selfModuleNames.clear();
+  const captured = (await buildHostSelfPrimitiveHandlers()) as Map<string, { planned: ServedPlanEntry }>;
+  for (const [name, { planned }] of captured) {
+    mcp.served.add(name);
+    const stamped = planned.identityFailure === null && /^extension-/.test(planned.dispatchTarget?.kind ?? "");
+    if (stamped || roads.state.selfModuleNames.has(name)) mcp.extension.add(name);
+  }
+  roads.state.connectorHandlers.length = 0;
+  const { collectAllPrimitiveHandlers } = await import("@/lib/primitive-handlers");
+  const handlers = (await collectAllPrimitiveHandlers()) as Record<string, unknown>;
+  const connector = roads.state.connectorHandlers.at(-1) ?? {};
+  const extension = new Set(mcp.extension);
+  for (const [name, handler] of Object.entries(handlers)) if (connector[name] === handler) extension.add(name);
+  return { extension, served: new Set([...mcp.served, ...Object.keys(handlers)]) };
+}
+
 function coreFiles(): { file: string; text: string }[] {
   const out: { file: string; text: string }[] = [];
   for (const root of gate.PRODUCT_ROOTS) {
@@ -400,17 +1010,28 @@ describe.skipIf(!HAS_EXTENSIONS && !REQUIRE_EXTENSIONS)("tool-name border: the r
   it("core names no extension tool outside the recorded list, and the list holds no gone entry", async () => {
     expect(HAS_EXTENSIONS, "CINATRA_REQUIRE_EXTENSIONS=1 but extensions/<scope>/<name>/package.json is absent: the sync did not run").toBe(true);
     requireReader();
-    const { registrations, coreNames } = await readRegisteredTools();
+    const { registrations, coreNames } = await registeredTools();
     const owners = extensionToolOwners(registrations, coreNames);
     expect(owners.size, "the extensions register tools (the universe is not empty)").toBeGreaterThan(0);
 
     const files = coreFiles();
     const crossings = findToolNameCrossings(files, owners);
-    const recorded = parseRecorded(readFileSync(path.join(REPO_ROOT, RECORDED_FILE), "utf8"));
+    const recordedDoc = parseRecordedDoc(readFileSync(path.join(REPO_ROOT, RECORDED_FILE), "utf8"));
+    expect(recordedDoc.readings, `${RECORDED_FILE} names every reading of the check in \`readings\``).toEqual([...READINGS]);
+    // The prefix reading is judged by its own case below, with every pinned extension on disk.
+    const recorded = recordedDoc.entries.filter((r) => readingOf(r) !== "prefix");
     const { fresh, stale: undecided } = compareWithRecorded(crossings, recorded);
     const missingPinned = await pinnedExtensionsMissingOnDisk();
     const { decidableStale } = await staleLib();
-    const stale = decidableStale(undecided, files, missingPinned, requireReader());
+    // Each entry is decided with the reader of its own reading.
+    const stale = READINGS.filter((reading) => reading !== "prefix").flatMap((reading) =>
+      decidableStale(
+        undecided.filter((r) => readingOf(r) === reading),
+        files,
+        missingPinned,
+        readerOf(reading),
+      ),
+    );
     expect(
       fresh.map((c) => `${c.file}:${c.lines.join(",")} names "${c.name}" (${c.owners.join(", ")})`),
       "core calls an extension's tool by its name; behaviour follows what the extension registers, never its tool names",
@@ -418,13 +1039,93 @@ describe.skipIf(!HAS_EXTENSIONS && !REQUIRE_EXTENSIONS)("tool-name border: the r
     expect(stale.map((r) => `${keyOf(r)} (${r.issue})`), `the crossing is gone: remove the entry from ${RECORDED_FILE}`).toEqual([]);
   }, 300_000);
 
+  it.skipIf(MISSING_PINNED.length > 0)(
+    "the prefix reading matches the recorded list token for token (judged only with every pinned extension on disk: a missing extension's names would change the sets)",
+    async () => {
+      await registeredTools();
+      const sets = await servedToolNames();
+      expect(sets.extension.size, "the extensions serve tools (the set is not empty)").toBeGreaterThan(0);
+      const crossings = findToolNameCrossings(coreFiles(), new Map(), sets).filter((c) => c.reading === "prefix");
+      const recorded = parseRecordedDoc(readFileSync(path.join(REPO_ROOT, RECORDED_FILE), "utf8")).entries.filter((r) => readingOf(r) === "prefix");
+      const { fresh, stale } = compareWithRecorded(crossings, recorded);
+      expect(
+        fresh.map((c) => `${c.file}:${c.lines.join(",")} "${c.name}" (${c.lines.length} tokens)`),
+        `core names a prefix of extension tool names, or more tokens of one than ${RECORDED_FILE} records`,
+      ).toEqual([]);
+      expect(
+        stale.map((r) => `${keyOf(r)} (recorded ${r.count}, ${r.issue})`),
+        `the prefix is gone or has fewer tokens: lower or remove the entry in ${RECORDED_FILE}`,
+      ).toEqual([]);
+    },
+    300_000,
+  );
+
+  it("an extension that claims core's reserved name serves nothing under it: system_screen_ is no finding", async () => {
+    await registeredTools();
+    const { registerExtensionMcpTool, removeExtensionMcpToolsForPackage } = await import("@/lib/extension-mcp-registry");
+    const { registerAllCapabilities } = await import("@/lib/mcp-server");
+    const pkg = "@zz-vendor/screen-connector";
+    for (const name of ["system_screen_lookup", "system_screen_export"]) {
+      registerExtensionMcpTool(pkg, { name, inputSchema: z.object({}), handler: async () => ({}) });
+    }
+    try {
+      const sets = await servedOnMcpRoad(registerAllCapabilities as never);
+      expect([sets.extension.has("system_screen_lookup"), sets.extension.has("system_screen_export"), sets.served.has("system_screen_lookup")]).toEqual([false, true, true]);
+      const files = [{ file: "src/lib/zz-core.ts", text: 'n.startsWith("system_screen_");' }];
+      expect(findToolNameCrossings(files, new Map(), sets).map(keyOf)).toEqual([]);
+    } finally {
+      removeExtensionMcpToolsForPackage(pkg);
+    }
+  }, 300_000);
+
+  it("the self-invoker's map is read: an extension tool it serves while the MCP road refuses its schema is an extension's", async () => {
+    await registeredTools();
+    const { registerExtensionMcpTool, removeExtensionMcpToolsForPackage } = await import("@/lib/extension-mcp-registry");
+    const pkg = "@zz-vendor/self-connector";
+    // A raw JSON Schema: the MCP road's schema admission skips it; the in-process self-invoker serves it.
+    registerExtensionMcpTool(pkg, { name: "zz_self_send", inputSchema: { type: "object" }, handler: async () => ({}) });
+    try {
+      const sets = await servedToolNames();
+      expect([sets.extension.has("zz_self_send"), sets.served.has("zz_self_send")]).toEqual([true, true]);
+      const files = [{ file: "src/lib/zz-core.ts", text: 'n.startsWith("zz_self_");' }];
+      expect(findToolNameCrossings(files, new Map(), sets).map(keyOf)).toEqual(["src/lib/zz-core.ts::zz_self_ (prefix)"]);
+    } finally {
+      removeExtensionMcpToolsForPackage(pkg);
+    }
+  }, 300_000);
+
+  it("a connector module is built with the host's options: a tool it registers only with resolveActor is an extension's", async () => {
+    await registeredTools();
+    const generated = (await import("@/lib/generated/extensions.server")).GENERATED_CONNECTOR_MCP_MODULES as Record<string, unknown>;
+    const { registerAllCapabilities } = await import("@/lib/mcp-server");
+    generated["zz-acme-connector"] = {
+      resolution: "guardedOptional",
+      factory: "createZzAcmeModule",
+      load: async () => ({
+        createZzAcmeModule: (options?: { resolveActor?: unknown }) => ({
+          registerCapabilities: (server: { registerTool: (n: string, c: unknown, h: () => unknown) => unknown }) => {
+            if (typeof options?.resolveActor === "function") server.registerTool("zz_acme_send", { inputSchema: z.object({}) }, async () => ({ content: [] }));
+          },
+        }),
+      }),
+    };
+    try {
+      const sets = await servedOnMcpRoad(registerAllCapabilities as never);
+      expect(sets.extension.has("zz_acme_send")).toBe(true);
+      const files = [{ file: "src/lib/zz-core.ts", text: 'n.startsWith("zz_acme_");' }];
+      expect(findToolNameCrossings(files, new Map(), sets).map(keyOf)).toEqual(["src/lib/zz-core.ts::zz_acme_ (prefix)"]);
+    } finally {
+      delete generated["zz-acme-connector"];
+    }
+  }, 300_000);
+
   it("the recorded list does not grow against the base branch", () => {
-    const head = parseRecorded(readFileSync(path.join(REPO_ROOT, RECORDED_FILE), "utf8"));
+    const head = parseRecordedDoc(readFileSync(path.join(REPO_ROOT, RECORDED_FILE), "utf8"));
     const result = floorGuard.compareFloorWithBase({
       gate: "extension-border-tool-names",
       floorPath: RECORDED_FILE,
       headFloor: head,
-      parse: (text: string) => parseRecorded(text),
+      parse: (text: string) => parseRecordedDoc(text),
       grown: recordedGrowth,
       repoRoot: REPO_ROOT,
     });
