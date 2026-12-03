@@ -1074,6 +1074,40 @@ pinned pack with such a file is of kind `agent` (117 pinned packs: 30 agent,
 30 connector, 30 artifact, 27 skill), so the 254 files stay. The test-file name rule then leaves out the `*.test.*`
 and `*.spec.*` files: the list holds 95.
 
+## An extension package does not import the sharing panels (cinatra#3968)
+
+The application draws a connector's Sharing tab; an extension package draws
+no Sharing page of its own. The shared conformance check
+(`scripts/extensions/conformance-gate.mjs`, rule
+`imports.sharing-panels-in-extension` in
+`scripts/extensions/lib/conformance-rules.mjs`) runs in core's enforcing run
+over every pinned package and in each extension repository through the
+reusable workflow, for a package of any kind.
+
+- **Specifiers, derived.** The SDK subpath `./connector-sharing-panels` is the
+  anchor; every key of `packages/sdk-ui/package.json` `exports` whose target
+  is a target of the anchor counts, as `<sdk name>/<subpath>` (the bare name
+  for `.`). Today: `@cinatra-ai/sdk-ui/connector-sharing-panels`. With the
+  anchor gone the list is empty; an import of it is then an undeclared SDK
+  subpath. The host's own sharing modules are application code (`@/…`), which
+  `imports.core-internal` refuses already.
+- **What it reads.** The files of the UI imports rule (every regular file of
+  the package, `dist/` and `build/` included; no test, no declaration file, no
+  link). A file whose text holds a specifier is parsed with the TypeScript
+  parser; a finding is a parsed module specifier of a static import (type-only
+  included), `import x = require()`, an export-from, a dynamic `import()`, a
+  `require()` or `module.require()` and a type `import()`, each with a string
+  literal (a template without a substitution included). A string, a comment or
+  `require.resolve` is no finding. A file that holds a specifier and does not
+  parse is an error of the check (exit 2).
+- **Key.** One finding per file and specifier, `file` = `<path> -> <specifier>`,
+  so each crossing has a key of its own in the known-findings list.
+- **Stated limits.** A specifier built at run time, written with escape
+  sequences, or reached through a relative path into `node_modules` or through
+  the package's own alias is not followed. A second SDK module that re-exports
+  the panels under another file is not derived (the reusable workflow's sparse
+  checkout holds the SDK's `package.json` only); none does today.
+
 ## Floors compared with the base branch (cinatra#3832)
 
 A ratchet gate compares a live count or list with a committed floor and fails

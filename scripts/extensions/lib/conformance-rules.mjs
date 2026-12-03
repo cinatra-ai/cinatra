@@ -305,6 +305,8 @@ export function loadLiveRules(sdkRepoRoot) {
     mcpApprovalModes: new Set(mcpApprovalModes),
     sdkExtensionsExports: Object.keys(sdkExtensionsPkg.exports ?? {}),
     sdkUiExports: Object.keys(sdkUiPkg.exports ?? {}),
+    // cinatra#3968: the specifiers under which the SDK exposes the sharing panels.
+    sharingPanelsSpecifiers: sharingPanelsSpecifiers(sdkUiPkg),
   };
 }
 
@@ -864,13 +866,8 @@ function scriptKindOf(ts, rel) {
   return ts.ScriptKind.TS;
 }
 
-/**
- * The UI specifiers of the static import and re-export declarations of `text`
- * (the file `rel`), sorted, each once. A file that does not parse is a
- * ScannerError naming `label`.
- */
-export function uiImportSpecifiers(rel, text, label = rel) {
-  const ts = loadTypeScriptParser();
+/** `text` parsed as the code file `rel`; a file that does not parse is a ScannerError naming `label`. */
+function parseCodeFile(ts, rel, text, label) {
   const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKindOf(ts, rel));
   const diag = sf.parseDiagnostics ?? [];
   if (diag.length) {
@@ -878,6 +875,17 @@ export function uiImportSpecifiers(rel, text, label = rel) {
     const { line, character } = sf.getLineAndCharacterOfPosition(d.start ?? 0);
     throw new ScannerError(`${label} does not parse (${ts.flattenDiagnosticMessageText(d.messageText, " ")} at ${line + 1}:${character + 1}); the check fails closed`);
   }
+  return sf;
+}
+
+/**
+ * The UI specifiers of the static import and re-export declarations of `text`
+ * (the file `rel`), sorted, each once. A file that does not parse is a
+ * ScannerError naming `label`.
+ */
+export function uiImportSpecifiers(rel, text, label = rel) {
+  const ts = loadTypeScriptParser();
+  const sf = parseCodeFile(ts, rel, text, label);
   const found = new Set();
   const visit = (node) => {
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
@@ -909,6 +917,104 @@ export function uiImportFindings(pkg, files, readText) {
   for (const rel of files.filter(isUiImportFile).sort()) {
     for (const spec of uiImportSpecifiers(rel, readText(rel))) {
       found.push(finding(UI_IMPORT_RULES.uiImport, rel, `a package of kind ${kindLabel(pkg)} imports or re-exports the UI package ${JSON.stringify(spec)} (${rel} -> ${spec}). An agent, a skill or a workflow ships no screen: core draws an agent's HITL step from its declaration.`));
+    }
+  }
+  return found;
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#3968: an extension package does not import the sharing panels.
+//
+// The application draws a connector's Sharing tab; a package of any kind draws
+// no Sharing page of its own. The SDK subpath the panels are exported under is
+// the one anchor. Every specifier that reaches the same file is derived from
+// the SDK's own `package.json` `exports`, so a second subpath or the bare name
+// pointed at the panels' file is read without an edit here. The host's own
+// sharing modules live in application code (`@/…`), which `imports.core-internal`
+// already refuses for every extension package.
+// ---------------------------------------------------------------------------
+
+/** The SDK subpath the sharing panels are exported under: the anchor of the derivation. */
+export const SHARING_PANELS_SUBPATH = "./connector-sharing-panels";
+
+export const SHARING_PANELS_RULES = Object.freeze({
+  sharingPanelsImport: "imports.sharing-panels-in-extension",
+});
+
+/** The target paths of one `exports` value (a path, or a conditions object). */
+function exportTargets(value) {
+  if (typeof value === "string") return [value];
+  if (value && typeof value === "object" && !Array.isArray(value)) return Object.values(value).flatMap(exportTargets);
+  return [];
+}
+
+/**
+ * The module specifiers under which the SDK package `sdkUiPkg` (its parsed
+ * `package.json`) exposes the sharing panels, sorted: every key of `exports`
+ * whose target is a target of `SHARING_PANELS_SUBPATH`, as `<name>` for "."
+ * and `<name>/<subpath>` otherwise. Empty when the SDK no longer exports the
+ * anchor (then any import of it is an undeclared subpath).
+ */
+export function sharingPanelsSpecifiers(sdkUiPkg) {
+  const name = sdkUiPkg?.name;
+  const exp = sdkUiPkg?.exports;
+  if (typeof name !== "string" || !exp || typeof exp !== "object" || Array.isArray(exp)) return [];
+  const anchor = new Set(exportTargets(exp[SHARING_PANELS_SUBPATH]));
+  if (anchor.size === 0) return [];
+  return Object.keys(exp)
+    .filter((key) => exportTargets(exp[key]).some((t) => anchor.has(t)))
+    .map((key) => (key === "." ? name : `${name}/${key.replace(/^\.\//, "")}`))
+    .sort();
+}
+
+/**
+ * The module specifiers `text` (the code file `rel`) loads or names, sorted,
+ * each once: a static import (type-only included) and `import x = require()`,
+ * an export-from, a dynamic `import()`, a `require()` or `module.require()` and
+ * a type `import()` whose argument is a string literal (a template without a
+ * substitution included). A string elsewhere is no specifier. A file that does
+ * not parse is a ScannerError naming `label`.
+ */
+export function moduleSpecifiers(rel, text, label = rel) {
+  const ts = loadTypeScriptParser();
+  const sf = parseCodeFile(ts, rel, text, label);
+  const found = new Set();
+  const take = (node) => {
+    if (node && ts.isStringLiteralLike(node)) found.add(node.text);
+  };
+  const isRequire = (callee) =>
+    (ts.isIdentifier(callee) && callee.text === "require") ||
+    (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "module" && callee.name.text === "require");
+  const visit = (node) => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) take(node.moduleSpecifier);
+    else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) take(node.moduleReference.expression);
+    else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || isRequire(node.expression))) take(node.arguments[0]);
+    else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) take(node.argument.literal);
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return [...found].sort();
+}
+
+/**
+ * RULE (cinatra#3968): a code file of an extension package of any kind does
+ * not import the sharing panels under any of `specifiers`
+ * (`sharingPanelsSpecifiers`). `files` and `readText` as for
+ * `uiImportFindings`. A file whose text holds none of the specifiers is not
+ * parsed; one that holds one is parsed, and only a parsed specifier is a
+ * finding. One finding per file and specifier, its `file` `<path> -> <specifier>`,
+ * so each crossing has a key of its own in the known-findings list.
+ */
+export function sharingPanelsImportFindings(pkg, files, readText, specifiers) {
+  if (!Array.isArray(specifiers) || specifiers.length === 0) return [];
+  const wanted = new Set(specifiers);
+  const found = [];
+  for (const rel of files.filter(isUiImportFile).sort()) {
+    const text = readText(rel);
+    if (!specifiers.some((s) => text.includes(s))) continue;
+    for (const spec of moduleSpecifiers(rel, text)) {
+      if (!wanted.has(spec)) continue;
+      found.push(finding(SHARING_PANELS_RULES.sharingPanelsImport, `${rel} -> ${spec}`, `a package of kind ${kindLabel(pkg)} imports the sharing panels ${JSON.stringify(spec)} (${rel}). The application draws a connector's Sharing tab; an extension package draws no Sharing page of its own.`));
     }
   }
   return found;
