@@ -222,7 +222,7 @@ describe("the contrast floors", () => {
 
 describe("the retro pack against its own floors", () => {
   it("passes every listed pair in light; in dark exactly three status inks fall short and raise no refusal", () => {
-    const { measurements, refusals } = measureOperatorTheme(emptyOperatorTheme());
+    const { measurements, refusals } = measureOperatorTheme(emptyOperatorTheme("retro"));
     expect(refusals).toEqual([]);
     const failing = measurements.filter((m) => !m.ok).map((m) => `${m.mode} ${m.token} on ${m.against}`).sort();
     expect(failing).toEqual([
@@ -244,6 +244,48 @@ describe("the retro pack against its own floors", () => {
     expect(result.refusals[0]).toEqual(
       expect.objectContaining({ rule: "text-contrast", token: "--success-foreground", against: "--success", mode: "dark" }),
     );
+  });
+});
+
+describe("the neutral pack against its own floors (cinatra#4728)", () => {
+  it("passes every text pair in both modes; the open owner points stay measured and raise no refusal", () => {
+    const { measurements, refusals } = measureOperatorTheme(emptyOperatorTheme("neutral"));
+    expect(refusals).toEqual([]);
+    const failing = measurements.filter((m) => !m.ok).map((m) => `${m.mode} ${m.rule} ${m.token} on ${m.against}`).sort();
+    // The light floors are corrected in the pack (muted text, the strong line).
+    // Open for the owners, and kept honest here: the dark control boundary
+    // (line-strong 1.6:1) and the warning/destructive separation (about 12 on
+    // the CIEDE2000 scale). The filled destructive is the light bad in both
+    // modes, so the separation is the same in dark.
+    expect(failing).toEqual([
+      "dark non-text-contrast --line-control on --background",
+      "dark non-text-contrast --line-control on --surface",
+      "dark non-text-contrast --line-control on --surface-strong",
+      "dark status-separation --warning on --destructive",
+      "light status-separation --warning on --destructive",
+    ]);
+    expect(measurements.filter((m) => m.rule === "text-contrast").every((m) => m.ok)).toBe(true);
+  });
+
+  it("the light muted ink and the light control boundary meet their floors on every ground", () => {
+    const { measurements } = measureOperatorTheme(emptyOperatorTheme("neutral"));
+    const light = (token: string) => measurements.filter((m) => m.mode === "light" && m.token === token);
+    expect(light("--muted-foreground").length).toBeGreaterThan(0);
+    for (const m of light("--muted-foreground")) expect(m.measured, `muted on ${m.against}`).toBeGreaterThanOrEqual(4.5);
+    expect(light("--line-control").length).toBeGreaterThan(0);
+    for (const m of light("--line-control")) expect(m.measured, `line-control on ${m.against}`).toBeGreaterThanOrEqual(3);
+  });
+
+  it("measures an override against the pack the set names", () => {
+    const override = { light: { "--muted": "#8a8f99" } };
+    const onRetro = validateOperatorTheme({ pack: "retro", overrides: override });
+    const onNeutral = validateOperatorTheme({ pack: "neutral", overrides: override });
+    const reading = (r: typeof onRetro) =>
+      r.measurements.find((m) => m.mode === "light" && m.token === "--muted-foreground" && m.against === "--sidebar")?.measured;
+    expect(reading(onRetro)).toBeDefined();
+    expect(reading(onNeutral)).toBeDefined();
+    // The two packs carry different sidebar grounds, so one ink reads differently on each.
+    expect(reading(onRetro)).not.toBeCloseTo(reading(onNeutral) as number, 3);
   });
 });
 
@@ -312,7 +354,11 @@ describe("the shape", () => {
   it("refuses a non-object set, an unknown pack and a non-string value", () => {
     expect(validateOperatorTheme(null).refusals[0].rule).toBe("shape");
     expect(validateOperatorTheme(candidate({})).ok).toBe(true);
-    expect(validateOperatorTheme({ pack: "neutral" }).refusals[0]).toEqual(expect.objectContaining({ rule: "shape", token: "pack" }));
+    // Two packs ship (cinatra#4728): neutral and retro. Any other name is refused.
+    expect(validateOperatorTheme({ pack: "neutral" }).ok).toBe(true);
+    expect(validateOperatorTheme({ pack: "sepia" }).refusals[0]).toEqual(
+      expect.objectContaining({ rule: "shape", token: "pack", message: "pack must be one of: neutral, retro" }),
+    );
     expect(validateOperatorTheme({ overrides: { light: { "--accent": 1 } } }).refusals[0].rule).toBe("shape");
     expect(validateOperatorTheme({ overrides: { light: [] } }).refusals[0].rule).toBe("shape");
   });

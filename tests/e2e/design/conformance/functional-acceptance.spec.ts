@@ -25,6 +25,8 @@ import { test, expect } from "@playwright/test";
 import {
   loadAllowlist,
   loadPinnedManifests,
+  manifestPack,
+  refuseDuplicatePackSurfaces,
   loadSpecPins,
   loadUnpinnedManifests,
   sha256Hex,
@@ -40,6 +42,18 @@ import {
 const pins = loadSpecPins();
 const manifests = loadPinnedManifests(pins);
 const unpinnedManifests = loadUnpinnedManifests(pins);
+
+// Packs (cinatra#4728): this suite opens every page in the retro pack (the pack
+// cookie in tests/e2e/config/design.config.ts), and its drivers read the retro
+// drawings. A manifest graded in another pack needs its own run in that pack,
+// so it fails here by name instead of being read against the wrong pack.
+refuseDuplicatePackSurfaces([...manifests.map((pm) => pm.manifest), ...unpinnedManifests]);
+for (const manifest of [...manifests.map((pm) => pm.manifest), ...unpinnedManifests]) {
+  const pack = manifestPack(manifest);
+  if (pack !== "retro") {
+    throw new Error(`${manifest.spec} is graded in the ${pack} pack; this suite runs in retro. Give the ${pack} pack its own run first.`);
+  }
+}
 const allowlist = loadAllowlist();
 const allowBySurface = new Map(allowlist.map((entry) => [entry.surface, entry]));
 

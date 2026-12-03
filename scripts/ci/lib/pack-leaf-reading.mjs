@@ -14,7 +14,7 @@
 /** The canonical package suffixes of the extension kinds, as the naming rule accepts them
  *  (packages/extensions/src/__tests__/naming-conformance.test.ts, isAllowedDirShapeForKind):
  *  `-agent` or `-assistant`, `-connector`, `-artifact` or `-artifacts`, `-skill`, `-workflow`. */
-const KIND_SUFFIX_RE = /-(agent|assistant|connector|artifacts?|skill|workflow)$/;
+export const KIND_SUFFIX_RE = /-(agent|assistant|connector|artifacts?|skill|workflow)$/;
 
 /** `pack-slug-in-core` (cinatra#4531): the leaf of every pack (its package name without the
  *  scope), mapped to the package(s) that carry it. Derived from the pack universe, never

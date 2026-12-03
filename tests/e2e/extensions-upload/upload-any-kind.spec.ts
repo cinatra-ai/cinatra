@@ -352,8 +352,8 @@ const PALETTES = ["light", "dark"] as const;
 async function applyPalette(page: Page, palette: (typeof PALETTES)[number]): Promise<void> {
   await page.emulateMedia({ colorScheme: palette });
   await page.evaluate((mode) => {
-    document.documentElement.classList.toggle("dark", mode === "dark");
-    document.documentElement.setAttribute("data-theme", mode);
+    // The mode is the root's `data-mode`; `data-theme` names the pack and stays as the layout set it (cinatra#4728).
+    document.documentElement.setAttribute("data-mode", mode);
   }, palette);
 }
 

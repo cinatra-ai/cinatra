@@ -151,8 +151,10 @@ jobs:
     - name: the refresh must have rewritten only the expected baselines, at least one (fail closed)
       run: |
         set -euo pipefail
-        changed="$(git diff --name-only -- tests/e2e/design/__screenshots__ | sort)"
-        expected="$(printf '%s\n' tests/e2e/design/__screenshots__/design-fixtures-dark.png tests/e2e/design/__screenshots__/design-fixtures-light.png | sort)"
+        # A changed tracked baseline, or a new neutral one (untracked until it lands).
+        changed="$( { git diff --name-only -- tests/e2e/design/__screenshots__; git ls-files --others --exclude-standard -- tests/e2e/design/__screenshots__; } | sort -u)"
+        # cinatra#4728: the neutral pack has its own two baselines; the first refresh creates them.
+        expected="$(printf '%s\n' tests/e2e/design/__screenshots__/design-fixtures-dark.png tests/e2e/design/__screenshots__/design-fixtures-light.png tests/e2e/design/__screenshots__/design-fixtures-neutral-dark.png tests/e2e/design/__screenshots__/design-fixtures-neutral-light.png | sort)"
         echo "changed:"; printf '%s\n' "$changed"
         # 2026-09-18: a palette-local change rewrites ONE golden (the other stays byte-identical); the check accepts any
         # non-empty subset of the two expected files and still refuses a third file (below: an untracked one too).
@@ -161,7 +163,12 @@ jobs:
           [ -n "$f" ] || continue
           printf '%s\n' "$expected" | grep -qxF "$f" || { echo "::error::the refresh rewrote an unexpected file: $f"; exit 1; }
         done <<< "$changed"
-        if [ -n "$(git status --porcelain --untracked-files=all -- tests/e2e/design/__screenshots__ | grep '^??' || true)" ]; then echo "::error::the refresh created baseline files that are not in the repository"; exit 1; fi
+        # An untracked file passed the expected-list check above; nothing else may be created.
+        untracked="$(git ls-files --others --exclude-standard -- tests/e2e/design/__screenshots__ | sort)"
+        while IFS= read -r f; do
+          [ -n "$f" ] || continue
+          printf '%s\n' "$expected" | grep -qxF "$f" || { echo "::error::the refresh created a baseline file that is not expected: $f"; exit 1; }
+        done <<< "$untracked"
     - name: upload the refreshed baselines
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:

@@ -23,7 +23,7 @@ import { measureOperatorTheme, type Measurement } from "../validate-overrides";
 
 describe("previewVariables", () => {
   it("sets every preview token for the mode, the diff on top of the pack, aliases followed", () => {
-    const derived = derivePalette({ accent: "#2559c9", radiusStep: 4 });
+    const derived = derivePalette({ accent: "#2559c9", radiusStep: 4 }, "retro");
     const light = previewVariables(derived.set, "light");
     const dark = previewVariables(derived.set, "dark");
     for (const token of PREVIEW_TOKENS) {
@@ -43,7 +43,7 @@ describe("previewVariables", () => {
 
 describe("pairRows and the count line", () => {
   it("merges the two modes of a pair into one row in the contract's order", () => {
-    const { measurements } = measureOperatorTheme(emptyOperatorTheme());
+    const { measurements } = measureOperatorTheme(emptyOperatorTheme("retro"));
     const rows = pairRows(measurements);
     expect(rows.length).toBe(measurements.length / 2);
     expect(rows[0].rule).toBe("text-contrast");
@@ -91,7 +91,7 @@ describe("fieldForToken and fieldNotes", () => {
   });
 
   it("groups adjustments, problems and refusals by field", () => {
-    const derived = derivePalette({ accent: "#f59e0b" });
+    const derived = derivePalette({ accent: "#f59e0b" }, "retro");
     const notes = fieldNotes({ adjustments: derived.adjustments, refusals: derived.refusals, inputs: derived.inputs, problems: [] });
     expect(notes.accent.adjustments.length).toBe(3);
     expect(notes.secondaryAccent.adjustments).toEqual([]);
@@ -114,8 +114,8 @@ describe("fieldForToken and fieldNotes", () => {
 
 describe("applyDerivedToDraft", () => {
   it("replaces the draft's diff with the derived one and keeps the branding", () => {
-    const draft = { ...emptyOperatorTheme(), overrides: { shared: { "--radius": "0" }, light: { "--primary": "#000000" }, dark: {} }, branding: { name: "Nordlicht" } };
-    const derived = derivePalette({ accent: "#2559c9" });
+    const draft = { ...emptyOperatorTheme("retro"), overrides: { shared: { "--radius": "0" }, light: { "--primary": "#000000" }, dark: {} }, branding: { name: "Nordlicht" } };
+    const derived = derivePalette({ accent: "#2559c9" }, "retro");
     const next = applyDerivedToDraft(draft, derived);
     expect(next.overrides).toEqual(derived.set.overrides);
     expect(next.overrides.shared["--radius"]).toBeUndefined();

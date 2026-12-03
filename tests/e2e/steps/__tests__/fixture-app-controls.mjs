@@ -80,9 +80,8 @@ const CONTROL_RUNNER = `<script>
   }
   function theme(op) {
     var root = document.documentElement;
-    var next = root.classList.contains(op.theme.dark) ? "light" : "dark";
-    root.classList.remove(op.theme.dark, op.theme.light);
-    root.classList.add(op.theme[next]);
+    var next = root.getAttribute("data-mode") === "dark" ? "light" : "dark";
+    root.setAttribute("data-mode", next);
     if (!op.theme.islands) return;
     after(op.theme.delayMs, function () {
       document.querySelectorAll(op.theme.islands).forEach(function (frame) {
@@ -189,9 +188,9 @@ const CONTROL_RUNNER = `<script>
 })();
 </script>`;
 
-function controlPage(title, body, { behaviour = [], timeline = [], rootClass = "" } = {}) {
+function controlPage(title, body, { behaviour = [], timeline = [], rootMode = "" } = {}) {
   return `<!doctype html>
-<html${rootClass ? ` class="${rootClass}"` : ""}><head><meta charset="utf-8"><title>${title}</title></head>
+<html${rootMode ? ` data-mode="${rootMode}"` : ""}><head><meta charset="utf-8"><title>${title}</title></head>
 <body>
 ${body}
 <script type="application/json" id="fixture-behaviour">${JSON.stringify(behaviour)}</script>
@@ -361,9 +360,9 @@ function themePage(scenario) {
     : `<header id="theme-header">${THEME_TOGGLE}</header>`;
   const body = header + (scenario.island ? themeIsland(scenario.island) : "<p>No review card on this page.</p>");
   const islands = scenario.follows ? "iframe[data-fixture-island]" : null;
-  const behaviour = scenario.toggle ? [{ press: "#theme-toggle", theme: { light: "cinatra", dark: "dark", islands, delayMs: 150 } }] : [];
+  const behaviour = scenario.toggle ? [{ press: "#theme-toggle", theme: { islands, delayMs: 150 } }] : [];
   const timeline = scenario.mountAfterMs ? [{ at: scenario.mountAfterMs, target: "#theme-header", html: THEME_TOGGLE }] : [];
-  return controlPage("Theme", body, { behaviour, timeline, rootClass: scenario.root === "dark" ? "dark" : "cinatra" });
+  return controlPage("Theme", body, { behaviour, timeline, rootMode: scenario.root === "dark" ? "dark" : "light" });
 }
 
 /** The island's document: its wrapper reports the scheme it was pointed at, or none. */

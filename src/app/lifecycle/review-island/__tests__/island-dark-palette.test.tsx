@@ -124,7 +124,9 @@ function paletteBlock(selector: string): Decls {
   const out: Decls = new Map();
   let seen = 0;
   for (const rule of RULES) {
-    if (rule.selector !== selector) continue;
+    // A pack block lists its selectors (cinatra#4728): the retro blocks keep
+    // `.cinatra` and `.dark` as one part of the list.
+    if (!rule.selector.split(",").map((part) => part.trim()).includes(selector)) continue;
     seen += 1;
     for (const [name, value] of declarationsIn(rule.body)) out.set(name, value);
   }

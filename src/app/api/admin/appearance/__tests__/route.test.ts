@@ -88,12 +88,12 @@ describe("GET", () => {
     expect((await GET()).status).toBe(403);
   });
 
-  it("returns the empty set and the pack's measurements when nothing is stored", async () => {
+  it("returns the empty set on the default pack, neutral, and its measurements when nothing is stored", async () => {
     getActorContext.mockResolvedValue(admin);
     const response = await GET();
     expect(response.status).toBe(200);
     const json = await response.json();
-    expect(json.set).toEqual({ pack: "retro", overrides: { shared: {}, light: {}, dark: {} }, branding: {} });
+    expect(json.set).toEqual({ pack: "neutral", overrides: { shared: {}, light: {}, dark: {} }, branding: {} });
     expect(json.measurements.length).toBeGreaterThan(50);
   });
 });

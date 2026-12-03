@@ -45,9 +45,11 @@ const HEX_RE = /^#[0-9a-f]{6}$/i;
 type Props = {
   /** The derived diff goes into the operator layer's draft; nothing is saved here. */
   onApply: (set: OperatorThemeSet) => void;
+  /** The pack the draft runs: the diff is derived over it (cinatra#4728). */
+  pack: OperatorThemeSet["pack"];
 };
 
-export function BrandBuilder({ onApply }: Props) {
+export function BrandBuilder({ onApply, pack }: Props) {
   const [accent, setAccent] = useState("");
   const [secondaryAccent, setSecondaryAccent] = useState("");
   const [neutralTint, setNeutralTint] = useState("");
@@ -72,6 +74,7 @@ export function BrandBuilder({ onApply }: Props) {
           headers: { "content-type": "application/json" },
           signal: controller.signal,
           body: JSON.stringify({
+            pack,
             brand: {
               accent: accent.trim(),
               secondaryAccent: secondaryAccent.trim() || undefined,
@@ -101,7 +104,7 @@ export function BrandBuilder({ onApply }: Props) {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [accent, secondaryAccent, neutralTint, radiusStep]);
+  }, [accent, secondaryAccent, neutralTint, radiusStep, pack]);
 
   const notes = useMemo(() => fieldNotes(preview), [preview]);
   const rows = useMemo(() => pairRows(preview?.measurements ?? []), [preview]);
