@@ -16,6 +16,12 @@ const serverOnlyStub = path.join(
 
 export default defineConfig({
   resolve: {
+    // Vite 8 native: read tsconfig.json `paths`, as the root and agents configs
+    // do. Root `src/` and packages/agents sources reached from these tests import
+    // workspace packages the root has no node_modules link for (org-write-kernel,
+    // registries, agent-ui-protocol subpaths). Vite runs `alias` BEFORE this, so
+    // the stubs below continue to win.
+    tsconfigPaths: true,
     alias: {
       "server-only": serverOnlyStub,
       // Fallback for app `@/` imports reached transitively through workspace
