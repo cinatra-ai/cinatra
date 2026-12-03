@@ -65,7 +65,9 @@
 // schemas pg_catalog, information_schema, pg_toast* and pg_temp* are not read
 // (schemas and roles are); the product's name functions are loaded from the
 // checkout's TypeScript source, so the runner needs a Node that strips types
-// (22.18 or later; an older one fails closed).
+// (22.18 or later; an older one fails closed). A package for which a product
+// function refuses a name form (an unscoped name; a role over 63 bytes) has no
+// such form; the other packages are still judged.
 //
 // CLI: node scripts/ci/boot-rows-absent-extensions.mjs --repo-root <dir> < rows-and-catalog
 //   exit 0: no unlisted finding, no stale entry, the list does not grow;
@@ -144,14 +146,27 @@ export async function loadNameFunctions(repoRoot) {
  * `packs` is every package of both locks; `tablePrefix` and `roleName` are the product's functions.
  */
 export function catalogFindings(catalog, { packs, absent, tablePrefix, roleName }) {
-  const prefixes = [...packs].map((p) => ({ p, prefix: tablePrefix(p), role: roleName(p) }));
+  // Each name form is derived per package inside its own guard: a function that refuses a package
+  // (an unscoped name owns no prefix; a role over PostgreSQL's 63-byte limit cannot exist) leaves that
+  // package without that form, and every other package is still judged.
+  const derive = (fn, p) => {
+    try {
+      return fn(p);
+    } catch {
+      return null;
+    }
+  };
+  const prefixes = [...packs].map((p) => ({ p, prefix: derive(tablePrefix, p), role: derive(roleName, p) }));
   const leaves = packLeafNames(absent);
   const counts = new Map();
   for (const o of catalog) {
     const owners = new Set();
     let best = null;
     for (const x of prefixes) {
-      if ((o.name.startsWith(x.prefix) || o.name === x.role) && (!best || x.prefix.length > best.prefix.length)) best = x;
+      const byPrefix = x.prefix !== null && o.name.startsWith(x.prefix);
+      const byRole = x.role !== null && o.name === x.role;
+      const length = x.prefix?.length ?? x.role?.length ?? 0;
+      if ((byPrefix || byRole) && (!best || length > best.length)) best = { p: x.p, length };
     }
     if (best && absent.has(best.p)) owners.add(best.p);
     for (const leaf of leafParts(o.name, leaves)) for (const p of leaves.get(leaf)) owners.add(p);

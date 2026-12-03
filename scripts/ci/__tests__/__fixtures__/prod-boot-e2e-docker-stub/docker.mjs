@@ -287,11 +287,12 @@ function execPg(cmd, stdin) {
   if (equal(cmd, [...base, "-tA", "-v", "ON_ERROR_STOP=1", "-c", CALLS.catalogSql])) {
     record("catalogSql");
     const line = (kind, schema, table, name) => `catalog\t${kind}\t${schema}\t${table}\t${name}`;
-    const out = [line("schema", "", "", "cinatra"), line("table", "cinatra", "", "installed_extension")];
+    const tables = new Set([line("schema", "", "", "cinatra"), line("table", "cinatra", "", "installed_extension")]);
+    const out = [];
     for (const key of listedKeys()) {
       if (!isCatalogKey(key)) {
         const [schema, table] = key.split(" ")[0].split(".");
-        out.push(line("table", schema, "", table));
+        tables.add(line("table", schema, "", table));
         continue;
       }
       const [, kind, place, count] = key.match(/^(\S+) (\S+) -> .+?(?: \(x(\d+)\))?$/);
@@ -299,7 +300,8 @@ function execPg(cmd, stdin) {
       const name = parts.pop();
       for (let i = 0; i < Number(count ?? 1); i += 1) out.push(line(kind, parts[0] ?? "", parts[1] ?? "", name));
     }
-    process.stdout.write(`${[...new Set(out)].join("\n")}\n`);
+    // The real query prints one line per object (no DISTINCT): n overloads are n equal lines.
+    process.stdout.write(`${[...tables, ...out].join("\n")}\n`);
     process.exit(0);
   }
   if (equal(cmd, [...base, "-tA", "-F", " ", "-c", CALLS.anchorCountsSql])) {

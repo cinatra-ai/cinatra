@@ -510,9 +510,11 @@ ORDER BY 1 \gexec
 SQL
 ) || fail "could not dump the rows of the fresh database."
 # The same database's own catalog after the boot (cinatra#5362 stage 2), one
-# line per object: catalog, kind, schema, table, name. Appended to the rows dump.
+# line per object: catalog, kind, schema, table, name (a tab or line break inside a
+# quoted name becomes a space, so one name is one field). Appended to the rows dump.
 CATALOG_SQL=$(cat <<'SQL'
-SELECT concat_ws(chr(9), 'catalog', k, s, t, n) FROM (
+SELECT concat_ws(chr(9), 'catalog', k, translate(s, chr(9) || chr(10) || chr(13), '   '),
+                 translate(t, chr(9) || chr(10) || chr(13), '   '), translate(n, chr(9) || chr(10) || chr(13), '   ')) FROM (
   SELECT 'schema' AS k, '' AS s, '' AS t, nspname AS n FROM pg_namespace
   UNION ALL SELECT 'role', '', '', rolname FROM pg_roles
   UNION ALL SELECT CASE WHEN c.relkind IN ('r', 'p') THEN 'table' WHEN c.relkind IN ('i', 'I') THEN 'index'

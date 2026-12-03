@@ -186,6 +186,29 @@ describe("boot-rows-absent-extensions, the catalog (cinatra#5362 stage 2)", () =
     expect(() => mod.splitDump("catalog\tnot-a-kind\ts\t\tn")).toThrow(/not a catalog object/);
   });
 
+  it("judges every other package when the product refuses a name form for one (a 49-byte slug owns no role)", async () => {
+    expect(typeof mod.catalogFindings).toBe("function");
+    const m = await import(MANIFEST);
+    const long = `@cinatra-ai/${"x".repeat(39)}-connector`;
+    expect(long.length - "@cinatra-ai/".length).toBe(49);
+    expect(() => m.extensionDatabaseRoleName(long)).toThrow(/63-byte/);
+    const wide = new Set([...absent, long]);
+    const args = { packs: new Set([REQUIRED, ...wide]), absent: wide, tablePrefix: m.extensionTablePrefix, roleName: m.extensionDatabaseRoleName };
+    const clean = [obj("table", "cinatra", "", "installed_extension")];
+    expect(() => mod.catalogFindings(clean, args)).not.toThrow();
+    expect(mod.catalogFindings(clean, args)).toEqual([]);
+    const table = `${m.extensionTablePrefix(ABSENT)}items`;
+    expect(mod.catalogFindings([...clean, obj("table", "public", "", table)], args)).toEqual([`table public.${table} -> ${ABSENT}`]);
+    const verdict = mod.judge({ rows: [anchor], required, absent: wide, listed: {}, catalog: clean, names: await names() });
+    expect(verdict.ok).toBe(true);
+  });
+
+  // red-first-pin: fails closed when the product's name functions cannot be loaded
+  it("fails closed when the product's name functions cannot be loaded", async () => {
+    expect(typeof mod.loadNameFunctions).toBe("function");
+    await expect(mod.loadNameFunctions(mkdtempSync(join(tmpdir(), "boot-rows-no-manifest-")))).rejects.toThrow();
+  });
+
   it("prod-boot-e2e.sh appends the catalog dump to the rows it pipes to the reader", () => {
     const text = readFileSync(SCRIPT, "utf8");
     expect(text).toContain('BOOT_CATALOG=$(docker exec "$PG" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 -c "$CATALOG_SQL")');
