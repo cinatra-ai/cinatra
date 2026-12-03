@@ -1509,6 +1509,16 @@ export const MANIFEST_NAME_FIELDS = [
   ["cinatra.widgetStream.agentSlug", (c) => [c.widgetStream].flat().map((w) => w?.agentSlug)],
 ];
 
+/** The skill names an extension declares (cinatra#5512): the values of `cinatra.capabilities`, the map
+ *  from a capability key to the extension's own skill slug. The object condition mirrors the product's
+ *  resolver (packages/skills/src/extension-skill-resolver.ts, `if (rawCaps && typeof rawCaps === "object"
+ *  && !Array.isArray(rawCaps))`); a value that is not a non-empty string is skipped, as the resolver's
+ *  `if (typeof v === "string" && v)` skips it (manifestShortNames applies that). Read by the rule
+ *  `pack-skill-name-set-in-core` only. */
+export const MANIFEST_SKILL_NAME_FIELDS = [
+  ["cinatra.capabilities", (c) => (c.capabilities && typeof c.capabilities === "object" && !Array.isArray(c.capabilities) ? Object.values(c.capabilities) : [])],
+];
+
 /** The names the manifests of the pinned extensions declare (MANIFEST_NAME_FIELDS), as
  *  Map<name, declaring packages (sorted)>. `manifests` is Map<package name, parsed package.json>. A
  *  pack that is an artifact (by its kind suffix, as packShortNames, or its declared `cinatra.kind`) is
@@ -1697,31 +1707,46 @@ function closedSets(sf) {
  *  extensions is a decision written for those extensions: a list of site systems, of LLM providers, of
  *  agent lanes. One finding per set, at the line where the set starts; its detail is the short names
  *  found, sorted, with the position. The same files, parser and exclusions as scanPackLeafLiterals. */
-export function scanPackShortNameSets({ file, text, packs, declaredNames = new Map() }) {
+export function scanPackShortNameSets({ file, text, packs, declaredNames = new Map(), skillNames = new Map() }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const names = packShortNames(packs, declaredNames);
+  // cinatra#5512: the same sets read once more with the capability skill names added (withSkills).
+  const merged = new Map(declaredNames);
+  for (const [n, owners] of skillNames) merged.set(n, [...new Set([...(merged.get(n) ?? []), ...owners])]);
+  const withSkills = skillNames.size ? packShortNames(packs, merged) : null;
   const out = [];
   const counts = new Map();
-  for (const set of closedSets(sf)) {
-    const found = [...new Set(set.values.filter((v) => v !== null && names.has(v)))].sort();
-    if (found.length < 2) continue;
-    const owners = [...new Set(found.flatMap((v) => names.get(v)))].sort();
+  const read = (set, vocabulary, rule, only) => {
+    const found = [...new Set(set.values.filter((v) => v !== null && vocabulary.has(v)))].sort();
+    if (found.length < 2 || (only && !found.some(only))) return;
+    const owners = [...new Set(found.flatMap((v) => vocabulary.get(v)))].sort();
     // cinatra#5490: one pack may declare several names (its leaf and its manifest names); a set of
     // the names of ONE pack is not a set of extensions.
-    if (owners.length < 2) continue;
+    if (owners.length < 2) return;
     out.push(
       finding(
-        PACK_SHORT_NAME_SET_RULE,
+        rule,
         file,
         sf.getLineAndCharacterOfPosition(set.node.getStart(sf)).line + 1,
-        occurrenceDetail(counts, PACK_SHORT_NAME_SET_RULE, `${found.join(", ")} (${set.position})`),
+        occurrenceDetail(counts, rule, `${found.join(", ")} (${set.position})`),
         `core holds a closed set of the extensions ${owners.join(", ")} by their short names; behaviour follows a declaration, never a list of extensions`,
       ),
     );
+  };
+  for (const set of closedSets(sf)) {
+    read(set, names, PACK_SHORT_NAME_SET_RULE, null);
+    // pack-skill-name-set-in-core: only a set that holds a skill name the rule above does not read.
+    if (withSkills) read(set, withSkills, PACK_SKILL_NAME_SET_RULE, (v) => !names.has(v));
   }
   return out;
 }
+
+/** `pack-skill-name-set-in-core` (cinatra#5512): a closed set, read as `pack-short-name-set-in-core`
+ *  reads it, whose names with the capability skill names added (MANIFEST_SKILL_NAME_FIELDS) belong to
+ *  two or more packs and hold at least one skill name that the rule above does not read. A rule of its
+ *  own: the finding of the rule above cannot change its key, as the base guard refuses a changed key. */
+export const PACK_SKILL_NAME_SET_RULE = "pack-skill-name-set-in-core";
 
 /** `pack-slug-in-core-json` (cinatra#4531, stage 4): a JSON file of core's own (isProductJsonFile,
  *  in the directories the rule walks) whose string values or object keys name a pack's leaf. Its own
@@ -2740,6 +2765,8 @@ export const KNOWN_RULES = new Set([
   "pack-named-core-tool",
   // cinatra#5357, stage 1.
   "vendor-short-name-in-core-name",
+  // cinatra#5512.
+  "pack-skill-name-set-in-core",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -2963,6 +2990,8 @@ export function scanRepository({
   // cinatra#5490: the names the pinned manifests declare, read where the extension tree is read (a
   // fixture tree that passes `declaredTypeIds` has none).
   const declaredNames = declaredTypeIds ? new Map() : loadManifestShortNames(repoRoot, pinnedPacks);
+  // cinatra#5512: the capability skill names, by the same reader.
+  const skillNames = declaredTypeIds ? new Map() : loadManifestShortNames(repoRoot, pinnedPacks, MANIFEST_SKILL_NAME_FIELDS);
   // `singleFamilyKinds` likewise (cinatra#5364); the real run reads the manifests.
   const families = singleFamilyKinds ?? loadSingleFamilyStepKinds(repoRoot);
   const aliases = productPathAliases(repoRoot);
@@ -2977,7 +3006,7 @@ export function scanRepository({
       findings.push(...scanDeclaredTypeIds({ file, text, declaredTypeIds: typeIds, packs, workspacePackages }));
       findings.push(...scanScopedToolAdmissions({ file, text, packs }));
       findings.push(...scanPackLeafLiterals({ file, text, packs }));
-      findings.push(...scanPackShortNameSets({ file, text, packs, declaredNames }));
+      findings.push(...scanPackShortNameSets({ file, text, packs, declaredNames, skillNames }));
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
       const kinds = scanStepScreenKindTables({ file, text, packs, singleFamilyKinds: families });
       findings.push(...kinds.findings);

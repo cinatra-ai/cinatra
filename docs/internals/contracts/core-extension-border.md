@@ -220,10 +220,18 @@ recorded finding changes.
 Stated limits of the manifest reading: a name an extension declares only at run time by its code,
 display text (`displayName`, labels, descriptions), keys and ids that name something other than the
 extension itself (`providerConfigKey`, `sourceTemplateId`, `roles`, `tools[].name`,
-`devCliModules` keys, `vendor.key`), and a skill's name in `capabilities` values or in its
-`SKILL.md` are not read. Next stage: a skill's own name (`capabilities` values, the `name` of its
-`SKILL.md`); on main it changes the recorded key of the assistant's skill bundle set, so it lands with
-its ledger change.
+`devCliModules` keys, `vendor.key`), and a skill's name in its `SKILL.md` only are not read.
+
+The skill names an extension declares (cinatra#5512), the string values of `cinatra.capabilities`
+(the map from a capability key to the extension's own skill slug; a value that is not a non-empty
+string is skipped, as the product's resolver skips it), are read by the same manifest reader for the
+rule `pack-skill-name-set-in-core`. It reads the same closed sets as this rule, with the skill names
+added, and reports a set only when its names belong to two or more different packs and it holds at
+least one skill name that this rule's own names do not hold; a set this rule already explains is not
+reported twice. It is a rule of its own because a finding of this rule cannot change its key: the
+check's base guard refuses a changed key by design. The assistant's skill bundle array in
+`src/lib/assistant-runtime/cinatra-assistant-sidecar.ts` is therefore recorded under both rules, and
+cinatra#4524 removes both.
 
 What the check reads: the product source files of stage 1 (same files, parser and exclusions). A
 closed set whose string members are EXACTLY the short names of two or more different packs is a
