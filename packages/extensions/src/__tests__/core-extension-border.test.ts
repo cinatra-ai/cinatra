@@ -762,20 +762,52 @@ describe("core/extension border — a short name is also a name the manifest dec
     "src/lib/desks.ts":
       'export const DESKS = ["ledger-desk", "skylark"];\n' +
       'export type Relay = "zephyr-relay" | "mcp-hub";\n' +
-      'export const PLAIN = ["ledger-desk", "plain"];\n',
+      'export const PLAIN = ["ledger-desk", "plain"];\n' +
+      'export const MIXED = ["ledger-desk", "zephyr-relay"];\n',
   };
   const DECLARING = {
     [LEDGER]: { widgetStream: [{ agentSlug: "ledger-desk" }] },
     [RELAY]: { slug: "mcp-hub", llmProvider: { provider: "skylark" } },
   };
 
-  it("a closed set of names the manifests declare, also beside a package-derived short name, is a finding", () => {
+  it("a closed set of names of two different packs is a finding; the names of one pack are not", () => {
     const { root, baselinePath } = tree(DECLARING, CORE);
     try {
+      // Line 2 holds two names of ONE pack (its leaf and its slug): no set of extensions.
       expect(sets(root, baselinePath).sort()).toEqual([
         "src/lib/desks.ts:1 ledger-desk, skylark (array literal)",
-        "src/lib/desks.ts:2 mcp-hub, zephyr-relay (union type)",
+        "src/lib/desks.ts:4 ledger-desk, zephyr-relay (array literal)",
       ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("two names that one pack declares in its manifest are no finding", () => {
+    const { root, baselinePath } = tree(
+      { [LEDGER]: { widgetStream: [{ agentSlug: "ledger-desk" }] }, [RELAY]: { slug: "mcp-hub", llmProvider: { provider: "skylark" } } },
+      { "src/lib/relay.ts": 'export type Relay = "mcp-hub" | "skylark";\n' },
+    );
+    try {
+      expect(sets(root, baselinePath)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("two manifest names of two different packs are a finding", () => {
+    const { root, baselinePath } = tree(DECLARING, { "src/lib/pair.ts": 'export type Pair = "mcp-hub" | "ledger-desk";\n' });
+    try {
+      expect(sets(root, baselinePath)).toEqual(["src/lib/pair.ts:1 ledger-desk, mcp-hub (union type)"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("a manifest name and the package-derived short name of another pack are a finding", () => {
+    const { root, baselinePath } = tree(DECLARING, { "src/lib/mixed.ts": 'export const M = ["zephyr-relay", "ledger-desk"];\n' });
+    try {
+      expect(sets(root, baselinePath)).toEqual(["src/lib/mixed.ts:1 ledger-desk, zephyr-relay (array literal)"]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

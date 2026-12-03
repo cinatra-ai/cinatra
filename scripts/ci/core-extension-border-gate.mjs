@@ -1707,6 +1707,9 @@ export function scanPackShortNameSets({ file, text, packs, declaredNames = new M
     const found = [...new Set(set.values.filter((v) => v !== null && names.has(v)))].sort();
     if (found.length < 2) continue;
     const owners = [...new Set(found.flatMap((v) => names.get(v)))].sort();
+    // cinatra#5490: one pack may declare several names (its leaf and its manifest names); a set of
+    // the names of ONE pack is not a set of extensions.
+    if (owners.length < 2) continue;
     out.push(
       finding(
         PACK_SHORT_NAME_SET_RULE,

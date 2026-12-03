@@ -206,6 +206,8 @@ every package the two locks pin, the check reads the extension's own `package.js
 slug of its widget agent, also in a list of `widgetStream` entries). An artifact pack (kind suffix
 `-artifact` or `-artifacts`, or `cinatra.kind` `artifact`) is left out, for the reason above. A
 pinned package whose manifest cannot be read or parsed fails the check with a message that names it.
+One pack may so carry several short names; a set counts the packs that own its names, so a set of
+names of one pack is not a finding.
 On main today the fields add two names that no package name carries (`drupal-content-editor`,
 `wordpress-content-editor`); the other declared values equal a package-derived short name, and no
 recorded finding changes.
