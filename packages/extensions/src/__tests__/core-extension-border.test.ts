@@ -3875,6 +3875,30 @@ describe("core/extension border — pack-named-tool-name-set", () => {
     ]);
   });
 
+  it("reads a tool-name set by syntax: trailing commas, type arguments, wrappers and a same-file constant", () => {
+    const text = [
+      'const QUILL_TOOL = "quill_ledger_const";',
+      'const A_TOOL_NAMES = new Set(["quill_ledger_send",],);',
+      'const B_TOOL_NAMES = (new Set<string>([`quill_ledger_tpl`, QUILL_TOOL]) as ReadonlySet<string>);',
+      'const C_TOOL_NAMES = new Set(["quill_notes_publish"] as const) satisfies ReadonlySet<string>;',
+    ].join("\n");
+    expect(read(text)).toEqual([
+      "pack-named-tool-name-set 2 quill_ledger_send",
+      "pack-named-tool-name-set 3 quill_ledger_tpl",
+      "pack-named-tool-name-set 3 quill_ledger_const",
+      "pack-named-tool-name-set 4 quill_notes_publish",
+    ]);
+  });
+
+  it("does not read declaration text inside a string or a comment as a tool-name set", () => {
+    const text = [
+      'export const HELP = \'const X_TOOL_NAMES = new Set(["quill_ledger_send"])\';',
+      'export const DOC = `const Y_TOOL_NAMES = new Set(["quill_ledger_send"])`;',
+      '// const Z_TOOL_NAMES = new Set(["quill_ledger_send"]);',
+    ].join("\n");
+    expect(read(text)).toEqual([]);
+  });
+
   it("does not read a set whose name does not end in TOOL_NAMES or ToolNames", () => {
     const text = [
       'const BLOCKED_HOSTNAMES = new Set(["quill_ledger_host"]);',
@@ -4269,6 +4293,7 @@ describe("core/extension border — reversed connector slugs and hand catalog re
   });
 
   const DIRS = new Map([["@cinatra-ai/connectors-catalog", "packages/connectors-catalog"]]);
+  const CATALOG_DETAIL = "reads the hand catalog";
   const readers = (file: string, text: string): string[] => {
     if (!more.scanHandCatalogReaders) return ["not a function"];
     return more.scanHandCatalogReaders({ file, text, workspaceDirs: DIRS, aliases: [] }).map((f) => `${f.rule} ${f.file}:${f.line} ${f.detail}`);
@@ -4284,15 +4309,15 @@ describe("core/extension border — reversed connector slugs and hand catalog re
           'export const later = () => import("@cinatra-ai/connectors-catalog");',
         ].join("\n"),
       ),
-    ).toEqual([`${READER} src/lib/a.ts:2 @cinatra-ai/connectors-catalog/descriptors.mjs`]);
+    ).toEqual([`${READER} src/lib/a.ts:2 ${CATALOG_DETAIL}`]);
     expect(readers("src/lib/c.ts", 'export { listConnectorDescriptors } from "@cinatra-ai/connectors-catalog";\n')).toEqual([
-      `${READER} src/lib/c.ts:1 @cinatra-ai/connectors-catalog`,
+      `${READER} src/lib/c.ts:1 ${CATALOG_DETAIL}`,
     ]);
     expect(readers("src/lib/d.ts", "export const load = () => import(`@cinatra-ai/connectors-catalog/descriptors.mjs`);\n")).toEqual([
-      `${READER} src/lib/d.ts:1 @cinatra-ai/connectors-catalog/descriptors.mjs`,
+      `${READER} src/lib/d.ts:1 ${CATALOG_DETAIL}`,
     ]);
     expect(readers("packages/foo/src/x.ts", 'import "../../connectors-catalog/src/descriptors.mjs";\n')).toEqual([
-      `${READER} packages/foo/src/x.ts:1 ../../connectors-catalog/src/descriptors.mjs`,
+      `${READER} packages/foo/src/x.ts:1 ${CATALOG_DETAIL}`,
     ]);
   });
 
@@ -4307,6 +4332,21 @@ describe("core/extension border — reversed connector slugs and hand catalog re
     ].join("\n");
     expect(readers("src/lib/b.ts", text)).toEqual([]);
     expect(readers("packages/connectors-catalog/src/index.ts", 'export * from "./descriptors.mjs";\n')).toEqual([]);
+  });
+
+  it("keys a file that imports the catalog root and a subpath by the file alone, in either import order", () => {
+    const keysOf = (text: string) =>
+      !more.scanHandCatalogReaders
+        ? ["not a function"]
+        : more.scanHandCatalogReaders({ file: "src/lib/both.ts", text, workspaceDirs: DIRS, aliases: [] }).map((f) => gate.keyOf(f));
+    const root = 'import { listConnectorDescriptors } from "@cinatra-ai/connectors-catalog";';
+    const sub = 'import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";';
+    const rootFirst = keysOf([root, sub].join("\n"));
+    const subFirst = keysOf([sub, root].join("\n"));
+    expect(rootFirst).toHaveLength(1);
+    expect(subFirst).toEqual(rootFirst);
+    expect(keysOf(root)).toEqual(rootFirst);
+    expect(rootFirst).toEqual([`${READER}::src/lib/both.ts::${CATALOG_DETAIL}`]);
   });
 
   it("the real tree: every finding of both rules is recorded with the issue that removes it, and nothing else is", () => {

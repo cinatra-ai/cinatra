@@ -31,67 +31,67 @@
   "entries": [
     {
       "rule": "hand-catalog-reader-in-core",
-      "key": "packages/extensions/src/connector-handler.ts::@cinatra-ai/connectors-catalog",
+      "key": "packages/extensions/src/connector-handler.ts::reads the hand catalog",
       "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
     },
     {
       "rule": "hand-catalog-reader-in-core",
-      "key": "src/lib/configuration-needs.server.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "key": "src/lib/configuration-needs.server.ts::reads the hand catalog",
       "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
     },
     {
       "rule": "hand-catalog-reader-in-core",
-      "key": "src/lib/connection-identity-seam.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "key": "src/lib/connection-identity-seam.ts::reads the hand catalog",
       "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
     },
     {
       "rule": "hand-catalog-reader-in-core",
-      "key": "src/lib/connection-use-gate.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "key": "src/lib/connection-use-gate.ts::reads the hand catalog",
       "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
     },
     {
       "rule": "hand-catalog-reader-in-core",
-      "key": "src/lib/connector-client-providers.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "key": "src/lib/connector-client-providers.ts::reads the hand catalog",
       "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
     },
     {
       "rule": "hand-catalog-reader-in-core",
-      "key": "src/lib/connector-instance-write-authority.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "key": "src/lib/connector-instance-write-authority.ts::reads the hand catalog",
       "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
     },
     {
       "rule": "hand-catalog-reader-in-core",
-      "key": "src/lib/connector-policy.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "key": "src/lib/connector-policy.ts::reads the hand catalog",
       "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
     },
     {
       "rule": "hand-catalog-reader-in-core",
-      "key": "src/lib/connector-readiness.server.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "key": "src/lib/connector-readiness.server.ts::reads the hand catalog",
       "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
     },
     {
       "rule": "hand-catalog-reader-in-core",
-      "key": "src/lib/connector-setup-pages.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "key": "src/lib/connector-setup-pages.ts::reads the hand catalog",
       "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
     },
     {
       "rule": "hand-catalog-reader-in-core",
-      "key": "src/lib/connectors-registry.server.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "key": "src/lib/connectors-registry.server.ts::reads the hand catalog",
       "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
     },
     {
       "rule": "hand-catalog-reader-in-core",
-      "key": "src/lib/dev-auto-setup.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "key": "src/lib/dev-auto-setup.ts::reads the hand catalog",
       "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
     },
     {
       "rule": "hand-catalog-reader-in-core",
-      "key": "src/lib/installed-connectors.server.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "key": "src/lib/installed-connectors.server.ts::reads the hand catalog",
       "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
     },
     {
       "rule": "hand-catalog-reader-in-core",
-      "key": "src/lib/register-google-oauth-provider.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "key": "src/lib/register-google-oauth-provider.ts::reads the hand catalog",
       "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
     },
     {

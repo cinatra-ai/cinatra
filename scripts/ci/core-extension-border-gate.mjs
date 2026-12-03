@@ -125,13 +125,13 @@
 // TOOL TABLES AND TOOL-NAME SETS (cinatra#5364, rules `pack-named-core-tool-table` and
 // `pack-named-tool-name-set`): a core `mcp` inventory row whose file holds no `registerTool` call
 // is read once more as a top-level key of the file's `*TOOL_META*` table, and a set named
-// `*TOOL_NAMES`/`*ToolNames` is read as the passthrough sets are. The same word rules decide; the
-// contract doc's sections of `pack-named-core-tool` and `pack-named-passthrough` state the limits.
+// `*TOOL_NAMES`/`*ToolNames` whose value is `new Set([...])` is read by the parser. The same word
+// rules decide; the contract doc's sections of `pack-named-core-tool` and `pack-named-passthrough` state the limits.
 //
 // REVERSED SLUGS AND HAND CATALOG READERS (cinatra#5364, rules `pack-slug-reversed-in-core` and
 // `hand-catalog-reader-in-core`): a pinned connector's reversed slug `connector-<stem>` in the stage 1
 // positions of `pack-slug-in-core`, and a core module that imports the hand catalog of connectors
-// (packages/connectors-catalog). The contract doc's sections state what is read and the limits.
+// (packages/connectors-catalog), one entry per file keyed by the file alone. The contract doc's sections state what is read and the limits.
 //
 // RETIRED WORD RULES (cinatra#5060): the five `registry-word-in-core*` rules matched host job
 // names, capability ids, capability id arguments and capability constants against a list of border
@@ -530,26 +530,81 @@ export function admissionCrossesBorder(tool, tokens) {
 
 /** A tool-admission set: `const <NAME>TOOLS = new Set([...])`. The passthrough
  *  route's ALLOWED_TOOLS and the W7 EXTENSION_SCOPED_TOOLS both take this
- *  shape, so the rule follows the shape rather than one module's name.
- *  A tool-name set (cinatra#5364): the same shape under a name that ends in
- *  `TOOL_NAMES` or `ToolNames` (core's OUTWARD_EFFECT_TOOL_NAMES and
- *  HIDDEN_TOOL_NAMES). Its findings take their own rule id,
- *  `pack-named-tool-name-set`, because the base guard never lets a rule it
- *  already ratchets gain an entry. */
+ *  shape, so the rule follows the shape rather than one module's name. */
 const TOOL_SET_RE =
-  /(?:const|let|var)\s+([A-Za-z0-9_]*(?:TOOLS|Tools|TOOL_NAMES|ToolNames))\s*(?::[^=]*?)?=\s*new Set\s*(?:<[^>]*>)?\s*\(\s*\[([\s\S]*?)\]\s*\)/g;
+  /(?:const|let|var)\s+([A-Za-z0-9_]*(?:TOOLS|Tools))\s*(?::[^=]*?)?=\s*new Set\s*(?:<[^>]*>)?\s*\(\s*\[([\s\S]*?)\]\s*\)/g;
 
 /** `pack-named-tool-name-set` (cinatra#5364): the rule id of a tool-name set's findings. */
 export const PACK_NAMED_TOOL_NAME_SET_RULE = "pack-named-tool-name-set";
 
-/** A passthrough admission named after one pack. Every admission is by name and
- *  by scope; the name may not be a pack's. A member of a tool-name set is read
- *  by the same rule and reported under PACK_NAMED_TOOL_NAME_SET_RULE. */
-export function scanScopedToolAdmissions({ file, text, packs }) {
-  if (!/(?:TOOLS|Tools|TOOL_NAMES|ToolNames)\s*(?::[^=]*?)?=\s*new Set/.test(text)) return [];
-  const masked = maskComments(text);
+/** The names a variable declaration holds when it is a tool-name set (cinatra#5364), or null. Read
+ *  from the syntax tree of the TypeScript parser: the declared name is an identifier that ends in
+ *  `TOOL_NAMES` or `ToolNames` (core's OUTWARD_EFFECT_TOOL_NAMES and HIDDEN_TOOL_NAMES); its
+ *  initializer, after unwrap (parentheses, `as`, `as const`, `satisfies`, `!`), is `new Set(...)`
+ *  with or without type arguments, whose first argument, after unwrap, is an array literal (trailing
+ *  commas and any layout are the parser's). Each element, after unwrap, that is a string literal, a
+ *  template without a substitution or an identifier whose every binding in the file is a `const` of
+ *  one such string (resolveComputedKey) is a name, as `{ name, node }`. Not read: a spread, a call, a
+ *  template with a substitution, a plain array or `Object.freeze([...])` (no tool-name set in core
+ *  takes those forms today), and a set built after the declaration (`.add`). */
+function toolNameSetNames(sf, decl) {
+  if (!ts.isIdentifier(decl.name)) return null;
+  const declared = decl.name.text;
+  if (!(declared.endsWith("TOOL_NAMES") || declared.endsWith("ToolNames"))) return null;
+  const init = decl.initializer && unwrap(decl.initializer);
+  if (!init || !ts.isNewExpression(init) || !ts.isIdentifier(init.expression) || init.expression.text !== "Set") return null;
+  const arg = init.arguments?.[0] && unwrap(init.arguments[0]);
+  if (!arg || !ts.isArrayLiteralExpression(arg)) return null;
+  const out = [];
+  for (const el of arg.elements) {
+    if (ts.isSpreadElement(el) || ts.isOmittedExpression(el)) continue;
+    const name = resolveComputedKey(sf, el);
+    if (name !== null) out.push({ name, node: el });
+  }
+  return out;
+}
+
+/** The members of core's tool-name sets that carry one pack's name (cinatra#5364): every name
+ *  toolNameSetNames reads, decided by the passthrough word rule (admissionCrossesBorder), under the
+ *  rule id PACK_NAMED_TOOL_NAME_SET_RULE (the base guard never lets a rule it already ratchets gain
+ *  an entry). Text in a string or a comment is never a declaration. The files of the leaf rule are
+ *  read; a declaration file and a fixture or test helper module are not. */
+export function scanToolNameSets({ file, text, packs }) {
+  if (DECLARATION_FILE_RE.test(file) || FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return [];
+  // Only a cheap skip of files that cannot hold such a name; the parser decides.
+  if (!text.includes("TOOL_NAMES") && !text.includes("ToolNames")) return [];
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file));
   const tokens = packNameTokens(packs);
   const out = [];
+  const counts = new Map();
+  walk(sf, (n) => {
+    if (!ts.isVariableDeclaration(n)) return;
+    for (const { name, node } of toolNameSetNames(sf, n) ?? []) {
+      const token = admissionCrossesBorder(name, tokens);
+      if (!token) continue;
+      out.push(
+        finding(
+          PACK_NAMED_TOOL_NAME_SET_RULE,
+          file,
+          sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+          occurrenceDetail(counts, PACK_NAMED_TOOL_NAME_SET_RULE, name),
+          `core holds a tool name of one pack's domain in a tool-name set (${token}); a family's tool names are that family's, declared by it and reached through the generic roads`,
+        ),
+      );
+    }
+  });
+  return out;
+}
+
+/** A passthrough admission named after one pack. Every admission is by name and
+ *  by scope; the name may not be a pack's. A member of a tool-name set is read
+ *  by scanToolNameSets and reported first, under PACK_NAMED_TOOL_NAME_SET_RULE. */
+export function scanScopedToolAdmissions({ file, text, packs }) {
+  const nameSets = scanToolNameSets({ file, text, packs });
+  if (!/(?:TOOLS|Tools)\s*(?::[^=]*?)?=\s*new Set/.test(text)) return nameSets;
+  const masked = maskComments(text);
+  const tokens = packNameTokens(packs);
+  const out = [...nameSets];
   const counts = new Map();
   // An admission spelled through a same-file constant is the same admission.
   // `const BLOG_TOOL = "blog_x"; new Set([...GENERIC, BLOG_TOOL])` admits the
@@ -570,20 +625,16 @@ export function scanScopedToolAdmissions({ file, text, packs }) {
       if (known) admissions.push({ tool: known.value, index: known.index });
     }
     admissions.sort((a, b) => a.index - b.index);
-    const nameSet = /(?:TOOL_NAMES|ToolNames)$/.test(block[1]);
-    const rule = nameSet ? PACK_NAMED_TOOL_NAME_SET_RULE : "pack-named-passthrough";
     for (const { tool, index } of admissions) {
       const token = admissionCrossesBorder(tool, tokens);
       if (!token) continue;
       out.push(
         finding(
-          rule,
+          "pack-named-passthrough",
           file,
           lineOf(masked, index),
-          occurrenceDetail(counts, rule, tool),
-          nameSet
-            ? `core holds a tool name of one pack's domain in a tool-name set (${token}); a family's tool names are that family's, declared by it and reached through the generic roads`
-            : `passthrough tool admitted under one pack's name (${token}); admissions are by name and by scope, and the scope is the caller's own declaration`,
+          occurrenceDetail(counts, "pack-named-passthrough", tool),
+          `passthrough tool admitted under one pack's name (${token}); admissions are by name and by scope, and the scope is the caller's own declaration`,
         ),
       );
     }
@@ -2019,6 +2070,11 @@ export const HAND_CATALOG_READER_RULE = "hand-catalog-reader-in-core";
  *  folder, whose descriptors list connectors by hand. */
 export const HAND_CATALOG_DIR = "packages/connectors-catalog";
 
+/** The fixed detail of a catalog reader finding: the finding is one per file, so its key is
+ *  `<file>::reads the hand catalog` and depends on the file alone; the specifiers it imports are named
+ *  in the message, sorted, never in the key. */
+export const HAND_CATALOG_READER_DETAIL = "reads the hand catalog";
+
 /** A core module that reads the hand catalog (cinatra#5364): one finding per file, at its first
  *  read. Read with the TypeScript parser: a static import declaration that is not type-only, an
  *  export declaration with a module specifier that is not type-only, and a dynamic `import()` whose
@@ -2026,16 +2082,18 @@ export const HAND_CATALOG_DIR = "packages/connectors-catalog";
  *  (`specifierOwner`, as the declaration reader rule reads it) must be HAND_CATALOG_DIR. The
  *  catalog's own files, declaration files and fixture or test helper modules are not read. A file
  *  that reads the catalog only through another core module's re-export is found at the
- *  re-exporting file. The detail is the specifier. */
+ *  re-exporting file. The detail is HAND_CATALOG_READER_DETAIL; the message names every specifier. */
 export function scanHandCatalogReaders({ file, text, workspaceDirs = new Map(), aliases = [] }) {
   if (DECLARATION_FILE_RE.test(file) || FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return [];
   if (ownerOfPath(file) === HAND_CATALOG_DIR) return [];
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file));
   let first = null;
+  const specifiers = new Set();
   const consider = (spec, node) => {
     if (specifierOwner(spec.text, file, { workspaceDirs, aliases }) !== HAND_CATALOG_DIR) return;
+    specifiers.add(spec.text);
     const at = node.getStart(sf);
-    if (!first || at < first.at) first = { at, specifier: spec.text };
+    if (!first || at < first.at) first = { at };
   };
   const visit = (n) => {
     if (ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier) && !n.importClause?.isTypeOnly) consider(n.moduleSpecifier, n);
@@ -2053,8 +2111,8 @@ export function scanHandCatalogReaders({ file, text, workspaceDirs = new Map(), 
       HAND_CATALOG_READER_RULE,
       file,
       sf.getLineAndCharacterOfPosition(first.at).line + 1,
-      first.specifier,
-      "core reads the hand catalog of connectors; a host reader takes connectors from the registry or the manifests it iterates",
+      HAND_CATALOG_READER_DETAIL,
+      `core reads the hand catalog of connectors (${[...specifiers].sort().join(", ")}); a host reader takes connectors from the registry or the manifests it iterates`,
     ),
   ];
 }

@@ -195,7 +195,9 @@ under `src/` or `packages/*/src`, outside `packages/connectors-catalog` itself, 
 package is a finding, one per file at its first read: a static import that is not type-only, a
 re-export that is not type-only, or a dynamic `import()` of a string literal or a template without a
 substitution, with the package of the specifier resolved as the declaration reader rule resolves it.
-Stated limit: a file that reads the catalog only through another core module's re-export is found at
+Its key is `<file>::reads the hand catalog`, which depends on the file alone: adding, removing or
+reordering imports of the catalog in a file that still reads it does not change the entry; the
+specifiers are named, sorted, in the message. Stated limit: a file that reads the catalog only through another core module's re-export is found at
 the re-exporting file, not at the consumer; a `require()` and a computed `import()` are not read.
 
 Not read in this stage (next stages, tracked in the issue): stylesheets, YAML,
@@ -463,8 +465,15 @@ Tool-name sets (cinatra#5364, rule `pack-named-tool-name-set`). `pack-named-pass
 sets `const <NAME>TOOLS = new Set([...])` (also `...Tools`). The same reading, with the same word
 rule (a run of two or more leading words of a package's name, anywhere at `_` borders), now also
 reads a set whose name ends in `TOOL_NAMES` or `ToolNames` (core's `OUTWARD_EFFECT_TOOL_NAMES` and
-`HIDDEN_TOOL_NAMES`), and records its findings under its own rule id. Other `*NAMES` sets (host
-names, header names, folder names) are not tool-name sets and are not read. A name in such a set is
+`HIDDEN_TOOL_NAMES`), and records its findings under its own rule id. The set is read with the
+TypeScript parser: a variable declaration with such a name whose value, through parentheses, `as`,
+`as const`, `satisfies` and `!`, is `new Set(...)` (type arguments allowed) of an array literal, in
+any layout and with trailing commas. Its names are the elements that are a string literal, a
+template without a substitution, or an identifier bound only to a `const` of one such string. Text
+in a string or a comment is never a declaration. Not read: spreads and other elements, a plain
+array or `Object.freeze([...])` under such a name (core has none today), and names added later with
+`.add`. Other `*NAMES` sets (host names, header names, folder names) are not tool-name sets and are
+not read. A name in such a set is
 a finding also when nobody registers it; its entry says so.
 
 Stated limits.
