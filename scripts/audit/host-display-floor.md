@@ -281,8 +281,10 @@ the two merge in either order.
   `kind: "mime"` (a value passed through from elsewhere). The class 8 test still
   drives every exported dispatch function, but not a caller that ignores the
   dispatch.
-- A host renderer for one step registered outside the kind table (the direct
-  registrations of generic builder ids in the same module).
+- A host renderer for one step registered outside the kind table by a form the
+  step-kinds gate does not read: the registry under another name, `register`
+  called with brackets, or a mutation of the array `list()` returns. A call
+  `fieldRendererRegistry.register({ id, ... })` is read (cinatra#5335).
 - `src/components/artifacts/artifact-inline-preview.tsx`: a neutral preview
   that draws an image by the media type's transport class for one dashboard
   portlet. It is neither a dispatch branch nor a step renderer, so it is a
