@@ -33,7 +33,7 @@ EXPLICITLY bounded that way wherever an identity reading would over-claim.
 | `extension-import-ban.mjs` | extensions importing host `@/` modules, other extensions, or non-SDK first-party packages | `extension -> module` edges in 3 dimensions | `extension-import-ban.baseline.json` — **PINNED EMPTY** |
 | `required-extensions-cover-host-imports.mjs` | the prod bootable DECLARATION vs the live code surface | packages | live-derived (no baseline) + the **declaration equality guard** |
 | `identity-coupling-gate.mjs` | IDENTITY surface — auth-route-guard public-route exemptions naming a concrete extension; host `src/` re-declaring an SDK-owned capability id literal | dangerous-class findings | **stateless** (no baseline; every finding is a hard fail) |
-| `application-border-gate.mjs` | application code (`src/` + `packages/*/src`) written for one artifact type, agent or connector — a claimed object type id spelled in it (class 1), growth of a listed module (class 3), an SDK setup-page element it gives setup content (class 4, cinatra#3968) | `file :: type :: id` counts, a per-module ceiling, and `file :: setup :: export` counts | `application-border-gate.baseline.json` — **shrink-only floor**, every entry naming its owner (cinatra#3821; see the dedicated section below) |
+| `application-border-gate.mjs` | application code (`src/` + `packages/*/src`) written for one artifact type, agent or connector — growth of a module the core border ledger records under `pack-type-id-in-core` (class 3), an SDK setup-page element it gives setup content (class 4, cinatra#3968); the type ids themselves are recorded once, by the core and extension border gate | a per-module ceiling, and `file :: setup :: export` counts | `application-border-gate.baseline.json` — **shrink-only floor**, every entry naming its owner (cinatra#3821; see the dedicated section below) |
 | `connector-artifact-road-gate.mjs` | a road from a module that faces connectors (the connector handler, a capability the application publishes) to a module that creates an artifact (class 6) | `capability id :: creating module` roads, plus the declaration of every published capability | `connector-artifact-road-gate.baseline.json` — **shrink-only floor**, every road naming the item that removes it (cinatra#3821; see the dedicated section below) |
 | `extension-rendering-gate.mjs` | an artifact extension that claims a pinnable artifact-writable type and is not drawn — neither by its own display (a `<package>::detail` entry in the generated display map) nor by a required content-type display that serves every form its manifest declares | claiming extensions | `extension-rendering-gate.baseline.json` — **PINNED EMPTY**, BLOCKING mode since cinatra#3092 (cinatra#3871; see the dedicated section below) |
 | `agent-extension-code-gate.mjs` | in a pack the product treats as an agent (kind `agent`, or a pinned tree with `cinatra/oas.json`), files that are not content (class `nonContentFiles`); in any pinned pack, `cinatra.tools` declarations (`toolDeclarations`), flow steps calling the core tool `extension_tool` (`extensionToolSteps`) and ApiNode steps whose data cannot be read (`unreadableSteps`); in an agent, skill or workflow pack, declared dependencies on a UI package (`uiDependencies`) and `cinatra.fieldRenderers` entries that carry a `component` (`rendererComponents`); in a skill, workflow or connector pack that is no agent, any `cinatra.fieldRenderers` entry (`hitlDeclarations`); in any pinned pack, `cinatra.fieldRenderers` entries that carry a `component`, with whether a pinned flow asks the user through them (`stepRendererComponents`, cinatra#5289); in an agent, skill or workflow pack, the `.tsx` and `.jsx` files it tracks (`jsxFiles`), all cinatra#4532; in an agent, the line count of each file of class 1 under `cinatra/` or `src/`, which may not grow (`nonContentFileLines`, cinatra#4885) | the recorded items per `package` (per `package :: cinatra/<file>.json` for the steps) | `agent-extension-code-gate.baseline.json` — **shrink-only items** (cinatra#4885; see the dedicated section below) |
@@ -286,18 +286,22 @@ line; these two gates hold it.
 `packages/*/src`; `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`)
 with the TypeScript compiler API and refuses a new occurrence of:
 
-1. **Class 1 (`types`)** — a string literal (or a template literal without
-   substitutions) whose text equals an object type id an extension claims, or
-   has the id shape `<namespace>:<local>` under a namespace a claim declares, in
-   any position — for example as the type of an artifact the application
-   itself creates. Key `file :: type :: id`, with its count.
+1. **Class 1 (`types`)** — removed (cinatra#4531). The check keeps no list of
+   type ids and reads none. A type id spelled in application code is recorded
+   once, by the rule `pack-type-id-in-core` of the core and extension border
+   gate (`scripts/ci/core-extension-border-gate.mjs`).
 2. **Class 2 (`names`)** — removed (cinatra#5060). It read domain words in
    module paths; see "Known domain modules" above.
-3. **Class 3 (`ceilings`)** — growth of a module already on the class 1
-   floor. Each such module carries a ceiling: its count of top-level
-   value declarations (the names of top-level functions, classes and
-   variables, exported or not). A count above the ceiling is refused; a count
-   below it is a stale entry. A new top-level function in
+3. **Class 3 (`ceilings`)** — growth of a module the core border ledger
+   (`scripts/ci/core-extension-border-baseline.json`) records under
+   `pack-type-id-in-core`. Each such module carries a ceiling: its count of
+   top-level value declarations (the names of top-level functions, classes and
+   variables, exported or not). The set of ceilings is derived from that
+   ledger, not listed: every file it records under that rule which is
+   application code in scope, not exempt and present. The floor holds exactly
+   those keys. A missing key fails at any count (a module that measures 0 needs
+   its key too), a key outside the set is stale, a count above the ceiling is
+   refused and a count below it is a stale entry. A new top-level function in
    `src/lib/artifacts/page-capture-policy.ts` is refused; a fix inside
    an existing declaration adds no name, so a listed module stays maintainable
    while its surface cannot widen.
@@ -337,8 +341,7 @@ with the TypeScript compiler API and refuses a new occurrence of:
    (`fields={MaybeForm && <MaybeForm />}`). Every JavaScript file is read with
    JSX, as Next's build reads it (`.js`, `.jsx`, `.mjs`, `.cjs`); a `.ts` file
    holds no JSX. Nothing else is a finding.
-   Key `file :: setup :: export`, with its count; the vocabulary-born
-   admission never applies to it. The floor holds the page shell of the
+   Key `file :: setup :: export`, with its count. The floor holds the page shell of the
    schema-config setup form and the status card the setup route puts into
    one connector's status column. **Next stage** (not read): any value that is
    not a JSX element (strings, numbers, calls such as a factory, props and
@@ -399,26 +402,20 @@ module that faces connectors to a module that creates an artifact.
 
 ### The vocabulary is derived, never typed
 
-`scripts/audit/lib/claimed-type-vocabulary.mjs` reads the well-formed
+The connector artifact road gate reads the claimed type ids from
+`scripts/audit/lib/claimed-type-vocabulary.mjs` (the application border gate
+reads no vocabulary; it takes only the namespace helper from that file). The
+module reads the well-formed
 `cinatra.artifact.objectTypes[].type` claims of the extension packages the two
 locks name from the materialized tree (`extensions/<scope>/<name>`, with the
 produces gate's own `discoverExtensionDirs` and `readArtifactClaimIds`). It
 names no extension package. An absent tree, fewer packages than
 `cinatra.devExtensions` declares, a package whose manifest is unreadable or
 names no package, or a tree that claims no id throws a named
-error, which each gate maps to exit 2 (scanner error, never a vacuous pass).
+error, which the road gate maps to exit 2 (scanner error, never a vacuous pass).
 The namespaces of the claims matter as much as the ids: five claimed
 namespaces (the email artifacts pack's `@cinatra-ai/email` among them) are no
 package name, so the instance-coupling ban cannot see them.
-
-### Count once beside the display boundary gate
-
-`artifact-ui-boundary-gate.mjs` (G1) reads a type id only in a `.tsx` module
-and only in a keying position; class 1 reads every other position of every
-module. Class 1 imports G1's own `classifyIdentity` and `keyingKindOf` and
-skips exactly a literal G1 classifies as an object type in a keying position,
-so the partition is G1's definition and cannot drift from it. Nothing on G1's
-floor enters this floor, and a literal G1 counts is still refused by G1.
 
 ### Exemptions, each with its reason
 
@@ -427,7 +424,6 @@ floor enters this floor, and a literal G1 counts is still refused by G1.
 | the generator-emitted files (`PERMANENT_EXEMPT_FILES`, an explicit list) | all | generator output from the manifests, byte-pinned by `generate-extension-manifest.mjs --check`; a hand-added file under `src/lib/generated/` is still counted |
 | tests and specs, `__tests__/`, `__fixtures__/`, `__mocks__/` (the test doubles), `test/` and `tests/`, stories, `.d.ts` declarations; a route, page or other framework entry file under `src/app` (`.ts`, `.tsx`, `.js`, `.jsx`) is read whatever its folder is called (`dist` included), and left out only in `__tests__/`, `__fixtures__/`, `__mocks__/` or `__stubs__/` (`lib/app-entry-file.mjs`; cinatra#5363) | all | the surfaces that police the boundary or declare types only |
 | documents (`*.md`) | all | they document the boundary |
-| the owner-ruled `DATA_CONTRACT_ID_ALLOWLIST` ids | class 1 | the one place owner rulings on such ids live; reported apart exactly as the instance-coupling ban reports them, never a second exception list |
 
 ### How the floors move
 
@@ -440,22 +436,18 @@ Both floors only shrink, with the mechanics of the sibling gates:
   fail closed on a flag-like or unresolvable reference and refuse a committed
   floor that grew against the base (no constraint when the base holds no
   floor);
-- one growth of the class 1 floor is admitted, by
-  `--write-baseline` run with `APPLICATION_BORDER_BASE` set and by the base
-  guard: a new class 1 key (and the new ceiling its module then
-  needs) whose file is byte-identical at the base reference — the code did not
-  change, only the vocabulary did (an extension newly claiming an id the
-  application already spells); a key already on
-  the floor never grows this way, and a count that is not a non-negative
-  integer fails;
+- growth is refused by the plain run, by `--write-baseline` and by the base
+  guard: a new key (also at count 0) or a raised count fails, and no growth is
+  admitted for any reason;
+- the application border floor holds the sections `ceilings` and `setup` only;
+  a floor with another section (a `types` section, for example) fails;
 - every entry of the application border floor names its `owner`, the
   extension that will own the code, and every road names `removedBy`, the item
   that removes it; `--write-baseline` writes a new entry as `UNASSIGNED`, and
   the check fails on an `UNASSIGNED` or empty value.
 
-At introduction the application border floor holds 28 class 1 entries in 8
-files, 85 class 2 entries in 84 files (class 2 is removed since cinatra#5060)
-and 89 ceilings; the road floor holds
+The application border floor holds the ceilings and the setup entries; the
+road floor holds
 four roads (`@cinatra-ai/host:cms-review` to the CMS snapshot capture and to
 the preview capture store, `@cinatra-ai/host:blog-routing` to the artifact
 creation module, `@cinatra-ai/host:email-routing` to its own registering
@@ -468,7 +460,9 @@ current count.
 `scripts/audit/__tests__/connector-artifact-road-gate.test.mjs` run each gate's
 own scan and diff over the whole tree in the root suite (`pnpm test:root`), so
 every pull request of the application runs them beside the sibling gates; they
-fail, never skip, when the extension tree is not cloned back. A change that
+fail, never skip, when the extension tree is not cloned back; the application
+border gate needs no extension tree (it reads the core ledger), so its test is
+not on the required-only list. A change that
 adds a violation and adds its entry to the committed floor in the same pull
 request stays green until the base-branch guard of the floors runs in CI,
 which is a later change; the floor file's diff shows such an entry to the
@@ -476,11 +470,10 @@ reviewer.
 
 ### What they cannot see
 
-- a type id assembled at run time or passed in a variable;
-- an id outside the vocabulary, such as one the application registers under
-  its own namespace (`@cinatra-ai/objects:cms-content-snapshot`);
-- a module written for one domain without a claimed type id (class 2 is
-  removed; known ones are tracked by cinatra#4513 to cinatra#4530);
+- a module written for one domain that the core border ledger does not record
+  under `pack-type-id-in-core` (class 2 is removed; known ones are tracked by
+  cinatra#4513 to cinatra#4530); which type ids the ledger records is the
+  limit of the core and extension border gate, not of this check;
 - growth inside an existing declaration, a nested function, a new branch, an
   interface or a type alias;
 - a road through a package root barrel, a registry or a slot that is not
