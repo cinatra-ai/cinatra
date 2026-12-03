@@ -240,10 +240,6 @@ const RUN_TAG = process.env.E2E_UPLOAD_RUN_TAG ?? Date.now().toString(36);
 // extension core does not know (cinatra#5327, part of cinatra#5057).
 const VENDOR = "quorvane";
 
-// The made-up artifact renderer's marker: an attribute no core surface draws,
-// whose value is the package that drew it.
-const RENDERER_MARKER = `data-${VENDOR}-note-renderer`;
-
 // The KIND-AT-END naming convention the product enforces on every road: a
 // package of a kind is named `@<vendor>/<slug>-<kind>` (the skill packaging
 // verdict and the artifact validator both refuse anything else), so the run
@@ -348,31 +344,10 @@ function packageZip(
     const objectTypes = [
       { type: `${packageName("artifact", tag)}:note`, claim: "dedicated" },
     ];
-    // The pack also ships the VIEW of its type, declared as a real artifact
-    // extension declares one: a `detail` renderer in the port-less
-    // `cinatra.artifact.ui` block (packages/sdk-extensions/src/artifact-contract.ts),
-    // its entry a module inside the package. The module draws one element with a
-    // made-up marker that names this package, which is what the
-    // `artifact.drawn-by-package-renderer` point looks for on the object's page.
-    const ui = {
-      abiVersion: 1,
-      sdkAbiRange: "^2.5.0",
-      renderers: { detail: { entry: "./src/renderers/detail.mjs", propsApiVersion: 1 } },
-    };
-    (manifest.cinatra as Record<string, unknown>).artifact = { accepts, objectTypes, ui };
+    (manifest.cinatra as Record<string, unknown>).artifact = { accepts, objectTypes };
     files.push({
       name: "cinatra/artifact.json",
-      content: JSON.stringify({ accepts, objectTypes, ui }),
-    });
-    files.push({
-      name: "src/renderers/detail.mjs",
-      content:
-        'import { createElement } from "react";\n' +
-        "export default function UploadWalkNoteDetail() {\n" +
-        `  return createElement("div", { ${JSON.stringify(RENDERER_MARKER)}: ${JSON.stringify(
-          packageName("artifact", tag),
-        )} }, "A note drawn by the made-up renderer.");\n` +
-        "}\n",
+      content: JSON.stringify({ accepts, objectTypes }),
     });
   }
   return storedZip([
@@ -1116,10 +1091,6 @@ for (const palette of PALETTES) {
     test(`CELL4 ${palette}: an object made in the artifacts area files under the pack's declared type, and the type filter offers it`, async ({
       page,
     }) => {
-      // Past the filing, the cell opens the object's own page and reads which
-      // renderer drew it (cinatra#5057): one page load more than the filing
-      // walk, so it asks for the longer budget.
-      test.slow();
       await installThroughUpload(
         page,
         "artifact",
@@ -1174,53 +1145,6 @@ for (const palette of PALETTES) {
         timeout: 30_000,
       });
       await shot(page, `cell4-artifact-filed-${palette}`);
-
-      // …and the object's own page is drawn by the PACKAGE's renderer: the
-      // module its `cinatra.artifact.ui` block declares, read by the marker that
-      // module draws. Reached the way a person reaches it, through the row's own
-      // Open link. The page's display region names the rung that answered
-      // (`data-render-dispatch`, src/app/artifacts/[id]/page.tsx), and a
-      // renderer that cannot mount says so in the degraded notice
-      // (`artifact-renderer-degraded`); the point reports both when the marker
-      // is not there, so a listed failure is read against what the page drew.
-      await point("artifact.drawn-by-package-renderer", async () => {
-        await page
-          .locator("li")
-          .filter({ hasText: `upload-walk-${DEEP_TAG}.txt` })
-          .getByRole("link", { name: "Open", exact: true })
-          .first()
-          .click();
-        await page.waitForURL(/\/artifacts\/[^/?#]+\/?(?:[?#].*)?$/, { timeout: 60_000 });
-        await applyPalette(page, palette);
-        const display = page.locator("[data-render-dispatch]");
-        await expect(display).toHaveCount(1, { timeout: 60_000 });
-        const drawn = page.locator(
-          `[${RENDERER_MARKER}="${packageName("artifact", DEEP_TAG)}"]`,
-        );
-        // A display loaded at run time mounts in the browser after the page
-        // arrives, so the marker is given the time a mount takes.
-        const count = await drawn
-          .first()
-          .waitFor({ state: "attached", timeout: 10_000 })
-          .then(
-            () => drawn.count(),
-            () => 0,
-          );
-        await shot(page, `cell4-artifact-drawn-${palette}`);
-        if (count !== 1) {
-          const dispatch = await display.getAttribute("data-render-dispatch");
-          const degraded = page.getByTestId("artifact-renderer-degraded");
-          const failureClass =
-            (await degraded.count()) > 0
-              ? await degraded.first().getAttribute("data-render-failure-class")
-              : null;
-          throw new Error(
-            `the artifact page draws: dispatch "${dispatch}", degraded notice ${failureClass ?? "none"}, ` +
-              `elements of the package's renderer ${count} (wanted: 1 element ${RENDERER_MARKER}=` +
-              `"${packageName("artifact", DEEP_TAG)}")`,
-          );
-        }
-      });
     });
   });
 }

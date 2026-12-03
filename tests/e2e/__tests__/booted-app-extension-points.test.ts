@@ -19,6 +19,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 
 import { compareFloorWithBase } from "../../../scripts/audit/lib/floor-base-guard.mjs";
 import {
@@ -52,6 +53,56 @@ export function parseBootedAppPointIds(text: string): string[] {
   return ids;
 }
 
+/**
+ * True when `issue` is a real issue reference: `<repo>#<number>`, the
+ * repository name in lower-case letters, digits and hyphens (`cinatra#5533`).
+ * A placeholder (`cinatra#123-TBD`, `NEEDS-ISSUE: …`) is not one. This is the
+ * booted-app list's own policy; the in-process border proof keeps its own.
+ */
+export function isIssueReference(issue: string): boolean {
+  return /^[a-z0-9-]+#\d+$/.test(issue);
+}
+
+/**
+ * The `point(...)` calls of a source text, read with the TypeScript parser: a
+ * call expression whose callee is the identifier `point`. A call whose first
+ * argument is a string literal (or a template without substitutions) gives its
+ * id; any other first argument cannot be read and is reported by its line.
+ */
+export function readPointCalls(source: string, fileName = "spec.ts"): { ids: string[]; unread: string[] } {
+  const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const ids: string[] = [];
+  const unread: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "point") {
+      const first = node.arguments[0];
+      if (first && (ts.isStringLiteral(first) || ts.isNoSubstitutionTemplateLiteral(first))) {
+        ids.push(first.text);
+      } else {
+        const { line } = file.getLineAndCharacterOfPosition(node.getStart(file));
+        unread.push(`line ${line + 1}: ${node.getText(file).split("\n")[0]}`);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return { ids, unread };
+}
+
+/** The faults of a source's point calls against the points of the walk: one line each. */
+export function pointCallFaults(source: string, points: readonly string[]): string[] {
+  const { ids, unread } = readPointCalls(source);
+  const faults = unread.map((u) => `unread point call (its id is not a literal) at ${u}`);
+  for (const id of points) {
+    const n = ids.filter((x) => x === id).length;
+    if (n !== 1) faults.push(`point ${JSON.stringify(id)} is called ${n} times (wanted: once)`);
+  }
+  for (const id of new Set(ids)) {
+    if (!points.includes(id)) faults.push(`point ${JSON.stringify(id)} is not in the points block`);
+  }
+  return faults;
+}
+
 const read = (rel: string) => readFileSync(path.join(REPO_ROOT, rel), "utf8");
 
 describe("the booted application's extension points stand on a list that only shrinks", () => {
@@ -66,18 +117,48 @@ describe("the booted application's extension points stand on a list that only sh
   it("every listed point names a point of the walk, an issue and its reason", () => {
     for (const [id, issue] of Object.entries(EXPECTED_FAILURES)) {
       expect(BOOTED_APP_POINTS as readonly string[], `listed point ${id}`).toContain(id);
-      expect(issue, `the issue of ${id}`).toMatch(/^(cinatra#\d+(-TBD)?|NEEDS-ISSUE: .+)$/);
+      expect(isIssueReference(issue), `the issue of ${id} is a real issue reference: ${JSON.stringify(issue)}`).toBe(true);
       expect(EXPECTED_FAILURE_REASONS[id], `the stated reason of ${id}`).toBeInstanceOf(RegExp);
     }
     expect(Object.keys(EXPECTED_FAILURE_REASONS).sort()).toEqual(Object.keys(EXPECTED_FAILURES).sort());
   });
 
-  it("the walk asserts every point, each once", () => {
-    const spec = read(SPEC_REL);
-    for (const id of BOOTED_APP_POINTS) {
-      const calls = spec.split(`point(${JSON.stringify(id)},`).length - 1;
-      expect(calls, `the walk's point(${JSON.stringify(id)}, ...) calls`).toBe(1);
+  it("an issue is a real issue reference, never a placeholder", () => {
+    expect(isIssueReference("cinatra#123")).toBe(true);
+    expect(isIssueReference("cinatra-ui#5533")).toBe(true);
+    for (const bad of ["cinatra#123-TBD", "NEEDS-ISSUE: x", "", "#123", "Cinatra#123", "cinatra#", "cinatra #123"]) {
+      expect(isIssueReference(bad), JSON.stringify(bad)).toBe(false);
     }
+  });
+
+  it("the walk asserts every point, each once, by a call the parser reads", () => {
+    expect(pointCallFaults(read(SPEC_REL), BOOTED_APP_POINTS)).toEqual([]);
+  });
+
+  it("point calls are counted by the parser, not by their text", () => {
+    const pts = ["a.one"];
+    // A call split over lines counts once.
+    expect(pointCallFaults('await point(\n  "a.one",\n  async () => {},\n);', pts)).toEqual([]);
+    // A template without substitutions is a literal.
+    expect(pointCallFaults("point(`a.one`, f);", pts)).toEqual([]);
+    // The token in a comment or in a string counts zero.
+    expect(readPointCalls('// point("a.one", f)\nconst s = \'point("a.one", f)\';').ids).toEqual([]);
+    expect(pointCallFaults('// point("a.one", f)', pts)).toEqual(['point "a.one" is called 0 times (wanted: once)']);
+    // A computed first argument cannot be read and fails by name.
+    const computed = pointCallFaults('point("a.one", f);\npoint(ids[0], f);', pts);
+    expect(computed).toHaveLength(1);
+    expect(computed[0]).toMatch(/^unread point call \(its id is not a literal\) at line 2: point\(ids\[0\], f\)$/);
+    expect(pointCallFaults('point(`a.${x}`, f); point("a.one", f);', pts)[0]).toMatch(/^unread point call/);
+    // Two calls fail.
+    expect(pointCallFaults('point("a.one", f);\npoint("a.one", g);', pts)).toEqual([
+      'point "a.one" is called 2 times (wanted: once)',
+    ]);
+    // A call with an id outside the points block fails.
+    expect(pointCallFaults('point("a.one", f); point("b.two", f);', pts)).toEqual([
+      'point "b.two" is not in the points block',
+    ]);
+    // A declaration named point is no call.
+    expect(pointCallFaults('async function point(id, run) {}\npoint("a.one", f);', pts)).toEqual([]);
   });
 
   it("an entry for a point the base has is growth; an entry for a new point is its seed", () => {
