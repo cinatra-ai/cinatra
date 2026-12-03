@@ -2661,7 +2661,8 @@ export function routeEntryFiles(repoRoot) {
 /** The module specifiers a file names, as { specifier, line }: static `import … from` (type-only
  *  and side-effect imports included), `export … from` (type-only included), `import x = require()`,
  *  and a dynamic `import()`, a `require()` call or an `import("…")` type whose first argument is a
- *  string literal or a template without a substitution. A file the parser cannot read fails closed. */
+ *  string literal or a template without a substitution. Only the file's syntax is visited: a type
+ *  named inside a JSDoc comment is not read. A file the parser cannot read fails closed. */
 export function moduleSpecifiersOf({ file, text }) {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file));
   const broken = (sf.parseDiagnostics ?? [])[0];

@@ -4191,8 +4191,24 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       ["a dynamic import()", 'export default async function P() { return (await import("@/lib/zorblax-sync")).a; }\n'],
       ["an import() type", 'export type M = typeof import("@/lib/zorblax-sync");\nexport default function P() { return null; }\n'],
       ["a type-only import", 'import type { a } from "@/lib/zorblax-sync";\nexport default function P(): typeof a | null { return null; }\n'],
+      [
+        "a type-only import with a resolution-mode attribute",
+        'import type { a } from "@/lib/zorblax-sync" with { "resolution-mode": "import" };\nexport default function P(): typeof a | null { return null; }\n',
+      ],
+      ["an export * as … from", 'export * as z from "@/lib/zorblax-sync";\nexport default function P() { return null; }\n'],
+      ["an exported import … = require()", 'export import z = require("@/lib/zorblax-sync");\nexport default function P() { return z.a; }\n'],
+      ["a dynamic import() of a template without a substitution", "export default async function P() { return (await import(`@/lib/zorblax-sync`)).a; }\n"],
+      ["a require() of a template without a substitution", "const z = require(`@/lib/zorblax-sync`);\nexport default function P() { return z.a; }\n"],
     ])("reads %s", (_form, text) => {
       expect(pageFindings({ "src/app/form/page.tsx": text })).toEqual([VENDOR_PAGE_FINDING, FORM_FINDING]);
+    });
+
+    it("stated limit: a type named only inside a JSDoc comment of a JavaScript route file is not read", () => {
+      const got = pageFindings({
+        "src/app/jsdoc/page.js":
+          '// @ts-check\n/** @type {import("@/lib/zorblax-sync").T} */\nconst t = null;\nexport default function P() { return <div>{String(t)}</div>; }\n',
+      });
+      expect(got).toEqual([VENDOR_PAGE_FINDING]);
     });
 
     it("resolves a `.js` specifier to the TypeScript source it names (`.ts`, then `.tsx`), as the application's module reading does", () => {

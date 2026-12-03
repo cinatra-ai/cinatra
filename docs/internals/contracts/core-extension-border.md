@@ -594,10 +594,12 @@ What the check reads:
   a folder named `dist`, `tests` or `design-fixtures` is read, and `node_modules`, `.next` and the
   test double folders are not. A `page.mts` or `route.mjs` is a helper, not an entry file. Other
   files next to the entry files (client components, server actions) are not read in this stage.
-- The import forms, read with the TypeScript parser: `import … from "…"` and a side-effect
-  `import "…"`, `export … from "…"`, `import x = require("…")`, and a dynamic `import("…")`, a
-  `require("…")` call or an `import("…")` type whose first argument is a string or a template without
-  a substitution. Type-only imports are read too: a type import still names the module. A `.js`,
+- The import forms, read with the TypeScript parser over the file's syntax (not its comments):
+  `import … from "…"` (with or without import attributes) and a side-effect `import "…"`,
+  `export … from "…"` and `export * as … from "…"`, `import x = require("…")` (exported or not),
+  a dynamic `import("…")` or a `require("…")` call whose first argument is a string or a template
+  without a substitution, and an `import("…")` type node in TypeScript syntax. Type-only imports are
+  read too: a type import still names the module. A `.js`,
   `.mjs` or `.cjs` file is parsed as JSX, as Next.js reads it. A file the parser cannot read fails
   the check with a message that names the file.
 - The resolution: a relative specifier is joined to the page's folder; a specifier that a path alias
@@ -637,6 +639,12 @@ Stated limits:
   `tsconfig.json`-aliased specifiers are resolved; no `exports` map is consulted.
 - A bare specifier of a package outside `packages/` (an npm dependency) is not read.
 - `require` is read by its name: a `require` that is renamed or aliased is not read.
+- `import()` type nodes in TypeScript syntax are read; a type named only inside a JSDoc comment of a
+  JavaScript file (`@type`, `@param`, `@typedef` and the other tags) is not read. TypeScript's
+  public API reaches the type expressions of some tags (`getJSDocCommentsAndTags`: `@type`,
+  `@param`, `@returns`, `@satisfies`) but not of `@typedef`, `@callback`, `@template` or `@import`,
+  and comment text is never matched by a pattern. No JavaScript route entry file exists under
+  `src/app` today (0 of the 253 route entry files is a `.js` or `.jsx` file).
 - A page that imports a module whose name carries no vendor name is never a finding.
 
 Next stage:
@@ -647,6 +655,8 @@ Next stage:
   `src/app/campaigns/actions.ts`;
 - re-export and import chains past the first hop;
 - an extensionless type import that resolves only to a declaration file (`.d.ts`, `.d.mts`);
+- types named in JSDoc comments of JavaScript route files, once a public compiler function reaches
+  every tag's type expression;
 - imports through a workspace package's `exports` map. One real case stands today:
   `src/app/configuration/skills/page.tsx` imports `@cinatra-ai/sdk-ui/nango`, which the UI
   package's `exports` map points at its connection module `packages/sdk-ui/src/nango.ts`. The
