@@ -52,6 +52,23 @@
 // file: more fails as growth, fewer is stale and fails until the count is lowered. The prefix
 // reading is judged only with every pinned extension on disk; otherwise its case is skipped by
 // name and nothing of it is judged.
+// A TOOL NAME BUILT AT RUN TIME (cinatra#5490, a stage of the prefix reading): the prefix reading
+// also reads the head text of every template with a substitution, tagged or not (`acme_` of
+// `` `acme_${verb}` ``), in the same files, with `typescript`'s `createSourceFile`
+// (`templateHeads` of scripts/ci/lib/template-heads.mjs), by the same rule and the same two sets. A concatenation whose head is a string
+// literal (`"acme_" + verb`) is read already: the literal is a whole string token of the first
+// reading. The real names use one separator, `_`; the rule takes any character that is no letter
+// and no digit, so a head ends exactly at a name-part boundary, and a head that a name core serves
+// also starts with (`blog_`, `email_` today) is no finding.
+// THE JSON-KEY READING (cinatra#5355, stage 3): the JSON files the gate's JSON rules read (`.json`
+// files of `src/` and `packages/` by isProductJsonFile, with the generated inventories and the
+// design fixture tree skipped; the root's direct children by rootJsonFiles; `config/` by
+// configJsonFiles), through the gate's reader `jsonObjectKeys`: every object key at any depth and
+// inside arrays, as `JSON.parse` gives it (a byte order mark dropped; a tsconfig or jsconfig through
+// TypeScript's config reader), counted as the string reading counts a token. A JSON file that does
+// not parse fails the check with its name. The other readings do not read JSON files, and this
+// reading reads no source file. No JSON file in these places holds an extension tool name as a key
+// today, so the reading lands with no recorded entry.
 //
 // THE RECORDED LIST beside this file (extension-border-tool-names.recorded.json) holds
 // the crossings core has today: file, tool name and the issue that removes it; an entry of
@@ -63,16 +80,23 @@
 // adds it, and a reading the base names never gains an entry; a list without `readings`
 // ratchets the string reading only. The readings are append-only against the base.
 //
-// STATED LIMITS (not read): a tool name built at run time (`${prefix}_send`); a name held
-// in a variable, in a type, interface or class member, or as any other computed name
+// STATED LIMITS (not read): a tool name built at run time other than from a fixed head that is a
+// prefix (below); a name held in a variable, in a type, interface or class member, or as any other
+// computed name
 // (`[0]`, `[-1]`, `[key]`); an unquoted name in destructuring patterns, in declarations,
 // parameters and assignments (a quoted name there is a string token and is read by the
 // first reading); a name in a regular expression; the tools of external
 // MCP toolboxes (their names come from the remote site at run time); the tools the host
 // derives from published agents (read from the database); the tools of an extension version
-// other than the pinned one (below). For the prefix reading also: a prefix at the head of a
-// template with a substitution (`` `gmail_${verb}` ``), or built, cut or held in a variable; a
-// prefix that ends inside a name part.
+// other than the pinned one (below). For the prefix reading also: a prefix held in a variable
+// (`` `${p}_${verb}` ``, `p + verb`), or cut; a prefix built from two parts (`"gmail" + "_" + verb`,
+// `` `gmail${"_"}${verb}` ``); a separator inside the substitution (`` `gmail${sep}${verb}` ``); a
+// fixed part after a substitution (`` `${ns}gmail_${verb}` ``); a name assembled by `concat()`,
+// `join()` or `+=`; a head that is a whole tool name with a suffix after it; a prefix that ends
+// inside a name part. For the json-key reading also: a string value, a number, a
+// boolean and null; of a key written twice in one object only the last (as `JSON.parse` keeps it);
+// JSON outside the places above (`scripts/`, `migrations/`, `public/`, the skipped generated
+// inventories) and JSON5 or YAML.
 //
 // THE ROADS BY WHICH THE HOST SERVES AN EXTENSION'S TOOL NAME (the scope of the prefix reading's
 // sets; the repository holds the pinned version of each extension only):
@@ -99,12 +123,12 @@
 //   - Published agents' tools (packages/agents/src/mcp/agent-tools-registry.ts,
 //     `readPublishedAgentTemplates`): LIMIT, read from the database.
 //
-// NEXT STAGE (cinatra#5355, not read yet): the keys and values of core's JSON files (today only
-// the generated src/lib/authz/__generated__/inventory.json holds extension tool names, and the
-// product walk skips it as generated); a prefix at the head of a template with a substitution;
-// the ability ids of a site plugin (a remote site's tools); the wrapper tool names in
-// packages/objects/src/taxonomy.ts (string tokens already read; no extension registers them
-// today); and a count per entry for the string and property-name readings, which today record
+// NEXT STAGE (not read yet, outside cinatra#5355's three positions): a string value of a JSON file
+// (today only the generated src/lib/authz/__generated__/inventory.json holds extension tool names
+// as values, and the product walk skips it as generated); the ability ids of a site plugin (a
+// remote site's tools); the wrapper tool names in packages/objects/src/taxonomy.ts (string tokens
+// already read; no extension registers them today); and a count per entry for the string,
+// property-name and json-key readings, which record
 // one entry per file and name, so a further token of a recorded name in the same file passes
 // (for example a second `gmail_aliases_list:` key beside the one at
 // packages/mcp-server/src/capability-plan.ts:220).
@@ -205,10 +229,16 @@ const TEST_FILE = "src/lib/__tests__/extension-border-tool-names.test.ts";
 type Reader = (o: { file: string; text: string }) => { value: string; line: number }[];
 type Gate = {
   PRODUCT_ROOTS: string[];
-  walkProductFiles: (dir: string, acc?: string[], repoRoot?: string | null) => string[];
+  walkProductFiles: (dir: string, acc?: string[], repoRoot?: string | null, accept?: (name: string) => boolean) => string[];
+  isProductJsonFile: (name: string) => boolean;
+  rootJsonFiles: (repoRoot: string) => string[];
+  configJsonFiles: (repoRoot: string) => string[];
+  jsonObjectKeys?: Reader;
   exactStringLiterals?: Reader;
   objectLiteralPropertyNames?: Reader;
   isExtensionToolNamePrefix?: (token: string, extensionNames: ReadonlySet<string>, servedNames: ReadonlySet<string>) => boolean;
+  DECLARATION_FILE_RE: RegExp;
+  FIXTURE_OR_TEST_HELPER_MODULE_RE: RegExp;
 };
 type FloorGuard = {
   compareFloorWithBase: (o: Record<string, unknown>) => { status: string; ok: boolean; ref?: string; lines: string[] };
@@ -216,6 +246,13 @@ type FloorGuard = {
 };
 const gate = (await import(pathToFileURL(path.join(REPO_ROOT, "scripts/ci/core-extension-border-gate.mjs")).href)) as unknown as Gate;
 const floorGuard = (await import(pathToFileURL(path.join(REPO_ROOT, "scripts/audit/lib/floor-base-guard.mjs")).href)) as unknown as FloorGuard;
+/** The template-head reading (cinatra#5490). Read like the gate's readers: a module that does not
+ *  load leaves its reader missing, and the cases that need it fail on `requireTemplateHeads`. */
+const TEMPLATE_HEADS_FILE = "scripts/ci/lib/template-heads.mjs";
+const templateHeadsModule = await import(pathToFileURL(path.join(REPO_ROOT, TEMPLATE_HEADS_FILE)).href).then(
+  (mod: { templateHeads?: Reader }) => ({ templateHeads: mod.templateHeads, loadError: null as string | null }),
+  (error: unknown) => ({ templateHeads: undefined as Reader | undefined, loadError: String(error) }),
+);
 
 type StaleLib = {
   missingPinnedExtensions: (pinned: Iterable<string>, hasManifest: (scope: string, name: string) => boolean) => string[];
@@ -230,8 +267,11 @@ type StaleLib = {
 const staleLib = async () => (await import(pathToFileURL(path.join(REPO_ROOT, "scripts/audit/lib/tool-names-stale-entries.mjs")).href)) as unknown as StaleLib;
 
 /** The readings of the check: the string tokens (stage of cinatra#4531), the unquoted
- *  property names of object literals and the prefixes of extension tool names (cinatra#5355). */
-const READINGS = ["string", "property-name", "prefix"] as const;
+ *  property names of object literals, the prefixes of extension tool names and the object keys of
+ *  JSON files (cinatra#5355). */
+const READINGS = ["string", "property-name", "prefix", "json-key"] as const;
+/** The json-key reading reads the JSON files; the other readings read the source files. */
+const readsFile = (reading: ReadingId, file: string) => (reading === "json-key") === file.endsWith(".json");
 type ReadingId = (typeof READINGS)[number];
 type Crossing = { file: string; name: string; owners: string[]; lines: number[]; reading?: ReadingId };
 /** `count`: the number of tokens a prefix entry records in its file (the prefix reading only). */
@@ -285,13 +325,35 @@ function requirePrefixRule() {
   return gate.isExtensionToolNamePrefix!;
 }
 
-/** The gate's reader of one reading. The prefix reading reads the tokens of both other readings. */
+function requireJsonKeyReader() {
+  expect(typeof gate.jsonObjectKeys, "the border gate exports jsonObjectKeys").toBe("function");
+  return gate.jsonObjectKeys!;
+}
+
+/** The gate's reader of one reading. The prefix reading reads the tokens of the string and
+ *  property-name readings and the head of each template with a substitution (templateHeads). */
 function readerOf(reading: ReadingId): Reader {
   if (reading === "string") return requireReader();
   if (reading === "property-name") return requirePropertyNameReader();
+  if (reading === "json-key") return requireJsonKeyReader();
   const strings = requireReader();
   const names = requirePropertyNameReader();
-  return (o) => [...strings(o), ...names(o)];
+  return (o) => [...strings(o), ...names(o), ...coreTemplateHeads(o)];
+}
+
+/** The template heads (scripts/ci/lib/template-heads.mjs, cinatra#5490) of one core file, with the
+ *  gate readers' exclusions: a declaration file, a fixture or test helper module is not read; a file
+ *  that does not parse already fails in `exactStringLiterals`. */
+function coreTemplateHeads(o: { file: string; text: string }): { value: string; line: number }[] {
+  const read = requireTemplateHeads();
+  if (gate.DECLARATION_FILE_RE.test(o.file) || gate.FIXTURE_OR_TEST_HELPER_MODULE_RE.test(o.file)) return [];
+  return read(o);
+}
+
+function requireTemplateHeads() {
+  const { templateHeads, loadError } = templateHeadsModule;
+  expect(typeof templateHeads, `${TEMPLATE_HEADS_FILE} exports templateHeads${loadError ? ` (it does not load: ${loadError})` : ""}`).toBe("function");
+  return templateHeads!;
 }
 
 /** The two sets of the prefix reading: `extension`, the names an extension's registration really
@@ -312,6 +374,7 @@ export function findToolNameCrossings(
     if (reading === "prefix" && !isPrefix) continue;
     const read = readerOf(reading);
     for (const { file, text } of files) {
+      if (!readsFile(reading, file)) continue;
       for (const { value, line } of read({ file, text })) {
         const own = reading === "prefix" ? (isPrefix!(value, prefixSets!.extension, prefixSets!.served) ? [] : undefined) : owners.get(value);
         if (!own) continue;
@@ -719,8 +782,38 @@ describe("tool-name border: the prefix reading (made-up packages)", () => {
     ] as const) {
       it(form, () => expect(prefixes(text, undefined, undefined, file)).toEqual(["acme_@1"]));
     }
-    it("not inside a longer string, and not at the head of a template with a substitution", () => {
-      expect(prefixes('const a = "use acme_ tools"; const b = `acme_${verb}`;')).toEqual([]);
+    it("not inside a longer string", () => {
+      expect(prefixes('const a = "use acme_ tools";')).toEqual([]);
+    });
+  });
+
+  describe("a tool name built at run time (cinatra#5490): the head of a template, a string literal of a + chain", () => {
+    const zorblax = ext("zorblax_send");
+    it("the head of a template with a substitution is a finding", () => {
+      expect(prefixes("const name = `zorblax_${x}`;", zorblax)).toEqual(["zorblax_@1"]);
+      expect(prefixes("const name = tag`zorblax_${x}`;", zorblax)).toEqual(["zorblax_@1"]);
+      expect(prefixes("const name = `zorblax_${x}_${y}`;", zorblax)).toEqual(["zorblax_@1"]);
+    });
+    it("the string literal at the head of a + chain is a finding, read once", () => {
+      expect(prefixes('const name = "zorblax_" + x;', zorblax)).toEqual(["zorblax_@1"]);
+      expect(prefixes("const name = 'zorblax_' + x + '_v';", zorblax)).toEqual(["zorblax_@1"]);
+    });
+    it("a head longer or shorter than the prefix is no finding", () => {
+      expect(prefixes("const a = `zorblax_s${x}`; const b = `zorblax${x}`; const c = `zorbla${x}`; const d = `zorblax_send_${x}`;", zorblax)).toEqual([]);
+      expect(prefixes('const a = "zorblax" + x; const b = "zorblax_s" + x;', zorblax)).toEqual([]);
+    });
+    it("a fixed part after a substitution, or an empty head, is no finding (a stated limit)", () => {
+      expect(prefixes("const a = `${ns}zorblax_${x}`; const b = `${a}_${b}`;", zorblax)).toEqual([]);
+    });
+    it("a head that a name core serves also starts with is no finding", () => {
+      expect(prefixes("const name = `zorblax_${x}`;", zorblax, new Set(["zorblax_send", "zorblax_status"]))).toEqual([]);
+    });
+    it("a template without a substitution stays with the token reading, read once", () => {
+      expect(prefixes("const name = `zorblax_`;", zorblax)).toEqual(["zorblax_@1"]);
+    });
+    it("a template head in a declaration file or a fixture module is not read", () => {
+      expect(prefixes("const name = `zorblax_${x}`;", zorblax, undefined, "src/lib/zz-core.d.ts")).toEqual([]);
+      expect(prefixes("const name = `zorblax_${x}`;", zorblax, undefined, "src/lib/fixtures.ts")).toEqual([]);
     });
   });
 
@@ -748,6 +841,50 @@ describe("tool-name border: the prefix reading (made-up packages)", () => {
       expect(() => parseRecordedDoc(JSON.stringify(doc([{ ...entry, count: undefined }])))).toThrow(/count/);
       expect(() => parseRecordedDoc(JSON.stringify(doc([{ file: "src/a.ts", name: "x", issue: "cinatra#1", count: 1 }])))).toThrow(/count/);
     });
+  });
+});
+
+describe("tool-name border: the json-key reading (made-up packages)", () => {
+  const owners = new Map([["acme_widget_send", ["@zz-vendor/acme-connector"]]]);
+  const keys = (text: string, file = "src/lib/zz-core.json") =>
+    findToolNameCrossings([{ file, text }], owners)
+      .filter((c) => c.reading === "json-key")
+      .map(keyOf);
+  const FOUND = ["src/lib/zz-core.json::acme_widget_send (json-key)"];
+
+  it("finds an extension tool name as a key at the top level", () => {
+    expect(keys('{ "acme_widget_send": "discovery" }')).toEqual(FOUND);
+  });
+  it("finds it as a key of a nested object", () => {
+    expect(keys('{ "tools": { "policy": { "acme_widget_send": true } } }')).toEqual(FOUND);
+  });
+  it("finds it as a key of an object inside an array", () => {
+    expect(keys('{ "rows": [{ "a": 1 }, { "acme_widget_send": 1 }] }')).toEqual(FOUND);
+    expect(keys('[[{ "acme_widget_send": null }]]')).toEqual(FOUND);
+  });
+  it("reads the key JSON.parse gives: an escaped key, any key order, any whitespace and a byte order mark", () => {
+    expect(keys('{"b":1,"acme\\u005fwidget_send":2}')).toEqual(FOUND);
+    expect(keys('\uFEFF{\n\t"z": 0,\r\n  "acme_widget_send"  :  0\n}\n')).toEqual(FOUND);
+  });
+  it("reads a tsconfig with comments and trailing commas as tsc does", () => {
+    expect(keys('{ // a comment\n "acme_widget_send": 1, }', "packages/zz/tsconfig.json")).toEqual(["packages/zz/tsconfig.json::acme_widget_send (json-key)"]);
+  });
+  it("does not read a value, a longer key, or a key that is no extension tool", () => {
+    expect(keys('{ "name": "acme_widget_send", "acme_widget_send_v2": 1, "zz_other": ["acme_widget_send"] }')).toEqual([]);
+  });
+  it("reads JSON files only, and the other readings do not read them", () => {
+    expect(keys('const a = { acme_widget_send: 1 };', "src/lib/zz-core.ts")).toEqual([]);
+    expect(findToolNameCrossings([{ file: "src/lib/zz-core.json", text: '{ "acme_widget_send": "acme_widget_send" }' }], owners).map(keyOf)).toEqual(FOUND);
+  });
+  it("fails on a JSON file that does not parse, with its name", () => {
+    expect(() => keys('{ "acme_widget_send": 1, }')).toThrow(/src\/lib\/zz-core\.json does not parse as JSON/);
+  });
+  it("reports a recorded json-key entry whose key is gone as stale, and a new one as fresh", () => {
+    const recorded: RecordedEntry[] = [{ file: "src/lib/zz-core.json", name: "acme_widget_send", issue: "cinatra#1", reading: "json-key" }];
+    const gone = compareWithRecorded(findToolNameCrossings([{ file: "src/lib/zz-core.json", text: '{ "other": 1 }' }], owners), recorded);
+    expect([gone.fresh.map(keyOf), gone.stale.map(keyOf)]).toEqual([[], FOUND]);
+    const moved = compareWithRecorded(findToolNameCrossings([{ file: "config/zz.json", text: '{ "acme_widget_send": 1 }' }], owners), recorded);
+    expect([moved.fresh.map(keyOf), moved.stale.map(keyOf)]).toEqual([["config/zz.json::acme_widget_send (json-key)"], FOUND]);
   });
 });
 
@@ -996,13 +1133,18 @@ async function servedToolNames(): Promise<PrefixSets> {
   return { extension, served: new Set([...mcp.served, ...Object.keys(handlers)]) };
 }
 
+/** The core files the readings read: the source files of the product roots, and the JSON files the
+ *  gate's JSON rules read (`src/` and `packages/` by isProductJsonFile, the root's direct children
+ *  by rootJsonFiles, `config/` by configJsonFiles). */
 function coreFiles(): { file: string; text: string }[] {
   const out: { file: string; text: string }[] = [];
+  const add = (abs: string) => out.push({ file: path.relative(REPO_ROOT, abs).split(path.sep).join("/"), text: readFileSync(abs, "utf8") });
   for (const root of gate.PRODUCT_ROOTS) {
-    for (const abs of gate.walkProductFiles(path.join(REPO_ROOT, root), [], REPO_ROOT)) {
-      out.push({ file: path.relative(REPO_ROOT, abs).split(path.sep).join("/"), text: readFileSync(abs, "utf8") });
-    }
+    for (const abs of gate.walkProductFiles(path.join(REPO_ROOT, root), [], REPO_ROOT)) add(abs);
+    for (const abs of gate.walkProductFiles(path.join(REPO_ROOT, root), [], REPO_ROOT, gate.isProductJsonFile)) add(abs);
   }
+  for (const file of gate.rootJsonFiles(REPO_ROOT)) add(path.join(REPO_ROOT, file));
+  for (const abs of gate.configJsonFiles(REPO_ROOT)) add(abs);
   return out;
 }
 
