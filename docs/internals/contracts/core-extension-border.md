@@ -53,6 +53,11 @@ because the namespace is spelled shorter than the package. And a pack the ledger
 names stays in the universe after it leaves a lock, so a recorded crossing cannot be
 silenced by unpinning the pack it names.
 
+A lock row fails the check where the product's loader (`readPinLock` in
+`packages/cli/src/cinatra-dev-extensions.mjs`) refuses it at its name step: a row that is "not an
+object with a packageName" string; a row with an empty packageName is accepted, as the loader
+accepts it, and names no pack (cinatra#5490).
+
 The text reading of `pack-type-id-in-core` (cinatra#5399) reads parsed tokens, not raw
 text: the whole value of a string literal in any quote, of a template literal without a
 substitution, or of JSX text (trimmed) is a finding when it is an object type id by the
@@ -197,6 +202,28 @@ Core also decides by an extension's short name: its package leaf without the kin
 of `@scope/quill-connector`. The short names come from the pack universe above; the check names no
 pack itself. A short name that only artifact packs carry is not read: an artifact names a kind of
 content (`text`, `image`), and core may name that kind as a concept of its own.
+
+A short name is also a name an extension declares for itself in its manifest (cinatra#5490). For
+every package the two locks pin, the check reads the extension's own `package.json` at
+`extensions/<scope>/<name>` (the place the pinned sync writes and the vendor-name rule reads) with
+`JSON.parse`, and takes the text of these fields of its `cinatra` block: `slug`,
+`llmProvider.provider` (the provider id it registers as) and `widgetStream.agentSlug` (the route
+slug of its widget agent, also in a list of `widgetStream` entries). An artifact pack (kind suffix
+`-artifact` or `-artifacts`, or `cinatra.kind` `artifact`) is left out, for the reason above. A
+pinned package whose manifest cannot be read or parsed fails the check with a message that names it.
+One pack may so carry several short names; a set counts the packs that own its names, so a set of
+names of one pack is not a finding.
+On main today the fields add two names that no package name carries (`drupal-content-editor`,
+`wordpress-content-editor`); the other declared values equal a package-derived short name, and no
+recorded finding changes.
+
+Stated limits of the manifest reading: a name an extension declares only at run time by its code,
+display text (`displayName`, labels, descriptions), keys and ids that name something other than the
+extension itself (`providerConfigKey`, `sourceTemplateId`, `roles`, `tools[].name`,
+`devCliModules` keys, `vendor.key`), and a skill's name in `capabilities` values or in its
+`SKILL.md` are not read. Next stage: a skill's own name (`capabilities` values, the `name` of its
+`SKILL.md`); on main it changes the recorded key of the assistant's skill bundle set, so it lands with
+its ledger change.
 
 What the check reads: the product source files of stage 1 (same files, parser and exclusions). A
 closed set whose string members are EXACTLY the short names of two or more different packs is a

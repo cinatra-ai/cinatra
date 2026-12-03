@@ -701,6 +701,180 @@ describe("core/extension border — an empty development lock is accepted, as th
       expect(() => scan(t)).toThrow();
     });
   });
+
+  // cinatra#5490: the product's loader (readPinLock) refuses a row whose packageName is not text,
+  // also beside named rows. The lock reading skipped such a row, or counted a name that is no text
+  // and stopped later with a type error; it now names the lock and the row.
+  const twoRows = (second: unknown) =>
+    JSON.stringify({ schemaVersion: 1, packages: [JSON.parse(named).packages[0], second] });
+
+  it("a row without a packageName beside a named row fails with the lock and the row index", () => {
+    withTree({ required: twoRows({ repo: "example-org/other" }), dev: empty }, (t) => {
+      expect(() => scan(t)).toThrow(/no named package in cinatra-required-extensions\.lock\.json at packages\[1\]/);
+    });
+  });
+
+  it("a row whose packageName is not text fails with the lock and the row index", () => {
+    withTree({ required: named, dev: twoRows({ packageName: 5 }) }, (t) => {
+      expect(() => scan(t)).toThrow(/no named package in cinatra-dev-extensions\.lock\.json at packages\[1\]/);
+    });
+  });
+
+  // The rows the loader decides at its name step (readPinLock): it refuses a row that is not an
+  // object and accepts any packageName that is a string, also empty, whitespace or without a scope.
+  const shaped = (packageName: string) => ({ packageName, repo: "example-org/other", resolvedSha: "1".repeat(40) });
+
+  it("a row that is not an object fails with the lock and the row index, as the loader refuses it", () => {
+    for (const row of [null, 7, "@example-org/quill-ledger-agent"]) {
+      withTree({ required: twoRows(row), dev: empty }, (t) => {
+        expect(() => scan(t)).toThrow(/no named package in cinatra-required-extensions\.lock\.json at packages\[1\]/);
+      });
+    }
+  });
+
+  it("a fully shaped row with an empty packageName beside valid pins is accepted, as the loader accepts it, and is no pack", () => {
+    withTree({ required: twoRows(shaped("")), dev: empty }, (t) => {
+      expect(() => scan(t)).not.toThrow();
+      expect(scan(t).violations).toEqual([]);
+      expect([...gate.loadPackUniverse(t.root).packs]).toEqual([PACK]);
+    });
+  });
+
+  it("a row whose packageName is whitespace or has no scope is accepted, as the loader accepts any string", () => {
+    for (const name of ["  ", "quill-ledger-tools"]) {
+      withTree({ required: twoRows(shaped(name)), dev: empty }, (t) => {
+        expect(() => scan(t)).not.toThrow();
+        expect(gate.loadPackUniverse(t.root).packs.has(name)).toBe(true);
+      });
+    }
+  });
+});
+
+// cinatra#5490: a short name is also a name an extension declares for itself in its manifest
+// (`cinatra.slug`, `cinatra.llmProvider.provider`, `cinatra.widgetStream.agentSlug`), not only its
+// package leaf without the kind suffix. On a tree without the manifest reading the first case fails
+// by assertion (no finding).
+describe("core/extension border — a short name is also a name the manifest declares", () => {
+  const KIND_TABLE = 'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n';
+  const LEDGER = "@example-org/quill-ledger-connector";
+  const RELAY = "@example-org/zephyr-relay-connector";
+  const NOTES = "@example-org/notes-artifact";
+  const tree = (cinatra: Record<string, Record<string, unknown>>, files: Record<string, string>) => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-manifest-names-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    spawnSync("git", ["init", "-q"], { cwd: root });
+    const lock = JSON.stringify({ packages: [LEDGER, RELAY, NOTES].map((packageName) => ({ packageName })) });
+    put("cinatra-required-extensions.lock.json", lock);
+    put("cinatra-dev-extensions.lock.json", lock);
+    const blocks: Record<string, Record<string, unknown>> = {
+      [NOTES]: { kind: "artifact", artifact: { objectTypes: [{ type: "@example-org/notes:note" }] } },
+      ...cinatra,
+    };
+    for (const name of [LEDGER, RELAY, NOTES]) {
+      put(`extensions/${name.replace(/^@/, "")}/package.json`, JSON.stringify({ name, cinatra: blocks[name] ?? {} }));
+    }
+    put("packages/agents/src/synthetic-kind-table.ts", KIND_TABLE);
+    for (const [f, text] of Object.entries(files)) put(f, text);
+    const baselinePath = path.join(root, "ledger.json");
+    writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+    return { root, baselinePath };
+  };
+  const sets = (root: string, baselinePath: string) =>
+    gate
+      .scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], singleFamilyKinds: new Map() })
+      .violations.filter((f) => f.rule === "pack-short-name-set-in-core")
+      .map((f) => `${f.file}:${f.line} ${f.detail}`);
+  const CORE = {
+    "src/lib/desks.ts":
+      'export const DESKS = ["ledger-desk", "skylark"];\n' +
+      'export type Relay = "zephyr-relay" | "mcp-hub";\n' +
+      'export const PLAIN = ["ledger-desk", "plain"];\n' +
+      'export const MIXED = ["ledger-desk", "zephyr-relay"];\n',
+  };
+  const DECLARING = {
+    [LEDGER]: { widgetStream: [{ agentSlug: "ledger-desk" }] },
+    [RELAY]: { slug: "mcp-hub", llmProvider: { provider: "skylark" } },
+  };
+
+  it("a closed set of names of two different packs is a finding; the names of one pack are not", () => {
+    const { root, baselinePath } = tree(DECLARING, CORE);
+    try {
+      // Line 2 holds two names of ONE pack (its leaf and its slug): no set of extensions.
+      expect(sets(root, baselinePath).sort()).toEqual([
+        "src/lib/desks.ts:1 ledger-desk, skylark (array literal)",
+        "src/lib/desks.ts:4 ledger-desk, zephyr-relay (array literal)",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("two names that one pack declares in its manifest are no finding", () => {
+    const { root, baselinePath } = tree(
+      { [LEDGER]: { widgetStream: [{ agentSlug: "ledger-desk" }] }, [RELAY]: { slug: "mcp-hub", llmProvider: { provider: "skylark" } } },
+      { "src/lib/relay.ts": 'export type Relay = "mcp-hub" | "skylark";\n' },
+    );
+    try {
+      expect(sets(root, baselinePath)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("two manifest names of two different packs are a finding", () => {
+    const { root, baselinePath } = tree(DECLARING, { "src/lib/pair.ts": 'export type Pair = "mcp-hub" | "ledger-desk";\n' });
+    try {
+      expect(sets(root, baselinePath)).toEqual(["src/lib/pair.ts:1 ledger-desk, mcp-hub (union type)"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("a manifest name and the package-derived short name of another pack are a finding", () => {
+    const { root, baselinePath } = tree(DECLARING, { "src/lib/mixed.ts": 'export const M = ["zephyr-relay", "ledger-desk"];\n' });
+    try {
+      expect(sets(root, baselinePath)).toEqual(["src/lib/mixed.ts:1 ledger-desk, zephyr-relay (array literal)"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("without the manifest names the same core file is no finding", () => {
+    const { root, baselinePath } = tree({ [LEDGER]: { displayName: "ledger-desk" }, [RELAY]: { displayName: "skylark" } }, CORE);
+    try {
+      expect(sets(root, baselinePath)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("an artifact's manifest names are not read, as an artifact's leaf is not", () => {
+    const { root, baselinePath } = tree(
+      { [LEDGER]: { widgetStream: [{ agentSlug: "ledger-desk" }] }, [NOTES]: { kind: "artifact", slug: "skylark", artifact: { objectTypes: [{ type: "@example-org/notes:note" }] } } },
+      { "src/lib/desks.ts": 'export const DESKS = ["ledger-desk", "skylark"];\n' },
+    );
+    try {
+      expect(sets(root, baselinePath)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("a pinned extension whose manifest cannot be read fails the manifest reading with a clear message", () => {
+    const load = (gate as unknown as { loadManifestShortNames?: (root: string, packs: Set<string>) => Map<string, string[]> }).loadManifestShortNames;
+    expect(load).toBeTypeOf("function");
+    const { root } = tree(DECLARING, {});
+    try {
+      expect(() => load?.(root, new Set([LEDGER, "@example-org/absent-connector"]))).toThrow(
+        /cannot read the manifest names of the pinned extensions .*@example-org\/absent-connector/,
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 // cinatra#4531: `pack-type-id-in-core` reads the object type ids the pinned extensions DECLARE in
