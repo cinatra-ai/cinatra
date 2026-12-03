@@ -45,6 +45,13 @@
 // isTestOrToolingName and FIXTURE_OR_TEST_HELPER_MODULE_RE (fixtures, conformance-fixtures, testing,
 // *.fixture.*, vitest.*, vite.config.*); no product file stands in them today.
 //
+// SINGLE-FAMILY STEP KINDS (cinatra#5364, rule `single-family-step-kind-in-core`): a kind of a
+// step-screen kind table that carries no pack word but that only one extension family uses, read
+// from the pinned manifests (singleFamilyStepKinds: the bindings of `cinatra.fieldRenderers` and the
+// packages a manifest names). Its key is the file and the kind; the users are named in the
+// message only, so they may shrink freely. Stated limits: a kind no pinned extension uses is not read here, and a
+// family is seen only through what its manifests name.
+//
 // JSON (cinatra#4531, stage 4, rule `pack-slug-in-core-json`): core's own `.json` files in the
 // same directories with the same directory exclusions (so the generated inventories under
 // GENERATED_PATHS, src/lib/authz/__generated__ and src/lib/object-history/__generated__, and the
@@ -86,6 +93,26 @@
 // file) are not read. Next stage: config/build-config.manifest.json (its non-generator, non-comment
 // positions), and JSON in the other root directories that hold tracked `.json` files today: scripts/
 // (145), migrations/ (86), tests/ (41), public/ (15), .github/ (7), docker/ (7).
+//
+// SHORT NAME SETS (cinatra#5356, stage 1, rule `pack-short-name-set-in-core`): the short name of an
+// extension is its package leaf without the kind suffix (`quill` of `@scope/quill-connector`), derived
+// from the locks; a short name carried only by artifact packs is not read (it names a kind of content,
+// which core may name too). A closed set in a product source file whose string members are EXACTLY the
+// short names of two or more packs is a finding, once per set: the elements of an array literal (also
+// inside `new Set([...])` and `z.enum([...])`), the members of a union type (flattened through
+// parentheses and nested unions), the `case` labels of one switch, the compared strings of one
+// condition (the outermost expression built from `&&`, `||`, `!`, wrappers and parentheses; any other
+// operand is a border and is read as if it stood alone), and the
+// keys of an object literal (property, shorthand, method, getter, setter; an identifier, a string or a
+// bracketed string). Every member is read after unwrap (parentheses, `as`, `as const`, `satisfies`,
+// `<T>`, `!`), so an equivalent spelling gives the same finding. An object or array literal that is an
+// assignment target is a pattern and is not read. Stated limits: a single comparison, a set with one
+// short name, a bracketed key that is not a string (`[key]`), comparisons in separate statements (an
+// if/else-if chain, two `if`s), a ternary, a call argument (`list.includes("quill")`), a set built by
+// spreads or conditional spreads, and a short name joined to other text are not read; two short names
+// that are everyday words in one set are read. Next stage: a table built from conditional spreads
+// (`...(x ? { quill: 1 } : {})`), and a single short name in a decision position once a property
+// separates a vendor from an everyday word without a word list.
 //
 // RETIRED WORD RULES (cinatra#5060): the five `registry-word-in-core*` rules matched host job
 // names, capability ids, capability id arguments and capability constants against a list of border
@@ -133,7 +160,7 @@ import ts from "typescript";
 import { compareFloorWithBase, readFileAtBase, reportFloorGuard } from "../audit/lib/floor-base-guard.mjs";
 import { readArtifactClaimIds } from "../audit/extension-produces-deps-gate.mjs";
 import { CLAIMED_OBJECT_TYPE_ID_RE } from "../extensions/artifact-objecttypes-claims.mjs";
-import { jsonLeafOccurrences, jsonPointer, leafParts, packLeafNames, PATH_PART_SEPARATORS } from "./lib/pack-leaf-reading.mjs";
+import { jsonLeafOccurrences, jsonPointer, KIND_SUFFIX_RE, leafParts, packLeafNames, PATH_PART_SEPARATORS } from "./lib/pack-leaf-reading.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = join(__dirname, "..", "..");
@@ -586,6 +613,130 @@ export function kindMatchedPacks(kind, packs) {
   return out.sort();
 }
 
+/** `single-family-step-kind-in-core` (cinatra#5364): the rule id of the kinds that exist for one
+ *  extension family, found from what the pinned extensions declare, not from the kind's name. */
+export const SINGLE_FAMILY_KIND_RULE = "single-family-step-kind-in-core";
+
+/** The step kinds that exist for one extension family (cinatra#5364), derived from the manifests of
+ *  the pinned extensions (`manifests`: Map<package name, parsed package.json>). Nothing is listed by
+ *  hand. Two readings of the manifests:
+ *  - THE USERS of a kind: every package whose `cinatra.fieldRenderers` holds a binding of that kind,
+ *    with the packages its binding `id` (`<package>:<local>`) and `declaredBy` name;
+ *  - THE REFERENCES of a package: every pinned package named by a string (a key or a value, at any
+ *    depth) of its `cinatra` block or by a key of its dependency maps, as the whole name or as the
+ *    head of `<name>:<x>` or `<name>/<x>`.
+ *  The FAMILY of a kind is its users and every package that reaches one of them through references
+ *  (the users' dependents, transitively). A kind exists for one family when one package of that set
+ *  reaches every other member of it: one extension and what it is built from. A kind that two
+ *  unrelated extensions use (no package reaches both) is shared, and a kind no extension uses is not
+ *  read here. Returns Map<kind, sorted users> for the single-family kinds only. */
+export function singleFamilyStepKinds(manifests) {
+  const names = new Set(manifests.keys());
+  const ownerOf = (s) => {
+    const t = String(s);
+    if (names.has(t)) return t;
+    const m = /^(@[^/]+\/[^/:]+)[:/]/.exec(t);
+    return m && names.has(m[1]) ? m[1] : null;
+  };
+  const stringsOf = (v, out) => {
+    if (typeof v === "string") out.push(v);
+    else if (Array.isArray(v)) for (const x of v) stringsOf(x, out);
+    else if (v && typeof v === "object") {
+      for (const [k, x] of Object.entries(v)) {
+        out.push(k);
+        stringsOf(x, out);
+      }
+    }
+    return out;
+  };
+  const references = new Map();
+  const dependents = new Map();
+  for (const [name, m] of manifests) {
+    const depKeys = ["dependencies", "peerDependencies", "optionalDependencies"].flatMap((k) =>
+      m?.[k] && typeof m[k] === "object" ? Object.keys(m[k]) : [],
+    );
+    const refs = new Set();
+    for (const s of [...stringsOf(m?.cinatra ?? {}, []), ...depKeys]) {
+      const o = ownerOf(s);
+      if (o && o !== name) refs.add(o);
+    }
+    references.set(name, refs);
+    for (const r of refs) dependents.set(r, new Set([...(dependents.get(r) ?? []), name]));
+  }
+  const users = new Map();
+  for (const [name, m] of manifests) {
+    const bindings = m?.cinatra?.fieldRenderers;
+    if (!Array.isArray(bindings)) continue;
+    for (const b of bindings) {
+      if (typeof b?.kind !== "string") continue;
+      const u = users.get(b.kind) ?? new Set();
+      u.add(name);
+      for (const x of [b.id, b.declaredBy]) {
+        const o = typeof x === "string" ? ownerOf(x) : null;
+        if (o) u.add(o);
+      }
+      users.set(b.kind, u);
+    }
+  }
+  const reach = (from) => {
+    const seen = new Set([from]);
+    const todo = [from];
+    while (todo.length) {
+      for (const x of references.get(todo.pop()) ?? []) {
+        if (seen.has(x)) continue;
+        seen.add(x);
+        todo.push(x);
+      }
+    }
+    return seen;
+  };
+  const out = new Map();
+  for (const [kind, u] of users) {
+    const family = new Set();
+    const todo = [...u];
+    while (todo.length) {
+      const x = todo.pop();
+      if (family.has(x)) continue;
+      family.add(x);
+      for (const d of dependents.get(x) ?? []) todo.push(d);
+    }
+    const members = [...family];
+    if (members.some((r) => members.every((x) => reach(r).has(x)))) out.set(kind, [...u].sort());
+  }
+  return out;
+}
+
+/** The single-family step kinds of the pinned extensions (cinatra#5364): the manifest of each
+ *  package the two locks name, read from `extensions/<scope without @>/<name>/package.json` as
+ *  loadDeclaredTypeIds reads it. FAIL CLOSED: a locked package without a readable manifest throws. */
+export function loadSingleFamilyStepKinds(repoRoot) {
+  const names = new Set();
+  for (const lock of ["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"]) {
+    const p = join(repoRoot, lock);
+    if (!existsSync(p)) continue;
+    for (const row of JSON.parse(readFileSync(p, "utf8")).packages ?? []) {
+      if (row?.packageName) names.add(String(row.packageName));
+    }
+  }
+  const manifests = new Map();
+  const missing = [];
+  for (const name of [...names].sort()) {
+    try {
+      manifests.set(name, JSON.parse(readFileSync(join(repoRoot, "extensions", name.replace(/^@/, ""), "package.json"), "utf8")));
+    } catch {
+      missing.push(name);
+    }
+  }
+  if (names.size === 0 || missing.length) {
+    throw new Error(
+      `[core-extension-border] cannot read the step kinds the extensions declare (${names.size} locked packages, ` +
+        `${missing.length} without a readable manifest under extensions/${missing.length ? `: ${missing.slice(0, 5).join(", ")}` : ""}) — ` +
+        "clone the extension tree first (scripts/ci/sync-dev-extensions.mjs --pinned; CI: the clone-extensions action)",
+    );
+  }
+  return singleFamilyStepKinds(manifests);
+}
+
 /** A step-screen kind table is recognised by its NAME, as the passthrough rule
  *  follows `*TOOLS`, never by one module's file name: a `const`, `let` or `var`
  *  binding (at any depth, in any product file) whose identifier ends in
@@ -758,7 +909,7 @@ export function kindTableShapeDefect(decl) {
  *  its detail the pinned package(s) whose words it carries
  *  (`gmail-sender (@cinatra-ai/gmail-connector)`). Returns the findings and
  *  the number of kind tables the file declares. */
-export function scanStepScreenKindTables({ file, text, packs }) {
+export function scanStepScreenKindTables({ file, text, packs, singleFamilyKinds = new Map() }) {
   if (!/(?:KIND_TABLE|KindTable)/.test(text)) return { findings: [], tables: 0 };
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file));
   const runs = packStepWordRuns(packs);
@@ -796,6 +947,25 @@ export function scanStepScreenKindTables({ file, text, packs }) {
         continue;
       }
       const run = kindCrossesBorder(entry.kind, runs);
+      // cinatra#5364: a kind with no pack word that exists for one extension family. A kind the
+      // word reading finds is reported there only, so a place is reported once. The key is the file
+      // and the kind: the crossing is the kind in core's table. Its users are data of the finding,
+      // never part of its key, so a user that leaves the kind is a shrink, not a re-key.
+      if (!run && singleFamilyKinds.has(entry.kind)) {
+        const users = singleFamilyKinds.get(entry.kind);
+        const f = finding(
+          SINGLE_FAMILY_KIND_RULE,
+          file,
+          lineAt(entry.node),
+          occurrenceDetail(counts, SINGLE_FAMILY_KIND_RULE, entry.kind),
+          `core registers a step-screen kind that only one extension family uses (${users.join(", ")}); ` +
+            "the agent declares its step with a generic kind named for the screen's shape",
+        );
+        f.kind = entry.kind;
+        f.packages = users;
+        findings.push(f);
+        continue;
+      }
       if (!run) continue;
       const matched = kindMatchedPacks(entry.kind, packs);
       const f = finding(
@@ -1017,6 +1187,21 @@ export function objectLiteralPropertyNames({ file, text }) {
   return out;
 }
 
+/** True when a token of a core file is a prefix of extension tool names (cinatra#5355, tool names,
+ *  the prefix reading). `token` is one token of the two readings above (exactStringLiterals,
+ *  objectLiteralPropertyNames); `extensionNames` are the served extension tool names; `servedNames`
+ *  are all names the host serves. The token counts when it ends where a name part ends (its last
+ *  character is no letter and no digit, as `_` in `gmail_`), at least one extension tool name starts
+ *  with it and is longer, and no served name that is not an extension tool name starts with it. A
+ *  token that ends inside a name part (`gmail`, `crm_list`) is not read: the same text is an
+ *  ordinary word or a slug. */
+export function isExtensionToolNamePrefix(token, extensionNames, servedNames) {
+  if (!token || /[\p{L}\p{N}]$/u.test(token)) return false;
+  for (const name of servedNames) if (!extensionNames.has(name) && name.startsWith(token)) return false;
+  for (const name of extensionNames) if (name.length > token.length && name.startsWith(token)) return true;
+  return false;
+}
+
 /** True for `=` and every compound and logical assignment operator. */
 function isAssignmentOperator(kind) {
   return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
@@ -1131,6 +1316,194 @@ export function scanPackLeafLiterals({ file, text, packs }) {
       );
     }
   });
+  return out;
+}
+
+/** `pack-short-name-set-in-core` (cinatra#5356, stage 1): a closed set in core that holds the short
+ *  names of two or more extensions. Its own rule id, seeded once by the base guard. */
+export const PACK_SHORT_NAME_SET_RULE = "pack-short-name-set-in-core";
+
+/** The short name of every pack that is not an artifact (cinatra#5356): its leaf without the kind
+ *  suffix (`quill` of `@scope/quill-connector`), mapped to the package(s) that carry it. Derived from
+ *  the pack universe, never hand-listed. An artifact pack names a kind of content (`text`, `image`),
+ *  which core may name as a concept of its own, so a short name carried only by artifact packs is left
+ *  out; a short name that an agent, assistant, connector, skill or workflow also carries is read. */
+export function packShortNames(packs) {
+  const names = new Map();
+  for (const p of packs) {
+    const leaf = String(p).replace(/^@[^/]+\//, "");
+    const m = KIND_SUFFIX_RE.exec(leaf);
+    if (!m || m[1].startsWith("artifact")) continue;
+    const short = leaf.slice(0, m.index);
+    names.set(short, [...(names.get(short) ?? []), String(p)].sort());
+  }
+  return names;
+}
+
+const EQUALITY_TOKENS = new Set([
+  ts.SyntaxKind.EqualsEqualsEqualsToken,
+  ts.SyntaxKind.EqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsToken,
+]);
+const LOGICAL_TOKENS = new Set([ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken]);
+const isLogical = (n) => ts.isBinaryExpression(n) && LOGICAL_TOKENS.has(n.operatorToken.kind);
+const isNot = (n) => ts.isPrefixUnaryExpression(n) && n.operator === ts.SyntaxKind.ExclamationToken;
+const isEquality = (n) => ts.isBinaryExpression(n) && EQUALITY_TOKENS.has(n.operatorToken.kind);
+
+/** The value of a string member (cinatra#5356): a string literal or a template without a substitution,
+ *  after unwrap (parentheses, `as` and `as const`, `satisfies`, `<T>` and `!` do not change a value). */
+const stringValue = (n) => {
+  const u = n && unwrap(n);
+  return u && (ts.isStringLiteral(u) || ts.isNoSubstitutionTemplateLiteral(u)) ? u.text : null;
+};
+
+/** A type without its parentheses (`("x")` is `"x"`). */
+function unwrapType(t) {
+  let n = t;
+  while (n && ts.isParenthesizedTypeNode(n)) n = n.type;
+  return n;
+}
+
+/** The written key of one object literal member (cinatra#5356), or null: a property, a shorthand
+ *  property, a method, a getter or a setter, named by an identifier, a string, or a bracketed string
+ *  (`["x"]`, after unwrap). A spread and a bracketed name that is not a string are not keys. */
+function memberKey(member) {
+  const name = member.name;
+  if (!name) return null;
+  if (ts.isIdentifier(name) || ts.isStringLiteral(name)) return name.text;
+  if (ts.isComputedPropertyName(name)) return stringValue(name.expression);
+  return null;
+}
+
+/** The object and array literals that are an assignment TARGET (a destructuring pattern, not a value
+ *  being built), found top down: the left side of `=`, the initializer of `for (... of/in ...)` without
+ *  a declaration, and inside a target an array element, a spread and a property value, through unwrap. */
+function collectAssignmentTargets(node, out) {
+  const u = unwrap(node);
+  if (ts.isObjectLiteralExpression(u)) {
+    out.add(u);
+    for (const m of u.properties) {
+      if (ts.isPropertyAssignment(m)) collectAssignmentTargets(m.initializer, out);
+      else if (ts.isSpreadAssignment(m)) collectAssignmentTargets(m.expression, out);
+    }
+  } else if (ts.isArrayLiteralExpression(u)) {
+    out.add(u);
+    for (const el of u.elements) collectAssignmentTargets(ts.isSpreadElement(el) ? el.expression : el, out);
+  } else if (ts.isBinaryExpression(u) && u.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+    collectAssignmentTargets(u.left, out); // a default value inside a pattern: `[x = 1]`
+  }
+}
+
+/** One condition (cinatra#5356): the OUTERMOST boolean expression built from `&&`, `||`, `!`, unwrap
+ *  wrappers and parentheses. `values` gets the string members of every equality comparison (`===`,
+ *  `==`, `!==`, `!=`) in it, at any depth of `!` and wrappers. `parts` gets the nodes of the condition's
+ *  OWN structure only: each `&&`, `||` and `!` and the wrappers that lead to one. A comparison belongs
+ *  to the condition through `values`. Every other operand is a border (an array or object literal, a
+ *  call, a ternary, an arrow function, a `??`, anything else): it is not a part, so the walk reads it
+ *  exactly as if it stood alone. */
+function readCondition(node, parts, values) {
+  const u = unwrap(node);
+  if (isEquality(u)) {
+    values.push(stringValue(u.left), stringValue(u.right));
+    return;
+  }
+  if (!isLogical(u) && !isNot(u)) return; // a border: not part of this condition
+  for (let w = node; ; w = w.expression) {
+    parts.add(w); // the wrappers on the way down, then the `&&`, `||` or `!` itself
+    if (w === u) break;
+  }
+  if (isLogical(u)) {
+    readCondition(u.left, parts, values);
+    readCondition(u.right, parts, values);
+  } else {
+    readCondition(u.operand, parts, values);
+  }
+}
+
+/** The members of each closed set in one file (cinatra#5356), as `{ node, position, values }`. A set
+ *  is: the string elements of an array literal (`new Set([...])` and `z.enum([...])` take one); the
+ *  string members of a union type, flattened through parentheses and nested unions (the outermost
+ *  union only); the string `case` labels of one switch; the string members of the equality
+ *  comparisons of one condition (readCondition); and the written keys of an object literal
+ *  (memberKey). Every member is read after unwrap, so an equivalent spelling gives the same set.
+ *
+ *  THE WALK'S MARKS, and the one reading each switches off for the marked node itself (its children
+ *  are always walked with every reading):
+ *  - `targets`: an object or array literal that is an assignment target is a destructuring pattern,
+ *    not a value; it is not read as an array or as object keys.
+ *  - `conditionParts`: a `&&`, `||`, `!` or wrapper that is already part of an outer condition does
+ *    not start a second condition. Nothing else is switched off: a set that stands as an operand of a
+ *    condition is read exactly as if it stood alone.
+ *  - `nestedUnions`: a union inside a union (through parentheses) was read with the outer one and does
+ *    not start a second union set. */
+function closedSets(sf) {
+  const sets = [];
+  const targets = new Set();
+  const conditionParts = new Set();
+  const nestedUnions = new Set();
+  const flattenUnion = (t, values) => {
+    const u = unwrapType(t);
+    if (ts.isUnionTypeNode(u)) {
+      nestedUnions.add(u);
+      for (const m of u.types) flattenUnion(m, values);
+    } else values.push(ts.isLiteralTypeNode(u) ? stringValue(u.literal) : null);
+  };
+  const visit = (n) => {
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) collectAssignmentTargets(n.left, targets);
+    if ((ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) {
+      collectAssignmentTargets(n.initializer, targets);
+    }
+    if (ts.isArrayLiteralExpression(n)) {
+      if (!targets.has(n)) sets.push({ node: n, position: "array literal", values: n.elements.map(stringValue) });
+    } else if (ts.isObjectLiteralExpression(n)) {
+      if (!targets.has(n)) sets.push({ node: n, position: "object keys", values: n.properties.map(memberKey) });
+    } else if (ts.isUnionTypeNode(n)) {
+      if (!nestedUnions.has(n)) {
+        const values = [];
+        flattenUnion(n, values);
+        sets.push({ node: n, position: "union type", values });
+      }
+    } else if (ts.isCaseBlock(n)) {
+      sets.push({ node: n, position: "switch cases", values: n.clauses.map((c) => (ts.isCaseClause(c) ? stringValue(c.expression) : null)) });
+    } else if (isLogical(unwrap(n)) || isNot(unwrap(n))) {
+      if (!conditionParts.has(n)) {
+        const values = [];
+        readCondition(n, conditionParts, values);
+        sets.push({ node: n, position: "one condition", values });
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return sets;
+}
+
+/** `pack-short-name-set-in-core` (cinatra#5356, stage 1): a closed set (closedSets) whose string
+ *  members are EXACTLY the short names of two or more different packs (packShortNames). A set of
+ *  extensions is a decision written for those extensions: a list of site systems, of LLM providers, of
+ *  agent lanes. One finding per set, at the line where the set starts; its detail is the short names
+ *  found, sorted, with the position. The same files, parser and exclusions as scanPackLeafLiterals. */
+export function scanPackShortNameSets({ file, text, packs }) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const names = packShortNames(packs);
+  const out = [];
+  const counts = new Map();
+  for (const set of closedSets(sf)) {
+    const found = [...new Set(set.values.filter((v) => v !== null && names.has(v)))].sort();
+    if (found.length < 2) continue;
+    const owners = [...new Set(found.flatMap((v) => names.get(v)))].sort();
+    out.push(
+      finding(
+        PACK_SHORT_NAME_SET_RULE,
+        file,
+        sf.getLineAndCharacterOfPosition(set.node.getStart(sf)).line + 1,
+        occurrenceDetail(counts, PACK_SHORT_NAME_SET_RULE, `${found.join(", ")} (${set.position})`),
+        `core holds a closed set of the extensions ${owners.join(", ")} by their short names; behaviour follows a declaration, never a list of extensions`,
+      ),
+    );
+  }
   return out;
 }
 
@@ -1869,6 +2242,7 @@ export const KNOWN_RULES = new Set([
   "materialized-extension-file",
   "pack-shaped-core-domain",
   "pack-step-kind-in-core",
+  "single-family-step-kind-in-core",
   "unbounded-port-member",
   "port-shape",
   "pack-slug-in-core",
@@ -1878,6 +2252,7 @@ export const KNOWN_RULES = new Set([
   "pack-slug-in-core-root-json",
   "pack-slug-in-core-config-json",
   "single-package-declaration-reader",
+  "pack-short-name-set-in-core",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -2089,11 +2464,14 @@ export function scanRepository({
   baselinePath = DEFAULT_BASELINE,
   ports = true,
   declaredTypeIds = null,
+  singleFamilyKinds = null,
 } = {}) {
   const baseline = readBaseline(baselinePath);
   const { packs, workspacePackages, workspaceDirs } = loadPackUniverse(repoRoot, baseline.entries);
   // `declaredTypeIds` is passed only for a fixture tree with no materialized extensions; the real run never sets it.
   const typeIds = declaredTypeIds ?? loadDeclaredTypeIds(repoRoot);
+  // `singleFamilyKinds` likewise (cinatra#5364); the real run reads the manifests.
+  const families = singleFamilyKinds ?? loadSingleFamilyStepKinds(repoRoot);
   const aliases = productPathAliases(repoRoot);
   const findings = [];
   let kindTables = 0;
@@ -2106,8 +2484,9 @@ export function scanRepository({
       findings.push(...scanDeclaredTypeIds({ file, text, declaredTypeIds: typeIds, packs, workspacePackages }));
       findings.push(...scanScopedToolAdmissions({ file, text, packs }));
       findings.push(...scanPackLeafLiterals({ file, text, packs }));
+      findings.push(...scanPackShortNameSets({ file, text, packs }));
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
-      const kinds = scanStepScreenKindTables({ file, text, packs });
+      const kinds = scanStepScreenKindTables({ file, text, packs, singleFamilyKinds: families });
       findings.push(...kinds.findings);
       kindTables += kinds.tables;
     }

@@ -59,6 +59,7 @@ const CALL_ORDER = [
   "declaredRequired",
   "requiredSql",
   "rowsSql",
+  "catalogSql",
   "materialize",
   "newerSeedSh",
   "rollback",

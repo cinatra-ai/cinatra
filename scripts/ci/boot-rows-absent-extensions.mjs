@@ -35,24 +35,61 @@
 // [(key)] -> <package(s)>`, array indexes written `*` (row order and array
 // order are not identities). No row value is printed.
 //
+// STAGE 2, THE CATALOG (cinatra#5362). The same step also dumps the fresh
+// database's own catalog after the boot, one line per object,
+// `catalog<TAB><kind><TAB><schema><TAB><table><TAB><name><TAB><grantees>`
+// (CATALOG_KINDS; the schema is empty for a schema or a role, the table is set
+// for a column, a constraint and a trigger; grantees, comma-separated, are the
+// roles a relation's ACL names). An object's owners (catalogFindings):
+//   - the product's record, first: the migration host grants each declared
+//     table to its extension's own role and to no other extension role, so a
+//     relation granted to the role of a locked package belongs to it;
+//   - else its OWN name in the product's extension-owned form: it starts with
+//     `extensionTablePrefix(p)` or equals `extensionDatabaseRoleName(p)`
+//     (packages/sdk-extensions/src/manifest.ts, called for every package of
+//     both locks; never rebuilt here);
+//   - and the leaf reading above (a hyphenated leaf as a whole part, for a
+//     quoted name).
+// An object is a finding when it has owners and none is required. Prefixes
+// nest, so a name both a required and an absent package's form match is
+// ambiguous and not a finding; a leaf a required package also carries is not
+// read (in the rows too).
+// A catalog key: `<kind> <schema>.<table>.<name> -> <package(s)>` (empty parts
+// left out), and ` (x<n>)` when n objects of one kind share that name (an
+// overloaded function): a count that grows, or shrinks, changes the key.
+// A catalog that is empty, or that lacks a table the rows came from, is an
+// error: nothing is judged from an incomplete dump.
+//
 // STATED LIMITS: a package in neither lock is not read (as in
 // boot-log-extension-imports.mjs); a package whose leaf has no kind suffix is
 // not read (as in the border gate); a leaf joined to other characters inside a
 // value (prose, `<leaf>.`) is not a part; numbers, booleans and null are not
 // read; a row the boot writes after the dump (a later request, a timer) is not
 // read; views, sequences and the schemas pg_catalog, information_schema and
-// pg_toast* are not read.
+// pg_toast* are not read. The catalog: the bare underscore form of a leaf
+// (`<a>_<b>_agent` without the `ext_` prefix) is not read; objects of the
+// schemas pg_catalog, information_schema, pg_toast* and pg_temp* are not read
+// (schemas and roles are); the product's name functions are loaded from the
+// checkout's TypeScript source, so the runner needs a Node that strips types
+// (22.18 or later; an older one fails closed). A package for which a product
+// function refuses a name form (an unscoped name; a role over 63 bytes) has no
+// such form; the other packages are still judged. AMBIGUITY: without a grant,
+// a name that matches the forms of a required and of an absent package is not
+// a finding (required `@x/plane-connector` with a table `extra_connector_items`
+// and absent `@x/plane-connector-extra-connector` share the name
+// `ext_x_plane_connector_extra_connector_items`); a leaf that a required and
+// an absent package share under different scopes is not read.
 //
-// CLI: node scripts/ci/boot-rows-absent-extensions.mjs --repo-root <dir> < rows
+// CLI: node scripts/ci/boot-rows-absent-extensions.mjs --repo-root <dir> < rows-and-catalog
 //   exit 0: no unlisted finding, no stale entry, the list does not grow;
 //   exit 1: findings or list defects, printed; exit 2: unreadable input or lock.
 
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { compareFloorWithBase, newKeys, readFileAtBase } from "../audit/lib/floor-base-guard.mjs";
 import { DEV_LOCK, REQUIRED_LOCK, readLockPackages } from "./boot-log-extension-imports.mjs";
-import { jsonLeafOccurrences, jsonPointer, packLeafNames } from "./lib/pack-leaf-reading.mjs";
+import { jsonLeafOccurrences, jsonPointer, leafParts, packLeafNames } from "./lib/pack-leaf-reading.mjs";
 
 export const TAG = "[boot-rows-absent-extensions]";
 export const LIST_REL = "scripts/ci/boot-rows-absent-extensions.list.json";
@@ -87,6 +124,95 @@ export function parseRows(text) {
   return rows;
 }
 
+/** The object kinds of the catalog dump. */
+export const CATALOG_KINDS = new Set(["schema", "role", "table", "index", "sequence", "view", "type", "relation", "column", "constraint", "trigger", "function"]);
+
+/** The dump split in its row lines and its catalog objects `{ kind, schema, table, name[, grantees] }`; throws on a malformed catalog line. */
+export function splitDump(text) {
+  const rowLines = [];
+  const catalog = [];
+  for (const [i, line] of String(text).split("\n").entries()) {
+    if (!line.startsWith("catalog\t")) {
+      rowLines.push(line);
+      continue;
+    }
+    const f = line.split("\t");
+    if ((f.length !== 5 && f.length !== 6) || !CATALOG_KINDS.has(f[1]) || !f[4]) {
+      throw new Error(`line ${i + 1} is not a catalog object (catalog, kind, schema, table, name[, grantees])`);
+    }
+    const o = { kind: f[1], schema: f[2], table: f[3], name: f[4] };
+    if (f.length === 6) o.grantees = f[5] ? f[5].split(",") : [];
+    catalog.push(o);
+  }
+  return { rowsText: rowLines.join("\n"), catalog };
+}
+
+/** The product's name functions (packages/sdk-extensions/src/manifest.ts), loaded from the checkout. */
+export async function loadNameFunctions(repoRoot) {
+  const m = await import(pathToFileURL(join(repoRoot, "packages", "sdk-extensions", "src", "manifest.ts")).href);
+  if (typeof m.extensionTablePrefix !== "function" || typeof m.extensionDatabaseRoleName !== "function") {
+    throw new Error("packages/sdk-extensions/src/manifest.ts exports no extensionTablePrefix or extensionDatabaseRoleName");
+  }
+  return { tablePrefix: m.extensionTablePrefix, roleName: m.extensionDatabaseRoleName };
+}
+
+/** The leaves of `packs` that no package of `other` shares: a leaf two packages carry is ambiguous. */
+export function unsharedLeaves(packs, other = new Set()) {
+  const leaves = packLeafNames(packs);
+  for (const leaf of packLeafNames(other).keys()) leaves.delete(leaf);
+  return leaves;
+}
+
+/**
+ * The finding keys (sorted) of the catalog objects that belong to a package of `absent`.
+ * `packs` is every package of both locks; `tablePrefix` and `roleName` are the product's functions.
+ *
+ * WHO OWNS AN OBJECT, in this order:
+ *   1. the product's record: the migration host grants an extension's declared tables to that
+ *      extension's own role, and only to it (src/lib/extension-migration-host.ts,
+ *      buildExtensionRoleQueries revokes every table grant first, buildDeclaredTableQueries grants
+ *      each declared table). A relation whose grantees include the role of a locked package belongs
+ *      to those packages;
+ *   2. else the name: the packages whose table prefix starts the name, or whose role is the name.
+ *      Prefixes nest (`plane-connector` and `plane-connector-extra-connector`), so a name that a
+ *      required package's form also matches is AMBIGUOUS and is not a finding;
+ *   3. the leaf reading, with a leaf that a required package also carries left out (ambiguous).
+ * An object is a finding when it has owners and none of them is required.
+ */
+export function catalogFindings(catalog, { packs, absent, tablePrefix, roleName }) {
+  // Each name form is derived per package inside its own guard: a function that refuses a package
+  // (an unscoped name owns no prefix; a role over PostgreSQL's 63-byte limit cannot exist) leaves that
+  // package without that form, and every other package is still judged.
+  const derive = (fn, p) => {
+    try {
+      return fn(p);
+    } catch {
+      return null;
+    }
+  };
+  const forms = [...packs].map((p) => ({ p, prefix: derive(tablePrefix, p), role: derive(roleName, p) }));
+  const byRoleName = new Map(forms.filter((x) => x.role !== null).map((x) => [x.role, x.p]));
+  const required = new Set([...packs].filter((p) => !absent.has(p)));
+  const leaves = unsharedLeaves(absent, required);
+  const counts = new Map();
+  for (const o of catalog) {
+    let owners = new Set((o.grantees ?? []).filter((g) => byRoleName.has(g)).map((g) => byRoleName.get(g)));
+    if (!owners.size) {
+      owners = new Set(
+        forms
+          .filter((x) => (x.prefix !== null && o.name.startsWith(x.prefix)) || (x.role !== null && o.name === x.role))
+          .map((x) => x.p),
+      );
+    }
+    for (const leaf of leafParts(o.name, leaves)) for (const p of leaves.get(leaf)) owners.add(p);
+    if (!owners.size || [...owners].some((p) => required.has(p))) continue;
+    const place = [o.schema, o.table, o.name].filter(Boolean).join(".");
+    const key = `${o.kind} ${place} -> ${[...owners].sort().join(", ")}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return [...counts].map(([k, n]) => (n > 1 ? `${k} (x${n})` : k)).sort();
+}
+
 /** A text value that is itself a JSON object or array is read as that document (recursively). */
 export function expandJsonText(v) {
   if (typeof v === "string") {
@@ -106,9 +232,10 @@ export function expandJsonText(v) {
   return v;
 }
 
-/** The finding keys (sorted, distinct) of the rows that name a package of `packs`. */
-export function rowFindings(rows, packs) {
-  const leaves = packLeafNames(packs);
+/** The finding keys (sorted, distinct) of the rows that name a package of `packs`; a leaf that a
+ *  package of `other` also carries is ambiguous and not read. */
+export function rowFindings(rows, packs, other) {
+  const leaves = unsharedLeaves(packs, other);
   const keys = new Set();
   for (const { table, row } of rows) {
     for (const { leaf, path, isKey } of jsonLeafOccurrences(expandJsonText(row), leaves)) {
@@ -155,17 +282,25 @@ export function checkBase({ repoRoot, env, listed }) {
  * The verdict on one dump against the list: `{ ok, lines, findings, unlisted, stale }`.
  * Throws (exit 2) when the dump reads nothing.
  */
-export function judge({ rows, required, absent, listed }) {
+export function judge({ rows, required, absent, listed, catalog, names }) {
   if (rows.length === 0) throw new Error("the dump holds no row; the check read nothing");
   const named = rowFindings(rows, required);
   if (named.length === 0) throw new Error(`no row of the ${rows.length} read names a required extension; the reading reads nothing`);
-  const findings = rowFindings(rows, absent);
+  const findings = rowFindings(rows, absent, required);
+  if (catalog !== undefined) {
+    if (catalog.length === 0) throw new Error("the catalog dump holds no object; the check read nothing");
+    const tables = new Set(catalog.filter((o) => o.kind === "table").map((o) => `${o.schema}.${o.name}`));
+    const missing = [...new Set(rows.map((r) => r.table))].filter((t) => !tables.has(t)).sort();
+    if (missing.length) throw new Error(`the catalog dump lacks ${missing.length} table(s) the rows came from (${missing.slice(0, 3).join(", ")}); it is incomplete`);
+    findings.push(...catalogFindings(catalog, { packs: new Set([...required, ...absent]), absent, ...names }));
+    findings.sort();
+  }
   const unlisted = findings.filter((k) => !Object.hasOwn(listed, k));
   const stale = Object.keys(listed).filter((k) => !findings.includes(k)).sort();
   const lines = [];
   if (unlisted.length) {
     lines.push(
-      `${TAG} FAIL — ${unlisted.length} row place(s) the required-only boot wrote name an extension that is not installed.`,
+      `${TAG} FAIL — ${unlisted.length} place(s) the required-only boot wrote name an extension that is not installed.`,
       `${TAG} Remove the write, or record each in ${LIST_REL} under "findings" with the issue that removes it:`,
       ...unlisted.map((k) => `    ${JSON.stringify(k)}: "<repo#N>",`),
     );
@@ -173,23 +308,28 @@ export function judge({ rows, required, absent, listed }) {
   if (stale.length) lines.push(`${TAG} FAIL — ${stale.length} listed place(s) the boot no longer writes; REMOVE them from ${LIST_REL}:`, ...stale.map((k) => `  - ${k}`));
   const tables = new Set(rows.map((r) => r.table)).size;
   if (!unlisted.length && !stale.length) {
-    lines.push(`${TAG} OK — ${rows.length} rows of ${tables} tables read; ${findings.length} place(s) name an absent extension, all listed; ${named.length} place(s) name a required one.`);
+    lines.push(`${TAG} OK — ${rows.length} rows of ${tables} tables read${catalog ? ` and ${catalog.length} catalog objects` : ""}; ${findings.length} place(s) name an absent extension, all listed; ${named.length} place(s) name a required one.`);
   }
   return { ok: unlisted.length === 0 && stale.length === 0, lines, findings, unlisted, stale };
 }
 
-function main(argv) {
+async function main(argv) {
   const at = argv.indexOf("--repo-root");
   const repoRoot = at >= 0 && argv[at + 1] ? argv[at + 1] : process.cwd();
   let sets;
   let listed;
   let rows;
+  let catalog;
+  let names;
   try {
     sets = lockSets(repoRoot);
     const p = join(repoRoot, LIST_REL);
     if (!existsSync(p)) throw new Error(`${LIST_REL} is missing; an absent list is not an empty one`);
     listed = parseList(readFileSync(p, "utf8"));
-    rows = parseRows(readFileSync(0, "utf8"));
+    const dump = splitDump(readFileSync(0, "utf8"));
+    rows = parseRows(dump.rowsText);
+    catalog = dump.catalog;
+    names = await loadNameFunctions(repoRoot);
   } catch (err) {
     console.error(`${TAG} cannot read its input: ${err.message}`);
     return 2;
@@ -198,7 +338,7 @@ function main(argv) {
   for (const line of guard.lines) (guard.ok ? console.log : console.error)(line);
   let verdict;
   try {
-    verdict = judge({ rows, ...sets, listed });
+    verdict = judge({ rows, ...sets, listed, catalog, names });
   } catch (err) {
     console.error(`${TAG} ${err.message}`);
     return 2;
@@ -208,5 +348,5 @@ function main(argv) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-  process.exitCode = main(process.argv.slice(2));
+  process.exitCode = await main(process.argv.slice(2));
 }
