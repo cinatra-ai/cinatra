@@ -194,10 +194,12 @@ export function isInScope(rel) {
   return rel.startsWith("src/") || /^packages\/[^/]+\/src\//.test(rel);
 }
 
+// Every JavaScript file is read with JSX, as the product's build reads it: Next's SWC options
+// turn the `jsx` syntax on for every file that is not TypeScript (next/dist/build/swc/options.js,
+// `jsx: !isTSFile`), so a `page.js` may hold JSX (cinatra#3968).
 function scriptKindOf(rel) {
   if (/\.tsx$/.test(rel)) return ts.ScriptKind.TSX;
-  if (/\.jsx$/.test(rel)) return ts.ScriptKind.JSX;
-  if (/\.[mc]?js$/.test(rel)) return ts.ScriptKind.JS;
+  if (/\.(?:jsx|[mc]?js)$/.test(rel)) return ts.ScriptKind.JSX;
   return ts.ScriptKind.TS;
 }
 
@@ -388,6 +390,38 @@ function moduleBindings(sf) {
   };
 }
 
+/**
+ * Follow `entry` once on the current path: the set holds only the bindings the
+ * reading is inside, so it guards against a cycle and nothing else. A binding
+ * read before as a bare value is still judged when it appears as a JSX tag
+ * (cinatra#3968).
+ */
+function followOnce(path, entry, read) {
+  if (path.has(entry)) return false;
+  path.add(entry);
+  try {
+    return read();
+  } finally {
+    path.delete(entry);
+  }
+}
+
+/** Is `expr` a logical `&&`, `||` or `??` expression? */
+function isLogical(expr) {
+  if (!ts.isBinaryExpression(expr)) return false;
+  const op = expr.operatorToken.kind;
+  return (
+    op === ts.SyntaxKind.AmpersandAmpersandToken ||
+    op === ts.SyntaxKind.BarBarToken ||
+    op === ts.SyntaxKind.QuestionQuestionToken
+  );
+}
+
+/** Is `expr` a comma expression? Its value is its right operand. */
+function isComma(expr) {
+  return ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.CommaToken;
+}
+
 function isImportBinding(entry) {
   return entry.kind === "import" || entry.kind === "namespace";
 }
@@ -461,15 +495,18 @@ function componentIsApplication(node, ctx, seen) {
   const expr = unwrapExpression(node);
   if (!expr) return false;
   if (isFunctionLike(expr) || ts.isMethodDeclaration(expr)) return true;
+  if (ts.isConditionalExpression(expr)) {
+    return componentIsApplication(expr.whenTrue, ctx, seen) || componentIsApplication(expr.whenFalse, ctx, seen);
+  }
+  if (isLogical(expr)) return componentIsApplication(expr.left, ctx, seen) || componentIsApplication(expr.right, ctx, seen);
+  if (isComma(expr)) return componentIsApplication(expr.right, ctx, seen);
   if (ts.isIdentifier(expr)) {
     const entries = ctx.bindings.get(expr);
     if (!entries) return false;
     return entries.some((entry) => {
-      if (seen.has(entry)) return false;
-      seen.add(entry);
       if (isImportBinding(entry)) return !entry.typeOnly && isApplicationSpecifier(entry.specifier, ctx.workspacePackages);
       if (entry.kind === "declared") return true;
-      return entry.initializer ? componentIsApplication(entry.initializer, ctx, seen) : false;
+      return entry.initializer ? followOnce(seen, entry, () => componentIsApplication(entry.initializer, ctx, seen)) : false;
     });
   }
   if (ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr)) {
@@ -485,7 +522,7 @@ function componentIsApplication(node, ctx, seen) {
       const init = entry.kind === "variable" ? unwrapExpression(entry.initializer) : null;
       if (key === null || !init || !ts.isObjectLiteralExpression(init)) return false;
       const member = objectLiteralMember(init, key);
-      return member ? componentIsApplication(member, ctx, seen) : false;
+      return member ? followOnce(seen, member, () => componentIsApplication(member, ctx, seen)) : false;
     });
   }
   if (ts.isCallExpression(expr)) {
@@ -505,10 +542,12 @@ function isApplicationLoader(node, ctx, seen) {
   if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) return importsApplicationModule(expr.body, ctx);
   if (!ts.isIdentifier(expr)) return false;
   return (ctx.bindings.get(expr) ?? []).some((entry) => {
-    if (seen.has(entry)) return false;
-    seen.add(entry);
     if (entry.kind === "declared") return ts.isFunctionDeclaration(entry.node) && importsApplicationModule(entry.node.body, ctx);
-    return entry.kind === "variable" && Boolean(entry.initializer) && isApplicationLoader(entry.initializer, ctx, seen);
+    return (
+      entry.kind === "variable" &&
+      Boolean(entry.initializer) &&
+      followOnce(seen, entry, () => isApplicationLoader(entry.initializer, ctx, seen))
+    );
   });
 }
 
@@ -538,9 +577,10 @@ function tagIsApplication(tag, ctx, seen) {
 
 /**
  * Does a content value CONTAIN a JSX element the application draws? The value
- * is read directly or through a same-module constant, a parenthesis, a
- * conditional or logical expression, an array literal, a fragment or an
- * element's children; a JSX element counts when its tag is (i) a lower-case
+ * is read directly or through a same-module constant, a parenthesis, a cast
+ * (`as`, `satisfies`, `!`, `<T>`), a conditional, a logical (`&&`, `||`, `??`)
+ * or comma expression, an array literal and its spread elements, a fragment or
+ * an element's children; a JSX element counts when its tag is (i) a lower-case
  * HTML tag, (ii) a component imported from application code or declared in
  * the module (also through a one-level registry), or (iii) a component made by
  * a call given a loader with a literal application import. Any other value is
@@ -562,24 +602,19 @@ export function containsApplicationElement(node, ctx, seen = new Set()) {
   if (ts.isConditionalExpression(expr)) {
     return containsApplicationElement(expr.whenTrue, ctx, seen) || containsApplicationElement(expr.whenFalse, ctx, seen);
   }
-  if (ts.isBinaryExpression(expr)) {
-    const op = expr.operatorToken.kind;
-    if (
-      op === ts.SyntaxKind.AmpersandAmpersandToken ||
-      op === ts.SyntaxKind.BarBarToken ||
-      op === ts.SyntaxKind.QuestionQuestionToken
-    ) {
-      return containsApplicationElement(expr.left, ctx, seen) || containsApplicationElement(expr.right, ctx, seen);
-    }
-    return false;
+  if (isLogical(expr)) {
+    return containsApplicationElement(expr.left, ctx, seen) || containsApplicationElement(expr.right, ctx, seen);
   }
+  if (isComma(expr)) return containsApplicationElement(expr.right, ctx, seen);
   if (ts.isArrayLiteralExpression(expr)) return expr.elements.some((el) => containsApplicationElement(el, ctx, seen));
+  if (ts.isSpreadElement(expr)) return containsApplicationElement(expr.expression, ctx, seen);
   if (ts.isIdentifier(expr)) {
-    return (ctx.bindings.get(expr) ?? []).some((entry) => {
-      if (seen.has(entry)) return false;
-      seen.add(entry);
-      return entry.kind === "variable" && Boolean(entry.initializer) && containsApplicationElement(entry.initializer, ctx, seen);
-    });
+    return (ctx.bindings.get(expr) ?? []).some(
+      (entry) =>
+        entry.kind === "variable" &&
+        Boolean(entry.initializer) &&
+        followOnce(seen, entry, () => containsApplicationElement(entry.initializer, ctx, seen)),
+    );
   }
   return false;
 }

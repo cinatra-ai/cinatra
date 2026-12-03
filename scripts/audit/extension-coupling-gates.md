@@ -311,29 +311,39 @@ with the TypeScript compiler API and refuses a new occurrence of:
    page shell's `children` (attribute or nested children) and `actions`, the
    columns' `fields` and `aside` (the status column). Header text and state
    copy are not read. The value of such a prop is a finding exactly when it,
-   directly or through a same-module constant, a parenthesis, a conditional
-   or logical expression, an array literal, a fragment or an element's
-   children, contains a JSX element whose tag is (i) a lower-case HTML tag,
+   directly or through a same-module constant, a parenthesis, a cast (`as`,
+   `satisfies`, `!`, `<T>`), a conditional (`a ? b : c`), a logical (`&&`,
+   `||`, `??`) or comma expression (its right operand), an array literal and
+   its spread elements (`[...nodes]`), a fragment or an element's children,
+   contains a JSX element whose tag is (i) a lower-case HTML tag,
    (ii) a component imported from application code (`@/`, a relative path, a
    workspace package) or declared in the module, also through a one-level
    object-literal registry (a member may be a value, a function or a method),
    or (iii) a component made by a call given a loader with a literal
    application import path (inline, or through same-module constants or a
-   function declaration). Names are resolved through their enclosing scopes,
+   function declaration); a component reached through a conditional, logical
+   or comma expression is read in the same way. Names are resolved through their enclosing scopes,
    so a parameter or an inner declaration shadows a module constant. Only a
    `const` with an initializer is followed; a `let` or `var` binding, a
    destructured name and a parameter give no finding, because the gate cannot
-   tell their value. Nothing else is a finding.
+   tell their value. The bookkeeping of followed constants only stops a
+   cycle: a binding read as a bare value is still judged as a JSX tag
+   (`fields={MaybeForm && <MaybeForm />}`). Every JavaScript file is read with
+   JSX, as Next's build reads it (`.js`, `.jsx`, `.mjs`, `.cjs`); a `.ts` file
+   holds no JSX. Nothing else is a finding.
    Key `file :: setup :: export`, with its count; the vocabulary-born
    admission never applies to it. The floor holds the page shell of the
    schema-config setup form and the status card the setup route puts into
    one connector's status column. **Next stage** (not read): any value that is
    not a JSX element (strings, numbers, calls such as a factory, props and
-   parameters, imported values, string concatenation), `createElement` calls,
-   and content passed through an application wrapper component. Today this
+   parameters, imported values, string concatenation), method calls on
+   arrays (`[].concat(...)`, `.map(...)`) and every other call, `createElement`
+   calls, and content passed through an application wrapper component. Today this
    stage holds the schema-config form, which fills `fields` with a call
    (`renderGroup(...)`) and the status column with a forwarded parameter.
-   **Stated limits:** an alias of an SDK component, spread attributes, a
+   **Stated limits:** an alias of an SDK component, spread attributes (also
+   `{...{ fields: <Form /> }}`; an object literal and its spread are not
+   read), a
    dynamic import or `require` of the SDK modules, a setup page drawn without
    the SDK modules, a `let` or `var` binding, and an SDK module path spelled
    with an escaped character (the gate searches the module text for the plain

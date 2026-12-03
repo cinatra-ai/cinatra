@@ -10,7 +10,8 @@
 //   T-A5 the test of record over the real tree — this file runs in the root
 //        suite on every pull request, so the floor is held there;
 //   T-A6 class 4 — application code that draws a connector's setup page with
-//        the SDK's setup-page modules (cinatra#3968).
+//        the SDK's setup-page modules (cinatra#3968);
+//   T-A7 class 4 over every file kind and every value form in its scope.
 //
 // Fixture trees live under a temporary directory and use an owner outside the
 // organisation's shape (`@example-org/...`); they are removed after the suite.
@@ -598,6 +599,110 @@ describe("T-A6 class 4 — application code draws a connector's setup page (cina
       isUnchangedAtBase: () => false,
     });
     expect(written.setup?.[key]).toEqual({ count: 1, owner: UNASSIGNED_OWNER });
+  });
+});
+
+describe("T-A7 class 4 — every file kind and every value form in the stated scope (cinatra#3968)", () => {
+  const COLUMNS = "@cinatra-ai/sdk-ui/connector-setup-columns";
+  const form = `import { ExampleSchemaForm } from "@/components/example-schema-form";`;
+  // Plain JavaScript (no type annotations), so the same module is valid in every file kind.
+  const columns = (lines, fields) =>
+    [
+      `import { ConnectorSetupColumns } from "${COLUMNS}";`,
+      ...lines,
+      `export function View(p) {`,
+      `  return <ConnectorSetupColumns fields={${fields}} aside={null} />;`,
+      `}`,
+      "",
+    ].join("\n");
+  const key = (rel) => `${rel} :: setup :: ConnectorSetupColumns`;
+  const scanOne = (rel, text) => scanFixture({ [rel]: text }).setup ?? {};
+
+  it.each(["tsx", "jsx", "js", "mjs", "cjs"])("a .%s file is read with JSX, as the product's build reads it", (ext) => {
+    const rel = `src/k/view.${ext}`;
+    expect(scanOne(rel, columns([form], `<ExampleSchemaForm />`))[key(rel)]).toBe(1);
+  });
+
+  it("a page.js entry file under src/app is read with JSX", () => {
+    const rel = "src/app/connectors/example/page.js";
+    expect(scanOne(rel, columns([form], `<ExampleSchemaForm />`))[key(rel)]).toBe(1);
+  });
+
+  it("an array spread of a same-module constant is read", () => {
+    const rel = "src/f/array-spread.tsx";
+    const local = [`function LocalForm() { return null; }`, `const nodes = [<LocalForm key="a" />];`];
+    expect(scanOne(rel, columns(local, `[...nodes]`))[key(rel)]).toBe(1);
+  });
+
+  it("a spread nested in a same-module constant is read", () => {
+    const rel = "src/f/nested-spread.tsx";
+    const local = [`function LocalForm() { return null; }`, `const nodes = [<LocalForm key="a" />];`, `const all = [null, ...nodes];`];
+    expect(scanOne(rel, columns(local, `all`))[key(rel)]).toBe(1);
+  });
+
+  it("a comma expression is read through its right operand", () => {
+    const rel = "src/f/comma.tsx";
+    expect(scanOne(rel, columns([form], `(0, <ExampleSchemaForm />)`))[key(rel)]).toBe(1);
+  });
+
+  it("the as, satisfies and non-null casts are read through", () => {
+    for (const [name, value] of [
+      ["as", `(<ExampleSchemaForm />) as unknown`],
+      ["satisfies", `(<ExampleSchemaForm />) satisfies unknown`],
+      ["non-null", `nodes!`],
+    ]) {
+      const rel = `src/f/cast-${name}.tsx`;
+      const lines = [form, `const nodes = [<ExampleSchemaForm key="a" />];`];
+      expect(scanOne(rel, columns(lines, value))[key(rel)], name).toBe(1);
+    }
+  });
+
+  it("a component constant made by a conditional, a logical or a comma expression is read", () => {
+    for (const [name, init] of [
+      ["conditional", `globalThis.ready ? ExampleSchemaForm : Fallback`],
+      ["logical", `globalThis.ready && ExampleSchemaForm`],
+      ["comma", `(0, ExampleSchemaForm)`],
+    ]) {
+      const rel = `src/f/component-${name}.tsx`;
+      const lines = [form, `import { Fallback } from "example-library";`, `const Picked = ${init};`];
+      expect(scanOne(rel, columns(lines, `<Picked />`))[key(rel)], name).toBe(1);
+    }
+  });
+
+  it("a binding read first as a bare value is still judged as a JSX tag (the reviewer's case)", () => {
+    const rel = "src/f/bare-then-tag.tsx";
+    const lines = [`import { MaybeForm } from "@/components/example-maybe-form";`];
+    expect(scanOne(rel, columns(lines, `MaybeForm && <MaybeForm />`))[key(rel)]).toBe(1);
+  });
+
+  it("a constant read first as a bare value is still judged as a JSX tag, in either order", () => {
+    const local = [`function LocalForm() { return null; }`, `const Form = LocalForm;`];
+    const first = "src/f/bare-constant-first.tsx";
+    expect(scanOne(first, columns(local, `[Form, <Form key="a" />]`))[key(first)]).toBe(1);
+    const mirror = "src/f/tag-then-bare.tsx";
+    const lines = [`import { MaybeForm } from "@/components/example-maybe-form";`];
+    expect(scanOne(mirror, columns(lines, `<MaybeForm /> && MaybeForm`))[key(mirror)]).toBe(1);
+  });
+
+  it("a cycle of constants ends and gives no finding", () => {
+    const rel = "src/f/cycle.tsx";
+    const lines = [`function LocalForm() { return null; }`, `const a = [...b];`, `const b = [...a];`];
+    // The same module with an element beside the cycle is a finding, so the scan reads it.
+    expect(scanOne("src/f/cycle-control.tsx", columns(lines, `[a, <LocalForm key="x" />]`))[key("src/f/cycle-control.tsx")]).toBe(1);
+    expect(scanOne(rel, columns(lines, `a`))[key(rel)]).toBeUndefined();
+  });
+
+  it("stated limits: array method calls and spread attributes are not read", () => {
+    const local = [`function LocalForm() { return null; }`];
+    // The element itself, given in place, is a finding, so the scan reads these modules.
+    expect(scanOne("src/f/limit-control.tsx", columns(local, `<LocalForm />`))[key("src/f/limit-control.tsx")]).toBe(1);
+    const concat = "src/f/limit-concat.tsx";
+    expect(scanOne(concat, columns(local, `[].concat(<LocalForm />)`))[key(concat)]).toBeUndefined();
+    const map = "src/f/limit-map.tsx";
+    expect(scanOne(map, columns(local, `[1].map((i) => <LocalForm key={i} />)`))[key(map)]).toBeUndefined();
+    const spread = "src/f/limit-spread-attribute.tsx";
+    const text = [`import { ConnectorSetupColumns } from "${COLUMNS}";`, ...local, `export const v = <ConnectorSetupColumns {...{ fields: <LocalForm /> }} aside={null} />;`, ""].join("\n");
+    expect(scanOne(spread, text)[key(spread)]).toBeUndefined();
   });
 });
 
