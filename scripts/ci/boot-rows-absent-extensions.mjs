@@ -80,11 +80,26 @@
 // `ext_x_plane_connector_extra_connector_items`); a leaf that a required and
 // an absent package share under different scopes is not read.
 //
+// STAGE 3, PACKAGE NAMES THAT ARE NOT INSTALLED (cinatra#5362). Every string
+// value under a key named `package_name` or `packageName` (a row's column, or a
+// key inside a row's JSON value, by the same walk) that is a scoped package
+// name (the form `extensionTablePrefix` accepts) is a finding when it is
+// neither installed (a `package_name` of an `installed_extension` row in the
+// same dump) nor a workspace package (a `name` of `packages/*/package.json` in
+// the checkout the check runs from; the image job checks the repository out on
+// the runner) nor core's reserved assistant identity (the value of
+// `BUILT_IN_CINATRA_ASSISTANT_PACKAGE_NAME`, read from
+// packages/agents/src/builtin-assistant-template.ts, where core defines it).
+// A key: `<schema>.<table> <JSON Pointer> -> <package> (not installed)`. A dump
+// with no installed package, an empty workspace or no reserved identity is an
+// error. STATED LIMITS: a package name under another key is not read by this
+// reading; the reserved identity is matched only as that one exact value.
+//
 // CLI: node scripts/ci/boot-rows-absent-extensions.mjs --repo-root <dir> < rows-and-catalog
 //   exit 0: no unlisted finding, no stale entry, the list does not grow;
 //   exit 1: findings or list defects, printed; exit 2: unreadable input or lock.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { compareFloorWithBase, newKeys, readFileAtBase } from "../audit/lib/floor-base-guard.mjs";
@@ -246,6 +261,64 @@ export function rowFindings(rows, packs, other) {
   return [...keys].sort();
 }
 
+/** The ending of every key of the not-installed reading. */
+export const NOT_INSTALLED_MARK = " (not installed)";
+
+/** The keys a row names a package under. */
+export const PACKAGE_NAME_KEYS = new Set(["package_name", "packageName"]);
+
+/** The `name` of every workspace package (the package.json of each folder under packages/); throws when there is none. */
+export function workspacePackageNames(repoRoot) {
+  const dir = join(repoRoot, "packages");
+  const names = new Set();
+  for (const d of existsSync(dir) ? readdirSync(dir, { withFileTypes: true }) : []) {
+    const manifest = join(dir, d.name, "package.json");
+    if (!d.isDirectory() || !existsSync(manifest)) continue;
+    const name = JSON.parse(readFileSync(manifest, "utf8")).name;
+    if (typeof name === "string" && name) names.add(name);
+  }
+  if (names.size === 0) throw new Error(`no workspace package under ${dir}`);
+  return names;
+}
+
+/** Where core defines its reserved assistant identity, and the declaration read there. */
+export const RESERVED_ASSISTANT_SOURCE = "packages/agents/src/builtin-assistant-template.ts";
+const RESERVED_ASSISTANT_DECLARATION = /^export const BUILT_IN_CINATRA_ASSISTANT_PACKAGE_NAME = "([^"]+)";$/m;
+
+/** Core's reserved assistant identity, read from its definition; throws when it is not found. */
+export function reservedAssistantPackageName(repoRoot) {
+  const m = RESERVED_ASSISTANT_DECLARATION.exec(readFileSync(join(repoRoot, RESERVED_ASSISTANT_SOURCE), "utf8"));
+  if (!m) throw new Error(`${RESERVED_ASSISTANT_SOURCE} declares no BUILT_IN_CINATRA_ASSISTANT_PACKAGE_NAME`);
+  return m[1];
+}
+
+/**
+ * The finding keys (sorted, distinct) of the rows that name, under PACKAGE_NAME_KEYS, a scoped package
+ * that is neither installed (an `installed_extension` row of the same dump), nor in `workspace`, nor
+ * `reserved`. `isScopedName` is the product's scoped-name form. Throws when no package is installed.
+ */
+export function notInstalledFindings(rows, { workspace, reserved, isScopedName }) {
+  const installed = new Set(
+    rows.filter((r) => r.table.endsWith(".installed_extension")).map((r) => r.row.package_name).filter((v) => typeof v === "string"),
+  );
+  if (installed.size === 0) throw new Error("no installed_extension row names a package; the dump is incomplete");
+  const keys = new Set();
+  const visit = (v, path, table) => {
+    if (Array.isArray(v)) v.forEach((x, i) => visit(x, [...path, i], table));
+    else if (v !== null && typeof v === "object") {
+      for (const [k, x] of Object.entries(v)) {
+        if (PACKAGE_NAME_KEYS.has(k) && typeof x === "string" && isScopedName(x) && !installed.has(x) && !workspace.has(x) && x !== reserved) {
+          const pointer = jsonPointer([...path, k].map((p) => (typeof p === "number" ? "*" : p)));
+          keys.add(`${table} ${pointer} -> ${x}${NOT_INSTALLED_MARK}`);
+        }
+        visit(x, [...path, k], table);
+      }
+    }
+  };
+  for (const { table, row } of rows) visit(expandJsonText(row), [], table);
+  return [...keys].sort();
+}
+
 /** The list as `{ key: issue }`; throws on a list that is not one. */
 export function parseList(text) {
   const doc = JSON.parse(text);
@@ -263,8 +336,14 @@ export function checkBase({ repoRoot, env, listed }) {
     envVar: BASE_VAR,
     floorPath: LIST_REL,
     headFloor: listed,
-    parse: parseList,
-    grown: (base, head) => newKeys(Object.keys(base), Object.keys(head)),
+    // A key of a reading the base copy of this script does not have is that reading's seed, not
+    // growth (the rule a new point of the made-up proof follows): today the `(not installed)` reading.
+    parse: (text, at) => {
+      const script = readFileAtBase(at.repoRoot, at.ref, SCRIPT_REL);
+      return { listed: parseList(text), seedsNotInstalled: !(script.ok && script.text.includes(NOT_INSTALLED_MARK)) };
+    },
+    grown: (base, head) =>
+      newKeys(Object.keys(base.listed), Object.keys(head)).filter((k) => !(base.seedsNotInstalled && k.endsWith(NOT_INSTALLED_MARK))),
     repoRoot,
     env,
   });
@@ -282,7 +361,7 @@ export function checkBase({ repoRoot, env, listed }) {
  * The verdict on one dump against the list: `{ ok, lines, findings, unlisted, stale }`.
  * Throws (exit 2) when the dump reads nothing.
  */
-export function judge({ rows, required, absent, listed, catalog, names }) {
+export function judge({ rows, required, absent, listed, catalog, names, packageNames }) {
   if (rows.length === 0) throw new Error("the dump holds no row; the check read nothing");
   const named = rowFindings(rows, required);
   if (named.length === 0) throw new Error(`no row of the ${rows.length} read names a required extension; the reading reads nothing`);
@@ -293,6 +372,10 @@ export function judge({ rows, required, absent, listed, catalog, names }) {
     const missing = [...new Set(rows.map((r) => r.table))].filter((t) => !tables.has(t)).sort();
     if (missing.length) throw new Error(`the catalog dump lacks ${missing.length} table(s) the rows came from (${missing.slice(0, 3).join(", ")}); it is incomplete`);
     findings.push(...catalogFindings(catalog, { packs: new Set([...required, ...absent]), absent, ...names }));
+    findings.sort();
+  }
+  if (packageNames !== undefined) {
+    findings.push(...notInstalledFindings(rows, packageNames));
     findings.sort();
   }
   const unlisted = findings.filter((k) => !Object.hasOwn(listed, k));
@@ -321,6 +404,7 @@ async function main(argv) {
   let rows;
   let catalog;
   let names;
+  let packageNames;
   try {
     sets = lockSets(repoRoot);
     const p = join(repoRoot, LIST_REL);
@@ -330,6 +414,19 @@ async function main(argv) {
     rows = parseRows(dump.rowsText);
     catalog = dump.catalog;
     names = await loadNameFunctions(repoRoot);
+    const { tablePrefix } = names;
+    packageNames = {
+      workspace: workspacePackageNames(repoRoot),
+      reserved: reservedAssistantPackageName(repoRoot),
+      isScopedName: (v) => {
+        try {
+          tablePrefix(v);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+    };
   } catch (err) {
     console.error(`${TAG} cannot read its input: ${err.message}`);
     return 2;
@@ -338,7 +435,7 @@ async function main(argv) {
   for (const line of guard.lines) (guard.ok ? console.log : console.error)(line);
   let verdict;
   try {
-    verdict = judge({ rows, ...sets, listed, catalog, names });
+    verdict = judge({ rows, ...sets, listed, catalog, names, packageNames });
   } catch (err) {
     console.error(`${TAG} ${err.message}`);
     return 2;
