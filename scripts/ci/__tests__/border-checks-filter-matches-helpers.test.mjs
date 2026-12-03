@@ -24,7 +24,9 @@
 //     of a module (only top-level import/export declarations are read, with the
 //     TypeScript parser).
 // Glob matching is a small converter (`**`, `*`, `?`; dot files included, as the
-// action runs picomatch with dot: true); the filter uses no other syntax.
+// action runs picomatch with dot: true); the filter uses no other syntax. A file
+// matches when ANY glob matches (the action's default predicate-quantifier `some`);
+// the step's quantifier, inline filters, negation and compare inputs are asserted below.
 
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
@@ -70,10 +72,16 @@ function globToRegExp(glob) {
   return new RegExp(`^${out}$`);
 }
 
-/** The globs of the `pnpm_suites` filter: `with.filters` of the paths-filter step of the `changes` job, parsed. */
-function filterGlobs() {
+/** The paths-filter step of the `changes` job. */
+function filterStep() {
   const step = (WORKFLOW.jobs?.changes?.steps ?? []).find((s) => String(s.uses ?? "").startsWith("dorny/paths-filter@"));
   if (!step) throw new Error("the changes job has no dorny/paths-filter step");
+  return step;
+}
+
+/** The globs of the `pnpm_suites` filter: `with.filters` of the paths-filter step of the `changes` job, parsed. */
+function filterGlobs() {
+  const step = filterStep();
   const filters = yamlModule.parse(step.with.filters);
   if (!Array.isArray(filters?.pnpm_suites)) throw new Error("the paths-filter step has no pnpm_suites list");
   return filters.pnpm_suites;
@@ -121,9 +129,8 @@ function unmatched(files, globs) {
 }
 
 describe("the gates-pnpm path filter and the border checks' helper files (cinatra#5431)", () => {
-  const globs = filterGlobs();
-
   it("(a) the filter holds the globs of the scripts, extensions scripts and local actions", () => {
+    const globs = filterGlobs();
     for (const glob of ADDED_GLOBS) expect(globs, `the pnpm_suites filter must hold ${glob}`).toContain(glob);
   });
 
@@ -137,9 +144,35 @@ describe("the gates-pnpm path filter and the border checks' helper files (cinatr
       ).toBe(true);
       entries.push(command.split(" ")[1]);
     }
+    const globs = filterGlobs();
     const files = importReached(entries);
     expect(files.length).toBeGreaterThan(entries.length);
     expect(unmatched(files, globs), "files the border checks import that the pnpm_suites filter does not match").toEqual([]);
+  });
+
+  // The model of this suite is the action's default: a file matches the filter when it matches ANY glob
+  // (predicate-quantifier `some`, the action's documented default), picomatch with dot: true, over inline
+  // `filters` compared with the pull request's base. Each input that would change that is asserted, one test each.
+  it("the paths-filter step keeps the default predicate-quantifier (some)", () => {
+    const quantifier = filterStep().with?.["predicate-quantifier"];
+    expect(quantifier === undefined || quantifier === "some", `predicate-quantifier must be absent or "some", not ${JSON.stringify(quantifier)}`).toBe(true);
+  });
+
+  it("the paths-filter step gives its filters inline, not as a file path", () => {
+    const filters = filterStep().with?.filters;
+    expect(typeof filters).toBe("string");
+    expect(filters.includes("\n"), "the filters input must be inline YAML text, not a path").toBe(true);
+    expect(Object.keys(yamlModule.parse(filters))).toContain("pnpm_suites");
+  });
+
+  it("the pnpm_suites filter holds no negated glob", () => {
+    const negated = filterGlobs().filter((g) => g.trim().startsWith("!"));
+    expect(negated, "a negated glob is not modelled by this suite").toEqual([]);
+  });
+
+  it("the paths-filter step sets no input that changes what is compared", () => {
+    const changing = ["base", "ref", "working-directory", "initial-fetch-depth"].filter((k) => filterStep().with?.[k] !== undefined);
+    expect(changing, "these inputs change the compared change set and are not modelled").toEqual([]);
   });
 
   it("reads the glob forms and the import forms it relies on", () => {
