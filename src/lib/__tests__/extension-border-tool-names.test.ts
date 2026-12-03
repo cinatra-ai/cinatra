@@ -52,6 +52,15 @@
 // file: more fails as growth, fewer is stale and fails until the count is lowered. The prefix
 // reading is judged only with every pinned extension on disk; otherwise its case is skipped by
 // name and nothing of it is judged.
+// THE JSON-KEY READING (cinatra#5355, stage 3): the JSON files the gate's JSON rules read (`.json`
+// files of `src/` and `packages/` by isProductJsonFile, with the generated inventories and the
+// design fixture tree skipped; the root's direct children by rootJsonFiles; `config/` by
+// configJsonFiles), through the gate's reader `jsonObjectKeys`: every object key at any depth and
+// inside arrays, as `JSON.parse` gives it (a byte order mark dropped; a tsconfig or jsconfig through
+// TypeScript's config reader), counted as the string reading counts a token. A JSON file that does
+// not parse fails the check with its name. The other readings do not read JSON files, and this
+// reading reads no source file. No JSON file in these places holds an extension tool name as a key
+// today, so the reading lands with no recorded entry.
 //
 // THE RECORDED LIST beside this file (extension-border-tool-names.recorded.json) holds
 // the crossings core has today: file, tool name and the issue that removes it; an entry of
@@ -72,7 +81,10 @@
 // derives from published agents (read from the database); the tools of an extension version
 // other than the pinned one (below). For the prefix reading also: a prefix at the head of a
 // template with a substitution (`` `gmail_${verb}` ``), or built, cut or held in a variable; a
-// prefix that ends inside a name part.
+// prefix that ends inside a name part. For the json-key reading also: a string value, a number, a
+// boolean and null; of a key written twice in one object only the last (as `JSON.parse` keeps it);
+// JSON outside the places above (`scripts/`, `migrations/`, `public/`, the skipped generated
+// inventories) and JSON5 or YAML.
 //
 // THE ROADS BY WHICH THE HOST SERVES AN EXTENSION'S TOOL NAME (the scope of the prefix reading's
 // sets; the repository holds the pinned version of each extension only):
@@ -99,12 +111,13 @@
 //   - Published agents' tools (packages/agents/src/mcp/agent-tools-registry.ts,
 //     `readPublishedAgentTemplates`): LIMIT, read from the database.
 //
-// NEXT STAGE (cinatra#5355, not read yet): the keys and values of core's JSON files (today only
-// the generated src/lib/authz/__generated__/inventory.json holds extension tool names, and the
-// product walk skips it as generated); a prefix at the head of a template with a substitution;
+// NEXT STAGE (not read yet, outside cinatra#5355's three positions): a string value of a JSON file
+// (today only the generated src/lib/authz/__generated__/inventory.json holds extension tool names
+// as values, and the product walk skips it as generated); a prefix at the head of a template with a
+// substitution;
 // the ability ids of a site plugin (a remote site's tools); the wrapper tool names in
 // packages/objects/src/taxonomy.ts (string tokens already read; no extension registers them
-// today); and a count per entry for the string and property-name readings, which today record
+// today); and a count per entry for the string, property-name and json-key readings, which record
 // one entry per file and name, so a further token of a recorded name in the same file passes
 // (for example a second `gmail_aliases_list:` key beside the one at
 // packages/mcp-server/src/capability-plan.ts:220).
@@ -205,7 +218,11 @@ const TEST_FILE = "src/lib/__tests__/extension-border-tool-names.test.ts";
 type Reader = (o: { file: string; text: string }) => { value: string; line: number }[];
 type Gate = {
   PRODUCT_ROOTS: string[];
-  walkProductFiles: (dir: string, acc?: string[], repoRoot?: string | null) => string[];
+  walkProductFiles: (dir: string, acc?: string[], repoRoot?: string | null, accept?: (name: string) => boolean) => string[];
+  isProductJsonFile: (name: string) => boolean;
+  rootJsonFiles: (repoRoot: string) => string[];
+  configJsonFiles: (repoRoot: string) => string[];
+  jsonObjectKeys?: Reader;
   exactStringLiterals?: Reader;
   objectLiteralPropertyNames?: Reader;
   isExtensionToolNamePrefix?: (token: string, extensionNames: ReadonlySet<string>, servedNames: ReadonlySet<string>) => boolean;
@@ -230,8 +247,11 @@ type StaleLib = {
 const staleLib = async () => (await import(pathToFileURL(path.join(REPO_ROOT, "scripts/audit/lib/tool-names-stale-entries.mjs")).href)) as unknown as StaleLib;
 
 /** The readings of the check: the string tokens (stage of cinatra#4531), the unquoted
- *  property names of object literals and the prefixes of extension tool names (cinatra#5355). */
-const READINGS = ["string", "property-name", "prefix"] as const;
+ *  property names of object literals, the prefixes of extension tool names and the object keys of
+ *  JSON files (cinatra#5355). */
+const READINGS = ["string", "property-name", "prefix", "json-key"] as const;
+/** The json-key reading reads the JSON files; the other readings read the source files. */
+const readsFile = (reading: ReadingId, file: string) => (reading === "json-key") === file.endsWith(".json");
 type ReadingId = (typeof READINGS)[number];
 type Crossing = { file: string; name: string; owners: string[]; lines: number[]; reading?: ReadingId };
 /** `count`: the number of tokens a prefix entry records in its file (the prefix reading only). */
@@ -285,10 +305,17 @@ function requirePrefixRule() {
   return gate.isExtensionToolNamePrefix!;
 }
 
-/** The gate's reader of one reading. The prefix reading reads the tokens of both other readings. */
+function requireJsonKeyReader() {
+  expect(typeof gate.jsonObjectKeys, "the border gate exports jsonObjectKeys").toBe("function");
+  return gate.jsonObjectKeys!;
+}
+
+/** The gate's reader of one reading. The prefix reading reads the tokens of the string and
+ *  property-name readings. */
 function readerOf(reading: ReadingId): Reader {
   if (reading === "string") return requireReader();
   if (reading === "property-name") return requirePropertyNameReader();
+  if (reading === "json-key") return requireJsonKeyReader();
   const strings = requireReader();
   const names = requirePropertyNameReader();
   return (o) => [...strings(o), ...names(o)];
@@ -312,6 +339,7 @@ export function findToolNameCrossings(
     if (reading === "prefix" && !isPrefix) continue;
     const read = readerOf(reading);
     for (const { file, text } of files) {
+      if (!readsFile(reading, file)) continue;
       for (const { value, line } of read({ file, text })) {
         const own = reading === "prefix" ? (isPrefix!(value, prefixSets!.extension, prefixSets!.served) ? [] : undefined) : owners.get(value);
         if (!own) continue;
@@ -751,6 +779,50 @@ describe("tool-name border: the prefix reading (made-up packages)", () => {
   });
 });
 
+describe("tool-name border: the json-key reading (made-up packages)", () => {
+  const owners = new Map([["acme_widget_send", ["@zz-vendor/acme-connector"]]]);
+  const keys = (text: string, file = "src/lib/zz-core.json") =>
+    findToolNameCrossings([{ file, text }], owners)
+      .filter((c) => c.reading === "json-key")
+      .map(keyOf);
+  const FOUND = ["src/lib/zz-core.json::acme_widget_send (json-key)"];
+
+  it("finds an extension tool name as a key at the top level", () => {
+    expect(keys('{ "acme_widget_send": "discovery" }')).toEqual(FOUND);
+  });
+  it("finds it as a key of a nested object", () => {
+    expect(keys('{ "tools": { "policy": { "acme_widget_send": true } } }')).toEqual(FOUND);
+  });
+  it("finds it as a key of an object inside an array", () => {
+    expect(keys('{ "rows": [{ "a": 1 }, { "acme_widget_send": 1 }] }')).toEqual(FOUND);
+    expect(keys('[[{ "acme_widget_send": null }]]')).toEqual(FOUND);
+  });
+  it("reads the key JSON.parse gives: an escaped key, any key order, any whitespace and a byte order mark", () => {
+    expect(keys('{"b":1,"acme\\u005fwidget_send":2}')).toEqual(FOUND);
+    expect(keys('\uFEFF{\n\t"z": 0,\r\n  "acme_widget_send"  :  0\n}\n')).toEqual(FOUND);
+  });
+  it("reads a tsconfig with comments and trailing commas as tsc does", () => {
+    expect(keys('{ // a comment\n "acme_widget_send": 1, }', "packages/zz/tsconfig.json")).toEqual(["packages/zz/tsconfig.json::acme_widget_send (json-key)"]);
+  });
+  it("does not read a value, a longer key, or a key that is no extension tool", () => {
+    expect(keys('{ "name": "acme_widget_send", "acme_widget_send_v2": 1, "zz_other": ["acme_widget_send"] }')).toEqual([]);
+  });
+  it("reads JSON files only, and the other readings do not read them", () => {
+    expect(keys('const a = { acme_widget_send: 1 };', "src/lib/zz-core.ts")).toEqual([]);
+    expect(findToolNameCrossings([{ file: "src/lib/zz-core.json", text: '{ "acme_widget_send": "acme_widget_send" }' }], owners).map(keyOf)).toEqual(FOUND);
+  });
+  it("fails on a JSON file that does not parse, with its name", () => {
+    expect(() => keys('{ "acme_widget_send": 1, }')).toThrow(/src\/lib\/zz-core\.json does not parse as JSON/);
+  });
+  it("reports a recorded json-key entry whose key is gone as stale, and a new one as fresh", () => {
+    const recorded: RecordedEntry[] = [{ file: "src/lib/zz-core.json", name: "acme_widget_send", issue: "cinatra#1", reading: "json-key" }];
+    const gone = compareWithRecorded(findToolNameCrossings([{ file: "src/lib/zz-core.json", text: '{ "other": 1 }' }], owners), recorded);
+    expect([gone.fresh.map(keyOf), gone.stale.map(keyOf)]).toEqual([[], FOUND]);
+    const moved = compareWithRecorded(findToolNameCrossings([{ file: "config/zz.json", text: '{ "acme_widget_send": 1 }' }], owners), recorded);
+    expect([moved.fresh.map(keyOf), moved.stale.map(keyOf)]).toEqual([["config/zz.json::acme_widget_send (json-key)"], FOUND]);
+  });
+});
+
 describe("tool-name border: the stale check when pinned extensions are missing (made-up packages)", () => {
   const has = (present: string[]) => (scope: string, name: string) => present.includes(`@${scope}/${name}`);
   const recorded: RecordedEntry[] = [
@@ -996,13 +1068,18 @@ async function servedToolNames(): Promise<PrefixSets> {
   return { extension, served: new Set([...mcp.served, ...Object.keys(handlers)]) };
 }
 
+/** The core files the readings read: the source files of the product roots, and the JSON files the
+ *  gate's JSON rules read (`src/` and `packages/` by isProductJsonFile, the root's direct children
+ *  by rootJsonFiles, `config/` by configJsonFiles). */
 function coreFiles(): { file: string; text: string }[] {
   const out: { file: string; text: string }[] = [];
+  const add = (abs: string) => out.push({ file: path.relative(REPO_ROOT, abs).split(path.sep).join("/"), text: readFileSync(abs, "utf8") });
   for (const root of gate.PRODUCT_ROOTS) {
-    for (const abs of gate.walkProductFiles(path.join(REPO_ROOT, root), [], REPO_ROOT)) {
-      out.push({ file: path.relative(REPO_ROOT, abs).split(path.sep).join("/"), text: readFileSync(abs, "utf8") });
-    }
+    for (const abs of gate.walkProductFiles(path.join(REPO_ROOT, root), [], REPO_ROOT)) add(abs);
+    for (const abs of gate.walkProductFiles(path.join(REPO_ROOT, root), [], REPO_ROOT, gate.isProductJsonFile)) add(abs);
   }
+  for (const file of gate.rootJsonFiles(REPO_ROOT)) add(path.join(REPO_ROOT, file));
+  for (const abs of gate.configJsonFiles(REPO_ROOT)) add(abs);
   return out;
 }
 
