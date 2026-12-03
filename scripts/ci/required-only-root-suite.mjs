@@ -105,7 +105,7 @@
 // without it, so there those cases run and still fail on a missing extension.
 //
 // LIMITS, NEXT STAGE (not built). A test that reads whether an extension is on disk and returns early, or a suite that reads the required-only signal to drop cases, is not detected by this script (next stage, cinatra#5525).
-// Which integration tiers the workflows run is not read by this script; a tier added to a workflow without a list entry is not detected (next stage, cinatra#ISSUE-TBD).
+// Which integration tiers the workflows run is not read by this script; a tier added to a workflow without a list entry is not detected (next stage, cinatra#5528).
 // packages/a2a/src/__tests__/round-trip.integration.test.ts can pass without
 // running its round trip when no published agent template exists (it returns
 // early after resolveFirstPublishedAgent throws); this script does not see that.
