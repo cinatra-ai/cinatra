@@ -1,6 +1,6 @@
 {
-  "note": "Crossings of the tool-name border (cinatra#4531) that core has today: a core file that names an extension's tool exactly, as a string token or (reading \"property-name\", cinatra#5355) as an unquoted property name of an object literal, or (reading \"prefix\", cinatra#5355) as a prefix of extension tool names, with the count of its tokens in the file. Shrink-only; each entry names the issue that removes it. Read by extension-border-tool-names.test.ts.",
-  "readings": ["string", "property-name", "prefix"],
+  "note": "Crossings of the tool-name border (cinatra#4531) that core has today: a core file that names an extension's tool exactly, as a string token or (reading \"property-name\", cinatra#5355) as an unquoted property name of an object literal, or (reading \"prefix\", cinatra#5355) as a prefix of extension tool names, with the count of its tokens in the file, or (reading \"json-key\", cinatra#5355) as an object key of a JSON file. Shrink-only; each entry names the issue that removes it. Read by extension-border-tool-names.test.ts.",
+  "readings": ["string", "property-name", "prefix", "json-key"],
   "entries": [
     { "file": "packages/connectors-catalog/src/descriptors.mjs", "name": "apollo_", "issue": "cinatra#5317", "reading": "prefix", "count": 1 },
     { "file": "packages/connectors-catalog/src/descriptors.mjs", "name": "appointment_schedule_", "issue": "cinatra#5317", "reading": "prefix", "count": 1 },

@@ -321,6 +321,16 @@ still ratchets them does not fail; a head ledger cannot name them. The vendor an
 those words found in core (for example `src/lib/blog`) are tracked by their clean-up issues
 (cinatra#4513 to cinatra#4530), not by a check.
 
+### The tool-name check (cinatra#4531, cinatra#5355)
+
+`src/lib/__tests__/extension-border-tool-names.test.ts` fails when core names a tool that an
+extension registers, read from the host's own registration, as a string token, an unquoted
+property name or a prefix of such names; its shrink-only list is
+`extension-border-tool-names.recorded.json`. The `json-key` reading adds the object keys of the JSON
+files the JSON rules above read (`src/`, `packages/`, the root's direct children, `config/`), at any
+depth, as `JSON.parse` gives them; a file that does not parse fails the check with its name. A
+string value in a JSON file is not read.
+
 ## What the gate does not see
 
 A text scan reads what is written, so the border rules find a crossing through the

@@ -1228,20 +1228,7 @@ const PROJECT_CONFIG_JSON_RE = /(?:^|\/)[tj]sconfig(?:\.[^/]*)?\.json$/;
 export function scanPackLeafJson({ file, text, packs, rule = PACK_LEAF_JSON_RULE, excludedPointers = [] }) {
   const skip = new Set(excludedPointers);
   const leaves = packLeafNames(packs);
-  let doc;
-  let unread = null;
-  text = text.replace(/^\uFEFF/, ""); // a byte order mark, as Node's own JSON loading drops it
-  if (PROJECT_CONFIG_JSON_RE.test(file)) {
-    const r = ts.parseConfigFileTextToJson(file, text);
-    if (r.error) unread = compact(ts.flattenDiagnosticMessageText(r.error.messageText, " "));
-    else doc = r.config;
-  } else {
-    try {
-      doc = JSON.parse(text);
-    } catch (e) {
-      unread = compact(e.message);
-    }
-  }
+  const { doc, unread } = parseProductJson(file, text);
   if (unread !== null) {
     return [
       finding(
@@ -1267,6 +1254,50 @@ export function scanPackLeafJson({ file, text, packs, rule = PACK_LEAF_JSON_RULE
       ),
     );
   }
+  return out;
+}
+
+/** One JSON file of core's own, parsed as the JSON rules read it: `JSON.parse` after a byte order
+ *  mark is dropped (as Node's own JSON loading drops it); a `tsconfig*.json` or `jsconfig*.json`
+ *  with TypeScript's own config reader, which accepts comments and trailing commas as tsc does.
+ *  `{ doc, unread: null }`, or `{ doc: undefined, unread: <why it does not parse> }`. */
+export function parseProductJson(file, text) {
+  text = text.replace(/^\uFEFF/, "");
+  if (PROJECT_CONFIG_JSON_RE.test(file)) {
+    const r = ts.parseConfigFileTextToJson(file, text);
+    if (r.error) return { doc: undefined, unread: compact(ts.flattenDiagnosticMessageText(r.error.messageText, " ")) };
+    return { doc: r.config, unread: null };
+  }
+  try {
+    return { doc: JSON.parse(text), unread: null };
+  } catch (e) {
+    return { doc: undefined, unread: compact(e.message) };
+  }
+}
+
+/** The object keys of one JSON file of core's own (cinatra#5355, tool names, the json-key reading):
+ *  every key of every object, at any depth and inside arrays, as `JSON.parse` gives it, as
+ *  `{ value, line: 1 }` (the parse gives no positions). The file is parsed by parseProductJson; a
+ *  file that does not parse fails closed with its name, as the source readers do. Not read: string
+ *  values, numbers, booleans and null; of a key written twice in one object only the last (as
+ *  `JSON.parse` keeps it). */
+export function jsonObjectKeys({ file, text }) {
+  const { doc, unread } = parseProductJson(file, text);
+  if (unread !== null) {
+    throw new Error(`[core-extension-border] ${file} does not parse as JSON (${unread}) — the json-key reading fails closed rather than skipping the file`);
+  }
+  const out = [];
+  const visit = (v) => {
+    if (Array.isArray(v)) {
+      for (const x of v) visit(x);
+    } else if (v !== null && typeof v === "object") {
+      for (const [key, x] of Object.entries(v)) {
+        out.push({ value: key, line: 1 });
+        visit(x);
+      }
+    }
+  };
+  visit(doc);
   return out;
 }
 
