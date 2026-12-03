@@ -211,6 +211,19 @@ const OVERREACH = `${SCOPE}/${SLUG}-overreach-connector`;
 // A made-up INCUMBENT: the provider already in force for each family, so the
 // made-up connector arrives as the SECOND provider (cinatra#5057 family rule).
 const INCUMBENT = `${SCOPE}/first-${SLUG}-connector`;
+// A made-up connector whose package name carries NO kind suffix (cinatra#5362):
+// its manifest declares the kind; the name says nothing about it.
+const BARE = `${SCOPE}/${SLUG}`;
+const BARE_TOOL = `${SLUG}_bare`;
+const BARE_REGISTER = `
+export function register(ctx) {
+  ctx.mcp.registerTool({
+    name: ${JSON.stringify(BARE_TOOL)},
+    description: "A tool of a connector whose name carries no kind suffix.",
+    handler: async () => ({ answer: "bare" }),
+  });
+}
+`;
 const VERSION = "1.0.0";
 const REGISTRY = "https://registry.cinatra.ai";
 const TOOL = `${SLUG}_echo`;
@@ -1286,6 +1299,30 @@ beforeAll(async () => {
   }
 }, 120_000);
 
+// The connector without a kind suffix (cinatra#5362) is packed and installed the
+// way `pack` and `install` handle the others, as the kind its manifest declares.
+beforeAll(async () => {
+  const { manifest, files } = connectorFiles(BARE, ["mcp"], BARE_REGISTER);
+  const root = path.join(workDir, "src", "bare");
+  const src = path.join(root, "package");
+  await mkdir(src, { recursive: true });
+  await writeFile(path.join(src, "package.json"), JSON.stringify(manifest));
+  for (const f of files) {
+    await mkdir(path.dirname(path.join(src, f.name)), { recursive: true });
+    await writeFile(path.join(src, f.name), f.content);
+  }
+  const out = path.join(workDir, "bare.tgz");
+  await tar.c({ gzip: true, cwd: root, file: out, portable: true, mtime: new Date(0) }, ["package"]);
+  const bytes = await readFile(out);
+  const integrity = sriForBytes(bytes, "sha512");
+  packed.set(BARE, {
+    bytes,
+    integrity,
+    signature: signExtension({ packageName: BARE, version: VERSION, integrity }, signingKeys.privateKeyPkcs8DerB64),
+  });
+  await install(BARE, String((manifest.cinatra as { kind: string }).kind));
+}, 60_000);
+
 afterAll(async () => {
   for (const [name, value] of Object.entries(savedEnv)) {
     if (value === undefined) delete process.env[name];
@@ -1895,6 +1932,30 @@ describe("a made-up extension of each kind installs through the run-time road", 
 // its first durable write. An admission that always answered success would
 // finalize this package.
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// A PACKAGE NAME IS NO KIND (cinatra#5362, its second reading). A made-up
+// connector of another scope, named `@quorvane/vellith` with no kind suffix,
+// installs on the run-time road from the registry source its row names, as the
+// connector its manifest declares, and the tool it registers is served.
+// ---------------------------------------------------------------------------
+describe("a made-up extension whose name carries no kind suffix", () => {
+  // red-first-pin: installs as the connector its manifest declares, from the source it names, and its tool is served
+  it("installs as the connector its manifest declares, from the source it names, and its tool is served", async () => {
+    const r = installResults.get(BARE);
+    expect(`finalized: ${r?.finalized}; activated: ${r?.activated}; reason: ${r?.reason ?? "none"}`).toBe(
+      "finalized: true; activated: true; reason: none",
+    );
+    const row = rowsOf(BARE)[0];
+    expect(`${row?.kind} ${row?.source.type} ${row?.source.registryUrl}`).toBe(`connector verdaccio ${REGISTRY}`);
+    expect(row?.source.integrity, "the source is resolved to the packed bytes").toBe(packed.get(BARE)!.integrity);
+    const served = await servedTool(BARE_TOOL);
+    expect(served, "the real MCP server build serves the tool of the connector without a kind suffix").toBeTruthy();
+    const result = (await mcpRequestContextStorage.run(member, () => served!.handler({}, {}))) as ToolResult;
+    expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+    expect(result.structuredContent).toEqual({ answer: "bare" });
+  }, 60_000);
+});
+
 describe("the real pre-finalize probe refuses a package it must refuse", () => {
   it("the overreaching connector is not finalized and nothing of it is committed or reachable", async () => {
     const r = installResults.get(OVERREACH);
