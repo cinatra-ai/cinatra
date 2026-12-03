@@ -682,12 +682,17 @@ export function checkKindRoles(pkg, publishedFiles) {
 //     the product counts every present value as a declaration
 //     (`packages/sdk-extensions/src/runtime-loader.ts`, `!== undefined`) and
 //     refuses a malformed one at install, so `null` and `""` are findings too.
+//     Its findings carry the rule `roles.migrations-dir-declared-in-agent`
+//     (key `roles.migrations-dir-declared-in-agent::package.json`).
 // Fields the host does not read for an agent, or reads only under a condition
 // the manifest cannot show, are not in the rule (see the pull request text).
 // ---------------------------------------------------------------------------
 
 export const AGENT_ROLE_RULES = Object.freeze({
   hostRunCode: "roles.host-run-code-declared-in-agent",
+  // A rule of its own, so its key (`rule::file`) differs from the other fields': a package recorded
+  // in the known-findings list for another field of this rule is not covered for this one.
+  migrationsDir: "roles.migrations-dir-declared-in-agent",
 });
 
 const AGENT_KIND = "agent";
@@ -742,7 +747,7 @@ function chatViewFindings(pkg, block) {
 /** `cinatra.migrationsDir`: the key with any value is a finding (the product's own test is `!== undefined`). */
 function migrationsDirFindings(pkg, block) {
   if (!hasOwn(block, "migrationsDir") || block.migrationsDir === undefined) return [];
-  return [finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares cinatra.migrationsDir ${JSON.stringify(block.migrationsDir)}: the host imports and runs the migration modules of a declared directory at install. An agent declares no host-run code.`)];
+  return [finding(AGENT_ROLE_RULES.migrationsDir, "package.json", `a package of kind ${kindLabel(pkg)} declares cinatra.migrationsDir ${JSON.stringify(block.migrationsDir)}: the host imports and runs the migration modules of a declared directory at install. An agent declares no host-run code.`)];
 }
 
 /**
