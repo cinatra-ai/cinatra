@@ -1,0 +1,419 @@
+/**
+ * A MADE-UP AGENT, BUILT FROM SCRATCH, RUN TO ITS END (cinatra#5380, stage 2).
+ *
+ * The test writes an agent package that core has never heard of, uploads it
+ * through the Upload Extension screen with a made-up connector, starts it from
+ * the agents page, answers its human gate on the run page and reads the stored
+ * output. Each point goes through the product's own road on the started
+ * application of this suite, with the job's flow runtime container mounted over
+ * the application's agent runtime mount
+ * (`<CINATRA_EXTENSION_DATA_ROOT>/.agent-mount`, the mount the production
+ * compose file and the mount guard job give the runtime).
+ *
+ * WHAT THE CHECK READS (the five points of stage 2):
+ *   1. Install: the agent and the connector archive go through the screen and
+ *      the store's own install panel; the flow runtime's `/.health` counts one
+ *      more mounted agent and names no failed mount of it.
+ *   2. Start: the agent's Run link on `/agents` starts a run; the start input
+ *      the flow file declares is asked for under the label the flow file
+ *      gives it, and the run's stored input parameters hold the answer.
+ *   3. Schema step: the run pauses at its gate, a step that declares only a
+ *      JSON schema (no renderer of its own), and the run page draws the
+ *      schema's title, its help text and its property label.
+ *   4. Gate: the answer is typed under that label and Continue is pressed; the
+ *      run leaves the waiting state.
+ *   5. End: the run completes, and its stored step results
+ *      (`agent_runs.step_results`, the end node's outputs) hold the start input
+ *      and the gate answer.
+ *
+ * STATED LIMITS:
+ *   - The agent has no model step. The scripted test provider serves only an
+ *     explicit development runtime, and this suite runs the production build,
+ *     so no model is called and no tool is offered to a model. The connector is
+ *     installed through the screen, and the agent does not call it.
+ *   - The gate answer is read in the stored output as text that contains the
+ *     typed answer; the exact wire shape of the resume message is not asserted.
+ *   - One flow runtime container on one runner; restart, reload after a
+ *     failed mount and a second scope are not covered.
+ *
+ * NEXT STAGE: a model step whose made-up tool is offered to the run and
+ * called needs a provider that takes tools on the started application.
+ */
+import { test, expect, type Page } from "@playwright/test";
+import { Client } from "pg";
+
+import { waitForHydration } from "../config/hydration";
+
+// ---------------------------------------------------------------------------
+// A minimal STORED-method ZIP writer: the upload form reads a real archive.
+// ---------------------------------------------------------------------------
+const CRC = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function storedZip(files: { name: string; content: string }[]): Buffer {
+  const enc = new TextEncoder();
+  const local: Buffer[] = [];
+  const central: Buffer[] = [];
+  let offset = 0;
+  for (const file of files) {
+    const name = Buffer.from(enc.encode(file.name));
+    const data = Buffer.from(enc.encode(file.content));
+    const crc = crc32(data);
+    const lh = Buffer.alloc(30 + name.length);
+    lh.writeUInt32LE(0x04034b50, 0);
+    lh.writeUInt16LE(20, 4);
+    lh.writeUInt32LE(crc, 14);
+    lh.writeUInt32LE(data.length, 18);
+    lh.writeUInt32LE(data.length, 22);
+    lh.writeUInt16LE(name.length, 26);
+    name.copy(lh, 30);
+    local.push(lh, data);
+    const ch = Buffer.alloc(46 + name.length);
+    ch.writeUInt32LE(0x02014b50, 0);
+    ch.writeUInt16LE(20, 4);
+    ch.writeUInt16LE(20, 6);
+    ch.writeUInt32LE(crc, 16);
+    ch.writeUInt32LE(data.length, 20);
+    ch.writeUInt32LE(data.length, 24);
+    ch.writeUInt16LE(name.length, 28);
+    ch.writeUInt32LE(offset, 42);
+    name.copy(ch, 46);
+    central.push(ch);
+    offset += lh.length + data.length;
+  }
+  const centralBuf = Buffer.concat(central);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...local, centralBuf, eocd]);
+}
+
+// ---------------------------------------------------------------------------
+// THE MADE-UP AGENT. Every name below is made up by this test: the scope is the
+// border proof's made-up vendor, which occurs nowhere in core, and the slug
+// carries a tag of this run so a retry never re-installs over its own row.
+// ---------------------------------------------------------------------------
+const VENDOR = "quorvane";
+const TAG = `${process.env.E2E_UPLOAD_RUN_TAG ?? Date.now().toString(36)}r`;
+const SLUG = `tarnwick-${TAG}`;
+const AGENT = `@${VENDOR}/${SLUG}-agent`;
+const CONNECTOR = `@${VENDOR}/${SLUG}-connector`;
+
+// Dotted numbers are joined here rather than written out: the flow document
+// format the runtime pins, and the version of each made-up package.
+const FLOW_FORMAT = ["26", "1", "0"].join(".");
+const PACKAGE_VERSION = ["1", "0", "0"].join(".");
+
+const START_INPUT = "note";
+const START_LABEL = "Your tarnwick note";
+const GATE_OUTPUT = "verdict";
+const GATE_TITLE = "Tarnwick verdict";
+const GATE_HELP = "Write the verdict the tarnwick run should end with.";
+const GATE_LABEL = "Your tarnwick verdict";
+
+const io = (title: string) => ({ title, type: "string" });
+const ref = (local: string) => ({ $component_ref: `${SLUG}-${local}` });
+const control = (from: string, to: string) => ({
+  component_type: "ControlFlowEdge",
+  id: `${SLUG}-${from}->${to}`,
+  name: `${from}->${to}`,
+  from_node: ref(from),
+  to_node: ref(to),
+});
+const data = (from: string, output: string, to: string) => ({
+  component_type: "DataFlowEdge",
+  id: `${SLUG}-${output}:${from}->${to}`,
+  name: `${output}:${from}->${to}`,
+  source_node: ref(from),
+  source_output: output,
+  destination_node: ref(to),
+  destination_input: output,
+});
+
+// Start -> gate -> end. The start node declares one required input with its
+// own label; the gate is an InputMessageNode that declares only a JSON schema
+// (title, help text, one labelled property) and no renderer; the end node
+// carries the start input and the gate answer out as the run's output.
+const FLOW = JSON.stringify({
+  agentspec_version: FLOW_FORMAT,
+  component_type: "Flow",
+  id: `${SLUG}-flow`,
+  name: "Tarnwick Agent",
+  description: "A made-up agent built from scratch by the run proof.",
+  metadata: { cinatra: { type: "leaf", hitlScreens: ["review"] } },
+  inputs: [io(START_INPUT)],
+  outputs: [io(START_INPUT), io(GATE_OUTPUT)],
+  start_node: ref("start"),
+  nodes: [ref("start"), ref("review"), ref("end")],
+  control_flow_connections: [control("start", "review"), control("review", "end")],
+  data_flow_connections: [data("start", START_INPUT, "end"), data("review", GATE_OUTPUT, "end")],
+  $referenced_components: {
+    [`${SLUG}-start`]: {
+      component_type: "StartNode",
+      id: `${SLUG}-start`,
+      name: "start",
+      metadata: { cinatra: { required: [START_INPUT], inputTitles: { [START_INPUT]: START_LABEL } } },
+      inputs: [io(START_INPUT)],
+      outputs: [io(START_INPUT)],
+      branches: ["next"],
+    },
+    [`${SLUG}-review`]: {
+      component_type: "InputMessageNode",
+      id: `${SLUG}-review`,
+      name: "review",
+      outputs: [io(GATE_OUTPUT)],
+      metadata: {
+        cinatra: {
+          requiresApproval: true,
+          description: GATE_HELP,
+          inputMessageSchema: {
+            type: "object",
+            title: GATE_TITLE,
+            description: GATE_HELP,
+            properties: { [GATE_OUTPUT]: { type: "string", title: GATE_LABEL } },
+            required: [GATE_OUTPUT],
+          },
+        },
+      },
+    },
+    [`${SLUG}-end`]: {
+      component_type: "EndNode",
+      id: `${SLUG}-end`,
+      name: "end",
+      inputs: [io(START_INPUT), io(GATE_OUTPUT)],
+      outputs: [io(START_INPUT), io(GATE_OUTPUT)],
+      branches: [],
+      branch_name: "next",
+    },
+  },
+});
+
+function agentZip(): Buffer {
+  const manifest = {
+    name: AGENT,
+    version: PACKAGE_VERSION,
+    cinatra: {
+      kind: "agent",
+      packageType: "agent",
+      manifestVersion: 1,
+      sourceTemplateId: `${SLUG}-template`,
+      sourceVersionId: `${SLUG}-version`,
+      sourceVersionNumber: 1,
+      riskLevel: "low",
+      hasApprovalGates: true,
+      toolAccess: [],
+      ownerOrgId: null,
+    },
+  };
+  return storedZip([
+    { name: "package.json", content: JSON.stringify(manifest) },
+    { name: "cinatra/oas.json", content: FLOW },
+  ]);
+}
+
+function connectorZip(): Buffer {
+  const manifest = {
+    name: CONNECTOR,
+    version: PACKAGE_VERSION,
+    cinatra: {
+      kind: "connector",
+      serverEntry: "dist/server.js",
+      uiSurface: "schema-config",
+      configSchema: {
+        title: "Tarnwick connector",
+        description: "A made-up connector.",
+        fields: [{ kind: "text", key: "endpoint", label: "Endpoint" }],
+      },
+    },
+  };
+  return storedZip([
+    { name: "package.json", content: JSON.stringify(manifest) },
+    { name: "dist/server.js", content: "export function register() {}" },
+    {
+      name: "cinatra/config.json",
+      content: JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } }),
+    },
+  ]);
+}
+
+// ---------------------------------------------------------------------------
+// The roads the walk reads.
+// ---------------------------------------------------------------------------
+const FLOW_RUNTIME_URL = (process.env.WAYFLOW_BASE_URL ?? "").replace(/\/+$/, "");
+
+type Health = { agents?: number; failed_agents?: unknown[] };
+
+async function flowRuntimeHealth(): Promise<Health> {
+  const res = await fetch(`${FLOW_RUNTIME_URL}/.health`);
+  expect(res.ok, `flow runtime /.health answered ${res.status}`).toBe(true);
+  return (await res.json()) as Health;
+}
+
+async function install(page: Page, zip: Buffer, kind: "Agent" | "Connector", landing: (url: URL) => boolean) {
+  await page.goto("/configuration/extensions/upload");
+  await expect(page.getByRole("heading", { name: "Upload Extension" })).toBeVisible();
+  await page.locator('input[type="file"]').setInputFiles({
+    name: `${kind.toLowerCase()}.zip`,
+    mimeType: "application/zip",
+    buffer: zip,
+  });
+  await expect(page.getByTestId("upload-resolved-kind")).toHaveText(kind);
+  await expect(page.getByTestId("extension-install-panel-picker")).toBeVisible();
+  await page.getByTestId("extension-install-panel-submit").click();
+  await page.waitForURL(landing, { timeout: 90_000 });
+}
+
+type RunRead = {
+  status: string;
+  error: string | null;
+  inputParams: Record<string, unknown>;
+  hitlContext: { reviewTaskId: string } | null;
+};
+
+async function readRun(page: Page, runId: string): Promise<RunRead | null> {
+  const res = await page.request.get(`/api/agents/runs/${encodeURIComponent(runId)}`);
+  return res.ok() ? ((await res.json()) as RunRead) : null;
+}
+
+/** Poll the run's own read until `accept` holds; a terminal status that is not
+ *  accepted fails at once with the run's error. */
+async function runUntil(
+  page: Page,
+  runId: string,
+  what: string,
+  accept: (run: RunRead) => boolean,
+  timeoutMs = 120_000,
+): Promise<RunRead> {
+  const deadline = Date.now() + timeoutMs;
+  let last: RunRead | null = null;
+  while (Date.now() < deadline) {
+    last = await readRun(page, runId);
+    if (last && accept(last)) return last;
+    if (last && ["completed", "failed", "stopped"].includes(last.status)) {
+      throw new Error(`run ${runId} ended "${last.status}" before ${what}: ${last.error ?? "<no error>"}`);
+    }
+    await page.waitForTimeout(2_000);
+  }
+  throw new Error(`run ${runId} did not reach ${what} in ${timeoutMs} ms (last status ${last?.status ?? "<none>"})`);
+}
+
+function appSchema(): string {
+  const raw = process.env.SUPABASE_SCHEMA?.trim() || "cinatra";
+  return `"${raw.replaceAll('"', '""')}"`;
+}
+
+async function storedStepResults(runId: string): Promise<string> {
+  const c = new Client({
+    connectionString: process.env.SUPABASE_DB_URL,
+    connectionTimeoutMillis: 5_000,
+  });
+  await c.connect();
+  try {
+    const r = await c.query<{ step_results: string | null }>(
+      `SELECT step_results FROM ${appSchema()}.agent_runs WHERE id = $1`,
+      [runId],
+    );
+    return r.rows[0]?.step_results ?? "";
+  } finally {
+    await c.end();
+  }
+}
+
+test("a made-up agent is installed, started, answered at its gate and run to its end", async ({ page }) => {
+  test.setTimeout(420_000);
+  if (!FLOW_RUNTIME_URL) {
+    // In CI the job starts the flow runtime and exports its address; a CI run
+    // without it is a broken job, never a skip.
+    expect(process.env.CI, "WAYFLOW_BASE_URL is not set in CI").toBeFalsy();
+    test.skip(true, "no flow runtime: WAYFLOW_BASE_URL is not set for this local run");
+    return;
+  }
+  const startAnswer = `tarnwick note ${TAG}`;
+  const gateAnswer = `tarnwick verdict ${TAG}`;
+
+  // 1. INSTALL. The connector and the agent through the screen; the flow
+  // runtime mounts the agent.
+  const before = await flowRuntimeHealth();
+  await install(page, connectorZip(), "Connector", (url) =>
+    url.pathname.replace(/\/$/, "") === `/connectors/${VENDOR}/${SLUG}-connector/setup`,
+  );
+  await install(page, agentZip(), "Agent", (url) => /^\/agents\/?$/.test(url.pathname));
+  await expect
+    .poll(async () => (await flowRuntimeHealth()).agents ?? 0, { timeout: 60_000 })
+    .toBeGreaterThan(before.agents ?? 0);
+  const failed = JSON.stringify((await flowRuntimeHealth()).failed_agents ?? []);
+  expect(failed, "the flow runtime names no failed mount of the made-up agent").not.toContain(SLUG);
+
+  // 2. START. The agent's Run link on the agents page; the run asks for the
+  // declared start input under its declared label.
+  await page.goto("/agents");
+  await waitForHydration(page);
+  const runLink = page.locator(`a[href="/agents/${VENDOR}/${SLUG}-agent/new"]`).first();
+  await expect(runLink).toBeVisible({ timeout: 30_000 });
+  await runLink.click();
+  await page.waitForURL(
+    (url) => {
+      const parts = url.pathname.split("/");
+      return parts[1] === "agents" && parts[3] === `${SLUG}-agent` && !!parts[4] && parts[4] !== "new";
+    },
+    { timeout: 120_000 },
+  );
+  const runId = new URL(page.url()).pathname.split("/")[4]!;
+  await waitForHydration(page);
+  await expect(page.getByText(START_LABEL).first()).toBeVisible({ timeout: 60_000 });
+  const startField = page.locator(`[id="field-${START_INPUT}"]`).first();
+  await expect(startField).toBeVisible({ timeout: 30_000 });
+  await startField.fill(startAnswer);
+  await page.getByRole("button", { name: /^(Continue|Submit)$/ }).first().click();
+  await runUntil(page, runId, "its stored start input", (r) => r.inputParams?.[START_INPUT] === startAnswer);
+
+  // 3. SCHEMA STEP. The run pauses at the gate the flow runtime runs (not the
+  // setup gate), and the run page draws the gate's schema.
+  const atGate = await runUntil(
+    page,
+    runId,
+    "its gate",
+    (r) => r.status === "pending_approval" && !!r.hitlContext && !r.hitlContext.reviewTaskId.startsWith("setup-"),
+    180_000,
+  );
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await waitForHydration(page);
+  await expect(page.getByText(GATE_TITLE).first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText(GATE_HELP).first()).toBeVisible();
+  const gateField = page.getByLabel(GATE_LABEL).first();
+  await expect(gateField).toBeVisible();
+
+  // 4. GATE. The answer under the drawn label, then Continue; the run leaves
+  // the waiting state of that gate.
+  await gateField.fill(gateAnswer);
+  await page.getByRole("button", { name: /^(Continue|Submit)$/ }).first().click();
+  await runUntil(
+    page,
+    runId,
+    "leaving its gate",
+    (r) => r.status !== "pending_approval" || r.hitlContext?.reviewTaskId !== atGate.hitlContext!.reviewTaskId,
+  );
+
+  // 5. END. The run completes and its output is stored.
+  const done = await runUntil(page, runId, "completion", (r) => r.status === "completed", 180_000);
+  expect(done.error).toBeNull();
+  const stored = await storedStepResults(runId);
+  expect(stored, "the run's stored output holds its start input").toContain(startAnswer);
+  expect(stored, "the run's stored output holds the gate answer").toContain(gateAnswer);
+});
