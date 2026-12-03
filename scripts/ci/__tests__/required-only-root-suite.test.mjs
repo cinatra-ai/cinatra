@@ -1042,7 +1042,7 @@ describe("the committed rows skipped in both trees, and those skipped only witho
 
   it("in the full tree, run the way its suite runs it, every row skipped in both trees is fully skipped and every `fullySkipped` row runs a test", async (ctx) => {
     await ready();
-    if (requiredOnlyTree()) ctx.skip();
+    if (requiredOnlyTree(process.env, import.meta.url)) ctx.skip();
     const { rows, failures } = proveSkippedInFullTree({ root: REPO_ROOT, env: process.env });
     // The `noAssertions` rows (cinatra#5525) run in the same proof, with --expect.requireAssertions.
     const noAssertionsRows = Object.keys(SUITES)
@@ -1083,10 +1083,10 @@ describe("the required-only signal (cinatra#5323)", () => {
 // the signal and without what vitest sets on its own workers; the worker cap of
 // scripts/audit/vitest-worker-cap.mjs passes through to the nested runs.
 describe("the environment of the full-tree proof", () => {
-  let REQUIRED_ONLY_VAR, fullTreeEnv, CAP_NAME, CAP_VALUE;
+  let REQUIRED_ONLY_VAR, READERS_VAR, fullTreeEnv, CAP_NAME, CAP_VALUE;
   const ready = async () => {
     await load();
-    ({ REQUIRED_ONLY_VAR, fullTreeEnv } = await import("../required-only-root-suite.mjs"));
+    ({ REQUIRED_ONLY_VAR, READERS_VAR, fullTreeEnv } = await import("../required-only-root-suite.mjs"));
     ({ ENV_NAME: CAP_NAME, EXPECTED_VALUE: CAP_VALUE } = await import("../../audit/vitest-worker-cap.mjs"));
     expect(typeof fullTreeEnv).toBe("function");
     expect(CAP_NAME).toBe("VITEST_MAX_WORKERS");
@@ -1094,7 +1094,9 @@ describe("the environment of the full-tree proof", () => {
 
   it("keeps the worker cap and PATH and drops the signal and a worker's identity", async () => {
     await ready();
-    const env = fullTreeEnv({ PATH: "/x", [REQUIRED_ONLY_VAR]: "1", VITEST_WORKER_ID: "2", [CAP_NAME]: CAP_VALUE });
+    // cinatra#5525: the readers report of a required-only run is dropped next to the signal.
+    expect(READERS_VAR).toBe("CINATRA_REQUIRED_ONLY_READERS");
+    const env = fullTreeEnv({ PATH: "/x", [REQUIRED_ONLY_VAR]: "1", [READERS_VAR]: "/tmp/readers.txt", VITEST_WORKER_ID: "2", [CAP_NAME]: CAP_VALUE });
     expect(env).toEqual({ PATH: "/x", [CAP_NAME]: CAP_VALUE });
   });
 

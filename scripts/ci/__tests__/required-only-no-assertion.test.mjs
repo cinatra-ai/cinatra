@@ -54,6 +54,7 @@ async function suiteRepo({ files = {}, noAssertions, fullySkipped, early = EARLY
   write(root, "src/ok.test.mjs", OK);
   for (const [rel, body] of Object.entries(extra)) write(root, rel, body);
   write(root, LIST_REL, JSON.stringify({ note: "test", ...(noAssertions ? { noAssertions } : {}), ...(fullySkipped ? { fullySkipped } : {}), files }));
+  write(root, "scripts/ci/required-only-signal-readers.list.json", JSON.stringify({ note: "test", signalReaders: {}, textExceptions: [] }));
   return root;
 }
 const text = (r) => r.lines.join("\n");
