@@ -26,14 +26,14 @@
 //             --config vitest/integration/<n>.config.ts`), one after the other,
 //             against the database and Redis of its own job ("Presence-degraded
 //             root integration suites").
-//   a2a-integration, dashboards-integration
-//             `vitest run --config vitest.integration.config.ts` in packages/a2a
-//             and in packages/dashboards (no coverage, no file parallelism), in
-//             the job of the root integration tiers, after them, against its
-//             database and Redis. No full-tree job runs these two suites today;
-//             the command is the one each config's header names. The dashboards
-//             files skip themselves unless DASH_DB_IT and TWIN_DB_IT are "1":
-//             its step sets both in its own `env:`.
+//   dashboards-integration
+//             `vitest run --config vitest.integration.config.ts` in
+//             packages/dashboards (no coverage, no file parallelism), in the
+//             job of the root integration tiers, after them, against its
+//             database. No full-tree job runs this suite today; the command is
+//             the one the config's header names. Its files skip themselves
+//             unless DASH_DB_IT and TWIN_DB_IT are "1": its step sets both in
+//             its own `env:`.
 //
 // THE ROOT INTEGRATION LIST (required-only-root-integration-suite.list.json)
 // is a group list like the packages list below, keyed by root package script
@@ -106,9 +106,18 @@
 //
 // LIMITS, NEXT STAGE (not built). A test that reads whether an extension is on disk and returns early, or a suite that reads the required-only signal to drop cases, is not detected by this script (next stage, cinatra#5525).
 // Which integration tiers the workflows run is not read by this script; a tier added to a workflow without a list entry is not detected (next stage, cinatra#5528).
-// packages/a2a/src/__tests__/round-trip.integration.test.ts can pass without
-// running its round trip when no published agent template exists (it returns
-// early after resolveFirstPublishedAgent throws); this script does not see that.
+// The integration suite of packages/a2a is not run here yet (next stage,
+// cinatra#5528). Before it can join: (1) packages/a2a/vitest.integration.config.ts
+// (resolve, lines 18-26) cannot resolve the workspace packages that root src/
+// and packages/agents import without a root node_modules link (first:
+// src/lib/org-write/authority.ts:22, @cinatra-ai/org-write-kernel); (2)
+// packages/a2a/src/__tests__/round-trip.integration.test.ts:128-133 returns
+// early, and passes, when no published agent template exists; (3)
+// packages/a2a/src/__tests__/resubscribe-integration.test.ts is a real-Redis
+// integration test (its header, lines 1-18) that the config's include
+// (vitest.integration.config.ts:29, `*.integration.test.ts`) does not select,
+// and its mock at line 29 names `@cinatra/agent-builder`, not the
+// `@cinatra-ai/agents` import the handler uses.
 //
 // Modes (each takes `--suite <name>`, default `root`; `--run` also `--shard <i>/<n>`):
 //   --check   the list: readable, every file on disk and in the suite's folder,
@@ -171,16 +180,10 @@ export const SUITES = {
       ].flatMap((name) => ["--exclude", `**/${name}.integration.test.ts`]),
     ],
   },
-  // The integration configs of packages/a2a and packages/dashboards, one file at
-  // a time (the dashboards files share the job's SUPABASE_SCHEMA). packages/
-  // dashboards has no integration script, so its plain `test` script takes the
-  // config as an argument.
-  "a2a-integration": {
-    list: "scripts/ci/required-only-a2a-integration-suite.list.json",
-    dir: "packages/a2a",
-    script: "test:integration",
-    args: ["--no-coverage", "--no-file-parallelism"],
-  },
+  // The integration config of packages/dashboards, one file at a time (its
+  // files share the job's SUPABASE_SCHEMA). packages/dashboards has no
+  // integration script, so its plain `test` script takes the config as an
+  // argument.
   "dashboards-integration": {
     list: "scripts/ci/required-only-dashboards-integration-suite.list.json",
     dir: "packages/dashboards",

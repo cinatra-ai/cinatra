@@ -414,10 +414,10 @@ describe("the root integration tiers (cinatra#5058)", () => {
   });
 });
 
-describe("the packages/a2a and packages/dashboards integration suites (cinatra#5058)", () => {
-  const SUITE_DIRS = { "a2a-integration": "packages/a2a", "dashboards-integration": "packages/dashboards" };
+describe("the packages/dashboards integration suite (cinatra#5058)", () => {
+  const SUITE_DIRS = { "dashboards-integration": "packages/dashboards" };
   const COMMAND = ["vitest", "run", "--config", "vitest.integration.config.ts", "--no-coverage", "--no-file-parallelism"];
-  // Every test first asserts the suites exist, so on a script without them the test fails by assertion.
+  // Every test first asserts the suite exists, so on a script without it the test fails by assertion.
   const ready = async () => {
     await load();
     expect(Object.keys(SUITES)).toEqual(expect.arrayContaining(Object.keys(SUITE_DIRS)));
@@ -788,8 +788,6 @@ describe("the workflow jobs", () => {
           "node scripts/apply-public-schema.mjs",
           "node scripts/ci/required-only-root-suite.mjs --check --suite root-integration",
           "node scripts/ci/required-only-root-suite.mjs --run --suite root-integration",
-          "node scripts/ci/required-only-root-suite.mjs --check --suite a2a-integration",
-          "node scripts/ci/required-only-root-suite.mjs --run --suite a2a-integration",
           "node scripts/ci/required-only-root-suite.mjs --check --suite dashboards-integration",
           "node scripts/ci/required-only-root-suite.mjs --run --suite dashboards-integration",
         ]);
@@ -802,7 +800,7 @@ describe("the workflow jobs", () => {
         expect(step, "the step that runs the dashboards integration suite").toBeTypeOf("string");
         expect(step).toMatch(/^          DASH_DB_IT: "1"$/m);
         expect(step).toMatch(/^          TWIN_DB_IT: "1"$/m);
-        // Only that step: the root tiers and the a2a suite run without them.
+        // Only that step: the root tiers run without them.
         expect(block.match(/DASH_DB_IT: "1"/g)).toHaveLength(1);
         expect(block.match(/TWIN_DB_IT: "1"/g)).toHaveLength(1);
       });
