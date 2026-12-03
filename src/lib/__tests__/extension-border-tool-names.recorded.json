@@ -1,7 +1,16 @@
 {
-  "note": "Crossings of the tool-name border (cinatra#4531) that core has today: a core file that names an extension's tool exactly, as a string token or (reading \"property-name\", cinatra#5355) as an unquoted property name of an object literal. Shrink-only; each entry names the issue that removes it. Read by extension-border-tool-names.test.ts.",
-  "readings": ["string", "property-name"],
+  "note": "Crossings of the tool-name border (cinatra#4531) that core has today: a core file that names an extension's tool exactly, as a string token or (reading \"property-name\", cinatra#5355) as an unquoted property name of an object literal, or (reading \"prefix\", cinatra#5355) as a name prefix that only one extension's tools carry. Shrink-only; each entry names the issue that removes it. Read by extension-border-tool-names.test.ts.",
+  "readings": ["string", "property-name", "prefix"],
   "entries": [
+    { "file": "packages/connectors-catalog/src/descriptors.mjs", "name": "apollo_", "issue": "cinatra#5317", "reading": "prefix" },
+    { "file": "packages/connectors-catalog/src/descriptors.mjs", "name": "appointment_schedule_", "issue": "cinatra#5317", "reading": "prefix" },
+    { "file": "packages/connectors-catalog/src/descriptors.mjs", "name": "crm_", "issue": "cinatra#5317", "reading": "prefix" },
+    { "file": "packages/connectors-catalog/src/descriptors.mjs", "name": "drupal_", "issue": "cinatra#5317", "reading": "prefix" },
+    { "file": "packages/connectors-catalog/src/descriptors.mjs", "name": "gmail_", "issue": "cinatra#5317", "reading": "prefix" },
+    { "file": "packages/connectors-catalog/src/descriptors.mjs", "name": "linkedin_", "issue": "cinatra#5317", "reading": "prefix" },
+    { "file": "packages/connectors-catalog/src/descriptors.mjs", "name": "plane_", "issue": "cinatra#5317", "reading": "prefix" },
+    { "file": "packages/connectors-catalog/src/descriptors.mjs", "name": "twenty_", "issue": "cinatra#5317", "reading": "prefix" },
+    { "file": "packages/connectors-catalog/src/descriptors.mjs", "name": "wordpress_", "issue": "cinatra#5317", "reading": "prefix" },
     { "file": "packages/llm/src/scripted-test-provider.ts", "name": "drupal_content_editor_run", "issue": "cinatra#4520" },
     { "file": "packages/mcp-server/src/capability-plan.ts", "name": "appointment_schedule_add", "issue": "cinatra#5365", "reading": "property-name" },
     { "file": "packages/mcp-server/src/capability-plan.ts", "name": "crm_account_get", "issue": "cinatra#5365", "reading": "property-name" },

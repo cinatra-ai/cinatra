@@ -32,6 +32,16 @@
 // each place is reported once. An object literal that is an assignment target
 // (`({ a: x } = s)`, a `for (... of/in ...)` target, nested or wrapped) is a destructuring
 // pattern and is not read; a default value inside it is an object being built and is read.
+// THE PREFIX READING (cinatra#5355, stage 2): in the same files, every token of the two readings
+// above (a string token in any quote, a template without a substitution, JSX text, a quoted or
+// computed string property name, an unquoted property name) that is a name prefix only one
+// extension's tools carry, through the gate's `exclusiveToolNamePrefixOwners`: the token ends
+// where a name part ends (its last character is no letter and no digit, as in `gmail_`), at least
+// one extension tool name starts with it and is longer, no name core registers starts with it, and
+// all tools that start with it have one owner. A token that ends inside a name part (`gmail`,
+// `crm_list`) is an ordinary word or slug and is not read. A prefix crossing is decided only with
+// every pinned extension on disk (`decidableFresh` in scripts/audit/lib/tool-names-stale-entries.mjs):
+// without them, another extension that carries the prefix can be the missing one.
 //
 // THE RECORDED LIST beside this file (extension-border-tool-names.recorded.json) holds
 // the crossings core has today: file, tool name and the issue that removes it; an entry of
@@ -49,12 +59,19 @@
 // parameters and assignments (a quoted name there is a string token and is read by the
 // first reading); a name in a regular expression; the tools of external
 // MCP toolboxes (their names come from the remote site at run time); the tools the host
-// derives from published agents (read from the database).
+// derives from published agents (read from the database). For the prefix reading also: a
+// prefix that is the head of a template with a substitution (`` `gmail_${verb}` ``) or that is
+// built, cut or held in a variable; a prefix that ends inside a name part; a prefix judged
+// against tools of external toolboxes or published agents (the judgement reads the registered
+// tools only).
 //
-// NEXT STAGE (cinatra#5355, not read yet): the keys of core's JSON files
-// (src/lib/authz/__generated__/inventory.json), a name prefix that only one extension's
-// tools carry, the ability ids of a site plugin, and the wrapper tool names in
-// packages/objects/src/taxonomy.ts.
+// NEXT STAGE (cinatra#5355, not read yet): the keys and values of core's JSON files (today the
+// only one that holds extension tool names is the generated
+// src/lib/authz/__generated__/inventory.json, which the product walk skips as generated), a
+// prefix as the head of a template with a substitution, the ability ids of a site plugin (a
+// remote site's tools, not registered by a pinned extension), and the wrapper tool names in
+// packages/objects/src/taxonomy.ts (string tokens already read; no pinned extension registers
+// them today).
 //
 // WHEN THE PINNED SET IS NOT ON DISK. The stale-entry check ("the crossing is gone") is
 // decided from the names the extensions register, so it can only be decided when every
@@ -71,12 +88,13 @@
 // scripts/ci/sync-dev-extensions.mjs --pinned`). Without it the case is skipped,
 // unless CINATRA_REQUIRE_EXTENSIONS=1, which turns a missing tree into a failure.
 //
-// red-first-expect: the border gate exports objectLiteralPropertyNames
 // red-first-pin: counts a name only when an extension registers it and core does not
 // red-first-pin: a name that core registers more often than the extension roads is core's
 // red-first-pin: compares the crossings with the recorded list both ways
 // red-first-pin: the recorded list may not grow against the base
 // red-first-pin: the recorded list does not grow against the base branch
+// red-first-pin: seeds the prefix reading once, and then never lets it grow
+// red-first-pin: decides a gone prefix entry with missing extensions by its token alone
 
 import { describe, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -100,6 +118,7 @@ type Gate = {
   walkProductFiles: (dir: string, acc?: string[], repoRoot?: string | null) => string[];
   exactStringLiterals?: Reader;
   objectLiteralPropertyNames?: Reader;
+  exclusiveToolNamePrefixOwners?: (token: string, owners: ReadonlyMap<string, string[]>, coreNames: ReadonlySet<string>) => string[] | null;
 };
 type FloorGuard = {
   compareFloorWithBase: (o: Record<string, unknown>) => { status: string; ok: boolean; ref?: string; lines: string[] };
@@ -116,13 +135,14 @@ type StaleLib = {
     missingPinned: readonly string[],
     readLiterals: (o: { file: string; text: string }) => { value: string; line: number }[],
   ) => RecordedEntry[];
+  decidableFresh?: (fresh: readonly Crossing[], missingPinned: readonly string[]) => Crossing[];
 };
 /** The stale-entry rules live in scripts/audit/lib/tool-names-stale-entries.mjs. */
 const staleLib = async () => (await import(pathToFileURL(path.join(REPO_ROOT, "scripts/audit/lib/tool-names-stale-entries.mjs")).href)) as unknown as StaleLib;
 
-/** The readings of the check: the string tokens (stage of cinatra#4531) and the unquoted
- *  property names of object literals (cinatra#5355). */
-const READINGS = ["string", "property-name"] as const;
+/** The readings of the check: the string tokens (stage of cinatra#4531), the unquoted
+ *  property names of object literals and the name prefixes one extension's tools carry (cinatra#5355). */
+const READINGS = ["string", "property-name", "prefix"] as const;
 type ReadingId = (typeof READINGS)[number];
 type Crossing = { file: string; name: string; owners: string[]; lines: number[]; reading?: ReadingId };
 type RecordedEntry = { file: string; name: string; issue: string; reading?: ReadingId };
@@ -170,20 +190,35 @@ function requirePropertyNameReader() {
   return gate.objectLiteralPropertyNames!;
 }
 
-/** The gate's reader of one reading. */
+function requirePrefixOwners() {
+  expect(typeof gate.exclusiveToolNamePrefixOwners, "the border gate exports exclusiveToolNamePrefixOwners").toBe("function");
+  return gate.exclusiveToolNamePrefixOwners!;
+}
+
+/** The gate's reader of one reading. The prefix reading reads the tokens of both other readings. */
 function readerOf(reading: ReadingId): Reader {
-  return reading === "string" ? requireReader() : requirePropertyNameReader();
+  if (reading === "string") return requireReader();
+  if (reading === "property-name") return requirePropertyNameReader();
+  const strings = requireReader();
+  const names = requirePropertyNameReader();
+  return (o) => [...strings(o), ...names(o)];
 }
 
 /** Every string token and every unquoted object-literal property name of the given core files
- *  that is exactly an extension tool name. */
-export function findToolNameCrossings(files: readonly { file: string; text: string }[], owners: ReadonlyMap<string, string[]>): Crossing[] {
+ *  that is exactly an extension tool name, and every such token that is a name prefix only one
+ *  extension's tools carry (`coreNames`: the names core registers). */
+export function findToolNameCrossings(
+  files: readonly { file: string; text: string }[],
+  owners: ReadonlyMap<string, string[]>,
+  coreNames: ReadonlySet<string> = new Set(),
+): Crossing[] {
   const byKey = new Map<string, Crossing>();
+  const prefixOwners = requirePrefixOwners();
   for (const reading of READINGS) {
     const read = readerOf(reading);
     for (const { file, text } of files) {
       for (const { value, line } of read({ file, text })) {
-        const own = owners.get(value);
+        const own = reading === "prefix" ? prefixOwners(value, owners, coreNames) : owners.get(value);
         if (!own) continue;
         const hit: Crossing = byKey.get(keyOf({ file, name: value, reading })) ?? {
           file,
@@ -491,6 +526,108 @@ describe("tool-name border: the comparison (made-up packages)", () => {
     expect(() => parseRecordedDoc('{"readings":["zz"],"entries":[]}')).toThrow(/reading/);
     expect(() => parseRecordedDoc('{"entries":[{"file":"src/a.ts","name":"x","issue":"cinatra#1","reading":"zz"}]}')).toThrow(/reading/);
   });
+
+  describe("the prefix reading: a name prefix only one extension's tools carry", () => {
+    const own = ["@zz-vendor/acme-connector"];
+    const owners = new Map([
+      ["acme_widget_send", own],
+      ["acme_widget_list", own],
+      ["beta_send", ["@zz-vendor/beta-connector"]],
+    ]);
+    const prefixes = (text: string, file = "src/lib/zz-core.ts", ownerMap: ReadonlyMap<string, string[]> = owners, core: ReadonlySet<string> = new Set()) =>
+      findToolNameCrossings([{ file, text }], ownerMap, core)
+        .filter((c) => c.reading === "prefix")
+        .map((c) => `${c.name}@${c.lines.join(",")}`);
+
+    it("finds a prefix in double quotes", () => {
+      expect(prefixes('if (name.startsWith("acme_")) run();')).toEqual(["acme_@1"]);
+    });
+    it("finds a prefix in single quotes", () => {
+      expect(prefixes("if (name.startsWith('acme_')) run();")).toEqual(["acme_@1"]);
+    });
+    it("finds a prefix in a template without a substitution", () => {
+      expect(prefixes("if (name.startsWith(`acme_`)) run();")).toEqual(["acme_@1"]);
+    });
+    it("finds a prefix in a list of prefixes", () => {
+      expect(prefixes('const p = { slug: "x", prefixes: ["acme_"] };')).toEqual(["acme_@1"]);
+    });
+    it("finds a prefix written as a quoted property name", () => {
+      expect(prefixes('const p = { "acme_": "x" };')).toEqual(["acme_@1"]);
+    });
+    it("finds a prefix written as a computed string property name", () => {
+      expect(prefixes('const p = { ["acme_"]: "x" };')).toEqual(["acme_@1"]);
+    });
+    it("finds a prefix written as an unquoted property name", () => {
+      expect(prefixes('const p = { acme_: "x" };')).toEqual(["acme_@1"]);
+    });
+    it("finds a prefix written as JSX text", () => {
+      expect(prefixes("const p = <b>acme_</b>;", "src/lib/zz-core.tsx")).toEqual(["acme_@1"]);
+    });
+    it("finds a prefix of more than one name part", () => {
+      expect(prefixes('n.startsWith("acme_widget_");')).toEqual(["acme_widget_@1"]);
+    });
+    it("finds a prefix that ends in another separator than _", () => {
+      const dotted = new Map([["acme.widget.send", own]]);
+      expect(prefixes('n.startsWith("acme.");', undefined, dotted)).toEqual(["acme.@1"]);
+    });
+    it("reports the prefix with its owners, and one extension named by package and by folder is one owner", () => {
+      const both = new Map([
+        ["acme_widget_send", ["@zz-vendor/acme-connector"]],
+        ["acme_widget_list", ["acme-connector"]],
+      ]);
+      expect(findToolNameCrossings([{ file: "src/lib/zz-core.ts", text: 'n.startsWith("acme_");' }], both)).toEqual([
+        { file: "src/lib/zz-core.ts", name: "acme_", owners: ["@zz-vendor/acme-connector", "acme-connector"], lines: [1], reading: "prefix" },
+      ]);
+    });
+
+    it("does not read a token that ends inside a name part (an ordinary word or slug)", () => {
+      expect(prefixes('const a = "acme"; const b = "acme_widget"; const c = { acme: 1 };')).toEqual([]);
+    });
+    it("does not read a prefix inside a longer string, or the head of a template with a substitution", () => {
+      expect(prefixes('const a = "use acme_ tools"; const b = `acme_${verb}`;')).toEqual([]);
+    });
+    it("does not read a prefix that the tools of two extensions carry", () => {
+      const shared = new Map([
+        ["acme_send", ["@zz-vendor/acme-connector"]],
+        ["acme_list", ["@zz-vendor/beta-connector"]],
+      ]);
+      expect(prefixes('n.startsWith("acme_");', undefined, shared)).toEqual([]);
+    });
+    it("does not read a prefix that a name core registers carries", () => {
+      expect(prefixes('n.startsWith("acme_");', undefined, owners, new Set(["acme_core_status"]))).toEqual([]);
+    });
+    it("does not read a prefix that no tool carries", () => {
+      expect(prefixes('n.startsWith("zz_"); n.startsWith("permissions_");')).toEqual([]);
+    });
+    it("reads a whole tool name once, by the string reading", () => {
+      const tail = new Map([["acme_", own], ["acme_send", own]]);
+      expect(findToolNameCrossings([{ file: "src/lib/zz-core.ts", text: 'run("acme_");' }], tail).map(keyOf)).toEqual(["src/lib/zz-core.ts::acme_"]);
+    });
+
+    it("reports a recorded prefix entry whose crossing is gone as stale", () => {
+      const recorded = parseRecorded(
+        JSON.stringify({
+          readings: ["string", "property-name", "prefix"],
+          entries: [
+            { file: "src/lib/zz-core.ts", name: "acme_", issue: "cinatra#1", reading: "prefix" },
+            { file: "src/lib/zz-core.ts", name: "beta_", issue: "cinatra#1", reading: "prefix" },
+          ],
+        }),
+      );
+      const files = [{ file: "src/lib/zz-core.ts", text: 'n.startsWith("acme_"); n.startsWith("gamma_");' }];
+      const { fresh, stale } = compareWithRecorded(findToolNameCrossings(files, owners), recorded);
+      expect(fresh).toEqual([]);
+      expect(stale.map(keyOf)).toEqual(["src/lib/zz-core.ts::beta_ (prefix)"]);
+    });
+
+    it("seeds the prefix reading once, and then never lets it grow", () => {
+      const prefix: RecordedEntry = { file: "src/a.ts", name: "acme_", issue: "cinatra#1", reading: "prefix" };
+      const before: ReadingId[] = ["string", "property-name"];
+      const after: ReadingId[] = ["string", "property-name", "prefix"];
+      expect(recordedGrowth({ readings: before, entries: [] }, { readings: after, entries: [prefix] })).toEqual([]);
+      expect(recordedGrowth({ readings: after, entries: [] }, { readings: after, entries: [prefix] })).toEqual(["src/a.ts::acme_ (prefix)"]);
+    });
+  });
 });
 
 describe("tool-name border: the stale check when pinned extensions are missing (made-up packages)", () => {
@@ -537,6 +674,28 @@ describe("tool-name border: the stale check when pinned extensions are missing (
     const { fresh, stale } = compareWithRecorded(found, []);
     expect(fresh.map(keyOf)).toEqual(["src/new.ts::acme_send"]);
     expect(decidableStale(stale, newFiles, ["@zz/beta-connector"], reader)).toEqual([]);
+  });
+
+  it("decides a new prefix crossing only with every pinned extension on disk", async () => {
+    const { decidableFresh } = await staleLib();
+    expect(typeof decidableFresh, "tool-names-stale-entries.mjs exports decidableFresh").toBe("function");
+    const fresh: Crossing[] = [
+      { file: "src/a.ts", name: "acme_send", owners: ["@zz/acme-connector"], lines: [1] },
+      { file: "src/a.ts", name: "acme_send", owners: ["@zz/acme-connector"], lines: [2], reading: "property-name" },
+      { file: "src/a.ts", name: "acme_", owners: ["@zz/acme-connector"], lines: [3], reading: "prefix" },
+    ];
+    expect(decidableFresh!(fresh, []).map(keyOf)).toEqual(fresh.map(keyOf));
+    expect(decidableFresh!(fresh, ["@zz/beta-connector"]).map(keyOf)).toEqual(["src/a.ts::acme_send", "src/a.ts::acme_send (property-name)"]);
+  });
+
+  it("decides a gone prefix entry with missing extensions by its token alone", async () => {
+    const { decidableStale } = await staleLib();
+    const stale: RecordedEntry[] = [
+      { file: "src/a.ts", name: "acme_", issue: "cinatra#1", reading: "prefix" },
+      { file: "src/c.ts", name: "acme_", issue: "cinatra#1", reading: "prefix" },
+    ];
+    const prefixFiles = [{ file: "src/a.ts", text: "const p = { acme_: 1 };" }, { file: "src/c.ts", text: 'run("acme");' }];
+    expect(decidableStale(stale, prefixFiles, ["@zz/beta-connector"], readerOf("prefix")).map(keyOf)).toEqual(["src/c.ts::acme_ (prefix)"]);
   });
 
   it("with every pinned extension on disk, every stale entry is reported as before", async () => {
@@ -653,13 +812,15 @@ describe.skipIf(!HAS_EXTENSIONS && !REQUIRE_EXTENSIONS)("tool-name border: the r
     expect(owners.size, "the extensions register tools (the universe is not empty)").toBeGreaterThan(0);
 
     const files = coreFiles();
-    const crossings = findToolNameCrossings(files, owners);
+    const crossings = findToolNameCrossings(files, owners, coreNames);
     const recordedDoc = parseRecordedDoc(readFileSync(path.join(REPO_ROOT, RECORDED_FILE), "utf8"));
     expect(recordedDoc.readings, `${RECORDED_FILE} names every reading of the check in \`readings\``).toEqual([...READINGS]);
     const recorded = recordedDoc.entries;
-    const { fresh, stale: undecided } = compareWithRecorded(crossings, recorded);
+    const { fresh: undecidedFresh, stale: undecided } = compareWithRecorded(crossings, recorded);
     const missingPinned = await pinnedExtensionsMissingOnDisk();
-    const { decidableStale } = await staleLib();
+    const { decidableStale, decidableFresh } = await staleLib();
+    expect(typeof decidableFresh, "tool-names-stale-entries.mjs exports decidableFresh").toBe("function");
+    const fresh = decidableFresh!(undecidedFresh, missingPinned);
     // Each entry is decided with the reader of its own reading.
     const stale = READINGS.flatMap((reading) =>
       decidableStale(

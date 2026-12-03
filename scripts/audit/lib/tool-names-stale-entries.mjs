@@ -18,6 +18,16 @@ export function missingPinnedExtensions(pinnedNames, hasManifest) {
   return missing.sort();
 }
 
+/** The new crossings that can be decided. A prefix crossing (`reading: "prefix"`, cinatra#5355) says
+ *  that ONLY one extension's tools carry the prefix; with a pinned extension missing, another
+ *  extension's tools that carry it can be the missing ones, so a prefix crossing is decided only
+ *  with every pinned extension on disk. A crossing of the other readings names one tool exactly,
+ *  and a missing extension can only remove such a crossing, never make one. */
+export function decidableFresh(fresh, missingPinned) {
+  if (missingPinned.length === 0) return [...fresh];
+  return fresh.filter((c) => c.reading !== "prefix");
+}
+
 /** The stale entries that can be decided. `readLiterals({file, text})` returns the string
  *  tokens `{ value, line }` of a core file (the border gate's `exactStringLiterals`). */
 export function decidableStale(stale, files, missingPinned, readLiterals) {

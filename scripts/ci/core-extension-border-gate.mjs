@@ -1044,6 +1044,34 @@ export function objectLiteralPropertyNames({ file, text }) {
   return out;
 }
 
+/** The owners of a tool name prefix that only one extension's tools carry (cinatra#5355, tool names,
+ *  the prefix reading), or null. `token` is one token of a core file (a string token or a property
+ *  name, read by exactStringLiterals and objectLiteralPropertyNames); `owners` maps each tool name an
+ *  extension registers (and core does not) to its owners; `coreNames` are the names core registers.
+ *  The token counts when it ends where a name part ends (its last character is no letter and no
+ *  digit, as `_` in `gmail_`), at least one extension tool name is longer and starts with it, no name
+ *  core registers starts with it, and every tool name that starts with it has the same one owner. An
+ *  owner is compared by its unscoped name: the host registry names the package
+ *  (`@scope/acme-connector`), the generated connector maps name its folder (`acme-connector`). A token
+ *  that ends inside a name part (`gmail`, `crm_list`) is not read: the same text is an ordinary word
+ *  or a slug. */
+export function exclusiveToolNamePrefixOwners(token, owners, coreNames) {
+  // A token that is itself a tool name is read by the exact readings, so a place is read once.
+  if (!token || /[\p{L}\p{N}]$/u.test(token) || owners.has(token)) return null;
+  const unscoped = (o) => o.replace(/^@[^/]+\//, "");
+  for (const name of coreNames) if (name.startsWith(token)) return null;
+  const extensions = new Set();
+  const labels = new Set();
+  for (const [name, own] of owners) {
+    if (!name.startsWith(token)) continue;
+    for (const o of own) {
+      extensions.add(unscoped(o));
+      labels.add(o);
+    }
+  }
+  return extensions.size === 1 ? [...labels].sort() : null;
+}
+
 /** True for `=` and every compound and logical assignment operator. */
 function isAssignmentOperator(kind) {
   return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
