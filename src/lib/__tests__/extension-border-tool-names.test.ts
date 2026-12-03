@@ -11,9 +11,13 @@
 //   2. The connector MCP modules and primitive handlers of the generated manifest
 //      (`GENERATED_CONNECTOR_MCP_MODULES`, `GENERATED_CONNECTOR_PRIMITIVE_HANDLERS`)
 //      are loaded as the host loads them; each tool is owned by the entry it came from.
-//   3. The host's MCP registration pass (`registerAllCapabilities`) runs against a
-//      recording server. A name that pass registers more often than the extension
-//      roads account for is registered by core itself and is not an extension's.
+//   3. The host's MCP server is assembled as the product assembles it: `createMcpRuntimeServer`
+//      (the one builder of the mount, the delegated-chat plan and an agent run's served
+//      names) with the host's registration pass (`registerAllCapabilities`). Its capability
+//      plan records every `registerTool` call at the server's one choke point, the reserved
+//      built-ins the runtime server adds after the pass (`system_screen_lookup`) included.
+//      A name the server registers more often than the extension roads account for is
+//      registered by core itself and is not an extension's.
 // Only the outer edges are stubbed: the database (the root suite's stub, and the two
 // lifecycle reads of the boot loader below, which answer "every bundled record is live").
 //
@@ -59,7 +63,9 @@
 // parameters and assignments (a quoted name there is a string token and is read by the
 // first reading); a name in a regular expression; the tools of external
 // MCP toolboxes (their names come from the remote site at run time); the tools the host
-// derives from published agents (read from the database). For the prefix reading also: a
+// derives from published agents (read from the database); the tools of an extension version
+// other than the pinned one (a retained version or a run's resolved version, read from the
+// install state at run time). For the prefix reading also: a
 // prefix that is the head of a template with a substitution (`` `gmail_${verb}` ``) or that is
 // built, cut or held in a variable; a prefix that ends inside a name part; a prefix judged
 // against tools of external toolboxes or published agents (the judgement reads the registered
@@ -786,9 +792,24 @@ async function readRegisteredTools() {
     for (const name of Object.keys(handlers)) registrations.push({ name, owner: slug });
   }
 
+  // The host's assembled MCP server, built the way the product builds it: `createMcpRuntimeServer`
+  // (the one builder of the mount, the delegated-chat plan and an agent run's served names) with the
+  // host's registration pass. Its capability plan records every `registerTool` call at the server's
+  // one choke point, including the reserved built-ins the runtime server registers after the pass.
   const { registerAllCapabilities } = await import("@/lib/mcp-server");
+  const { createMcpRuntimeServer } = await import("@cinatra-ai/mcp-server");
+  let plan: { entries: readonly { registeredName: string }[] } | undefined;
+  await createMcpRuntimeServer({
+    name: "cinatra-mcp-server",
+    version: "0.2.0",
+    registerCapabilities: registerAllCapabilities,
+    onCapabilityPlan: (p) => {
+      plan = p;
+    },
+  });
+  expect(plan, "the runtime server hands over its capability plan").toBeDefined();
   const passCounts = new Map<string, number>();
-  await registerAllCapabilities(recordingServer((name) => passCounts.set(name, (passCounts.get(name) ?? 0) + 1)));
+  for (const { registeredName } of plan!.entries) passCounts.set(registeredName, (passCounts.get(registeredName) ?? 0) + 1);
   const replayed = new Set([...passCounts.keys()].filter((name) => getEffectiveExtensionMcpTool(name)));
   return { registrations, coreNames: coreRegisteredNames(passCounts, moduleCounts, replayed), packs: results.length };
 }
@@ -803,11 +824,27 @@ function coreFiles(): { file: string; text: string }[] {
   return out;
 }
 
+/** The host's registration is read once per run: the boot loader activates each extension once. */
+let registeredToolsRead: ReturnType<typeof readRegisteredTools> | undefined;
+const registeredTools = () => (registeredToolsRead ??= readRegisteredTools());
+
 describe.skipIf(!HAS_EXTENSIONS && !REQUIRE_EXTENSIONS)("tool-name border: the repository", () => {
+  it("core's names are every name the host's assembled MCP server registers: a prefix a core tool carries is no finding", async () => {
+    requirePrefixOwners();
+    const { coreNames } = await registeredTools();
+    // A made-up extension tool beside the runtime server's own reserved built-in `system_screen_lookup`,
+    // which the runtime server registers after the registration pass.
+    const owners = new Map([["system_screen_export", ["@zz-vendor/acme-connector"]]]);
+    const files = [{ file: "src/lib/zz-core.ts", text: 'if (name.startsWith("system_screen_")) run();' }];
+    // Without core's names the prefix would be the made-up extension's alone.
+    expect(findToolNameCrossings(files, owners).map(keyOf)).toEqual(["src/lib/zz-core.ts::system_screen_ (prefix)"]);
+    expect(findToolNameCrossings(files, owners, coreNames).map(keyOf), "core registers a tool that starts with the prefix").toEqual([]);
+  }, 300_000);
+
   it("core names no extension tool outside the recorded list, and the list holds no gone entry", async () => {
     expect(HAS_EXTENSIONS, "CINATRA_REQUIRE_EXTENSIONS=1 but extensions/<scope>/<name>/package.json is absent: the sync did not run").toBe(true);
     requireReader();
-    const { registrations, coreNames } = await readRegisteredTools();
+    const { registrations, coreNames } = await registeredTools();
     const owners = extensionToolOwners(registrations, coreNames);
     expect(owners.size, "the extensions register tools (the universe is not empty)").toBeGreaterThan(0);
 
