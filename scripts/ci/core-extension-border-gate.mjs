@@ -2430,10 +2430,13 @@ export function nameWordParts(name) {
     .map((p) => p.toLowerCase());
 }
 
-/** True when a run of whole word parts of `parts`, joined, equals the short name without its
- *  hyphens: `github` is carried by `GitHub` (git + hub) and by `skills-github-pat`, not by `githubs`. */
+/** True when a run of whole word parts of `parts`, joined, equals the short name's own word parts
+ *  joined (nameWordParts on both sides, so `-`, `.` and `_` in a package name count the same as in a
+ *  core name): `github` is carried by `GitHub` (git + hub) and by `skills-github-pat`, not by
+ *  `githubs`; `acme_cloud` is carried by `acme-cloud-client`. */
 export function carriesShortName(parts, shortName) {
-  const want = String(shortName).replace(/-/g, "");
+  const want = nameWordParts(shortName).join("");
+  if (!want) return false;
   for (let i = 0; i < parts.length; i += 1) {
     let run = "";
     for (let j = i; j < parts.length && run.length < want.length; j += 1) {
@@ -2454,10 +2457,34 @@ export function registrableNameOf(host) {
   return registrable;
 }
 
+/** The fixed host part of an `http:`/`https:` template whose authority continues after a
+ *  substitution (cinatra#5357): `https://${tenant}.acme.dev/x` gives `acme.dev`. Read only when the
+ *  head is the scheme and an open authority (no `/`, `?` or `#` yet). The fixed text is the literal
+ *  after the LAST substitution inside the authority, up to its first `/`, `?` or `#` (or its end),
+ *  without a port; the host is what follows its first `.`. Nothing when that leaves fewer than two
+ *  labels or a character no host name has. */
+export function templateHostTail(tpl) {
+  if (!/^https?:\/\/[^/?#]*$/i.test(tpl.head.text)) return null;
+  let fixed = null;
+  for (const span of tpl.templateSpans) {
+    const text = span.literal.text;
+    const end = text.search(/[/?#]/);
+    fixed = end < 0 ? text : text.slice(0, end);
+    if (end >= 0) break;
+  }
+  if (fixed === null) return null;
+  const dot = fixed.indexOf(".");
+  if (dot < 0) return null;
+  const host = fixed.slice(dot + 1).replace(/:\d+$/, "").toLowerCase();
+  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host)) return null;
+  return host;
+}
+
 /** The outside hosts an extension's code names: every string literal, template without a
  *  substitution and template head of its code files, read with the URL shape of the outside-system
  *  check (`outsideHostOf`: an absolute http(s) URL whose host has a dot and is neither loopback nor a
- *  private IPv4 address). Only `http:` and `https:` literals are read in this stage; other schemes
+ *  private IPv4 address), and the fixed host part of a template whose authority continues after a
+ *  substitution (templateHostTail). Only `http:` and `https:` literals are read in this stage; other schemes
  *  (`wss:`, `ws:` and others) are a named next stage. Comments are not read. Tests, the SKIP_DIRS folders and the folders `test`,
  *  `fixtures`, `mocks` and `e2e` are left out; a symlink inside the package is not followed. The
  *  package directory itself must be a real directory, else the rule fails. Returns Map<host, file>. */
@@ -2480,6 +2507,7 @@ export function extensionOutsideHosts(packageDir) {
       let host = null;
       if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) host = outsideHostOf(n.text, true);
       else if (ts.isTemplateHead(n)) host = outsideHostOf(n.text, false);
+      else if (ts.isTemplateExpression(n)) host = templateHostTail(n);
       if (host && !hosts.has(host)) hosts.set(host, relative(packageDir, abs).split(sep).join("/"));
       ts.forEachChild(n, visit);
     };
@@ -2530,10 +2558,19 @@ export function deriveVendorShortNames(repoRoot) {
 export function coreDefinedNames(repoRoot) {
   const out = [];
   const rel = (abs) => relative(repoRoot, abs).split(sep).join("/");
+  // lstat first: a symlink fails closed also when its target is missing (existsSync follows links).
+  const lstatOrNull = (abs) => {
+    try {
+      return lstatSync(abs);
+    } catch {
+      return null;
+    }
+  };
   const requireRoot = (abs) => {
-    if (!existsSync(abs)) throw vendorReadFailure(`${rel(abs)}/ is missing`);
-    if (lstatSync(abs).isSymbolicLink()) throw vendorReadFailure(`${rel(abs)} is a symlink; a symlink is never followed`);
-    if (!lstatSync(abs).isDirectory()) throw vendorReadFailure(`${rel(abs)} is not a directory`);
+    const st = lstatOrNull(abs);
+    if (!st) throw vendorReadFailure(`${rel(abs)}/ is missing`);
+    if (st.isSymbolicLink()) throw vendorReadFailure(`${rel(abs)} is a symlink; a symlink is never followed`);
+    if (!st.isDirectory()) throw vendorReadFailure(`${rel(abs)} is not a directory`);
   };
   const walkNames = (dir) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -2558,7 +2595,7 @@ export function coreDefinedNames(repoRoot) {
   requireRoot(pkgRoot);
   for (const e of readdirSync(pkgRoot, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
     if (e.isSymbolicLink()) throw vendorReadFailure(`packages/${e.name} is a symlink; a symlink is never followed`);
-    if (!e.isDirectory() || !existsSync(join(pkgRoot, e.name, "src"))) continue;
+    if (!e.isDirectory() || !lstatOrNull(join(pkgRoot, e.name, "src"))) continue;
     requireRoot(join(pkgRoot, e.name, "src"));
     walkNames(join(pkgRoot, e.name, "src"));
   }

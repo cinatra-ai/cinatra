@@ -474,7 +474,13 @@ Core never names an installed extension. This rule finds file, folder and route 
 that are named after an extension which talks to one outside vendor.
 
 What the check reads: every file and folder name under `src/` and `packages/<name>/src` (route
-segments are the folders under `src/app`), and fails on each name that carries, as whole word
+segments are the folders under `src/app`), except the test and tooling file names of the gate's
+shared predicate (`*.test.*`, `*.spec.*`, `*.fixture.*`, `*.stories.*`, `vitest.*`,
+`vite.config.*`), the folders the gate's walk skips (`node_modules`, `.git`, `.next`, `.turbo`,
+`dist`, `build`, `coverage`, `__tests__`, `tests`, `__stubs__`, `__mocks__`, `__fixtures__`,
+`__snapshots__`), the generated map folders (`src/lib/generated`, `src/lib/authz/__generated__`,
+`src/lib/object-history/__generated__`) and the design fixture folder (`src/app/design-fixtures`),
+as every reading of this gate leaves them out; and it fails on each name that carries, as whole word
 parts, the short name of a pinned extension whose own code names, in an `http:` or `https:`
 endpoint literal, an outside host carrying that short name. Endpoint literals with any other
 scheme (`wss:`, `ws:` and others) are not read in this stage.
@@ -487,7 +493,10 @@ In detail:
   short name. The rule reads the code files of each package of the two locks in the materialized
   `extensions/` tree. It leaves out tests, the `SKIP_DIRS` folders and the folders `test`,
   `fixtures`, `mocks` and `e2e`. It parses every string literal, template without a substitution
-  and template head, but no comment. It takes the host with the URL shape reading of the
+  and template head, but no comment. A template whose host continues after a substitution
+  (`https://${tenant}.acme.dev/x`) gives the fixed host text after the last substitution inside
+  the authority, from its first `.` (`acme.dev`), and nothing when that text holds fewer than two
+  labels. It takes the host with the URL shape reading of the
   outside-system check (`outsideHostOf` in `scripts/audit/core-outside-system-gate.mjs`), which
   reads an absolute URL with the scheme `http:` or `https:` only. The
   registrable name is the host's last two labels, and its first label must carry the short name as
@@ -503,9 +512,10 @@ In detail:
   folders, the design fixture folder, and file names that mark a test, spec, fixture, story or
   test runner config (`*.test.*`, `*.spec.*`, `*.fixture.*`, `*.stories.*`, `vitest.*`,
   `vite.config.*`).
-- The matching. One splitter serves all three kinds of names. It splits on `-`, `_`, `/`, `.`, `:`,
-  spaces and brackets, on camelCase and PascalCase borders, and on borders between letters and
-  digits. A run of parts may join, so `GitHub` carries `github`. Each name gives one finding, keyed
+- The matching. One splitter serves all three kinds of names and the short name itself. It splits on
+  `-`, `_`, `/`, `.`, `:`, spaces and brackets, on camelCase and PascalCase borders, and on borders
+  between letters and digits, so a short name written with `.` or `_` (`acme_cloud`) matches as one
+  written with `-`. A run of parts may join, so `GitHub` carries `github`. Each name gives one finding, keyed
   `<path>::<kind> <name> carries <short name>`.
 
 A missing anchor fails the check; it never reads nothing in silence:
@@ -513,7 +523,7 @@ A missing anchor fails the check; it never reads nothing in silence:
 - `src/`, `src/app` or `packages/` missing, or not a directory;
 - a symlink anywhere the walk goes, roots included (`src/`, `packages/`, `packages/<name>`,
   `packages/<name>/src`, and any file or folder below them). The walk checks each entry with
-  lstat first and never follows a symlink;
+  lstat first and never follows a symlink, so a symlink whose target is missing fails too;
 - one of the two locks missing, or naming no package;
 - a locked package without a real directory under `extensions/`.
 

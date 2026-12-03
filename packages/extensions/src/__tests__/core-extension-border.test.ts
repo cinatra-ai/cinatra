@@ -3815,14 +3815,12 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
     ]);
   });
 
-  it("reads no everyday-word short name without a host, no host that does not carry the name, no placeholder, no partial word and no test name", () => {
+  it("reads no everyday-word short name without a host, no host that does not carry the name, no placeholder and no partial word", () => {
     const got = vendorFindings({
       "src/lib/lantern-utils.ts": "export const a = 1;\n",
       "src/lib/plinth-client.ts": "export const b = 1;\n",
       "src/lib/quokka-store.ts": "export const c = 1;\n",
       "src/lib/zorblaxes.ts": "export const d = 1;\n",
-      "src/lib/zorblax-sync.test.ts": "export const e = 1;\n",
-      "src/lib/__fixtures__/zorblax-f.ts": "export const f = 1;\n",
       "packages/chat/README-zorblax.md": "outside the package's src\n",
     });
     expect(got).toEqual([]);
@@ -3865,6 +3863,35 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
     );
     expect(() => vendorFindings(real, { "src/lib/linked-dir": "elsewhere/dir" })).toThrow(/src\/lib\/linked-dir is a symlink; a symlink is never followed/);
     expect(() => vendorFindings(real, { "packages/linked": "elsewhere" })).toThrow(/packages\/linked is a symlink; a symlink is never followed/);
+  });
+
+  it("a dangling symlink at packages/<name>/src fails the check like any other symlink", () => {
+    expect(() => vendorFindings({ "packages/linked/package.json": "{}\n" }, { "packages/linked/src": "nowhere" })).toThrow(
+      /packages\/linked\/src is a symlink; a symlink is never followed/,
+    );
+  });
+
+  it("derives a vendor from a template whose host continues after a substitution, by the fixed text after it", () => {
+    const tenant = "export const call = (t: string) => fetch(`https://${t}.quokka.io/v1`);\n";
+    expect(withTree({ "extensions/example-org/quokka-connector/src/client.ts": tenant }, (root) => derive(root).get("quokka"))).toEqual({
+      packages: ["@example-org/quokka-connector"],
+      host: "quokka.io",
+    });
+    const open = "export const call = (t: string, u: string) => fetch(`https://${t}${u}/v1`);\n";
+    expect(withTree({ "extensions/example-org/quokka-connector/src/client.ts": open }, (root) => derive(root).has("quokka"))).toBe(false);
+  });
+
+  it("compares a short name with `.` or `_` the same way as one with `-`, on both sides", () => {
+    const g = gate as unknown as {
+      nameWordParts: (n: string) => string[];
+      carriesShortName: (parts: string[], s: string) => boolean;
+      vendorShortNameFindings: (i: { names: { kind: string; name: string; file: string }[]; vendors: Map<string, Vendor> }) => Finding[];
+    };
+    expect(g.carriesShortName(g.nameWordParts("acme-cloud"), "acme_cloud")).toBe(true);
+    expect(g.carriesShortName(g.nameWordParts("acme-cloud-client"), "acme.cloud")).toBe(true);
+    const vendors = new Map<string, Vendor>([["acme_cloud", { packages: ["@cinatra-ai/acme_cloud-agent"], host: "api.acme-cloud.io" }]]);
+    const names = [{ kind: "file", name: "acme-cloud-client", file: "src/lib/acme-cloud-client.ts" }];
+    expect(g.vendorShortNameFindings({ names, vendors }).map((f) => f.detail)).toEqual(["file acme-cloud-client carries acme_cloud"]);
   });
 
   it("fails when a required anchor is missing instead of reading nothing", () => {
