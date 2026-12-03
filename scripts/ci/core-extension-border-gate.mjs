@@ -2459,8 +2459,20 @@ export function registrableNameOf(host) {
   return registrable;
 }
 
+/** Whether a whole string is an `http:` or `https:` URL with a host, by the platform's URL parser
+ *  (WHATWG `URL`): a string that only begins with an origin and goes on with prose or spaces does not
+ *  parse and is not an endpoint (cinatra#5357). */
+function isWholeHttpUrl(text) {
+  try {
+    const url = new URL(text);
+    return (url.protocol === "http:" || url.protocol === "https:") && url.hostname !== "";
+  } catch {
+    return false;
+  }
+}
+
 /** The outside hosts an extension's code names: every plain string literal and template without a
- *  substitution of its code files, read with the URL shape of the outside-system check
+ *  substitution of its code files that is a whole `http:`/`https:` URL (isWholeHttpUrl), read with the URL shape of the outside-system check
  *  (`outsideHostOf`: an absolute http(s) URL whose host has a dot and is neither loopback nor a
  *  private IPv4 address). A template with any substitution is not read in this stage, and neither
  *  are other schemes (`wss:`, `ws:` and others); both are a named next stage. Comments are not read. Tests, the SKIP_DIRS folders and the folders `test`,
@@ -2483,7 +2495,7 @@ export function extensionOutsideHosts(packageDir) {
     const sf = ts.createSourceFile(abs, readFileSync(abs, "utf8"), ts.ScriptTarget.Latest, false);
     const visit = (n) => {
       let host = null;
-      if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) host = outsideHostOf(n.text, true);
+      if ((ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) && isWholeHttpUrl(n.text)) host = outsideHostOf(n.text, true);
       if (host && !hosts.has(host)) hosts.set(host, relative(packageDir, abs).split(sep).join("/"));
       ts.forEachChild(n, visit);
     };

@@ -3871,6 +3871,17 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
     );
   });
 
+  it("derives a vendor only from a string literal that is a whole http(s) URL: a placeholder origin with help text and prose after a real origin derive nothing", () => {
+    const CLIENT = "extensions/example-org/quokka-connector/src/client.ts";
+    const derivesQuokka = (literal: string) =>
+      withTree({ [CLIENT]: `export const value = ${JSON.stringify(literal)};\n` }, (root) => derive(root).has("quokka"));
+    expect([
+      derivesQuokka("https://quokka.test (placeholder)"),
+      derivesQuokka("https://api.quokka.io is the endpoint"),
+      derivesQuokka("https://api.quokka.io/v1"),
+    ]).toEqual([false, false, true]);
+  });
+
   it("scope: an endpoint written as a template with a substitution is not read, so it derives no vendor in this stage", () => {
     const CLIENT = "extensions/example-org/quokka-connector/src/client.ts";
     const text = "export const call = (t: string, p: string) => fetch(`https://${t}.quokka.io/v1/${p}`, { base: `https://api.quokka.io/${p}` });\n";
