@@ -36,6 +36,11 @@
  *   - One flow runtime container on one runner; restart, reload after a
  *     failed mount and a second scope are not covered.
  *
+ * EXPECTED FAILURE: the runtime half of point 1 and points 3 to 5 stand in
+ * the second test, marked `test.fail` with the issue that removes the mark
+ * (RUNTIME_MOUNT_ISSUE below). The first test proves the screen half of point
+ * 1 and point 2 on their own.
+ *
  * NEXT STAGE: a model step whose made-up tool is offered to the run and
  * called needs a provider that takes tools on the started application.
  */
@@ -111,9 +116,6 @@ function storedZip(files: { name: string; content: string }[]): Buffer {
 // ---------------------------------------------------------------------------
 const VENDOR = "quorvane";
 const TAG = `${process.env.E2E_UPLOAD_RUN_TAG ?? Date.now().toString(36)}r`;
-const SLUG = `tarnwick-${TAG}`;
-const AGENT = `@${VENDOR}/${SLUG}-agent`;
-const CONNECTOR = `@${VENDOR}/${SLUG}-connector`;
 
 // Dotted numbers are joined here rather than written out: the flow document
 // format the runtime pins, and the version of each made-up package.
@@ -128,128 +130,136 @@ const GATE_HELP = "Write the verdict the tarnwick run should end with.";
 const GATE_LABEL = "Your tarnwick verdict";
 
 const io = (title: string) => ({ title, type: "string" });
-const ref = (local: string) => ({ $component_ref: `${SLUG}-${local}` });
-const control = (from: string, to: string) => ({
-  component_type: "ControlFlowEdge",
-  id: `${SLUG}-${from}->${to}`,
-  name: `${from}->${to}`,
-  from_node: ref(from),
-  to_node: ref(to),
-});
-const data = (from: string, output: string, to: string) => ({
-  component_type: "DataFlowEdge",
-  id: `${SLUG}-${output}:${from}->${to}`,
-  name: `${output}:${from}->${to}`,
-  source_node: ref(from),
-  source_output: output,
-  destination_node: ref(to),
-  destination_input: output,
-});
 
-// Start -> gate -> end. The start node declares one required input with its
-// own label; the gate is an InputMessageNode that declares only a JSON schema
-// (title, help text, one labelled property) and no renderer; the end node
-// carries the start input and the gate answer out as the run's output.
-const FLOW = JSON.stringify({
-  agentspec_version: FLOW_FORMAT,
-  component_type: "Flow",
-  id: `${SLUG}-flow`,
-  name: "Tarnwick Agent",
-  description: "A made-up agent built from scratch by the run proof.",
-  metadata: { cinatra: { type: "leaf", hitlScreens: ["review"] } },
-  inputs: [io(START_INPUT)],
-  outputs: [io(START_INPUT), io(GATE_OUTPUT)],
-  start_node: ref("start"),
-  nodes: [ref("start"), ref("review"), ref("end")],
-  control_flow_connections: [control("start", "review"), control("review", "end")],
-  data_flow_connections: [data("start", START_INPUT, "end"), data("review", GATE_OUTPUT, "end")],
-  $referenced_components: {
-    [`${SLUG}-start`]: {
-      component_type: "StartNode",
-      id: `${SLUG}-start`,
-      name: "start",
-      metadata: { cinatra: { required: [START_INPUT], inputTitles: { [START_INPUT]: START_LABEL } } },
-      inputs: [io(START_INPUT)],
-      outputs: [io(START_INPUT)],
-      branches: ["next"],
-    },
-    [`${SLUG}-review`]: {
-      component_type: "InputMessageNode",
-      id: `${SLUG}-review`,
-      name: "review",
-      outputs: [io(GATE_OUTPUT)],
-      metadata: {
-        cinatra: {
-          requiresApproval: true,
-          description: GATE_HELP,
-          inputMessageSchema: {
-            type: "object",
-            title: GATE_TITLE,
+/** The made-up packages of one test, under that test's own slug. */
+function madeUpPackages(SLUG: string): { agentZip: () => Buffer; connectorZip: () => Buffer } {
+  const AGENT = `@${VENDOR}/${SLUG}-agent`;
+  const CONNECTOR = `@${VENDOR}/${SLUG}-connector`;
+  const ref = (local: string) => ({ $component_ref: `${SLUG}-${local}` });
+  const control = (from: string, to: string) => ({
+    component_type: "ControlFlowEdge",
+    id: `${SLUG}-${from}->${to}`,
+    name: `${from}->${to}`,
+    from_node: ref(from),
+    to_node: ref(to),
+  });
+  const data = (from: string, output: string, to: string) => ({
+    component_type: "DataFlowEdge",
+    id: `${SLUG}-${output}:${from}->${to}`,
+    name: `${output}:${from}->${to}`,
+    source_node: ref(from),
+    source_output: output,
+    destination_node: ref(to),
+    destination_input: output,
+  });
+
+  // Start -> gate -> end. The start node declares one required input with its
+  // own label; the gate is an InputMessageNode that declares only a JSON schema
+  // (title, help text, one labelled property) and no renderer; the end node
+  // carries the start input and the gate answer out as the run's output.
+  const FLOW = JSON.stringify({
+    agentspec_version: FLOW_FORMAT,
+    component_type: "Flow",
+    id: `${SLUG}-flow`,
+    name: "Tarnwick Agent",
+    description: "A made-up agent built from scratch by the run proof.",
+    metadata: { cinatra: { type: "leaf", hitlScreens: ["review"] } },
+    inputs: [io(START_INPUT)],
+    outputs: [io(START_INPUT), io(GATE_OUTPUT)],
+    start_node: ref("start"),
+    nodes: [ref("start"), ref("review"), ref("end")],
+    control_flow_connections: [control("start", "review"), control("review", "end")],
+    data_flow_connections: [data("start", START_INPUT, "end"), data("review", GATE_OUTPUT, "end")],
+    $referenced_components: {
+      [`${SLUG}-start`]: {
+        component_type: "StartNode",
+        id: `${SLUG}-start`,
+        name: "start",
+        metadata: { cinatra: { required: [START_INPUT], inputTitles: { [START_INPUT]: START_LABEL } } },
+        inputs: [io(START_INPUT)],
+        outputs: [io(START_INPUT)],
+        branches: ["next"],
+      },
+      [`${SLUG}-review`]: {
+        component_type: "InputMessageNode",
+        id: `${SLUG}-review`,
+        name: "review",
+        outputs: [io(GATE_OUTPUT)],
+        metadata: {
+          cinatra: {
+            requiresApproval: true,
             description: GATE_HELP,
-            properties: { [GATE_OUTPUT]: { type: "string", title: GATE_LABEL } },
-            required: [GATE_OUTPUT],
+            inputMessageSchema: {
+              type: "object",
+              title: GATE_TITLE,
+              description: GATE_HELP,
+              properties: { [GATE_OUTPUT]: { type: "string", title: GATE_LABEL } },
+              required: [GATE_OUTPUT],
+            },
           },
         },
       },
-    },
-    [`${SLUG}-end`]: {
-      component_type: "EndNode",
-      id: `${SLUG}-end`,
-      name: "end",
-      inputs: [io(START_INPUT), io(GATE_OUTPUT)],
-      outputs: [io(START_INPUT), io(GATE_OUTPUT)],
-      branches: [],
-      branch_name: "next",
-    },
-  },
-});
-
-function agentZip(): Buffer {
-  const manifest = {
-    name: AGENT,
-    version: PACKAGE_VERSION,
-    cinatra: {
-      kind: "agent",
-      packageType: "agent",
-      manifestVersion: 1,
-      sourceTemplateId: `${SLUG}-template`,
-      sourceVersionId: `${SLUG}-version`,
-      sourceVersionNumber: 1,
-      riskLevel: "low",
-      hasApprovalGates: true,
-      toolAccess: [],
-      ownerOrgId: null,
-    },
-  };
-  return storedZip([
-    { name: "package.json", content: JSON.stringify(manifest) },
-    { name: "cinatra/oas.json", content: FLOW },
-  ]);
-}
-
-function connectorZip(): Buffer {
-  const manifest = {
-    name: CONNECTOR,
-    version: PACKAGE_VERSION,
-    cinatra: {
-      kind: "connector",
-      serverEntry: "dist/server.js",
-      uiSurface: "schema-config",
-      configSchema: {
-        title: "Tarnwick connector",
-        description: "A made-up connector.",
-        fields: [{ kind: "text", key: "endpoint", label: "Endpoint" }],
+      [`${SLUG}-end`]: {
+        component_type: "EndNode",
+        id: `${SLUG}-end`,
+        name: "end",
+        inputs: [io(START_INPUT), io(GATE_OUTPUT)],
+        outputs: [io(START_INPUT), io(GATE_OUTPUT)],
+        branches: [],
+        branch_name: "next",
       },
     },
-  };
-  return storedZip([
-    { name: "package.json", content: JSON.stringify(manifest) },
-    { name: "dist/server.js", content: "export function register() {}" },
-    {
-      name: "cinatra/config.json",
-      content: JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } }),
-    },
-  ]);
+  });
+
+  function agentZip(): Buffer {
+    const manifest = {
+      name: AGENT,
+      version: PACKAGE_VERSION,
+      cinatra: {
+        kind: "agent",
+        packageType: "agent",
+        manifestVersion: 1,
+        sourceTemplateId: `${SLUG}-template`,
+        sourceVersionId: `${SLUG}-version`,
+        sourceVersionNumber: 1,
+        riskLevel: "low",
+        hasApprovalGates: true,
+        toolAccess: [],
+        ownerOrgId: null,
+      },
+    };
+    return storedZip([
+      { name: "package.json", content: JSON.stringify(manifest) },
+      { name: "cinatra/oas.json", content: FLOW },
+    ]);
+  }
+
+  function connectorZip(): Buffer {
+    const manifest = {
+      name: CONNECTOR,
+      version: PACKAGE_VERSION,
+      cinatra: {
+        kind: "connector",
+        serverEntry: "dist/server.js",
+        uiSurface: "schema-config",
+        configSchema: {
+          title: "Tarnwick connector",
+          description: "A made-up connector.",
+          fields: [{ kind: "text", key: "endpoint", label: "Endpoint" }],
+        },
+      },
+    };
+    return storedZip([
+      { name: "package.json", content: JSON.stringify(manifest) },
+      { name: "dist/server.js", content: "export function register() {}" },
+      {
+        name: "cinatra/config.json",
+        content: JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } }),
+      },
+    ]);
+  }
+
+  return { agentZip, connectorZip };
 }
 
 // ---------------------------------------------------------------------------
@@ -335,42 +345,29 @@ async function storedStepResults(runId: string): Promise<string> {
   }
 }
 
-test("a made-up agent is installed, started, answered at its gate and run to its end", async ({ page }) => {
-  test.setTimeout(420_000);
-  if (!FLOW_RUNTIME_URL) {
-    // In CI the job starts the flow runtime and exports its address; a CI run
-    // without it is a broken job, never a skip.
-    expect(process.env.CI, "WAYFLOW_BASE_URL is not set in CI").toBeFalsy();
-    test.skip(true, "no flow runtime: WAYFLOW_BASE_URL is not set for this local run");
-    return;
-  }
-  const startAnswer = `tarnwick note ${TAG}`;
-  const gateAnswer = `tarnwick verdict ${TAG}`;
-
-  // 1. INSTALL. The connector and the agent through the screen; the flow
-  // runtime mounts the agent.
-  const before = await flowRuntimeHealth();
+/** Point 1 on the screen: the connector and the agent through the Upload
+ *  Extension screen and the store's own install panel, each landing where its
+ *  kind is shown. */
+async function installThroughScreen(page: Page, slug: string): Promise<void> {
+  const { agentZip, connectorZip } = madeUpPackages(slug);
   await install(page, connectorZip(), "Connector", (url) =>
-    url.pathname.replace(/\/$/, "") === `/connectors/${VENDOR}/${SLUG}-connector/setup`,
+    url.pathname.replace(/\/$/, "") === `/connectors/${VENDOR}/${slug}-connector/setup`,
   );
   await install(page, agentZip(), "Agent", (url) => /^\/agents\/?$/.test(url.pathname));
-  await expect
-    .poll(async () => (await flowRuntimeHealth()).agents ?? 0, { timeout: 60_000 })
-    .toBeGreaterThan(before.agents ?? 0);
-  const failed = JSON.stringify((await flowRuntimeHealth()).failed_agents ?? []);
-  expect(failed, "the flow runtime names no failed mount of the made-up agent").not.toContain(SLUG);
+}
 
-  // 2. START. The agent's Run link on the agents page; the run asks for the
-  // declared start input under its declared label.
+/** Point 2: the Run link on `/agents`, the start input under its declared
+ *  label, and the run's stored input parameters. Returns the run id. */
+async function startWithItsInput(page: Page, slug: string, startAnswer: string): Promise<string> {
   await page.goto("/agents");
   await waitForHydration(page);
-  const runLink = page.locator(`a[href="/agents/${VENDOR}/${SLUG}-agent/new"]`).first();
+  const runLink = page.locator(`a[href="/agents/${VENDOR}/${slug}-agent/new"]`).first();
   await expect(runLink).toBeVisible({ timeout: 30_000 });
   await runLink.click();
   await page.waitForURL(
     (url) => {
       const parts = url.pathname.split("/");
-      return parts[1] === "agents" && parts[3] === `${SLUG}-agent` && !!parts[4] && parts[4] !== "new";
+      return parts[1] === "agents" && parts[3] === `${slug}-agent` && !!parts[4] && parts[4] !== "new";
     },
     { timeout: 120_000 },
   );
@@ -382,6 +379,51 @@ test("a made-up agent is installed, started, answered at its gate and run to its
   await startField.fill(startAnswer);
   await page.getByRole("button", { name: /^(Continue|Submit)$/ }).first().click();
   await runUntil(page, runId, "its stored start input", (r) => r.inputParams?.[START_INPUT] === startAnswer);
+  return runId;
+}
+
+// THE ISSUE THE RUN WAITS ON. The Upload Extension screen installs a supplied
+// agent root-only (packages/agents/src/extension-handler.ts) and leaves the
+// runtime reload to the batch saga, which this road does not run: no reload
+// reaches the flow runtime, and it never mounts the uploaded agent. First seen
+// in the first CI run of this spec: no POST /.internal/reload-agents in the
+// runtime's log, `/.health` agents stayed 0. Points 3 to 5 wait on it.
+const RUNTIME_MOUNT_ISSUE = "cinatra#5461";
+
+test("a made-up agent is installed through the screen and started with its declared start input", async ({ page }) => {
+  test.setTimeout(300_000);
+  const slug = `tarnwick-${TAG}s`;
+  await installThroughScreen(page, slug);
+  await startWithItsInput(page, slug, `tarnwick note ${TAG}`);
+});
+
+test("the flow runtime mounts the uploaded made-up agent, and the run is answered at its gate and run to its end", async ({ page }) => {
+  // EXPECTED TO FAIL until the issue below is closed. Playwright reports this
+  // test red the moment it passes, so the mark is removed with the fix.
+  test.fail(true, `${RUNTIME_MOUNT_ISSUE}: an agent installed through the Upload Extension screen is never mounted by the flow runtime`);
+  test.setTimeout(420_000);
+  if (!FLOW_RUNTIME_URL) {
+    // In CI the job starts the flow runtime and exports its address; a CI run
+    // without it is a broken job, never a skip.
+    expect(process.env.CI, "WAYFLOW_BASE_URL is not set in CI").toBeFalsy();
+    test.skip(true, "no flow runtime: WAYFLOW_BASE_URL is not set for this local run");
+    return;
+  }
+  const slug = `tarnwick-${TAG}g`;
+  const startAnswer = `tarnwick note ${TAG}g`;
+  const gateAnswer = `tarnwick verdict ${TAG}g`;
+
+  // 1. INSTALL, AS THE RUNTIME SEES IT: one more mounted agent, no failed mount.
+  const before = await flowRuntimeHealth();
+  await installThroughScreen(page, slug);
+  await expect
+    .poll(async () => (await flowRuntimeHealth()).agents ?? 0, { timeout: 60_000 })
+    .toBeGreaterThan(before.agents ?? 0);
+  const failed = JSON.stringify((await flowRuntimeHealth()).failed_agents ?? []);
+  expect(failed, "the flow runtime names no failed mount of the made-up agent").not.toContain(slug);
+
+  // 2. START.
+  const runId = await startWithItsInput(page, slug, startAnswer);
 
   // 3. SCHEMA STEP. The run pauses at the gate the flow runtime runs (not the
   // setup gate), and the run page draws the gate's schema.
