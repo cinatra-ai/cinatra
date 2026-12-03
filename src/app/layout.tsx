@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { cookies } from "next/headers";
 import { Inter, Manrope, Geist, Archivo, JetBrains_Mono } from "next/font/google";
 import { getGoogleOAuthSettings } from "@cinatra-ai/google-oauth-connection";
 import { AppShell } from "@/components/app-shell";
@@ -14,7 +15,7 @@ import { evaluateSetupGate, type SetupGateState } from "@/lib/setup-wizard";
 import { getUserAccentColor } from "@/lib/accent-color-store";
 import type { ExtensionAccent } from "@/lib/extension-accent";
 import { Providers } from "@/app/providers";
-import { STORED_MODE_MIGRATION_SCRIPT } from "@/lib/mode";
+import { STORED_MODE_MIGRATION_SCRIPT, THEME_PACK_COOKIE } from "@/lib/mode";
 import { BrandingProvider } from "@/components/branding-slot";
 import { readOperatorTheme } from "@/lib/theme/operator-theme-store";
 import { OPERATOR_THEME_STYLE_ID, renderOperatorThemeCss, themePackOf } from "@/lib/theme/render-operator-theme";
@@ -266,15 +267,19 @@ export default async function RootLayout({
   // element is absent and the document is unchanged.
   const operatorTheme = readOperatorTheme();
   const operatorThemeCss = renderOperatorThemeCss(operatorTheme);
+  // The pack on the root (cinatra#4728): the person's own choice (a cookie, so
+  // the first paint already carries it), else the instance's stored pack, else
+  // the default pack, neutral.
+  const personThemePack = (await cookies()).get(THEME_PACK_COOKIE)?.value ?? null;
 
   return (
     <html
       lang="en"
       className={`${inter.variable} ${manrope.variable} ${geist.variable} ${archivo.variable} ${jetbrainsMono.variable}`}
       // The theme pack axis (cinatra#4727). The mode axis, `data-mode`, is
-      // written by the provider in <Providers>; the pack is the instance's
-      // stored one (cinatra#4730), or the build-time constant when none is.
-      data-theme={themePackOf(operatorTheme)}
+      // written by the provider in <Providers>; the pack is the person's
+      // choice, else the instance's stored one (cinatra#4730), else neutral.
+      data-theme={themePackOf(operatorTheme, personThemePack)}
       suppressHydrationWarning
     >
       <head>

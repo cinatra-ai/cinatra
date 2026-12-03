@@ -10,9 +10,15 @@
 //                                                    per scope (`pnpm design:tokens:check`)
 //
 // Reading the baselines keeps ONE token source (cinatra#4726): no second copy
-// of a value is written here. The retro pack's light values are `:root` with
-// the `.cinatra` block on top; its dark values are `:root` with `.dark` on top,
-// which is how the legacy root classes compose them today (src/lib/mode.ts).
+// of a value is written here. Each pack is `:root` with the pack's block for
+// the mode on top, as the cascade composes them on the root (cinatra#4728):
+//
+//   retro    light `:root` + the `.cinatra` scope, dark `:root` + `.dark`
+//            (the retro blocks keep those two names in their selector lists);
+//   neutral  light `:root` + NEUTRAL_LIGHT_SCOPE, dark `:root` + NEUTRAL_DARK_SCOPE.
+//
+// The validator, the operator layer and the builder all read the pack the
+// instance runs through `packValues(pack, mode)`.
 
 import tokenNames from "../../../scripts/design/baselines/token-names.json";
 import tokensSnapshot from "../../../scripts/design/baselines/tokens-snapshot.json";
@@ -25,7 +31,12 @@ type Rules = Record<string, Record<string, string>>;
 const SCOPES = (tokenNames as { scopes: Scopes }).scopes;
 const RULES = (tokensSnapshot as { rules: Rules }).rules;
 
-/** The scopes whose names are raw tokens an operator may address. */
+/** The neutral pack's two blocks, by the selector each block lists first. */
+export const NEUTRAL_LIGHT_SCOPE = ':root[data-theme="neutral"]:not([data-mode="dark"])';
+export const NEUTRAL_DARK_SCOPE = ':root[data-theme="neutral"][data-mode="dark"]';
+
+/** The scopes whose names are raw tokens an operator may address. The neutral
+ *  blocks declare only names these scopes already pin (the pin test holds it). */
 const RAW_SCOPES = [":root", ".cinatra", ".dark"] as const;
 /** The Tailwind binding scope: utility names, never set directly. */
 const BINDING_SCOPE = "@theme inline";
@@ -77,6 +88,7 @@ export function tokensOfKind(kind: TokenKind): string[] {
 }
 
 const PACK_SCOPES: Record<ThemePack, Record<Mode, readonly string[]>> = {
+  neutral: { light: [":root", NEUTRAL_LIGHT_SCOPE], dark: [":root", NEUTRAL_DARK_SCOPE] },
   retro: { light: [":root", ".cinatra"], dark: [":root", ".dark"] },
 };
 

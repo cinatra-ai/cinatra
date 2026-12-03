@@ -210,6 +210,11 @@ describe("extractBlocks", () => {
     const blocks = extractBlocks(`:root { --a: 1; }`, [":root"]);
     expect(blocks.get(":root")).toHaveLength(1);
   });
+  it("reads a selector that ends a pack block's selector list, never a descendant one (cinatra#4728)", () => {
+    const css = `:root[data-theme="retro"]:not([data-mode="dark"]),\n[data-theme="retro"] [data-mode="light"],\n.cinatra { --a: 1; }\n.dark .cinatra { --b: 2; }`;
+    const blocks = extractBlocks(css, [".cinatra"]);
+    expect(blocks.get(".cinatra")).toEqual([" --a: 1; "]);
+  });
 });
 
 // ---------------------------------------------------------------------------

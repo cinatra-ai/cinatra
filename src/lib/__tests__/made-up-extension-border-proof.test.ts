@@ -70,6 +70,23 @@
 //                                   without a session and return it to a signed-in admin (cinatra#5312)
 //   agent.declared-skill            the made-up agent declares the made-up skill; the run's resolver
 //                                   (`resolveDeclaredSkillEdgeForExtensionDir`) gives its bundle (cinatra#5312)
+//   THE MANIFEST FIELDS CORE READS AT BUILD (cinatra#5057: each is read into a generated map by
+//   scripts/extensions/generate-extension-manifest.mjs, and its consumer reads only that map).
+//   Expected failures, all five until cinatra#5459 (the fields reach core for a package installed at run time):
+//   connector.webhook               the connector's `cinatra.webhooks` hook: the webhook route's lookup
+//                                   (`resolveWebhook`, src/lib/webhook-registry.server.ts) resolves it
+//                                   and `buildWebhookHandler` builds the made-up handler
+//   connector.stream                the connector's `cinatra.streams` stream: the stream route's lookup
+//                                   (`resolveStream`, src/lib/stream-registry.server.ts) resolves it
+//                                   and `buildStreamHandler` builds the made-up handler
+//   artifact.chat-view              the artifact's `cinatra.views` entry: the chat page's view catalog
+//                                   (`resolveChatViewCatalog`, src/lib/chat-views-catalog.server.ts)
+//                                   holds the made-up component under its view type
+//   agent.field-renderer-component  the agent's `cinatra.fieldRenderers[].component`: the field
+//                                   renderer loader (`loadFieldRendererComponent`,
+//                                   packages/agents/src/field-renderer-components.ts) loads it
+//   artifact.role                   the artifact's `cinatra.roles` claim: the role lookup
+//                                   (`resolveExtensionRole`, src/lib/extension-roles.ts) names the package
 //
 // NEXT STAGE (left out of this stage; each is proven by the tests of its own fix):
 //   - connector.ui-action THROUGH the action route: the route's authorization
@@ -108,6 +125,7 @@
 //   - `@cinatra-ai/extensions/canonical-store` row reads and its row writes
 //     (`readInstalledExtensionsByPackageName`, `readInstalledExtensionsByPackageNames`
 //     (the per-organisation reconcile of the representation viewers),
+//     `readEffectiveStatusByPackageNames` (the chat view catalog's status read),
 //     `readInstalledExtensionById`,
 //     `listInstalledExtensions`, the source, metadata and status writers): the
 //     installed_extension table, held in memory. A writer stores what the real
@@ -250,6 +268,16 @@ const LLM_PROVIDER_DECLARATION = {
 };
 // The answer the made-up adapter gives to every call.
 const ADAPTER_ANSWER = `${SLUG}:answer`;
+// The manifest fields core reads at build (cinatra#5057): the connector's hook
+// and stream, the artifact's chat view and role, and the module of each.
+const WEBHOOK_HOOK = `${SLUG}-ping`;
+const WEBHOOK_FACTORY = "createPingHandler";
+const STREAM_SLUG = `${SLUG}-feed`;
+const STREAM_FACTORY = "createFeedHandler";
+const CHAT_VIEW_TYPE = `${SLUG}_note`;
+const ROLE = `${SLUG}-note-keeper`;
+// The answer each made-up module gives, so a point sees that the module reached is the made-up one.
+const MODULE_ANSWER = `${SLUG}:module`;
 const MEMBER_ORG = "org-made-up";
 // A representation a required SYSTEM renderer owns at the detail slot, taken from
 // the generated build map at run time (never a pinned package name in this file).
@@ -270,6 +298,11 @@ const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
   "llm-provider.offered": "cinatra#5115",
   "llm-provider.default-choice": "cinatra#5115",
   "llm-provider.serves-call": "cinatra#5116",
+  "connector.webhook": "cinatra#5459",
+  "connector.stream": "cinatra#5459",
+  "artifact.chat-view": "cinatra#5459",
+  "agent.field-renderer-component": "cinatra#5459",
+  "artifact.role": "cinatra#5459",
 };
 // END EXPECTED-FAILURES
 
@@ -291,6 +324,14 @@ const EXPECTED_FAILURE_REASONS: Readonly<Record<string, RegExp>> = {
   // The adapter registration was refused (see family.llm-provider-adapter), so
   // the runtime's mint point returns null for the made-up id.
   "llm-provider.serves-call": /^the runtime's adapter for "vellith-provider": none \(wanted: /,
+  // The five lookups below read only their generated build map
+  // (src/lib/generated/*), which a package installed at run time never enters;
+  // each answers its own "nothing" for the made-up package.
+  "connector.webhook": /^the webhook route's entry for "quorvane\/vellith-connector\/vellith-ping": none \(wanted: /,
+  "connector.stream": /^the stream route's entry for "vellith-feed": none \(wanted: /,
+  "artifact.chat-view": /^the chat view catalog's component for "vellith_note": none \(wanted: /,
+  "agent.field-renderer-component": /^the field renderer component of "@quorvane\/vellith-agent:vellith-pick": not-in-map \(wanted: /,
+  "artifact.role": /^the role "vellith-note-keeper" resolves to: none \(wanted: /,
 };
 
 const THIS_FILE = fileURLToPath(import.meta.url);
@@ -359,6 +400,12 @@ vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => {
       }
       return out;
     },
+    // The status of each package by name (read by the chat view catalog), over
+    // the same table; the aggregation is the product's own.
+    readEffectiveStatusByPackageNames: async (packageNames: string[]) =>
+      (actual.aggregateEffectiveStatusByPackageName as (rows: MemRow[]) => Map<string, string>)(
+        packageNames.flatMap((name) => rowsOf(name)),
+      ),
     readInstalledExtensionById: async (id: string) => {
       const row = mem.rows.get(id);
       return row ? copyRow(row) : null;
@@ -770,6 +817,12 @@ import { buildRunInputRailSteps } from "../../../packages/agents/src/run-input-r
 import { isMidRunListStepGate, isGroupedSetupRenderer } from "../../../packages/agents/src/hitl-gate-submit";
 import { classifyMidRunHitl } from "../../../packages/agents/src/orchestrator-mid-run-hitl";
 import { renderToStaticMarkup } from "react-dom/server";
+// The consumers of the manifest fields core reads at build (cinatra#5057).
+import { resolveWebhook, buildWebhookHandler } from "@/lib/webhook-registry.server";
+import { resolveStream, buildStreamHandler } from "@/lib/stream-registry.server";
+import { resolveChatViewCatalog } from "@/lib/chat-views-catalog.server";
+import { loadFieldRendererComponent } from "../../../packages/agents/src/field-renderer-components";
+import { resolveExtensionRole } from "@/lib/extension-roles";
 import { resolveRuntimeConnectorUiRecord, resolveRuntimeConnectorCardRecord } from "@/lib/extension-install-resolution";
 import { chooseConnectorUiRender } from "@/lib/connector-ui-render";
 import type { ActorContext } from "@/lib/authz/actor-context";
@@ -1072,8 +1125,30 @@ function connectorFiles(name: string, ports: string[], register: string, extra: 
 function packageFiles(kind: Kind): PackageFiles {
   // The made-up connector declares its LLM provider as a provider connector
   // does: the `cinatra.llmProvider` block of its manifest.
+  // It declares an inbound webhook and a stream as a connector does: the
+  // `cinatra.webhooks` and `cinatra.streams` blocks, each naming a module of
+  // the package and the factory it exports (cinatra#5057).
   if (kind === "connector") {
-    return connectorFiles(CONNECTOR, CONNECTOR_PORTS, CONNECTOR_REGISTER, { llmProvider: LLM_PROVIDER_DECLARATION });
+    const connector = connectorFiles(CONNECTOR, CONNECTOR_PORTS, CONNECTOR_REGISTER, {
+      llmProvider: LLM_PROVIDER_DECLARATION,
+      webhooks: { hooks: [{ id: WEBHOOK_HOOK, handler: "./webhooks/ping.mjs", factory: WEBHOOK_FACTORY }] },
+      streams: {
+        streams: [{ streamSlug: STREAM_SLUG, label: "Vellith feed", handler: "./streams/feed.mjs", factory: STREAM_FACTORY }],
+      },
+    });
+    connector.files.push(
+      {
+        name: "webhooks/ping.mjs",
+        content: `export function ${WEBHOOK_FACTORY}() {\n  return async () => ({ outcome: "accepted", detail: { answer: ${JSON.stringify(MODULE_ANSWER)} } });\n}\n`,
+      },
+      {
+        name: "streams/feed.mjs",
+        content:
+          `export function ${STREAM_FACTORY}() {\n` +
+          `  return async function* () {\n    yield { id: "1", data: ${JSON.stringify(MODULE_ANSWER)} };\n  };\n}\n`,
+      },
+    );
+    return connector;
   }
   if (kind === "overreach") return connectorFiles(OVERREACH, ["mcp"], OVERREACH_REGISTER);
   if (kind === "agent") {
@@ -1093,7 +1168,16 @@ function packageFiles(kind: Kind): PackageFiles {
           // real agents bind theirs (the kind is picked, never brought).
           // The gate is a mid-run gate by its declaration (cinatra#5380), not by
           // the ending of its id.
-          fieldRenderers: [{ id: GATE_RENDERER, kind: GATE_RENDERER_KIND, priority: 70, midRunHitl: true }],
+          // It also ships its own component for the binding (cinatra#5057).
+          fieldRenderers: [
+            {
+              id: GATE_RENDERER,
+              kind: GATE_RENDERER_KIND,
+              priority: 70,
+              midRunHitl: true,
+              component: { entry: "./renderers/pick.mjs", propsApiVersion: 1 },
+            },
+          ],
           hasApprovalGates: false,
           toolAccess: [],
           ownerOrgId: null,
@@ -1115,6 +1199,10 @@ function packageFiles(kind: Kind): PackageFiles {
             "  return { tally: items.length, by: 'vellith' };\n" +
             "}\n",
         },
+        {
+          name: "renderers/pick.mjs",
+          content: `export default function VellithPick() {\n  return ${JSON.stringify(MODULE_ANSWER)};\n}\n`,
+        },
       ],
     };
   }
@@ -1133,9 +1221,20 @@ function packageFiles(kind: Kind): PackageFiles {
     };
     const t = rendererTuple();
     const integrity = `sha512-${createHash("sha512").update(BUNDLE_BYTES).digest("base64")}`;
+    // The artifact also ships a chat view (`cinatra.views`) and claims a role
+    // (`cinatra.roles`), two of the cross-kind keys an artifact may declare (cinatra#5057).
+    const views = { abiVersion: 1, entries: [{ viewType: CHAT_VIEW_TYPE, entry: "./views/note.mjs", propsApiVersion: 1 }] };
     return {
-      manifest: { name: ARTIFACT, version: VERSION, cinatra: { kind: "artifact", artifact: { accepts, objectTypes, ui } } },
+      manifest: {
+        name: ARTIFACT,
+        version: VERSION,
+        cinatra: { kind: "artifact", artifact: { accepts, objectTypes, ui }, views, roles: [ROLE] },
+      },
       files: [
+        {
+          name: "views/note.mjs",
+          content: `export default function VellithNoteView() {\n  return ${JSON.stringify(MODULE_ANSWER)};\n}\n`,
+        },
         { name: "cinatra/artifact.json", content: JSON.stringify({ accepts, objectTypes, ui }) },
         { name: "bundle.js", content: BUNDLE_BYTES },
         {
@@ -1905,6 +2004,89 @@ const POINTS: Record<string, () => Promise<void>> = {
     expect(found.map((s) => s.id), "the declared skill is the one the catalog holds").toEqual([edge!.skillId]);
     // An agent the store does not hold declares nothing.
     expect(await resolveDeclaredSkillEdgeForExtensionDir(`unknown-${agentDir}`)).toBeNull();
+  },
+
+  // ---- THE MANIFEST FIELDS CORE READS AT BUILD (cinatra#5057) ----
+
+  // The connector's inbound webhook. The webhook route
+  // (src/app/webhook/[vendor]/[slug]/[hook]/[bindingId]/route.ts) resolves a
+  // hook by `<vendor>/<slug>/<hook>` (`resolveWebhook`; the segments are the
+  // package scope and name, as the generator derives them) and builds its
+  // handler (`buildWebhookHandler`). The made-up hook must resolve, and the
+  // handler built must be the made-up module's.
+  // red-first-pin: connector.webhook — fails as listed
+  "connector.webhook": async () => {
+    const [vendor, slug] = CONNECTOR.slice(1).split("/") as [string, string];
+    const entry = resolveWebhook(vendor, slug, WEBHOOK_HOOK);
+    expectObserved(
+      `the webhook route's entry for "${vendor}/${slug}/${WEBHOOK_HOOK}": ${entry === null ? "none" : entry.packageName}`,
+      `the webhook route's entry for "${vendor}/${slug}/${WEBHOOK_HOOK}": ${CONNECTOR}`,
+    );
+    const handler = await buildWebhookHandler(`${vendor}/${slug}/${WEBHOOK_HOOK}`, entry!);
+    expect(await handler({} as never), "the call reaches the made-up handler").toEqual({
+      outcome: "accepted",
+      detail: { answer: MODULE_ANSWER },
+    });
+  },
+
+  // The connector's stream. The stream route (src/app/api/streams/[streamSlug]/route.ts)
+  // resolves a stream by its slug (`resolveStream`) and builds its handler
+  // (`buildStreamHandler`). The made-up stream must resolve, and its first
+  // frame must be the made-up module's.
+  // red-first-pin: connector.stream — fails as listed
+  "connector.stream": async () => {
+    const entry = resolveStream(STREAM_SLUG);
+    expectObserved(
+      `the stream route's entry for "${STREAM_SLUG}": ${entry === null ? "none" : entry.packageName}`,
+      `the stream route's entry for "${STREAM_SLUG}": ${CONNECTOR}`,
+    );
+    const handler = await buildStreamHandler(STREAM_SLUG, entry!);
+    const frames: Array<{ data: string }> = [];
+    for await (const frame of await handler({ request: new Request(`https://${SLUG}.invalid/`), streamId: "1" })) {
+      frames.push(frame);
+    }
+    expect(frames.map((f) => f.data), "the frames come from the made-up handler").toEqual([MODULE_ANSWER]);
+  },
+
+  // The artifact's chat view. The chat page (src/app/chat/[[...slug]]/page.tsx)
+  // gets its view components from `resolveChatViewCatalog`, keyed by view type.
+  // The catalog must hold the made-up component under the made-up view type.
+  // red-first-pin: artifact.chat-view — fails as listed
+  "artifact.chat-view": async () => {
+    const catalog = await resolveChatViewCatalog();
+    const view = Object.hasOwn(catalog, CHAT_VIEW_TYPE) ? catalog[CHAT_VIEW_TYPE] : undefined;
+    expectObserved(
+      `the chat view catalog's component for "${CHAT_VIEW_TYPE}": ${view === undefined ? "none" : "one"}`,
+      `the chat view catalog's component for "${CHAT_VIEW_TYPE}": one`,
+    );
+    expect((view as unknown as () => string)(), "the component is the made-up one").toBe(MODULE_ANSWER);
+  },
+
+  // The agent's field renderer component. A field whose binding ships a
+  // component is drawn by the component the loader gives
+  // (`loadFieldRendererComponent`, read by extension-field-renderer.tsx). For
+  // the made-up gate binding the loader must give the made-up component.
+  // red-first-pin: agent.field-renderer-component — fails as listed
+  "agent.field-renderer-component": async () => {
+    const loaded = await loadFieldRendererComponent({ bindingId: GATE_RENDERER });
+    expectObserved(
+      `the field renderer component of "${GATE_RENDERER}": ${loaded.ok ? "loaded" : loaded.failureClass}`,
+      `the field renderer component of "${GATE_RENDERER}": loaded`,
+    );
+    if (!loaded.ok) return;
+    expect(loaded.entry.packageName).toBe(AGENT);
+    expect((loaded.Component as unknown as () => string)(), "the component is the made-up one").toBe(MODULE_ANSWER);
+  },
+
+  // The artifact's role. Host code finds the package for a role through
+  // `resolveExtensionRole` (src/lib/extension-roles.ts), a lookup by role name.
+  // The role the made-up artifact claims must resolve to it. (The function's
+  // type names the roles host code asks for today; the lookup itself takes any
+  // name.)
+  // red-first-pin: artifact.role — fails as listed
+  "artifact.role": async () => {
+    const claimant = resolveExtensionRole(ROLE as Parameters<typeof resolveExtensionRole>[0]);
+    expectObserved(`the role "${ROLE}" resolves to: ${claimant ?? "none"}`, `the role "${ROLE}" resolves to: ${ARTIFACT}`);
   },
 };
 

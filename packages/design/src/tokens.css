@@ -4,18 +4,46 @@
  * Operational rulebook: https://docs.cinatra.ai/references/design/.
  *
  * THE ONE TOKEN SOURCE (cinatra#4726). The application imports this file from
- * `src/app/globals.css` and declares no token of its own; every `:root`,
- * `.cinatra` and `.dark` token the product reads is declared here, once.
- * `scripts/design/check-token-source.mjs` fails on a second declaration of the
- * same property in the same scope in another file, and
- * `scripts/design/baselines/token-names.json` pins the names: a name is never
- * removed or renamed, because this package is lent to extension bundles at
- * run time.
+ * `src/app/globals.css` and declares no token of its own; every token the
+ * product reads is declared here, once. `scripts/design/check-token-source.mjs`
+ * fails on a second declaration of the same property in the same scope in
+ * another file, and `scripts/design/baselines/token-names.json` pins the names:
+ * a name is never removed or renamed, because this package is lent to
+ * extension bundles at run time.
  *
- * Three layers:
- *   :root          — paper-cream defaults (matches `.cinatra` baseline)
- *   .cinatra       — explicit themed activation (managed by next-themes)
- *   .dark          — dark-mode overrides
+ * TWO PACKS, ONE TOKEN CONTRACT (cinatra#4728). The root carries two
+ * attributes: `data-theme` (the pack) and `data-mode` (light or dark). A pack
+ * declares the same token names in both modes; a component reads tokens only
+ * and never tests a pack name.
+ *
+ *   :root           the defaults and the type scale. The type scale is one
+ *                   declaration for every pack (decided 2026-11-17).
+ *   retro           the earlier look: the etched lines, the kicker, the soft
+ *                   panel, the ink button and the flat alternate-row band.
+ *                   Light: `:root[data-theme="retro"]` outside dark mode.
+ *                   Dark:  `:root[data-theme="retro"][data-mode="dark"]`.
+ *   neutral         the default pack. It also paints a root with no pack or
+ *                   with a pack this file does not know, so an unknown value
+ *                   never leaves the page unstyled.
+ *                   Light: `:root[data-theme="neutral"]` outside dark mode.
+ *                   Dark:  `:root[data-theme="neutral"][data-mode="dark"]`.
+ *
+ * The light and the dark selector of one pack never match the same element,
+ * and the two packs never do either, so the source order never chooses the
+ * palette. Each block also matches a nested frame that carries its own
+ * `data-mode` (the review island, cinatra#2931): the frame paints the pack of
+ * the document in the frame's mode.
+ *
+ * The retro blocks keep the class names `.cinatra` and `.dark` in their
+ * selector lists. The application no longer sets them on the root; they are
+ * the scope names the token pin, the snapshot, the source gate and the
+ * brand-colour generator read the retro blocks by, and the review island's
+ * frame still carries them.
+ *
+ * The neutral values are written in the application's names through the map
+ * `scripts/design/pack-map.json` (contract token -> application token);
+ * `src/lib/theme/__tests__/neutral-pack-map.test.ts` holds this file and the
+ * map in step.
  *
  * Consumer usage:
  *   @import "@cinatra-ai/design/tokens.css";
@@ -198,8 +226,10 @@
 }
 
 /* =====================================================================
-   .cinatra — explicit themed activation
+   retro, light mode (the earlier `.cinatra` palette)
    ===================================================================== */
+:root[data-theme="retro"]:not([data-mode="dark"]),
+[data-theme="retro"] [data-mode="light"],
 .cinatra {
   --cinatra-red: #a6384f;
   --background: #f1f1ed;
@@ -276,8 +306,10 @@
 }
 
 /* =====================================================================
-   .dark — dark-mode overrides
+   retro, dark mode (the earlier `.dark` palette)
    ===================================================================== */
+:root[data-theme="retro"][data-mode="dark"],
+[data-theme="retro"] [data-mode="dark"],
 .dark {
   --cinatra-red: #a6384f;
   --background: oklch(0.129 0.042 264.695);
@@ -391,4 +423,151 @@
   --chart-3: oklch(0.769 0.188 70.08);
   --chart-4: oklch(0.627 0.265 303.9);
   --chart-5: oklch(0.645 0.246 16.439);
+}
+
+/* =====================================================================
+   neutral, light mode: the default pack
+   Written from scripts/design/pack-map.json. The second selector paints a
+   root with no pack or an unknown one; the third a nested light frame.
+   Every colour, radius and shadow name is declared, so no retro default of
+   `:root` leaks through; the names the map keeps (`--indigo-ink`, the rating
+   stars, `--attention-foreground`) stay at their `:root` value.
+   ===================================================================== */
+:root[data-theme="neutral"]:not([data-mode="dark"]),
+:root:not([data-theme="retro"]):not([data-mode="dark"]),
+:root:not([data-theme="retro"]) [data-mode="light"] {
+  --background: #f7f7f4;
+  --foreground: #15213a;
+  --surface: #fcfcfa;
+  --surface-strong: #fcfcfa;
+  --surface-muted: rgba(21,33,58,.05);
+  --muted: rgba(21,33,58,.63);
+  --accent: #44657f;
+  --accent-soft: #e6edf3;
+  --line: rgba(21,33,58,.09);
+  --line-strong: rgba(21,33,58,.49);
+  --line-control: var(--line-strong);
+  --primary: var(--accent);
+  --primary-foreground: #fff;
+  --ring: var(--accent);
+  --info: var(--accent);
+  --info-foreground: #fff;
+  --success: #12805c;
+  --destructive: #c9341c;
+  --warning: #b45309;
+  --warning-foreground: #ffffff;
+  --mustard-ink: #8a3d05;
+  --sidebar: #f0f0ec;
+  --sidebar-primary: var(--accent);
+  --sidebar-primary-foreground: #fff;
+  --sidebar-ring: var(--accent);
+  --cinatra-shadow-soft: 0 1px 2px rgba(15,22,35,.05), 0 8px 24px -12px rgba(15,22,35,.12);
+  --radius: 8px;
+  --r-card: 18px;
+  --r-panel: 12px;
+  --r-control: 8px;
+  --r-chip: 0.5rem; /* 8px, written as the one --r-chip value the pill proof reads (cinatra#3062) */
+  --card: var(--surface);
+  --card-foreground: var(--foreground);
+  --popover: var(--surface-strong);
+  --popover-foreground: var(--foreground);
+  --secondary: var(--surface-muted);
+  --secondary-foreground: var(--foreground);
+  --muted-foreground: var(--muted);
+  --accent-foreground: var(--foreground);
+  --border: var(--line);
+  --input: var(--line-control);
+  --input-fill: var(--line-strong);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-border: var(--line);
+  --sidebar-muted: var(--muted);
+  --sidebar-accent: rgba(21,33,58,.045);
+  --sidebar-accent-foreground: var(--foreground);
+  --toolbar: var(--surface-muted);
+  --toolbar-l2: rgba(21,33,58,.045);
+  --toolbar-l3: rgba(21,33,58,.025);
+  --stripe-light: var(--surface-muted);
+  --stripe-mid: rgba(21,33,58,.49);
+  --success-foreground: #ffffff;
+  --destructive-foreground: #ffffff;
+  --cinatra-shadow-strong: 0 1px 2px rgba(15,22,35,.05), 0 8px 24px -12px rgba(15,22,35,.12);
+  --chart-1: #44657f;
+  --chart-2: #12805c;
+  --chart-3: #b45309;
+  --chart-4: #55507a;
+  --chart-5: #c9341c;
+  --logo-color: #15213a;
+  --cinatra-red: #a6384f;
+  --brand-mustard: #c79545;
+}
+
+/* =====================================================================
+   neutral, dark mode
+   ===================================================================== */
+:root[data-theme="neutral"][data-mode="dark"],
+:root:not([data-theme="retro"])[data-mode="dark"],
+:root:not([data-theme="retro"]) [data-mode="dark"] {
+  --background: #0b0e14;
+  --foreground: #eef1f7;
+  --surface: #11151d;
+  --surface-strong: #11151d;
+  --surface-muted: #171c26;
+  --muted: #9aa4b8;
+  --accent: #8fb0cc;
+  --accent-soft: #1a2733;
+  --line: #222938;
+  --line-strong: #2f384b;
+  --line-control: var(--line-strong);
+  --primary: var(--accent);
+  --primary-foreground: #0b1620;
+  --ring: var(--accent);
+  --info: var(--accent);
+  --info-foreground: #0b1620;
+  --success: #4cc79a;
+  --destructive: #c9341c;
+  --warning: #b45309;
+  --warning-foreground: #ffffff;
+  --mustard-ink: #f5b36a;
+  --sidebar: #0e1118;
+  --sidebar-primary: var(--accent);
+  --sidebar-primary-foreground: #0b1620;
+  --sidebar-ring: var(--accent);
+  --cinatra-shadow-soft: 0 1px 2px rgba(0,0,0,.4), 0 12px 28px -14px rgba(0,0,0,.6);
+  --radius: 8px;
+  --r-card: 18px;
+  --r-panel: 12px;
+  --r-control: 8px;
+  --r-chip: 0.5rem; /* 8px, written as the one --r-chip value the pill proof reads (cinatra#3062) */
+  --card: var(--surface);
+  --card-foreground: var(--foreground);
+  --popover: var(--surface-strong);
+  --popover-foreground: var(--foreground);
+  --secondary: var(--surface-muted);
+  --secondary-foreground: var(--foreground);
+  --muted-foreground: var(--muted);
+  --accent-foreground: var(--foreground);
+  --border: var(--line);
+  --input: var(--line-control);
+  --input-fill: var(--line);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-border: var(--line);
+  --sidebar-muted: var(--muted);
+  --sidebar-accent: rgba(255,255,255,.055);
+  --sidebar-accent-foreground: var(--foreground);
+  --toolbar: var(--surface-muted);
+  --toolbar-l2: rgba(255,255,255,.055);
+  --toolbar-l3: rgba(255,255,255,.03);
+  --stripe-light: var(--surface-muted);
+  --stripe-mid: #2f384b;
+  --success-foreground: var(--background);
+  --destructive-foreground: #ffffff;
+  --cinatra-shadow-strong: 0 1px 2px rgba(0,0,0,.4), 0 12px 28px -14px rgba(0,0,0,.6);
+  --chart-1: #8fb0cc;
+  --chart-2: #4cc79a;
+  --chart-3: #b45309;
+  --chart-4: #b6b0e0;
+  --chart-5: #ff7d63;
+  --logo-color: #eef1f7;
+  --cinatra-red: #a6384f;
+  --brand-mustard: #c79545;
 }

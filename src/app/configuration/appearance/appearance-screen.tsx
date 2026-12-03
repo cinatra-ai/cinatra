@@ -2,7 +2,9 @@
 
 // The appearance screen's client half (cinatra#4730, #4731). Five cards: mode
 // (the person's, applied at once through next-themes, the same road the command
-// menu takes), theme pack (one pack to choose today), the theme builder ("Build
+// menu takes), theme pack (the instance's pack, saved with the overrides, and
+// the person's own pack, applied at once without a reload, cinatra#4728), the
+// theme builder ("Build
 // from brand colours", #4731), the override diff on the pack as a table with its
 // measured readings and the refusals at their rows, and the branding slot.
 //
@@ -23,6 +25,7 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/lib/cinatra-toast";
+import { THEME_PACK_COOKIE, resolveThemePack, themePackCookie } from "@/lib/mode";
 import { appearanceRows, appearanceSummary, formatMeasured, type AppearanceRow } from "@/lib/theme/appearance-view-model";
 import { applyDerivedToDraft, type PreviewResponse } from "@/lib/theme/builder-view-model";
 import {
@@ -48,6 +51,25 @@ const MODE_CHOICES = [
   { value: "system", label: "System" },
 ] as const;
 
+const PACK_LABEL: Record<(typeof THEME_PACKS)[number], string> = {
+  neutral: "Neutral (the default)",
+  retro: "Retro (the earlier look)",
+};
+
+/** The person's stored pack choice, read from the cookie the layout reads. */
+function readPersonPack(): (typeof THEME_PACKS)[number] | null {
+  if (typeof document === "undefined") return null;
+  const match = document.cookie.split("; ").find((part) => part.startsWith(`${THEME_PACK_COOKIE}=`));
+  const value = match?.slice(THEME_PACK_COOKIE.length + 1) ?? null;
+  return (THEME_PACKS as readonly string[]).includes(value ?? "") ? (value as (typeof THEME_PACKS)[number]) : null;
+}
+
+/** Store the person's pack choice (null clears it) and paint the root with the pack that now applies. */
+function writePersonPack(pack: (typeof THEME_PACKS)[number] | null, instancePack: string | null): void {
+  document.cookie = themePackCookie(pack);
+  document.documentElement.setAttribute("data-theme", resolveThemePack(pack, instancePack));
+}
+
 const SCOPE_LABEL: Record<OverrideScope, string> = { shared: "both modes", light: "light", dark: "dark" };
 const LIVE_CHECK_DEBOUNCE_MS = 250;
 
@@ -68,6 +90,14 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
   const [measurements, setMeasurements] = useState(initialMeasurements);
   const [refusals, setRefusals] = useState<Refusal[]>([]);
   const [expert, setExpert] = useState(false);
+  const [personPack, setPersonPack] = useState<(typeof THEME_PACKS)[number] | null>(() => readPersonPack());
+
+  /** Store the person's pack and repaint the root at once: the token blocks
+   *  key on `data-theme`, so no code reloads. */
+  function choosePersonPack(pack: (typeof THEME_PACKS)[number] | null) {
+    writePersonPack(pack, stored.pack);
+    setPersonPack(pack);
+  }
   const [pending, start] = useTransition();
 
   const [newToken, setNewToken] = useState("");
@@ -239,14 +269,29 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
               aria-pressed={draft.pack === pack}
               onClick={() => setDraft((current) => ({ ...current, pack }))}
             >
-              {pack === "retro" ? "Retro (the current look)" : pack}
+              {PACK_LABEL[pack]}
             </Button>
           ))}
-          <span className="ml-2 text-sm text-muted-foreground">One pack today; the neutral pack arrives with #4728.</span>
+          <span className="ml-2 text-sm text-muted-foreground">Saved with the overrides.</span>
+        </CardContent>
+        <CardContent className="flex flex-wrap items-center gap-2" data-testid="person-pack">
+          <span className="text-sm">For you:</span>
+          {([null, ...THEME_PACKS] as const).map((pack) => (
+            <Button
+              key={pack ?? "instance"}
+              type="button"
+              variant={personPack === pack ? "default" : "outline"}
+              aria-pressed={personPack === pack}
+              onClick={() => choosePersonPack(pack)}
+            >
+              {pack ? PACK_LABEL[pack] : "The instance's pack"}
+            </Button>
+          ))}
+          <span className="ml-2 text-sm text-muted-foreground">Applies at once, in this browser.</span>
         </CardContent>
       </Card>
 
-      <BrandBuilder onApply={applyDerived} />
+      <BrandBuilder onApply={applyDerived} pack={draft.pack} />
 
       <Card>
         <CardHeader>

@@ -47,6 +47,9 @@ export const OWNER = Object.freeze({
   ":root": "packages/design/src/tokens.css",
   ".cinatra": "packages/design/src/tokens.css",
   ".dark": "packages/design/src/tokens.css",
+  // The neutral pack's blocks (cinatra#4728), keyed by their first selector.
+  ':root[data-theme="neutral"]:not([data-mode="dark"])': "packages/design/src/tokens.css",
+  ':root[data-theme="neutral"][data-mode="dark"]': "packages/design/src/tokens.css",
   "@theme inline": "packages/design/src/theme.css",
 });
 

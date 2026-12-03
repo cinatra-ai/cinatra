@@ -71,6 +71,10 @@ import { describe, it, expect } from "vitest";
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+// The canonical artifact type id grammar (letters, digits, `_` and `-`; no `.`), the one plain-script
+// mirror of packages/objects/src/claims.ts that the audit scripts use (cinatra#5399, cinatra#5455).
+// The gate is a plain `.mjs` module with no declarations.
+import { CLAIMED_OBJECT_TYPE_ID_RE } from "../../../../scripts/extensions/artifact-objecttypes-claims.mjs";
 
 const EXT = join(__dirname, "..", "..", "..", "..", "extensions", "cinatra-ai");
 
@@ -149,7 +153,7 @@ const BRAND_VOICE_READ = {
   },
 };
 
-const ARTIFACT_TYPE_ID = /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*$/;
+const ARTIFACT_TYPE_ID = CLAIMED_OBJECT_TYPE_ID_RE;
 
 /** A brand-voice read's body: the exact read, with any well-formed artifact type id. */
 function isBrandVoiceReadBody(data: unknown): boolean {
@@ -503,6 +507,17 @@ describe("blog-text parity (d): the brand-voice read is the only added call shap
 
   it("accepts exactly one brand-voice read beside the bridge", () => {
     expect(endpointProblems([bridgeNode, read()])).toEqual([]);
+  });
+
+  it("does not read a dot inside a type id as part of a type id (cinatra#5455)", () => {
+    for (const objectType of [
+      "@example-scope/voice-artifact:guide.draft",
+      "@example.scope/voice-artifact:guide",
+      "@example-scope/voice.artifact:guide",
+    ]) {
+      const dotted = read({}, { input: { ...BRAND_VOICE_READ.data.input, objectType } });
+      expect(isBrandVoiceRead(dotted)).toBe(false);
+    }
   });
 
   it("refuses a second brand-voice read", () => {

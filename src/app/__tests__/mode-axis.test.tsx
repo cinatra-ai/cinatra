@@ -5,29 +5,26 @@
 // The root carries `data-mode="light|dark"`, written by next-themes from the
 // stored preference, and `data-theme="<pack>"`, set by the layout. A stored
 // `cinatra` (the old name for light) reads as light; `light`, `dark` and
-// `system` stay, and `system` follows the OS. The legacy classes `.cinatra` /
-// `.dark` stay on the root in step with the mode until #4728.
+// `system` stay, and `system` follows the OS. Since cinatra#4728 no class on
+// the root follows the mode: the token blocks read the two attributes, and the
+// pack is the person's choice, else the instance's, else neutral.
 //
 // The provider under test is the real next-themes with the exact props the
 // application passes. jsdom does not run inline scripts, so the two inline
 // scripts the application ships are executed here by hand against the same
 // document, which is the road the browser takes before hydration.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { useEffect } from "react";
 import { ThemeProvider, useTheme } from "next-themes";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { LegacyModeClasses } from "../../components/legacy-mode-classes";
+import * as modeModule from "../../lib/mode";
 import {
-  CURRENT_THEME_PACK,
-  LEGACY_MODE_CLASS,
-  LEGACY_MODE_CLASS_SYNC_SCRIPT,
   MODE_STORAGE_KEY,
   MODE_THEME_PROVIDER_PROPS,
   STORED_MODE_MIGRATION_SCRIPT,
-  applyLegacyModeClasses,
   migrateStoredModePreference,
 } from "../../lib/mode";
 import { themePackOf } from "../../lib/theme/render-operator-theme";
@@ -102,12 +99,11 @@ async function boot(stored: string | null, { osDark = false } = {}) {
   runInlineScript(STORED_MODE_MIGRATION_SCRIPT);
   const view = render(
     <ThemeProvider {...MODE_THEME_PROVIDER_PROPS} disableTransitionOnChange>
-      <LegacyModeClasses />
       <Probe />
     </ThemeProvider>,
   );
-  // The provider writes the root in an effect; the class sync follows the
-  // root through a MutationObserver one microtask later.
+  // The provider writes the root in an effect; the hook follows the root
+  // through a MutationObserver one microtask later.
   await settle();
   return view;
 }
@@ -149,10 +145,11 @@ describe("the provider props", () => {
     expect(MODE_THEME_PROVIDER_PROPS.storageKey).toBe("theme");
   });
 
-  it("are the props the application passes, and the legacy sync sits inside the provider", () => {
+  it("are the props the application passes, and no legacy class sync is left (cinatra#4728)", () => {
     const src = readFileSync(path.join(ROOT, "src/app/providers.tsx"), "utf8");
     expect(src).toMatch(/<ThemeProvider \{\.\.\.MODE_THEME_PROVIDER_PROPS\}/);
-    expect(src).toContain("<LegacyModeClasses />");
+    expect(src).not.toContain("LegacyModeClasses");
+    expect(existsSync(path.join(ROOT, "src/components/legacy-mode-classes.tsx"))).toBe(false);
     expect(src).not.toMatch(/attribute="class"/);
     expect(src).not.toMatch(/"cinatra"/);
   });
@@ -210,57 +207,54 @@ describe("the stored preference, one test per value", () => {
 });
 
 describe("the root carries both attributes", () => {
-  it("`data-mode` from the provider and `data-theme` from the layout, the pack being `retro`", async () => {
-    expect(CURRENT_THEME_PACK).toBe("retro");
+  it("`data-mode` from the provider and `data-theme` from the layout, the default pack being `neutral`", async () => {
+    expect(modeModule.DEFAULT_THEME_PACK).toBe("neutral");
     const layout = readFileSync(path.join(ROOT, "src/app/layout.tsx"), "utf8");
-    // Since #4730 the layout reads the pack from the instance's stored set and
-    // falls back to the constant: `themePackOf(null)` is `CURRENT_THEME_PACK`.
-    expect(layout).toMatch(/<html[\s\S]*?data-theme=\{themePackOf\(operatorTheme\)\}[\s\S]*?>/);
-    expect(themePackOf(null)).toBe(CURRENT_THEME_PACK);
+    // The layout reads the person's pack cookie and the instance's stored set;
+    // with neither the root carries the default pack (cinatra#4728).
+    expect(layout).toMatch(/<html[\s\S]*?data-theme=\{themePackOf\(operatorTheme, personThemePack\)\}[\s\S]*?>/);
+    expect(layout).toContain("THEME_PACK_COOKIE");
+    expect(themePackOf(null)).toBe("neutral");
+    expect(themePackOf(null, "retro")).toBe("retro");
     expect(layout).toContain("STORED_MODE_MIGRATION_SCRIPT");
     await boot("dark");
     expect(root().getAttribute("data-mode")).toBe("dark");
     // The provider never touches the pack attribute.
-    root().setAttribute("data-theme", CURRENT_THEME_PACK);
+    root().setAttribute("data-theme", "neutral");
     await settle();
-    expect(root().getAttribute("data-theme")).toBe("retro");
+    expect(root().getAttribute("data-theme")).toBe("neutral");
     expect(root().getAttribute("data-mode")).toBe("dark");
   });
 });
 
-describe("the legacy classes stay in step with the mode (until #4728)", () => {
-  it("the inline script paints the class from the root's data-mode before hydration", () => {
-    root().setAttribute("data-mode", "dark");
-    runInlineScript(LEGACY_MODE_CLASS_SYNC_SCRIPT);
-    expect(root().classList.contains("dark")).toBe(true);
-    expect(root().classList.contains("cinatra")).toBe(false);
-    root().setAttribute("data-mode", "light");
-    runInlineScript(LEGACY_MODE_CLASS_SYNC_SCRIPT);
-    expect(root().classList.contains("cinatra")).toBe(true);
-    expect(root().classList.contains("dark")).toBe(false);
+describe("no class on the root follows the mode (cinatra#4728)", () => {
+  it("the legacy class sync is gone from the mode module", () => {
+    const exported = modeModule as Record<string, unknown>;
+    expect(exported.LEGACY_MODE_CLASS).toBeUndefined();
+    expect(exported.LEGACY_MODE_CLASS_SYNC_SCRIPT).toBeUndefined();
+    expect(exported.applyLegacyModeClasses).toBeUndefined();
   });
 
-  it("the script and the effect apply the same rule", () => {
-    const probe = document.createElement("div");
-    applyLegacyModeClasses(probe, "dark");
-    expect([...probe.classList]).toEqual([LEGACY_MODE_CLASS.dark]);
-    applyLegacyModeClasses(probe, "light");
-    expect([...probe.classList]).toEqual([LEGACY_MODE_CLASS.light]);
-    expect(LEGACY_MODE_CLASS).toEqual({ light: "cinatra", dark: "dark" });
+  it("the layout's head ships the mode migration script only, no class script", () => {
+    const layout = readFileSync(path.join(ROOT, "src/app/layout.tsx"), "utf8");
+    expect(layout).toContain("STORED_MODE_MIGRATION_SCRIPT");
+    expect(layout).not.toContain("LEGACY_MODE_CLASS_SYNC_SCRIPT");
+    expect(layout).not.toMatch(/classList\.(add|toggle)/);
   });
 
-  it("after hydration the effect follows the provider: light opens as `.cinatra`, dark as `.dark`", async () => {
+  it("light opens without `.cinatra` and dark without `.dark`; the attribute alone carries the mode", async () => {
     await boot("cinatra");
-    expect(root().classList.contains("cinatra")).toBe(true);
+    expect(root().getAttribute("data-mode")).toBe("light");
+    expect(root().classList.contains("cinatra")).toBe(false);
     expect(root().classList.contains("dark")).toBe(false);
     cleanup();
     resetRoot();
     await boot("dark");
-    expect(root().classList.contains("dark")).toBe(true);
+    expect(root().getAttribute("data-mode")).toBe("dark");
+    expect(root().classList.contains("dark")).toBe(false);
     expect(root().classList.contains("cinatra")).toBe(false);
   });
-
-  it("a switch repaints the attribute, the class and the hook together", async () => {
+  it("a switch repaints the attribute and the hook together, and sets no class", async () => {
     const { getByTestId } = await boot("light");
     await act(async () => {
       setStoredTheme?.("dark");
@@ -268,22 +262,20 @@ describe("the legacy classes stay in step with the mode (until #4728)", () => {
     await settle();
     expect(storage.getItem(MODE_STORAGE_KEY)).toBe("dark");
     expect(root().getAttribute("data-mode")).toBe("dark");
-    expect(root().classList.contains("dark")).toBe(true);
-    expect(root().classList.contains("cinatra")).toBe(false);
+    expect(root().classList.contains("dark")).toBe(false);
     expect(getByTestId("mode").textContent).toBe("dark");
     await act(async () => {
       setStoredTheme?.("light");
     });
     await settle();
     expect(root().getAttribute("data-mode")).toBe("light");
-    expect(root().classList.contains("cinatra")).toBe(true);
-    expect(root().classList.contains("dark")).toBe(false);
+    expect(root().classList.contains("cinatra")).toBe(false);
     expect(getByTestId("mode").textContent).toBe("light");
   });
 });
 
 describe("the dark variant reads the mode", () => {
-  it("`@custom-variant dark` matches `[data-mode=\"dark\"]` and, during the transition, `.dark`", () => {
+  it("`@custom-variant dark` matches `[data-mode=\"dark\"]`, and `.dark` for the review island's frame", () => {
     const css = readFileSync(path.join(ROOT, "src/app/globals.css"), "utf8");
     const m = /@custom-variant\s+dark\s+\(([^;]*)\)\s*;/.exec(css);
     expect(m, "no `@custom-variant dark` in globals.css").not.toBeNull();

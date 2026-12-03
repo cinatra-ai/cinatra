@@ -37,7 +37,48 @@ export type ConformanceManifest = {
   spec: string;
   contentHash: string;
   surfaces: ManifestSurface[];
+  /** The theme pack the drawing is graded in (cinatra#4728). Absent on a 1.0.x manifest, which is retro. */
+  pack?: string;
 };
+
+/** The theme packs a manifest can name (cinatra#4728): the ids the application ships. */
+export const MANIFEST_PACKS = ["neutral", "retro"] as const;
+export type ManifestPack = (typeof MANIFEST_PACKS)[number];
+
+/**
+ * The pack a manifest is graded in. A 1.0.x manifest predates packs and carries
+ * no `pack`: it was drawn against the look that is now the retro pack, so it
+ * reads as retro. A later schema must name its pack; an unknown pack is refused.
+ */
+export function manifestPack(manifest: Pick<ConformanceManifest, "schemaVersion" | "spec" | "pack">): ManifestPack {
+  if (manifest.pack === undefined) {
+    if (/^1\.0\./.test(manifest.schemaVersion)) return "retro";
+    throw new Error(`${manifest.spec}: a ${manifest.schemaVersion} manifest names no pack; it must name one of ${MANIFEST_PACKS.join(", ")}`);
+  }
+  if (!(MANIFEST_PACKS as readonly string[]).includes(manifest.pack)) {
+    throw new Error(`${manifest.spec}: unknown pack "${manifest.pack}"; it must be one of ${MANIFEST_PACKS.join(", ")}`);
+  }
+  return manifest.pack as ManifestPack;
+}
+
+/**
+ * A surface id is unique within one pack: the same surface may be graded once
+ * per pack, never twice in one. Throws on the first (pack, id) seen twice.
+ */
+export function refuseDuplicatePackSurfaces(manifests: Pick<ConformanceManifest, "schemaVersion" | "spec" | "pack" | "surfaces">[]): void {
+  const seen = new Map<string, string>();
+  for (const manifest of manifests) {
+    const pack = manifestPack(manifest);
+    for (const surface of manifest.surfaces) {
+      const key = `${pack}:${surface.id}`;
+      const first = seen.get(key);
+      if (first !== undefined) {
+        throw new Error(`surface "${surface.id}" is graded twice in the ${pack} pack: ${first} and ${manifest.spec}`);
+      }
+      seen.set(key, manifest.spec);
+    }
+  }
+}
 
 export type SpecPin = {
   id: string;

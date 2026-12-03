@@ -23,6 +23,7 @@ import { designPartition } from "../../../src/lib/test-support/design-partition"
 import { defineConfig } from "@playwright/test";
 import { baseUse, desktopChrome, suitePath, REPO_ROOT, repoPath } from "./base";
 import { FUNCTIONAL_ACCEPTANCE_FAMILY, designWorkers } from "./design-workers.mjs";
+import { THEME_PACK_COOKIE } from "../../../src/lib/mode";
 
 const partition = designPartition();
 const workers = designWorkers({ partitioned: partition !== undefined });
@@ -39,6 +40,29 @@ const artifacts = (name: string) => partition ? resolve(artifactRoot!, partition
 
 const PORT = Number(process.env.E2E_DESIGN_PORT ?? 3101);
 const BASE_URL = process.env.E2E_DESIGN_BASE_URL ?? `http://localhost:${PORT}`;
+
+/**
+ * The pack every page of this suite opens in (cinatra#4728). The neutral pack
+ * is the product's default; the suite's drawings, computed-style readings and
+ * the two committed PNG baselines are the retro pack's, so every project starts
+ * with the person's pack cookie set to `retro`. A test that reads the neutral
+ * pack sets the cookie to `neutral` itself (design-fixtures.spec.ts).
+ */
+export const DESIGN_SUITE_PACK_STATE = {
+  cookies: [
+    {
+      name: THEME_PACK_COOKIE,
+      value: "retro",
+      domain: new URL(BASE_URL).hostname,
+      path: "/",
+      expires: -1,
+      httpOnly: false,
+      secure: false,
+      sameSite: "Lax" as const,
+    },
+  ],
+  origins: [],
+};
 
 export default defineConfig({
   testDir: suitePath("design"),
@@ -112,6 +136,8 @@ export default defineConfig({
     video: "off",
     // Deterministic viewport so baselines are stable.
     viewport: { width: 1280, height: 900 },
+    // The retro pack, so the committed readings and baselines hold (cinatra#4728).
+    storageState: DESIGN_SUITE_PACK_STATE,
   },
 
   // In CI the workflow prebuilds + serves the standalone PRODUCTION server
