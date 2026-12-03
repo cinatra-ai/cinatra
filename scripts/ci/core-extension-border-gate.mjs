@@ -122,6 +122,12 @@
 // never listed in core; what is read, the stated limits and the next stage are in the contract
 // doc's section of the same name.
 //
+// TOOL TABLES AND TOOL-NAME SETS (cinatra#5364, rules `pack-named-core-tool-table` and
+// `pack-named-tool-name-set`): a core `mcp` inventory row whose file holds no `registerTool` call
+// is read once more as a top-level key of the file's `*TOOL_META*` table, and a set named
+// `*TOOL_NAMES`/`*ToolNames` is read as the passthrough sets are. The same word rules decide; the
+// contract doc's sections of `pack-named-core-tool` and `pack-named-passthrough` state the limits.
+//
 // RETIRED WORD RULES (cinatra#5060): the five `registry-word-in-core*` rules matched host job
 // names, capability ids, capability id arguments and capability constants against a list of border
 // words. An extension may have any name, so a list of words cannot be the border; the rules and their
@@ -519,14 +525,23 @@ export function admissionCrossesBorder(tool, tokens) {
 
 /** A tool-admission set: `const <NAME>TOOLS = new Set([...])`. The passthrough
  *  route's ALLOWED_TOOLS and the W7 EXTENSION_SCOPED_TOOLS both take this
- *  shape, so the rule follows the shape rather than one module's name. */
+ *  shape, so the rule follows the shape rather than one module's name.
+ *  A tool-name set (cinatra#5364): the same shape under a name that ends in
+ *  `TOOL_NAMES` or `ToolNames` (core's OUTWARD_EFFECT_TOOL_NAMES and
+ *  HIDDEN_TOOL_NAMES). Its findings take their own rule id,
+ *  `pack-named-tool-name-set`, because the base guard never lets a rule it
+ *  already ratchets gain an entry. */
 const TOOL_SET_RE =
-  /(?:const|let|var)\s+([A-Za-z0-9_]*(?:TOOLS|Tools))\s*(?::[^=]*?)?=\s*new Set\s*(?:<[^>]*>)?\s*\(\s*\[([\s\S]*?)\]\s*\)/g;
+  /(?:const|let|var)\s+([A-Za-z0-9_]*(?:TOOLS|Tools|TOOL_NAMES|ToolNames))\s*(?::[^=]*?)?=\s*new Set\s*(?:<[^>]*>)?\s*\(\s*\[([\s\S]*?)\]\s*\)/g;
+
+/** `pack-named-tool-name-set` (cinatra#5364): the rule id of a tool-name set's findings. */
+export const PACK_NAMED_TOOL_NAME_SET_RULE = "pack-named-tool-name-set";
 
 /** A passthrough admission named after one pack. Every admission is by name and
- *  by scope; the name may not be a pack's. */
+ *  by scope; the name may not be a pack's. A member of a tool-name set is read
+ *  by the same rule and reported under PACK_NAMED_TOOL_NAME_SET_RULE. */
 export function scanScopedToolAdmissions({ file, text, packs }) {
-  if (!/(?:TOOLS|Tools)\s*(?::[^=]*?)?=\s*new Set/.test(text)) return [];
+  if (!/(?:TOOLS|Tools|TOOL_NAMES|ToolNames)\s*(?::[^=]*?)?=\s*new Set/.test(text)) return [];
   const masked = maskComments(text);
   const tokens = packNameTokens(packs);
   const out = [];
@@ -550,16 +565,20 @@ export function scanScopedToolAdmissions({ file, text, packs }) {
       if (known) admissions.push({ tool: known.value, index: known.index });
     }
     admissions.sort((a, b) => a.index - b.index);
+    const nameSet = /(?:TOOL_NAMES|ToolNames)$/.test(block[1]);
+    const rule = nameSet ? PACK_NAMED_TOOL_NAME_SET_RULE : "pack-named-passthrough";
     for (const { tool, index } of admissions) {
       const token = admissionCrossesBorder(tool, tokens);
       if (!token) continue;
       out.push(
         finding(
-          "pack-named-passthrough",
+          rule,
           file,
           lineOf(masked, index),
-          occurrenceDetail(counts, "pack-named-passthrough", tool),
-          `passthrough tool admitted under one pack's name (${token}); admissions are by name and by scope, and the scope is the caller's own declaration`,
+          occurrenceDetail(counts, rule, tool),
+          nameSet
+            ? `core holds a tool name of one pack's domain in a tool-name set (${token}); a family's tool names are that family's, declared by it and reached through the generic roads`
+            : `passthrough tool admitted under one pack's name (${token}); admissions are by name and by scope, and the scope is the caller's own declaration`,
         ),
       );
     }
@@ -655,8 +674,46 @@ export function serverRegisterToolCalls({ file, text }) {
   return out;
 }
 
+/** `pack-named-core-tool-table` (cinatra#5364): the rule id of a registration read from a tool
+ *  table key (toolMetaTableKeys) rather than from a call. */
+export const PACK_NAMED_CORE_TOOL_TABLE_RULE = "pack-named-core-tool-table";
+
+/** The top-level keys of a file's tool tables (cinatra#5364), as Map<name, line>, read from the
+ *  syntax tree of the TypeScript parser. A tool table is a variable declaration whose name holds
+ *  `TOOL_META` (the `*TOOL_META*` tables the inventory builder reads, `TOOL_META`,
+ *  `AGENTS_TOOL_META`, `SCHEDULE_PROPOSAL_TOOL_META`) and whose initializer is an object literal.
+ *  A key counts when it is a property assignment named by an identifier, a string literal or a
+ *  template without a substitution; nested keys, computed keys, spreads and methods are not read.
+ *  The line is the line of the key; the first one counts. */
+export function toolMetaTableKeys({ file, text }) {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindOf(file));
+  const out = new Map();
+  const visit = (node) => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.name.text.includes("TOOL_META") &&
+      node.initializer &&
+      ts.isObjectLiteralExpression(node.initializer)
+    ) {
+      for (const p of node.initializer.properties) {
+        if (!ts.isPropertyAssignment(p)) continue;
+        const n = p.name;
+        if (!(ts.isIdentifier(n) || ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n))) continue;
+        if (!out.has(n.text)) out.set(n.text, sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
+
 /** A tool that core registers itself under a name that starts with one pinned pack's name
- *  (cinatra#5354, stage 1). The candidates are the `mcp` rows of `rows` (readCoreToolRegistrations).
+ *  (cinatra#5354, stage 1). A row whose file holds no such call is read once more (cinatra#5364):
+ *  when the name is a top-level key of one of the file's tool tables (toolMetaTableKeys), the
+ *  same word rule decides, and the finding takes the rule id PACK_NAMED_CORE_TOOL_TABLE_RULE. A
+ *  name the file both calls and keys is reported once, by the call. The candidates are the `mcp` rows of `rows` (readCoreToolRegistrations).
  *  The inventory builder finds them by matching text, comments and strings included, so a row is
  *  only a candidate: it counts only when serverRegisterToolCalls finds a call with that name in the
  *  row's file. Every row's file is checked first, before any name is matched: a row on a file that
@@ -682,6 +739,11 @@ export function scanCoreToolRegistrations({ rows, packs, readText }) {
     if (!calls.has(file)) calls.set(file, serverRegisterToolCalls({ file, text: texts.get(file) }));
     return calls.get(file);
   };
+  const tables = new Map();
+  const tableKeysIn = (file) => {
+    if (!tables.has(file)) tables.set(file, toolMetaTableKeys({ file, text: texts.get(file) }));
+    return tables.get(file);
+  };
   const out = [];
   const seen = new Set();
   for (const r of rows) {
@@ -690,17 +752,26 @@ export function scanCoreToolRegistrations({ rows, packs, readText }) {
     const file = String(r?.file ?? "");
     const token = packTokenStartingName(name, tokens);
     if (!token || seen.has(`${file}::${name}`)) continue;
-    const line = callsIn(file).get(name);
-    if (line === undefined) continue;
+    const callLine = callsIn(file).get(name);
+    const tableLine = callLine === undefined ? tableKeysIn(file).get(name) : undefined;
+    if (callLine === undefined && tableLine === undefined) continue;
     seen.add(`${file}::${name}`);
     out.push(
-      finding(
-        PACK_NAMED_CORE_TOOL_RULE,
-        file,
-        line,
-        name,
-        `core registers a tool under one pack's name (${token}); the tools of one extension family are that family's, declared by it and reached through the generic roads`,
-      ),
+      callLine !== undefined
+        ? finding(
+            PACK_NAMED_CORE_TOOL_RULE,
+            file,
+            callLine,
+            name,
+            `core registers a tool under one pack's name (${token}); the tools of one extension family are that family's, declared by it and reached through the generic roads`,
+          )
+        : finding(
+            PACK_NAMED_CORE_TOOL_TABLE_RULE,
+            file,
+            tableLine,
+            name,
+            `core's tool table holds a tool under one pack's name (${token}); the tools of one extension family are that family's, declared by it and reached through the generic roads`,
+          ),
     );
   }
   return out;
@@ -2635,6 +2706,9 @@ export const KNOWN_RULES = new Set([
   "pack-named-core-tool",
   // cinatra#5357, stage 1.
   "vendor-short-name-in-core-name",
+  // cinatra#5364: tool table keys and tool-name sets of one pack's domain.
+  "pack-named-core-tool-table",
+  "pack-named-tool-name-set",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that

@@ -3557,6 +3557,7 @@ describe("core/extension border — pack-short-name-set-in-core", () => {
 // without the rule a case fails by assertion.
 describe("core/extension border — pack-named-core-tool", () => {
   const RULE = "pack-named-core-tool";
+  const TABLE_RULE = "pack-named-core-tool-table";
   type Row = { primitiveName: string; file: string; road: string; line: number };
   type Tools = {
     scanCoreToolRegistrations?: (input: { rows: Row[]; packs: Set<string>; readText: (file: string) => string | null }) => Finding[];
@@ -3633,16 +3634,17 @@ describe("core/extension border — pack-named-core-tool", () => {
     ]);
   });
 
-  it("an optional link anywhere in the call gives no finding, also with a row from a same-name table key; the plain call gives one", () => {
+  it("an optional link anywhere in the call is no call, so a same-name table key gives the table's finding; the plain call gives only the call's", () => {
     const table = 'export const TOOL_META: Record<string, object> = {\n  "quill_ledger_send": {},\n};';
     const withCall = (call: string) => scan([row("quill_ledger_send")], { [FILE]: `${table}\n${call}\n` });
+    const fromTable = [`${TABLE_RULE} ${FILE}:2 quill_ledger_send`];
     expect([
       withCall('server?.registerTool("quill_ledger_send", {});'),
       withCall('server.registerTool?.("quill_ledger_send", {});'),
       withCall('this?.server.registerTool("quill_ledger_send", {});'),
       withCall('this.server?.registerTool("quill_ledger_send", {});'),
       withCall('server.registerTool("quill_ledger_send", {});'),
-    ]).toEqual([[], [], [], [], [`${RULE} ${FILE}:4 quill_ledger_send`]]);
+    ]).toEqual([fromTable, fromTable, fromTable, fromTable, [`${RULE} ${FILE}:4 quill_ledger_send`]]);
   });
 
   it("reads only the closed callee shape: any other node kind in the object, type arguments or an asserted name are not read", () => {
@@ -3685,9 +3687,37 @@ describe("core/extension border — pack-named-core-tool", () => {
     }
   });
 
-  it("does not read a table key, a passthrough row or a register_ctx row", () => {
+  it("does not read a passthrough row or a register_ctx row; an mcp row's table key is read under its own rule", () => {
     const text = ['export const TOOL_META: Record<string, object> = {\n  "quill_ledger_key": {},\n};', reg("quill_ledger_road")].join("\n");
-    expect(scan([row("quill_ledger_key"), row("quill_ledger_road", FILE, "passthrough"), row("quill_ledger_road", FILE, "register_ctx")], { [FILE]: text })).toEqual([]);
+    expect(scan([row("quill_ledger_key"), row("quill_ledger_road", FILE, "passthrough"), row("quill_ledger_road", FILE, "register_ctx")], { [FILE]: text })).toEqual([
+      `${TABLE_RULE} ${FILE}:2 quill_ledger_key`,
+    ]);
+  });
+
+  // cinatra#5364: a core mcp row whose file holds no registerTool call is read as a top-level key of
+  // the file's `*TOOL_META*` table (an object literal); the same word rule decides.
+  it("reads a top-level key of a `*TOOL_META*` object literal, named or quoted; not a nested, computed or spread key, another table, or a comment", () => {
+    const text = [
+      "export const AGENTS_TOOL_META: Record<string, object> = {",
+      '  quill_ledger_bare: { description: "x" },',
+      '  "quill_ledger_quoted": {},',
+      "  nested: { quill_ledger_nested: {} },",
+      '  ["quill_ledger_computed"]: {},',
+      "  ...OTHER_TABLE,",
+      '  "objects_get": {},',
+      '  "quill_invoice": {},',
+      "};",
+      "const OTHER_TABLE = { quill_ledger_other: {} };",
+      "const LATER_TOOL_META = makeTable({ quill_ledger_call_arg: {} });",
+      "// const TOOL_META = { quill_ledger_comment: {} };",
+    ].join("\n");
+    const names = ["quill_ledger_bare", "quill_ledger_quoted", "quill_ledger_nested", "quill_ledger_computed", "quill_ledger_other", "quill_ledger_call_arg", "quill_ledger_comment", "objects_get", "quill_invoice"];
+    expect(scan(names.map((n) => row(n)), { [FILE]: text })).toEqual([`${TABLE_RULE} ${FILE}:2 quill_ledger_bare`, `${TABLE_RULE} ${FILE}:3 quill_ledger_quoted`]);
+  });
+
+  it("a table key without an inventory row is not read: the inventory decides the registration sites", () => {
+    const text = 'export const TOOL_META: Record<string, object> = {\n  "quill_ledger_unlisted": {},\n};\n';
+    expect(scan([row("objects_get")], { [FILE]: text })).toEqual([]);
   });
 
   it("fails closed on any row whose file is not in the tree (a stale inventory), a generic name included", () => {
@@ -3753,7 +3783,7 @@ describe("core/extension border — pack-named-core-tool", () => {
     }
   });
 
-  it("the real inventory builder on a made-up tree: a call is found; a comment, a constant and a table key are not", () => {
+  it("the real inventory builder on a made-up tree: a call is found; a comment and a constant are not; a table key is, under its own rule", () => {
     const root = makeTree({
       "tsconfig.json": JSON.stringify({ compilerOptions: { module: "esnext", moduleResolution: "bundler" } }),
       "src/app/api/agents/passthrough/route.ts": 'const ALLOWED_TOOLS = new Set(["objects_get"]);\n',
@@ -3777,10 +3807,10 @@ describe("core/extension border — pack-named-core-tool", () => {
       for (const n of ["quill_ledger_comment_only", "quill_ledger_old", "quill_ledger_key", "quill_ledger_invoice_send"]) expect(inventory).toContain(n);
       const baselinePath = path.join(root, "ledger.json");
       writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
-      const found = run({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map() })
-        .findings.filter((f) => f.rule === RULE)
-        .map((f) => `${f.file}:${f.line} ${f.detail}`);
+      const all = run({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map() }).findings;
+      const found = all.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`);
       expect(found).toEqual([`${FILE}:3 quill_ledger_invoice_send`]);
+      expect(all.filter((f) => f.rule === TABLE_RULE).map((f) => `${f.file}:${f.line} ${f.detail}`)).toEqual([`${FILE}:8 quill_ledger_key`]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -3803,6 +3833,57 @@ describe("core/extension border — pack-named-core-tool", () => {
     expect(entries.map((x) => x.key).sort()).toEqual(found);
     expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5354")).map((x) => x.key)).toEqual([]);
   }, 60_000);
+
+  it("the real tree: every finding of the table rule and of the tool-name set rule is recorded with the issue that removes it, and nothing else is", () => {
+    const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+    const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    for (const rule of [TABLE_RULE, "pack-named-tool-name-set"]) {
+      const found = r.findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
+      const entries = doc.entries.filter((x: { rule: string }) => x.rule === rule) as { key: string; reason: string }[];
+      expect(doc.rules).toContain(rule);
+      expect(found.length).toBeGreaterThan(0);
+      expect(entries.map((x) => x.key).sort()).toEqual(found);
+      expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5364")).map((x) => x.key)).toEqual([]);
+    }
+  }, 60_000);
+});
+
+// cinatra#5364: a set named `*TOOL_NAMES` or `*ToolNames` is read as the passthrough sets are, by the
+// same word rule, under its own rule id. Other `*NAMES` sets (host names, header names, folder names)
+// are not tool-name sets and are not read.
+describe("core/extension border — pack-named-tool-name-set", () => {
+  const PACKS_HERE = new Set(["@example-org/quill-ledger-agent", "@example-org/quill-notes-connector"]);
+  const FILE = "src/lib/acme/boundary.ts";
+  const read = (text: string) =>
+    gate.scanScopedToolAdmissions({ file: FILE, text, packs: PACKS_HERE }).map((f) => `${f.rule} ${f.line} ${f.detail}`);
+
+  it("reads a `*TOOL_NAMES` or `*ToolNames` set by the passthrough word rule, under its own rule id", () => {
+    const text = [
+      'const HIDDEN_TOOL_NAMES = new Set(["quill_ledger_send", "objects_get"]);',
+      "export const OUTWARD_EFFECT_TOOL_NAMES: ReadonlySet<string> = new Set([",
+      '  "quill_notes_publish",',
+      "]);",
+      'const extraToolNames = new Set<string>(["quill_ledger_x", "quill_ledger_send"]);',
+      'const ALLOWED_TOOLS = new Set(["quill_ledger_send"]);',
+    ].join("\n");
+    expect(read(text)).toEqual([
+      "pack-named-tool-name-set 1 quill_ledger_send",
+      "pack-named-tool-name-set 3 quill_notes_publish",
+      "pack-named-tool-name-set 5 quill_ledger_x",
+      "pack-named-tool-name-set 5 quill_ledger_send (occurrence 2)",
+      "pack-named-passthrough 6 quill_ledger_send",
+    ]);
+  });
+
+  it("does not read a set whose name does not end in TOOL_NAMES or ToolNames", () => {
+    const text = [
+      'const BLOCKED_HOSTNAMES = new Set(["quill_ledger_host"]);',
+      'const SKIP_DIR_NAMES = new Set(["quill_ledger_dir"]);',
+      'const TOOL_NAMES_SEEN = new Set(["quill_ledger_prefix"]);',
+      'const registeredNames = new Set(["quill_ledger_registered"]);',
+    ].join("\n");
+    expect(read(text)).toEqual([]);
+  });
 });
 
 // cinatra#5357, stage 1: core file, folder and route names that carry a vendor extension's short name.

@@ -436,6 +436,22 @@ A finding of this rule is reported even when `pack-named-passthrough` reports an
 same name in the same file: the two rules read different places (a registration call here, an
 admission set there), and each records its own.
 
+Tool tables (cinatra#5364, rule `pack-named-core-tool-table`). A core `mcp` row whose file holds no
+such call is read once more: when its name is a top-level key of a `*TOOL_META*` table of that file
+(a variable whose name holds `TOOL_META` and whose value is an object literal; the key named by an
+identifier, a string literal or a template without a substitution), the same word rule decides, with
+the same detail. A name the file both calls and keys is reported once, by the call. The six tools
+above are its findings, recorded under its own rule id because the base guard never lets a rule it
+already ratchets gain an entry.
+
+Tool-name sets (cinatra#5364, rule `pack-named-tool-name-set`). `pack-named-passthrough` reads the
+sets `const <NAME>TOOLS = new Set([...])` (also `...Tools`). The same reading, with the same word
+rule (a run of two or more leading words of a package's name, anywhere at `_` borders), now also
+reads a set whose name ends in `TOOL_NAMES` or `ToolNames` (core's `OUTWARD_EFFECT_TOOL_NAMES` and
+`HIDDEN_TOOL_NAMES`), and records its findings under its own rule id. Other `*NAMES` sets (host
+names, header names, folder names) are not tool-name sets and are not read. A name in such a set is
+a finding also when nobody registers it; its entry says so.
+
 Stated limits.
 
 - The builder's `mcp` road reads only `.ts` and `.tsx` files and skips test files and test folders,
@@ -458,13 +474,20 @@ Stated limits.
   package.
 - Shape values (one of the two that core accepts today has no package run) and the three
   `@cinatra-ai/campaigns:*` type ids are not read.
+- A handler-map key is not read as a separate place: the registry joins the handler map with the
+  tool tables by name and registers each name once, so the table key stands for the registration.
+  A handler object that no registry serves is not read either, for example the file-local factory
+  of `packages/agents/src/email-outreach-stage-actions.ts` that only an in-process transport calls
+  (`email_outreach_campaign_async_operation_status` has no inventory row).
+- A tool table whose value is not a plain object literal (built by a call, behind `as` or
+  `satisfies`) is not read; nested, computed and spread keys are not read.
+- A set of tool names under another name, or in another form than `new Set([...])` (an array, a
+  record, a `switch`), is not read.
 
 Next stage.
 
-- The keys of `*TOOL_META*` tables. The builder matches every indented key of such a block as text,
-  nested keys included, so this needs its own reading of a table's top-level keys. The six tools
-  above stand there.
 - The `register_ctx` road.
+- Handler objects that no registry serves, when a recognizable form is known.
 - Type ids in a namespace that no extension declares, and shape values. They need a property that
   does not fail when a generic name gets its first user. None is known yet.
 

@@ -22,9 +22,41 @@
     "single-package-declaration-reader",
     "skill-legacy-exception",
     "unbounded-port-member",
-    "vendor-short-name-in-core-name"
+    "vendor-short-name-in-core-name",
+    "pack-named-core-tool-table",
+    "pack-named-tool-name-set"
   ],
   "entries": [
+    {
+      "rule": "pack-named-core-tool-table",
+      "key": "packages/agents/src/mcp/schemas.ts::email_outreach_initial_drafts_update",
+      "reason": "The agents tool table holds this standing draft-edit primitive under a pack-shaped name, and the agents registry registers it by that key. cinatra#4513 removes it."
+    },
+    {
+      "rule": "pack-named-core-tool-table",
+      "key": "packages/agents/src/mcp/schemas.ts::email_outreach_recipients_update",
+      "reason": "The agents tool table holds this standing recipient-set primitive under a pack-shaped name, and the agents registry registers it by that key. cinatra#4513 removes it."
+    },
+    {
+      "rule": "pack-named-core-tool-table",
+      "key": "packages/agents/src/mcp/schemas.ts::email_test_delivery_parse_action",
+      "reason": "The agents tool table holds this standing test-delivery primitive under a pack-shaped name, and the agents registry registers it by that key. cinatra#4513 removes it."
+    },
+    {
+      "rule": "pack-named-core-tool-table",
+      "key": "packages/agents/src/mcp/schemas.ts::email_test_delivery_run_send",
+      "reason": "The agents tool table holds this standing test-delivery primitive under a pack-shaped name, and the agents registry registers it by that key. cinatra#4513 removes it."
+    },
+    {
+      "rule": "pack-named-core-tool-table",
+      "key": "src/lib/blog/mcp/registry.ts::blog_post_update",
+      "reason": "The host-side blog domain registers this post-edit tool from its tool table under a pack-shaped name. cinatra#4522 removes the host-side blog domain and it with it."
+    },
+    {
+      "rule": "pack-named-core-tool-table",
+      "key": "src/lib/blog/mcp/registry.ts::blog_wordpress_content_convert",
+      "reason": "The host-side blog domain registers this WordPress content tool from its tool table under a pack-shaped name. cinatra#4522 removes the host-side blog domain and it with it."
+    },
     {
       "rule": "pack-named-passthrough",
       "key": "src/app/api/agents/passthrough/answered-gate-provenance.ts::email_outreach_initial_drafts_update",
@@ -74,6 +106,56 @@
       "rule": "pack-named-passthrough",
       "key": "src/app/api/agents/passthrough/route.ts::email_test_delivery_run_send (occurrence 2)",
       "reason": "The same standing test-delivery primitive is listed a second time in the route's run-scoped frame set, which is what binds its scope to the verified run. Both listings are recorded so a third cannot ride either. cinatra#4513 removes it."
+    },
+    {
+      "rule": "pack-named-tool-name-set",
+      "key": "src/lib/assistant-runtime/runtime.ts::email_outreach_async_operation_status",
+      "reason": "The assistant hides this campaign tool name of the email outreach family from its tool list. Nobody registers this name. cinatra#5102 removes it."
+    },
+    {
+      "rule": "pack-named-tool-name-set",
+      "key": "src/lib/assistant-runtime/runtime.ts::email_outreach_campaign_async_operation_status",
+      "reason": "The assistant hides this campaign tool name of the email outreach family from its tool list. No road registers it; only an in-process transport of the stage actions answers it. cinatra#5102 removes it."
+    },
+    {
+      "rule": "pack-named-tool-name-set",
+      "key": "src/lib/assistant-runtime/runtime.ts::email_outreach_campaign_get_workflow_state",
+      "reason": "The assistant hides this campaign tool name of the email outreach family from its tool list. Nobody registers this name. cinatra#5102 removes it."
+    },
+    {
+      "rule": "pack-named-tool-name-set",
+      "key": "src/lib/authz/mcp-boundary.ts::email_outreach_send_initial_cancel",
+      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Nobody registers this name. cinatra#4515 removes it."
+    },
+    {
+      "rule": "pack-named-tool-name-set",
+      "key": "src/lib/authz/mcp-boundary.ts::email_outreach_send_initial_start",
+      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Nobody registers this name; the email delivery agent's manifest still names it as consumed. cinatra#4515 removes it."
+    },
+    {
+      "rule": "pack-named-tool-name-set",
+      "key": "src/lib/authz/mcp-boundary.ts::email_outreach_send_test_start",
+      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Nobody registers this name. cinatra#4515 removes it."
+    },
+    {
+      "rule": "pack-named-tool-name-set",
+      "key": "src/lib/authz/mcp-boundary.ts::email_outreach_system_jobs_initial_send_run",
+      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Nobody registers this name. cinatra#4515 removes it."
+    },
+    {
+      "rule": "pack-named-tool-name-set",
+      "key": "src/lib/authz/mcp-boundary.ts::email_outreach_system_process_due_follow_ups",
+      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Nobody registers this name. cinatra#4515 removes it."
+    },
+    {
+      "rule": "pack-named-tool-name-set",
+      "key": "src/lib/authz/mcp-boundary.ts::email_test_delivery_run_send",
+      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Core registers it in the agents tool table. cinatra#4515 removes it."
+    },
+    {
+      "rule": "pack-named-tool-name-set",
+      "key": "src/lib/authz/mcp-boundary.ts::social_media_publish",
+      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. The social media connector registers it. cinatra#4515 removes it."
     },
     {
       "rule": "pack-shaped-core-domain",
