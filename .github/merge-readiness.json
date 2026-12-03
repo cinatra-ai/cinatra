@@ -498,6 +498,16 @@
       "timeoutMinutes": 34
     },
     {
+      "context": "Presence-degraded root integration suites (required-only universe)",
+      "app": "github-actions",
+      "workflow": ".github/workflows/build-image.yml",
+      "paths": [
+        "**"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 45
+    },
+    {
       "context": "Presence-degraded root unit suite (required-only universe)",
       "app": "github-actions",
       "workflow": ".github/workflows/build-image.yml",
