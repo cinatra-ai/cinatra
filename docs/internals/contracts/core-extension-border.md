@@ -588,18 +588,29 @@ declaration of the same name in one file gets ` (occurrence 2)`.
 What the check reads: the code files under `src/` and `packages/<name>/src`, with the exclusions of
 every reading of this gate (tests, specs, fixtures, stories, type declarations, the `SKIP_DIRS`
 folders, the generated map folders and the design fixture folder). In each file it parses with
-TypeScript the imports from `drizzle-orm/pg-core` (an import by another name, `pgTable as t`, is
-followed), and reads the first argument, when it is a plain string, of:
+TypeScript, and resolves names lexically: the nearest declaration of a name is found by walking
+outward from its use through the enclosing blocks, functions and the module (a parameter, a
+`const`, `let` or `var`, a function, class or enum declaration, a catch or `for` variable, or an
+import). A table declaration is a call, at any depth, with a plain string first argument, whose
+callee is:
 
-- a call to the imported `pgTable` (`pgTable("user", {...})`);
-- a call `<s>.table("<name>", ...)` where `<s>` is a variable of the same file whose initializer is
-  a call to the imported `pgSchema` (`const cinatraSchema = pgSchema(...)`), or where `<s>` is that
-  call itself (`pgSchema("x").table(...)`).
+- a name whose nearest declaration is the import of the binding `pgTable` from
+  `drizzle-orm/pg-core` (the only module core imports `pgTable` and `pgSchema` from), under any
+  local name (`pgTable("user", {...})`, and `t("user", {...})` after `import { pgTable as t }`);
+- `<s>.table`, where the nearest declaration of `<s>` is a `const` whose initializer is a call of a
+  name that resolves, by the same walk, to the import of `pgSchema` (`const schema =
+  pgSchema(schemaName)` inside the table factory of `src/lib/drizzle-store.ts`, then
+  `schema.table("metadata", {...})`), or where `<s>` is such a call itself
+  (`pgSchema("x").table("name", {...})`).
 
-On main the reading reads 118 table declarations in 24 files; two carry a vendor short name.
+A name whose nearest declaration is a parameter or any other local (a function's parameter called
+`pgTable`, a local `const pgTable = ...`) is not drizzle's, and its calls are not read. On main the
+reading reads all 118 drizzle table declarations; two carry a vendor short name.
 
 Stated limits:
 
+- A schema object that reaches a call through a parameter, an import from another module or an
+  object property is not followed; on main every `.table` receiver is a `const` of the same file.
 - A table name built at run time or passed through a variable (`pgTable(NAME, ...)`) is not read.
 - A table declared in raw SQL is not read: the `CREATE TABLE` statements in template literals of
   core's schema modules (`src/lib/drizzle-store.ts`, `src/lib/*-schema.ts`) and of
@@ -607,8 +618,6 @@ Stated limits:
   by a platform parser here. On main two vendor-named tables exist only there: `nango_connection`
   (`src/lib/drizzle-store.ts`) and `anthropic_skill_reconcile_outbox`
   (`src/lib/skill-lifecycle-schema.ts`).
-- A schema value that reaches a file through a parameter, an import or an object property is not
-  followed; only a variable of the same file is (the variable is matched by name, not by scope).
 - A namespace import of drizzle (`import * as pg from "drizzle-orm/pg-core"`) is not read; main has
   none.
 
@@ -619,12 +628,19 @@ Next stage: the `CREATE TABLE` statements in core's raw SQL, once a parser for t
 What the check reads: the module `src/lib/background-jobs-names.ts`, where core declares its
 background job names: the map whose values type the name parameter of `enqueueBackgroundJob`
 (`BackgroundJobName`), so the type checker refuses a job name this map does not declare, and the loop
-job ids the boot seed uses. Parsed with TypeScript, it reads every exported `const` whose
-initializer is a plain string (kind `job id`, for example `ANTHROPIC_SKILL_UPLOAD_RECONCILE_SWEEP_LOOP_JOB_ID`),
-and every property of an exported `const` object literal whose value is a plain string (kind `job`,
-the values of `BACKGROUND_JOB_NAMES`). Wrappers such as `as const` are read through. A symlink at the
-module path fails the check. On main the reading reads 34 job names and 16 job ids; four carry a
-vendor short name.
+job ids the boot seed uses. Parsed with TypeScript, it reads exactly two things in that module and
+nothing else:
+
+- the plain string values of the properties of the object literal that initializes the module-level
+  `const` named `BACKGROUND_JOB_NAMES` (kind `job`);
+- the plain string initializer of every module-level `const` whose name ends in `_LOOP_JOB_ID` and
+  that the module exports, by an inline `export` or by an `export { ... }` list of the module itself;
+  in `export { X as Y }` the constant X counts, whatever name it is exported under (kind `job id`,
+  for example `ANTHROPIC_SKILL_UPLOAD_RECONCILE_SWEEP_LOOP_JOB_ID`).
+
+Wrappers such as `as const` are read through. A symlink at the module path, and a module without a
+module-level `const` named `BACKGROUND_JOB_NAMES`, fail the check. On main the reading reads 34 job
+names and 16 job ids; four carry a vendor short name.
 
 Stated limits:
 
@@ -635,7 +651,8 @@ Stated limits:
 - A tree without the module has no job names to read (a fixture tree of another rule). On main the
   module is also required by `scripts/audit/perpetual-system-loops-gate.mjs`, and this rule's
   real-tree test requires its findings, so a move of the module does not pass in silence.
-- A `const` that is not exported, a number and a key of the map are not read (the key is an export
+- Any other declaration of the module is not read: another exported string or object, a `let`, a
+  loop job id `const` that is not exported, a number, and a key of the map (the key is an export
   member name, the next stage).
 
 Next stage: the names core exports (exported functions, constants, classes, types, interfaces and

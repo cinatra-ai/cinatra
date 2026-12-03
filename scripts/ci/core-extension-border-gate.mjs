@@ -2631,44 +2631,141 @@ function plainStringValue(node) {
   return n && (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) ? n.text : null;
 }
 
-/** The tables one core file declares through drizzle, as { name, line }: the first argument, a
- *  plain string, of a call to the `pgTable` this file imports from `drizzle-orm/pg-core`, and of a
- *  call `<s>.table("<name>", ...)` where `<s>` is a variable of this file whose initializer is a
- *  call to the `pgSchema` it imports from there (or the `pgSchema(...)` call itself). Imports by
- *  another name (`import { pgTable as t }`) are followed. */
+/** The module-level `const` declarations of a source file with an identifier name (top-level
+ *  `const` and `export const` statements), as VariableDeclaration nodes. */
+function moduleLevelConsts(sf) {
+  const out = [];
+  for (const st of sf.statements) {
+    if (!ts.isVariableStatement(st) || !(st.declarationList.flags & ts.NodeFlags.Const)) continue;
+    for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name)) out.push(d);
+  }
+  return out;
+}
+
+/** The identifiers a binding name declares (an identifier, or every identifier of a destructuring
+ *  pattern), as [identifier, declaring node] pairs; the declaring node of a pattern member is its
+ *  BindingElement. */
+function boundIdentifiers(name, decl, out = []) {
+  if (ts.isIdentifier(name)) out.push([name, decl]);
+  else for (const el of name.elements) if (!ts.isOmittedExpression(el)) boundIdentifiers(el.name, el, out);
+  return out;
+}
+
+const isFunctionScope = (n) =>
+  ts.isFunctionDeclaration(n) ||
+  ts.isFunctionExpression(n) ||
+  ts.isArrowFunction(n) ||
+  ts.isMethodDeclaration(n) ||
+  ts.isConstructorDeclaration(n) ||
+  ts.isGetAccessorDeclaration(n) ||
+  ts.isSetAccessorDeclaration(n);
+
+/** The `var` declarations a function body or a source file hoists: every `var` below `root` that no
+ *  nested function encloses. */
+function hoistedVars(root, name) {
+  let found = null;
+  const visit = (n) => {
+    if (found || (n !== root && isFunctionScope(n))) return;
+    if (ts.isVariableDeclarationList(n) && !(n.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const))) {
+      for (const d of n.declarations) for (const [id, decl] of boundIdentifiers(d.name, d)) if (!found && id.text === name) found = decl;
+    }
+    ts.forEachChild(n, visit);
+  };
+  ts.forEachChild(root, visit);
+  return found;
+}
+
+/** The declarations of `name` that the statements of one block-like scope hold: `let`/`const`,
+ *  function, class and enum declarations, and at the top of a file its imports (value imports;
+ *  `import type` declares no value). */
+function blockDeclaration(statements, name) {
+  for (const st of statements) {
+    if (ts.isVariableStatement(st) && st.declarationList.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) {
+      for (const d of st.declarationList.declarations) for (const [id, decl] of boundIdentifiers(d.name, d)) if (id.text === name) return decl;
+    } else if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st) || ts.isEnumDeclaration(st)) && st.name?.text === name) {
+      return st;
+    } else if (ts.isImportDeclaration(st) && st.importClause && !st.importClause.isTypeOnly) {
+      const c = st.importClause;
+      if (c.name?.text === name) return c;
+      const nb = c.namedBindings;
+      if (nb && ts.isNamespaceImport(nb) && nb.name.text === name) return nb;
+      if (nb && ts.isNamedImports(nb)) for (const el of nb.elements) if (!el.isTypeOnly && el.name.text === name) return el;
+    }
+  }
+  return null;
+}
+
+/** The nearest declaration of the value name `id` (an Identifier node), found by walking outward
+ *  from it through the enclosing blocks, functions and the module: a parameter, a `const`, `let` or
+ *  `var` (hoisted to its function or file), a function, class or enum declaration, a catch variable,
+ *  a `for` variable, the own name of a function or class expression, or an import. Returns the
+ *  declaring node (an ImportSpecifier for a named import, a VariableDeclaration for a plain
+ *  `const x = ...`), or null when the file declares no such name. Types are not values and are not
+ *  read. */
+export function resolveDeclaration(id) {
+  const name = id.text;
+  for (let n = id.parent; n; n = n.parent) {
+    if (ts.isSourceFile(n) || ts.isBlock(n) || ts.isModuleBlock(n)) {
+      const d = blockDeclaration(n.statements, name);
+      if (d) return d;
+    } else if (ts.isCaseBlock(n)) {
+      for (const clause of n.clauses) {
+        const d = blockDeclaration(clause.statements, name);
+        if (d) return d;
+      }
+    } else if (ts.isCatchClause(n) && n.variableDeclaration) {
+      for (const [x, decl] of boundIdentifiers(n.variableDeclaration.name, n.variableDeclaration)) if (x.text === name) return decl;
+    } else if ((ts.isForStatement(n) || ts.isForInStatement(n) || ts.isForOfStatement(n)) && n.initializer && ts.isVariableDeclarationList(n.initializer)) {
+      for (const d of n.initializer.declarations) for (const [x, decl] of boundIdentifiers(d.name, d)) if (x.text === name) return decl;
+    } else if (ts.isClassExpression(n) && n.name?.text === name) {
+      return n;
+    }
+    if (isFunctionScope(n)) {
+      for (const p of n.parameters) for (const [x, decl] of boundIdentifiers(p.name, p)) if (x.text === name) return decl;
+      if (ts.isFunctionExpression(n) && n.name?.text === name) return n;
+    }
+    if (isFunctionScope(n) || ts.isSourceFile(n)) {
+      const v = hoistedVars(isFunctionScope(n) ? (n.body ?? n) : n, name);
+      if (v) return v;
+    }
+  }
+  return null;
+}
+
+/** The tables one core file declares through drizzle, as { name, line }: every call, at any depth,
+ *  with a plain string first argument, whose callee is (a) an identifier whose nearest declaration
+ *  (resolveDeclaration) is the import of the binding `pgTable` from `drizzle-orm/pg-core`, under any
+ *  local name, or (b) `<s>.table` where `<s>` is an identifier whose nearest declaration is a `const`
+ *  initialized by a call of a name that resolves to the import of `pgSchema` from there, or where
+ *  `<s>` is such a call itself (`pgSchema("x").table(...)`). A name whose nearest declaration is a
+ *  parameter or any other local is not drizzle's. */
 export function drizzleDeclaredTables({ file, text }) {
   if (!text.includes(DRIZZLE_PG_MODULE)) return [];
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindOf(file));
-  const tableFns = new Set();
-  const schemaFns = new Set();
-  for (const st of sf.statements) {
-    if (!ts.isImportDeclaration(st) || !ts.isStringLiteral(st.moduleSpecifier) || st.moduleSpecifier.text !== DRIZZLE_PG_MODULE) continue;
-    const named = st.importClause?.namedBindings;
-    if (!named || !ts.isNamedImports(named)) continue;
-    for (const el of named.elements) {
-      const imported = (el.propertyName ?? el.name).text;
-      if (imported === "pgTable") tableFns.add(el.name.text);
-      if (imported === "pgSchema") schemaFns.add(el.name.text);
-    }
-  }
-  if (!tableFns.size && !schemaFns.size) return [];
-  const isSchemaCall = (n) => {
-    const e = unwrap(n);
-    return Boolean(e && ts.isCallExpression(e) && ts.isIdentifier(e.expression) && schemaFns.has(e.expression.text));
+  const importOf = (node, binding) => {
+    const e = node ? unwrap(node) : null;
+    if (!e || !ts.isIdentifier(e)) return false;
+    const d = resolveDeclaration(e);
+    const decl = d && ts.isImportSpecifier(d) ? d.parent.parent.parent : null;
+    return Boolean(decl && ts.isStringLiteral(decl.moduleSpecifier) && decl.moduleSpecifier.text === DRIZZLE_PG_MODULE && (d.propertyName ?? d.name).text === binding);
   };
-  const schemaVars = new Set();
-  walk(sf, (n) => {
-    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && isSchemaCall(n.initializer)) schemaVars.add(n.name.text);
-  });
+  const isSchemaCall = (node) => {
+    const e = node ? unwrap(node) : null;
+    return Boolean(e && ts.isCallExpression(e) && importOf(e.expression, "pgSchema"));
+  };
+  const isSchemaConst = (node) => {
+    const e = node ? unwrap(node) : null;
+    if (!e || !ts.isIdentifier(e)) return false;
+    const d = resolveDeclaration(e);
+    return Boolean(d && ts.isVariableDeclaration(d) && d.parent.flags & ts.NodeFlags.Const && ts.isIdentifier(d.name) && isSchemaCall(d.initializer));
+  };
   const out = [];
   walk(sf, (n) => {
     if (!ts.isCallExpression(n) || !n.arguments.length) return;
     const callee = n.expression;
     const declares =
-      (ts.isIdentifier(callee) && tableFns.has(callee.text)) ||
-      (ts.isPropertyAccessExpression(callee) &&
-        callee.name.text === "table" &&
-        ((ts.isIdentifier(callee.expression) && schemaVars.has(callee.expression.text)) || isSchemaCall(callee.expression)));
+      importOf(callee, "pgTable") ||
+      (ts.isPropertyAccessExpression(callee) && callee.name.text === "table" && (isSchemaConst(callee.expression) || isSchemaCall(callee.expression)));
     const name = declares ? plainStringValue(n.arguments[0]) : null;
     if (name !== null) out.push({ name, line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1 });
   });
@@ -2696,10 +2793,18 @@ export function coreDeclaredTables(repoRoot) {
   return out;
 }
 
+/** The `const` that holds core's background job names in JOB_NAMES_FILE, and the name suffix of its
+ *  loop job id constants. */
+export const JOB_NAMES_CONST = "BACKGROUND_JOB_NAMES";
+const LOOP_JOB_ID_SUFFIX = "_LOOP_JOB_ID";
+
 /** The background job names and job ids core declares, as { kind, name, file, line }, read from
- *  JOB_NAMES_FILE: every exported `const` of the module whose initializer (after unwrap) is a plain
- *  string (kind `job id`), and every property of an exported `const` object literal whose value is a
- *  plain string (kind `job`). A tree without the module has no job names to read. */
+ *  JOB_NAMES_FILE and nothing else in it: (i) the plain string values of the properties of the object
+ *  literal that initializes the module-level `const` named BACKGROUND_JOB_NAMES (kind `job`); (ii) the
+ *  plain string initializer of every module-level `const` whose name ends in `_LOOP_JOB_ID` and that
+ *  the module exports, by an inline `export` or by an `export { ... }` list of the module itself
+ *  (`export { X as Y }` exports X under any name) (kind `job id`). A tree without the module has no
+ *  job names to read; a module without the `const` BACKGROUND_JOB_NAMES fails the check. */
 export function coreDeclaredJobs(repoRoot) {
   const abs = join(repoRoot, JOB_NAMES_FILE);
   if (!existsSync(abs)) return [];
@@ -2707,20 +2812,32 @@ export function coreDeclaredJobs(repoRoot) {
   const sf = ts.createSourceFile(abs, readFileSync(abs, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const out = [];
   const at = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  // The local names the module exports through its own `export { ... }` lists (no `from`).
+  const listed = new Set();
   for (const st of sf.statements) {
-    if (!ts.isVariableStatement(st) || !(ts.getModifiers(st) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
-    for (const d of st.declarationList.declarations) {
-      const init = d.initializer ? unwrap(d.initializer) : null;
-      if (!init) continue;
-      const id = plainStringValue(init);
-      if (id !== null) out.push({ kind: "job id", name: id, file: JOB_NAMES_FILE, line: at(d) });
-      if (!ts.isObjectLiteralExpression(init)) continue;
-      for (const p of init.properties) {
-        const name = ts.isPropertyAssignment(p) ? plainStringValue(p.initializer) : null;
-        if (name !== null) out.push({ kind: "job", name, file: JOB_NAMES_FILE, line: at(p) });
-      }
-    }
+    if (!ts.isExportDeclaration(st) || st.moduleSpecifier || !st.exportClause || !ts.isNamedExports(st.exportClause)) continue;
+    for (const el of st.exportClause.elements) listed.add((el.propertyName ?? el.name).text);
   }
+  let namesConst = false;
+  for (const d of moduleLevelConsts(sf)) {
+    const name = d.name.text;
+    const init = d.initializer ? unwrap(d.initializer) : null;
+    if (name === JOB_NAMES_CONST) {
+      namesConst = true;
+      if (!init || !ts.isObjectLiteralExpression(init)) continue;
+      for (const p of init.properties) {
+        const value = ts.isPropertyAssignment(p) ? plainStringValue(p.initializer) : null;
+        if (value !== null) out.push({ kind: "job", name: value, file: JOB_NAMES_FILE, line: at(p) });
+      }
+      continue;
+    }
+    if (!name.endsWith(LOOP_JOB_ID_SUFFIX)) continue;
+    const statement = d.parent.parent;
+    const inline = (ts.getModifiers(statement) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+    const id = init ? plainStringValue(init) : null;
+    if ((inline || listed.has(name)) && id !== null) out.push({ kind: "job id", name: id, file: JOB_NAMES_FILE, line: at(d) });
+  }
+  if (!namesConst) throw vendorReadFailure(`${JOB_NAMES_FILE} declares no module-level const ${JOB_NAMES_CONST}`);
   return out;
 }
 

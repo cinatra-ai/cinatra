@@ -4274,6 +4274,103 @@ describe("core/extension border — vendor-short-name-in-core-table and vendor-s
     expect(got).toEqual([]);
   });
 
+  // The review of a853b01bd (cinatra#5357): each reader reads exactly its stated declarations.
+  it("tables: a call counts only when its callee resolves to the drizzle import; a parameter or local of the same name does not", () => {
+    const got = declaredFindings({
+      // The reviewer's collision: the file imports pgTable, a nested function has a parameter of the same name.
+      "src/lib/collision.ts": [
+        'import { pgTable } from "drizzle-orm/pg-core";',
+        "export function build(pgTable: (n: string) => string) {",
+        '  return pgTable("zorblax_runtime");',
+        "}",
+        "export function local() {",
+        "  const pgTable = (n: string) => n;",
+        '  return pgTable("zorblax_local");',
+        "}",
+        "",
+      ].join("\n"),
+      // An aliased import and a module-level schema const: declarations.
+      "src/lib/aliased.ts": [
+        'import { pgSchema as ps, pgTable as t } from "drizzle-orm/pg-core";',
+        'const app = ps("cinatra");',
+        'export const a = t("zorblax_alias", {});',
+        'export const b = app.table("zorblax_schema", {});',
+        "",
+      ].join("\n"),
+      // A same-named function that is not imported from drizzle, at module level.
+      "src/lib/not-drizzle.ts": [
+        'import { pgSchema } from "drizzle-orm/pg-core";',
+        "const pgTable = (n: string, o: object) => ({ n, o });",
+        'export const a = pgTable("zorblax_fake", {});',
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([
+      `${TABLE_RULE} src/lib/aliased.ts table zorblax_alias carries zorblax`,
+      `${TABLE_RULE} src/lib/aliased.ts table zorblax_schema carries zorblax`,
+    ]);
+  });
+
+  it("tables: a table declared inside a function is read when its name resolves to drizzle, at any depth", () => {
+    const got = declaredFindings({
+      // The form of the main store: a factory with a local schema const.
+      "src/lib/store-factory.ts": [
+        'import { pgSchema, text } from "drizzle-orm/pg-core";',
+        "export function createTables(schemaName: string) {",
+        "  const schema = pgSchema(schemaName);",
+        '  return { sync: schema.table("zorblax_factory", { id: text("id") }), runs: schema.table("sync_runs", {}) };',
+        "}",
+        "",
+      ].join("\n"),
+      // An aliased import used inside a function, and a direct pgSchema call inside one.
+      "src/lib/alias-inside.ts": [
+        'import { pgSchema as ps, pgTable as t } from "drizzle-orm/pg-core";',
+        "export function build() {",
+        '  const a = t("zorblax_inner", {});',
+        '  return [a, ps("x").table("zorblax_direct", {})];',
+        "}",
+        "",
+      ].join("\n"),
+      // Shadowing: a local const and a local schema-like object of the same names inside a function.
+      "src/lib/shadowed.ts": [
+        'import { pgSchema, pgTable } from "drizzle-orm/pg-core";',
+        "export function inner() {",
+        "  const pgTable = (n: string, o: object) => ({ n, o });",
+        '  const schema = { table: (n: string, o: object) => ({ n, o }) };',
+        '  return [pgTable("zorblax_shadow", {}), schema.table("zorblax_object", {})];',
+        "}",
+        'export const outer = pgSchema("x");',
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([
+      `${TABLE_RULE} src/lib/alias-inside.ts table zorblax_direct carries zorblax`,
+      `${TABLE_RULE} src/lib/alias-inside.ts table zorblax_inner carries zorblax`,
+      `${TABLE_RULE} src/lib/store-factory.ts table zorblax_factory carries zorblax`,
+    ]);
+  });
+
+  it("jobs: an exported loop job id is read also through an export list; nothing else in the module is read", () => {
+    const got = declaredFindings({
+      "src/lib/background-jobs-names.ts": [
+        'export const BACKGROUND_JOB_NAMES = { REGISTRY_POLL: "registry-poll" } as const;',
+        'const ZORBLAX_SYNC_LOOP_JOB_ID = "zorblax-sync-loop";',
+        'const ZORBLAX_GC_LOOP_JOB_ID = "zorblax-gc-loop";',
+        "export { ZORBLAX_SYNC_LOOP_JOB_ID, ZORBLAX_GC_LOOP_JOB_ID as GC_LOOP };",
+        'const ZORBLAX_UNEXPORTED_LOOP_JOB_ID = "zorblax-unexported-loop";',
+        'export const ZORBLAX_LABEL = "zorblax-label";',
+        'export const ZORBLAX_META = { title: "zorblax-meta" } as const;',
+        'export let ZORBLAX_LET_LOOP_JOB_ID = "zorblax-let-loop";',
+        "export const USE = ZORBLAX_UNEXPORTED_LOOP_JOB_ID + ZORBLAX_LET_LOOP_JOB_ID;",
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([
+      `${JOB_RULE} src/lib/background-jobs-names.ts job id zorblax-gc-loop carries zorblax`,
+      `${JOB_RULE} src/lib/background-jobs-names.ts job id zorblax-sync-loop carries zorblax`,
+    ]);
+  });
+
   // The production path: the whole check run as the CLI runs it, with every other rule (see the
   // same test of vendor-short-name-in-core-name).
   it("runs in the whole check: a core table and a core job named after a pinned vendor extension are violations of the real run", () => {
