@@ -2,6 +2,7 @@
   "note": "SHRINK-ONLY ledger of the core/extension border crossings that stood in this tree the day scripts/ci/core-extension-border-gate.mjs landed. Every entry names ONE file and ONE detail, and states in one line why it stands today; there is no wildcard and no shape match. A crossing outside this ledger fails CI immediately. A `pack-shaped-core-domain` entry additionally records the line count of every product file it holds: a NEW file inside it, or a recorded file above its recorded count, is a failure, because the ledger may shrink and never grow. Regenerate with `node scripts/ci/core-extension-border-gate.mjs --write-baseline`, which carries every stated reason forward and refuses to leave a new entry unexplained. See docs/internals/contracts/core-extension-border.md. `rules` lists the rules this ledger ratchets: a rule absent from it on the base branch is seeded in the pull request that adds it, and a listed rule never gains an entry.",
   "schemaVersion": 1,
   "rules": [
+    "core-page-imports-vendor-named-module",
     "materialized-extension-file",
     "pack-named-core-tool",
     "pack-named-passthrough",
@@ -25,6 +26,56 @@
     "vendor-short-name-in-core-name"
   ],
   "entries": [
+    {
+      "rule": "core-page-imports-vendor-named-module",
+      "key": "src/app/api/app/setup-status/route.ts::imports src/lib/openai-connection-store.ts (file openai-connection-store carries openai)",
+      "reason": "A standing core route that imports a module core names after one vendor: the provider key store of one vendor. cinatra#5114 removes it."
+    },
+    {
+      "rule": "core-page-imports-vendor-named-module",
+      "key": "src/app/api/nango/connect/session/route.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "A standing core route that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+    },
+    {
+      "rule": "core-page-imports-vendor-named-module",
+      "key": "src/app/api/nango/connections/save/route.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "A standing core route that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+    },
+    {
+      "rule": "core-page-imports-vendor-named-module",
+      "key": "src/app/api/nango/webhook/route.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "A standing core route that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+    },
+    {
+      "rule": "core-page-imports-vendor-named-module",
+      "key": "src/app/api/openai/connection-status/route.ts::imports src/lib/openai-connection-store.ts (file openai-connection-store carries openai)",
+      "reason": "A standing core route that imports a module core names after one vendor: the provider key store of one vendor. cinatra#5114 removes it."
+    },
+    {
+      "rule": "core-page-imports-vendor-named-module",
+      "key": "src/app/configuration/skills/page.tsx::imports src/app/configuration/skills/save-skills-github-pat-form.tsx (file save-skills-github-pat-form carries github)",
+      "reason": "A standing core page that imports a module core names after one vendor: the skills source of one vendor. cinatra#5069 removes it."
+    },
+    {
+      "rule": "core-page-imports-vendor-named-module",
+      "key": "src/app/configuration/skills/page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "A standing core page that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+    },
+    {
+      "rule": "core-page-imports-vendor-named-module",
+      "key": "src/app/setup/model/page.tsx::imports src/app/setup/model/anthropic-provider-step.tsx (file anthropic-provider-step carries anthropic)",
+      "reason": "A standing core page that imports a module core names after one vendor: a core component named after one vendor connector. cinatra#4519 removes it."
+    },
+    {
+      "rule": "core-page-imports-vendor-named-module",
+      "key": "src/app/setup/model/page.tsx::imports src/app/setup/model/openai-provider-step.tsx (file openai-provider-step carries openai)",
+      "reason": "A standing core page that imports a module core names after one vendor: a core component named after one vendor connector. cinatra#4519 removes it."
+    },
+    {
+      "rule": "core-page-imports-vendor-named-module",
+      "key": "src/app/setup/secrets/page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "A standing core page that imports a module core names after one vendor: the gateway of one vendor in core on the setup secrets page. cinatra#5500 removes it."
+    },
     {
       "rule": "pack-named-passthrough",
       "key": "src/app/api/agents/passthrough/answered-gate-provenance.ts::email_outreach_initial_drafts_update",

@@ -4143,4 +4143,153 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       expect(derive(REPO_ROOT, vgate.loadPackUniverse?.(REPO_ROOT).pinnedPacks ?? []).size).toBeGreaterThan(0);
     }, 120_000);
   });
+
+  // cinatra#5361, stage 1: a route entry file under src/app that imports a core module whose own
+  // path the rule above reports. The made-up tree maps `@/*` to `./src/*` as the product does.
+  describe("core-page-imports-vendor-named-module", () => {
+    const PAGE_RULE = "core-page-imports-vendor-named-module";
+    const TSCONFIG = { "tsconfig.json": JSON.stringify({ compilerOptions: { paths: { "@/*": ["./src/*"] } } }) };
+    // A made-up vendor-named module and one page that imports it: each fixture below carries it, so
+    // a fixture without the rule reports nothing and fails by assertion.
+    const VENDOR_PAGE = {
+      "src/lib/zorblax-sync.ts": "export const a = 1;\n",
+      "src/app/dash/page.tsx": 'import { a } from "@/lib/zorblax-sync";\nexport default function P() { return a; }\n',
+    };
+    const VENDOR_PAGE_FINDING = "src/app/dash/page.tsx imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)";
+    const pageFindings = (files: Record<string, string>): string[] =>
+      withTree({ ...TSCONFIG, ...VENDOR_PAGE, ...files }, (root) => {
+        const baselinePath = path.join(root, "ledger.json");
+        writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+        const r = vgate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map(), vendorShortNames: derive(root) });
+        return r.violations.filter((f) => f.rule === PAGE_RULE).map((f) => `${f.file} ${f.detail}`).sort();
+      });
+
+    it("finds route entry files that import a made-up vendor-named core module or a file in a vendor-named folder, and no other file", () => {
+      const got = pageFindings({
+        "src/lib/zorblax/client.ts": "export type T = number;\n",
+        "src/app/dash/layout.tsx": 'export { a } from "../../lib/zorblax-sync";\n',
+        "src/app/dash/loading.tsx": 'export default async function L() { return (await import("@/lib/zorblax-sync")).a; }\n',
+        "src/app/api/dash/route.ts": 'import type { T } from "@/lib/zorblax/client";\nexport const GET = (): T => 1;\n',
+        "src/app/dash/panel.tsx": 'import { a } from "@/lib/zorblax-sync";\nexport const Panel = () => a;\n',
+      });
+      expect(got).toEqual([
+        "src/app/api/dash/route.ts imports src/lib/zorblax/client.ts (folder zorblax carries zorblax)",
+        "src/app/dash/layout.tsx imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)",
+        "src/app/dash/loading.tsx imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)",
+        VENDOR_PAGE_FINDING,
+      ]);
+    });
+
+    // One test per import form the rule reads, each in a page of its own.
+    const FORM_FINDING = "src/app/form/page.tsx imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)";
+    it.each([
+      ["a static import", 'import { a } from "@/lib/zorblax-sync";\nexport default function P() { return a; }\n'],
+      ["a side-effect import", 'import "@/lib/zorblax-sync";\nexport default function P() { return null; }\n'],
+      ["an export … from", 'export { a } from "@/lib/zorblax-sync";\nexport default function P() { return null; }\n'],
+      ["an import … = require()", 'import z = require("@/lib/zorblax-sync");\nexport default function P() { return z.a; }\n'],
+      ["a require() call", 'const z = require("@/lib/zorblax-sync");\nexport default function P() { return z.a; }\n'],
+      ["a dynamic import()", 'export default async function P() { return (await import("@/lib/zorblax-sync")).a; }\n'],
+      ["an import() type", 'export type M = typeof import("@/lib/zorblax-sync");\nexport default function P() { return null; }\n'],
+      ["a type-only import", 'import type { a } from "@/lib/zorblax-sync";\nexport default function P(): typeof a | null { return null; }\n'],
+    ])("reads %s", (_form, text) => {
+      expect(pageFindings({ "src/app/form/page.tsx": text })).toEqual([VENDOR_PAGE_FINDING, FORM_FINDING]);
+    });
+
+    it("resolves a `.js` specifier to the TypeScript source it names (`.ts`, then `.tsx`), as the application's module reading does", () => {
+      const got = pageFindings({
+        "src/lib/zorblax-view.tsx": "export const V = () => null;\n",
+        "src/app/js/page.tsx": 'import { a } from "@/lib/zorblax-sync.js";\nimport { V } from "../../lib/zorblax-view.js";\nexport default function P() { return a ? V() : null; }\n',
+      });
+      expect(got).toEqual([
+        VENDOR_PAGE_FINDING,
+        "src/app/js/page.tsx imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)",
+        "src/app/js/page.tsx imports src/lib/zorblax-view.tsx (file zorblax-view carries zorblax)",
+      ]);
+    });
+
+    it("reads a `page.js` that holds JSX: its own import of a vendor-named module is a finding, a second one without a crossing is none", () => {
+      const read = () => {
+        try {
+          return pageFindings({
+            "src/lib/plain-utils.ts": "export const b = 1;\n",
+            "src/app/jsx/page.js": 'import { a } from "@/lib/zorblax-sync";\nexport default function P() { return <div className="x">{a}</div>; }\n',
+            "src/app/jsx-plain/page.js": 'import { b } from "@/lib/plain-utils";\nexport default function P() { return <div className="x">{b}</div>; }\n',
+          });
+        } catch (err) {
+          return [`threw: ${(err as Error).message}`];
+        }
+      };
+      expect(read()).toEqual([VENDOR_PAGE_FINDING, "src/app/jsx/page.js imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)"]);
+    });
+
+    // The route entry files are the shared route reader's (scripts/audit/lib/app-entry-file.mjs):
+    // a page under a folder this gate's walk skips (`dist`, `tests`) is served and read; a test
+    // double folder is not; `page.mts` is no entry file, because the framework serves only ts, tsx,
+    // js and jsx.
+    it("reads a route entry file under a folder named `dist` or `tests`, and not one in a test double folder", () => {
+      const got = pageFindings({
+        "src/app/x/dist/page.tsx": 'import { a } from "@/lib/zorblax-sync";\nexport default function P() { return a; }\n',
+        "src/app/x/tests/route.ts": 'import { a } from "@/lib/zorblax-sync";\nexport const GET = () => a;\n',
+        "src/app/x/__mocks__/page.tsx": 'import { a } from "@/lib/zorblax-sync";\nexport default function P() { return a; }\n',
+      });
+      expect(got).toEqual([
+        VENDOR_PAGE_FINDING,
+        "src/app/x/dist/page.tsx imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)",
+        "src/app/x/tests/route.ts imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)",
+      ]);
+    });
+
+    it("a `page.mts` or `route.mjs` is a helper, not a route entry file, so its import of a vendor-named module is no finding", () => {
+      const got = pageFindings({
+        "src/app/x/dist/page.tsx": 'import { a } from "@/lib/zorblax-sync";\nexport default function P() { return a; }\n',
+        "src/app/helper/page.mts": 'import { a } from "@/lib/zorblax-sync";\nexport const h = a;\n',
+        "src/app/helper/route.mjs": 'import { a } from "@/lib/zorblax-sync";\nexport const h = a;\n',
+      });
+      expect(got).toEqual([VENDOR_PAGE_FINDING, "src/app/x/dist/page.tsx imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)"]);
+    });
+
+    it("a page that imports a core module whose name carries no vendor name is no finding", () => {
+      const got = pageFindings({
+        "src/lib/plain-utils.ts": "export const b = 1;\n",
+        "src/lib/lantern-utils.ts": "export const c = 1;\n",
+        "src/app/neutral/page.tsx": 'import { b } from "@/lib/plain-utils";\nimport { c } from "@/lib/lantern-utils";\nexport default function P() { return b + c; }\n',
+        // A page inside a vendor-named route folder that imports its own neighbour: the folder is
+        // the page's own name, which the vendor-name rule reports.
+        "src/app/zorblax/panel.tsx": "export const Panel = () => null;\n",
+        "src/app/zorblax/page.tsx": 'import { Panel } from "./panel";\nexport default Panel;\n',
+      });
+      expect(got).toEqual([VENDOR_PAGE_FINDING]);
+    });
+
+    it("scope: one hop only, so a page that imports a neutral module re-exporting a vendor-named one is not read", () => {
+      const got = pageFindings({
+        "src/lib/neutral-index.ts": 'export * from "./zorblax-sync";\n',
+        "src/app/hop/page.tsx": 'import { a } from "@/lib/neutral-index";\nexport default function P() { return a; }\n',
+      });
+      expect(got).toEqual([VENDOR_PAGE_FINDING]);
+    });
+
+    // Stated limit: an import through a workspace package's `exports` map is not read; only a
+    // relative or tsconfig-aliased specifier is.
+    it("stated limit: a page importing a package subpath that only the package's `exports` map resolves is no finding", () => {
+      const got = pageFindings({
+        "packages/made/package.json": JSON.stringify({ name: "@made/pkg", exports: { "./sub": "./src/zorblax-bridge.ts" } }),
+        "packages/made/src/zorblax-bridge.ts": "export const z = 1;\n",
+        "src/app/pkg/page.tsx": 'import { z } from "@made/pkg/sub";\nexport default function P() { return z; }\n',
+      });
+      expect(got).toEqual([VENDOR_PAGE_FINDING]);
+    });
+
+    it("is a rule of its own, and on the real tree every finding is recorded with its removing issue, and nothing else is", () => {
+      expect(gate.KNOWN_RULES.has(PAGE_RULE)).toBe(true);
+      const r = vgate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === PAGE_RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      expect(found).toContain("src/app/setup/secrets/page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)");
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      expect(doc.rules).toContain(PAGE_RULE);
+      const recorded = doc.entries.filter((x: { rule: string }) => x.rule === PAGE_RULE);
+      expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
+      expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
+    }, 120_000);
+  });
 });
