@@ -61,6 +61,7 @@ import { join, dirname, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertExtensionsPresent } from "./lib/assert-extensions-cloned.mjs";
 import { stripComments } from "./lib/strip-comments.mjs";
+import { appDirWalk, appEntryReading } from "./lib/app-entry-file.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
@@ -69,6 +70,8 @@ const SDK_SRC = join(REPO_ROOT, "packages", "sdk-extensions", "src");
 const AUTH_GUARD = join(REPO_ROOT, "src", "lib", "auth-route-guard.ts");
 
 function isTestPath(rel) {
+  const entry = appEntryReading(rel);
+  if (entry) return entry === "left-out";
   return (
     /\.(test|spec)\.m?[tj]sx?$/.test(rel) ||
     /\/__tests__\//.test(rel) ||
@@ -78,9 +81,11 @@ function isTestPath(rel) {
   );
 }
 
-function walk(dir, acc) {
+// `rel` is the repo-relative path of `dir`; the shared folder rule decides under src/app (cinatra#5363).
+function walk(dir, acc, rel, entriesOnly = false) {
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
+    const relPath = `${rel}/${entry}`;
     let st;
     try {
       st = statSync(full);
@@ -88,9 +93,10 @@ function walk(dir, acc) {
       continue;
     }
     if (st.isDirectory()) {
-      if (entry === "node_modules" || entry === ".next" || entry === "dist" || entry === "vendor") continue;
-      walk(full, acc);
-    } else if (/\.(ts|tsx|mts|js|mjs|jsx)$/.test(entry)) {
+      const how = appDirWalk(relPath, entry === "node_modules" || entry === ".next" || entry === "dist" || entry === "vendor");
+      if (how === "skip") continue;
+      walk(full, acc, relPath, entriesOnly || how === "entries-only");
+    } else if (/\.(ts|tsx|mts|js|mjs|jsx)$/.test(entry) && (!entriesOnly || appEntryReading(relPath) === "read")) {
       acc.push(full);
     }
   }
@@ -146,7 +152,7 @@ export function discoverSdkCapabilityValues(sdkSrc = SDK_SRC) {
   const values = new Map();
   if (!existsSync(sdkSrc)) return values;
   const re = /export\s+const\s+([A-Z0-9_]*CAPABILITY(?:_ID)?)\s*=\s*"([^"]+)"/g;
-  for (const file of walk(sdkSrc, [])) {
+  for (const file of walk(sdkSrc, [], relative(REPO_ROOT, sdkSrc).split("\\").join("/"))) {
     const rel = relative(REPO_ROOT, file).split("\\").join("/");
     if (isTestPath(rel)) continue;
     const code = stripComments(readFileSync(file, "utf8"));
@@ -244,11 +250,11 @@ export function capabilityRedeclarationFindings(rel, code, sdkValues) {
   return findings;
 }
 
-function scanCapabilityRedeclarations(sdkValues, repoRoot = REPO_ROOT) {
+export function scanCapabilityRedeclarations(sdkValues, repoRoot = REPO_ROOT) {
   const findings = [];
   const srcRoot = join(repoRoot, "src");
   if (!existsSync(srcRoot)) return findings;
-  for (const file of walk(srcRoot, [])) {
+  for (const file of walk(srcRoot, [], "src")) {
     const rel = relative(repoRoot, file).split("\\").join("/");
     if (isTestPath(rel)) continue;
     const code = stripComments(readFileSync(file, "utf8"));
