@@ -619,8 +619,10 @@ export function setupPageExportFindings(pkg) {
   // A string, an array or null is no subpath map: it declares neither key (the
   // product's runtime loader reads such a value as "no subpath map").
   if (value === undefined || value === null || typeof value === "string" || Array.isArray(value)) return [];
+  // cinatra#5424: the item of a finding is the export subpath it names (`exports["./setup-page"]`),
+  // or `exports` for a form not read yet (that form is the package's only finding of this rule).
   const notYet = (what) => [
-    finding(ROLE_RULES.setupPageExports, "package.json", `package.json \`exports\`${what}, a form not read yet (never a pass) for a package of kind ${kindLabel(pkg)}; only a connector package exports ${CONNECTOR_ONLY_EXPORT_SUBPATHS.join(" or ")}.`),
+    finding(ROLE_RULES.setupPageExports, "package.json", `package.json \`exports\`${what}, a form not read yet (never a pass) for a package of kind ${kindLabel(pkg)}; only a connector package exports ${CONNECTOR_ONLY_EXPORT_SUBPATHS.join(" or ")}.`, "exports"),
   ];
   if (!isPlainObject(value)) return notYet(` is a ${typeof value}`);
   const keys = Object.keys(value);
@@ -646,7 +648,7 @@ export function setupPageExportFindings(pkg) {
     }
   }
   return items.sort().map((item) =>
-    finding(ROLE_RULES.setupPageExports, "package.json", `a package of kind ${kindLabel(pkg)} declares the setup page export ${item}; only a connector package exports a setup or settings page.`),
+    finding(ROLE_RULES.setupPageExports, "package.json", `a package of kind ${kindLabel(pkg)} declares the setup page export ${item}; only a connector package exports a setup or settings page.`, item),
   );
 }
 
@@ -928,7 +930,8 @@ export function uiImportFindings(pkg, files, readText) {
   const found = [];
   for (const rel of files.filter(isUiImportFile).sort()) {
     for (const spec of uiImportSpecifiers(rel, readText(rel))) {
-      found.push(finding(UI_IMPORT_RULES.uiImport, rel, `a package of kind ${kindLabel(pkg)} imports or re-exports the UI package ${JSON.stringify(spec)} (${rel} -> ${spec}). An agent, a skill or a workflow ships no screen: core draws an agent's HITL step from its declaration.`));
+      // cinatra#5424: the item is the imported specifier as a JSON string (`imports[<specifier>]`); one finding per file and specifier.
+      found.push(finding(UI_IMPORT_RULES.uiImport, rel, `a package of kind ${kindLabel(pkg)} imports or re-exports the UI package ${JSON.stringify(spec)} (${rel} -> ${spec}). An agent, a skill or a workflow ships no screen: core draws an agent's HITL step from its declaration.`, `imports[${JSON.stringify(spec)}]`));
     }
   }
   return found;

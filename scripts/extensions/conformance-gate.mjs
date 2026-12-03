@@ -69,6 +69,8 @@ import {
   CONNECTOR_ARTIFACT_BORDER_FLOOR,
   CONNECTOR_KNOWN_FINDINGS_FLOOR,
   checkKindRoles,
+  setupPageExportFindings,
+  loadTypeScriptParser,
   checkAgentKindRoles,
   uiImportFindings,
   ScannerError,
@@ -2328,8 +2330,10 @@ export function baselineGrowth(base, head) {
 // under the shared key: a crossing added with a new pin, or one that only a new
 // reading of the head finds (also in place of another one), admits nothing. Anything that cannot be read proves
 // nothing (the entry stays growth). Once the base holds no shared key that the
-// head itemizes, nothing is admitted. The proof reads the manifest rules only
-// (`checkAgentKindRoles`), so a split of a rule that reads files is growth.
+// head itemizes, nothing is admitted. The proof reads the agent rule and the
+// setup page exports rule (manifest) and the UI imports rule (the package's
+// regular files on disk, with the head's TypeScript parser given to the base's
+// reader); a split of any other rule is growth.
 // LIMIT: the base finding carries no item; its identity is read from the
 // message the base's rule writes (four forms, see `baseCrossingOf`). A base
 // whose wording differs maps to null and admits nothing; a base reader written
@@ -2342,26 +2346,40 @@ const MANIFEST_RULES_REL = "scripts/extensions/lib/conformance-rules.mjs";
 
 // A JSON string literal, as `JSON.stringify` writes one into a finding's message.
 const JSON_STRING = String.raw`"(?:[^"\\]|\\.)*"`;
-const BASE_CROSSING_FORMS = [
-  [new RegExp(`declares the tool (${JSON_STRING})(?: \\(module |: )`), (m) => `cinatra.tools[${m[1]}]`],
-  [/declares cinatra\.serverEntry /, () => "cinatra.serverEntry"],
-  [new RegExp(`declares a renderer component for the renderer (${JSON_STRING}): `), (m) => `cinatra.fieldRenderers[${m[1]}]`],
-  [/declares cinatra\.views: /, () => "cinatra.views"],
-];
+const BASE_CROSSING_FORMS = Object.freeze({
+  "roles.host-run-code-declared-in-agent": [
+    [new RegExp(`declares the tool (${JSON_STRING})(?: \\(module |: )`), (m) => `cinatra.tools[${m[1]}]`],
+    [/declares cinatra\.serverEntry /, () => "cinatra.serverEntry"],
+    [new RegExp(`declares a renderer component for the renderer (${JSON_STRING}): `), (m) => `cinatra.fieldRenderers[${m[1]}]`],
+    [/declares cinatra\.views: /, () => "cinatra.views"],
+  ],
+  // cinatra#5424, stage 2.
+  "roles.setup-page-export-outside-connector": [
+    [new RegExp(`declares the setup page export (exports\\[${JSON_STRING}\\]); `), (m) => m[1]],
+    [/^package\.json `exports`.*, a form not read yet \(never a pass\)/, () => "exports"],
+  ],
+  "roles.ui-import-in-agent-skill-or-workflow": [[new RegExp(`imports or re-exports the UI package (${JSON_STRING}) \\(`), (m) => `imports[${m[1]}]`]],
+});
 
 /**
- * The crossing a finding of the BASE's agent rule names, as the head's item, or
- * null. The base finding carries `rule`, `file` and `detail` only; its
- * identity is in the detail, which the rule writes in one of four forms: the
- * tool's declared name as a JSON string, the field `cinatra.serverEntry`, the
- * renderer's declared id as a JSON string, the field `cinatra.views`. The JSON
- * string is the same text the head's item holds, so the mapping is one to one.
- * A finding in any other wording (an entry without a name or id, a value that
- * is not an array, a changed message) maps to null and proves nothing.
+ * The crossing a finding of the BASE's rule names, as the head's item, or null.
+ * The base finding carries `rule`, `file` and `detail` only; its identity is in
+ * the detail, in the forms its rule writes:
+ *   - the agent rule: the tool's declared name as a JSON string, the field
+ *     `cinatra.serverEntry`, the renderer's declared id as a JSON string, the
+ *     field `cinatra.views`;
+ *   - the setup page exports rule: `exports[<the subpath as a JSON string>]`,
+ *     or the form not read yet (`exports`, the package's only finding then);
+ *   - the UI imports rule: the specifier as a JSON string (the file is the
+ *     finding's own `file`).
+ * The JSON string is the same text the head's item holds, so the mapping is one
+ * to one. A finding of another rule, or in any other wording (an entry without
+ * a name or id, a value that is not an array, a changed message), maps to null
+ * and proves nothing.
  */
 export function baseCrossingOf(f) {
-  if (typeof f?.detail !== "string") return null;
-  const hits = BASE_CROSSING_FORMS.map(([re, to]) => {
+  if (typeof f?.detail !== "string" || !Object.prototype.hasOwnProperty.call(BASE_CROSSING_FORMS, f?.rule)) return null;
+  const hits = BASE_CROSSING_FORMS[f.rule].map(([re, to]) => {
     const m = re.exec(f.detail);
     return m ? to(m) : null;
   }).filter((x) => x !== null);
@@ -2434,7 +2452,7 @@ function pinnedManifests(repoRoot) {
       if (!existsSync(file)) continue;
       try {
         const pkg = JSON.parse(readFileSync(file, "utf8"));
-        if (typeof pkg?.name === "string") out.set(pkg.name, pkg);
+        if (typeof pkg?.name === "string") out.set(pkg.name, { manifest: pkg, dir: join(scopeDir, dir) });
       } catch {
         // an unreadable manifest proves nothing
       }
@@ -2465,14 +2483,29 @@ async function proveSplitsAtBase({ repoRoot, ref, base, head }) {
       return [];
     }
     if (typeof baseRules.checkAgentKindRoles !== "function") return [];
-    const manifests = pinnedManifests(repoRoot);
+    // The base copy lives outside the tree and cannot resolve the TypeScript parser itself: it is
+    // given the head's (the same pinned package). A base without the reader reads nothing for it.
+    if (typeof baseRules.loadTypeScriptParser === "function") baseRules.loadTypeScriptParser(() => loadTypeScriptParser());
+    const packages = pinnedManifests(repoRoot);
+    // Each reader runs ITS OWN rules over the same input: the pinned manifest, and for the UI
+    // imports rule the package's regular files on disk (`uiImportFiles`, as core's run reads them).
+    const readWith = (rules) => (info) => {
+      const files = uiImportFiles(info.dir);
+      return [
+        ...rules.checkAgentKindRoles(info.manifest),
+        ...(typeof rules.setupPageExportFindings === "function" ? rules.setupPageExportFindings(info.manifest) : []),
+        ...(typeof rules.uiImportFindings === "function" && typeof rules.loadTypeScriptParser === "function"
+          ? rules.uiImportFindings(info.manifest, files, (rel) => readFileSync(join(info.dir, rel), "utf8"))
+          : []),
+      ];
+    };
     return provenSplitKeys({
       base,
       head,
       locksEqual,
-      manifestOf: (pkg) => manifests.get(pkg) ?? null,
-      baseRead: baseRules.checkAgentKindRoles,
-      headRead: checkAgentKindRoles,
+      manifestOf: (pkg) => packages.get(pkg) ?? null,
+      baseRead: readWith(baseRules),
+      headRead: readWith({ checkAgentKindRoles, setupPageExportFindings, uiImportFindings, loadTypeScriptParser }),
     });
   } finally {
     rmSync(tmp, { recursive: true, force: true });

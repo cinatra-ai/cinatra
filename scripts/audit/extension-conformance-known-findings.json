@@ -1,7 +1,7 @@
 {
   "@cinatra-ai/blog-pipeline-agent": {
     "roles.host-run-code-declared-in-agent::package.json::cinatra.fieldRenderers[\"@cinatra-ai/blog-pipeline-agent:idea-selection\"]": "cinatra#5107",
-    "roles.ui-import-in-agent-skill-or-workflow::src/renderers/idea-selection.ts": "cinatra#5107"
+    "roles.ui-import-in-agent-skill-or-workflow::src/renderers/idea-selection.ts::imports[\"react\"]": "cinatra#5107"
   },
   "@cinatra-ai/email-delivery-agent": {
     "roles.host-run-code-declared-in-agent::package.json::cinatra.tools[\"recipient_records\"]": "cinatra#5107"
@@ -16,8 +16,12 @@
   "@cinatra-ai/list-curator-agent": {
     "roles.host-run-code-declared-in-agent::package.json::cinatra.fieldRenderers[\"@cinatra-ai/list-curator-agent:scrape-schema-review\"]": "cinatra#5107",
     "roles.host-run-code-declared-in-agent::package.json::cinatra.fieldRenderers[\"@cinatra-ai/list-curator-agent:final-list-review\"]": "cinatra#5107",
-    "roles.ui-import-in-agent-skill-or-workflow::src/list-curator-final-list-renderer.tsx": "cinatra#5107",
-    "roles.ui-import-in-agent-skill-or-workflow::src/list-curator-scrape-schema-renderer.tsx": "cinatra#5107",
-    "roles.ui-import-in-agent-skill-or-workflow::tests/doubles/design-primitives.tsx": "cinatra#5107"
+    "roles.ui-import-in-agent-skill-or-workflow::src/list-curator-final-list-renderer.tsx::imports[\"@cinatra-ai/design-primitives\"]": "cinatra#5107",
+    "roles.ui-import-in-agent-skill-or-workflow::src/list-curator-final-list-renderer.tsx::imports[\"@cinatra-ai/sdk-ui/field-renderer-props\"]": "cinatra#5107",
+    "roles.ui-import-in-agent-skill-or-workflow::src/list-curator-final-list-renderer.tsx::imports[\"react\"]": "cinatra#5107",
+    "roles.ui-import-in-agent-skill-or-workflow::src/list-curator-scrape-schema-renderer.tsx::imports[\"@cinatra-ai/design-primitives\"]": "cinatra#5107",
+    "roles.ui-import-in-agent-skill-or-workflow::src/list-curator-scrape-schema-renderer.tsx::imports[\"@cinatra-ai/sdk-ui/field-renderer-props\"]": "cinatra#5107",
+    "roles.ui-import-in-agent-skill-or-workflow::src/list-curator-scrape-schema-renderer.tsx::imports[\"react\"]": "cinatra#5107",
+    "roles.ui-import-in-agent-skill-or-workflow::tests/doubles/design-primitives.tsx::imports[\"react\"]": "cinatra#5107"
   }
 }
