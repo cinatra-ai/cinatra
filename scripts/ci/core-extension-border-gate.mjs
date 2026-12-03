@@ -48,7 +48,8 @@
 // SINGLE-FAMILY STEP KINDS (cinatra#5364, rule `single-family-step-kind-in-core`): a kind of a
 // step-screen kind table that carries no pack word but that only one extension family uses, read
 // from the pinned manifests (singleFamilyStepKinds: the bindings of `cinatra.fieldRenderers` and the
-// packages a manifest names). Stated limits: a kind no pinned extension uses is not read here, and a
+// packages a manifest names). Its key is the file and the kind; the users are named in the
+// message only, so they may shrink freely. Stated limits: a kind no pinned extension uses is not read here, and a
 // family is seen only through what its manifests name.
 //
 // JSON (cinatra#4531, stage 4, rule `pack-slug-in-core-json`): core's own `.json` files in the
@@ -926,15 +927,18 @@ export function scanStepScreenKindTables({ file, text, packs, singleFamilyKinds 
       }
       const run = kindCrossesBorder(entry.kind, runs);
       // cinatra#5364: a kind with no pack word that exists for one extension family. A kind the
-      // word reading finds is reported there only, so a place is reported once.
+      // word reading finds is reported there only, so a place is reported once. The key is the file
+      // and the kind: the crossing is the kind in core's table. Its users are data of the finding,
+      // never part of its key, so a user that leaves the kind is a shrink, not a re-key.
       if (!run && singleFamilyKinds.has(entry.kind)) {
         const users = singleFamilyKinds.get(entry.kind);
         const f = finding(
           SINGLE_FAMILY_KIND_RULE,
           file,
           lineAt(entry.node),
-          occurrenceDetail(counts, SINGLE_FAMILY_KIND_RULE, `${entry.kind} (${users.join(", ")})`),
-          "core registers a step-screen kind that only one extension family uses; the agent declares its step with a generic kind named for the screen's shape",
+          occurrenceDetail(counts, SINGLE_FAMILY_KIND_RULE, entry.kind),
+          `core registers a step-screen kind that only one extension family uses (${users.join(", ")}); ` +
+            "the agent declares its step with a generic kind named for the screen's shape",
         );
         f.kind = entry.kind;
         f.packages = users;
@@ -1566,9 +1570,8 @@ export function scanSinglePackageDeclarationReaders({ file, text, workspaceDirs 
 }
 
 const KIND_KEY_RE = /^(.*?)::(.+?) \((@[^()]+)\)(?: \(occurrence (\d+)\))?$/;
-const KIND_RULES = new Set(["pack-step-kind-in-core", SINGLE_FAMILY_KIND_RULE]);
 
-/** A kind finding (of either kind rule) keeps the detail its ledger entry recorded while every
+/** A kind finding keeps the detail its ledger entry recorded while every
  *  package that entry names still matches the kind (they stay in the pack
  *  universe through the ledger): a pack ADDED to the locks that also matches
  *  the kind does not re-key a standing entry. The kind, the file and the
@@ -1576,15 +1579,15 @@ const KIND_RULES = new Set(["pack-step-kind-in-core", SINGLE_FAMILY_KIND_RULE]);
 export function keepRecordedKindDetails(findings, baselineEntries) {
   const recorded = new Map();
   for (const e of baselineEntries ?? []) {
-    if (!KIND_RULES.has(e?.rule)) continue;
+    if (e?.rule !== "pack-step-kind-in-core") continue;
     const m = KIND_KEY_RE.exec(String(e.key ?? ""));
     if (!m) continue;
-    recorded.set(`${e.rule}::${m[1]}::${m[2]}::${m[4] ?? "1"}`, { detail: String(e.key).slice(m[1].length + 2), packages: m[3].split(", ") });
+    recorded.set(`${m[1]}::${m[2]}::${m[4] ?? "1"}`, { detail: String(e.key).slice(m[1].length + 2), packages: m[3].split(", ") });
   }
   for (const f of findings) {
-    if (!KIND_RULES.has(f.rule) || !f.kind) continue;
+    if (f.rule !== "pack-step-kind-in-core" || !f.kind) continue;
     const occ = /\(occurrence (\d+)\)$/.exec(f.detail)?.[1] ?? "1";
-    const r = recorded.get(`${f.rule}::${f.file}::${f.kind}::${occ}`);
+    const r = recorded.get(`${f.file}::${f.kind}::${occ}`);
     if (r && r.detail !== f.detail && r.packages.every((p) => f.packages.includes(p))) f.detail = r.detail;
   }
   return findings;

@@ -332,8 +332,12 @@ The family of a kind is its users and every package that reaches a user through 
 kind is a finding when one package of that family reaches every other member: one extension and
 what it is built from. A kind that two unrelated extensions use is shared and passes; so does a
 shared extension's kind that two unrelated families build on (the context selector). A kind that
-the word rule already finds is reported there only. The finding names the kind's users, and the
-key keeps its recorded users while each of them still uses the kind. The rule landed with seven
+the word rule already finds is reported there only. The key is the file and the kind: the crossing
+is the kind in core's table. The finding's message names the kind's users, but they are not part of
+the key, so a user that leaves the kind (unpinned, or no longer binding it) is a normal shrink with
+no new key. A kind with no single-family user left is stale; a user that joins the same family is
+the same entry, and a user from an unrelated family makes the kind shared, so its entry goes stale
+and is removed. The rule landed with seven
 entries, each naming the issue that removes it. A locked package without a readable manifest
 fails the gate closed.
 

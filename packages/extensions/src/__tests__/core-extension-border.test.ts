@@ -1224,7 +1224,7 @@ describe("core/extension border — a step kind that one extension family uses",
       ]),
     });
     expect(r.findings.map((f) => [f.rule, f.detail, f.line])).toEqual([
-      [RULE, "ledger-pick (@example-org/quill-agent)", 2],
+      [RULE, "ledger-pick", 2],
       ["pack-step-kind-in-core", "acme-invoice-review (@cinatra-ai/acme-invoice-agent)", 3],
     ]);
   });
@@ -1255,10 +1255,67 @@ describe("core/extension border — a step kind that one extension family uses",
       const baselinePath = path.join(root, "ledger.json");
       writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
       const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
-      expect(r.violations.filter((f) => f.rule === RULE).map((f) => f.detail)).toEqual(["ledger-pick (@example-org/quill-agent)"]);
+      expect(r.violations.filter((f) => f.rule === RULE).map((f) => [f.detail, f.message.includes("(@example-org/quill-agent)")])).toEqual([["ledger-pick", true]]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  // The users of a kind are data of its entry, never part of its key: one user
+  // leaving the kind (unpinned, or no longer binding it) while another still
+  // binds it is a normal shrink that lands with no new key and no stale entry.
+  describe("the users of a recorded kind may shrink", () => {
+    const A = "@example-org/quill-agent";
+    const B = "@example-org/quill-artifacts";
+    const TABLE = "packages/agents/src/synthetic-kind-table.ts";
+    const run = (kinds: [string, string[]][], entries: unknown[]) => {
+      const root = mkdtempSync(path.join(tmpdir(), "single-family-shrink-"));
+      try {
+        spawnSync("git", ["init", "-q"], { cwd: root });
+        const lock = JSON.stringify({ packages: [A, B].map((packageName) => ({ packageName })) });
+        writeFileSync(path.join(root, "cinatra-required-extensions.lock.json"), lock);
+        writeFileSync(path.join(root, "cinatra-dev-extensions.lock.json"), lock);
+        mkdirSync(path.join(root, "packages", "agents", "src"), { recursive: true });
+        writeFileSync(
+          path.join(root, TABLE),
+          'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: R }>> = {\n  "ledger-pick": { renderer: A },\n  "row-choice": { renderer: B },\n};\n',
+        );
+        const baselinePath = path.join(root, "ledger.json");
+        writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries }));
+        return gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map(kinds) });
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    };
+    const ledgerOf = (findings: Finding[]) =>
+      findings.filter((f) => f.rule === RULE).map((f) => ({ rule: f.rule, key: `${f.file}::${f.detail}`, reason: "fixture" }));
+    const seeded = () => ledgerOf(run([["ledger-pick", [A, B]]], []).findings);
+
+    it("baseline `kind (A, B)`, A leaves and B stays: no new key, no stale entry", () => {
+      const before = seeded();
+      expect(before).toHaveLength(1);
+      const r = run([["ledger-pick", [B]]], before);
+      expect(r.violations.filter((f) => f.rule === RULE)).toEqual([]);
+      expect(r.stale).toEqual([]);
+      const after = ledgerOf(r.findings);
+      const doc = (entries: unknown[]) => ({ rules: [...gate.KNOWN_RULES], entries });
+      expect(gate.baselineGrowth(doc(before), doc(after))).toEqual([]);
+      expect(after).toEqual(before);
+    });
+
+    it("A and B both leave: the entry is stale", () => {
+      const before = seeded();
+      const r = run([], before);
+      expect(r.stale).toEqual(before.map((e) => `${RULE}::${e.key}`));
+      expect(gate.staleVerdict(r.stale).ok).toBe(false);
+    });
+
+    it("a new single-family kind is refused as before", () => {
+      const before = seeded();
+      const r = run([["ledger-pick", [B]], ["row-choice", [A]]], before);
+      expect(r.violations.filter((f) => f.rule === RULE).map((f) => [f.file, f.detail])).toEqual([[TABLE, "row-choice"]]);
+      expect(r.stale).toEqual([]);
+    });
   });
 
   it("the product's own tree gives exactly the recorded entries of the rule", () => {
