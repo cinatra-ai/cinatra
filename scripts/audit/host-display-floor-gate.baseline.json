@@ -7,16 +7,16 @@
       "owner": "@cinatra-ai/email-artifacts"
     },
     "context-selector :: packages/agents/src/context-selector-renderer.tsx": {
-      "owner": "@cinatra-ai/context-selection-agent"
+      "owner": "application generic context selector (cinatra#3470 ruled the kind generic on 2026-11-18; no package draws it)"
     },
     "cta :: packages/agents/src/cta-renderer.tsx": {
-      "owner": "@cinatra-ai/email-outreach-agent"
+      "owner": "cinatra#3470 (the agent declares the step and the application draws it; no package draws it)"
     },
     "email-drafts-review :: packages/agents/src/email-drafts-review-renderer.tsx": {
       "owner": "@cinatra-ai/email-artifacts"
     },
     "list-picker :: packages/agents/src/list-picker-renderer.tsx": {
-      "owner": "@cinatra-ai/email-outreach-agent"
+      "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
     },
     "wayflow-setup-form :: packages/agents/src/grouped-setup-form-renderer.tsx": {
       "owner": "application generic setup form"
@@ -51,7 +51,7 @@
         "src/components/ui/label",
         "src/components/ui/separator"
       ],
-      "owner": "@cinatra-ai/context-selection-agent"
+      "owner": "application generic context selector (cinatra#3470 ruled the kind generic on 2026-11-18; no package draws it)"
     },
     "packages/agents/src/cta-renderer.tsx": {
       "topLevel": 1,
@@ -63,7 +63,7 @@
         "src/components/ui/select",
         "src/components/ui/textarea"
       ],
-      "owner": "@cinatra-ai/email-outreach-agent"
+      "owner": "cinatra#3470 (the agent declares the step and the application draws it; no package draws it)"
     },
     "packages/agents/src/email-drafts-review-renderer.tsx": {
       "topLevel": 2,
@@ -108,7 +108,7 @@
         "src/components/ui/input",
         "src/lib/cinatra-toast"
       ],
-      "owner": "@cinatra-ai/email-outreach-agent"
+      "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
     }
   },
   "mimeConstructions": {},

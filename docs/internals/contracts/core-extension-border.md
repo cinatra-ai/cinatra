@@ -25,7 +25,8 @@ pack name in a fixture is the fixture doing its job, and a pack name in a genera
 map is the materializer crossing. Comments are masked before every scan, so a comment
 that names a pack to explain a gap states knowledge without encoding it. The
 materialized `extensions/` tree is never walked; it is a pack's own source at a pin. Only the
-manifest of each locked package is read there, for the declared type ids (below).
+manifest of each locked package is read there, for the declared type ids and the step kinds the
+extensions use (below).
 
 `scripts/ci/core-extension-border-baseline.json` is the shrink-only ledger of the
 crossings that stood when the gate landed. Each entry names one file and one detail
@@ -310,6 +311,43 @@ Not read in this stage (next stages, tracked in the issue): a re-export
 (`import * as m` then `m.xPrimitiveMetadata`), a default import, a dynamic `import()`, `require`,
 and an array re-exported under a name that does not end with `PrimitiveMetadata`. A reader that hides the import on
 purpose behind one of these forms is not blocked by this stage.
+
+### `single-family-step-kind-in-core` (cinatra#5364, stage 1)
+
+`pack-step-kind-in-core` finds a step-screen kind whose name carries a pack's words. Some kinds
+exist for one extension family but carry no such word (`list-picker`, `cta`). This rule finds them
+from what the pinned extensions declare, not from the name.
+
+What the check reads: the entries of every step-screen kind table in core (the same tables as
+`pack-step-kind-in-core`), and the manifest of each package the two locks name, read from the
+materialized tree:
+
+- the users of a kind: each package whose `cinatra.fieldRenderers` holds a binding of that kind,
+  plus the packages that binding's `id` (`<package>:<local>`) and `declaredBy` name;
+- the references of a package: each pinned package that a string of its `cinatra` block (a key or
+  a value, at any depth) or a key of its dependency maps names, as the whole name or as the head of
+  `<name>:<x>` or `<name>/<x>`.
+
+The family of a kind is its users and every package that reaches a user through references. A
+kind is a finding when one package of that family reaches every other member: one extension and
+what it is built from. A kind that two unrelated extensions use is shared and passes; so does a
+shared extension's kind that two unrelated families build on (the context selector). A kind that
+the word rule already finds is reported there only. The key is the file and the kind: the crossing
+is the kind in core's table. The finding's message names the kind's users, but they are not part of
+the key, so a user that leaves the kind (unpinned, or no longer binding it) is a normal shrink with
+no new key. A kind with no single-family user left is stale; a user that joins the same family is
+the same entry, and a user from an unrelated family makes the kind shared, so its entry goes stale
+and is removed. The rule landed with seven
+entries, each naming the issue that removes it. A locked package without a readable manifest
+fails the gate closed.
+
+Stated limits: a kind that no pinned extension uses is not read by this rule (an older pack
+version installed at run time may still use it); the word rule still reads its name. A family is
+seen only through what the manifests name, so two packages of one family that never name each
+other count as unrelated.
+
+Next stage: kinds registered outside a kind table (the direct registrations of builder ids in
+the same module), and the renderer ids of the gate submit's special cases.
 
 ### Retired word rules (cinatra#5060)
 
