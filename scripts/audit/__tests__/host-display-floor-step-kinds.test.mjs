@@ -167,7 +167,8 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
 
   it("reads the renderer-id comparisons of the product, literal endsWith calls included, the same at head and base", () => {
     reset();
-    const items = [...gate.stepKindItems((rel) => original(rel))].filter((x) => x.startsWith("id-"));
+    // The two modules of this test only; another module of SUFFIX_CASE_MODULES is absent here.
+    const items = [...gate.stepKindItems((rel) => (FILES.includes(rel) ? original(rel) : null))].filter((x) => x.startsWith("id-"));
     expect(items).toEqual([
       `id-count :: ${SUBMIT} :: == #1`,
       `id-count :: ${SUBMIT} :: startsWith #1`,
@@ -187,7 +188,7 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
       `id-case :: ${MID_RUN} :: endsWith ":final-list-review"`,
       `id-case :: ${MID_RUN} :: endsWith ":setup-form"`,
     ]);
-    const baseItems = gate.stepKindItems((rel) => git("show", `${base}:${rel}`));
+    const baseItems = gate.stepKindItems((rel) => (FILES.includes(rel) ? git("show", `${base}:${rel}`) : null));
     expect([...baseItems].filter((x) => x.startsWith("id-"))).toEqual(items);
     expect(gate.checkStepKindGrowth(repo, base)).toEqual([]);
   });
@@ -254,7 +255,13 @@ describe("a literal endsWith on the renderer id is read with its form (cinatra#5
   });
 
   it("accepts one of two such calls removed", () => {
-    const baseItems = gate.stepKindItems((rel) => fxGit("show", `${baseTwice}:${rel}`));
+    const baseItems = gate.stepKindItems((rel) => {
+      try {
+        return fxGit("show", `${baseTwice}:${rel}`);
+      } catch {
+        return null; // a module the fixture does not hold is absent at the base
+      }
+    });
     expect(baseItems.has(`id-case :: ${SUBMIT} :: endsWith "${SUFFIX}" #2`)).toBe(true);
     expect(baseItems.has(`suffix-case :: ${SUBMIT} :: ${SUFFIX}`)).toBe(true);
     fxWrite(SUBMIT, one);

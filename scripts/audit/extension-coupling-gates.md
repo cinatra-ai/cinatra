@@ -521,7 +521,8 @@ with the TypeScript compiler API and refuses a new occurrence of:
    columns' `fields` and `aside` (the status column). Header text and state
    copy are not read. The value of such a prop is a finding exactly when it,
    directly or through a same-module constant, a parenthesis, a cast (`as`,
-   `satisfies`, `!`, `<T>`), a conditional (`a ? b : c`), a logical (`&&`,
+   `satisfies`, `!`; a `<T>` cast is read through too, but it is TypeScript
+   syntax a file holding JSX cannot use), a conditional (`a ? b : c`), a logical (`&&`,
    `||`, `??`) or comma expression (its right operand), an array literal and
    its spread elements (`[...nodes]`), a fragment or an element's children,
    contains a JSX element whose tag is (i) a lower-case HTML tag,
@@ -548,15 +549,15 @@ with the TypeScript compiler API and refuses a new occurrence of:
    holds no JSX. Nothing else is a finding.
    Key `file :: setup :: export`, with its count. The floor holds the page shell of the
    schema-config setup form and the status card the setup route puts into
-   one connector's status column. **Next stage** (not read): any value that is
-   not a JSX element (strings, numbers, calls such as a factory, props and
+   one connector's status column. **Next stage** (not read): the result of a
+   same-module function used as setup content (the call reading:
+   `src/components/extensions/schema-config-connector-form.tsx` fills
+   `fields` with `renderGroup(...)`); any other value that is not a JSX
+   element (strings, numbers, other calls such as a factory, props and
    parameters, imported values, string concatenation), method calls on
-   arrays (`[].concat(...)`, `.map(...)`) and every other call, `createElement`
-   calls, and content passed through an application wrapper component. Today this
-   stage holds the schema-config form
-   (`src/components/extensions/schema-config-connector-form.tsx`), which fills
-   `fields` with a call (`renderGroup(...)`) and forwards the status column
-   through a parameter.
+   arrays (`[].concat(...)`, `.map(...)`), `createElement` calls, and content
+   passed through an application wrapper component or forwarded through a
+   parameter (the same form's status column).
    **Stated limits:** an alias of an SDK component, spread attributes (also
    `{...{ fields: <Form /> }}`; an object literal and its spread are not
    read), a

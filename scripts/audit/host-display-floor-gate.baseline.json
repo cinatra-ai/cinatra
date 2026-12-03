@@ -188,6 +188,12 @@
     "id-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: endsWith \":setup-form\"": {
       "owner": "cinatra#5445 (the setup form step is found by its declared binding, not by the id suffix :setup-form)"
     },
+    "id-case :: packages/agents/src/orchestrator-stepper-panel.tsx :: endsWith \"-output\"": {
+      "owner": "cinatra#5444 (the email output steps are found by their declared binding, not by the id suffix :output or -output)"
+    },
+    "id-case :: packages/agents/src/orchestrator-stepper-panel.tsx :: endsWith \":output\"": {
+      "owner": "cinatra#5444 (the email output steps are found by their declared binding, not by the id suffix :output or -output)"
+    },
     "id-count :: packages/agents/src/hitl-gate-submit.ts :: == #1": {
       "owner": "application generic setup form: the comparison with its own renderer id; kept"
     },
@@ -196,6 +202,21 @@
     },
     "id-count :: packages/agents/src/orchestrator-mid-run-hitl.ts :: == #1": {
       "owner": "application generic lookup of a declared binding by its id; kept"
+    },
+    "id-count :: packages/agents/src/orchestrator-stepper-panel.tsx :: == #1": {
+      "owner": "application generic comparisons of the run panel with its own renderer ids (the schema fallback, the artifact review redirect, the stepper entry of the gate); kept"
+    },
+    "id-count :: packages/agents/src/orchestrator-stepper-panel.tsx :: == #2": {
+      "owner": "application generic comparisons of the run panel with its own renderer ids (the schema fallback, the artifact review redirect, the stepper entry of the gate); kept"
+    },
+    "id-count :: packages/agents/src/orchestrator-stepper-panel.tsx :: == #3": {
+      "owner": "application generic comparisons of the run panel with its own renderer ids (the schema fallback, the artifact review redirect, the stepper entry of the gate); kept"
+    },
+    "id-count :: packages/agents/src/orchestrator-stepper-panel.tsx :: == #4": {
+      "owner": "application generic comparisons of the run panel with its own renderer ids (the schema fallback, the artifact review redirect, the stepper entry of the gate); kept"
+    },
+    "id-count :: packages/agents/src/orchestrator-stepper-panel.tsx :: == #5": {
+      "owner": "application generic comparisons of the run panel with its own renderer ids (the schema fallback, the artifact review redirect, the stepper entry of the gate); kept"
     },
     "suffix-case :: packages/agents/src/hitl-gate-submit.ts :: :context-selector": {
       "owner": "application generic context selector (ruled a generic kind in cinatra#3470 on 2026-11-18); kept"
@@ -229,6 +250,12 @@
     },
     "suffix-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: :setup-form": {
       "owner": "cinatra#5445 (the setup form step is found by its declared binding, not by the id suffix :setup-form)"
+    },
+    "suffix-case :: packages/agents/src/orchestrator-stepper-panel.tsx :: -output": {
+      "owner": "cinatra#5444 (the email output steps are found by their declared binding, not by the id suffix :output or -output)"
+    },
+    "suffix-case :: packages/agents/src/orchestrator-stepper-panel.tsx :: :output": {
+      "owner": "cinatra#5444 (the email output steps are found by their declared binding, not by the id suffix :output or -output)"
     }
   }
 }
