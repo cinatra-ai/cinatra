@@ -31,8 +31,9 @@
 // BASELINE (cinatra#3828): scripts/audit/extension-conformance-known-findings.json
 // is core's list of
 // known findings, edited by hand (there is no writer). Its shape:
-//   { "<package name>": { "<rule>::<file>": "<repo>#<issue>" } }
-// The key is `findingKey`; the value names the issue that removes the
+//   { "<package name>": { "<rule>::<file>[::<item>]": "<repo>#<issue>" } }
+// The key is `findingKey`; `<item>` names the one crossing inside the file
+// when a rule can report several there (cinatra#5424). The value names the issue that removes the
 // finding, and an entry without one makes the list unreadable (exit 2).
 // A blocking finding whose key the list records for its package is reported
 // as KNOWN and does not fail; any other blocking finding fails. A recorded
@@ -2256,8 +2257,13 @@ function loadBaseline() {
   }
 }
 
-function findingKey(f) {
-  return `${f.rule}::${f.file}`;
+/**
+ * The key of a finding in the known-findings list: `rule::file`, and
+ * `rule::file::item` when the rule names the crossing inside the file
+ * (cinatra#5424), so that a recorded crossing never covers another one.
+ */
+export function findingKey(f) {
+  return f.item === undefined ? `${f.rule}::${f.file}` : `${f.rule}::${f.file}::${f.item}`;
 }
 
 function partitionAgainstBaseline(pkgName, findings, baseline, strict) {
@@ -2281,7 +2287,7 @@ function partitionAgainstBaseline(pkgName, findings, baseline, strict) {
       if (matched.has(key)) continue;
       blocking.push({
         rule: "baseline.recorded-finding-gone",
-        file: key.slice(key.indexOf("::") + 2),
+        file: key.slice(key.indexOf("::") + 2).split("::")[0],
         detail: `the list ${BASELINE_REL} records "${key}" (${recorded[key]}) for this package, but the package no longer has that finding: remove the entry from the list (the list only shrinks).`,
       });
     }
@@ -2289,13 +2295,23 @@ function partitionAgainstBaseline(pkgName, findings, baseline, strict) {
   return { blocking, known, advisory };
 }
 
-/** The entries of `head` the `base` list does not hold, as `<pkg>: <key>` lines. */
+/**
+ * The entries of `head` the `base` list does not hold, as `<pkg>: <key>` lines.
+ * THE RE-KEY (cinatra#5424): a head key `rule::file::item` is not growth when the
+ * base holds `rule::file` for the same package: the shared key of several
+ * crossings is split into one key per crossing. Once the base holds no shared
+ * key of that rule and file, the per-crossing keys only shrink.
+ */
 export function baselineGrowth(base, head) {
   const lines = [];
+  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
   for (const pkg of Object.keys(head).sort()) {
-    const had = Object.prototype.hasOwnProperty.call(base, pkg) ? base[pkg] : {};
+    const had = has(base, pkg) ? base[pkg] : {};
     for (const key of Object.keys(head[pkg]).sort()) {
-      if (!Object.prototype.hasOwnProperty.call(had, key)) lines.push(`${pkg}: ${key} (the base does not hold it)`);
+      if (has(had, key)) continue;
+      const parts = key.split("::");
+      if (parts.length > 2 && has(had, `${parts[0]}::${parts[1]}`)) continue;
+      lines.push(`${pkg}: ${key} (the base does not hold it)`);
     }
   }
   return lines;

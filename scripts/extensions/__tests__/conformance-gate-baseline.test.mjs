@@ -38,6 +38,12 @@ afterAll(() => {
 const AGENT = "@example-org/sample-agent";
 const HOST_RUN_KEY = "roles.host-run-code-declared-in-agent::package.json";
 const MIGRATIONS_DIR_KEY = "roles.migrations-dir-declared-in-agent::package.json";
+// cinatra#5424: each crossing of the agent rule has a key of its own, `rule::file::item`.
+const toolKey = (name) => `${HOST_RUN_KEY}::cinatra.tools[${JSON.stringify(name)}]`;
+const rendererKey = (id) => `${HOST_RUN_KEY}::cinatra.fieldRenderers[${JSON.stringify(id)}]`;
+const SERVER_ENTRY_KEY = `${HOST_RUN_KEY}::cinatra.serverEntry`;
+const VIEWS_KEY = `${HOST_RUN_KEY}::cinatra.views`;
+const LOOKUP_KEY = toolKey("lookup");
 
 /** A made-up agent package; with `tool`, its manifest declares a tool module (one blocking finding); with `migrationsDir`, a migrations directory. */
 function agentPackage({ tool, migrationsDir }) {
@@ -57,6 +63,92 @@ function agentPackage({ tool, migrationsDir }) {
   }
   return root;
 }
+
+/** A made-up agent package whose `cinatra` block carries `extra` (cinatra#5424). */
+function agentWith(extra) {
+  const root = mkdtempSync(join(tmpdir(), "conformance-baseline-"));
+  temps.push(root);
+  const cinatra = { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [], ...extra };
+  const files = {
+    "package.json": JSON.stringify({ name: AGENT, version: "0.0.1", license: "Apache-2.0", files: ["cinatra"], cinatra }),
+    "README.md": "# Sample agent\n",
+    "cinatra/oas.json": JSON.stringify({ ok: true }),
+  };
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, rel)), { recursive: true });
+    writeFileSync(join(root, rel), text);
+  }
+  return root;
+}
+
+const TOOL = (name) => ({ name, module: `./cinatra/tools/${name}.mjs` });
+const RENDERER = (id) => ({ id, kind: "made-up", component: { entry: `./src/renderers/${id.split(":").pop()}`, propsApiVersion: 1 } });
+const VIEWS = { abiVersion: 1, entries: [{ viewType: "made_up", entry: "./src/views/made-up", propsApiVersion: 1 }] };
+
+describe("one key per crossing of the agent rule (cinatra#5424)", () => {
+  async function run(extra, recorded) {
+    const m = await gate();
+    expect(m.findingKey, "the check exports findingKey").toBeTypeOf("function");
+    const result = m.runConformanceGate({ packageDir: agentWith(extra), sdkRoot: REPO_ROOT, baseline: { [AGENT]: Object.fromEntries(recorded.map((k) => [k, "example#1"])) } });
+    // Only this rule's findings and the list's own: the made-up views entry resolves to no file,
+    // which another rule of the check reports.
+    const ours = (f) => f.rule === "roles.host-run-code-declared-in-agent" || f.rule.startsWith("baseline.");
+    return { result, blocking: result.blocking.filter(ours).map(m.findingKey).sort(), known: result.known.filter(ours).map(m.findingKey).sort() };
+  }
+
+  it("an agent recorded for tool A that also declares tool B fails for B; A stays known", async () => {
+    const r = await run({ tools: [TOOL("alpha"), TOOL("beta")] }, [toolKey("alpha")]);
+    expect(r.result.conform).toBe(false);
+    expect(r.blocking).toEqual([toolKey("beta")]);
+    expect(r.known).toEqual([toolKey("alpha")]);
+  });
+
+  it("an agent recorded for a tool that also declares a server entry fails for the server entry", async () => {
+    const r = await run({ tools: [TOOL("alpha")], serverEntry: "./src/register.ts" }, [toolKey("alpha")]);
+    expect(r.result.conform).toBe(false);
+    expect(r.blocking).toEqual([SERVER_ENTRY_KEY]);
+    expect(r.known).toEqual([toolKey("alpha")]);
+  });
+
+  it("an agent recorded for renderer X that also declares renderer Y, or views, fails for each of them", async () => {
+    const r = await run({ fieldRenderers: [RENDERER("made-up:x"), RENDERER("made-up:y")], views: VIEWS }, [rendererKey("made-up:x")]);
+    expect(r.blocking).toEqual([rendererKey("made-up:y"), VIEWS_KEY].sort());
+    expect(r.known).toEqual([rendererKey("made-up:x")]);
+  });
+
+  it("controls: each form recorded under its own key is known and the package conforms", async () => {
+    const keys = [toolKey("alpha"), toolKey("beta"), SERVER_ENTRY_KEY, rendererKey("made-up:x"), VIEWS_KEY];
+    const r = await run({ tools: [TOOL("alpha"), TOOL("beta")], serverEntry: "./src/register.ts", fieldRenderers: [RENDERER("made-up:x")], views: VIEWS }, keys);
+    expect(r.blocking).toEqual([]);
+    expect(r.known).toEqual([...keys].sort());
+  });
+
+  it("removing tool A leaves B's entry valid: the list without A's entry holds, nothing is stale and nothing is new", async () => {
+    const m = await gate();
+    expect(m.baselineGrowth, "the check exports baselineGrowth").toBeTypeOf("function");
+    const r = await run({ tools: [TOOL("beta")] }, [toolKey("beta")]);
+    expect(r.blocking).toEqual([]);
+    expect(r.known).toEqual([toolKey("beta")]);
+    const before = { [AGENT]: { [toolKey("alpha")]: "example#1", [toolKey("beta")]: "example#1" } };
+    expect(m.baselineGrowth(before, { [AGENT]: { [toolKey("beta")]: "example#1" } })).toEqual([]);
+    // the entry of the removed tool is reported stale, under the file package.json
+    const stale = await run({ tools: [TOOL("beta")] }, [toolKey("alpha"), toolKey("beta")]);
+    expect(stale.result.blocking.map((f) => [f.rule, f.file])).toEqual([["baseline.recorded-finding-gone", "package.json"]]);
+  });
+
+  it("the re-key from the shared key: a base entry `rule::file` admits the head's `rule::file::item` entries of the same package, and nothing else", async () => {
+    const m = await gate();
+    expect(m.baselineGrowth, "the check exports baselineGrowth").toBeTypeOf("function");
+    const base = { [AGENT]: { [HOST_RUN_KEY]: "example#1" } };
+    expect(m.baselineGrowth(base, { [AGENT]: { [toolKey("alpha")]: "example#1", [SERVER_ENTRY_KEY]: "example#1" } })).toEqual([]);
+    expect(m.baselineGrowth(base, { "@example-org/other-agent": { [toolKey("alpha")]: "example#1" } })).toEqual([
+      `@example-org/other-agent: ${toolKey("alpha")} (the base does not hold it)`,
+    ]);
+    expect(m.baselineGrowth({ [AGENT]: { [toolKey("alpha")]: "example#1" } }, { [AGENT]: { [toolKey("beta")]: "example#1" } })).toEqual([
+      `${AGENT}: ${toolKey("beta")} (the base does not hold it)`,
+    ]);
+  });
+});
 
 describe("core's run enforces", () => {
   it("the core workflow sets CONFORMANCE_ENFORCE to \"1\"", () => {
@@ -87,7 +179,7 @@ describe("the list in the run", () => {
     const m = await gate();
     expect(m.parseBaseline, "the check exports parseBaseline").toBeTypeOf("function");
     const pkg = agentPackage({ tool: true });
-    const result = m.runConformanceGate({ packageDir: pkg, sdkRoot: REPO_ROOT, baseline: { [AGENT]: { [HOST_RUN_KEY]: "example#1" } } });
+    const result = m.runConformanceGate({ packageDir: pkg, sdkRoot: REPO_ROOT, baseline: { [AGENT]: { [LOOKUP_KEY]: "example#1" } } });
     expect(result.blocking).toEqual([]);
     expect(result.conform).toBe(true);
     expect(result.known.map((f) => `${f.rule}::${f.file}`)).toEqual([HOST_RUN_KEY]);
@@ -98,7 +190,7 @@ describe("the list in the run", () => {
     const m = await gate();
     expect(m.parseBaseline, "the check exports parseBaseline").toBeTypeOf("function");
     const pkg = agentPackage({ tool: true });
-    const other = { "@example-org/other-agent": { [HOST_RUN_KEY]: "example#1" } };
+    const other = { "@example-org/other-agent": { [LOOKUP_KEY]: "example#1" } };
     const result = m.runConformanceGate({ packageDir: pkg, sdkRoot: REPO_ROOT, baseline: other });
     expect(result.conform).toBe(false);
     expect(result.blocking.map((f) => `${f.rule}::${f.file}`)).toEqual([HOST_RUN_KEY]);
@@ -108,7 +200,7 @@ describe("the list in the run", () => {
   it("a package recorded for a tool module that also declares cinatra.migrationsDir fails: the recorded tool finding does not cover it", async () => {
     const m = await gate();
     const pkg = agentPackage({ tool: true, migrationsDir: "./migrations" });
-    const result = m.runConformanceGate({ packageDir: pkg, sdkRoot: REPO_ROOT, baseline: { [AGENT]: { [HOST_RUN_KEY]: "example#1" } } });
+    const result = m.runConformanceGate({ packageDir: pkg, sdkRoot: REPO_ROOT, baseline: { [AGENT]: { [LOOKUP_KEY]: "example#1" } } });
     expect(result.conform).toBe(false);
     expect(result.blocking.map((f) => `${f.rule}::${f.file}`)).toEqual([MIGRATIONS_DIR_KEY]);
     // control: the recorded tool-module finding stays KNOWN
@@ -119,7 +211,7 @@ describe("the list in the run", () => {
     const m = await gate();
     expect(m.parseBaseline, "the check exports parseBaseline").toBeTypeOf("function");
     const pkg = agentPackage({ tool: false });
-    const result = m.runConformanceGate({ packageDir: pkg, sdkRoot: REPO_ROOT, baseline: { [AGENT]: { [HOST_RUN_KEY]: "example#1" } } });
+    const result = m.runConformanceGate({ packageDir: pkg, sdkRoot: REPO_ROOT, baseline: { [AGENT]: { [LOOKUP_KEY]: "example#1" } } });
     expect(result.conform).toBe(false);
     expect(result.blocking).toHaveLength(1);
     expect(result.blocking[0].rule).toBe("baseline.recorded-finding-gone");
@@ -130,14 +222,14 @@ describe("the list in the run", () => {
     expect(own.conform).toBe(true);
     expect(own.blocking).toEqual([]);
     // --strict ignores the list, its entries included.
-    const strict = m.runConformanceGate({ packageDir: pkg, sdkRoot: REPO_ROOT, strict: true, baseline: { [AGENT]: { [HOST_RUN_KEY]: "example#1" } } });
+    const strict = m.runConformanceGate({ packageDir: pkg, sdkRoot: REPO_ROOT, strict: true, baseline: { [AGENT]: { [LOOKUP_KEY]: "example#1" } } });
     expect(strict.conform).toBe(true);
   });
 });
 
 describe("the list against the base", () => {
-  const ONE = { [AGENT]: { [HOST_RUN_KEY]: "example#1" } };
-  const TWO = { [AGENT]: { [HOST_RUN_KEY]: "example#1", "roles.ui-import-in-agent-skill-or-workflow::src/view.ts": "example#2" } };
+  const ONE = { [AGENT]: { [LOOKUP_KEY]: "example#1" } };
+  const TWO = { [AGENT]: { [LOOKUP_KEY]: "example#1", "roles.ui-import-in-agent-skill-or-workflow::src/view.ts": "example#2" } };
   const NAMES_LIST = `const LIST = "${LIST_REL}";\n`;
 
   /** A fixture repository: `base` files at origin/main, the head list on top; compared with the base named by the check's own variable. */
