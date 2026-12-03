@@ -36,10 +36,13 @@
  *   - One flow runtime container on one runner; restart, reload after a
  *     failed mount and a second scope are not covered.
  *
- * EXPECTED FAILURE: the runtime half of point 1 and points 3 to 5 stand in
- * the second test, marked `test.fail` with the issue that removes the mark
- * (RUNTIME_MOUNT_ISSUE below). The first test proves the screen half of point
- * 1 and point 2 on their own.
+ * THE ONE KNOWN DEFECT (cinatra#5461, RUNTIME_MOUNT_ISSUE below): the flow
+ * runtime never mounts an agent installed through the Upload Extension screen.
+ * The first test proves the screen half of point 1 and point 2. The second
+ * asserts the runtime wiring and the install normally, and then asserts the
+ * defect as the product shows it today, by a plain assertion that fails, and
+ * names the issue, the day the runtime mounts the agent. The rest of the walk
+ * (points 3 to 5) is parked as `test.fixme` and is not run.
  *
  * NEXT STAGE: a model step whose made-up tool is offered to the run and
  * called needs a provider that takes tools on the started application.
@@ -267,12 +270,25 @@ function madeUpPackages(SLUG: string): { agentZip: () => Buffer; connectorZip: (
 // ---------------------------------------------------------------------------
 const FLOW_RUNTIME_URL = (process.env.WAYFLOW_BASE_URL ?? "").replace(/\/+$/, "");
 
-type Health = { agents?: number; failed_agents?: unknown[] };
+type Health = { status?: string; agents?: number; failed_agents?: unknown[] };
 
-async function flowRuntimeHealth(): Promise<Health> {
+/** The runtime's own health read: it must answer, call itself up (`ok`, or
+ *  `degraded` when one agent failed its mount) and report a count. */
+async function flowRuntimeHealth(): Promise<Health & { agents: number }> {
   const res = await fetch(`${FLOW_RUNTIME_URL}/.health`);
   expect(res.ok, `flow runtime /.health answered ${res.status}`).toBe(true);
-  return (await res.json()) as Health;
+  const health = (await res.json()) as Health;
+  expect(["ok", "degraded"], `flow runtime status ${String(health.status)}`).toContain(health.status);
+  expect(typeof health.agents, "flow runtime reports an agent count").toBe("number");
+  return health as Health & { agents: number };
+}
+
+/** The CI wiring: in CI the job starts the runtime and exports its address, so
+ *  a missing address fails; a local run without a runtime skips, saying so. */
+function requireFlowRuntime(): void {
+  if (FLOW_RUNTIME_URL) return;
+  expect(process.env.CI, "WAYFLOW_BASE_URL is not set in CI").toBeFalsy();
+  test.skip(true, "no flow runtime: WAYFLOW_BASE_URL is not set for this local run");
 }
 
 async function install(page: Page, zip: Buffer, kind: "Agent" | "Connector", landing: (url: URL) => boolean) {
@@ -397,18 +413,47 @@ test("a made-up agent is installed through the screen and started with its decla
   await startWithItsInput(page, slug, `tarnwick note ${TAG}`);
 });
 
-test("the flow runtime mounts the uploaded made-up agent, and the run is answered at its gate and run to its end", async ({ page }) => {
-  // EXPECTED TO FAIL until the issue below is closed. Playwright reports this
-  // test red the moment it passes, so the mark is removed with the fix.
-  test.fail(true, `${RUNTIME_MOUNT_ISSUE}: an agent installed through the Upload Extension screen is never mounted by the flow runtime`);
-  test.setTimeout(420_000);
-  if (!FLOW_RUNTIME_URL) {
-    // In CI the job starts the flow runtime and exports its address; a CI run
-    // without it is a broken job, never a skip.
-    expect(process.env.CI, "WAYFLOW_BASE_URL is not set in CI").toBeFalsy();
-    test.skip(true, "no flow runtime: WAYFLOW_BASE_URL is not set for this local run");
-    return;
+// THE DEFECT, ASSERTED AS THE PRODUCT SHOWS IT TODAY. A plain assertion and no
+// `test.fail`: `test.fail` would accept ANY failure of the test, a missing CI
+// wiring, a failed install or a crashed runtime included. Here every
+// precondition is asserted normally and fails the job, and the one expectation
+// that stands for the defect passes only while the runtime is up, healthy and
+// still counting no more agents than before the install.
+test(`the flow runtime does not yet mount an agent uploaded through the screen (${RUNTIME_MOUNT_ISSUE})`, async ({ page }) => {
+  test.setTimeout(300_000);
+  requireFlowRuntime();
+  const slug = `tarnwick-${TAG}m`;
+
+  // Preconditions, asserted normally: the runtime is up and counts, both
+  // packages install through the screen, the agent is on /agents.
+  const before = await flowRuntimeHealth();
+  await installThroughScreen(page, slug);
+  await page.goto("/agents");
+  await expect(page.locator(`a[href="/agents/${VENDOR}/${slug}-agent/new"]`).first()).toBeVisible({
+    timeout: 30_000,
+  });
+
+  // The defect: through the whole window, every read answers healthy and the
+  // count never rises; the last read is taken at the end of the window, so a
+  // runtime that crashed during it fails here as a crash, not as the defect.
+  let highest = before.agents;
+  for (let i = 0; i < 12; i++) {
+    await page.waitForTimeout(5_000);
+    highest = Math.max(highest, (await flowRuntimeHealth()).agents);
   }
+  expect(
+    highest,
+    `${RUNTIME_MOUNT_ISSUE} looks fixed: the flow runtime now mounts an agent uploaded through the screen ` +
+      `(agents ${before.agents} -> ${highest}). Remove this test and enable the parked run-to-its-end test below.`,
+  ).toBeLessThanOrEqual(before.agents);
+});
+
+// PARKED UNTIL cinatra#5461 IS FIXED: points 3 to 5 need the runtime to mount
+// the uploaded agent. `test.fixme` does not run the body, and the report lists
+// the test as skipped, so none of it counts as proven.
+test.fixme(`a made-up agent is answered at its gate and run to its end (waits on ${RUNTIME_MOUNT_ISSUE})`, async ({ page }) => {
+  test.setTimeout(420_000);
+  requireFlowRuntime();
   const slug = `tarnwick-${TAG}g`;
   const startAnswer = `tarnwick note ${TAG}g`;
   const gateAnswer = `tarnwick verdict ${TAG}g`;
@@ -417,8 +462,8 @@ test("the flow runtime mounts the uploaded made-up agent, and the run is answere
   const before = await flowRuntimeHealth();
   await installThroughScreen(page, slug);
   await expect
-    .poll(async () => (await flowRuntimeHealth()).agents ?? 0, { timeout: 60_000 })
-    .toBeGreaterThan(before.agents ?? 0);
+    .poll(async () => (await flowRuntimeHealth()).agents, { timeout: 60_000 })
+    .toBeGreaterThan(before.agents);
   const failed = JSON.stringify((await flowRuntimeHealth()).failed_agents ?? []);
   expect(failed, "the flow runtime names no failed mount of the made-up agent").not.toContain(slug);
 

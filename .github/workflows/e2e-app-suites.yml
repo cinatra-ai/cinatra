@@ -833,20 +833,24 @@ jobs:
       # compose file and the mount guard job (validate-agents.yml) start it.
       # An EMPTY host port, read back, so two jobs on one machine never race
       # for 3010 (cinatra#3267). Its address goes to $GITHUB_ENV before the
-      # server starts, because the server reads WAYFLOW_BASE_URL.
+      # server starts, because the server reads WAYFLOW_BASE_URL. The image is
+      # run by the ID this build wrote (--iidfile), never by a tag: a tag on a
+      # Docker daemon shared by several jobs can be moved by another job
+      # between the build and the run.
       - name: Start the flow runtime over the agent runtime mount
         run: |
           set -euo pipefail
           mkdir -p "$CINATRA_EXTENSION_DATA_ROOT/.agent-mount"
           name="wayflow-upload-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          docker build -t cinatra-wayflow:extensions-upload docker/wayflow
+          docker build --iidfile "$RUNNER_TEMP/wayflow-upload.iid" docker/wayflow
+          image="$(cat "$RUNNER_TEMP/wayflow-upload.iid")"
           docker run -d --name "$name" -p 127.0.0.1::3010 \
             -e PORT=3010 \
             -e CINATRA_AGENTS_DIR=/agents \
             -e CINATRA_BRIDGE_TOKEN \
             -e CINATRA_CONTEXT_ATTEST_KEY \
             -v "$CINATRA_EXTENSION_DATA_ROOT/.agent-mount:/agents:ro" \
-            cinatra-wayflow:extensions-upload
+            "$image"
           echo "UPLOAD_WAYFLOW_CONTAINER=${name}" >> "$GITHUB_ENV"
           port="$(docker port "$name" 3010/tcp | head -n 1 | sed 's/.*://')"
           [ -n "$port" ] || { echo "::error::could not read back the mapped flow runtime port"; exit 1; }
