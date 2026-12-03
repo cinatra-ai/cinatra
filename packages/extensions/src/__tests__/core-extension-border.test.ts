@@ -85,6 +85,7 @@ type GateModule = {
     ports?: boolean;
     declaredTypeIds?: Map<string, string[]>;
     singleFamilyKinds?: Map<string, string[]>;
+    coreToolRegistrations?: { primitiveName: string; file: string; road: string; line: number }[];
   }) => {
     findings: Finding[];
     violations: Finding[];
@@ -648,7 +649,7 @@ describe("core/extension border — pack-type-id-in-core reads the declared type
       },
     );
     try {
-      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [] });
       expect(r.violations.filter((f) => f.rule === "pack-type-id-in-core").map((f) => `${f.file}:${f.line} ${f.detail}`).sort()).toEqual([
         "src/lib/route.ts:1 @example-org/quill-ledger:invoice",
         "src/lib/route.ts:2 @example-org/quill-ledger:invoice (occurrence 2)",
@@ -665,7 +666,7 @@ describe("core/extension border — pack-type-id-in-core reads the declared type
       { "src/app/panel.tsx": "export function Panel() {\n  return <p>@cinatra-ai/zephyr:card</p>;\n}\n" },
     );
     try {
-      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [] });
       expect(r.violations.filter((f) => f.rule === "pack-type-id-in-core").map((f) => `${f.file}:${f.line} ${f.detail}`)).toEqual([
         "src/app/panel.tsx:2 @cinatra-ai/zephyr:card",
       ]);
@@ -686,7 +687,7 @@ describe("core/extension border — pack-type-id-in-core reads the declared type
       },
     );
     try {
-      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [] });
       expect(r.violations.filter((f) => f.rule === "pack-type-id-in-core").map((f) => `${f.file}:${f.line} ${f.detail}`).sort()).toEqual([
         "src/app/widget.tsx:1 @cinatra-ai/widget:refund",
         "src/app/widget.tsx:3 @cinatra-ai/widget:refund (occurrence 2)",
@@ -718,7 +719,7 @@ describe("core/extension border — pack-type-id-in-core reads the declared type
       },
     );
     try {
-      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [] });
       expect(r.violations.filter((f) => f.rule === "pack-type-id-in-core").map((f) => `${f.file}:${f.line} ${f.detail}`).sort()).toEqual([
         "src/lib/charts.ts:1 @acme/charts:line_item",
         "src/lib/charts.ts:2 @acme/charts:LineItem",
@@ -757,7 +758,7 @@ describe("core/extension border — pack-type-id-in-core reads the declared type
       },
     );
     try {
-      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false });
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [] });
       expect(r.violations.filter((f) => f.rule === "pack-type-id-in-core").map((f) => `${f.file}:${f.line} ${f.detail}`).sort()).toEqual([
         "src/lib/route.ts:3 @acme/charts:bar",
         "src/lib/route.ts:4 @cinatra-ai/widget:receipt",
@@ -774,7 +775,7 @@ describe("core/extension border — pack-type-id-in-core reads the declared type
       { "src/lib/route.ts": 'export const T = "plain";\n' },
     );
     try {
-      expect(() => gate.scanRepository({ repoRoot: root, baselinePath, ports: false })).toThrow(
+      expect(() => gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [] })).toThrow(
         /cannot read the declared object type ids .*@example-org\/absent-connector/,
       );
     } finally {
@@ -1150,9 +1151,9 @@ describe("core/extension border — pack-step-kind-in-core", () => {
       mkdirSync(path.join(root, "packages", "agents", "src"), { recursive: true });
       const baselinePath = path.join(root, "ledger.json");
       writeFileSync(baselinePath, JSON.stringify(withRules(ALL(), [kindEntry()])));
-      expect(() => gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map() })).toThrow(/no step-screen kind table/);
+      expect(() => gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map() })).toThrow(/no step-screen kind table/);
       writeFileSync(path.join(root, TABLE_FILE), table(["list-picker", "acme-invoice-approval"]));
-      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
       expect(r.stale).toEqual([`pack-step-kind-in-core::${KIND_KEY}`]);
       expect(gate.staleVerdict(r.stale).ok).toBe(false);
       expect(r.violations.map((f) => f.detail)).toEqual(["acme-invoice-approval (@cinatra-ai/acme-invoice-agent)"]);
@@ -1254,7 +1255,7 @@ describe("core/extension border — a step kind that one extension family uses",
       );
       const baselinePath = path.join(root, "ledger.json");
       writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
-      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map() });
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map() });
       expect(r.violations.filter((f) => f.rule === RULE).map((f) => [f.detail, f.message.includes("(@example-org/quill-agent)")])).toEqual([["ledger-pick", true]]);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -1282,7 +1283,7 @@ describe("core/extension border — a step kind that one extension family uses",
         );
         const baselinePath = path.join(root, "ledger.json");
         writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries }));
-        return gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map(kinds) });
+        return gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map(kinds) });
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
@@ -1520,7 +1521,7 @@ describe("core/extension border — pack-step-kind-in-core reads the syntax tree
       const baselinePath = path.join(root, "ledger.json");
       const entries = [{ rule: "pack-step-kind-in-core", key: LEDGER_KEY, reason: "fixture" }];
       writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries }));
-      return { repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map<string, string[]>(), singleFamilyKinds: new Map<string, string[]>() };
+      return { repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map<string, string[]>(), singleFamilyKinds: new Map<string, string[]>(), coreToolRegistrations: [] };
     };
 
     it("keeps the kind's row live after the pack is unpinned, and stale once the kind is gone", () => {
@@ -2510,7 +2511,7 @@ describe("core/extension border — single-package-declaration-reader", () => {
         const baselinePath = path.join(root, "ledger.json");
         const STALE = `src/lib/gone.ts::${QUILL}`;
         writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [e(STALE)] }));
-        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
+        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
         expect(r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`)).toEqual([`src/lib/reader.ts:1 ${QUILL}`]);
         expect(r.stale).toEqual([`${RULE}::${STALE}`]);
         expect(gate.staleVerdict(r.stale).ok).toBe(false);
@@ -2636,7 +2637,7 @@ describe("core/extension border — pack-slug-in-core-template-span", () => {
         const baselinePath = path.join(root, "ledger.json");
         const STALE = `src/lib/gone.ts::${QUILL}`;
         writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [e(STALE)] }));
-        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
+        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
         expect(r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`)).toEqual([`src/lib/route.ts:1 ${QUILL}`]);
         expect(r.stale).toEqual([`${RULE}::${STALE}`]);
       } finally {
@@ -2776,7 +2777,7 @@ describe("core/extension border — pack-slug-in-core-regex", () => {
         const baselinePath = path.join(root, "ledger.json");
         const STALE = `src/lib/gone.ts::${QUILL}`;
         writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [e(STALE)] }));
-        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
+        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
         expect(r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`)).toEqual([`src/lib/route.ts:1 ${QUILL}`]);
         expect(r.stale).toEqual([`${RULE}::${STALE}`]);
       } finally {
@@ -2911,7 +2912,7 @@ describe("core/extension border — pack-slug-in-core-json", () => {
         const baselinePath = path.join(root, "ledger.json");
         const STALE = `src/lib/gone.json::${QUILL} at /a`;
         writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [e(STALE)] }));
-        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
+        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
         const v = r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`).sort();
         expect(v.length).toBe(2);
         expect(v[0]).toBe(`packages/agents/package.json:1 ${QUILL} at /dependencies/@example-org~1quill-ledger-connector (key)`);
@@ -2965,7 +2966,7 @@ describe("core/extension border — pack-slug-in-core-root-json", () => {
       for (const [f, text] of Object.entries(files)) put(f, text);
       const baselinePath = path.join(root, "ledger.json");
       writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
-      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
       return r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`).sort();
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -3115,7 +3116,7 @@ describe("core/extension border — pack-slug-in-core-config-json", () => {
       for (const [f, text] of Object.entries(files)) put(f, text);
       const baselinePath = path.join(root, "ledger.json");
       writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
-      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
       return r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`).sort();
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -3206,4 +3207,507 @@ describe("core/extension border — pack-slug-in-core-config-json", () => {
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
     }, 60_000);
   });
+});
+
+// cinatra#5356, stage 1: `pack-short-name-set-in-core`. A closed set in core that holds the short names
+// (package leaf without its kind suffix) of two or more pinned extensions that are not artifacts.
+describe("core/extension border — pack-short-name-set-in-core", () => {
+  const RULE = "pack-short-name-set-in-core";
+  const PACKS_HERE = [
+    "@example-org/quill-connector",
+    "@example-org/brisk-connector",
+    "@example-org/orbit-desk-agent",
+    "@example-org/note-connector",
+    "@example-org/paper-artifact",
+    "@example-org/glass-artifacts",
+  ];
+  const e = (key: string, rule = RULE) => ({ rule, key, reason: "a standing set recorded in a fixture ledger" });
+
+  // A fixture tree with the packs in the locks, a kind table (the gate fails closed without one) and the
+  // given files; returns the rule's findings as `file:line detail`, sorted.
+  const setFindings = (files: Record<string, string>): string[] => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-short-name-set-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const lock = JSON.stringify({ packages: PACKS_HERE.map((packageName) => ({ packageName })) });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      put(
+        "packages/agents/src/synthetic-kind-table.ts",
+        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+      );
+      for (const [f, text] of Object.entries(files)) put(f, text);
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
+      return r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`).sort();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const one = (text: string) => setFindings({ "src/lib/x.ts": text });
+
+  it("finds two short names in an array, a Set, a z.enum list, a union type, switch cases, one condition and object keys", () => {
+    expect(one('export const A = ["quill", "brisk"];\n')).toEqual(["src/lib/x.ts:1 brisk, quill (array literal)"]);
+    expect(one('export const S = new Set(["quill", "orbit-desk", "other"]);\n')).toEqual([
+      "src/lib/x.ts:1 orbit-desk, quill (array literal)",
+    ]);
+    expect(one('import { z } from "zod";\nexport const Z = z.enum(["brisk", "quill"]);\n')).toEqual([
+      "src/lib/x.ts:2 brisk, quill (array literal)",
+    ]);
+    expect(one('export type Site = "quill" | "brisk" | "custom";\n')).toEqual(["src/lib/x.ts:1 brisk, quill (union type)"]);
+    expect(
+      one('export function f(k: string) {\n  switch (k) {\n    case "quill":\n      return 1;\n    case "brisk":\n      return 2;\n  }\n  return 0;\n}\n'),
+    ).toEqual(["src/lib/x.ts:2 brisk, quill (switch cases)"]);
+    expect(one('export const ok = (k: string) => k === "quill" || (k !== "x" && "brisk" == k);\n')).toEqual([
+      "src/lib/x.ts:1 brisk, quill (one condition)",
+    ]);
+    expect(one('export const T = {\n  quill: 1,\n  "brisk": 2,\n  other: 3,\n};\n')).toEqual(["src/lib/x.ts:1 brisk, quill (object keys)"]);
+  });
+
+  it("counts each set once, and a second equal set in the same file by its occurrence", () => {
+    expect(one('export type A = "quill" | "brisk";\nexport type B = "brisk" | "quill";\n')).toEqual([
+      "src/lib/x.ts:1 brisk, quill (union type)",
+      "src/lib/x.ts:2 brisk, quill (union type) (occurrence 2)",
+    ]);
+  });
+
+  it("does not find an everyday word in a single comparison or in a set with no second short name", () => {
+    expect(
+      one(
+        'export const a = (k: string) => k === "note";\n' +
+          'export const b = ["note", "draft", "note"];\n' +
+          'export type C = "note" | "todo";\n' +
+          'export const d = { note: 1, draft: 2 };\n' +
+          'export const e = (k: string) => { switch (k) { case "note": return 1; default: return 0; } };\n',
+      ),
+    ).toEqual([]);
+  });
+
+  it("does not find artifact short names, which name a kind of content core may name too", () => {
+    expect(one('export type Part = "paper" | "glass";\nexport const P = ["paper", "glass", "quill"];\n')).toEqual([]);
+  });
+
+  it("does not find a renamed variable, a destructuring pattern, a comment, a sentence or an import", () => {
+    expect(
+      one(
+        'import quill from "quill";\nimport brisk from "brisk";\n' +
+          "export const list = [quill, brisk];\n" +
+          "export function g(x: { quill: number; brisk: number }) {\n" +
+          "  const { quill: a, brisk: b } = x;\n" +
+          "  let quill = 0, brisk = 0;\n" +
+          "  ({ quill, brisk } = x);\n" +
+          "  return a + b + quill + brisk;\n" +
+          "}\n" +
+          '// ["quill", "brisk"]\n' +
+          'export const text = "quill and brisk";\n' +
+          'export const joined = ["quill-x", "brisk-y"];\n',
+      ),
+    ).toEqual([]);
+  });
+
+  // The invariant: equivalent spellings of one set give exactly one finding with the same text, so a
+  // refactor between them never changes the recorded list.
+  const SPELLINGS: Record<string, string[]> = {
+    "brisk, quill (array literal)": [
+      'export const A = ["quill", "brisk"];',
+      'export const A = [("quill"), ("brisk")];',
+      'export const A = ["quill" as const, "brisk" as const];',
+      'export const A = ["quill", "brisk"] as const;',
+      'export const A = ["quill", "brisk"] satisfies readonly string[];',
+      'export const A = [<const>"quill", `brisk`];',
+      'export const A = new Set(["quill" as const, "brisk"]);',
+      'export const A = (["quill", "brisk"] as string[])!;',
+    ],
+    "brisk, quill (object keys)": [
+      "export const T = { quill: 1, brisk: 2 };",
+      'export const T = { "quill": 1, "brisk": 2 };',
+      'export const T = { ["quill"]: 1, ["brisk" as const]: 2 };',
+      "export const T = { quill() { return 1; }, brisk() { return 2; } };",
+      "export const T = { get quill() { return 1; }, set brisk(v: number) { void v; } };",
+      "const quill = 1;\nconst brisk = 2;\nexport const T = { quill, brisk };",
+      "export const T = { async quill() { return 1; }, *brisk() { yield 2; } };",
+    ],
+    "brisk, quill (one condition)": [
+      'export const c = (p: string) => p === "quill" || p === "brisk";',
+      'export const c = (p: string) => (p === "quill") || ((p === "brisk"));',
+      'export const c = (p: string) => !(p === "quill") && !(p === "brisk");',
+      'export const c = (p: string) => !(p === "quill" || p === "brisk");',
+      'export const c = (p: string) => p !== "quill" && p !== "brisk";',
+      'export const c = (p: string, flag: boolean) => flag && ((p === "quill" || p === "brisk") as boolean);',
+      'export const c = (p: string | null) => p! === ("quill" as const) || !!(p === "brisk")!;',
+      'export const c = (p: string, f: boolean) => !(f && !(p === "quill")) || (p === "brisk" satisfies boolean);',
+    ],
+    "brisk, quill (union type)": [
+      'export type U = "quill" | "brisk";',
+      'export type U = ("quill") | ("brisk");',
+      'export type U = "quill" | ("brisk" | "other");',
+      'export type U = | "quill" | "brisk";',
+    ],
+    "brisk, quill (switch cases)": [
+      'export const s = (k: string) => { switch (k) { case "quill": return 1; case "brisk": return 2; } return 0; };',
+      'export const s = (k: string) => { switch (k) { case ("quill"): return 1; case "brisk" as const: return 2; } return 0; };',
+    ],
+  };
+  for (const [detail, texts] of Object.entries(SPELLINGS)) {
+    it(`every equivalent spelling of one set gives exactly one finding: ${detail}`, () => {
+      for (const text of texts) {
+        expect({ text, got: one(`${text}\n`).map((f) => f.replace(/^src\/lib\/x\.ts:\d+ /, "")) }).toEqual({ text, got: [detail] });
+      }
+    });
+  }
+
+  // The invariant at a condition's border: an operand of `&&`, `||`, `??` or `!` that is not a
+  // comparison is read exactly as if it stood alone, so a set placed there gives the same one finding.
+  const OPERAND_SETS: Record<string, string> = {
+    '["quill", "brisk"]': "brisk, quill (array literal)",
+    'new Set(["quill", "brisk"])': "brisk, quill (array literal)",
+    'z.enum(["quill", "brisk"])': "brisk, quill (array literal)",
+    "({ quill: 1, brisk: 2 })": "brisk, quill (object keys)",
+    '(() => { switch (k) { case "quill": return 1; case "brisk": return 2; } return 0; })': "brisk, quill (switch cases)",
+    'ok(k === "quill" || k === "brisk")': "brisk, quill (one condition)",
+  };
+  const PLACEMENTS = [
+    (x: string) => x,
+    (x: string) => `flag && ${x}`,
+    (x: string) => `${x} && flag`,
+    (x: string) => `flag || ${x}`,
+    (x: string) => `${x} || flag`,
+    (x: string) => `flag ?? ${x}`,
+    (x: string) => `${x} ?? flag`,
+    (x: string) => `!${x}`,
+    (x: string) => `!(${x})`,
+    (x: string) => `flag && (${x} as unknown)`,
+    (x: string) => `(flag || (${x})!) && other`,
+    (x: string) => `!(flag && !(${x} satisfies unknown))`,
+  ];
+  const PRELUDE = "declare const flag: any, other: any, k: string, z: any;\ndeclare function ok(b: unknown): boolean;\n";
+  for (const [set, detail] of Object.entries(OPERAND_SETS)) {
+    it(`a set as an operand of a condition gives the same one finding as alone: ${detail} from ${set.slice(0, 24)}`, () => {
+      for (const place of PLACEMENTS) {
+        const text = `${PRELUDE}export const v = ${place(set)};\n`;
+        expect({ text, got: one(text) }).toEqual({ text, got: [`src/lib/x.ts:3 ${detail}`] });
+      }
+    });
+  }
+
+  it("a condition whose comparisons form a set, plus a set as an operand, gives exactly two findings", () => {
+    const others: Record<string, string> = {
+      '["orbit-desk", "note"]': "note, orbit-desk (array literal)",
+      "({ note: 1, 'orbit-desk': 2 })": "note, orbit-desk (object keys)",
+      'ok(k === "orbit-desk" || k === "note")': "note, orbit-desk (one condition)",
+    };
+    for (const [set, detail] of Object.entries(others)) {
+      for (const text of [
+        `${PRELUDE}export const v = (k === "quill" || k === "brisk") && ${set};\n`,
+        `${PRELUDE}export const v = ${set} || !(k !== "quill" && k !== "brisk");\n`,
+      ]) {
+        expect({ text, got: one(text) }).toEqual({
+          text,
+          got: ["src/lib/x.ts:3 brisk, quill (one condition)", `src/lib/x.ts:3 ${detail}`].sort(),
+        });
+      }
+    }
+  });
+
+  it("a condition ends at a call argument, a ternary branch and a statement border", () => {
+    expect(one('export const a = (p: string) => ok(p === "quill") || ok(p === "brisk");\ndeclare function ok(b: boolean): boolean;\n')).toEqual([]);
+    expect(one('export const b = (p: string) => (p === "quill" ? 1 : p === "brisk" ? 2 : 0);\n')).toEqual([]);
+    expect(one('export function c(p: string) {\n  if (p === "quill") return 1;\n  if (p === "brisk") return 2;\n  return 0;\n}\n')).toEqual([]);
+    expect(one('export const d = (p: string) => ok(p === "quill" || p === "brisk") && p === "x";\ndeclare function ok(b: boolean): boolean;\n')).toEqual([
+      "src/lib/x.ts:1 brisk, quill (one condition)",
+    ]);
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = "src/lib/x.ts::brisk, quill (union type)";
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then shrink-only", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [e(KEY)], [e(KEY), e(`${KEY} (occurrence 2)`)]);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY} (occurrence 2)`]);
+    });
+
+    it("the real tree: every finding of the rule is recorded, and nothing else is", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      expect(doc.rules).toContain(RULE);
+      expect(found.length).toBeGreaterThan(0);
+      expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
+    }, 60_000);
+  });
+});
+
+// cinatra#5354, stage 1: `pack-named-core-tool`. A tool that core registers itself by
+// `server.registerTool("<name>", ...)` under a name that STARTS with two or more leading words of one
+// pinned package's name is a finding, one per name and file. The candidates are the `mcp` rows of the
+// authz inventory; a row counts only when the parsed file holds such a call with that name. Made-up
+// names only. A missing function or a throw shows as a line of the compared list, so on a tree
+// without the rule a case fails by assertion.
+describe("core/extension border — pack-named-core-tool", () => {
+  const RULE = "pack-named-core-tool";
+  type Row = { primitiveName: string; file: string; road: string; line: number };
+  type Tools = {
+    scanCoreToolRegistrations?: (input: { rows: Row[]; packs: Set<string>; readText: (file: string) => string | null }) => Finding[];
+    readCoreToolRegistrations?: (repoRoot: string) => Row[];
+  };
+  const tools = gate as unknown as Tools;
+  const PACKS = new Set(["@example-org/quill-ledger-agent", "@example-org/quill-notes-connector"]);
+  const FILE = "src/lib/acme/mcp.ts";
+  const row = (primitiveName: string, file = FILE, road = "mcp", line = 1): Row => ({ primitiveName, file, road, line });
+  const reg = (name: string, object = "server") => `${object}.registerTool("${name}", {}, async () => ({}));`;
+  /** Rows plus the text of each file (a missing file maps to null). */
+  const scan = (rows: Row[], texts: Record<string, string | null>): string[] => {
+    if (!tools.scanCoreToolRegistrations) return ["not a function"];
+    try {
+      return tools
+        .scanCoreToolRegistrations({ rows, packs: PACKS, readText: (f) => (f in texts ? texts[f] : null) })
+        .map((f) => `${f.rule} ${f.file}:${f.line} ${f.detail}`);
+    } catch (e) {
+      const m = (e as Error).message;
+      return [m.includes("stale") ? "threw: stale" : `threw: ${m}`];
+    }
+  };
+
+  it("finds a registration whose name starts with two words of one pinned package, once per name and file", () => {
+    const text = [reg("quill_ledger_invoice_send"), reg("quill_ledger_invoice_send"), reg("quill_ledger_agent", "this.server")].join("\n");
+    expect(scan([row("quill_ledger_invoice_send"), row("quill_ledger_agent")], { [FILE]: text })).toEqual([
+      `${RULE} ${FILE}:1 quill_ledger_invoice_send`,
+      `${RULE} ${FILE}:3 quill_ledger_agent`,
+    ]);
+  });
+
+  it("does not find a name that starts with one shared word, holds the words later, or carries no package's words", () => {
+    const names = ["quill_invoice_send", "invoice_quill_ledger_send", "objects_get", "quill_ledgers_list"];
+    expect(scan(names.map((n) => row(n)), { [FILE]: names.map((n) => reg(n)).join("\n") })).toEqual([]);
+  });
+
+  it("a row is only a candidate: a comment, a string, a template or a constant is no registration", () => {
+    const text = [
+      'const legacyName = "quill_ledger_old";',
+      '// server.registerTool("quill_ledger_old", {});',
+      '/* server.registerTool("quill_ledger_block", {}); */',
+      "const help = \"call server.registerTool('quill_ledger_in_string', {})\";",
+      'const tpl = `server.registerTool("quill_ledger_in_template", {})`;',
+      "export { legacyName, help, tpl };",
+    ].join("\n");
+    const names = ["quill_ledger_old", "quill_ledger_block", "quill_ledger_in_string", "quill_ledger_in_template"];
+    expect(scan(names.map((n) => row(n)), { [FILE]: text })).toEqual([]);
+  });
+
+  it("a regular expression holding `/*` does not hide a registration after it; a commented one beside a real one counts once", () => {
+    const text = [
+      "export function slashOrStar() {",
+      "  return /[/*]/;",
+      "}",
+      '// server.registerTool("quill_ledger_after", {});',
+      reg("quill_ledger_after"),
+    ].join("\n");
+    expect(scan([row("quill_ledger_after")], { [FILE]: text })).toEqual([`${RULE} ${FILE}:5 quill_ledger_after`]);
+  });
+
+  it("reads the name in the first argument only, as a literal or a template without a substitution", () => {
+    const text = [
+      "server.registerTool(`quill_ledger_tpl`, {});",
+      "server.registerTool(NAME, { title: \"quill_ledger_second\" });",
+      "server.registerTool(`quill_${part}`, {});",
+    ].join("\n");
+    expect(scan([row("quill_ledger_tpl"), row("quill_ledger_second")], { [FILE]: text })).toEqual([`${RULE} ${FILE}:1 quill_ledger_tpl`]);
+  });
+
+  it("reads only a callee `<...server>.registerTool`; another object's method of the same name is not read", () => {
+    const text = [reg("quill_ledger_client", "client"), reg("quill_ledger_mine", "mcpserver"), "server.register(\"quill_ledger_other\");"].join("\n");
+    expect(scan([row("quill_ledger_client"), row("quill_ledger_mine"), row("quill_ledger_other")], { [FILE]: text })).toEqual([
+      `${RULE} ${FILE}:2 quill_ledger_mine`,
+    ]);
+  });
+
+  it("an optional link anywhere in the call gives no finding, also with a row from a same-name table key; the plain call gives one", () => {
+    const table = 'export const TOOL_META: Record<string, object> = {\n  "quill_ledger_send": {},\n};';
+    const withCall = (call: string) => scan([row("quill_ledger_send")], { [FILE]: `${table}\n${call}\n` });
+    expect([
+      withCall('server?.registerTool("quill_ledger_send", {});'),
+      withCall('server.registerTool?.("quill_ledger_send", {});'),
+      withCall('this?.server.registerTool("quill_ledger_send", {});'),
+      withCall('this.server?.registerTool("quill_ledger_send", {});'),
+      withCall('server.registerTool("quill_ledger_send", {});'),
+    ]).toEqual([[], [], [], [], [`${RULE} ${FILE}:4 quill_ledger_send`]]);
+  });
+
+  it("reads only the closed callee shape: any other node kind in the object, type arguments or an asserted name are not read", () => {
+    const one = (call: string) => scan([row("quill_ledger_send")], { [FILE]: `${call}\n` });
+    const rejected = [
+      'registries?.[kind].mcpserver.registerTool("quill_ledger_send", {});',
+      'registries[kind].server.registerTool("quill_ledger_send", {});',
+      'getApp().server.registerTool("quill_ledger_send", {});',
+      '(server).registerTool("quill_ledger_send", {});',
+      '(app).server.registerTool("quill_ledger_send", {});',
+      '(app as App).server.registerTool("quill_ledger_send", {});',
+      'app!.server.registerTool("quill_ledger_send", {});',
+      'server!.registerTool("quill_ledger_send", {});',
+      'server.registerTool<Shape>("quill_ledger_send", {});',
+      'server.registerTool("quill_ledger_send" as const, {});',
+    ];
+    expect(rejected.map(one)).toEqual(rejected.map(() => []));
+    const accepted = [
+      'server.registerTool("quill_ledger_send", {});',
+      'this.server.registerTool("quill_ledger_send", {});',
+      'app.mcpserver.registerTool("quill_ledger_send", {});',
+      'this.app.host.server.registerTool("quill_ledger_send", {});',
+    ];
+    expect(accepted.map(one)).toEqual(accepted.map(() => [`${RULE} ${FILE}:1 quill_ledger_send`]));
+  });
+
+  it("reads only the packages the locks pin now: a package that only an old recorded entry names is not read", () => {
+    const OLD = "@cinatra-ai/zephyr-ledger-agent";
+    const root = makeTree({ [FILE]: `${reg("zephyr_ledger_send")}\n${reg("quill_ledger_send")}\n` });
+    try {
+      const baselinePath = path.join(root, "ledger.json");
+      const old = { rule: "pack-package-name-branch", key: `src/lib/old.ts::${OLD}`, reason: "an older crossing recorded in a fixture ledger" };
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [old] }));
+      const rows = [row("zephyr_ledger_send"), row("quill_ledger_send")];
+      const r = run({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map(), coreToolRegistrations: rows });
+      expect(gate.loadPackUniverse(root, [old]).packs.has(OLD)).toBe(true);
+      expect(r.findings.filter((f) => f.rule === RULE).map((f) => f.detail)).toEqual(["quill_ledger_send"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not read a table key, a passthrough row or a register_ctx row", () => {
+    const text = ['export const TOOL_META: Record<string, object> = {\n  "quill_ledger_key": {},\n};', reg("quill_ledger_road")].join("\n");
+    expect(scan([row("quill_ledger_key"), row("quill_ledger_road", FILE, "passthrough"), row("quill_ledger_road", FILE, "register_ctx")], { [FILE]: text })).toEqual([]);
+  });
+
+  it("fails closed on any row whose file is not in the tree (a stale inventory), a generic name included", () => {
+    expect(scan([row("objects_get", "src/lib/gone.ts", "passthrough")], {})).toEqual(["threw: stale"]);
+  });
+
+  it("reads core's rows of the inventory and fails closed on a missing inventory or one without a core row", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-core-tools-"));
+    const read = (): string[] => {
+      if (!tools.readCoreToolRegistrations) return ["not a function"];
+      try {
+        return tools.readCoreToolRegistrations(root).map((r) => `${r.file}::${r.primitiveName}`);
+      } catch (e) {
+        return [(e as Error).message.includes("fails closed") ? "threw: fails closed" : `threw: ${(e as Error).message}`];
+      }
+    };
+    const put = (rows: Row[]) => {
+      mkdirSync(path.join(root, "src/lib/authz/__generated__"), { recursive: true });
+      writeFileSync(path.join(root, "src/lib/authz/__generated__/inventory.json"), JSON.stringify({ primitives: rows }));
+    };
+    const EXT = "extensions/example-org/quill-ledger-agent/src/index.ts";
+    try {
+      expect(read()).toEqual(["threw: fails closed"]);
+      put([row("quill_ledger_x", EXT, "register_ctx")]);
+      expect(read()).toEqual(["threw: fails closed"]);
+      put([row("quill_ledger_x", EXT, "register_ctx"), row("quill_ledger_y")]);
+      expect(read()).toEqual([`${FILE}::quill_ledger_y`]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  /** A made-up tree the whole gate runs on: two locks, the kind table it needs, the given files. */
+  const makeTree = (files: Record<string, string>) => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-core-tools-repo-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    spawnSync("git", ["init", "-q"], { cwd: root });
+    const lock = JSON.stringify({ packages: [...PACKS].map((packageName) => ({ packageName })) });
+    put("cinatra-required-extensions.lock.json", lock);
+    put("cinatra-dev-extensions.lock.json", lock);
+    put(
+      "packages/agents/src/synthetic-kind-table.ts",
+      'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+    );
+    for (const [f, text] of Object.entries(files)) put(f, text);
+    return root;
+  };
+  const run = gate.scanRepository as unknown as (o: Record<string, unknown>) => { findings: Finding[]; violations: Finding[] };
+
+  it("a registration beside a recorded passthrough admission of the same name in the SAME file is still reported", () => {
+    const root = makeTree({ [FILE]: ['const ALLOWED_TOOLS = new Set(["quill_ledger_invoice_send"]);', reg("quill_ledger_invoice_send")].join("\n") + "\n" });
+    try {
+      const baselinePath = path.join(root, "ledger.json");
+      const recorded = { rule: "pack-named-passthrough", key: `${FILE}::quill_ledger_invoice_send`, reason: "a standing admission recorded in a fixture ledger" };
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [recorded] }));
+      const r = run({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map(), coreToolRegistrations: [row("quill_ledger_invoice_send")] });
+      expect(r.violations.map((f) => `${f.rule} ${f.file}::${f.detail}`)).toEqual([`${RULE} ${FILE}::quill_ledger_invoice_send`]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("the real inventory builder on a made-up tree: a call is found; a comment, a constant and a table key are not", () => {
+    const root = makeTree({
+      "tsconfig.json": JSON.stringify({ compilerOptions: { module: "esnext", moduleResolution: "bundler" } }),
+      "src/app/api/agents/passthrough/route.ts": 'const ALLOWED_TOOLS = new Set(["objects_get"]);\n',
+      [FILE]: [
+        "export function registerAcme(server: { registerTool: (n: string, o: object) => void }) {",
+        '  // server.registerTool("quill_ledger_comment_only", {});',
+        '  server.registerTool("quill_ledger_invoice_send", {});',
+        "}",
+        'export const legacyName = "quill_ledger_old";',
+        '// server.registerTool("quill_ledger_old", {});',
+        "export const TOOL_META: Record<string, object> = {",
+        '  "quill_ledger_key": {},',
+        "};",
+      ].join("\n") + "\n",
+    });
+    try {
+      mkdirSync(path.join(root, "src/lib/authz/__generated__"), { recursive: true });
+      const built = spawnSync(process.execPath, [path.join(REPO_ROOT, "scripts/build-authz-inventory.mjs"), "--root", root], { encoding: "utf8" });
+      expect(built.status, built.stderr).toBe(0);
+      const inventory = readFileSync(path.join(root, "src/lib/authz/__generated__/inventory.json"), "utf8");
+      for (const n of ["quill_ledger_comment_only", "quill_ledger_old", "quill_ledger_key", "quill_ledger_invoice_send"]) expect(inventory).toContain(n);
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      const found = run({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map() })
+        .findings.filter((f) => f.rule === RULE)
+        .map((f) => `${f.file}:${f.line} ${f.detail}`);
+      expect(found).toEqual([`${FILE}:3 quill_ledger_invoice_send`]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("is a rule of its own: seeded once against a base that does not list it, then a new entry is refused", () => {
+    const e = (key: string) => ({ rule: RULE, key: `${FILE}::${key}`, reason: "a standing crossing recorded in a fixture ledger" });
+    const all = [...new Set([...gate.KNOWN_RULES, RULE])];
+    const without = all.filter((r) => r !== RULE);
+    expect(gate.baselineGrowth({ rules: without, entries: [] }, { rules: all, entries: [] })).toEqual([]);
+    expect(gate.baselineGrowth({ rules: all, entries: [] }, { rules: all, entries: [e("quill_ledger_a")] })).toEqual([`new entry: ${RULE}::${FILE}::quill_ledger_a`]);
+  });
+
+  it("the real tree: every finding of the rule is recorded with the issue that removes it, and nothing else is", () => {
+    const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+    const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+    const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
+    expect(doc.rules).toContain(RULE);
+    expect(entries.map((x) => x.key).sort()).toEqual(found);
+    expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5354")).map((x) => x.key)).toEqual([]);
+  }, 60_000);
 });

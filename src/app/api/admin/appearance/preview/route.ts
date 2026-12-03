@@ -3,6 +3,9 @@ import { getActorContext } from "@/lib/auth-session";
 import { rejectCrossOrigin } from "@/lib/admin-origin-guard";
 import type { PreviewResponse } from "@/lib/theme/builder-view-model";
 import { derivePalette, parseBrandInputs } from "@/lib/theme/derive-palette";
+import { DEFAULT_THEME_PACK } from "@/lib/mode";
+import { isThemePack } from "@/lib/theme/operator-theme";
+import { readOperatorTheme } from "@/lib/theme/operator-theme-store";
 import { validateOperatorTheme } from "@/lib/theme/validate-overrides";
 
 // THE PREVIEW ROAD of the theme builder (cinatra#4731). The screen never holds
@@ -53,7 +56,10 @@ export async function POST(request: Request) {
       const response: PreviewResponse = { ok: false, set: null, measurements: [], refusals: [], problems: parsed.problems };
       return NextResponse.json(response);
     }
-    const derived = derivePalette(parsed.inputs);
+    // The diff is derived over the pack the draft names, else the instance's
+    // stored pack, else the default pack (cinatra#4728).
+    const pack = isThemePack(envelope.pack) ? envelope.pack : (readOperatorTheme()?.pack ?? DEFAULT_THEME_PACK);
+    const derived = derivePalette(parsed.inputs, pack);
     const response: PreviewResponse = {
       ok: derived.refusals.length === 0,
       set: derived.set,

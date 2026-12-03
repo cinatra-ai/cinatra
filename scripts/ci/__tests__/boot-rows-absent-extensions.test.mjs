@@ -111,3 +111,198 @@ describe("boot-rows-absent-extensions (cinatra#5362)", () => {
     );
   });
 });
+
+describe("boot-rows-absent-extensions, the catalog (cinatra#5362 stage 2)", () => {
+  const MANIFEST = resolve(HERE, "..", "..", "..", "packages", "sdk-extensions", "src", "manifest.ts");
+  const LONGER = "@madeup-vendor/plane-connector-extra-connector";
+  const obj = (kind, schema, table, name) => ({ kind, schema, table, name });
+  const names = async () => {
+    const m = await import(MANIFEST);
+    return { tablePrefix: m.extensionTablePrefix, roleName: m.extensionDatabaseRoleName };
+  };
+  const catalog = async (objects) => {
+    expect(typeof mod.catalogFindings).toBe("function");
+    return mod.catalogFindings(objects, { packs: new Set([REQUIRED, LONGER, ...absent]), absent, ...(await names()) });
+  };
+
+  it("flags an object named by the product's own name of a made-up absent extension, one key per object", async () => {
+    const m = await import(MANIFEST);
+    const table = `${m.extensionTablePrefix(ABSENT)}items`;
+    expect(
+      await catalog([
+        obj("table", "public", "", table),
+        obj("index", "public", "", `${table}_idx`),
+        obj("role", "", "", m.extensionDatabaseRoleName(ABSENT)),
+        obj("column", "public", "notes", "spare-flow-agent"),
+      ]),
+    ).toEqual([
+      `column public.notes.spare-flow-agent -> ${ABSENT_AGENT}`,
+      `index public.${table}_idx -> ${ABSENT}`,
+      `role ${m.extensionDatabaseRoleName(ABSENT)} -> ${ABSENT}`,
+      `table public.${table} -> ${ABSENT}`,
+    ]);
+  });
+
+  it("gives a name to the package of the longest prefix, and reads no required package or ordinary word", async () => {
+    const m = await import(MANIFEST);
+    expect(
+      await catalog([
+        obj("table", "public", "", `${m.extensionTablePrefix(LONGER)}items`),
+        obj("table", "public", "", `${m.extensionTablePrefix(REQUIRED)}items`),
+        obj("table", "public", "", "plane_connector_settings"),
+        obj("column", "public", "x", "airplane"),
+      ]),
+    ).toEqual([]);
+  });
+
+  it("counts objects of one kind that share a name (an overloaded function)", async () => {
+    const m = await import(MANIFEST);
+    const fn = `${m.extensionTablePrefix(ABSENT)}touch`;
+    expect(await catalog([obj("function", "public", "", fn), obj("function", "public", "", fn)])).toEqual([
+      `function public.${fn} -> ${ABSENT} (x2)`,
+    ]);
+  });
+
+  it("judges nothing from an empty catalog or one that lacks a table the rows came from", async () => {
+    expect(typeof mod.judge).toBe("function");
+    const n = await names();
+    const base = { rows: [anchor], required, absent, listed: {}, names: n };
+    expect(() => mod.judge({ ...base, catalog: [] })).toThrow(/no object/);
+    expect(() => mod.judge({ ...base, catalog: [obj("schema", "", "", "cinatra")] })).toThrow(/lacks 1 table/);
+    const m = await import(MANIFEST);
+    const verdict = mod.judge({
+      ...base,
+      catalog: [obj("table", "cinatra", "", "installed_extension"), obj("table", "public", "", `${m.extensionTablePrefix(ABSENT)}items`)],
+    });
+    expect(verdict.ok).toBe(false);
+    expect(verdict.unlisted).toEqual([`table public.${m.extensionTablePrefix(ABSENT)}items -> ${ABSENT}`]);
+  });
+
+  it("splits the dump in rows and catalog objects, and refuses a malformed catalog line", () => {
+    expect(typeof mod.splitDump).toBe("function");
+    const { rowsText, catalog: objects } = mod.splitDump(`cinatra.t\t{}\ncatalog\ttable\tcinatra\t\tt`);
+    expect(rowsText).toBe("cinatra.t\t{}");
+    expect(objects).toEqual([obj("table", "cinatra", "", "t")]);
+    expect(() => mod.splitDump("catalog\tnot-a-kind\ts\t\tn")).toThrow(/not a catalog object/);
+  });
+
+  it("judges every other package when the product refuses a name form for one (a 49-byte slug owns no role)", async () => {
+    expect(typeof mod.catalogFindings).toBe("function");
+    const m = await import(MANIFEST);
+    const long = `@cinatra-ai/${"x".repeat(39)}-connector`;
+    expect(long.length - "@cinatra-ai/".length).toBe(49);
+    expect(() => m.extensionDatabaseRoleName(long)).toThrow(/63-byte/);
+    const wide = new Set([...absent, long]);
+    const args = { packs: new Set([REQUIRED, ...wide]), absent: wide, tablePrefix: m.extensionTablePrefix, roleName: m.extensionDatabaseRoleName };
+    const clean = [obj("table", "cinatra", "", "installed_extension")];
+    expect(() => mod.catalogFindings(clean, args)).not.toThrow();
+    expect(mod.catalogFindings(clean, args)).toEqual([]);
+    const table = `${m.extensionTablePrefix(ABSENT)}items`;
+    expect(mod.catalogFindings([...clean, obj("table", "public", "", table)], args)).toEqual([`table public.${table} -> ${ABSENT}`]);
+    const verdict = mod.judge({ rows: [anchor], required, absent: wide, listed: {}, catalog: clean, names: await names() });
+    expect(verdict.ok).toBe(true);
+  });
+
+  it("nested prefixes: the product's grant decides the owner, else a name a required package also matches is ambiguous", async () => {
+    expect(typeof mod.catalogFindings).toBe("function");
+    const m = await import(MANIFEST);
+    const owner = "@madeup-vendor/plane-connector";
+    const nested = "@madeup-vendor/plane-connector-extra-connector";
+    const args = { packs: new Set([owner, nested, ABSENT_AGENT]), absent: new Set([nested, ABSENT_AGENT]), tablePrefix: m.extensionTablePrefix, roleName: m.extensionDatabaseRoleName };
+    const name = `${m.extensionTablePrefix(owner)}extra_connector_items`;
+    expect(name).toBe(`${m.extensionTablePrefix(nested)}items`);
+    const table = (grantees) => ({ ...obj("table", "public", "", name), grantees });
+    expect(mod.catalogFindings([table([])], args)).toEqual([]);
+    expect(mod.catalogFindings([table([m.extensionDatabaseRoleName(owner)])], args)).toEqual([]);
+    expect(mod.catalogFindings([table([m.extensionDatabaseRoleName(nested)])], args)).toEqual([`table public.${name} -> ${nested}`]);
+    const alone = `${m.extensionTablePrefix(ABSENT_AGENT)}runs`;
+    expect(mod.catalogFindings([obj("table", "public", "", alone)], args)).toEqual([`table public.${alone} -> ${ABSENT_AGENT}`]);
+  });
+
+  it("a leaf a required package shares under another scope is ambiguous, in the rows and in the catalog", async () => {
+    expect(typeof mod.unsharedLeaves).toBe("function");
+    const m = await import(MANIFEST);
+    const twin = "@madeup-other/plane-connector";
+    expect(mod.rowFindings([{ table: "cinatra.notes", row: { v: "plane-connector" } }], absent, new Set([twin]))).toEqual([]);
+    const args = { packs: new Set([twin, ...absent]), absent, tablePrefix: m.extensionTablePrefix, roleName: m.extensionDatabaseRoleName };
+    expect(mod.catalogFindings([obj("column", "public", "notes", "plane-connector")], args)).toEqual([]);
+  });
+
+  it("reads the grantees of a catalog line", () => {
+    expect(typeof mod.splitDump).toBe("function");
+    expect(() => mod.splitDump("catalog\ttable\tpublic\t\tt\tr1,r2")).not.toThrow();
+    expect(mod.splitDump("catalog\ttable\tpublic\t\tt\tr1,r2").catalog).toEqual([{ ...obj("table", "public", "", "t"), grantees: ["r1", "r2"] }]);
+  });
+
+  it("fails closed when the product's name functions cannot be loaded", async () => {
+    expect(typeof mod.loadNameFunctions).toBe("function");
+    await expect(mod.loadNameFunctions(mkdtempSync(join(tmpdir(), "boot-rows-no-manifest-")))).rejects.toThrow();
+  });
+
+  it("prod-boot-e2e.sh appends the catalog dump to the rows it pipes to the reader", () => {
+    const text = readFileSync(SCRIPT, "utf8");
+    expect(text).toContain('BOOT_CATALOG=$(docker exec "$PG" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 -c "$CATALOG_SQL")');
+    expect(text).toContain(`BOOT_ROWS+=$'\\n'"\${BOOT_CATALOG}"`);
+  });
+});
+
+describe("boot-rows-absent-extensions, package names that are not installed (cinatra#5362 stage 3)", () => {
+  const REPO = resolve(HERE, "..", "..", "..");
+  const LONE = "@madeup-vendor/lone-thing";
+  const WORKSPACE = "@madeup-vendor/workspace-thing";
+  const RESERVED = "@madeup-vendor/reserved-assistant";
+  const isScopedName = (v) => /^@[^/]+\/[^/]+$/.test(v);
+  const opts = { workspace: new Set([WORKSPACE]), reserved: RESERVED, isScopedName };
+  const find = (rows) => {
+    expect(typeof mod.notInstalledFindings).toBe("function");
+    return mod.notInstalledFindings([anchor, ...rows], opts);
+  };
+
+  it("a package name that is neither installed nor a workspace package nor the reserved identity is a finding", () => {
+    expect(find([{ table: "cinatra.agent_templates", row: { id: "t1", package_name: LONE } }])).toEqual([
+      `cinatra.agent_templates /package_name -> ${LONE} (not installed)`,
+    ]);
+  });
+
+  it("an installed package, a workspace package, the reserved identity and a value that is no scoped name are not", () => {
+    expect(
+      find([
+        { table: "cinatra.agent_templates", row: { package_name: REQUIRED } },
+        { table: "cinatra.agent_templates", row: { package_name: WORKSPACE } },
+        { table: "cinatra.agent_templates", row: { package_name: RESERVED } },
+        { table: "cinatra.agent_templates", row: { package_name: "plain-name" } },
+        { table: "cinatra.notes", row: { title: LONE } },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("reads a packageName inside a row's JSON value, also in a text column that holds JSON", () => {
+    expect(
+      find([
+        { table: "cinatra.skills", row: { payload: JSON.stringify({ source: { packageName: LONE } }) } },
+        { table: "cinatra.jobs", row: { data: { items: [{ packageName: LONE }] } } },
+      ]),
+    ).toEqual([
+      `cinatra.jobs /data/items/*/packageName -> ${LONE} (not installed)`,
+      `cinatra.skills /payload/source/packageName -> ${LONE} (not installed)`,
+    ]);
+  });
+
+  it("judges nothing when no package is installed, and fails an unlisted finding with its full key", () => {
+    expect(typeof mod.notInstalledFindings).toBe("function");
+    const base = { required, absent, listed: {} };
+    expect(() => mod.judge({ ...base, rows: [{ table: "cinatra.x", row: { v: REQUIRED } }], packageNames: opts })).toThrow(/installed_extension/);
+    const verdict = mod.judge({ ...base, rows: [anchor, { table: "cinatra.agent_templates", row: { package_name: LONE } }], packageNames: opts });
+    expect(verdict.ok).toBe(false);
+    expect(verdict.lines.join("\n")).toContain(`"cinatra.agent_templates /package_name -> ${LONE} (not installed)": "<repo#N>",`);
+  });
+
+  it("reads the workspace names and core's reserved assistant identity from the checkout", () => {
+    expect(typeof mod.workspacePackageNames).toBe("function");
+    const workspace = mod.workspacePackageNames(REPO);
+    expect(workspace.has("@cinatra-ai/agents")).toBe(true);
+    const reserved = mod.reservedAssistantPackageName(REPO);
+    expect(isScopedName(reserved)).toBe(true);
+    expect(workspace.has(reserved), "the reserved identity is no workspace package").toBe(false);
+  });
+});

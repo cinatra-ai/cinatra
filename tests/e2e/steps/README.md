@@ -86,8 +86,9 @@ imports only Node's builtins and its own files, so both of these work:
   whose frame was replaced (the page reloaded, the frame mounted anew) is
   stale: a step given it refuses (`unreadable`), naming that the frame is
   detached, and the caller calls `frameOf` again. A frame's palette is the
-  class the app writes on the frame document's root, read with
-  `readCount(scope, { selector: "html.dark" })` (or `html.cinatra`).
+  mode the app writes on the frame document's root, read with
+  `readCount(scope, { selector: 'html[data-mode="dark"]' })` (or
+  `html[data-mode="light"]`).
 
 ## `signInThroughPage(page, { credentials, budget, record, url?, bounds? })`
 

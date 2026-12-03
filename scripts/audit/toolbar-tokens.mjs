@@ -119,12 +119,14 @@ export function stripComments(source) {
 // the token files (same approach as scripts/design/snapshot-tokens.mjs: the
 // selector must sit directly before `{`, anchored at start-of-rule so
 // `.dark .cinatra { … }` never counts as the standalone `.cinatra` block).
+// Since cinatra#4728 a pack block lists its selectors (`:root[data-theme="retro"]…,
+// .cinatra {`): the selector may also be the last part of such a list.
 export function extractBlocks(cssText, selectors) {
   const stripped = stripComments(cssText);
   const found = new Map();
   for (const selector of selectors) {
     const escaped = selector.replace(/[-[\]/{}()*+?.\\^$|]/g, "\\$&");
-    const re = new RegExp(`(?:^|[};])\\s*${escaped}\\s*\\{([^}]*)\\}`, "g");
+    const re = new RegExp(`(?:^|[};])\\s*(?:[^{};]*,\\s*)?${escaped}\\s*\\{([^}]*)\\}`, "g");
     let m;
     while ((m = re.exec(stripped)) !== null) {
       const body = found.get(selector) ?? [];

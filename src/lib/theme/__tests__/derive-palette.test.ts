@@ -47,7 +47,7 @@ const NEAR_GREY: BrandInputs = { accent: "#8a8f99" };
 
 describe("derivePalette: three brand inputs, pinned", () => {
   it("cobalt: the accent is taken as given in light and lifted in dark; nothing else moves", () => {
-    const result = derivePalette(COBALT);
+    const result = derivePalette(COBALT, "retro");
     expect(result.refusals).toEqual([]);
     expect(result.adjustments).toEqual([]);
     expect(result.set.overrides).toMatchInlineSnapshot(`
@@ -74,7 +74,7 @@ describe("derivePalette: three brand inputs, pinned", () => {
   });
 
   it("bright amber: white text fails on it, so the light accent darkens and the warning colour steps away", () => {
-    const result = derivePalette(BRIGHT_AMBER);
+    const result = derivePalette(BRIGHT_AMBER, "retro");
     expect(result.refusals).toEqual([]);
     expect(result.set.overrides).toMatchInlineSnapshot(`
       {
@@ -131,7 +131,7 @@ describe("derivePalette: three brand inputs, pinned", () => {
   });
 
   it("a near-grey: the accent darkens for its text and the success colour steps away", () => {
-    const result = derivePalette(NEAR_GREY);
+    const result = derivePalette(NEAR_GREY, "retro");
     expect(result.refusals).toEqual([]);
     expect(result.set.overrides).toMatchInlineSnapshot(`
       {
@@ -176,8 +176,8 @@ describe("derivePalette: three brand inputs, pinned", () => {
 
 describe("derivePalette: the rules", () => {
   it("is deterministic", () => {
-    const a = derivePalette({ accent: "#2559c9", secondaryAccent: "#1f7a5c", neutralTint: "#c0392b", radiusStep: 1 });
-    const b = derivePalette({ accent: "#2559c9", secondaryAccent: "#1f7a5c", neutralTint: "#c0392b", radiusStep: 1 });
+    const a = derivePalette({ accent: "#2559c9", secondaryAccent: "#1f7a5c", neutralTint: "#c0392b", radiusStep: 1 }, "retro");
+    const b = derivePalette({ accent: "#2559c9", secondaryAccent: "#1f7a5c", neutralTint: "#c0392b", radiusStep: 1 }, "retro");
     expect(a).toEqual(b);
   });
 
@@ -190,7 +190,7 @@ describe("derivePalette: the rules", () => {
           const parsed = parseBrandInputs({ accent });
           expect(parsed.ok).toBe(true);
           if (!parsed.ok) continue;
-          const result = derivePalette(parsed.inputs);
+          const result = derivePalette(parsed.inputs, "retro");
           expect(result.refusals, `accent ${accent}`).toEqual([]);
           const again = validateOperatorTheme(result.set);
           expect(again.ok, `accent ${accent} re-validated`).toBe(true);
@@ -204,17 +204,17 @@ describe("derivePalette: the rules", () => {
   it("passes with a second accent, a neutral tint and every radius step", () => {
     for (const tint of ["#c0392b", "#2e7d32", "#5b3cc4", "#8a8f99", "#111111", "#fafafa"]) {
       for (const secondary of ["#1f7a5c", "#f59e0b", "#ffffff", "#000000"]) {
-        const result = derivePalette({ accent: "#2559c9", secondaryAccent: secondary, neutralTint: tint, radiusStep: 0 });
+        const result = derivePalette({ accent: "#2559c9", secondaryAccent: secondary, neutralTint: tint, radiusStep: 0 }, "retro");
         expect(result.refusals, `tint ${tint} secondary ${secondary}`).toEqual([]);
       }
     }
     for (const step of [0, 1, 2, 3, 4] as const) {
-      expect(derivePalette({ accent: "#2559c9", radiusStep: step }).refusals).toEqual([]);
+      expect(derivePalette({ accent: "#2559c9", radiusStep: step }, "retro").refusals).toEqual([]);
     }
   });
 
   it("returns the nearest passing accent for a very light accent and says what moved", () => {
-    const result = derivePalette({ accent: "#ffff00" });
+    const result = derivePalette({ accent: "#ffff00" }, "retro");
     expect(result.refusals).toEqual([]);
     const light = result.set.overrides.light["--primary"];
     expect(light).not.toBe("#ffff00");
@@ -237,7 +237,7 @@ describe("derivePalette: the rules", () => {
   });
 
   it("lifts a dark accent to the dark lightness on its hue and writes the pack's dark ink", () => {
-    const result = derivePalette({ accent: "#15213a" });
+    const result = derivePalette({ accent: "#15213a" }, "retro");
     expect(result.refusals).toEqual([]);
     const dark = srgbToOklch(rgb(result.set.overrides.dark["--accent"]));
     expect(dark.l).toBeGreaterThanOrEqual(DARK_ACCENT_LIGHTNESS - 0.01);
@@ -252,7 +252,7 @@ describe("derivePalette: the rules", () => {
 
   it("keeps the status colours in their hue families and 20 apart from the accent, both modes", () => {
     for (const inputs of [COBALT, BRIGHT_AMBER, NEAR_GREY, { accent: "#3f6e6b" }, { accent: "#a6384f" }, { accent: "#c79545" }]) {
-      const result = derivePalette(inputs);
+      const result = derivePalette(inputs, "retro");
       expect(result.refusals, inputs.accent).toEqual([]);
       for (const mode of ["light", "dark"] as const) {
         const accent = rgb(effective(result.set, "--primary", mode));
@@ -266,7 +266,7 @@ describe("derivePalette: the rules", () => {
   });
 
   it("writes only the tokens the inputs drive: no greys without a tint, no radii without a step", () => {
-    const result = derivePalette(COBALT);
+    const result = derivePalette(COBALT, "retro");
     const written = new Set([
       ...Object.keys(result.set.overrides.shared),
       ...Object.keys(result.set.overrides.light),
@@ -284,25 +284,25 @@ describe("derivePalette: the rules", () => {
 
   it("does not write a value the pack already resolves to, so the diff stays a diff", () => {
     // Light: `--primary-foreground` is white in the pack and white is the derived ink.
-    const result = derivePalette(COBALT);
+    const result = derivePalette(COBALT, "retro");
     expect(result.set.overrides.light["--primary-foreground"]).toBeUndefined();
     // Dark: `--primary` aliases `--accent`, so writing `--accent` is enough.
     expect(result.set.overrides.dark["--primary"]).toBeUndefined();
     expect(effective(result.set, "--primary", "dark")).toBe(result.set.overrides.dark["--accent"]);
     // Radius step 2 is the pack's own set; only `--radius` is written, because
     // the pack states it as 0.5rem in light and 0.625rem in dark.
-    expect(derivePalette({ ...COBALT, radiusStep: 2 }).set.overrides.shared).toEqual({ "--radius": "0.5rem" });
+    expect(derivePalette({ ...COBALT, radiusStep: 2 }, "retro").set.overrides.shared).toEqual({ "--radius": "0.5rem" });
   });
 
   it("writes the radius step for both modes as shared values", () => {
-    const result = derivePalette({ ...COBALT, radiusStep: 4 });
+    const result = derivePalette({ ...COBALT, radiusStep: 4 }, "retro");
     expect(result.set.overrides.shared).toEqual(RADIUS_STEP_VALUES[4]);
-    const square = derivePalette({ ...COBALT, radiusStep: 0 });
+    const square = derivePalette({ ...COBALT, radiusStep: 0 }, "retro");
     expect(square.set.overrides.shared["--radius"]).toBe("0");
   });
 
   it("re-hues the greys with the neutral tint at the pack's lightness and keeps every text pair", () => {
-    const result = derivePalette({ ...COBALT, neutralTint: "#c0392b" });
+    const result = derivePalette({ ...COBALT, neutralTint: "#c0392b" }, "retro");
     expect(result.refusals).toEqual([]);
     const tintHue = srgbToOklch(rgb("#c0392b")).h;
     for (const mode of ["light", "dark"] as const) {
@@ -325,14 +325,14 @@ describe("derivePalette: the rules", () => {
   });
 
   it("gives the sidebar's selection to the second accent, else to the accent", () => {
-    const own = derivePalette({ ...COBALT, secondaryAccent: "#1f7a5c" });
+    const own = derivePalette({ ...COBALT, secondaryAccent: "#1f7a5c" }, "retro");
     expect(own.refusals).toEqual([]);
     expect(own.set.overrides.light["--sidebar-primary"]).toBe("#1f7a5c");
     expect(own.set.overrides.light["--chart-2"]).toBe("#1f7a5c");
     const ink = rgb(effective(own.set, "--sidebar-primary-foreground", "dark"));
     expect(contrastRatio(ink, rgb(own.set.overrides.dark["--sidebar-primary"]))).toBeGreaterThanOrEqual(TEXT_CONTRAST_FLOOR);
 
-    const follows = derivePalette(COBALT);
+    const follows = derivePalette(COBALT, "retro");
     for (const mode of ["light", "dark"] as const) {
       expect(effective(follows.set, "--sidebar-primary", mode)).toBe(effective(follows.set, "--primary", mode));
       expect(overrideFor(follows.set, "--chart-2", mode)).toBeUndefined();

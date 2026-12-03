@@ -51,6 +51,7 @@ import type { Mode } from "@cinatra-ai/sdk-ui/use-mode";
 import { deltaE2000 } from "./color-difference";
 import { clampChroma, oklchToSrgb, srgbToOklch, toHex, type Oklch } from "./oklch";
 import { MODES_FOR_VALIDATION, type OperatorThemeSet, type ThemePack } from "./operator-theme";
+import { DEFAULT_THEME_PACK } from "@/lib/mode";
 import { packValues, resolveTokenValue } from "./theme-pack-values";
 import {
   FOCUS_RING_CONTRAST_FLOOR,
@@ -175,7 +176,8 @@ export const NEUTRAL_GROUND_TOKENS: readonly string[] = [
 /** Inks the neutral tint re-hues, each fitted to its text or boundary pairs afterwards. */
 export const NEUTRAL_INK_TOKENS: readonly string[] = ["--foreground", "--muted", "--line-strong"];
 
-/** The status colours and their hue families (OKLCH degrees), as the retro pack carries them. */
+/** The status colours and their hue families (OKLCH degrees). Both packs keep
+ *  their status colours inside these families (cinatra#4728). */
 export const STATUS_FAMILIES: Readonly<Record<string, { name: string; hue: readonly [number, number] }>> = {
   "--success": { name: "success", hue: [120, 200] },
   "--warning": { name: "warning", hue: [50, 100] },
@@ -257,6 +259,8 @@ export type DerivedPalette = {
 
 type ModeContext = {
   mode: Mode;
+  /** The pack the diff is derived over (cinatra#4728: neutral or retro). */
+  pack: ThemePack;
   /** The pack's values with the diff so far on top. */
   values: Record<string, string>;
   /** The diff this derivation writes for the mode. */
@@ -350,7 +354,7 @@ function deriveAccentLike(
   const light = ctx.mode === "light";
   // Light: white text, darken when needed. Dark: the pack's dark primary ink on
   // a lifted tint, lighten when needed.
-  const ink = light ? WHITE : (literalColour(packValues("retro", "dark"), "--primary-foreground") ?? WHITE);
+  const ink = light ? WHITE : (literalColour(packValues(ctx.pack, "dark"), "--primary-foreground") ?? WHITE);
   const inkName = light ? "white" : "the pack's dark primary ink";
   const target: Oklch = light ? source : clampChroma({ ...source, l: Math.max(source.l, DARK_ACCENT_LIGHTNESS) });
   const fit = fitLightness(target, light ? -1 : 1, (rgba) => accentProblem(ctx, rgba, ink, inkName, grounds) === null);
@@ -512,12 +516,12 @@ function sortedRecord(record: Record<string, string>): Record<string, string> {
  * Derive the operator diff over `pack` for the given brand inputs, both modes,
  * and validate it with the save road's validator. Deterministic.
  */
-export function derivePalette(inputs: BrandInputs, pack: ThemePack = "retro"): DerivedPalette {
+export function derivePalette(inputs: BrandInputs, pack: ThemePack = DEFAULT_THEME_PACK): DerivedPalette {
   const adjustments: Adjustment[] = [];
   const perMode: Record<Mode, Record<string, string>> = { light: {}, dark: {} };
 
   for (const mode of MODES_FOR_VALIDATION) {
-    const ctx: ModeContext = { mode, values: { ...packValues(pack, mode) }, diff: {}, adjustments };
+    const ctx: ModeContext = { mode, pack, values: { ...packValues(pack, mode) }, diff: {}, adjustments };
     deriveNeutrals(ctx, pack, inputs);
     deriveAccent(ctx, inputs);
     deriveSidebarSelection(ctx, inputs);

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // CSS-variable snapshot: emits / diffs a JSON record of every token the
-// application exports: the `:root`, `.cinatra` and `.dark` declarations of
+// application exports: the `:root` declarations and the four pack blocks
+// (retro as `.cinatra` / `.dark`, neutral light and dark) of
 // packages/design/src/tokens.css and the `@theme inline` mapping of
 // packages/design/src/theme.css, the one token source since cinatra#4726
 // (src/app/globals.css imports both and declares no token of its own; the
@@ -41,7 +42,17 @@ const css = (
 // met, and a comment such as `text-page-title-{sm,md,lg}` inside the `:root`
 // block ended the block there: 52 of the 82 root tokens and 43 of the 112
 // theme registrations were never snapshotted (cinatra#4726).
-const SCOPES = [":root", ".cinatra", ".dark", "@theme inline"];
+// The neutral pack's two blocks (cinatra#4728) are keyed by the selector each
+// block lists first; the retro blocks keep `.cinatra` and `.dark` in their
+// selector lists, so their keys are unchanged.
+const SCOPES = [
+  ":root",
+  ".cinatra",
+  ".dark",
+  ':root[data-theme="neutral"]:not([data-mode="dark"])',
+  ':root[data-theme="neutral"][data-mode="dark"]',
+  "@theme inline",
+];
 
 function topLevelRules(css) {
   const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
