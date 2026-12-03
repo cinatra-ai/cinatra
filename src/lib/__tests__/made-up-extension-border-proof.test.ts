@@ -294,6 +294,12 @@ const SYSTEM_OWNED = (() => {
 // ---------------------------------------------------------------------------
 // BEGIN EXPECTED-FAILURES
 const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
+  "kind-ending.upload-connector-validator": "cinatra#5466",
+  "kind-ending.upload-artifact-validator": "cinatra#5466",
+  "kind-ending.skill-packaging-verdict": "cinatra#5466",
+  "kind-ending.on-disk-connector-path-match": "cinatra#5466",
+  "kind-ending.dev-loader-kind": "cinatra#5466",
+  "kind-ending.cli-kind-of-a-lock-entry": "cinatra#5466",
   "family.llm-provider-adapter": "cinatra#5116",
   "llm-provider.offered": "cinatra#5115",
   "llm-provider.default-choice": "cinatra#5115",
@@ -311,6 +317,19 @@ const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
 const EXPECTED_FAILURE_REASONS: Readonly<Record<string, RegExp>> = {
   // Every pattern matches text the PRODUCT produced (a thrown message, a returned
   // reason, a returned value), never the wording of an assertion in this file.
+  // The kind-ending rules (cinatra#5362): each road's own refusal of a made-up
+  // name without a kind ending.
+  "kind-ending.upload-connector-validator":
+    /did not pass the connector validator: package name "@quorvane\/vellith" does not match the kind-at-end convention/,
+  "kind-ending.upload-artifact-validator":
+    /did not pass the artifact validator: package name "@quorvane\/vellith-notes" does not match the kind-at-end convention/,
+  "kind-ending.skill-packaging-verdict":
+    /^finalized: false; reason: pipeline-threw:\[skill-packaging\] refusing to install @quorvane\/vellith-lore [\s\S]*\[package-suffix\] package name must be SINGULAR/,
+  "kind-ending.on-disk-connector-path-match": /^package name "@quorvane\/vellith" does not match the generic-vendor connector regex \(wanted: valid\)$/,
+  // The dev loader answers `unknown` for a connector the boundary refuses.
+  "kind-ending.dev-loader-kind": /^the dev loader reads "@quorvane\/vellith" as: unknown \(wanted: /,
+  // The CLI's suffix table answers null for a name without a kind ending.
+  "kind-ending.cli-kind-of-a-lock-entry": /^the CLI names the kind of "@quorvane\/vellith": null \(wanted: /,
   // The ctx.capabilities port throws its own guard message: the made-up package
   // is not a first-party host-build extension (src/lib/extension-host-context.ts).
   "family.llm-provider-adapter": /not a first-party host-build extension\) may not register the host-internal system capability/,
@@ -759,6 +778,14 @@ vi.mock("@cinatra-ai/skills", async (importOriginal) => {
 import { runHostExtensionInstallAndActivate } from "@/lib/extension-runtime-activate";
 import { generateExtensionSigningKeyPair, signExtension } from "@/lib/extension-signature";
 import { sriForBytes } from "@/lib/extension-package-store-core";
+// The kind-ending rules of the other install roads (cinatra#5362).
+import { realpath } from "node:fs/promises";
+import { validateSuppliedPackageForKind } from "@/lib/archive-supplied-install";
+import { __loadOnePackageForTests as loadOneDevPackage } from "@/lib/extensions-dev-watcher";
+import { extensionRegistry } from "@cinatra-ai/extensions";
+import { checkConnectorRealpathMatch, createConnectorExtensionHandler } from "@cinatra-ai/extensions/connector-handler";
+import { createArtifactExtensionHandler } from "@cinatra-ai/extensions/artifact-handler";
+import { deriveKindFromName } from "../../../packages/cli/src/cinatra-dev-extensions.mjs";
 import { listExtensionMcpTools } from "@/lib/extension-mcp-registry";
 import { registerAllCapabilities } from "@/lib/mcp-server";
 import { createMcpRuntimeServer } from "../../../packages/mcp-server/src/runtime-server";
@@ -1422,6 +1449,50 @@ beforeAll(async () => {
   await install(BARE, String((manifest.cinatra as { kind: string }).kind));
 }, 60_000);
 
+// ---------------------------------------------------------------------------
+// THE KIND-ENDING RULES OF THE OTHER ROADS (cinatra#5362). Made-up packages whose
+// names carry no kind ending: an artifact and a skill (the connector is BARE).
+// The skill goes down the run-time road (its packaging verdict runs in the
+// pipeline's inert window); the others are read where each road reads a name.
+// ---------------------------------------------------------------------------
+const BARE_ARTIFACT = `${SCOPE}/${SLUG}-notes`;
+const BARE_SKILL = `${SCOPE}/${SLUG}-lore`;
+
+/** A made-up package, packed and signed the way `pack` does it. */
+async function packNamed(dirKey: string, files: PackageFiles): Promise<void> {
+  const name = String(files.manifest.name);
+  const root = path.join(workDir, "src", dirKey);
+  const src = path.join(root, "package");
+  await mkdir(src, { recursive: true });
+  await writeFile(path.join(src, "package.json"), JSON.stringify(files.manifest));
+  for (const f of files.files) {
+    await mkdir(path.dirname(path.join(src, f.name)), { recursive: true });
+    await writeFile(path.join(src, f.name), f.content);
+  }
+  const out = path.join(workDir, `${dirKey}.tgz`);
+  await tar.c({ gzip: true, cwd: root, file: out, portable: true, mtime: new Date(0) }, ["package"]);
+  const bytes = await readFile(out);
+  const integrity = sriForBytes(bytes, "sha512");
+  packed.set(name, {
+    bytes,
+    integrity,
+    signature: signExtension({ packageName: name, version: VERSION, integrity }, signingKeys.privateKeyPkcs8DerB64),
+  });
+}
+
+/** A package of `kind` from this file, renamed to `name`: every place its manifest names the package
+ *  (its name, an object type id it claims) carries the new name; nothing else changes. */
+function renamed(kind: Kind, name: string): PackageFiles {
+  const files = packageFiles(kind);
+  const from = String(files.manifest.name);
+  return { ...files, manifest: JSON.parse(JSON.stringify(files.manifest).replaceAll(`"${from}`, `"${name}`)) };
+}
+
+beforeAll(async () => {
+  await packNamed("bare-skill", renamed("skill", BARE_SKILL));
+  await install(BARE_SKILL, "skill");
+}, 60_000);
+
 afterAll(async () => {
   for (const [name, value] of Object.entries(savedEnv)) {
     if (value === undefined) delete process.env[name];
@@ -1537,6 +1608,84 @@ async function projectedAgentDir(): Promise<string> {
 }
 
 const POINTS: Record<string, () => Promise<void>> = {
+  // --- The kind-ending rules of the other roads (cinatra#5362) ---------------
+  // (k1) The upload road runs the kind's own validator over the supplied
+  // package.json before any write (src/lib/archive-supplied-install.ts
+  // `validateSuppliedPackageForKind`, with the product's resolver over the kind
+  // handlers): a connector named without a kind ending.
+  // red-first-pin: kind-ending.upload-connector-validator — fails as listed
+  "kind-ending.upload-connector-validator": async () => {
+    extensionRegistry.registerIfAbsent(createConnectorExtensionHandler());
+    const verdict = await validateSuppliedPackageForKind({
+      kind: "connector",
+      packageJson: JSON.stringify(connectorFiles(BARE, ["mcp"], BARE_REGISTER).manifest),
+    });
+    expect(verdict.ran, "the connector validator ran").toBe(true);
+  },
+
+  // (k2) The same road for an artifact named without a kind ending.
+  // red-first-pin: kind-ending.upload-artifact-validator — fails as listed
+  "kind-ending.upload-artifact-validator": async () => {
+    extensionRegistry.registerIfAbsent(createArtifactExtensionHandler());
+    const verdict = await validateSuppliedPackageForKind({
+      kind: "artifact",
+      packageJson: JSON.stringify(renamed("artifact", BARE_ARTIFACT).manifest),
+    });
+    expect(verdict.ran, "the artifact validator ran").toBe(true);
+  },
+
+  // (k3) A skill named without a kind ending, down the run-time road: the skill
+  // packaging verdict runs in the pipeline's inert window
+  // (src/lib/skill-packaging-install-gate.ts).
+  // red-first-pin: kind-ending.skill-packaging-verdict — fails as listed
+  "kind-ending.skill-packaging-verdict": async () => {
+    const r = installResults.get(BARE_SKILL);
+    expectObserved(`finalized: ${r?.finalized}; reason: ${r?.reason ?? "none"}`, "finalized: true; reason: none");
+  },
+
+  // (k4) The on-disk connector boundary: a connector at `<extensions>/<vendor>/<slug>`
+  // must resolve to exactly that path (connector-handler.ts `checkConnectorRealpathMatch`).
+  // red-first-pin: kind-ending.on-disk-connector-path-match — fails as listed
+  "kind-ending.on-disk-connector-path-match": async () => {
+    const root = await mkdtemp(path.join(workDir, "on-disk-"));
+    const dir = path.join(root, ...BARE.slice(1).split("/"));
+    await mkdir(dir, { recursive: true });
+    const verdict = checkConnectorRealpathMatch({
+      packageName: BARE,
+      packageRealpath: await realpath(dir),
+      extensionsRootRealpath: await realpath(root),
+    });
+    expectObserved(verdict.valid ? "valid" : verdict.reason, "valid");
+  },
+
+  // (k5) The dev loader reads an on-disk package and names its kind
+  // (src/lib/extensions-dev-watcher.ts `loadOnePackage`).
+  // red-first-pin: kind-ending.dev-loader-kind — fails as listed
+  "kind-ending.dev-loader-kind": async () => {
+    const root = await mkdtemp(path.join(workDir, "dev-"));
+    const dir = path.join(root, ...BARE.slice(1).split("/"));
+    await mkdir(dir, { recursive: true });
+    const { manifest, files } = connectorFiles(BARE, ["mcp"], BARE_REGISTER);
+    await writeFile(path.join(dir, "package.json"), JSON.stringify(manifest));
+    for (const f of files) {
+      await mkdir(path.dirname(path.join(dir, f.name)), { recursive: true });
+      await writeFile(path.join(dir, f.name), f.content);
+    }
+    const loaded = await loadOneDevPackage(await realpath(dir));
+    expectObserved(`the dev loader reads "${BARE}" as: ${loaded.kind}`, `the dev loader reads "${BARE}" as: connector`);
+  },
+
+  // (k6) The dev-extension CLI names the kind of a lock entry it has not cloned
+  // yet (packages/cli/src/cinatra-dev-extensions.mjs `deriveKindFromName`).
+  // red-first-pin: kind-ending.cli-kind-of-a-lock-entry — fails as listed
+  "kind-ending.cli-kind-of-a-lock-entry": async () => {
+    expectObserved(
+      `the CLI names the kind of "${BARE}": ${deriveKindFromName(BARE, undefined)}`,
+      `the CLI names the kind of "${BARE}": connector`,
+    );
+  },
+  // --- end of the kind-ending rules ------------------------------------------
+
   // (a) The tool a `ctx.mcp.registerTool` registers is served by the real MCP
   // server build (`registerAllCapabilities`: the discovery plan, the replay, the
   // effective set the boundary keys on) and answers a call made under an MCP
