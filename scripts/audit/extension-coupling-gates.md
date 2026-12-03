@@ -1507,7 +1507,13 @@ redirects), 1 in `vitest.config.ts`, 69 in four migrations and 1 in the
 context subflow template; each names the issue that removes it.
 
 Stated limits: the limits of the readings it runs; JSON under `migrations/`
-(`manifest.d`) and SQL files are not read. Next stage:
+(`manifest.d`) and SQL files are not read. A package name is read only when it
+is a pack of the two locks or of the recorded list: the name of an extension
+that is in neither lock is not read (for example the retired workflow package that `migrations/core/core__0051_dashboard-contribution-lineage-and-orphan-sweep.mjs` names,
+the retired extension that migration `core__0051` cleans up after). A reading of
+every scoped name of a lock's scope that is no workspace package is not built,
+because it would also report core's reserved identities that are no extension
+(the built-in assistant's `@cinatra-ai/cinatra-assistant` in two migrations). Next stage:
 `config/build-config.manifest.json` (358 leaves today; its cure is to generate
 it from the extension manifests), `docker-compose*.yml` and other YAML, the
 pack lists in `package.json`, and short names without a kind suffix

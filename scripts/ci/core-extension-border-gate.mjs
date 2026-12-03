@@ -131,7 +131,8 @@
 // not read). A code file takes the text reading (table names, type ids, full package names), the
 // declared type id reading and the leaf reading; a JSON file takes the JSON leaf reading. A finding's
 // detail starts with the reading's own rule id. JSON under config/ is stage 6's. Stated limits: the
-// same as those readings'; JSON under migrations/ (manifest.d) and SQL files are not read. Next stage:
+// same as those readings'; JSON under migrations/ (manifest.d) and SQL files are not read; names of
+// extensions that are in neither lock (nor on the recorded list) are not read. Next stage:
 // config/build-config.manifest.json (358 leaves today; its cure is generation from the manifests),
 // docker-compose*.yml and other YAML, package.json's pack lists, and short names without a kind suffix
 // (cinatra#5356).
