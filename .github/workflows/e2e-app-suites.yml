@@ -9,7 +9,8 @@ name: App e2e suites (render-smoke, notifications, agents invariants)
 #   - notifications     : the notifications-flyout + workflow-approval UATs,
 #                         which seed their rows directly via pg.
 #   - extensions-upload : one made-up package of each kind uploaded through the
-#                         Upload Extension screen and read where it shows.
+#                         Upload Extension screen and read where it shows, and
+#                         a made-up agent run to its end on the flow runtime.
 #   - agents invariants : the STATIC `tunnel-wiring` OAS invariant from the
 #                         agents-run suite (every /api/llm-bridge ApiNode
 #                         declares data.cinatra_llm). No server / DB / browser.
@@ -609,9 +610,10 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
     # The measured worst setup phase on a loaded pool (20 minutes), the
     # production build's own 20-minute cap, 5 minutes for the server to answer,
-    # the 20-minute shell timeout around the suite (its own globalTimeout is 18
-    # minutes, tests/e2e/config/extensions-upload.config.ts) and a 5-minute margin.
-    timeout-minutes: 70
+    # 5 minutes for the flow runtime image and its start, the 32-minute shell
+    # timeout around the suite (its own globalTimeout is 30 minutes,
+    # tests/e2e/config/extensions-upload.config.ts) and a 3-minute margin.
+    timeout-minutes: 85
     services:
       postgres:
         image: postgres:18
@@ -676,6 +678,11 @@ jobs:
       # Sealing key for the at-rest codec the install road's writers use.
       # Throwaway, and secret from nobody: this database dies with the runner.
       CINATRA_ENCRYPTION_KEY: 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
+      # The flow runtime's reload and callback token and its step attest key
+      # (cinatra#5380), shared by the application and the runtime container.
+      # Throwaway values, secret from nobody, like the two above.
+      CINATRA_BRIDGE_TOKEN: extensions-upload-e2e-bridge-token-not-a-secret
+      CINATRA_CONTEXT_ATTEST_KEY: extensions-upload-e2e-attest-key-not-a-secret
     steps:
       # The derivation of design-visual-verify.yml ("Derive this runner's
       # design port", cinatra#3416), unchanged: a runner runs ONE job at a
@@ -820,6 +827,43 @@ jobs:
           fi
           echo "port ${E2E_PORT} is free"
 
+      # The flow runtime the made-up agent runs on (cinatra#5380): the repo's
+      # own runtime image, mounted read-only over the application's agent
+      # runtime mount (<CINATRA_EXTENSION_DATA_ROOT>/.agent-mount), as the
+      # compose file and the mount guard job (validate-agents.yml) start it.
+      # An EMPTY host port, read back, so two jobs on one machine never race
+      # for 3010 (cinatra#3267). Its address goes to $GITHUB_ENV before the
+      # server starts, because the server reads WAYFLOW_BASE_URL. The image is
+      # run by the ID this build wrote (--iidfile), never by a tag: a tag on a
+      # Docker daemon shared by several jobs can be moved by another job
+      # between the build and the run.
+      - name: Start the flow runtime over the agent runtime mount
+        run: |
+          set -euo pipefail
+          mkdir -p "$CINATRA_EXTENSION_DATA_ROOT/.agent-mount"
+          name="wayflow-upload-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker build --iidfile "$RUNNER_TEMP/wayflow-upload.iid" docker/wayflow
+          image="$(cat "$RUNNER_TEMP/wayflow-upload.iid")"
+          docker run -d --name "$name" -p 127.0.0.1::3010 \
+            -e PORT=3010 \
+            -e CINATRA_AGENTS_DIR=/agents \
+            -e CINATRA_BRIDGE_TOKEN \
+            -e CINATRA_CONTEXT_ATTEST_KEY \
+            -v "$CINATRA_EXTENSION_DATA_ROOT/.agent-mount:/agents:ro" \
+            "$image"
+          echo "UPLOAD_WAYFLOW_CONTAINER=${name}" >> "$GITHUB_ENV"
+          port="$(docker port "$name" 3010/tcp | head -n 1 | sed 's/.*://')"
+          [ -n "$port" ] || { echo "::error::could not read back the mapped flow runtime port"; exit 1; }
+          for i in $(seq 1 40); do
+            if curl -fsS "http://127.0.0.1:${port}/.health" >/dev/null 2>&1; then break; fi
+            if [ "$(docker inspect -f '{{.State.Running}}' "$name")" != "true" ]; then
+              echo "::error::the flow runtime exited before it was healthy"; docker logs "$name" 2>&1 | tail -100; exit 1
+            fi
+            if [ "$i" -eq 40 ]; then echo "::error::/.health did not answer within 120s"; exit 1; fi
+            sleep 3
+          done
+          echo "WAYFLOW_BASE_URL=http://127.0.0.1:${port}" >> "$GITHUB_ENV"
+
       - name: Start production server on the derived port
         # Bound to the loopback interface only (HOSTNAME, which the standalone
         # server.js reads; its default is every interface): the instance has no
@@ -864,7 +908,9 @@ jobs:
       - name: Run extensions-upload Playwright e2e
         # One made-up package of each kind (connector, agent, artifact, skill,
         # in the border proof's made-up scope) is uploaded through the Upload
-        # Extension screen and then read where the product shows that kind.
+        # Extension screen and then read where the product shows that kind; a
+        # made-up agent is then started, answered at its gate and run to its
+        # end on the flow runtime started above (made-up-agent-run.spec.ts).
         # The config reads E2E_BASE_URL and E2E_PORT, exported by the first
         # step, and reuses the server started above (E2E_REUSE_SERVER=1).
         id: e2e
@@ -872,7 +918,7 @@ jobs:
           E2E_REUSE_SERVER: "1"
         run: |
           set +e
-          timeout --kill-after=60 1200 pnpm test:e2e:extensions-upload
+          timeout --kill-after=60 1920 pnpm test:e2e:extensions-upload
           code=$?
           echo "code=${code}" >> "$GITHUB_OUTPUT"
           echo "playwright exited with ${code}"
@@ -895,6 +941,10 @@ jobs:
           name: extensions-upload-server-log
           path: ${{ runner.temp }}/extensions-upload-server.log
           retention-days: 7
+
+      - name: Flow runtime log
+        if: ${{ always() && env.UPLOAD_WAYFLOW_CONTAINER != '' }}
+        run: docker logs "$UPLOAD_WAYFLOW_CONTAINER" 2>&1 | tail -200 || true
 
       - name: Assert extensions-upload e2e passed
         run: |
@@ -930,6 +980,10 @@ jobs:
             kill -9 "$UPLOAD_SERVER_PID" 2>/dev/null || true
           fi
           echo "stopped production server PID ${UPLOAD_SERVER_PID}"
+
+      - name: Stop the flow runtime
+        if: ${{ always() && env.UPLOAD_WAYFLOW_CONTAINER != '' }}
+        run: docker rm -f "$UPLOAD_WAYFLOW_CONTAINER" >/dev/null 2>&1 || true
 
   # -------------------------------------------------------------------------
   # agents-run-invariants — the STATIC `tunnel-wiring` OAS invariant only.

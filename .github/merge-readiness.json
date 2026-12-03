@@ -375,7 +375,7 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": 70
+      "timeoutMinutes": 85
     },
     {
       "context": "gates",
