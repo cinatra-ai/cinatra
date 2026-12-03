@@ -10,10 +10,12 @@
 //   root      `pnpm test:root` at the repository root ("Perpetual core invariants");
 //   agents    `pnpm test` in packages/agents ("Typecheck and unit tests");
 //   packages  `pnpm test` in each workspace package its list names, one after
-//             the other ("Workspace package unit suites").
+//             the other, every package even after a red one, so one run prints
+//             all failing files ("Workspace package unit suites").
 //
 // THE PACKAGES LIST (required-only-packages-suite.list.json) is DATA: it names
-// the packages (`packages/<name>`, each with a plain `vitest run` test script)
+// the packages (`packages/<name>`, each with a plain `vitest run` test script; a bare
+// `vitest` script runs as `vitest run`, the same suite without watch mode)
 // and, per package, the files that cannot pass with only the required
 // extensions present. A package joins the run by a list change only. It only
 // shrinks the same way: no file is added against the base to a package the
@@ -189,7 +191,7 @@ function checkGroup({ root, env, suite }) {
       testArgv(root, one);
     } catch (e) {
       ok = false;
-      lines.push(`${one.tag} FAIL — ${e.message}; a package runs here only with a plain \`vitest run\` test script.`);
+      lines.push(`${one.tag} FAIL — ${e.message}; a package runs here only with a plain \`vitest run\` (or bare \`vitest\`) test script.`);
     }
     const outside = Object.keys(files).filter((f) => suitePath(one, f) === null).sort();
     if (outside.length) lines.push(`${one.tag} FAIL — ${outside.length} listed file(s) are outside ${dir}/; REMOVE them from ${list}:`, ...outside.map((f) => `  - ${f}`));
@@ -257,11 +259,12 @@ export function judgeSecondPass(listed, statuses) {
   return { passed: passed.sort(), notRun: notRun.sort() };
 }
 
-/** The suite's script (in its folder's package.json) as argv after `pnpm exec`; refuses a script that is not a plain `vitest run`. */
+/** The suite's script (in its folder's package.json) as argv after `pnpm exec`; a bare `vitest` becomes `vitest run`; refuses any other script. */
 export function testArgv(root, suite = suiteOf()) {
   const pkg = join(suite.dir, "package.json");
   const script = JSON.parse(readFileSync(join(root, pkg), "utf8"))?.scripts?.[suite.script];
   const argv = typeof script === "string" ? script.trim().split(/\s+/) : [];
+  if (argv.length === 1 && argv[0] === "vitest") argv.push("run"); // a bare `vitest` watches on a terminal: run it once
   if (argv[0] !== "vitest" || argv[1] !== "run" || /[;&|<>$`]/.test(script)) {
     throw new Error(`${pkg} "${suite.script}" is not a plain \`vitest run ...\` command (${JSON.stringify(script)})`);
   }
