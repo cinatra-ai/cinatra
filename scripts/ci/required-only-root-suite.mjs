@@ -72,6 +72,26 @@
 // true. Only this runner sets it; the full-tree job runs `pnpm test:root`
 // without it, so there those cases run and still fail on a missing extension.
 //
+// THE SIGNAL'S READERS (required-only-signal-readers.list.json) are the files
+// that read the signal, each with its issue; the list only shrinks. The --check
+// of the root suite (every shard of "Presence-degraded root unit suite") reads
+// every script file git tracks or would track (.gitignore'd files, extensions/
+// and node_modules included, are not read) and fails on a reader that is not
+// listed, on a listed file that no longer reads it, and on a list that grew
+// against the base. A READER, decided with the TypeScript parser (a comment is
+// never one): a file that
+//   - imports or re-exports requiredOnlyTree, REQUIRED_ONLY_VAR or suiteEnv
+//     from this script by a relative path (a named import, a namespace import
+//     used as <ns>.<that name>, or `import()` destructured to that name, or not
+//     destructured and followed by .<that name>), or
+//   - holds the variable's name as a whole string or as an identifier
+//     (`process.env.<NAME>`, `process.env["<NAME>"]`, `const { <NAME> } = ...`).
+// This script and its own test file are not read. Limits, stated: a name
+// assembled at run time; a file git ignores; an import through a path alias or
+// an absolute path; a helper re-exported under another name is caught in the
+// re-exporting file only (re-exports are not followed); a namespace read as
+// <ns>["<that name>"].
+//
 // Modes (each takes `--suite <name>`, default `root`; `--run` also `--shard <i>/<n>`):
 //   --check   the list: readable, every file on disk and in the suite's folder,
 //             no growth against the base.
@@ -90,9 +110,13 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join, posix, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { compareFloorWithBase, newKeys, readFileAtBase } from "../audit/lib/floor-base-guard.mjs";
+
+/** The TypeScript parser, loaded synchronously (the --check is synchronous). */
+const requireTs = () => createRequire(import.meta.url)("typescript");
 
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const SCRIPT_REL = "scripts/ci/required-only-root-suite.mjs";
@@ -160,6 +184,13 @@ export const requiredOnlyTree = (env = process.env) => env?.[REQUIRED_ONLY_VAR] 
 
 /** The environment of both passes: the caller's, with the signal set. */
 export const suiteEnv = (env = process.env) => ({ ...env, [REQUIRED_ONLY_VAR]: "1" });
+
+/** The list of the files that read the signal, and this script's own test file (not read for readers). */
+export const READERS_LIST = "scripts/ci/required-only-signal-readers.list.json";
+export const SCRIPT_TEST_REL = "scripts/ci/__tests__/required-only-root-suite.test.mjs";
+/** The exports of this script that carry the signal. */
+export const SIGNAL_EXPORTS = ["REQUIRED_ONLY_VAR", "requiredOnlyTree", "suiteEnv"];
+const SCRIPT_EXTS = ["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"];
 
 /** A suite by name; throws on an unknown one. */
 export function suiteOf(name = "root") {
@@ -311,9 +342,96 @@ export function runCheck({ root = REPO_ROOT, env = process.env, suite: name = "r
   if (outside.length) lines.push(`${tag} FAIL — ${outside.length} listed file(s) are outside ${suite.dir}/, the suite's folder; REMOVE them from ${list}:`, ...outside.map((f) => `  - ${f}`));
   const gone = Object.keys(files).filter((f) => !existsSync(join(root, f))).sort();
   if (gone.length) lines.push(`${tag} FAIL — ${gone.length} listed file(s) are not on disk; REMOVE them from ${list}:`, ...gone.map((f) => `  - ${f}`));
-  const ok = guard.ok && outside.length === 0 && gone.length === 0;
+  let ok = guard.ok && outside.length === 0 && gone.length === 0;
   if (ok) lines.push(`${tag} OK — ${Object.keys(files).length} listed file(s), all on disk, the list does not grow.`);
+  if (name === "root") {
+    const r = checkReaders({ root, env });
+    ok = ok && r.ok;
+    lines.push(...r.lines);
+  }
   return { ok, lines, files };
+}
+
+/** True when `spec`, written in the file `rel`, is a relative path to this script. */
+const namesScript = (rel, spec) => typeof spec === "string" && spec.startsWith(".") && posix.normalize(posix.join(posix.dirname(rel), spec)) === SCRIPT_REL;
+
+/** True when a script file reads the signal (see THE SIGNAL'S READERS). Parsed, so a comment is never a reader. */
+export function readsSignal(rel, text, ts) {
+  const kind = /\.tsx$/.test(rel) ? ts.ScriptKind.TSX : /\.jsx$/.test(rel) ? ts.ScriptKind.JSX : /\.[cm]?ts$/.test(rel) ? ts.ScriptKind.TS : ts.ScriptKind.JS;
+  const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, kind);
+  const signal = new Set(SIGNAL_EXPORTS);
+  const spec = (n) => n && (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) && namesScript(rel, n.text);
+  const namespaces = new Set();
+  let viaModule = false; // a module of this script bound to a name and read as <it>.<signal name>
+  let hit = false;
+  const bindingNames = (pattern) => (ts.isObjectBindingPattern(pattern) ? pattern.elements.map((e) => (e.propertyName ?? e.name).getText(sf)) : []);
+  const assignedNames = (target) => {
+    while (ts.isParenthesizedExpression(target)) target = target.expression;
+    return ts.isObjectLiteralExpression(target) ? target.properties.map((p) => (p.name ? p.name.getText(sf) : "")) : null;
+  };
+  const visit = (node) => {
+    if (hit) return;
+    if (ts.isImportDeclaration(node) && spec(node.moduleSpecifier)) {
+      const b = node.importClause?.namedBindings;
+      if (b && ts.isNamedImports(b) && b.elements.some((e) => signal.has((e.propertyName ?? e.name).text))) hit = true;
+      if (b && ts.isNamespaceImport(b)) namespaces.add(b.name.text);
+    } else if (ts.isExportDeclaration(node) && spec(node.moduleSpecifier)) {
+      const c = node.exportClause;
+      if (!c || (ts.isNamedExports(c) && c.elements.some((e) => signal.has((e.propertyName ?? e.name).text)))) hit = true;
+    } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && spec(node.arguments[0])) {
+      let up = node.parent;
+      while (up && (ts.isAwaitExpression(up) || ts.isParenthesizedExpression(up))) up = up.parent;
+      const names = up && ts.isVariableDeclaration(up) ? (ts.isObjectBindingPattern(up.name) ? bindingNames(up.name) : null) : up && ts.isBinaryExpression(up) && up.operatorToken.kind === ts.SyntaxKind.EqualsToken ? assignedNames(up.left) : null;
+      if (names) {
+        if (names.some((n) => signal.has(n))) hit = true;
+      } else viaModule = true;
+    } else if ((ts.isIdentifier(node) || ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) && node.text === REQUIRED_ONLY_VAR) {
+      hit = true;
+    } else if (ts.isPropertyAccessExpression(node) && signal.has(node.name.text) && ts.isIdentifier(node.expression) && (namespaces.has(node.expression.text) || viaModule)) {
+      hit = true;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return hit;
+}
+
+/** The script files under `root` that git tracks or would track and that name this script or the variable (a fixed-string prefilter; the parser decides). */
+function signalCandidates(root) {
+  const r = spawnSync("git", ["grep", "-l", "-F", "--untracked", "-e", posix.basename(SCRIPT_REL), "-e", REQUIRED_ONLY_VAR, "--", ...SCRIPT_EXTS.map((x) => `*.${x}`)], { cwd: root, encoding: "utf8" });
+  if (r.status === 1) return [];
+  if (r.status !== 0) throw new Error(`git grep exited ${r.status}: ${(r.stderr ?? "").trim()}`);
+  return r.stdout.split("\n").filter(Boolean).filter((f) => f !== SCRIPT_REL && f !== SCRIPT_TEST_REL).sort();
+}
+
+/** The readers of the signal against their list: `{ ok, lines, readers }`. */
+export function checkReaders({ root = REPO_ROOT, env = process.env } = {}) {
+  const suite = { name: "signal-readers", tag: "[required-only-signal-readers]", list: READERS_LIST };
+  const { tag, list } = suite;
+  const p = join(root, list);
+  if (!existsSync(p)) return { ok: false, lines: [`${tag} FAIL — the list ${list} is missing; an absent list is not an empty one.`] };
+  let listed;
+  try {
+    listed = parseList(readFileSync(p, "utf8"));
+  } catch (e) {
+    return { ok: false, lines: [`${tag} FAIL — the list ${list} is not readable (${e.message}).`] };
+  }
+  let readers;
+  try {
+    const ts = requireTs();
+    readers = signalCandidates(root).filter((f) => readsSignal(f, readFileSync(join(root, f), "utf8"), ts));
+  } catch (e) {
+    return { ok: false, lines: [`${tag} FAIL — the readers cannot be read (${e.message}).`] };
+  }
+  const guard = checkBase({ root, env, files: listed, suite });
+  const lines = [...guard.lines];
+  const unlisted = readers.filter((f) => !Object.hasOwn(listed, f));
+  const stale = Object.keys(listed).filter((f) => !readers.includes(f)).sort();
+  if (unlisted.length) lines.push(`${tag} FAIL — ${unlisted.length} file(s) read the required-only signal (${REQUIRED_ONLY_VAR}) and are not on ${list}; a new reader is refused (the list only shrinks): run the case in the full tree, or move its proof into the extension:`, ...unlisted.map((f) => `  - ${f}`));
+  if (stale.length) lines.push(`${tag} FAIL — ${stale.length} listed file(s) no longer read the signal or are gone; REMOVE them from ${list}:`, ...stale.map((f) => `  - ${f}`));
+  const ok = guard.ok && unlisted.length === 0 && stale.length === 0;
+  if (ok) lines.push(`${tag} OK — ${readers.length} reader(s), all listed, none stale, the list does not grow.`);
+  return { ok, lines, readers };
 }
 
 /** A path as a glob that matches only itself (vitest --exclude takes globs). */

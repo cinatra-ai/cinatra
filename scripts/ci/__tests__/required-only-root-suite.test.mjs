@@ -7,9 +7,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 // The module is loaded inside each test.
-let LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
+let READERS_LIST, checkReaders, readsSignal, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
 const load = async () => {
-  ({ LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv } =
+  ({ READERS_LIST, checkReaders, readsSignal, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv } =
     await import("../required-only-root-suite.mjs"));
 };
 
@@ -34,6 +34,8 @@ function repo(baseFiles, { withList = true } = {}) {
   git(root, "config", "user.name", "t");
   for (const f of ["src/a.test.ts", "src/b.test.ts"]) write(root, f, "export {};\n");
   if (withList) write(root, LIST_REL, listDoc(baseFiles));
+  // The root suite's --check also reads the signal's readers (none here).
+  if (READERS_LIST) write(root, READERS_LIST, listDoc([]));
   git(root, "add", "-A");
   git(root, "commit", "-q", "-m", "base");
   return root;
@@ -460,6 +462,113 @@ describe("the packages/a2a and packages/dashboards integration suites (cinatra#5
     const r = runCheck({ root: REPO_ROOT, env: {}, suite: name });
     expect(r.ok, r.lines.join("\n")).toBe(true);
     for (const f of Object.keys(r.files)) expect(f.startsWith(`${dir}/`) && f.endsWith(".integration.test.ts"), f).toBe(true);
+  });
+});
+
+describe("the readers of the required-only signal (cinatra#5058)", () => {
+  const RL = "scripts/ci/required-only-signal-readers.list.json";
+  const READER = "scripts/audit/__tests__/a-reader.test.mjs";
+  const THIRD = "src/lib/__tests__/third-reader.test.ts";
+  const IMPORT = 'import { requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";\nexport const skip = requiredOnlyTree();\n';
+  // Every test first asserts the reader check exists, so on a script without it the test fails by assertion.
+  const ready = async () => {
+    await load();
+    expect(typeof checkReaders).toBe("function");
+    expect(READERS_LIST).toBe(RL);
+  };
+  /** A repository whose base holds READER (reading the signal), the readers list with `baseListed`, and this script naming the list. */
+  function rRepo(baseListed = [READER]) {
+    const root = repo([]);
+    write(root, READER, IMPORT);
+    write(root, SCRIPT_REL, `// reads ${RL}\n`);
+    write(root, RL, listDoc(baseListed));
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base 9");
+    return root;
+  }
+
+  it("passes the listed readers, and the root suite's --check carries the verdict", async () => {
+    await ready();
+    const root = rRepo();
+    const r = checkReaders({ root, env: ENV });
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+    expect(r.readers).toEqual([READER]);
+    const all = runCheck({ root, env: ENV });
+    expect(all.lines.join("\n")).toMatch(/\[required-only-signal-readers\] OK — 1 reader/);
+  });
+
+  it("refuses a third reader with its path, in the root suite's --check too", async () => {
+    await ready();
+    const root = rRepo();
+    write(root, THIRD, 'export const on = process.env["CINATRA_REQUIRED_ONLY_SUITE"] === "1";\n');
+    const r = checkReaders({ root, env: ENV });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toMatch(/1 file\(s\) read the required-only signal[\s\S]*- src\/lib\/__tests__\/third-reader\.test\.ts/);
+    expect(runCheck({ root, env: ENV }).ok).toBe(false);
+    // Listing it is growth against the base.
+    write(root, RL, listDoc([READER, THIRD]));
+    const grew = checkReaders({ root, env: ENV });
+    expect(grew.ok).toBe(false);
+    expect(grew.lines.join("\n")).toMatch(/GREW[\s\S]*\+ src\/lib\/__tests__\/third-reader\.test\.ts/);
+  });
+
+  it("fails a listed file that no longer reads the signal as stale", async () => {
+    await ready();
+    const root = rRepo();
+    write(root, READER, "export const skip = false;\n");
+    const r = checkReaders({ root, env: ENV });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toMatch(/no longer read the signal[\s\S]*- scripts\/audit\/__tests__\/a-reader\.test\.mjs/);
+  });
+
+  it("the introducing change seeds the list; an absent list fails", async () => {
+    await ready();
+    const root = repo([]);
+    write(root, READER, IMPORT);
+    write(root, SCRIPT_REL, "// the script before the readers list\n");
+    rmSync(join(root, RL));
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base 10");
+    expect(checkReaders({ root, env: ENV }).lines.join("\n")).toMatch(/missing/);
+    write(root, RL, listDoc([READER]));
+    const r = checkReaders({ root, env: ENV });
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+    expect(r.lines.join("\n")).toMatch(/introducing change/);
+  });
+
+  it("decides by parsing: a comment or a longer string is no reader; every read form is", async () => {
+    await ready();
+    const { createRequire } = await import("node:module");
+    const ts = createRequire(import.meta.url)("typescript");
+    const at = "scripts/audit/__tests__/x.test.mjs";
+    const no = [
+      "// skips when CINATRA_REQUIRED_ONLY_SUITE is 1 (see requiredOnlyTree)\nexport {};\n",
+      "/* CINATRA_REQUIRED_ONLY_SUITE */ export const x = 'CINATRA_REQUIRED_ONLY_SUITE_X';\n",
+      'import { LIST_REL } from "../../ci/required-only-root-suite.mjs";\nexport const x = LIST_REL;\n',
+      'import { requiredOnlyTree } from "./required-only-root-suite.mjs";\nexport const x = requiredOnlyTree;\n',
+      'const { SUITES } = await import("../../ci/required-only-root-suite.mjs");\nexport const x = SUITES;\n',
+      'export const p = "scripts/ci/required-only-root-suite.mjs";\n',
+    ];
+    const yes = [
+      IMPORT,
+      'import { REQUIRED_ONLY_VAR as V } from "../../ci/required-only-root-suite.mjs";\nexport const x = V;\n',
+      'import * as s from "../../ci/required-only-root-suite.mjs";\nexport const x = s.requiredOnlyTree();\n',
+      'export { suiteEnv } from "../../ci/required-only-root-suite.mjs";\n',
+      'let on;\n({ requiredOnlyTree: on } = await import("../../ci/required-only-root-suite.mjs"));\nexport { on };\n',
+      'const m = await import("../../ci/required-only-root-suite.mjs");\nexport const x = m.requiredOnlyTree();\n',
+      "export const x = process.env.CINATRA_REQUIRED_ONLY_SUITE;\n",
+      "export const x = `CINATRA_REQUIRED_ONLY_SUITE`;\n",
+      "const { CINATRA_REQUIRED_ONLY_SUITE: v } = process.env;\nexport { v };\n",
+    ];
+    for (const text of no) expect(readsSignal(at, text, ts), text).toBe(false);
+    for (const text of yes) expect(readsSignal(at, text, ts), text).toBe(true);
+  });
+
+  it("the committed list names exactly the two readers on disk today, each with its issue", async () => {
+    await ready();
+    const r = checkReaders({ root: REPO_ROOT, env: {} });
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+    expect(r.readers).toEqual(["scripts/audit/__tests__/connector-artifact-road-gate.test.mjs", "scripts/audit/__tests__/core-extension-instance-coupling-ban.test.mjs"]);
   });
 });
 
