@@ -76,7 +76,7 @@
     "--r-card": { "kind": "mapped", "from": "radius-l", "rule": "the drawing's cards and lists use radius-l" },
     "--r-panel": { "kind": "mapped", "from": "radius-m", "rule": "the drawing's alerts, tables and inner panels use radius-m" },
     "--r-control": { "kind": "mapped", "from": "radius-s" },
-    "--r-chip": { "kind": "mapped", "from": "radius-s" },
+    "--r-chip": { "kind": "derived", "value": "0.5rem", "rule": "radius-s (8px) written in rem: the pill proof (cinatra#3062) holds every --r-chip declaration in tokens.css at 0.5rem" },
 
     "--card": { "kind": "derived", "value": "var(--surface)", "rule": "alias the application keeps" },
     "--card-foreground": { "kind": "derived", "value": "var(--foreground)", "rule": "alias the application keeps" },
