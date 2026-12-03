@@ -4144,3 +4144,201 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
     }, 120_000);
   });
 });
+
+// cinatra#5357, stage 2: the tables and background jobs core declares, read with the vendor set of
+// `vendor-short-name-in-core-name`.
+describe("core/extension border — vendor-short-name-in-core-table and vendor-short-name-in-core-job", () => {
+  const TABLE_RULE = "vendor-short-name-in-core-table";
+  const JOB_RULE = "vendor-short-name-in-core-job";
+  type Vendor = { packages: string[]; host: string };
+  type StageTwoGate = {
+    deriveVendorShortNames?: (repoRoot: string, pinnedPacks: Iterable<string>) => Map<string, Vendor>;
+    scanRepository: (input: {
+      repoRoot: string;
+      baselinePath?: string;
+      ports?: boolean;
+      declaredTypeIds?: Map<string, string[]>;
+      singleFamilyKinds?: Map<string, string[]>;
+      coreToolRegistrations?: { primitiveName: string; file: string; road: string; line: number }[];
+      vendorShortNames?: Map<string, Vendor> | null;
+    }) => { findings: Finding[]; violations: Finding[] };
+  };
+  const sgate = gate as unknown as StageTwoGate;
+  // One made-up vendor (its code calls a host carrying its short name) and one artifact named after
+  // an everyday word that names no host.
+  const PACKAGES = ["@example-org/zorblax-connector", "@example-org/lantern-artifact"];
+  const EXTENSIONS: Record<string, string> = {
+    "extensions/example-org/zorblax-connector/src/client.ts": 'export const call = (p: string) => fetch("https://api.zorblax.dev/x/" + p);\n',
+    "extensions/example-org/lantern-artifact/src/index.ts": 'export const kind = "lantern";\n',
+  };
+  const withTree = <T,>(files: Record<string, string>, read: (root: string) => T): T => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-vendor-declared-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const lock = JSON.stringify({ packages: PACKAGES.map((packageName) => ({ packageName })) });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      put("src/app/page.tsx", "export default function P() { return null; }\n");
+      put(
+        "packages/agents/src/synthetic-kind-table.ts",
+        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+      );
+      for (const [f, text] of Object.entries({ ...EXTENSIONS, ...files })) put(f, text);
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      return read(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  // The findings of the two rules in a fixture tree, as `rule file detail`, sorted.
+  const declaredFindings = (files: Record<string, string>): string[] =>
+    withTree(files, (root) => {
+      const vendors = sgate.deriveVendorShortNames?.(root, PACKAGES) ?? new Map<string, Vendor>();
+      const r = sgate.scanRepository({
+        repoRoot: root,
+        baselinePath: path.join(root, "ledger.json"),
+        ports: false,
+        coreToolRegistrations: [],
+        declaredTypeIds: new Map(),
+        singleFamilyKinds: new Map(),
+        vendorShortNames: vendors,
+      });
+      return r.violations
+        .filter((f) => f.rule === TABLE_RULE || f.rule === JOB_RULE)
+        .map((f) => `${f.rule} ${f.file} ${f.detail}`)
+        .sort();
+    });
+
+  it("a table declared through drizzle after the made-up vendor is a finding, in every declaration form", () => {
+    const got = declaredFindings({
+      "src/lib/sync-store.ts": [
+        'import { pgSchema, pgTable as table } from "drizzle-orm/pg-core";',
+        'const s = pgSchema("cinatra");',
+        'export const a = s.table("zorblax_sync", {});',
+        'export const b = table("ZorblaxLease", {});',
+        'export const c = pgSchema("cinatra").table("zorblax-cache", {});',
+        'export const d = s.table("sync_runs", {});',
+        "",
+      ].join("\n"),
+      "packages/chat/src/store.ts": 'import { pgTable } from "drizzle-orm/pg-core";\nexport const t = pgTable("zorblax_tokens", {});\n',
+    });
+    expect(got).toEqual([
+      `${TABLE_RULE} packages/chat/src/store.ts table zorblax_tokens carries zorblax`,
+      `${TABLE_RULE} src/lib/sync-store.ts table ZorblaxLease carries zorblax`,
+      `${TABLE_RULE} src/lib/sync-store.ts table zorblax-cache carries zorblax`,
+      `${TABLE_RULE} src/lib/sync-store.ts table zorblax_sync carries zorblax`,
+    ]);
+  });
+
+  it("a background job name or job id declared after the made-up vendor is a finding", () => {
+    const got = declaredFindings({
+      "src/lib/background-jobs-names.ts": [
+        "export const BACKGROUND_JOB_NAMES = {",
+        '  ZORBLAX_SYNC: "zorblax-sync",',
+        '  REGISTRY_POLL: "registry-poll",',
+        "} as const;",
+        'export const ZORBLAX_SYNC_LOOP_JOB_ID = "zorblax-sync-loop";',
+        'export const REGISTRY_POLL_LOOP_JOB_ID = "registry-poll-loop";',
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([
+      `${JOB_RULE} src/lib/background-jobs-names.ts job id zorblax-sync-loop carries zorblax`,
+      `${JOB_RULE} src/lib/background-jobs-names.ts job zorblax-sync carries zorblax`,
+    ]);
+  });
+
+  it("a neutral name, an everyday-word extension, a partial word and the stated limits give no finding", () => {
+    const got = declaredFindings({
+      "src/lib/neutral-store.ts": [
+        'import { pgSchema, pgTable } from "drizzle-orm/pg-core";',
+        'const s = pgSchema("cinatra");',
+        'export const a = s.table("lantern_items", {});',
+        'export const b = pgTable("zorblaxes", {});',
+        'const NAME = "zorblax_runtime";',
+        "export const c = pgTable(NAME, {});",
+        "",
+      ].join("\n"),
+      // Not drizzle's pgTable, and not a pgSchema value: not a table declaration.
+      "src/lib/other-store.ts": 'function pgTable(n: string) { return n; }\nconst other = { table: pgTable };\nexport const a = pgTable("zorblax_x");\nexport const b = other.table("zorblax_y");\n',
+      "src/lib/background-jobs-names.ts": 'export const BACKGROUND_JOB_NAMES = { LANTERN_SWEEP: "lantern-sweep" } as const;\nconst LOCAL_JOB = "zorblax-local";\nexport const USE = LOCAL_JOB;\n',
+      // Job names outside the job names module, and a package's files outside its src/, are not read.
+      "src/lib/other-jobs.ts": 'export const JOBS = { RUN: "zorblax-run" } as const;\n',
+      "packages/chat/scripts/seed.ts": 'import { pgTable } from "drizzle-orm/pg-core";\nexport const t = pgTable("zorblax_seed", {});\n',
+    });
+    expect(got).toEqual([]);
+  });
+
+  // The production path: the whole check run as the CLI runs it, with every other rule (see the
+  // same test of vendor-short-name-in-core-name).
+  it("runs in the whole check: a core table and a core job named after a pinned vendor extension are violations of the real run", () => {
+    const manifests = Object.fromEntries(
+      PACKAGES.map((n) => [
+        `extensions/${n.slice(1)}/package.json`,
+        JSON.stringify(n.endsWith("-artifact") ? { name: n, cinatra: { artifact: { objectTypes: [{ type: `${n}:note` }] } } } : { name: n }),
+      ]),
+    );
+    const got = withTree(
+      {
+        ...manifests,
+        "src/lib/sync-store.ts": 'import { pgTable } from "drizzle-orm/pg-core";\nexport const t = pgTable("zorblax_sync", {});\n',
+        "src/lib/background-jobs-names.ts": 'export const BACKGROUND_JOB_NAMES = { ZORBLAX_SYNC: "zorblax-sync" } as const;\n',
+        "src/lib/tools.ts": 'export function reg(server: { registerTool(n: string, o: object, f: () => null): void }) {\n  server.registerTool("list_notes", {}, () => null);\n}\n',
+        "src/lib/authz/__generated__/inventory.json": JSON.stringify({ primitives: [{ primitiveName: "list_notes", file: "src/lib/tools.ts", road: "mcp", line: 2 }] }),
+        "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true, lib: ["esnext"], module: "esnext", moduleResolution: "bundler", types: [] } }),
+        "packages/sdk-extensions/src/register.ts":
+          "export interface ExtensionServerContext {\n  readonly logger: { info(message: string): void };\n}\nexport interface ExtensionServerEntry {\n  register(ctx: ExtensionServerContext): void | Promise<void>;\n}\n",
+      },
+      (root) => sgate.scanRepository({ repoRoot: root, baselinePath: path.join(root, "ledger.json") }).violations.map((f) => `${f.rule} ${f.file} ${f.detail}`).sort(),
+    );
+    expect(got).toEqual([
+      `${JOB_RULE} src/lib/background-jobs-names.ts job zorblax-sync carries zorblax`,
+      `${TABLE_RULE} src/lib/sync-store.ts table zorblax_sync carries zorblax`,
+    ]);
+  });
+
+  describe("the ledger of these rules", () => {
+    const e = (rule: string, key: string) => ({ rule, key, reason: "a standing name recorded in a fixture ledger" });
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("each is a rule of its own: seeded once against a base that does not list it, then shrink-only", () => {
+      for (const [rule, key, other] of [
+        [TABLE_RULE, "src/lib/sync-store.ts::table zorblax_sync carries zorblax", "src/lib/sync-store.ts::table zorblax_lease carries zorblax"],
+        [JOB_RULE, "src/lib/background-jobs-names.ts::job zorblax-sync carries zorblax", "src/lib/background-jobs-names.ts::job zorblax-gc carries zorblax"],
+      ]) {
+        expect({ rule, known: gate.KNOWN_RULES.has(rule) }).toEqual({ rule, known: true });
+        const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== rule);
+        expect(growth(withoutRule, [], [e(rule, key)]).ok).toBe(true);
+        expect(growth([...gate.KNOWN_RULES], [e(rule, key)], [e(rule, key), e(rule, other)]).growth).toEqual([`new entry: ${rule}::${other}`]);
+      }
+    });
+
+    it("the real tree: every finding of each rule is recorded with its removing issue, and nothing else is", () => {
+      const r = sgate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      for (const rule of [TABLE_RULE, JOB_RULE]) {
+        expect({ rule, known: gate.KNOWN_RULES.has(rule), listed: doc.rules.includes(rule) }).toEqual({ rule, known: true, listed: true });
+        const found = r.findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
+        const recorded = doc.entries.filter((x: { rule: string }) => x.rule === rule);
+        expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
+        expect(found.length).toBeGreaterThan(0);
+        expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
+      }
+    }, 120_000);
+  });
+});

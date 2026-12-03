@@ -120,7 +120,9 @@
 // route name that core defines and that carries the short name of a pinned extension whose own code
 // names an outside host carrying that short name. The vendor set is derived from the extensions,
 // never listed in core; what is read, the stated limits and the next stage are in the contract
-// doc's section of the same name.
+// doc's section of the same name. Stage 2 (rules `vendor-short-name-in-core-table` and
+// `vendor-short-name-in-core-job`) reads, with the same vendor set and comparison, the table names
+// core declares through drizzle and the background job names and job ids of JOB_NAMES_FILE.
 //
 // RETIRED WORD RULES (cinatra#5060): the five `registry-word-in-core*` rules matched host job
 // names, capability ids, capability id arguments and capability constants against a list of border
@@ -2612,6 +2614,134 @@ export function vendorShortNameFindings({ names, vendors }) {
   return out;
 }
 
+// `vendor-short-name-in-core-table` and `vendor-short-name-in-core-job` (cinatra#5357, stage 2):
+// core declares no table and no background job after one outside vendor's extension. Same vendor
+// set and same word-part comparison as `vendor-short-name-in-core-name`. See the sections of the
+// same names in docs/internals/contracts/core-extension-border.md.
+export const VENDOR_TABLE_RULE = "vendor-short-name-in-core-table";
+export const VENDOR_JOB_RULE = "vendor-short-name-in-core-job";
+/** The module that declares core's background job names: the map whose values type the name
+ *  parameter of `enqueueBackgroundJob` (`BackgroundJobName`), and the loop job ids. */
+export const JOB_NAMES_FILE = "src/lib/background-jobs-names.ts";
+const DRIZZLE_PG_MODULE = "drizzle-orm/pg-core";
+
+/** The value of a plain string literal or a template without a substitution, after unwrap; else null. */
+function plainStringValue(node) {
+  const n = unwrap(node);
+  return n && (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) ? n.text : null;
+}
+
+/** The tables one core file declares through drizzle, as { name, line }: the first argument, a
+ *  plain string, of a call to the `pgTable` this file imports from `drizzle-orm/pg-core`, and of a
+ *  call `<s>.table("<name>", ...)` where `<s>` is a variable of this file whose initializer is a
+ *  call to the `pgSchema` it imports from there (or the `pgSchema(...)` call itself). Imports by
+ *  another name (`import { pgTable as t }`) are followed. */
+export function drizzleDeclaredTables({ file, text }) {
+  if (!text.includes(DRIZZLE_PG_MODULE)) return [];
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindOf(file));
+  const tableFns = new Set();
+  const schemaFns = new Set();
+  for (const st of sf.statements) {
+    if (!ts.isImportDeclaration(st) || !ts.isStringLiteral(st.moduleSpecifier) || st.moduleSpecifier.text !== DRIZZLE_PG_MODULE) continue;
+    const named = st.importClause?.namedBindings;
+    if (!named || !ts.isNamedImports(named)) continue;
+    for (const el of named.elements) {
+      const imported = (el.propertyName ?? el.name).text;
+      if (imported === "pgTable") tableFns.add(el.name.text);
+      if (imported === "pgSchema") schemaFns.add(el.name.text);
+    }
+  }
+  if (!tableFns.size && !schemaFns.size) return [];
+  const isSchemaCall = (n) => {
+    const e = unwrap(n);
+    return Boolean(e && ts.isCallExpression(e) && ts.isIdentifier(e.expression) && schemaFns.has(e.expression.text));
+  };
+  const schemaVars = new Set();
+  walk(sf, (n) => {
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && isSchemaCall(n.initializer)) schemaVars.add(n.name.text);
+  });
+  const out = [];
+  walk(sf, (n) => {
+    if (!ts.isCallExpression(n) || !n.arguments.length) return;
+    const callee = n.expression;
+    const declares =
+      (ts.isIdentifier(callee) && tableFns.has(callee.text)) ||
+      (ts.isPropertyAccessExpression(callee) &&
+        callee.name.text === "table" &&
+        ((ts.isIdentifier(callee.expression) && schemaVars.has(callee.expression.text)) || isSchemaCall(callee.expression)));
+    const name = declares ? plainStringValue(n.arguments[0]) : null;
+    if (name !== null) out.push({ name, line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1 });
+  });
+  return out;
+}
+
+/** The tables core declares through drizzle, as { kind: "table", name, file, line }, read from the
+ *  code files under the roots of `vendor-short-name-in-core-name` (`src/` and `packages/<name>/src`),
+ *  with the same exclusions as every reading of this gate (walkProductFiles). */
+export function coreDeclaredTables(repoRoot) {
+  const roots = [join(repoRoot, "src")];
+  const pkgRoot = join(repoRoot, "packages");
+  if (isRealDirectory(pkgRoot)) {
+    for (const e of readdirSync(pkgRoot, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (e.isDirectory() && isRealDirectory(join(pkgRoot, e.name, "src"))) roots.push(join(pkgRoot, e.name, "src"));
+    }
+  }
+  const out = [];
+  for (const dir of roots) {
+    for (const abs of walkProductFiles(dir, [], repoRoot)) {
+      const file = relative(repoRoot, abs).split(sep).join("/");
+      for (const t of drizzleDeclaredTables({ file, text: readFileSync(abs, "utf8") })) out.push({ kind: "table", file, ...t });
+    }
+  }
+  return out;
+}
+
+/** The background job names and job ids core declares, as { kind, name, file, line }, read from
+ *  JOB_NAMES_FILE: every exported `const` of the module whose initializer (after unwrap) is a plain
+ *  string (kind `job id`), and every property of an exported `const` object literal whose value is a
+ *  plain string (kind `job`). A tree without the module has no job names to read. */
+export function coreDeclaredJobs(repoRoot) {
+  const abs = join(repoRoot, JOB_NAMES_FILE);
+  if (!existsSync(abs)) return [];
+  if (lstatSync(abs).isSymbolicLink()) throw vendorReadFailure(`${JOB_NAMES_FILE} is a symlink; a symlink is never followed`);
+  const sf = ts.createSourceFile(abs, readFileSync(abs, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const out = [];
+  const at = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  for (const st of sf.statements) {
+    if (!ts.isVariableStatement(st) || !(ts.getModifiers(st) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
+    for (const d of st.declarationList.declarations) {
+      const init = d.initializer ? unwrap(d.initializer) : null;
+      if (!init) continue;
+      const id = plainStringValue(init);
+      if (id !== null) out.push({ kind: "job id", name: id, file: JOB_NAMES_FILE, line: at(d) });
+      if (!ts.isObjectLiteralExpression(init)) continue;
+      for (const p of init.properties) {
+        const name = ts.isPropertyAssignment(p) ? plainStringValue(p.initializer) : null;
+        if (name !== null) out.push({ kind: "job", name, file: JOB_NAMES_FILE, line: at(p) });
+      }
+    }
+  }
+  return out;
+}
+
+/** The findings of a declared-name reading of stage 2 (`rule`): one per declared table or job that
+ *  carries a vendor short name as whole word parts, keyed `<kind> <name> carries <short names>`. */
+export function vendorDeclaredNameFindings({ rule, declared, vendors }) {
+  const out = [];
+  const counts = new Map();
+  const shorts = [...vendors.keys()].sort();
+  for (const d of declared) {
+    const carried = shorts.filter((s) => carriesShortName(nameWordParts(d.name), s));
+    if (!carried.length) continue;
+    const by = carried.map((s) => `${vendors.get(s).packages.join(", ")} names ${vendors.get(s).host}`).join("; ");
+    const detail = occurrenceDetail(counts, `${rule}::${d.file}`, `${d.kind} ${d.name} carries ${carried.join(", ")}`);
+    out.push(
+      finding(rule, d.file, d.line, detail, `core declares a ${d.kind} after an outside vendor's extension (${by}); core never names an installed extension`),
+    );
+  }
+  return out;
+}
+
 export const KNOWN_RULES = new Set([
   "pack-table-literal",
   "pack-type-id-in-core",
@@ -2635,6 +2765,9 @@ export const KNOWN_RULES = new Set([
   "pack-named-core-tool",
   // cinatra#5357, stage 1.
   "vendor-short-name-in-core-name",
+  // cinatra#5357, stage 2.
+  "vendor-short-name-in-core-table",
+  "vendor-short-name-in-core-job",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -2946,8 +3079,12 @@ export function scanRepository({
   // The real run passes none of the three and derives the vendors from the pinned packages of the
   // universe read above and the extension tree.
   if (vendorShortNames || (ports && !declaredTypeIds)) {
+    const vendors = vendorShortNames ?? deriveVendorShortNames(repoRoot, pinnedPacks);
+    findings.push(...vendorShortNameFindings({ names: coreDefinedNames(repoRoot), vendors }));
+    // cinatra#5357, stage 2: the tables and background jobs core declares, with the same vendors.
     findings.push(
-      ...vendorShortNameFindings({ names: coreDefinedNames(repoRoot), vendors: vendorShortNames ?? deriveVendorShortNames(repoRoot, pinnedPacks) }),
+      ...vendorDeclaredNameFindings({ rule: VENDOR_TABLE_RULE, declared: coreDeclaredTables(repoRoot), vendors }),
+      ...vendorDeclaredNameFindings({ rule: VENDOR_JOB_RULE, declared: coreDeclaredJobs(repoRoot), vendors }),
     );
   }
   findings.push(...packShapedDomainFindings({ repoRoot, entries: baseline.entries }));

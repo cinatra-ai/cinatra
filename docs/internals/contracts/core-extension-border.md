@@ -568,13 +568,79 @@ Next stage:
   vendor derivation;
 - a field in the extension manifest that names the outside system, so the self-hosted systems
   become readable too;
-- table names (drizzle's `pgTable` and SQL `CREATE TABLE`), including the tables defined under
-  `migrations/core/`;
-- background job names;
+- table names and background job names: read by the two rules of stage 2 below;
 - SDK exports;
 - the same derived vendor set can serve the single-short-name reading of cinatra#5356;
 - an extension checked out at a custom path (`path` in its `cinatra.devExtensions` entry): today
   only `extensions/<scope without @>/<name>` is read.
+
+### `vendor-short-name-in-core-table` and `vendor-short-name-in-core-job` (cinatra#5357, stage 2)
+
+Core declares no table and no background job after an extension that talks to one outside vendor.
+Both rules use the vendor short names of `vendor-short-name-in-core-name` (derived from the pinned
+extensions, never listed in core) and its word-part comparison: one splitter for the declared name
+and the short name, so `anthropic_skill_sync`, `AnthropicSkillSync` and `anthropic-skill-sync` all
+carry `anthropic`. Each finding is keyed `<path>::<kind> <name> carries <short name>`; a second
+declaration of the same name in one file gets ` (occurrence 2)`.
+
+#### `vendor-short-name-in-core-table`
+
+What the check reads: the code files under `src/` and `packages/<name>/src`, with the exclusions of
+every reading of this gate (tests, specs, fixtures, stories, type declarations, the `SKIP_DIRS`
+folders, the generated map folders and the design fixture folder). In each file it parses with
+TypeScript the imports from `drizzle-orm/pg-core` (an import by another name, `pgTable as t`, is
+followed), and reads the first argument, when it is a plain string, of:
+
+- a call to the imported `pgTable` (`pgTable("user", {...})`);
+- a call `<s>.table("<name>", ...)` where `<s>` is a variable of the same file whose initializer is
+  a call to the imported `pgSchema` (`const cinatraSchema = pgSchema(...)`), or where `<s>` is that
+  call itself (`pgSchema("x").table(...)`).
+
+On main the reading reads 118 table declarations in 24 files; two carry a vendor short name.
+
+Stated limits:
+
+- A table name built at run time or passed through a variable (`pgTable(NAME, ...)`) is not read.
+- A table declared in raw SQL is not read: the `CREATE TABLE` statements in template literals of
+  core's schema modules (`src/lib/drizzle-store.ts`, `src/lib/*-schema.ts`) and of
+  `migrations/core/*.mjs`. They write the schema name as a substitution, and SQL text is not parsed
+  by a platform parser here. On main two vendor-named tables exist only there: `nango_connection`
+  (`src/lib/drizzle-store.ts`) and `anthropic_skill_reconcile_outbox`
+  (`src/lib/skill-lifecycle-schema.ts`).
+- A schema value that reaches a file through a parameter, an import or an object property is not
+  followed; only a variable of the same file is (the variable is matched by name, not by scope).
+- A namespace import of drizzle (`import * as pg from "drizzle-orm/pg-core"`) is not read; main has
+  none.
+
+Next stage: the `CREATE TABLE` statements in core's raw SQL, once a parser for them is in the gate.
+
+#### `vendor-short-name-in-core-job`
+
+What the check reads: the module `src/lib/background-jobs-names.ts`, where core declares its
+background job names: the map whose values type the name parameter of `enqueueBackgroundJob`
+(`BackgroundJobName`), so the type checker refuses a job name this map does not declare, and the loop
+job ids the boot seed uses. Parsed with TypeScript, it reads every exported `const` whose
+initializer is a plain string (kind `job id`, for example `ANTHROPIC_SKILL_UPLOAD_RECONCILE_SWEEP_LOOP_JOB_ID`),
+and every property of an exported `const` object literal whose value is a plain string (kind `job`,
+the values of `BACKGROUND_JOB_NAMES`). Wrappers such as `as const` are read through. A symlink at the
+module path fails the check. On main the reading reads 34 job names and 16 job ids; four carry a
+vendor short name.
+
+Stated limits:
+
+- A job name or job id passed through a variable or built at run time (`` `agent-builder-${id}` ``,
+  the per-call job ids of the enqueue sites) is not read.
+- A job name declared in another module is not read; the type of `enqueueBackgroundJob` keeps core's
+  job names in this one module, and the jobs an extension registers belong to the extension.
+- A tree without the module has no job names to read (a fixture tree of another rule). On main the
+  module is also required by `scripts/audit/perpetual-system-loops-gate.mjs`, and this rule's
+  real-tree test requires its findings, so a move of the module does not pass in silence.
+- A `const` that is not exported, a number and a key of the map are not read (the key is an export
+  member name, the next stage).
+
+Next stage: the names core exports (exported functions, constants, classes, types, interfaces and
+enums under the same roots); on main 390 exported identifiers carry a vendor short name, so they
+land in their own stage.
 
 ### Retired word rules (cinatra#5060)
 
