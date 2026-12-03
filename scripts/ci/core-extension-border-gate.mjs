@@ -133,6 +133,7 @@ import ts from "typescript";
 import { compareFloorWithBase, readFileAtBase, reportFloorGuard } from "../audit/lib/floor-base-guard.mjs";
 import { readArtifactClaimIds } from "../audit/extension-produces-deps-gate.mjs";
 import { CLAIMED_OBJECT_TYPE_ID_RE } from "../extensions/artifact-objecttypes-claims.mjs";
+import { jsonLeafOccurrences, jsonPointer, leafParts, packLeafNames, PATH_PART_SEPARATORS } from "./lib/pack-leaf-reading.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = join(__dirname, "..", "..");
@@ -812,38 +813,10 @@ export function scanStepScreenKindTables({ file, text, packs }) {
   return { findings, tables: declarations.length };
 }
 
-/** The canonical package suffixes of the extension kinds, as the naming rule accepts them
- *  (packages/extensions/src/__tests__/naming-conformance.test.ts, isAllowedDirShapeForKind):
- *  `-agent` or `-assistant`, `-connector`, `-artifact` or `-artifacts`, `-skill`, `-workflow`. */
-const KIND_SUFFIX_RE = /-(agent|assistant|connector|artifacts?|skill|workflow)$/;
-
-/** `pack-slug-in-core` (cinatra#4531): the leaf of every pack (its package name without the
- *  scope), mapped to the package(s) that carry it. Derived from the pack universe, never
- *  hand-listed. Only a leaf that ends in a canonical kind suffix is read, so a one-word or
- *  generic leaf cannot make an ordinary word a finding. */
-export function packLeafNames(packs) {
-  const leaves = new Map();
-  for (const p of packs) {
-    const leaf = String(p).replace(/^@[^/]+\//, "");
-    if (!KIND_SUFFIX_RE.test(leaf)) continue;
-    leaves.set(leaf, [...(leaves.get(leaf) ?? []), String(p)].sort());
-  }
-  return leaves;
-}
-
-/** The leaves among the parts of one token value (cinatra#4531): the value split on the characters
- *  that separate the parts of a package reference as the product writes and parses it, each part
- *  trimmed: `/ ? # = &` of a path or URL, `@` before a version range (`@scope/<leaf>@^1.0.0`,
- *  packages/extensions/src/required-in-prod.ts), `:` before a type in a type id (`@scope/<leaf>:x`,
- *  packages/objects/src/claims.ts) and `,` in a list (src/lib/extension-auto-update.ts). The leaf
- *  of a scoped name (`@scope/<leaf>`) is a part too. */
-const PATH_PART_SEPARATORS = /[/?#=&@:,]/;
-export function leafParts(value, leaves) {
-  return value
-    .split(PATH_PART_SEPARATORS)
-    .map((part) => part.trim())
-    .filter((part) => leaves.has(part));
-}
+// The leaf reading (KIND_SUFFIX_RE, packLeafNames, PATH_PART_SEPARATORS, leafParts) lives in
+// scripts/ci/lib/pack-leaf-reading.mjs, shared with scripts/ci/boot-rows-absent-extensions.mjs
+// (cinatra#5362), and is re-exported here.
+export { packLeafNames, leafParts };
 
 /** `pack-slug-in-core` (cinatra#4531): a string token whose value, or one of its parts, is a pack's
  *  leaf. The file is read with the TypeScript parser: a `StringLiteral` (a JSX attribute value is
@@ -1225,11 +1198,6 @@ export function configJsonFiles(repoRoot) {
 /** A TypeScript or JavaScript project config, which tsc reads with comments and trailing commas. */
 const PROJECT_CONFIG_JSON_RE = /(?:^|\/)[tj]sconfig(?:\.[^/]*)?\.json$/;
 
-/** The JSON Pointer (RFC 6901) of one token: `~` as `~0`, `/` as `~1`; the root is "". */
-function jsonPointer(path) {
-  return path.map((p) => `/${String(p).replace(/~/g, "~0").replace(/\//g, "~1")}`).join("");
-}
-
 /** The leaves that one JSON file names (cinatra#4531, stage 4). The file is read with `JSON.parse`;
  *  a `tsconfig*.json` or `jsconfig*.json` with TypeScript's own config reader
  *  (`ts.parseConfigFileTextToJson`), which accepts comments and trailing commas as tsc does. Every
@@ -1272,32 +1240,18 @@ export function scanPackLeafJson({ file, text, packs, rule = PACK_LEAF_JSON_RULE
   }
   const out = [];
   const counts = new Map();
-  const report = (value, path, isKey) => {
-    for (const leaf of leafParts(value, leaves)) {
-      const owners = leaves.get(leaf);
-      out.push(
-        finding(
-          rule,
-          file,
-          1,
-          occurrenceDetail(counts, rule, `${leaf} (${owners.join(", ")}) at ${jsonPointer(path) || "/"}${isKey ? " (key)" : ""}`),
-          `core names the pack ${owners.join(", ")} by its unscoped name; behaviour follows a declaration, never a pack's name`,
-        ),
-      );
-    }
-  };
-  const visit = (v, path) => {
-    if (typeof v === "string") report(v, path, false);
-    else if (Array.isArray(v)) v.forEach((x, i) => visit(x, [...path, i]));
-    else if (v !== null && typeof v === "object") {
-      for (const [k, x] of Object.entries(v)) {
-        if (skip.has(jsonPointer([...path, k]))) continue; // an exactly named excluded place (stage 5)
-        report(k, [...path, k], true);
-        visit(x, [...path, k]);
-      }
-    }
-  };
-  visit(doc, []);
+  for (const { leaf, path, isKey } of jsonLeafOccurrences(doc, leaves, { skip })) {
+    const owners = leaves.get(leaf);
+    out.push(
+      finding(
+        rule,
+        file,
+        1,
+        occurrenceDetail(counts, rule, `${leaf} (${owners.join(", ")}) at ${jsonPointer(path) || "/"}${isKey ? " (key)" : ""}`),
+        `core names the pack ${owners.join(", ")} by its unscoped name; behaviour follows a declaration, never a pack's name`,
+      ),
+    );
+  }
   return out;
 }
 
