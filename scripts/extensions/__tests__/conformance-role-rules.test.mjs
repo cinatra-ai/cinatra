@@ -506,19 +506,11 @@ describe("rule: an extension package does not import the sharing panels", () => 
     ["a types and a require condition", { [ANCHOR]: P, "./t": { types: P, default: "./src/o.tsx" }, "./r": { require: P } }, ["connector-sharing-panels", "r", "t"]],
     ["a null target is excluded", { [ANCHOR]: P, "./blocked": null, "./blocked-array": [null] }, ["connector-sharing-panels"]],
     ["the anchor through conditions and an array", { [ANCHOR]: [{ import: P }], ".": { default: P } }, ["", "connector-sharing-panels"]],
-    ["a wildcard pattern that matches the panels' file", { [ANCHOR]: P, "./*": "./src/*.tsx", "./raw/*": "./src/*" }, ["connector-sharing-panels", "p", "raw/p.tsx"]],
-    ["the anchor reached only through a pattern", { "./*": "./src/*.tsx" }, ["connector-sharing-panels"]],
-    ["a pattern that cannot match the file", { [ANCHOR]: P, "./lib/*": "./lib/*.js" }, ["connector-sharing-panels"]],
     ["no anchor", { ".": "./src/index.ts" }, []],
   ];
   it.each(DERIVE_TABLE)("the specifiers are derived from the SDK's exports: %s", async (_label, exports, subpaths) => {
     const gate = await import("../conformance-gate.mjs");
     const want = subpaths.map((s) => (s === "" ? SDK : `${SDK}/${s}`)).sort();
     expect(gate.sharingPanelsSpecifiers?.({ name: SDK, exports })).toEqual(want);
-  });
-  it("an alias of the panels in the package's own imports field is reported where it is imported", () => {
-    const pkg = pkgOf("connector", {}, { imports: { "#sharing": PANELS, "#ui/*": "@cinatra-ai/sdk-ui/*", "#other": "@cinatra-ai/sdk-ui/permissions-panel" } });
-    const files = { "src/a.ts": 'import "#sharing";\n', "src/b.ts": 'import "#ui/connector-sharing-panels";\n', "src/c.ts": 'import "#other";\n' };
-    expect(sharingHits(pkg, files).map((f) => f.file)).toEqual(["src/a.ts -> #sharing", "src/b.ts -> #ui/connector-sharing-panels"]);
   });
 });

@@ -950,8 +950,8 @@ export function uiImportFindings(pkg, files, readText) {
 // no Sharing page of its own. The SDK subpath the panels are exported under is
 // the one anchor. conformance-gate.mjs derives every specifier that resolves to
 // the same file from the SDK's `package.json` `exports` with the export walker
-// it already has (`sharingPanelsSpecifiers`), and adds the package's own
-// `imports` aliases of them. This rule reads only those specifiers.
+// it already has (`sharingPanelsSpecifiers`), exact keys only. This rule reads
+// only those specifiers.
 // ---------------------------------------------------------------------------
 
 /** The SDK subpath the sharing panels are exported under: the anchor of the derivation. */

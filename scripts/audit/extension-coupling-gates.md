@@ -1084,26 +1084,24 @@ no Sharing page of its own. The shared conformance check
 over every pinned package and in each extension repository through the
 reusable workflow, for a package of any kind.
 
-This rule reads ONLY imports of the SDK's sharing-panels export (and the
-package's own `imports` aliases of it), in the files listed below. It does
+This rule reads ONLY imports of the SDK's sharing-panels export, in the
+files listed below. It does
 not read host-internal `@/` imports; `imports.core-internal` reads those, in
 the package's published source files only (its walk skips `dist/`, `build/`,
 `.next/`, `coverage/` and `node_modules/`).
 
-- **Specifiers, derived.** The anchor is the file
-  `packages/sdk-ui/package.json` `exports["./connector-sharing-panels"]`
-  resolves to. Every `exports` key that can resolve to that file counts, as
-  `<sdk name>/<subpath>` (the bare name for `.`). The walk is the gate's own
-  export walker (`selectExportTargets`) for any consumer: a string, a
-  conditions object at any depth (`types` and `require` included; only
-  `default` ends a conditions object), a fallback array, and a `null` target,
-  which selects nothing. A one-`*` pattern key counts as the concrete subpath
-  whose substitution gives the file, when Node's choice of key for that
-  subpath reaches the file. Today: `@cinatra-ai/sdk-ui/connector-sharing-panels`.
-  With no anchor the list is empty.
-- **The package's own aliases.** A key of the package's `imports` field
-  (`#…`, a one-`*` pattern as its concrete key) that resolves to a derived
-  specifier counts too.
+- **Specifiers, derived.** The anchor is every target the exact key
+  `exports["./connector-sharing-panels"]` of `packages/sdk-ui/package.json`
+  can select. Every exact (non-pattern) `exports` key that can select one of
+  them counts, as `<sdk name>/<subpath>` (the bare name for `.`). The targets
+  come from the gate's own export walker (`selectExportTargets`, for any
+  consumer): a string, a conditions object (`types` and `require` included;
+  only `default` ends a conditions object), a fallback array; a `null` target
+  selects nothing, and the walker selects nothing below 8 levels of nesting.
+  No import kind is modelled: an exact key that can resolve to the panels'
+  file under ANY condition is forbidden outright. Today:
+  `@cinatra-ai/sdk-ui/connector-sharing-panels`. With no anchor the list is
+  empty.
 - **Files read.** The list `uiImportFiles` gives (the UI imports rule's list):
   every regular file under the package folder, `dist/` and `build/` included;
   a folder named `.git` or `node_modules` is not entered and a link is not
@@ -1118,17 +1116,18 @@ the package's published source files only (its walk skips `dist/`, `build/`,
   that holds a specifier and does not parse is an error of the check (exit 2).
 - **Key.** One finding per file and specifier, `file` = `<path> -> <specifier>`,
   so each crossing has a key of its own in the known-findings list.
-- **Stated limits.** Not followed: a specifier built at run time or written
-  with escape sequences; a relative path into `node_modules`; an alias of the
-  package's bundler or `tsconfig` `paths`; an `imports` fallback array of bare
-  specifiers; a target or key with more than one `*`; the folder (`./x/`)
-  exports form. A second SDK file that re-exports the panels is not derived
-  (the reusable workflow's sparse checkout holds the SDK's `package.json`
-  only); none does today. Without `exports`, the SDK's `main`, `module` and
-  `typesVersions` are not read (the list is empty; every SDK subpath import is
-  then an undeclared subpath). The SDK's own `imports` field and a
-  self-reference by its own name resolve only inside the SDK, never in an
-  extension package.
+- **Stated limits.** Not followed: an alias in the package's own `imports`
+  field (`#…`); a wildcard (`*`) export pattern of the SDK (none exists on
+  main today; the SDK's `exports` holds exact keys only); a bundler or
+  `tsconfig` `paths` alias; a specifier built at run time or written with
+  escape sequences; a relative path into `node_modules`; an `exports` value
+  nested deeper than the walker's 8 levels; a second SDK file that re-exports
+  the panels (none does today; the reusable workflow's sparse checkout holds
+  the SDK's `package.json` only). Without `exports`, the SDK's `main`,
+  `module` and `typesVersions` are not read (the list is empty; every SDK
+  subpath import is then an undeclared subpath). The SDK's own `imports` field
+  and a self-reference by its own name resolve only inside the SDK, never in
+  an extension package.
 - **Next stage.**
   - Host-internal `@/` imports in a package's published build output:
     `imports.core-internal` (`scripts/extensions/conformance-gate.mjs`, the
