@@ -7,9 +7,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 // The module is loaded inside each test.
-let LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
+let LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
 const load = async () => {
-  ({ LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv } =
+  ({ LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv } =
     await import("../required-only-root-suite.mjs"));
 };
 
@@ -340,6 +340,80 @@ describe("the packages/agents integration suite (cinatra#5058)", () => {
   });
 });
 
+describe("the root integration tiers (cinatra#5058)", () => {
+  const RI_LIST = "scripts/ci/required-only-root-integration-suite.list.json";
+  const T = "src/lib/__tests__/a.integration.test.ts";
+  const riDoc = (scripts) => JSON.stringify({ note: "test", scripts: Object.fromEntries(Object.entries(scripts).map(([k, fs]) => [k, Object.fromEntries(fs.map((f) => [f, "cinatra#4853"]))])) });
+  // Every test first asserts the suite exists, so on a script without it the test fails by assertion.
+  const ready = async () => {
+    await load();
+    expect(Object.keys(SUITES)).toContain("root-integration");
+  };
+  /** A repository whose base holds a root package.json with `scripts`, this script naming the list, and optionally the list. */
+  function riRepo(baseScripts, { scripts = { "test:demo": "vitest run --config vitest/integration/1.config.ts --no-coverage" }, script = `// reads ${RI_LIST}\n` } = {}) {
+    const root = repo([]);
+    write(root, T, "export {};\n");
+    write(root, "package.json", JSON.stringify({ scripts }));
+    write(root, SCRIPT_REL, script);
+    if (baseScripts) write(root, RI_LIST, riDoc(baseScripts));
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base 6");
+    return root;
+  }
+
+  it("is a group of root package scripts, each run at the repository root", async () => {
+    await ready();
+    const g = suiteOf("root-integration");
+    expect(g).toMatchObject({ list: RI_LIST, group: true, key: "scripts" });
+    expect(packageSuite(g, "test:demo")).toMatchObject({ list: RI_LIST, dir: ".", script: "test:demo" });
+    expect(packageSuite(suiteOf("packages"), "packages/demo")).toMatchObject({ dir: "packages/demo", script: "test" });
+  });
+
+  it("refuses a member that is not a test:<name> script, and names a tier that left the run", async () => {
+    await ready();
+    expect(() => parseGroupList(JSON.stringify({ packages: {} }), "scripts")).toThrow(/`scripts` object/);
+    for (const bad of ["build", "packages/a", "test:", "Test:a", "test:a b"]) expect(() => parseGroupList(JSON.stringify({ scripts: { [bad]: {} } }), "scripts"), bad).toThrow(/test:<name>/);
+    expect(parseGroupList(riDoc({ "test:demo": [T] }), "scripts")).toEqual({ "test:demo": { [T]: "cinatra#4853" } });
+    expect(groupGrowth({ "test:demo": {} }, {}, "tier")).toEqual(["test:demo (the tier left the run)"]);
+  });
+
+  it("a base whose script does not name the list is its introducing change; a file added to a tier the base lists fails", async () => {
+    await ready();
+    const intro = riRepo(null, { script: "// the script before the root integration tiers\n" });
+    write(intro, RI_LIST, riDoc({ "test:demo": [] }));
+    const r = runCheck({ root: intro, env: ENV, suite: "root-integration" });
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+    expect(r.lines.join("\n")).toMatch(/introducing change/);
+    const root = riRepo({ "test:demo": [] });
+    write(root, RI_LIST, riDoc({ "test:demo": [T] }));
+    const grew = runCheck({ root, env: ENV, suite: "root-integration" });
+    expect(grew.ok).toBe(false);
+    expect(grew.lines.join("\n")).toMatch(/GREW[\s\S]*\+ src\/lib\/__tests__\/a\.integration\.test\.ts/);
+    write(root, RI_LIST, riDoc({}));
+    expect(runCheck({ root, env: ENV, suite: "root-integration" }).lines.join("\n")).toMatch(/test:demo \(the tier left the run\)/);
+  });
+
+  it("fails a tier whose script is not a plain `vitest run`", async () => {
+    await ready();
+    const root = riRepo({ "test:demo": [] }, { scripts: { "test:demo": "vitest run --config a.ts && pnpm test:other" } });
+    const r = runCheck({ root, env: ENV, suite: "root-integration" });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toMatch(/test:demo\] FAIL — package\.json "test:demo" is not a plain/);
+  });
+
+  it("the committed list is readable, and every tier runs one vitest/integration config", async () => {
+    await ready();
+    const r = runCheck({ root: REPO_ROOT, env: {}, suite: "root-integration" });
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+    expect(Object.keys(r.members).length).toBeGreaterThan(0);
+    for (const tier of Object.keys(r.members)) {
+      const argv = testArgv(REPO_ROOT, packageSuite(suiteOf("root-integration"), tier));
+      expect(argv[2], tier).toBe("--config");
+      expect(argv[3].startsWith("vitest/integration/") && argv[3].endsWith(".config.ts"), tier).toBe(true);
+    }
+  });
+});
+
 describe("the two passes", () => {
   const report = (root, rows) => ({ testResults: rows.map(([f, status]) => ({ name: join(root, f), status })) });
 
@@ -533,6 +607,44 @@ describe("the workflow jobs", () => {
     it("merge-readiness lists it under the name the workflow produces", () => {
       const contexts = JSON.parse(readFileSync(new URL("../../../.github/merge-readiness.json", import.meta.url), "utf8")).expected.map((e) => e.context);
       expect(contexts).toContain(nameOf(INT));
+    });
+
+    // The root integration tiers (cinatra#5058): their own job, with the same
+    // services and the same pruned tree.
+    describe("the root integration job", () => {
+      const RI = "presence-degraded-root-integration-suites";
+
+      it("prunes like the build job (its record in its own $RUNNER_TEMP), provisions the Better Auth tables, then checks the lists and runs both passes", async () => {
+        await load();
+        expect(Object.keys(SUITES)).toContain("root-integration");
+        const block = job(RI);
+        for (const key of ["needs", "if"]) expect(header(block, key), key).toBe(header(build, key));
+        expect(header(block, "runs-on")).toBe(header(job(INT), "runs-on"));
+        expect(block).toMatch(/^          fetch-depth: 0$/m);
+        expect(runs(block)).toEqual([
+          "|", // the port export (its own test below)
+          'node scripts/ci/prune-extensions-to-required.mjs --out "$RUNNER_TEMP/pruned-extensions.txt"',
+          ...prune.slice(1),
+          "node scripts/apply-public-schema.mjs",
+          "node scripts/ci/required-only-root-suite.mjs --check --suite root-integration",
+          "node scripts/ci/required-only-root-suite.mjs --run --suite root-integration",
+        ]);
+        expect(block).not.toContain("/tmp/");
+      });
+
+      it("has the service containers of the agents integration job, exports the database and Redis URLs, and runs one test file at a time", () => {
+        const block = job(RI);
+        expect(services(block)).toMatch(/^    services:\n      postgres:\n/);
+        expect(services(block)).toBe(services(job(INT)));
+        const exportsOf = (b) => b.split("\n").filter((l) => l.trim().startsWith('echo "') && l.includes("job.services.")).map((l) => l.trim().split("=")[0]);
+        expect(exportsOf(block)).toEqual(['echo "SUPABASE_DB_URL', 'echo "REDIS_URL']);
+        expect(block).toMatch(/^      VITEST_MAX_WORKERS: "1"$/m);
+      });
+
+      it("merge-readiness lists it under the name the workflow produces", () => {
+        const contexts = JSON.parse(readFileSync(new URL("../../../.github/merge-readiness.json", import.meta.url), "utf8")).expected.map((e) => e.context);
+        expect(contexts).toContain(nameOf(RI));
+      });
     });
   });
 });

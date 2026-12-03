@@ -20,6 +20,17 @@
 //             against the database of its own job. Next stage: these
 //             arguments are written in this script; that they stay equal to
 //             the gated job's step is not checked yet.
+//   root-integration
+//             `pnpm <script>` at the repository root for each root integration
+//             tier its list names (`test:<name>`, each a plain `vitest run
+//             --config vitest/integration/<n>.config.ts`), one after the other,
+//             against the database and Redis of its own job ("Presence-degraded
+//             root integration suites").
+//
+// THE ROOT INTEGRATION LIST (required-only-root-integration-suite.list.json)
+// is a group list like the packages list below, keyed by root package script
+// instead of package folder: a tier joins by a list change, no file is added
+// against the base to a tier the base lists, and no tier the base lists leaves.
 //
 // THE PACKAGES LIST (required-only-packages-suite.list.json) is DATA: it names
 // the packages (`packages/<name>`, each with a plain `vitest run` test script; a bare
@@ -87,7 +98,10 @@ export const SUITES = {
   root: { list: "scripts/ci/required-only-root-suite.list.json", dir: ".", script: "test:root" },
   agents: { list: "scripts/ci/required-only-agents-suite.list.json", dir: "packages/agents", script: "test" },
   // A group: the packages and their folders come from the list (parsePackagesList).
-  packages: { list: "scripts/ci/required-only-packages-suite.list.json", group: true, script: "test" },
+  packages: { list: "scripts/ci/required-only-packages-suite.list.json", group: true, key: "packages", script: "test" },
+  // A group of root package scripts: each member is a script of the root
+  // package.json, run at the repository root (parseGroupList, key "scripts").
+  "root-integration": { list: "scripts/ci/required-only-root-integration-suite.list.json", group: true, key: "scripts" },
   // The arguments of the step "Agents integration tests — gated set
   // (packages/agents)" after its script's own `vitest run --config ...`: the
   // files it excludes are that job's known-red carve-out (not files that need an
@@ -152,29 +166,40 @@ export function parseList(text) {
   return doc.files;
 }
 
-const PACKAGE_DIR_RE = /^packages\/[a-z0-9][a-z0-9._-]*$/;
+/** The two kinds of group: the members' key in the list, the form of a member, and the word for one. */
+const GROUP_KINDS = {
+  packages: { re: /^packages\/[a-z0-9][a-z0-9._-]*$/, form: "a workspace package folder of the form packages/<name>", noun: "package" },
+  scripts: { re: /^test:[a-z0-9][a-z0-9:-]*$/, form: "a root package script of the form test:<name>", noun: "tier" },
+};
 
-/** The packages list as `{ "packages/<name>": { file: issue } }`; throws on a list that is not one. */
-export function parsePackagesList(text) {
+/** A group list as `{ member: { file: issue } }` (members under `key`); throws on a list that is not one. */
+export function parseGroupList(text, key = "packages") {
+  const kind = GROUP_KINDS[key];
   const doc = JSON.parse(text);
-  if (!doc?.packages || typeof doc.packages !== "object" || Array.isArray(doc.packages)) throw new Error("the list has no `packages` object");
+  if (!doc?.[key] || typeof doc[key] !== "object" || Array.isArray(doc[key])) throw new Error(`the list has no \`${key}\` object`);
   const out = {};
-  for (const [dir, files] of Object.entries(doc.packages)) {
-    if (!PACKAGE_DIR_RE.test(dir)) throw new Error(`${dir} is not a workspace package folder of the form packages/<name>`);
-    out[dir] = parseList(JSON.stringify({ files }));
+  for (const [member, files] of Object.entries(doc[key])) {
+    if (!kind.re.test(member)) throw new Error(`${member} is not ${kind.form}`);
+    out[member] = parseList(JSON.stringify({ files }));
   }
   return out;
 }
 
-/** Growth of the packages list: a file added to a package the base lists, or a package the base lists that is gone. */
-export function packagesGrowth(base, head) {
+/** The packages list as `{ "packages/<name>": { file: issue } }`; throws on a list that is not one. */
+export const parsePackagesList = (text) => parseGroupList(text, "packages");
+
+/** Growth of a group list: a file added to a member the base lists, or a member the base lists that is gone. */
+export function groupGrowth(base, head, noun = "package") {
   const out = [];
-  for (const [dir, files] of Object.entries(base)) {
-    if (!Object.hasOwn(head, dir)) out.push(`${dir} (the package left the run)`);
-    else out.push(...newKeys(Object.keys(files), Object.keys(head[dir])));
+  for (const [member, files] of Object.entries(base)) {
+    if (!Object.hasOwn(head, member)) out.push(`${member} (the ${noun} left the run)`);
+    else out.push(...newKeys(Object.keys(files), Object.keys(head[member])));
   }
   return out.sort();
 }
+
+/** Growth of the packages list. */
+export const packagesGrowth = (base, head) => groupGrowth(base, head, "package");
 
 /**
  * The list compared with its copy on the base. A base without the list, whose
@@ -187,8 +212,8 @@ export function checkBase({ root, env, files, suite = suiteOf() }) {
     envVar: BASE_VAR,
     floorPath: suite.list,
     headFloor: files,
-    parse: suite.group ? parsePackagesList : parseList,
-    grown: suite.group ? packagesGrowth : (base, head) => newKeys(Object.keys(base), Object.keys(head)),
+    parse: suite.group ? (text) => parseGroupList(text, suite.key) : parseList,
+    grown: suite.group ? (base, head) => groupGrowth(base, head, GROUP_KINDS[suite.key].noun) : (base, head) => newKeys(Object.keys(base), Object.keys(head)),
     repoRoot: root,
     env,
   });
@@ -202,19 +227,24 @@ export function checkBase({ root, env, files, suite = suiteOf() }) {
   return result;
 }
 
-/** A package of the group as a suite of its own (its folder, the group's list and script). */
-export function packageSuite(group, dir) {
-  return { name: `${group.name} ${dir}`, tag: `[required-only-${group.name}-suite ${dir}]`, list: group.list, dir, script: group.script };
+/**
+ * A member of a group as a suite of its own: a package (its folder, the group's
+ * script) or a root script (the repository root, that script).
+ */
+export function packageSuite(group, member) {
+  const where = group.key === "scripts" ? { dir: ".", script: member } : { dir: member, script: group.script };
+  return { name: `${group.name} ${member}`, tag: `[required-only-${group.name}-suite ${member}]`, list: group.list, ...where };
 }
 
-/** --check of the packages group: `{ ok, lines, packages, files }`. */
+/** --check of a group: `{ ok, lines, members, files }` (and `packages` for the packages group). */
 function checkGroup({ root, env, suite }) {
   const { tag, list } = suite;
   const p = join(root, list);
   if (!existsSync(p)) return { ok: false, lines: [`${tag} FAIL — the list ${list} is missing; an absent list is not an empty one.`] };
+  const { noun } = GROUP_KINDS[suite.key];
   let packages;
   try {
-    packages = parsePackagesList(readFileSync(p, "utf8"));
+    packages = parseGroupList(readFileSync(p, "utf8"), suite.key);
   } catch (e) {
     return { ok: false, lines: [`${tag} FAIL — the list ${list} is not readable (${e.message}).`] };
   }
@@ -227,17 +257,17 @@ function checkGroup({ root, env, suite }) {
       testArgv(root, one);
     } catch (e) {
       ok = false;
-      lines.push(`${one.tag} FAIL — ${e.message}; a package runs here only with a plain \`vitest run\` (or bare \`vitest\`) test script.`);
+      lines.push(`${one.tag} FAIL — ${e.message}; a ${noun} runs here only with a plain \`vitest run\` (or bare \`vitest\`) script.`);
     }
     const outside = Object.keys(files).filter((f) => suitePath(one, f) === null).sort();
-    if (outside.length) lines.push(`${one.tag} FAIL — ${outside.length} listed file(s) are outside ${dir}/; REMOVE them from ${list}:`, ...outside.map((f) => `  - ${f}`));
+    if (outside.length) lines.push(`${one.tag} FAIL — ${outside.length} listed file(s) are outside ${one.dir}/; REMOVE them from ${list}:`, ...outside.map((f) => `  - ${f}`));
     const gone = Object.keys(files).filter((f) => !existsSync(join(root, f))).sort();
     if (gone.length) lines.push(`${one.tag} FAIL — ${gone.length} listed file(s) are not on disk; REMOVE them from ${list}:`, ...gone.map((f) => `  - ${f}`));
     if (outside.length || gone.length) ok = false;
   }
   const count = Object.values(packages).reduce((n, f) => n + Object.keys(f).length, 0);
-  if (ok) lines.push(`${tag} OK — ${Object.keys(packages).length} package(s), ${count} listed file(s), all on disk, the list does not grow.`);
-  return { ok, lines, packages, files: Object.assign({}, ...Object.values(packages)) };
+  if (ok) lines.push(`${tag} OK — ${Object.keys(packages).length} ${noun}(s), ${count} listed file(s), all on disk, the list does not grow.`);
+  return { ok, lines, members: packages, ...(suite.key === "packages" ? { packages } : {}), files: Object.assign({}, ...Object.values(packages)) };
 }
 
 /** --check: `{ ok, lines, files }` (and `packages` for the packages group). */
@@ -332,7 +362,7 @@ export function parseShard(value) {
   return { index: Number(m[1]), count: Number(m[2]) };
 }
 
-/** --run: both passes (one shard of pass 1 when `shard` is given; pass 2 then runs in shard 1 only); the packages group runs each package in turn. */
+/** --run: both passes (one shard of pass 1 when `shard` is given; pass 2 then runs in shard 1 only); a group runs each member in turn. */
 export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "root", shard = null } = {}) {
   const suite = suiteOf(name);
   if (suite.group && shard) throw new Error(`--shard is not taken by the suite "${name}"`);
@@ -344,8 +374,8 @@ export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "r
   }
   let ok = true;
   const lines = [];
-  for (const dir of Object.keys(check.packages).sort()) {
-    const r = runPasses({ root, suite: packageSuite(suite, dir), files: check.packages[dir], shard: null });
+  for (const member of Object.keys(check.members).sort()) {
+    const r = runPasses({ root, suite: packageSuite(suite, member), files: check.members[member], shard: null });
     ok = ok && r.ok;
     lines.push(...r.lines);
   }
