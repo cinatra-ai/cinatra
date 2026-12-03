@@ -52,7 +52,7 @@ export type BootedAppPoint = (typeof BOOTED_APP_POINTS)[number];
 // ---------------------------------------------------------------------------
 // BEGIN EXPECTED-FAILURES
 export const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
-  "artifact.drawn-by-package-renderer": "cinatra#5057-TBD",
+  "artifact.drawn-by-package-renderer": "cinatra#5533",
 };
 // END EXPECTED-FAILURES
 
