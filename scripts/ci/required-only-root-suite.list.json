@@ -1,5 +1,9 @@
 {
   "note": "Core test files that cannot pass with only the required extensions present (cinatra#5058), each with the issue that moves its proof into the extension. Shrink-only: no file is added against the base branch, and a file that passes without the optional extensions must leave the list.",
+  "fullySkipped": [
+    "src/lib/__tests__/dev-auto-setup-twenty-hook-owner-4112.test.ts",
+    "src/lib/__tests__/extension-tool-origin-blog-pipeline-development.test.ts"
+  ],
   "ceiling": 59,
   "files": {
     "scripts/audit/__tests__/agent-extension-ui-imports-gate.test.mjs": "cinatra#4853",

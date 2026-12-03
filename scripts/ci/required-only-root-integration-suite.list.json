@@ -1,5 +1,8 @@
 {
   "note": "Root integration tiers (root package scripts, each a plain vitest run of one vitest/integration config) whose test files run with only the required extensions present (cinatra#5058), each with the test files of that tier that cannot pass there, each with the issue that moves its proof into the extension. Shrink-only: no file is added against the base to a tier the base lists, no tier the base lists leaves the run, and a file that passes without the optional extensions must leave the list.",
+  "fullySkipped": [
+    "src/lib/__tests__/integration/blog-pipeline-install-record-heal.integration.test.ts"
+  ],
   "scripts": {
     "job:extension-lifecycle-db-tests": {
       "src/lib/__tests__/integration/blog-pipeline-install-record-heal.integration.test.ts": "cinatra#4853"

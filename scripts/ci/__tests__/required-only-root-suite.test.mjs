@@ -7,9 +7,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 // The module is loaded inside each test.
-let EARLY_RETURNS_LIST, checkEarlyReturns, extensionEarlyReturns, SKIP_RULE, fileStatus, JOB_MEMBER, jobVitestFiles, workflowTiers, memberRuns, READERS_LIST, checkReaders, readsSignal, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
+let judgeFullySkipped, parseFullySkipped, EARLY_RETURNS_LIST, checkEarlyReturns, extensionEarlyReturns, SKIP_RULE, fileStatus, JOB_MEMBER, jobVitestFiles, workflowTiers, memberRuns, READERS_LIST, checkReaders, readsSignal, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
 const load = async () => {
-  ({ EARLY_RETURNS_LIST, checkEarlyReturns, extensionEarlyReturns, SKIP_RULE, fileStatus, JOB_MEMBER, jobVitestFiles, workflowTiers, memberRuns, READERS_LIST, checkReaders, readsSignal, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv } =
+  ({ judgeFullySkipped, parseFullySkipped, EARLY_RETURNS_LIST, checkEarlyReturns, extensionEarlyReturns, SKIP_RULE, fileStatus, JOB_MEMBER, jobVitestFiles, workflowTiers, memberRuns, READERS_LIST, checkReaders, readsSignal, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv } =
     await import("../required-only-root-suite.mjs"));
 };
 
@@ -673,6 +673,15 @@ describe("the readers of the required-only signal (cinatra#5058)", () => {
     for (const text of yes) expect(readsSignal(at, text, ts), text).toBe(true);
   });
 
+  it("refuses a CommonJS load of this script as a form it does not read, with its line", async () => {
+    await ready();
+    const root = rRepo();
+    write(root, "scripts/audit/__tests__/c.test.cjs", 'const { requiredOnlyTree } = require("../../ci/required-only-root-suite.mjs");\nmodule.exports = requiredOnlyTree();\n');
+    const r = checkReaders({ root, env: ENV });
+    expect(r.ok, r.lines.join("\n")).toBe(false);
+    expect(r.lines.join("\n")).toMatch(/in a form this check does not read[\s\S]*- scripts\/audit\/__tests__\/c\.test\.cjs \(line 1\)/);
+  });
+
   it("the committed list names exactly the two readers on disk today, each with its issue", async () => {
     await ready();
     const r = checkReaders({ root: REPO_ROOT, env: {} });
@@ -777,6 +786,35 @@ describe("an early return on an absent extension (cinatra#5058)", () => {
     expect(extensionEarlyReturns("src/x.test.ts", some, ts)).toEqual([3]);
   });
 
+  it("a return when the extension is PRESENT is no finding", async () => {
+    await ready();
+    const root = eRepo([]);
+    write(root, F, GUARDED.replace("if (!existsSync(DIR)) return;", "if (existsSync(DIR)) return;"));
+    const r = checkEarlyReturns({ root, env: ENV });
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+    expect(r.findings).toEqual({});
+  });
+
+  it("a path whose extensions segment sits in a later part of a template or a + chain is read", async () => {
+    await ready();
+    const root = eRepo();
+    const G = "src/lib/__tests__/template.test.ts";
+    write(root, G, ['import { existsSync } from "node:fs";', "const root = process.cwd();", 'it("a", () => {', "  if (!existsSync(`${root}/extensions/example-org/z-agent/package.json`)) return;", "});", 'it("b", () => {', '  if (!existsSync(root + "/" + "extensions" + "/example-org")) return;', "});", ""].join("\n"));
+    const r = checkEarlyReturns({ root, env: ENV });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toMatch(/- src\/lib\/__tests__\/template\.test\.ts \(line 4, 7\)/);
+  });
+
+  it("a guard whose polarity it cannot read fails as an unread form, with its line", async () => {
+    await ready();
+    const root = eRepo();
+    const G = "src/lib/__tests__/unread.test.ts";
+    write(root, G, ['import { existsSync } from "node:fs";', 'const HAS = existsSync("extensions/example-org/z-agent");', "const NOT = !existsSync(\"extensions/example-org/z-agent\");", 'it("a", () => {', "  if (HAS ? false : true) return;", "});", 'it("b", () => {', "  if (NOT) return;", "});", ""].join("\n"));
+    const r = checkEarlyReturns({ root, env: ENV });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toMatch(/in a form this check does not read[\s\S]*- src\/lib\/__tests__\/unread\.test\.ts \(line 5, 8\)/);
+  });
+
   it("the committed list names exactly the files with the guard today", async () => {
     await ready();
     const r = checkEarlyReturns({ root: REPO_ROOT, env: {} });
@@ -832,7 +870,13 @@ describe("a fully skipped file did not pass (cinatra#5058)", () => {
     write(root, SCRIPT_REL, `// reads ${LIST_REL}, before the rule\n`);
     git(root, "add", "-A");
     git(root, "commit", "-q", "-m", "base 12");
+    // An ordinary failing test added without proof is refused, even against a base without the rule.
     write(root, LIST_REL, listDoc(["src/a.test.ts", "src/b.test.ts"]));
+    const bare = runCheck({ root, env: ENV });
+    expect(bare.ok, bare.lines.join("\n")).toBe(false);
+    expect(bare.lines.join("\n")).toMatch(/only rows named in the list's `fullySkipped` may be added[\s\S]*\+ src\/b\.test\.ts/);
+    // A row the list names as fully skipped is accepted; pass 2 then proves it.
+    write(root, LIST_REL, JSON.stringify({ ...JSON.parse(listDoc(["src/a.test.ts", "src/b.test.ts"])), fullySkipped: ["src/b.test.ts"] }));
     const first = runCheck({ root, env: ENV });
     expect(first.ok, first.lines.join("\n")).toBe(true);
     expect(first.lines.join("\n")).toMatch(/brings in the rule[\s\S]*\+ src\/b\.test\.ts/);
@@ -844,6 +888,15 @@ describe("a fully skipped file did not pass (cinatra#5058)", () => {
     const later = runCheck({ root, env: ENV });
     expect(later.ok).toBe(false);
     expect(later.lines.join("\n")).toMatch(/GREW/);
+  });
+
+  it("pass 2 proves `fullySkipped`: a named file it reports failing or passing is named; `fullySkipped` holds only listed files", async () => {
+    await ready();
+    expect(typeof judgeFullySkipped).toBe("function");
+    const s = fileStatuses({ testResults: [row("src/s.test.ts", "passed", ["skipped"]), row("src/f.test.ts", "failed", ["failed"]), row("src/p.test.ts", "passed", ["passed"])] }, "/r");
+    expect(judgeFullySkipped(new Set(["src/s.test.ts", "src/f.test.ts", "src/p.test.ts"]), s)).toEqual(["src/f.test.ts", "src/p.test.ts"]);
+    expect(() => parseFullySkipped(JSON.stringify({ files: {}, fullySkipped: ["src/x.test.ts"] }), [])).toThrow(/does not hold/);
+    expect(parseFullySkipped(JSON.stringify({ files: { "src/s.test.ts": "cinatra#4853" } }), ["src/s.test.ts"])).toEqual(new Set());
   });
 });
 
