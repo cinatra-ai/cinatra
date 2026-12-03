@@ -68,13 +68,29 @@
 // exactly one record, and each record requires one status per tree. A file
 // "passed": a test passed and none failed; "failed": a test failed or the file
 // did not load; "skipped": no test ran; in the full tree "ran": a test passed
-// or failed (its result is not this proof's matter).
+// or failed (its result is not this proof's matter). Pass 3 (see A TEST THAT
+// ASSERTS NOTHING) runs with --expect.requireAssertions: "asserts": no test
+// failed (passed, or skipped); "asserts nothing": a test failed and every
+// failed test failed with the no-assertion error alone. In the full tree a
+// `noAssertions` row runs with the same option: "passed (asserts)": a test
+// ran and none failed, so every test that ran asserted.
 //
-//   record                     required-only tree        full tree
-//   unlisted                   passed (pass 1)           not proven here
-//   `files` only               failed (pass 2)           not proven here
-//   `files` + `fullySkipped`   skipped (pass 2)          ran (full-tree proof)
-//   `skippedInBothTrees`       skipped (pass 2)          skipped (full-tree proof)
+//   record                     required-only tree             full tree
+//                              pass 1/2         pass 3
+//   unlisted                   passed (pass 1)  asserts (1)    not proven here
+//   `files` only               failed (pass 2)  not run        not proven here
+//   `files` + `fullySkipped`   skipped (pass 2) not run        ran (full-tree proof)
+//   `files` + `noAssertions`   passed (pass 2)  asserts        passed (asserts)
+//                                               nothing        (full-tree proof)
+//   `skippedInBothTrees`       skipped (pass 2) not run        skipped (full-tree proof)
+//
+//   (1) only for a subject file (its text holds `existsSync` and `extensions`)
+//   of a unit suite (root, agents, packages); an unlisted file without both
+//   words is not run in pass 3. Its run may fail ONLY with the no-assertion
+//   error: such a file is a finding (record it as `noAssertions`), a file
+//   that fails there with any other error is a wrong status. A `files`-only
+//   or `fullySkipped` row is not run in pass 3: it fails or is skipped in pass
+//   2 already, so whether a test asserts is not its matter.
 //
 // Every other status is a failure that names the way out:
 //   - unlisted and failed: fix it or list it with its issue; unlisted and
@@ -88,13 +104,25 @@
 //   - `skippedInBothTrees` and ran, in either tree: it runs now / it runs
 //     with the extensions present (RUNS_WITH_EXTENSIONS; it belongs in
 //     `files` and `fullySkipped`).
+//   - `noAssertions` and failed in pass 2: a test fails, not only asserts
+//     nothing: remove it from `noAssertions` (it stays in `files`); and
+//     skipped in pass 2: no test ran, it belongs in `fullySkipped`; and in
+//     pass 3 anything but "asserts nothing" (passed, another failure, skipped,
+//     not run): remove it from `noAssertions`; and in the full tree "asserts
+//     nothing" there as well: the early return is no extension matter, make
+//     the test assert; failed or skipped there: fix the test or record it as
+//     the table says.
+//   - unlisted subject file that asserts nothing in pass 3: make the test
+//     assert, or add it to `files` with its issue and name it in
+//     `noAssertions` (not `fullySkipped`: its tests ran; not
+//     `skippedInBothTrees`: it runs in this job).
 //   - Any listed file that pass 2 does not report: not in the suite.
 //   - In the full tree, a file that failed without any test running did not
 //     load: UNJUDGED, a failure, never a pass.
 // A partly skipped file (one test ran) counts as run; stated limit.
 //
 // A RUN COUNTS ONLY WHEN IT AGREES WITH ITS FILES (runError). Every nested
-// vitest run of this script (pass 1, pass 2, the full-tree proof) is read file
+// vitest run of this script (pass 1, pass 2, pass 3, the full-tree proof) is read file
 // by file only when the run itself is consistent with those files' results:
 //   0. The run ended by itself: it started, it was not ended by a signal, and
 //      it gave an exit status. Otherwise "the test run did not end by itself"
@@ -102,8 +130,8 @@
 //      that run is judged, whatever its report says. (The script sets no
 //      timeout on a run; one would end it by a signal, so rule 0 holds it too.)
 //   1. Its JSON report exists and parses, and holds only the files the run was
-//      asked for: in pass 2 and the full-tree proof only the files it names, in
-//      pass 1 none of the files it excludes. vitest takes a named path as a
+//      asked for: in pass 2, pass 3 and the full-tree proof only the files it
+//      names, in pass 1 none of the files it excludes. vitest takes a named path as a
 //      substring filter, so a file whose path holds a named one could come in;
 //      that fails the run as "the run reported a file it was not asked for". A
 //      report row's absolute `name` is made repository-relative the way
@@ -126,9 +154,17 @@
 //      otherwise the exit is unexplained and the run fails.
 // So each folder's rows run apart by the status the record table requires of
 // them (runsByExpectation): pass 2 runs the `files`-only rows (failed) apart
-// from the skipped rows, and the full-tree proof runs the `skippedInBothTrees`
-// rows (skipped) apart from the `fullySkipped` rows (ran); an error of one run
-// cannot be passed off as the expected failure of another file.
+// from the skipped rows and the `noAssertions` rows (both may only pass or be
+// skipped), the full-tree proof runs the `skippedInBothTrees` and
+// `noAssertions` rows (skipped; passed) apart from the `fullySkipped` rows
+// (ran), and pass 3 runs by its own cell: the unlisted subject files
+// ("asserts") apart from the `noAssertions` rows ("asserts nothing"). Both pass
+// 3 runs are rule-3 runs: a no-assertion failure is a failed row (vitest
+// reports it as a failed test, the report's `success` false and its failure
+// counts above 0), so it explains a non-zero exit; in the "asserts" run it is
+// then a finding, not a runner error, and any other failure a wrong status.
+// An error of one run cannot be passed off as the expected failure of another
+// file.
 //
 // Who proves the full-tree column: proveSkippedInFullTree(), called by a test
 // of __tests__/required-only-root-suite.test.mjs that the root unit job
@@ -144,14 +180,19 @@
 // required-only column there.
 //
 // The group lists. The packages list takes every record of the table, and
-// both columns are proven for it: `files` and `fullySkipped` as in a plain
-// list, and `skippedInBothTrees` keyed by package as `packages` is
+// both columns are proven for it: `files`, `fullySkipped` and `noAssertions`
+// (a flat list of files, each in one package's `files`) as in a plain list, and `skippedInBothTrees` keyed by package as `packages` is
 // (`{ "packages/<name>": { file: reason } }`); each package's rows run in
 // that package's folder with its command, in pass 2 and in the full-tree
 // proof. The root integration list takes `files` only: its tiers need a
 // database the root unit job does not have, so neither skip record could be
 // proven there in the full tree, and both are refused (next stage); a fully
 // skipped tier file therefore has no record yet and fails pass 1 or pass 2.
+// For the same reason `noAssertions` is refused by the root integration list
+// and by the agents integration list (a full-tree run of their files without
+// a database fails before any assertion, so "asserts" cannot be proven), and
+// pass 3 runs only for the unit suites root, agents and packages (next stage
+// for the integration suites).
 //
 //   A `skippedInBothTrees` row is `{ file: reason }`, the reason a short phrase
 // ("needs WAYFLOW_HEALTH_URL"): an env flag or a live service no job of this
@@ -188,6 +229,45 @@
 // fails the run. From the next change on every list's `files` only shrinks
 // again (a member that joins may still bring its files, as before).
 //
+// A TEST THAT ASSERTS NOTHING DID NOT PASS (A_TEST_THAT_ASSERTS_NOTHING_DID_NOT_PASS,
+// cinatra#5525). What it reads: the TEXT of each test file pass 1 ran. A file
+// whose text holds the word `existsSync` and the word `extensions` (each as a
+// whole word, anywhere in the file: a plain text test, no names are followed)
+// is a subject file. What it does: pass 3 (unit suites only, see the group
+// lists above) runs the subject files of pass 1 and, in shard 1, the
+// `noAssertions` rows once more, with the suite's own command plus
+// `--expect.requireAssertions` (vitest fails a test that ran no `expect`
+// assertion). It reads vitest's JSON report:
+// `testResults[].assertionResults[].failureMessages[]`, whose first line is
+// exactly "Error: expected any number of assertion, but got none" for such a
+// test, and judges each file by the pass 3 column of THE RECORD TABLE. So a
+// test that returns early because an extension folder is absent
+// (`if (!existsSync(<extension path>)) return;`) no longer passes there
+// unseen. A `noAssertions` row without both words fails the run (pass 3 would
+// not run it). A file skipped in both trees is never a subject (it is not in
+// pass 1).
+//   The records stay apart: `noAssertions` names files of `files` only (so
+// never a `skippedInBothTrees` row, which may not stand in `files`), and never
+// one in `fullySkipped` (no test ran there; here tests ran): --check refuses
+// both. A subject file whose tests are all skipped in pass 3 is not a finding
+// (pass 1 already reports a fully skipped file).
+//   Growth: against a base whose copy of this script holds neither rule's
+// word, every row new against the base needs `fullySkipped` or `noAssertions`
+// (newRows); against a base that holds FULLY_SKIPPED_DID_NOT_PASS but not this
+// rule's word, a row the shrink rule refuses is accepted only when
+// `noAssertions` names it; against a base that holds both, `files` only
+// shrinks. A group member that left always fails.
+//   Stated limits: a test that asserts something (even something unrelated)
+// before it returns early is not seen; a file that reaches an extension folder
+// without the word `existsSync` is not a subject. Today 22 tracked test files
+// hold `extensions` with `readdirSync` or `statSync` (none with `lstatSync` or
+// `accessSync`) and not `existsSync`; those calls THROW on an absent folder, so
+// the test fails loudly unless it catches the error, and one of the 22
+// (llm-usage-ledger-chokepoint) asserts nothing in the full tree too, for an
+// empty ledger: the subject words stay `existsSync` alone. A try/catch around
+// such a call that returns early is not seen. A name built from pieces of
+// these words is not seen.
+//
 // SHARDS. `--run --shard <i>/<n>` runs pass 1 as vitest's own `--shard=<i>/<n>`:
 // every shard has the same command, config and list, so each test file of the
 // suite runs in exactly one shard, and every shard leaves out the listed files
@@ -207,7 +287,7 @@
 // WHICH ROOT INTEGRATION TIERS THE WORKFLOWS RUN is not read by this script:
 // scripts/ci/__tests__/required-only-tiers-not-yet-run.test.mjs takes them from scripts/audit/ci-pinned-tests-exist.mjs and fails on one that this run does not cover and scripts/ci/required-only-tiers-not-yet-run.list.json does not name (cinatra#5528).
 //
-// LIMITS, NEXT STAGE (not built). A test that reads whether an extension is on disk and returns early, or a suite that reads the required-only signal to drop cases, is not detected by this script (next stage, cinatra#5525).
+// LIMITS, NEXT STAGE (not built). A suite that reads the required-only signal to drop cases is not detected by this script (next stage, cinatra#5525).
 // The single root integration test files that workflows run one by one do not run in the required-only tree yet (next stage, cinatra#5528); the tiers a workflow runs are compared with this run by the test named above.
 // The integration suite of packages/a2a is not run here yet (next stage,
 // cinatra#5528). Before it can join: (1) packages/a2a/vitest.integration.config.ts
@@ -243,7 +323,8 @@
 //             in both trees (must pass; one shard of it with --shard); pass 2:
 //             both kinds alone (each listed file must still fail, each file
 //             skipped in both trees must still be fully skipped; with --shard, in
-//             shard 1 only).
+//             shard 1 only); pass 3 (unit suites): the subject files with
+//             --expect.requireAssertions (see A TEST THAT ASSERTS NOTHING).
 //             Each failure prints the exact file list to add or remove.
 //   --derive  print a candidate list: every test file of the suite whose strings
 //             name an optional extension (a pinned package outside
@@ -390,6 +471,54 @@ export function parseFullySkipped(text, listedFiles) {
   return new Set(doc.fullySkipped);
 }
 
+/** The word the base's copy of this script holds once the no-assertion rule is in (see A TEST THAT ASSERTS NOTHING). */
+export const NO_ASSERTION_RULE = "A_TEST_THAT_ASSERTS_NOTHING_DID_NOT_PASS";
+/** The error vitest's `expect.requireAssertions` throws for a test that ran no assertion (vitest 4.1). */
+export const NO_ASSERTION_ERROR = "Error: expected any number of assertion, but got none";
+/** The option pass 3 and the full-tree proof of a `noAssertions` row add to the suite's command. */
+export const REQUIRE_ASSERTIONS = "--expect.requireAssertions";
+/** The suites pass 3 runs for (unit suites: the root unit job can prove their full-tree column). */
+export const PASS3_SUITES = new Set(["root", "agents", "packages"]);
+
+/** A subject file of pass 3: its text holds the word `existsSync` and the word `extensions`. */
+export const subjectText = (text) => /\bexistsSync\b/.test(text) && /\bextensions\b/.test(text);
+
+/**
+ * A list's `noAssertions`: a flat set of files of `files` (in a group list, of
+ * any member's `files`), none of them also in `fullySkipped`; refused by the
+ * integration lists (`suiteName`, see THE RECORD TABLE); throws on anything else.
+ */
+export function parseNoAssertions(text, listedFiles, fullySkipped = new Set(), suiteName = "root") {
+  const doc = JSON.parse(text);
+  if (doc?.noAssertions === undefined) return new Set();
+  if (!PASS3_SUITES.has(suiteName)) throw new Error(`its \`noAssertions\` is not taken by the ${suiteName} list: the full-tree proof runs in the root unit job, which has no database, so "asserts" cannot be proven there (next stage)`);
+  if (!Array.isArray(doc.noAssertions) || doc.noAssertions.some((f) => typeof f !== "string")) throw new Error("its `noAssertions` is not a list of files");
+  const outside = doc.noAssertions.filter((f) => !listedFiles.includes(f));
+  if (outside.length) throw new Error(`its \`noAssertions\` names file(s) its \`files\` does not hold: ${outside.join(", ")}`);
+  const both = doc.noAssertions.filter((f) => fullySkipped.has(f));
+  if (both.length) throw new Error(`${both.join(", ")} stand(s) in both \`fullySkipped\` (no test ran) and \`noAssertions\` (tests ran and asserted nothing): one of them`);
+  return new Set(doc.noAssertions);
+}
+
+/**
+ * One report row read with REQUIRE_ASSERTIONS: "asserts nothing" when at least
+ * one test failed and every failed test failed with NO_ASSERTION_ERROR alone
+ * (the first line of each of its `failureMessages`); "mixed" when a test
+ * failed so and another failed otherwise; "failed" when tests failed, none
+ * so, or the file did not load; "skipped" when it loaded and no test ran;
+ * "passed" when tests ran and none failed (every test that ran asserted).
+ */
+export function noAssertionStatus(row) {
+  const tests = Array.isArray(row?.assertionResults) ? row.assertionResults : [];
+  const failed = tests.filter((t) => t?.status === "failed");
+  const isNone = (t) => Array.isArray(t.failureMessages) && t.failureMessages.length > 0 && t.failureMessages.every((m) => String(m).split("\n")[0] === NO_ASSERTION_ERROR);
+  const none = failed.filter(isNone).length;
+  if (none && none === failed.length) return "asserts nothing";
+  if (none) return "mixed";
+  if (failed.length || row?.status !== "passed") return "failed";
+  return tests.some((t) => t?.status === "passed") ? "passed" : "skipped";
+}
+
 /** The two kinds of group: the members' key in the list, the form of a member, and the word for one. */
 const GROUP_KINDS = {
   packages: { re: /^packages\/[a-z0-9][a-z0-9._-]*$/, form: "a workspace package folder of the form packages/<name>", noun: "package" },
@@ -448,7 +577,7 @@ export const packagesGrowth = (base, head) => groupGrowth(base, head, "package")
  * Only `files` (with `fullySkipped`) is compared: `skippedInBothTrees` is not
  * (see A FILE SKIPPED IN BOTH TREES).
  */
-export function checkBase({ root, env, files, suite = suiteOf(), proven = new Set() }) {
+export function checkBase({ root, env, files, suite = suiteOf(), proven = new Set(), named = new Set() }) {
   const result = compareFloorWithBase({
     gate: `required-only-${suite.name}-suite`,
     envVar: BASE_VAR,
@@ -468,19 +597,28 @@ export function checkBase({ root, env, files, suite = suiteOf(), proven = new Se
   }
   if ((result.status === "grew" || result.status === "held") && result.ref && result.baseFloor && Object.hasOwn(SUITES, suite.name.split(" ")[0])) {
     const scriptAtBase = readFileAtBase(root, result.ref, SCRIPT_REL);
-    if (scriptAtBase.ok && !scriptAtBase.text.includes(SKIP_RULE)) {
-      // Against a base without the rule, every row new against it needs proof,
-      // whatever its shape (newRows); a group member that left still fails.
-      const rows = newRows(result.baseFloor, files, Boolean(suite.group));
+    const noSkipRule = scriptAtBase.ok && !scriptAtBase.text.includes(SKIP_RULE);
+    const noNoneRule = scriptAtBase.ok && !scriptAtBase.text.includes(NO_ASSERTION_RULE);
+    if (noSkipRule || noNoneRule) {
+      // Against a base without the fully-skipped rule, every row new against it
+      // needs proof, whatever its shape (newRows); against a base that has it but
+      // not the no-assertion rule, only a row the shrink rule refuses does. A
+      // group member that left still fails.
+      const all = newRows(result.baseFloor, files, Boolean(suite.group));
+      const rows = noSkipRule ? all : all.filter((f) => (result.growth ?? []).includes(f));
       const left = (result.growth ?? []).filter((g) => !rows.includes(g));
-      const unproven = rows.filter((f) => !proven.has(f));
+      const accepted = new Set([...(noSkipRule ? proven : []), ...(noNoneRule ? named : [])]);
+      const unproven = rows.filter((f) => !accepted.has(f));
+      const which = noSkipRule
+        ? `against a base without the fully-skipped rule, a row new against the base is accepted only when the list's \`fullySkipped\` names it${noNoneRule ? " (or its `noAssertions`)" : ""}`
+        : "against a base without the no-assertion rule, a row new against the base is accepted only when the list's `noAssertions` names it";
       if (left.length || unproven.length) {
         return {
           ...result,
           ok: false,
           lines: [
             ...(result.status === "grew" ? result.lines : []),
-            ...(unproven.length ? [`${suite.tag} FAIL — against a base without the fully-skipped rule, a row new against the base is accepted only when the list's \`fullySkipped\` names it; these are not:`, ...unproven.map((f) => `  + ${f}`)] : []),
+            ...(unproven.length ? [`${suite.tag} FAIL — ${which}; these are not:`, ...unproven.map((f) => `  + ${f}`)] : []),
             ...(left.length && result.status !== "grew" ? left.map((g) => `  + ${g}`) : []),
           ],
         };
@@ -489,7 +627,12 @@ export function checkBase({ root, env, files, suite = suiteOf(), proven = new Se
         return {
           ok: true,
           grewByRule: true,
-          lines: [`${suite.tag} the base "${result.ref}" counts a fully skipped file as passing: this change brings in the rule that it did not pass, and every row new against the base is named in the list's \`fullySkipped\` (pass 2 proves each one):`, ...rows.map((f) => `  + ${f}`)],
+          lines: [
+            noSkipRule
+              ? `${suite.tag} the base "${result.ref}" counts a fully skipped file as passing: this change brings in the rule that it did not pass, and every row new against the base is named in the list's \`fullySkipped\`${noNoneRule ? " or `noAssertions`" : ""} (pass 2 or pass 3 proves each one):`
+              : `${suite.tag} the base "${result.ref}" counts a test that asserts nothing as passing: this change brings in the rule that it did not pass, and every row new against the base is named in the list's \`noAssertions\` (pass 3 proves each one):`,
+            ...rows.map((f) => `  + ${f}`),
+          ],
         };
       }
     }
@@ -514,18 +657,20 @@ function checkGroup({ root, env, suite }) {
   const { noun } = GROUP_KINDS[suite.key];
   let packages;
   let proven;
+  let named;
   let everywhere;
   try {
     const text = readFileSync(p, "utf8");
     packages = parseGroupList(text, suite.key);
     const listedFiles = Object.values(packages).flatMap((f) => Object.keys(f));
     proven = parseFullySkipped(text, listedFiles);
+    named = parseNoAssertions(text, listedFiles, proven, suite.name);
     if (suite.key === "scripts" && proven.size) throw new Error("its `fullySkipped` is not taken by the root integration list: the full-tree proof runs in the root unit job, which has no database for its tiers (next stage)");
     everywhere = parseSkippedInBothTrees(text, listedFiles, suite.key);
   } catch (e) {
     return { ok: false, lines: [`${tag} FAIL — the list ${list} is not readable (${e.message}).`] };
   }
-  const guard = checkBase({ root, env, files: packages, suite, proven });
+  const guard = checkBase({ root, env, files: packages, suite, proven, named });
   const lines = [...guard.lines];
   let ok = guard.ok;
   for (const [dir, files] of Object.entries(packages)) {
@@ -547,7 +692,7 @@ function checkGroup({ root, env, suite }) {
   }
   const count = Object.values(packages).reduce((n, f) => n + Object.keys(f).length, 0);
   if (ok) lines.push(`${tag} OK — ${Object.keys(packages).length} ${noun}(s), ${count} listed file(s) and ${Object.keys(everywhere).length} skipped in both trees, all on disk, ${guard.grewByRule ? "the list grew only by the rule's introducing change" : "the list does not grow"}.`);
-  return { ok, lines, members: packages, ...(suite.key === "packages" ? { packages } : {}), files: Object.assign({}, ...Object.values(packages)), proven, everywhere };
+  return { ok, lines, members: packages, ...(suite.key === "packages" ? { packages } : {}), files: Object.assign({}, ...Object.values(packages)), proven, named, everywhere };
 }
 
 /** The rows of `skippedInBothTrees` that lie in one member's folder. */
@@ -562,16 +707,18 @@ export function runCheck({ root = REPO_ROOT, env = process.env, suite: name = "r
   if (!existsSync(p)) return { ok: false, lines: [`${tag} FAIL — the list ${list} is missing; an absent list is not an empty one.`] };
   let files;
   let proven;
+  let named;
   let everywhere;
   try {
     const text = readFileSync(p, "utf8");
     files = parseList(text);
     proven = parseFullySkipped(text, Object.keys(files));
+    named = parseNoAssertions(text, Object.keys(files), proven, suite.name);
     everywhere = parseSkippedInBothTrees(text, Object.keys(files));
   } catch (e) {
     return { ok: false, lines: [`${tag} FAIL — the list ${list} is not readable (${e.message}).`] };
   }
-  const guard = checkBase({ root, env, files, suite, proven });
+  const guard = checkBase({ root, env, files, suite, proven, named });
   const lines = [...guard.lines];
   const all = [...Object.keys(files), ...Object.keys(everywhere)];
   const outside = all.filter((f) => suitePath(suite, f) === null).sort();
@@ -581,7 +728,7 @@ export function runCheck({ root = REPO_ROOT, env = process.env, suite: name = "r
   const ok = guard.ok && outside.length === 0 && gone.length === 0;
   const counts = `${Object.keys(files).length} listed file(s) and ${Object.keys(everywhere).length} skipped in both trees`;
   if (ok) lines.push(`${tag} OK — ${counts}, all on disk, ${guard.grewByRule ? "the list grew only by the rule's introducing change" : "the list does not grow"}.`);
-  return { ok, lines, files, proven, everywhere };
+  return { ok, lines, files, proven, named, everywhere };
 }
 
 /** A path as a glob that matches only itself (vitest --exclude takes globs). */
@@ -621,15 +768,22 @@ export function fullTreeStatus(row) {
  * listed one) and the status the full-tree proof must report (null: none).
  */
 export const RECORDS = {
-  unlisted: { requiredOnly: "passed", fullTree: null },
-  files: { requiredOnly: "failed", fullTree: null },
-  fullySkipped: { requiredOnly: "skipped", fullTree: "ran" },
-  skippedInBothTrees: { requiredOnly: "skipped", fullTree: "skipped" },
+  // pass3: what pass 3 must report (null: not run there). "asserts": passed or skipped; a file that fails
+  // there with the no-assertion error is a finding (add it to `noAssertions`), with any other error a wrong status.
+  unlisted: { requiredOnly: "passed", pass3: "asserts", fullTree: null },
+  files: { requiredOnly: "failed", pass3: null, fullTree: null },
+  fullySkipped: { requiredOnly: "skipped", pass3: null, fullTree: "ran" },
+  noAssertions: { requiredOnly: "passed", pass3: "asserts nothing", fullTree: "passed" },
+  skippedInBothTrees: { requiredOnly: "skipped", pass3: null, fullTree: "skipped" },
 };
 
+/** Whether a pass 3 status (noAssertionStatus) is the one a record requires there. */
+export const pass3Holds = (required, status) => (required === "asserts" ? status === "passed" || status === "skipped" : status === required);
+
 /** The record of a listed or named file. */
-export function recordOf(file, { proven = new Set(), bothTrees = {} } = {}) {
+export function recordOf(file, { proven = new Set(), bothTrees = {}, noAssertions = new Set() } = {}) {
   if (Object.hasOwn(bothTrees, file)) return "skippedInBothTrees";
+  if (noAssertions.has(file)) return "noAssertions";
   return proven.has(file) ? "fullySkipped" : "files";
 }
 
@@ -638,10 +792,10 @@ export function recordOf(file, { proven = new Set(), bothTrees = {} } = {}) {
  * the one its record requires, as `{ file, record, status }` ("not run" when
  * the report does not hold it).
  */
-export function judgeRecords({ listed, proven = new Set(), bothTrees = {} }, statuses) {
+export function judgeRecords({ listed, proven = new Set(), bothTrees = {}, noAssertions = new Set() }, statuses) {
   const wrong = [];
   for (const file of [...listed, ...Object.keys(bothTrees)].sort()) {
-    const record = recordOf(file, { proven, bothTrees });
+    const record = recordOf(file, { proven, bothTrees, noAssertions });
     const status = statuses.has(file) ? statuses.get(file) : "not run";
     if (status !== RECORDS[record].requiredOnly) wrong.push({ file, record, status });
   }
@@ -657,8 +811,26 @@ const PASS2_WRONG = {
   "fullySkipped:failed": "file(s) named in the list's `fullySkipped` are not reported fully skipped by pass 2; REMOVE them from `fullySkipped` in",
   "skippedInBothTrees:passed": "file(s) named in `skippedInBothTrees` ran a test: it runs now: REMOVE them from `skippedInBothTrees` in",
   "skippedInBothTrees:failed": "file(s) named in `skippedInBothTrees` ran a test: it runs now: REMOVE them from `skippedInBothTrees` in",
+  "noAssertions:failed": "file(s) named in the list's `noAssertions` fail in pass 2 (a test fails, not only asserts nothing): REMOVE them from `noAssertions` (they stay in `files`) in",
+  "noAssertions:skipped": "file(s) named in the list's `noAssertions` run no test in pass 2: they belong in `fullySkipped`, not `noAssertions`, in",
   "*:not run": "listed file(s) are not in the suite (not run); REMOVE them from",
 };
+
+/**
+ * Pass 3 by the record table: `subjects` (unlisted subject files of pass 1)
+ * and `named` (the `noAssertions` rows it ran) whose noAssertionStatus is not
+ * the one RECORDS requires, as `{ file, record, status }` ("not run" when the
+ * report does not hold it).
+ */
+export function judgeThirdPass(report, root, subjects, named) {
+  const byFile = reportRows(report, root);
+  const wrong = [];
+  for (const [file, record] of [...[...subjects].map((f) => [f, "unlisted"]), ...[...named].map((f) => [f, "noAssertions"])].sort()) {
+    const status = byFile.has(file) ? noAssertionStatus(byFile.get(file)) : "not run";
+    if (!pass3Holds(RECORDS[record].pass3, status)) wrong.push({ file, record, status });
+  }
+  return wrong;
+}
 export const pass2Message = (record, status) => PASS2_WRONG[`${record}:${status}`] ?? PASS2_WRONG[`*:${status}`];
 
 /**
@@ -777,14 +949,14 @@ export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "r
   const check = runCheck({ root, env, suite: name });
   if (!check.ok) return check;
   if (!suite.group) {
-    const r = runPasses({ root, suite, files: check.files, shard, proven: check.proven, everywhere: check.everywhere });
+    const r = runPasses({ root, suite, files: check.files, shard, proven: check.proven, named: check.named, everywhere: check.everywhere });
     return { ok: r.ok, lines: [...check.lines, ...r.lines] };
   }
   let ok = true;
   const lines = [];
   for (const member of Object.keys(check.members).sort()) {
     const one = packageSuite(suite, member);
-    const r = runPasses({ root, suite: one, files: check.members[member], shard: null, proven: check.proven, everywhere: rowsOfMember(check.everywhere, one) });
+    const r = runPasses({ root, suite: one, files: check.members[member], shard: null, proven: check.proven, named: check.named, everywhere: rowsOfMember(check.everywhere, one) });
     ok = ok && r.ok;
     lines.push(...r.lines);
   }
@@ -792,7 +964,7 @@ export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "r
 }
 
 /** Both passes of one suite (one folder) over its listed `files`. */
-function runPasses({ root, suite, files, shard, proven = new Set(), everywhere = {} }) {
+function runPasses({ root, suite, files, shard, proven = new Set(), named: allNoAssertions = new Set(), everywhere = {} }) {
   const { tag, list } = suite;
   const listed = Object.keys(files).sort();
   const named = Object.keys(everywhere).sort();
@@ -804,6 +976,7 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
   const lines = [];
   let ok = true;
   const both = `${listed.length} listed file(s) and the ${named.length} skipped in both trees`;
+  const noAssertions = new Set(listed.filter((f) => allNoAssertions.has(f)));
 
   const part = shard ? ` shard ${shard.index}/${shard.count}` : "";
   const shardArgs = shard ? [`--shard=${shard.index}/${shard.count}`] : [];
@@ -847,12 +1020,12 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
   } else if (listed.length || named.length) {
     console.log(`${tag} pass 2: the ${both}, alone; each listed file must still fail, each file skipped in both trees must still be fully skipped`);
     // The rows expected to fail run apart from the rows expected to be skipped (the record table's required-only column).
-    const expected = (f) => RECORDS[recordOf(f, { proven, bothTrees: everywhere })].requiredOnly;
+    const expected = (f) => RECORDS[recordOf(f, { proven, bothTrees: everywhere, noAssertions })].requiredOnly;
     const runs = runsByExpectation([...listed, ...named], expected);
     const wrong = [];
     let runsOk = true;
     for (const [i, run] of runs.entries()) {
-      const kind = run.strict ? "the files that must be fully skipped" : "the files that must still fail";
+      const kind = run.strict ? (run.files.some((f) => noAssertions.has(f)) ? "the files that must be fully skipped, or pass as `noAssertions` names them" : "the files that must be fully skipped") : "the files that must still fail";
       const second = vitest(cwd, [...base, ...run.files.map((f) => suitePath(suite, f))], join(dir, `pass2-${i + 1}.json`));
       const error = runError(second, { strict: run.strict, root, asked: run.files });
       if (error) {
@@ -862,7 +1035,7 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
       if (error && error.rule <= 1) continue; // rules 0 and 1: no file of the run is judged
       const inRun = new Set(run.files);
       const bothTrees = Object.fromEntries(Object.entries(everywhere).filter(([f]) => inRun.has(f)));
-      wrong.push(...judgeRecords({ listed: listed.filter((f) => inRun.has(f)), proven, bothTrees }, fileStatuses(second.report, root)));
+      wrong.push(...judgeRecords({ listed: listed.filter((f) => inRun.has(f)), proven, bothTrees, noAssertions }, fileStatuses(second.report, root)));
     }
     wrong.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
     // One block per message, in the order of the table.
@@ -878,9 +1051,84 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
     }
     if (runsOk) {
       const skippedListed = listed.filter((f) => proven.has(f)).length;
-      lines.push(`${tag} pass 2 OK — every listed file still fails without the optional extensions (${listed.length - skippedListed}), or is fully skipped as \`fullySkipped\` names it (${skippedListed}); every file skipped in both trees is still fully skipped (${named.length}); in ${runs.length} run(s), each agreeing with its files.`);
+      lines.push(
+        `${tag} pass 2 OK — every listed file still fails without the optional extensions (${listed.length - skippedListed - noAssertions.size}), or is fully skipped as \`fullySkipped\` names it (${skippedListed})${noAssertions.size ? `, or passes as \`noAssertions\` names it (${noAssertions.size}, proven by pass 3)` : ""}; every file skipped in both trees is still fully skipped (${named.length}); in ${runs.length} run(s), each agreeing with its files.`,
+      );
     }
     ok = ok && runsOk;
+  }
+
+  // Pass 3 (see A TEST THAT ASSERTS NOTHING): the unit suites only. Its files
+  // run apart by the record table's pass 3 cell, each run a nested run judged
+  // by runError (A RUN COUNTS ONLY WHEN IT AGREES WITH ITS FILES): the unlisted
+  // subject files of pass 1 (cell "asserts": a file may fail there only with
+  // the no-assertion error, a finding) and, in shard 1, the `noAssertions` rows
+  // (cell "asserts nothing": each must fail with it). Both may exit non-zero,
+  // and only when a file of the run failed (rule 3).
+  if (PASS3_SUITES.has(suite.name.split(" ")[0])) {
+    const holdsWords = (f) => {
+      try {
+        return subjectText(readFileSync(join(root, f), "utf8"));
+      } catch {
+        return false;
+      }
+    };
+    // A pass 1 that is not judged file by file (rules 0 and 1) gives no subjects.
+    const subjects = firstStatuses ? [...firstStatuses.keys()].filter((f) => !Object.hasOwn(everywhere, f) && holdsWords(f)).sort() : [];
+    const proving = shard && shard.index !== 1 ? [] : [...noAssertions].sort();
+    const notSubject = proving.filter((f) => !holdsWords(f));
+    if (notSubject.length) {
+      ok = false;
+      lines.push(`${tag} FAIL — ${notSubject.length} file(s) named in the list's \`noAssertions\` do not hold both words \`existsSync\` and \`extensions\`, so pass 3 does not run them; REMOVE them from \`noAssertions\` in ${list}:`, ...notSubject.map((f) => `  - ${f}`));
+    }
+    const proved = proving.filter((f) => !notSubject.includes(f));
+    const runs3 = [
+      { record: "unlisted", kind: "the subject files, which must assert", files: subjects },
+      { record: "noAssertions", kind: "the files named in `noAssertions`, which must assert nothing", files: proved },
+    ].filter((r) => r.files.length);
+    const found = [];
+    const other = [];
+    const unproven = [];
+    let runs3Ok = true;
+    for (const [i, run] of runs3.entries()) {
+      console.log(`${tag} pass 3${part}: ${run.kind} (${run.files.length}), with ${REQUIRE_ASSERTIONS}`);
+      const out = vitest(cwd, [...base, REQUIRE_ASSERTIONS, ...run.files.map((f) => suitePath(suite, f))], join(dir, `pass3-${i + 1}.json`));
+      // Not strict (rule 3): a no-assertion failure is a failed row, so it explains a non-zero exit.
+      const error = runError(out, { strict: false, root, asked: run.files });
+      if (error) {
+        runs3Ok = false;
+        lines.push(`${tag} FAIL — pass 3, ${run.kind} (${run.files.length}): ${error.message}.`);
+      }
+      if (error && error.rule <= 1) continue; // rules 0 and 1: no file of the run is judged
+      for (const w of judgeThirdPass(out.report, root, run.record === "unlisted" ? run.files : [], run.record === "noAssertions" ? new Set(run.files) : new Set())) {
+        if (w.record === "noAssertions") unproven.push(w);
+        else if (w.status === "asserts nothing" || w.status === "mixed") found.push(w.file);
+        else other.push(w);
+      }
+    }
+    if (found.length) {
+      runs3Ok = false;
+      lines.push(
+        `${tag} FAIL — pass 3: ${found.length} file(s) have a test that RAN and asserted nothing with only the required extensions present (${NO_ASSERTION_ERROR}).`,
+        `${tag} Make the test assert, or ADD them to \`files\` of ${list} with the issue that moves the proof into the extension AND name them in its \`noAssertions\` (not \`fullySkipped\`: their tests ran; not \`skippedInBothTrees\`: they run in this job):`,
+        ...snippet(found),
+      );
+    }
+    if (other.length) {
+      runs3Ok = false;
+      lines.push(`${tag} FAIL — pass 3: ${other.length} subject file(s) passed pass 1 and fail in pass 3 with another error than the no-assertion one (read the vitest output above):`, ...other.map((w) => `  - ${w.file} (${w.status})`));
+    }
+    if (unproven.length) {
+      runs3Ok = false;
+      lines.push(
+        `${tag} FAIL — ${unproven.length} file(s) named in the list's \`noAssertions\` do not fail in pass 3 with the no-assertion error alone; REMOVE them from \`noAssertions\` in ${list} (one reported "skipped" ran no test: it belongs in \`fullySkipped\`):`,
+        ...unproven.map((w) => `  - ${w.file} (${w.status})`),
+      );
+    }
+    if (runs3.length && runs3Ok) {
+      lines.push(`${tag} pass 3${part} OK — ${subjects.length + proved.length} file(s) that hold \`existsSync\` and \`extensions\` ran with ${REQUIRE_ASSERTIONS}, in ${runs3.length} run(s), each agreeing with its files; every test that asserts nothing is in a file named in \`noAssertions\`.`);
+    }
+    ok = ok && runs3Ok;
   }
   return { ok, lines };
 }
@@ -894,7 +1142,20 @@ export const SKIPPED_WITH_EXTENSIONS =
 /** What a row whose file fails without any test running in the full tree is. */
 export const UNJUDGED =
   "it could not be judged: no test of it ran and it did not load cleanly in the full tree (read the vitest output above); fix the load, the record cannot be proven";
-const FULL_TREE_WRONG = { "skippedInBothTrees:ran": RUNS_WITH_EXTENSIONS, "fullySkipped:skipped": SKIPPED_WITH_EXTENSIONS };
+/** What a `noAssertions` row that asserts nothing in the full tree as well is. */
+export const ASSERTS_NOTHING_WITH_EXTENSIONS =
+  "it asserts nothing with the extensions present as well: the early return is no extension matter; make the test assert (then it leaves `noAssertions`)";
+/** What a `noAssertions` row that does not pass in the full tree is. */
+export const NOT_PASSED_WITH_EXTENSIONS =
+  "it does not pass in the full tree (a test fails, or none ran): fix the test, or record it as the table says (`fullySkipped` when no test runs here)";
+const FULL_TREE_WRONG = {
+  "skippedInBothTrees:ran": RUNS_WITH_EXTENSIONS,
+  "fullySkipped:skipped": SKIPPED_WITH_EXTENSIONS,
+  "noAssertions:asserts nothing": ASSERTS_NOTHING_WITH_EXTENSIONS,
+  "noAssertions:mixed": ASSERTS_NOTHING_WITH_EXTENSIONS,
+  "noAssertions:failed": NOT_PASSED_WITH_EXTENSIONS,
+  "noAssertions:skipped": NOT_PASSED_WITH_EXTENSIONS,
+};
 
 /**
  * The variables vitest 4.1 SETS on its own workers (read in vitest's dist):
@@ -944,29 +1205,35 @@ export function proveSkippedInFullTree({ root = REPO_ROOT, env = process.env } =
     const text = readFileSync(join(root, suite.list), "utf8");
     const members = suite.group ? parseGroupList(text, suite.key) : { [suite.dir]: parseList(text) };
     const proven = parseFullySkipped(text, Object.values(members).flatMap((f) => Object.keys(f)));
+    const noAssertions = parseNoAssertions(text, Object.values(members).flatMap((f) => Object.keys(f)), proven, name);
     const bothTrees = parseSkippedInBothTrees(text, Object.values(members).flatMap((f) => Object.keys(f)), suite.group ? suite.key : null);
     for (const member of Object.keys(members).sort()) {
       const one = suite.group ? packageSuite(suite, member) : suite;
-      const named = [...Object.keys(rowsOfMember(bothTrees, one)), ...Object.keys(members[member]).filter((f) => proven.has(f))].sort();
+      const named = [...Object.keys(rowsOfMember(bothTrees, one)), ...Object.keys(members[member]).filter((f) => proven.has(f) || noAssertions.has(f))].sort();
       if (!named.length) continue;
       const dir = mkdtempSync(join(tmpdir(), "required-only-full-"));
       const rowsFrom = rows.length;
       const failuresFrom = failures.length;
       // The rows that must be skipped run apart from the rows that must run (the record table's full-tree column).
-      const runs = runsByExpectation(named, (f) => RECORDS[recordOf(f, { proven, bothTrees })].fullTree);
+      // A `noAssertions` row must pass (exit 0 included) and runs with REQUIRE_ASSERTIONS; the option
+      // changes no other row's reading of that run (a skipped test is not judged).
+      const runs = runsByExpectation(named, (f) => RECORDS[recordOf(f, { proven, bothTrees, noAssertions })].fullTree);
       for (const [i, run] of runs.entries()) {
-        const r = vitest(join(root, one.dir), [...suiteArgv(root, one), ...run.files.map((f) => suitePath(one, f))], join(dir, `full-${i + 1}.json`), fullTreeEnv(env));
+        const option = run.files.some((f) => noAssertions.has(f)) ? [REQUIRE_ASSERTIONS] : [];
+        const r = vitest(join(root, one.dir), [...suiteArgv(root, one), ...option, ...run.files.map((f) => suitePath(one, f))], join(dir, `full-${i + 1}.json`), fullTreeEnv(env));
         const error = runError(r, { strict: run.strict, root, asked: run.files });
         // Rule 1: no file of the run is judged; rules 2 and 3: the run fails, each file of it with the run's verdict.
         const byFile = error ? new Map() : reportRows(r.report, root);
         for (const file of run.files) {
           rows.push(file);
-          const record = recordOf(file, { proven, bothTrees });
+          const record = recordOf(file, { proven, bothTrees, noAssertions });
           if (error) {
             failures.push({ suite: one.name, file, record, status: "run error", message: error.message });
             continue;
           }
-          const status = byFile.has(file) ? fullTreeStatus(byFile.get(file)) : "unjudged";
+          const row = byFile.get(file);
+          // A `noAssertions` row is read as pass 3 reads it; a file that did not load stays unjudged.
+          const status = !byFile.has(file) || fullTreeStatus(row) === "unjudged" ? "unjudged" : record === "noAssertions" ? noAssertionStatus(row) : fullTreeStatus(row);
           if (status !== RECORDS[record].fullTree) failures.push({ suite: one.name, file, record, status, message: FULL_TREE_WRONG[`${record}:${status}`] ?? UNJUDGED });
         }
       }

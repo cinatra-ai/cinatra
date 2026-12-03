@@ -1,5 +1,8 @@
 {
   "note": "Core test files of the packages/agents unit suite that cannot pass with only the required extensions present (cinatra#5058), each with the issue that moves its proof into the extension. Shrink-only: no file is added against the base branch, and a file that passes without the optional extensions must leave the list.",
+  "noAssertions": [
+    "packages/agents/src/__tests__/repair-findings-input-road-4424.test.ts"
+  ],
   "skippedInBothTrees": {
     "packages/agents/src/__tests__/publish-vendor-guard.test.ts": "describe.skip and it.todo",
     "packages/agents/src/__tests__/wayflow-health.red.test.ts": "needs WAYFLOW_HEALTH_URL or LOCAL_WAYFLOW (a live WayFlow)"
@@ -46,6 +49,7 @@
     "packages/agents/src/__tests__/recipients-persist-outreach-admission-3089.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/recipients-review-gate-resolution.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/renderer-loader-run-access-audit.test.ts": "cinatra#4853",
+    "packages/agents/src/__tests__/repair-findings-input-road-4424.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/run-page-idea-step-holds-continue-3035.test.tsx": "cinatra#4853",
     "packages/agents/src/__tests__/run-page-paused-rail-3035.test.tsx": "cinatra#4853",
     "packages/agents/src/__tests__/send-confirmation-gate-resolution.test.ts": "cinatra#4853",

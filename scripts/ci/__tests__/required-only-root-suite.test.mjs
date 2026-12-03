@@ -559,10 +559,11 @@ describe("a fully skipped file did not pass (cinatra#5058)", () => {
     await ready();
     const { RECORDS, fullTreeStatus } = await import("../required-only-root-suite.mjs");
     expect(RECORDS).toEqual({
-      unlisted: { requiredOnly: "passed", fullTree: null },
-      files: { requiredOnly: "failed", fullTree: null },
-      fullySkipped: { requiredOnly: "skipped", fullTree: "ran" },
-      skippedInBothTrees: { requiredOnly: "skipped", fullTree: "skipped" },
+      unlisted: { requiredOnly: "passed", pass3: "asserts", fullTree: null },
+      files: { requiredOnly: "failed", pass3: null, fullTree: null },
+      fullySkipped: { requiredOnly: "skipped", pass3: null, fullTree: "ran" },
+      noAssertions: { requiredOnly: "passed", pass3: "asserts nothing", fullTree: "passed" },
+      skippedInBothTrees: { requiredOnly: "skipped", pass3: null, fullTree: "skipped" },
     });
     expect(fullTreeStatus(row("src/a.test.ts", "passed", ["passed", "skipped"]))).toBe("ran");
     expect(fullTreeStatus(row("src/a.test.ts", "failed", ["failed"]))).toBe("ran");
@@ -668,7 +669,8 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
     // unless RUN names a file of the run: then its `exit`, `success` and
     // `numFailedTestSuites` replace those of that run, whatever its rows say;
     // its `extra` adds a passing row for a file the run was not asked for, and
-    // its `kill` ends the stand-in by that signal after the report is written.
+    // its `kill` ends the stand-in by that signal after the report is written;
+    // with `withArg` it applies only to a run whose arguments hold that word.
     const STATUSES = "REQUIRED_ONLY_TEST_STATUSES";
     const RUN = "REQUIRED_ONLY_TEST_RUN";
     const FAKE = [
@@ -685,7 +687,8 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
       'const failedRows = testResults.filter((r) => r.status === "failed").length;',
       'const failedTests = testResults.flatMap((r) => r.assertionResults).filter((t) => t.status === "failed").length;',
       `const run = process.env.${RUN} ? JSON.parse(process.env.${RUN}) : null;`,
-      "const over = run && files.includes(run.when) ? run : {};",
+      // `withArg` (cinatra#5525): the override applies only to a run whose arguments hold it (pass 3's option).
+    "const over = run && files.includes(run.when) && (!run.withArg || args.includes(run.withArg)) ? run : {};",
       'if (over.extra) testResults.push({ name: path.join(process.cwd(), over.extra), status: "passed", assertionResults: [{ status: "passed" }] });',
       "const report = { success: over.success ?? failedRows === 0, numFailedTestSuites: over.numFailedTestSuites ?? failedRows, numFailedTests: failedTests, testResults };",
       "fs.writeFileSync(out, JSON.stringify(report));",
@@ -968,6 +971,28 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
         expect(r.ok, r.lines.join("\n")).toBe(false);
         expect(r.lines.join("\n")).toMatch(/pass 1: the run reported a file it was not asked for: src\/a\.test\.ts/);
       });
+
+      // Pass 3 (cinatra#5525) is a nested run like the others: rule 0 and the file-set rule hold for it.
+      const pass3 = (override) => {
+        const root = setup(doc([]), { "src/s.test.ts": "pass", "src/c.test.ts": "pass" }, null, { when: "src/s.test.ts", withArg: "--expect.requireAssertions", ...override });
+        write(root, "src/s.test.ts", "// existsSync, extensions: a subject file of pass 3\nexport {};\n");
+        return runSuite({ root, env: {}, suite: "root" });
+      };
+
+      it("a pass-3 run killed by a signal is refused as a run that did not end by itself", async () => {
+        await readyFull();
+        const r = pass3({ kill: "SIGKILL" });
+        expect(r.ok, r.lines.join("\n")).toBe(false);
+        expect(r.lines.join("\n")).toMatch(/pass 1 OK/);
+        expect(r.lines.join("\n")).toMatch(/pass 3, the subject files, which must assert \(1\): the test run did not end by itself: signal SIGKILL/);
+      });
+
+      it("a pass-3 report row for a file pass 3 was not asked for fails the run", async () => {
+        await readyFull();
+        const r = pass3({ extra: "src/c.test.ts" });
+        expect(r.ok, r.lines.join("\n")).toBe(false);
+        expect(r.lines.join("\n")).toMatch(/pass 3, the subject files, which must assert \(1\): the run reported a file it was not asked for: src\/c\.test\.ts/);
+      });
     });
   });
 });
@@ -975,8 +1000,9 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
 // The committed `skippedInBothTrees` and `fullySkipped` rows (cinatra#5058). The first test runs in
 // every tree. The second is the full-tree half of each row's claim: it runs
 // each row's file the way its suite runs it, with the extensions present: every
-// test of a `skippedInBothTrees` row must be skipped, and a `fullySkipped` row
-// must run a test. In the required-only tree it skips itself
+// test of a `skippedInBothTrees` row must be skipped, a `fullySkipped` row
+// must run a test, and a `noAssertions` row (cinatra#5525) must pass with
+// --expect.requireAssertions. In the required-only tree it skips itself
 // (pass 2 proves the other half there), so this file is never fully skipped.
 describe("the committed rows skipped in both trees, and those skipped only without the extensions", () => {
   let parseSkippedInBothTrees, proveSkippedInFullTree, requiredOnlyTree, RECORDS;
@@ -1018,7 +1044,12 @@ describe("the committed rows skipped in both trees, and those skipped only witho
     await ready();
     if (requiredOnlyTree()) ctx.skip();
     const { rows, failures } = proveSkippedInFullTree({ root: REPO_ROOT, env: process.env });
-    expect(rows.length).toBe(rowsOf().length + fullySkippedRows().length);
+    // The `noAssertions` rows (cinatra#5525) run in the same proof, with --expect.requireAssertions.
+    const noAssertionsRows = Object.keys(SUITES)
+      .map((name) => suiteOf(name))
+      .filter((s) => s.key !== "scripts")
+      .flatMap((s) => JSON.parse(readFileSync(join(REPO_ROOT, s.list), "utf8")).noAssertions ?? []);
+    expect(rows.length).toBe(rowsOf().length + fullySkippedRows().length + noAssertionsRows.length);
     expect(failures, failures.map((f) => `${f.file} (${f.suite}, ${f.record}, ${f.status}): ${f.message}`).join("\n")).toEqual([]);
   }, 600_000);
 });
