@@ -7,9 +7,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 // The module is loaded inside each test.
-let JOB_MEMBER, jobVitestFiles, workflowTiers, memberRuns, READERS_LIST, checkReaders, readsSignal, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
+let SKIP_RULE, fileStatus, JOB_MEMBER, jobVitestFiles, workflowTiers, memberRuns, READERS_LIST, checkReaders, readsSignal, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
 const load = async () => {
-  ({ JOB_MEMBER, jobVitestFiles, workflowTiers, memberRuns, READERS_LIST, checkReaders, readsSignal, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv } =
+  ({ SKIP_RULE, fileStatus, JOB_MEMBER, jobVitestFiles, workflowTiers, memberRuns, READERS_LIST, checkReaders, readsSignal, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv } =
     await import("../required-only-root-suite.mjs"));
 };
 
@@ -111,7 +111,7 @@ describe("the packages/agents suite", () => {
   function agentsRepo(scriptText, baseFiles) {
     const root = repo([]);
     write(root, T, "export {};\n");
-    write(root, SCRIPT_REL, scriptText);
+    write(root, SCRIPT_REL, `${scriptText}// ${SKIP_RULE} (a base that has the fully-skipped rule)\n`);
     if (baseFiles) write(root, AGENTS_LIST, listDoc(baseFiles));
     git(root, "add", "-A");
     git(root, "commit", "-q", "-m", "base 2");
@@ -189,7 +189,7 @@ describe("the workspace packages suite (cinatra#5310)", () => {
     const root = repo([]);
     write(root, T, "export {};\n");
     write(root, `${P}/package.json`, JSON.stringify({ scripts: { test: "vitest run" } }));
-    write(root, SCRIPT_REL, script);
+    write(root, SCRIPT_REL, `${script}// ${SKIP_RULE} (a base that has the fully-skipped rule)\n`);
     if (basePackages) write(root, PKG_LIST, pkgDoc(basePackages));
     git(root, "add", "-A");
     git(root, "commit", "-q", "-m", "base 3");
@@ -324,7 +324,7 @@ describe("the packages/agents integration suite (cinatra#5058)", () => {
     const intro = runCheck({ root, env: ENV, suite: "agents-integration" });
     expect(intro.ok, intro.lines.join("\n")).toBe(true);
     expect(intro.lines.join("\n")).toMatch(/introducing change/);
-    write(root, SCRIPT_REL, `// reads ${INT_LIST}\n`);
+    write(root, SCRIPT_REL, `// reads ${INT_LIST} ${SKIP_RULE}\n`);
     write(root, INT_LIST, listDoc([]));
     git(root, "add", "-A");
     git(root, "commit", "-q", "-m", "base 5");
@@ -356,7 +356,7 @@ describe("the root integration tiers (cinatra#5058)", () => {
     const root = repo([]);
     write(root, T, "export {};\n");
     write(root, "package.json", JSON.stringify({ scripts }));
-    write(root, SCRIPT_REL, script);
+    write(root, SCRIPT_REL, `${script}// ${SKIP_RULE} (a base that has the fully-skipped rule)\n`);
     if (baseScripts) write(root, RI_LIST, riDoc(baseScripts));
     git(root, "add", "-A");
     git(root, "commit", "-q", "-m", "base 6");
@@ -449,7 +449,7 @@ describe("the packages/a2a and packages/dashboards integration suites (cinatra#5
     const intro = runCheck({ root, env: ENV, suite: "dashboards-integration" });
     expect(intro.ok, intro.lines.join("\n")).toBe(true);
     expect(intro.lines.join("\n")).toMatch(/introducing change/);
-    write(root, SCRIPT_REL, `// reads ${LIST}\n`);
+    write(root, SCRIPT_REL, `// reads ${LIST} ${SKIP_RULE}\n`);
     git(root, "add", "-A");
     git(root, "commit", "-q", "-m", "base 8");
     write(root, LIST, listDoc([T]));
@@ -533,7 +533,7 @@ describe("every root integration test the full tree runs is a member (cinatra#50
       "test:both": "pnpm test:demo && pnpm test:other",
     } }));
     write(root, ".github/workflows/w.yml", "jobs:\n  a:\n    steps:\n      - run: pnpm test:both\n      # run: pnpm test:never\n");
-    write(root, SCRIPT_REL, `// reads ${RI_LIST}\n`);
+    write(root, SCRIPT_REL, `// reads ${RI_LIST} ${SKIP_RULE}\n`);
     write(root, RI_LIST, JSON.stringify({ note: "t", scripts: { "test:demo": {} } }));
     git(root, "add", "-A");
     git(root, "commit", "-q", "-m", "base 11");
@@ -681,7 +681,8 @@ describe("the readers of the required-only signal (cinatra#5058)", () => {
 });
 
 describe("the two passes", () => {
-  const report = (root, rows) => ({ testResults: rows.map(([f, status]) => ({ name: join(root, f), status })) });
+  // A row as vitest's JSON reporter writes it: the file's status and one test of the same status.
+  const report = (root, rows) => ({ testResults: rows.map(([f, status]) => ({ name: join(root, f), status, assertionResults: [{ status }] })) });
 
   it("pass 1 names every file that did not pass", async () => {
     await load();
@@ -698,6 +699,68 @@ describe("the two passes", () => {
   it("excludes a path with glob characters as itself", async () => {
     await load();
     expect(literalGlob("src/app/x/[id]/__tests__/a.test.ts")).toBe("src/app/x/\\[id\\]/__tests__/a.test.ts");
+  });
+});
+
+describe("a fully skipped file did not pass (cinatra#5058)", () => {
+  // Rows in the shape of this repository's vitest JSON reporter: testResults[].status
+  // ("passed"/"failed") and testResults[].assertionResults[].status.
+  const row = (f, status, tests) => ({ name: join("/r", f), status, assertionResults: tests.map((t) => ({ status: t })) });
+  const ready = async () => {
+    await load();
+    expect(SKIP_RULE).toBe("FULLY_SKIPPED_DID_NOT_PASS");
+  };
+
+  it("a file whose every test was skipped is reported in pass 1, like a failing file", async () => {
+    await ready();
+    const s = fileStatuses({ testResults: [row("src/a.test.ts", "passed", ["passed"]), row("src/s.test.ts", "passed", ["skipped", "skipped"]), row("src/t.test.ts", "passed", ["todo", "pending"])] }, "/r");
+    expect([...s]).toEqual([["src/a.test.ts", "passed"], ["src/s.test.ts", "skipped"], ["src/t.test.ts", "skipped"]]);
+    expect(judgeFirstPass(s)).toEqual(["src/s.test.ts", "src/t.test.ts"]);
+  });
+
+  it("a listed fully skipped file stays listed: pass 2 does not count it as passing, and it ran", async () => {
+    await ready();
+    const s = fileStatuses({ testResults: [row("src/s.test.ts", "passed", ["skipped"])] }, "/r");
+    expect(judgeSecondPass(["src/s.test.ts"], s)).toEqual({ passed: [], notRun: [] });
+  });
+
+  it("a file in which one test passed and one was skipped passes (a partial skip is not seen)", async () => {
+    await ready();
+    expect(fileStatus(row("src/p.test.ts", "passed", ["passed", "skipped"]))).toBe("passed");
+    expect(fileStatus(row("src/f.test.ts", "failed", ["passed", "failed"]))).toBe("failed");
+  });
+
+  it("a file without tests did not pass: vitest fails it itself, and a passed row without tests is read as one where no test ran", async () => {
+    await ready();
+    expect(fileStatus(row("src/e.test.ts", "failed", []))).toBe("failed");
+    expect(fileStatus(row("src/e.test.ts", "passed", []))).toBe("skipped");
+    expect(fileStatus({ name: "/r/src/e.test.ts", status: "passed" })).toBe("skipped");
+  });
+
+  it("a list line names an issue, or the reason a file runs no test in this job", async () => {
+    await ready();
+    expect(parseList(JSON.stringify({ files: { "src/a.test.ts": "not run in this job: CINATRA_DB_INTEGRATION_TESTS is not set" } }))).toEqual({ "src/a.test.ts": "not run in this job: CINATRA_DB_INTEGRATION_TESTS is not set" });
+    for (const bad of ["not run in this job:", "not run in this job: ", "skipped"]) expect(() => parseList(JSON.stringify({ files: { "src/a.test.ts": bad } })), bad).toThrow(/not run in this job/);
+  });
+
+  it("the change that brings in the rule may grow a list against a base without it; after that the list only shrinks", async () => {
+    await ready();
+    const root = repo(["src/a.test.ts"]);
+    write(root, SCRIPT_REL, `// reads ${LIST_REL}, before the rule\n`);
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base 12");
+    write(root, LIST_REL, listDoc(["src/a.test.ts", "src/b.test.ts"]));
+    const first = runCheck({ root, env: ENV });
+    expect(first.ok, first.lines.join("\n")).toBe(true);
+    expect(first.lines.join("\n")).toMatch(/brings in the rule[\s\S]*\+ src\/b\.test\.ts/);
+    write(root, SCRIPT_REL, `// reads ${LIST_REL}; ${SKIP_RULE}\n`);
+    write(root, LIST_REL, listDoc(["src/a.test.ts"]));
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base 13");
+    write(root, LIST_REL, listDoc(["src/a.test.ts", "src/b.test.ts"]));
+    const later = runCheck({ root, env: ENV });
+    expect(later.ok).toBe(false);
+    expect(later.lines.join("\n")).toMatch(/GREW/);
   });
 });
 

@@ -73,6 +73,29 @@
 //     listed files run in a second pass, which may fail per file, and every
 //     file that passes there must leave the list.
 //
+// A FULLY SKIPPED FILE DID NOT PASS (FULLY_SKIPPED_DID_NOT_PASS). The runner
+// reads vitest's JSON report per file: `testResults[].status` ("passed" or
+// "failed") and each test's `testResults[].assertionResults[].status`
+// ("passed", "failed", "skipped", "pending", "todo"). A file passes only when
+// its status is "passed" AND at least one of its tests has status "passed". A
+// file in which no test ran (every test skipped, pending or todo, or its suite
+// skipped; also a report row without tests) did not pass: in pass 1 it is
+// reported like a failing file, and in pass 2 a listed file that did not pass
+// stays listed. So a test that skips itself when an optional extension is
+// absent can no longer pass there without proving anything. Limit, stated: a
+// file that skips only SOME of its cases for lack of an extension still
+// passes when one of its cases ran; it is not seen.
+//   A file skipped for a reason that is not a missing extension (an env flag
+// this job does not set, a platform, a `describe.skip` left in) is reported
+// the same way. Its list line then names that reason instead of an issue:
+// `"not run in this job: <reason>"`. An issue on a line says the proof moves
+// into the extension; only a skip for a missing extension takes one.
+//   The change that brings in this rule may add to the lists the files it
+// names: when the base's copy of this script does not hold the rule (the word
+// FULLY_SKIPPED_DID_NOT_PASS), a list that grew against that base is
+// accepted, with its new lines printed; from the next change on every list
+// only shrinks again. A file added that way that passes still fails pass 2.
+//
 // SHARDS. `--run --shard <i>/<n>` runs pass 1 as vitest's own `--shard=<i>/<n>`:
 // every shard has the same command, config and list, so each test file of the
 // suite runs in exactly one shard. Pass 2 (the listed files, which must still
@@ -219,6 +242,10 @@ export function suitePath(suite, file) {
   return file.startsWith(`${suite.dir}/`) ? file.slice(suite.dir.length + 1) : null;
 }
 const ISSUE_RE = /^(?:[a-z0-9._-]+\/)?[a-z0-9._-]+#[1-9][0-9]*$/i;
+/** The second form of a list line: a fully skipped file whose skip is not a missing extension. */
+const NOT_RUN_RE = /^not run in this job: \S.*$/;
+/** The word the base's copy of this script holds once the fully-skipped rule is in (see the header). */
+export const SKIP_RULE = "FULLY_SKIPPED_DID_NOT_PASS";
 const NOTE =
   "Core test files that cannot pass with only the required extensions present (cinatra#5058), each with the issue that moves its proof into the extension. " +
   "Shrink-only: no file is added against the base branch, and a file that passes without the optional extensions must leave the list.";
@@ -228,7 +255,7 @@ export function parseList(text) {
   const doc = JSON.parse(text);
   if (!doc?.files || typeof doc.files !== "object" || Array.isArray(doc.files)) throw new Error("the list has no `files` object");
   for (const [file, issue] of Object.entries(doc.files)) {
-    if (typeof issue !== "string" || !ISSUE_RE.test(issue)) throw new Error(`the issue of ${file} is not of the form repo#N`);
+    if (typeof issue !== "string" || (!ISSUE_RE.test(issue) && !NOT_RUN_RE.test(issue))) throw new Error(`the issue of ${file} is not of the form repo#N or "not run in this job: <reason>"`);
     if (file.startsWith("/") || file.includes("\\") || file.split("/").includes("..")) throw new Error(`${file} is not a repository-relative path`);
   }
   return doc.files;
@@ -400,6 +427,16 @@ export function checkBase({ root, env, files, suite = suiteOf() }) {
       return { ok: true, lines: [`${suite.tag} the base "${result.ref}" holds neither the list ${suite.list} nor a script that names it: the introducing change; nothing to compare.`] };
     }
   }
+  if (result.status === "grew" && result.ref && Object.hasOwn(SUITES, suite.name.split(" ")[0])) {
+    const scriptAtBase = readFileAtBase(root, result.ref, SCRIPT_REL);
+    if (scriptAtBase.ok && !scriptAtBase.text.includes(SKIP_RULE)) {
+      return {
+        ok: true,
+        grewByRule: true,
+        lines: [`${suite.tag} the base "${result.ref}" counts a fully skipped file as passing: this change brings in the rule that it did not pass, so ${suite.list} may name the files that rule reports (each must still not pass in pass 2):`, ...(result.growth ?? []).map((g) => `  + ${g}`)],
+      };
+    }
+  }
   return result;
 }
 
@@ -490,7 +527,7 @@ function checkGroup({ root, env, suite }) {
     if (missing.length || drift.refused.length) ok = false;
   }
   const count = Object.values(packages).reduce((n, f) => n + Object.keys(f).length, 0);
-  if (ok) lines.push(`${tag} OK — ${Object.keys(packages).length} ${noun}(s), ${count} listed file(s), all on disk, the list does not grow.`);
+  if (ok) lines.push(`${tag} OK — ${Object.keys(packages).length} ${noun}(s), ${count} listed file(s), all on disk, ${guard.grewByRule ? "the list grew only by the rule's introducing change" : "the list does not grow"}.`);
   return { ok, lines, members: packages, ...(suite.key === "packages" ? { packages } : {}), files: Object.assign({}, ...Object.values(packages)) };
 }
 
@@ -514,7 +551,7 @@ export function runCheck({ root = REPO_ROOT, env = process.env, suite: name = "r
   const gone = Object.keys(files).filter((f) => !existsSync(join(root, f))).sort();
   if (gone.length) lines.push(`${tag} FAIL — ${gone.length} listed file(s) are not on disk; REMOVE them from ${list}:`, ...gone.map((f) => `  - ${f}`));
   let ok = guard.ok && outside.length === 0 && gone.length === 0;
-  if (ok) lines.push(`${tag} OK — ${Object.keys(files).length} listed file(s), all on disk, the list does not grow.`);
+  if (ok) lines.push(`${tag} OK — ${Object.keys(files).length} listed file(s), all on disk, ${guard.grewByRule ? "the list grew only by the rule's introducing change" : "the list does not grow"}.`);
   if (name === "root") {
     const r = checkReaders({ root, env });
     ok = ok && r.ok;
@@ -615,9 +652,20 @@ export function fileStatuses(report, root) {
   for (const r of report?.testResults ?? []) {
     const name = String(r.name);
     const rel = relative(name.startsWith(real + sep) ? real : root, name).split(sep).join("/");
-    out.set(rel, r.status === "passed" ? "passed" : "failed");
+    out.set(rel, fileStatus(r));
   }
   return out;
+}
+
+/**
+ * One report row as "passed", "failed" or "skipped" (no test ran: see A FULLY
+ * SKIPPED FILE DID NOT PASS). A row without an `assertionResults` array is
+ * read as one where no test ran.
+ */
+export function fileStatus(row) {
+  const tests = Array.isArray(row?.assertionResults) ? row.assertionResults : [];
+  if (row?.status !== "passed" || tests.some((t) => t?.status === "failed")) return "failed";
+  return tests.some((t) => t?.status === "passed") ? "passed" : "skipped";
 }
 
 /** Pass 1 verdict: the files that did not pass are the ones to add (or fix). */
@@ -731,14 +779,25 @@ function runPasses({ root, suite, files, shard }) {
   } else if (!first.report) {
     ok = false;
     lines.push(`${tag} FAIL — pass 1 wrote no report (vitest exit ${first.status}).`);
-  } else if (first.status !== 0) {
+  } else if (first.status !== 0 || judgeFirstPass(fileStatuses(first.report, root)).length) {
     ok = false;
-    const add = judgeFirstPass(fileStatuses(first.report, root));
-    lines.push(
-      `${tag} FAIL — pass 1 (vitest exit ${first.status}): ${add.length} file(s) fail with only the required extensions present${add.length ? "" : " (the report names none: read the vitest output above)"}.`,
-      `${tag} Fix them, or ADD them to ${list} with the issue that moves the proof into the extension:`,
-      ...snippet(add),
-    );
+    const statuses = fileStatuses(first.report, root);
+    const failed = [...statuses].filter(([, st]) => st === "failed").map(([f]) => f).sort();
+    const skipped = [...statuses].filter(([, st]) => st === "skipped").map(([f]) => f).sort();
+    if (first.status !== 0 || failed.length) {
+      lines.push(
+        `${tag} FAIL — pass 1 (vitest exit ${first.status}): ${failed.length} file(s) fail with only the required extensions present${failed.length ? "" : " (the report names none: read the vitest output above)"}.`,
+        `${tag} Fix them, or ADD them to ${list} with the issue that moves the proof into the extension:`,
+        ...snippet(failed),
+      );
+    }
+    if (skipped.length) {
+      lines.push(
+        `${tag} FAIL — pass 1: ${skipped.length} file(s) ran no test with only the required extensions present (every test skipped): they prove nothing here.`,
+        `${tag} ADD them to ${list}: with the issue that moves the proof into the extension when the skip is for a missing extension, else with "not run in this job: <reason>":`,
+        ...snippet(skipped),
+      );
+    }
   } else {
     lines.push(`${tag} pass 1${part} OK — ${fileStatuses(first.report, root).size} test file(s) ran and pass with only the required extensions, ${listed.length} listed file(s) excluded.`);
   }
