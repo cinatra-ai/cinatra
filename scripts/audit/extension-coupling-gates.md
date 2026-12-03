@@ -30,7 +30,8 @@ The border between core and the extensions has six properties. Each one is
 stated here in one sentence, with the checks that hold it today, the recorded
 list each check keeps (named by file, so its size is read from the file) with
 the rule that guards the list, and what is not held yet. The epic is
-cinatra#5056.
+cinatra#5056. A comparison of a list with the base runs only when the run
+names a base; a run that names none compares nothing.
 
 Which jobs are required. Branch protection on main requires the jobs `gates`
 and `gates-pnpm` of the jobs named below. Every other job named below is
@@ -43,7 +44,8 @@ road reads. It is not in the branch protection list. The job of
      "Core/extension border — base guard". The job runs on every event other
      than a pull request and, on a pull request, when a changed path matches the
      filter of the job "Detect changed paths (gates-pnpm)" in
-     `.github/workflows/gates.yml`. The gate
+     `.github/workflows/gates.yml` (not for a pull request from a branch of
+     this repository named `merge-queue/` or `merge-batch/`). The gate
      reads core's product code (`src/` and `packages/`) and its JSON. Its rules
      include: a short name of a pinned extension (its package name without the
      scope, taken from the two lock files); an object type id, or a namespace of
@@ -59,26 +61,35 @@ road reads. It is not in the branch protection list. The job of
      an object literal there, is exactly one of those names, or a prefix of
      them (such as `gmail_`), and is not on the list. It runs in the root unit
      suite, job "Perpetual core invariants (loops, ratchets, unit tiers)",
-     which clones the extensions; the test is skipped when the extension tree
-     is not on disk. List:
-     `src/lib/__tests__/extension-border-tool-names.recorded.json`. The test
-     fails when the list gains an entry against the base.
+     which clones the extensions; its repository case is skipped when the
+     extension tree is not on disk (`CINATRA_REQUIRE_EXTENSIONS=1` makes that a
+     failure), and the prefix reading is judged only with every pinned
+     extension on disk. List:
+     `src/lib/__tests__/extension-border-tool-names.recorded.json`. Against the
+     base, an entry of a reading the base list names, or a raised count, fails;
+     a reading the base list does not name may be seeded once by the change
+     that adds it.
    - `scripts/audit/core-extension-instance-coupling-ban.mjs` (core names no
-     extension package name and no `extensions/` path) and
+     extension package name and no `extensions/` path outside comments, tests
+     and the generated manifest files) and
      `scripts/audit/core-extension-import-ban.mjs` (core imports no extension
-     package), job "Perpetual core invariants (loops, ratchets, unit tiers)".
+     package in `src/` and `packages/*/src/`, outside tests and the generated
+     files), job "Perpetual core invariants (loops, ratchets, unit tiers)".
      Both lists are pinned empty: a non-empty list fails.
    - `scripts/audit/core-pack-pin-gate.mjs`: a string in a core test or fixture
      that holds a pinned package name, its `extensions/` path or the start of a
-     pinned commit. It runs as a unit test in the same job. List:
+     pinned commit (the module specifier of a type-only import is not read). It
+     runs as a unit test in the same job. List:
      `scripts/audit/core-pack-pin-gate.baseline.json`; a raised count fails and
      the list is compared with the base.
    - `scripts/audit/application-border-gate.mjs`, job `gates-pnpm`, step
      "Border floors — base guard". It reads application code for an object type
      id that an extension claims, for growth of a listed module and for screen
      elements placed into a connector's setup page. List:
-     `scripts/audit/application-border-gate.baseline.json`; with the base set,
-     a grown list fails.
+     `scripts/audit/application-border-gate.baseline.json`; against the base, a
+     grown list fails, except a new object type key (and the ceiling its module
+     then needs) whose file is byte-identical at the base; a section the base
+     list does not hold yet is not compared.
    - `scripts/audit/identity-coupling-gate.mjs`, job "Perpetual core
      invariants (loops, ratchets, unit tiers)". It reads public-route
      exemptions that name an extension and capability id literals that core
@@ -105,8 +116,8 @@ road reads. It is not in the branch protection list. The job of
      point that does not work stands on the expected-failure list inside the
      test (today the made-up LLM provider points, with cinatra#5115 and
      cinatra#5116). It runs in the root unit suite, job "Perpetual core invariants
-     (loops, ratchets, unit tiers)". A point added to that list fails against
-     the base.
+     (loops, ratchets, unit tiers)". Against the base, an entry for a point the
+     base already has fails; the entry of a point new in the change is its seed.
    - Not held yet: cinatra#5057 (open) for the points and families not proven
      yet, and cinatra#5327 (open) for a made-up extension of each kind on a
      started application. A browser test for the upload exists
@@ -153,8 +164,9 @@ road reads. It is not in the branch protection list. The job of
      `.github/workflows/extension-conformance-gate-reusable.yml`; the call is
      opt-in. Core runs it over the pinned extensions through
      `.github/workflows/extension-conformance-gate.yml`, job "Extension
-     conformance gate (materialized tree)", which fails on a finding the list
-     does not record (`CONFORMANCE_ENFORCE` is "1"). List:
+     conformance gate (materialized tree)", which fails on a blocking finding
+     that neither the list nor a floor in `conformance-rules.mjs` records; an
+     advisory finding only warns (`CONFORMANCE_ENFORCE` is "1"). List:
      `scripts/audit/extension-conformance-known-findings.json`; a recorded
      finding that is gone fails, and the step "Border floors — base guard" of
      the job `gates-pnpm` fails a list that grew against the base. An
@@ -162,8 +174,9 @@ road reads. It is not in the branch protection list. The job of
    - `scripts/ci/extension-suite-gate.mjs`, job "Perpetual extension suites
      (discovery gate shard)". It reads each pinned extension's own workflow
      files at its pinned commit and counts the pinned extensions that have no
-     calling job, that have a caller which does not enforce, and that have a
-     caller pinned to an old commit. Each count must equal the recorded number,
+     calling job and, for the best caller of each, those whose caller does not
+     enforce and those whose caller pins a commit more than 30 days older than
+     core's HEAD. Each count must equal the recorded number,
      and the recorded numbers may not grow against the base. List:
      `scripts/ci/extension-conformance-caller-baseline.json`.
    - The install road, `src/lib/extension-kind-role-install-gate.ts`, called by
@@ -171,8 +184,9 @@ road reads. It is not in the branch protection list. The job of
      one of the six kind role rules of `checkKindRoles` in
      `scripts/extensions/lib/conformance-rules.mjs` (artifact display, artifact
      claim, dashboard contribution, setup surface, setup page files, setup page
-     exports). It is a run-time refusal, not a CI job. It does not run the
-     agent role rule or the UI imports rule yet.
+     exports). A store directory without `package.json` is left to the
+     skill-packaging verdict. It is a run-time refusal, not a CI job. It does
+     not run the agent role rule or the UI imports rule yet.
    - The same six decisions also run in core's CI over the pinned extensions,
      as unit tests in the job "Perpetual core invariants (loops, ratchets, unit
      tiers)": `scripts/audit/extension-artifact-display-gate.mjs`,
