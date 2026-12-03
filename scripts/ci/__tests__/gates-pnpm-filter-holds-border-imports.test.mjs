@@ -21,6 +21,11 @@
 //     not normalise to `.`; a shell whose first word's basename is not `bash` or `sh`.
 //     A `$` elsewhere on a line does not matter. At least one step must carry the name
 //     and the set of scripts must not be empty;
+//   - comment rule: before a line is read, it is cut at the first `#` that stands at the
+//     start of the line or directly after a space or tab (where the shell starts a
+//     comment in unquoted text); only the kept part is read. If the kept part holds an
+//     odd number of `"` or of `'` (an open quote at the cut), the line FAILS as "a # inside
+//     quotes in a border step";
 //   - the import graph of each script, read with the TypeScript parser (no comments):
 //     import and export-from declarations, `import x = require()`, `import()` and
 //     `require()` with a string literal or a template without substitutions. Relative
@@ -28,15 +33,24 @@
 //     scripts/ci/design-select.mjs; `node:` and package specifiers are leaves.
 //     FAILS CLOSED: an in-repo specifier that does not resolve, and a reached file
 //     that is neither code nor .json;
-//   - a file is matched through globToRegExp of scripts/audit/ci-pinned-tests-exist.mjs,
-//     which models picomatch's `**/`, `**`, `*`, `?` and `{a,b}` (the filter action uses
-//     picomatch with `dot: true`); a pattern it refuses fails the test by name.
+//   - a file is matched through globToRegExp of scripts/audit/ci-pinned-tests-exist.mjs
+//     (the filter action uses picomatch with `dot: true`). Pattern rule: the test reads
+//     only the forms that converter models as picomatch does (its own tests show `**` as
+//     a whole segment, `*` and flat `{a,b}`): every `**` must be bounded on both sides by
+//     `/` or an end of the pattern (`a/**`, `**/b`, `a/**/b`, `**`). A pattern with a `**`
+//     inside a segment (`scripts/**.mjs`), a `?`, or a trailing `/`, and a pattern the
+//     converter refuses (`!`, `[ ]`, `( )`, nested or single-item braces), FAILS the test by
+//     name as a form this test does not model.
 //
 // Stated limits (not proven here):
 //   - the wiring from the filter step to the job: the step `id: filter`, the
 //     `changes` output and the `if:` of `gates-pnpm` that reads it;
 //   - a border check run in a step whose name does not carry the word `border`;
 //   - a `cd` (or `pushd`) inside a `run:`; steps of a `uses:` action;
+//   - the comment rule counts quotes and does not parse them: with one kind of quote
+//     nested in the other before a quoted `#` (`echo "'" ' # x'`), both counts are even
+//     and the rest of that line is not read; an apostrophe inside double quotes
+//     (`echo "it's" # x`) makes the count odd and fails closed;
 //   - files a script reads at run time (a ledger, a lock, a tree walk);
 //   - an `import()` or `require()` of a computed specifier (one exists: a gate loads a
 //     copy of a file from the base commit, outside the tree); type-only `import("x")`
@@ -44,7 +58,8 @@
 //
 // Next stage: the unit test steps of the same job (package-scoped paths, configs and
 // test files that vitest discovers at run time, the run-time alias targets of the root
-// vitest config).
+// vitest config); other runners in a border step (`npm`, `yarn`, `bun`, `tsx`); literal
+// loads through an alias of `require` or through `createRequire`.
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
@@ -89,6 +104,8 @@ const NODE_WORD = /(?<![A-Za-z0-9_@./:-])node(?![A-Za-z0-9_@./:-])/g;
 const NODE_SCRIPT = /^[ \t]+(['"]?)(?:\.\/)?([A-Za-z0-9_@./-]+)\1(?![A-Za-z0-9_@./:-])/;
 // A line that starts a `pnpm` or `npx` command.
 const PACKAGE_RUNNER = /(?:^|&&|;|\|)[ \t]*(?:pnpm|npx)(?![A-Za-z0-9_@./:-])/;
+// Where a shell comment starts: a `#` at the start of the line or after a space or tab.
+const COMMENT_START = /(?:^|(?<=[ \t]))#/;
 
 const isRootDir = (dir) => dir === undefined || posix.normalize(String(dir)) === ".";
 const isShell = (shell) =>
@@ -107,7 +124,14 @@ function borderScriptsOf(steps, { defaults = {} } = {}) {
     if (!isRootDir(dir)) unread.push(`${name}: a working directory other than the repository root (${dir})`);
     const shell = step.shell ?? defaults.shell;
     if (!isShell(shell)) unread.push(`${name}: a run in shell ${shell}`);
-    for (const line of String(step.run).split("\n")) {
+    for (const raw of String(step.run).split("\n")) {
+      const cut = raw.search(COMMENT_START);
+      const line = cut === -1 ? raw : raw.slice(0, cut);
+      const count = (q) => line.split(q).length - 1;
+      if (cut !== -1 && (count('"') % 2 === 1 || count("'") % 2 === 1)) {
+        unread.push(`${name}: a # inside quotes in a border step: ${raw.trim()}`);
+        continue;
+      }
       if (PACKAGE_RUNNER.test(line)) unread.push(`${name}: an unread form in a border step: ${line.trim()}`);
       for (const word of line.matchAll(NODE_WORD)) {
         const script = NODE_SCRIPT.exec(line.slice(word.index + word[0].length));
@@ -196,22 +220,36 @@ function walkImports(scripts, files = io) {
 const matches = (file, patterns) => patterns.some((p) => globToRegExp(p).test(file));
 const unmatchedBy = (patterns, files) => files.filter((file) => !matches(file, patterns));
 
+/** Whether every `**` of a pattern is a whole path segment. */
+function globstarsAreSegments(pattern) {
+  for (let at = pattern.indexOf("**"); at !== -1; at = pattern.indexOf("**", at + 2)) {
+    const before = at === 0 ? "/" : pattern[at - 1];
+    const after = at + 2 === pattern.length ? "/" : pattern[at + 2];
+    if (before !== "/" || after !== "/") return false;
+  }
+  return true;
+}
+
+/** The patterns this test does not model as the filter action matches them (pattern rule). */
+const unmodelledPatterns = (patterns) =>
+  patterns.filter((p) => {
+    if (!globstarsAreSegments(p) || p.includes("?") || p.endsWith("/")) return true;
+    try {
+      globToRegExp(p);
+      return false;
+    } catch {
+      return true;
+    }
+  });
+
 const DEFAULTS = { ...workflow.defaults?.run, ...JOB.defaults?.run };
 const RUN = borderScriptsOf(JOB.steps ?? [], { defaults: DEFAULTS });
 const WALK = walkImports(RUN.scripts);
 
 describe("every file a border check of gates-pnpm imports is matched by pnpm_suites (cinatra#5431)", () => {
-  it("reads the filter patterns, each in the syntax the matcher models", () => {
+  it("reads the filter patterns, each in a form the test models", () => {
     expect(PATTERNS.length).toBeGreaterThan(0);
-    const refused = PATTERNS.filter((p) => {
-      try {
-        globToRegExp(p);
-        return false;
-      } catch {
-        return true;
-      }
-    });
-    expect(refused).toEqual([]);
+    expect(unmodelledPatterns(PATTERNS)).toEqual([]);
   });
 
   it("finds the border steps and their scripts, with nothing it cannot read", () => {
@@ -242,6 +280,22 @@ describe("the readers and the assertion can fail (cinatra#5431)", () => {
     expect(matches("config/build-config.manifest.json", ["config/**/*.json"])).toBe(true);
     expect(matches("config/a/b.json", ["config/**/*.json"])).toBe(true);
     expect(matches("config/a.txt", ["config/**/*.json"])).toBe(false);
+  });
+
+  it("refuses a pattern form it does not model, naming the pattern", () => {
+    const forms = ["scripts/**", "scripts/**/*.mjs", "**/b", "**", "scripts/**.mjs", "a**b", "a?.mjs", "a/", "!a/**"];
+    expect(unmodelledPatterns(forms)).toEqual(["scripts/**.mjs", "a**b", "a?.mjs", "a/", "!a/**"]);
+  });
+
+  it("cuts shell comments before reading a border step, and fails closed on a # inside quotes", () => {
+    const script = RUN.scripts[0];
+    const read = (run) => borderScriptsOf([{ name: "A border check", run }]);
+    expect(read("# node --version")).toEqual({ steps: ["A border check"], scripts: [], unread: [] });
+    expect(read(`  # node ${script}`).scripts).toEqual([]);
+    expect(read(`node ${script} # note`)).toEqual({ steps: ["A border check"], scripts: [script], unread: [] });
+    expect(read(`echo "a # b"; node ${script}`).unread).toEqual([
+      `A border check: a # inside quotes in a border step: echo "a # b"; node ${script}`,
+    ]);
   });
 
   it("takes the path after `node` in a border step, and fails closed on a `node` it cannot read", () => {
