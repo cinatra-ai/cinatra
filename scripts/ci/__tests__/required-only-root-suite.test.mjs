@@ -7,9 +7,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 // The module is loaded inside each test.
-let READERS_LIST, checkReaders, readsSignal, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
+let JOB_MEMBER, jobVitestFiles, workflowTiers, memberRuns, READERS_LIST, checkReaders, readsSignal, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
 const load = async () => {
-  ({ READERS_LIST, checkReaders, readsSignal, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv } =
+  ({ JOB_MEMBER, jobVitestFiles, workflowTiers, memberRuns, READERS_LIST, checkReaders, readsSignal, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv } =
     await import("../required-only-root-suite.mjs"));
 };
 
@@ -409,6 +409,7 @@ describe("the root integration tiers (cinatra#5058)", () => {
     expect(r.ok, r.lines.join("\n")).toBe(true);
     expect(Object.keys(r.members).length).toBeGreaterThan(0);
     for (const tier of Object.keys(r.members)) {
+      if (tier.startsWith("job:")) continue; // read from its workflow job (its own tests below)
       const argv = testArgv(REPO_ROOT, packageSuite(suiteOf("root-integration"), tier));
       expect(argv[2], tier).toBe("--config");
       expect(argv[3].startsWith("vitest/integration/") && argv[3].endsWith(".config.ts"), tier).toBe(true);
@@ -462,6 +463,113 @@ describe("the packages/a2a and packages/dashboards integration suites (cinatra#5
     const r = runCheck({ root: REPO_ROOT, env: {}, suite: name });
     expect(r.ok, r.lines.join("\n")).toBe(true);
     for (const f of Object.keys(r.files)) expect(f.startsWith(`${dir}/`) && f.endsWith(".integration.test.ts"), f).toBe(true);
+  });
+});
+
+describe("every root integration test the full tree runs is a member (cinatra#5058)", () => {
+  const RI_LIST = "scripts/ci/required-only-root-integration-suite.list.json";
+  const JOB = "extension-lifecycle-db-tests";
+  const workflowText = () => readFileSync(join(REPO_ROOT, ".github/workflows/build-image.yml"), "utf8");
+  // Every test first asserts the job member exists, so on a script without it the test fails by assertion.
+  const ready = async () => {
+    await load();
+    expect(JOB_MEMBER).toBe(`job:${JOB}`);
+    expect(typeof workflowTiers).toBe("function");
+  };
+  const jobDoc = (steps) => `jobs:\n  ${JOB}:\n    name: x\n    steps:\n${steps.join("\n")}\n  other:\n    steps:\n      - run: pnpm exec vitest run src/z.test.ts\n`;
+
+  it("the committed list holds the job member and the first tier of test:lifecycle-c-w4, not its chain", async () => {
+    await ready();
+    const r = runCheck({ root: REPO_ROOT, env: {}, suite: "root-integration" });
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+    expect(Object.keys(r.members)).toEqual(expect.arrayContaining([JOB_MEMBER, "test:lifecycle-c-w4-object-backed", "test:typed-promotion-real-writer"]));
+    expect(Object.keys(r.members)).not.toContain("test:lifecycle-c-w4");
+    const scripts = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")).scripts;
+    expect(scripts["test:lifecycle-c-w4"]).toBe("pnpm test:lifecycle-c-w4-object-backed && pnpm test:typed-promotion-real-writer");
+  });
+
+  it("reads every file of the full-tree job with its step env, and runs each alone as that job does", async () => {
+    await ready();
+    const read = jobVitestFiles(workflowText());
+    expect(read.refused).toEqual([]);
+    const byFile = Object.fromEntries(read.files.map((x) => [x.file, x.env]));
+    for (const f of [
+      "src/lib/__tests__/integration/demote-optional-extension-anchors.test.ts",
+      "src/lib/__tests__/integration/skill-injection-drop-ledger.integration.test.ts",
+      "src/lib/objects/__tests__/memory-promotion-atomic-apply.integration.test.ts",
+    ]) expect(byFile[f], f).toEqual({ CINATRA_DB_INTEGRATION_TESTS: "1" });
+    expect(byFile["src/lib/execution/__tests__/run-seam-declared-environment.integration.test.ts"]).toEqual({ CINATRA_DB_INTEGRATION_TESTS: "1", SUPABASE_SCHEMA: "cinatra_exec_run_seam" });
+    const runs = memberRuns(REPO_ROOT, suiteOf("root-integration"), JOB_MEMBER, {});
+    expect(runs.map(([s]) => s.only)).toEqual(read.files.map((x) => x.file));
+    for (const [s, files] of runs) {
+      expect(suiteArgv(REPO_ROOT, s)).toEqual(["vitest", "run", s.only]);
+      expect(s.env).toEqual(byFile[s.only]);
+      expect(files).toEqual({});
+    }
+  });
+
+  it("refuses a step of the job that runs vitest in a form it does not read", async () => {
+    await ready();
+    const step = (run, env = []) => [`      - name: s`, ...(env.length ? ["        env:", ...env.map((e) => `          ${e}`)] : []), `        run: ${run}`].join("\n");
+    const ok = jobVitestFiles(jobDoc([step("pnpm exec vitest run src/a.test.ts", ["A: '1'"])]));
+    expect(ok).toEqual({ files: [{ file: "src/a.test.ts", env: { A: "1" }, ifExists: false }], refused: [] });
+    for (const bad of [
+      step("pnpm exec vitest run src/a.test.ts src/b.test.ts"),
+      step("pnpm exec vitest run src/a.test.ts --no-coverage"),
+      step("pnpm exec vitest run src/lib"),
+      step("pnpm exec vitest run src/a.test.ts", ["A: ${{ env.B }}"]),
+      "      - name: s\n        run: |\n          pnpm exec vitest run src/a.test.ts",
+    ]) expect(jobVitestFiles(jobDoc([bad])).refused, bad).toHaveLength(1);
+    expect(jobVitestFiles("jobs:\n  other:\n    steps: []\n")).toBeNull();
+  });
+
+  it("the drift check refuses a tier a workflow runs that is no member, and a script that chains a tier with another command", async () => {
+    await ready();
+    const root = repo([]);
+    write(root, "package.json", JSON.stringify({ scripts: {
+      "test:demo": "vitest run --config vitest/integration/1.config.ts --no-coverage",
+      "test:other": "vitest run --config vitest/integration/2.config.ts",
+      "test:chained": "vitest run --config vitest/integration/3.config.ts && pnpm test:demo",
+      "test:both": "pnpm test:demo && pnpm test:other",
+    } }));
+    write(root, ".github/workflows/w.yml", "jobs:\n  a:\n    steps:\n      - run: pnpm test:both\n      # run: pnpm test:never\n");
+    write(root, SCRIPT_REL, `// reads ${RI_LIST}\n`);
+    write(root, RI_LIST, JSON.stringify({ note: "t", scripts: { "test:demo": {} } }));
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base 11");
+    let r = runCheck({ root, env: ENV, suite: "root-integration" });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toMatch(/1 root integration tier\(s\) a workflow runs on the full tree are not members[\s\S]*- test:other/);
+    write(root, ".github/workflows/w.yml", "jobs:\n  a:\n    steps:\n      - run: pnpm test:chained\n");
+    r = runCheck({ root, env: ENV, suite: "root-integration" });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toMatch(/test:chained \(.*\) runs a vitest\/integration tier and another command/);
+    write(root, ".github/workflows/w.yml", "jobs:\n  a:\n    steps:\n      - run: pnpm exec vitest run --config vitest/integration/1.config.ts\n");
+    expect(runCheck({ root, env: ENV, suite: "root-integration" }).lines.join("\n")).toMatch(/runs a vitest\/integration config itself/);
+    write(root, ".github/workflows/w.yml", "jobs:\n  a:\n    steps:\n      - run: pnpm test:demo\n");
+    r = runCheck({ root, env: ENV, suite: "root-integration" });
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+  });
+
+  it("on the real tree every tier a workflow runs is a member, and nothing runs twice", async () => {
+    await ready();
+    const { readdirSync } = await import("node:fs");
+    const dir = join(REPO_ROOT, ".github/workflows");
+    const wf = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).map((f) => [f, readFileSync(join(dir, f), "utf8")]);
+    const scripts = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")).scripts;
+    const drift = workflowTiers(wf, scripts);
+    expect(drift.refused).toEqual([]);
+    const members = Object.keys(runCheck({ root: REPO_ROOT, env: {}, suite: "root-integration" }).members);
+    for (const t of drift.tiers) expect(members, t).toContain(t);
+    // Each member tier runs its own config; no job file is in a member tier's config.
+    const configs = members.filter((m) => m.startsWith("test:")).map((m) => scripts[m].split(" ")[3]);
+    expect(new Set(configs).size).toBe(configs.length);
+    const jobFiles = jobVitestFiles(workflowText()).files.map((x) => x.file);
+    expect(new Set(jobFiles).size).toBe(jobFiles.length);
+    for (const c of configs) {
+      const text = readFileSync(join(REPO_ROOT, c), "utf8");
+      for (const f of jobFiles) expect(text.includes(f), `${f} in ${c}`).toBe(false);
+    }
   });
 });
 
@@ -784,6 +892,7 @@ describe("the workflow jobs", () => {
           'node scripts/ci/prune-extensions-to-required.mjs --out "$RUNNER_TEMP/pruned-extensions.txt"',
           ...prune.slice(1),
           "node scripts/apply-public-schema.mjs",
+          "node --import tsx scripts/ci/apply-store-schema.mjs",
           "node scripts/ci/required-only-root-suite.mjs --check --suite root-integration",
           "node scripts/ci/required-only-root-suite.mjs --run --suite root-integration",
           "node scripts/ci/required-only-root-suite.mjs --check --suite a2a-integration",

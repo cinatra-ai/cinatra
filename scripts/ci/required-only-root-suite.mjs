@@ -37,6 +37,21 @@
 // is a group list like the packages list below, keyed by root package script
 // instead of package folder: a tier joins by a list change, no file is added
 // against the base to a tier the base lists, and no tier the base lists leaves.
+// One further member is `job:extension-lifecycle-db-tests`: the root
+// integration test files that full-tree job runs one by one. Its files, and
+// each file's step env, are READ FROM THAT JOB in build-image.yml on every
+// --check and --run, so they cannot drift from it; each runs in its own vitest
+// process as `vitest run <file>` with that env. A step of that job that runs
+// vitest in any other form fails the check (a form it does not read).
+// THE TIER DRIFT CHECK (--check of root-integration): every root script that a
+// workflow step runs as `pnpm test:<name>` (alone on its line or after `run:`)
+// and that runs a vitest/integration config, followed through `pnpm test:<x>`
+// `&&` chains, is a member; a script that chains such a run with any other
+// command fails (split it into one script per tier); a step that runs
+// `vitest ... --config vitest/integration/...` itself fails (run it through a
+// root script). Limits, stated: a tier run with a prefix (`timeout ... pnpm
+// test:x`) or inside a longer shell line is not read; another vitest config
+// family than vitest/integration is not read.
 //
 // THE PACKAGES LIST (required-only-packages-suite.list.json) is DATA: it names
 // the packages (`packages/<name>`, each with a plain `vitest run` test script; a bare
@@ -108,7 +123,7 @@
 // Exit 0 ok, 1 failed, 2 error.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, join, posix, relative, sep } from "node:path";
@@ -222,8 +237,116 @@ export function parseList(text) {
 /** The two kinds of group: the members' key in the list, the form of a member, and the word for one. */
 const GROUP_KINDS = {
   packages: { re: /^packages\/[a-z0-9][a-z0-9._-]*$/, form: "a workspace package folder of the form packages/<name>", noun: "package" },
-  scripts: { re: /^test:[a-z0-9][a-z0-9:-]*$/, form: "a root package script of the form test:<name>", noun: "tier" },
+  scripts: { re: /^(?:test:[a-z0-9][a-z0-9:-]*|job:extension-lifecycle-db-tests)$/, form: "a root package script of the form test:<name> (or job:extension-lifecycle-db-tests)", noun: "tier" },
 };
+
+/** The full-tree job whose root integration files run one by one, as a member of root-integration. */
+export const FULL_TREE_JOB = "extension-lifecycle-db-tests";
+export const JOB_MEMBER = `job:${FULL_TREE_JOB}`;
+export const WORKFLOW_REL = ".github/workflows/build-image.yml";
+const WORKFLOWS_DIR = ".github/workflows";
+const INTEGRATION_CONFIG_PREFIX = "vitest/integration/";
+
+/**
+ * The test files a job of the workflow runs as `pnpm exec vitest run <file>`,
+ * each with its step's `env:` (`{ files: [{ file, env, ifExists }], refused }`).
+ * `refused` names every step that runs vitest in another form, or whose env
+ * is not a plain value; null when the job is absent.
+ */
+export function jobVitestFiles(workflow, job = FULL_TREE_JOB) {
+  const start = workflow.indexOf(`\n  ${job}:\n`);
+  if (start < 0) return null;
+  const rest = workflow.slice(start + job.length + 5);
+  const end = rest.search(/\n {2}[a-z0-9_-]+:\s*\n/);
+  const body = end < 0 ? rest : rest.slice(0, end);
+  const files = [];
+  const refused = [];
+  for (const step of body.split(/\n {6}- /).slice(1)) {
+    const name = step.match(/^name: (.+)$/m)?.[1] ?? step.split("\n")[0];
+    const runLine = step.match(/^ {8}run: (.*)$/m)?.[1] ?? (step.startsWith("run: ") ? step.split("\n")[0].slice(5) : null);
+    if (runLine === null) continue;
+    const block = runLine.trim() === "|" || runLine.trim() === ">";
+    const text = block ? step.slice(step.indexOf(runLine)) : runLine;
+    if (!/\bvitest\b/.test(text)) continue;
+    const m = /^pnpm exec vitest run (\S+)$/.exec(runLine.trim());
+    if (block || !m || m[1].startsWith("-") || !/\.test\.tsx?$/.test(m[1])) {
+      refused.push(`${name}: \`${runLine.trim()}\``);
+      continue;
+    }
+    const env = {};
+    const envBlock = step.match(/^ {8}env:\n((?: {10}.*\n?)+)/m)?.[1] ?? "";
+    for (const line of envBlock.split("\n").filter(Boolean)) {
+      const kv = /^ {10}([A-Za-z_][A-Za-z0-9_]*): (.+)$/.exec(line);
+      const raw = kv?.[2].trim();
+      const value = raw && /^(['"])(.*)\1$/.exec(raw)?.[2] || raw;
+      if (!kv || /\$\{\{/.test(raw) || /^['"]/.test(value)) {
+        refused.push(`${name}: env line \`${line.trim()}\``);
+        continue;
+      }
+      env[kv[1]] = value;
+    }
+    const ifExists = /^ {8}if: \$\{\{ hashFiles\('([^']+)'\) != '' \}\}$/m.exec(step)?.[1] === m[1];
+    if (/^ {8}if: /m.test(step) && !ifExists) {
+      refused.push(`${name}: a condition this check does not read`);
+      continue;
+    }
+    files.push({ file: m[1], env, ifExists });
+  }
+  return { files, refused };
+}
+
+/**
+ * The root integration tiers the workflows run: `{ tiers, refused }`. A tier is
+ * a root script whose whole command is `vitest run --config
+ * vitest/integration/...`, reached from a `pnpm test:<name>` step through
+ * `pnpm test:<x>` `&&` chains. `refused` names a script that chains a tier
+ * run with any other command, and a step that runs an integration config
+ * itself.
+ */
+export function workflowTiers(workflows, scripts) {
+  const tiers = new Set();
+  const refused = new Set();
+  const seen = new Set();
+  const isTier = (cmd) => /^vitest run --config vitest\/integration\/[^\s;&|<>$`]+(?: [^;&|<>$`]*)?$/.test(cmd.trim());
+  const follow = (name, from) => {
+    if (seen.has(name)) return;
+    seen.add(name);
+    const cmd = scripts?.[name];
+    if (typeof cmd !== "string") return;
+    if (isTier(cmd)) {
+      tiers.add(name);
+      return;
+    }
+    const parts = cmd.split("&&").map((x) => x.trim());
+    if (parts.length < 2) return;
+    const refs = parts.map((x) => /^pnpm (?:run )?(test:[a-z0-9:-]+)$/.exec(x)?.[1] ?? null);
+    if (refs.every(Boolean)) {
+      for (const r of refs) follow(r, from);
+    } else if (parts.some((x) => x.includes(INTEGRATION_CONFIG_PREFIX))) {
+      refused.add(`${name} (${from}) runs a vitest/integration tier and another command in one script; split it into one script per tier`);
+    }
+  };
+  for (const [file, text] of workflows) {
+    for (const line of text.split("\n")) {
+      const t = line.trim();
+      if (t.startsWith("#")) continue;
+      const m = /^(?:- )?(?:run: )?pnpm (?:run )?(test:[a-z0-9:-]+)$/.exec(t);
+      if (m) follow(m[1], file);
+      if (/\bvitest\b.*--config[ =]vitest\/integration\//.test(t)) refused.add(`${file}: \`${t}\` runs a vitest/integration config itself; run it through a root script`);
+    }
+  }
+  return { tiers: [...tiers].sort(), refused: [...refused].sort() };
+}
+
+/** The workflow files, as `[[relative path, text]]`. */
+function readWorkflows(root) {
+  const dir = join(root, WORKFLOWS_DIR);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((f) => /\.ya?ml$/.test(f))
+    .sort()
+    .map((f) => [`${WORKFLOWS_DIR}/${f}`, readFileSync(join(dir, f), "utf8")]);
+}
 
 /** A group list as `{ member: { file: issue } }` (members under `key`); throws on a list that is not one. */
 export function parseGroupList(text, key = "packages") {
@@ -289,6 +412,30 @@ export function packageSuite(group, member) {
   return { name: `${group.name} ${member}`, tag: `[required-only-${group.name}-suite ${member}]`, list: group.list, ...where };
 }
 
+/** The job member read from the workflow: `{ ok, lines, files }` (the files on disk, each with its env). */
+export function jobMember(root, one) {
+  const p = join(root, WORKFLOW_REL);
+  const read = existsSync(p) ? jobVitestFiles(readFileSync(p, "utf8")) : null;
+  if (!read) return { ok: false, lines: [`${one.tag} FAIL — ${WORKFLOW_REL} has no job ${FULL_TREE_JOB}; the member cannot be read.`], files: [] };
+  const lines = [];
+  let ok = true;
+  if (read.refused.length) {
+    ok = false;
+    lines.push(`${one.tag} FAIL — ${read.refused.length} step(s) of ${FULL_TREE_JOB} run vitest in a form this check does not read (one \`pnpm exec vitest run <file>\` per step, plain env values):`, ...read.refused.map((r) => `  - ${r}`));
+  }
+  const gone = read.files.filter((x) => !x.ifExists && !existsSync(join(root, x.file))).map((x) => x.file);
+  if (gone.length) {
+    ok = false;
+    lines.push(`${one.tag} FAIL — ${gone.length} file(s) the job runs are not on disk:`, ...gone.map((f) => `  - ${f}`));
+  }
+  const files = read.files.filter((x) => existsSync(join(root, x.file)));
+  if (!files.length) {
+    ok = false;
+    lines.push(`${one.tag} FAIL — the job ${FULL_TREE_JOB} runs no test file this check reads.`);
+  }
+  return { ok, lines, files };
+}
+
 /** --check of a group: `{ ok, lines, members, files }` (and `packages` for the packages group). */
 function checkGroup({ root, env, suite }) {
   const { tag, list } = suite;
@@ -306,6 +453,17 @@ function checkGroup({ root, env, suite }) {
   let ok = guard.ok;
   for (const [dir, files] of Object.entries(packages)) {
     const one = packageSuite(suite, dir);
+    if (dir === JOB_MEMBER) {
+      const job = jobMember(root, one);
+      lines.push(...job.lines);
+      if (!job.ok) ok = false;
+      const outside = Object.keys(files).filter((f) => !job.files.some((x) => x.file === f)).sort();
+      if (outside.length) {
+        ok = false;
+        lines.push(`${one.tag} FAIL — ${outside.length} listed file(s) are not run by the job ${FULL_TREE_JOB}; REMOVE them from ${list}:`, ...outside.map((f) => `  - ${f}`));
+      }
+      continue;
+    }
     try {
       testArgv(root, one);
     } catch (e) {
@@ -317,6 +475,19 @@ function checkGroup({ root, env, suite }) {
     const gone = Object.keys(files).filter((f) => !existsSync(join(root, f))).sort();
     if (gone.length) lines.push(`${one.tag} FAIL — ${gone.length} listed file(s) are not on disk; REMOVE them from ${list}:`, ...gone.map((f) => `  - ${f}`));
     if (outside.length || gone.length) ok = false;
+  }
+  if (suite.key === "scripts") {
+    let pkgScripts = {};
+    try {
+      pkgScripts = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))?.scripts ?? {};
+    } catch {
+      // no root package.json: no tier is read, the members' own checks above fail
+    }
+    const drift = workflowTiers(readWorkflows(root), pkgScripts);
+    const missing = drift.tiers.filter((t) => !Object.hasOwn(packages, t));
+    if (missing.length) lines.push(`${tag} FAIL — ${missing.length} root integration tier(s) a workflow runs on the full tree are not members; ADD them to ${list}:`, ...missing.map((t) => `  - ${t}`));
+    if (drift.refused.length) lines.push(`${tag} FAIL — the tier drift check cannot read:`, ...drift.refused.map((r) => `  - ${r}`));
+    if (missing.length || drift.refused.length) ok = false;
   }
   const count = Object.values(packages).reduce((n, f) => n + Object.keys(f).length, 0);
   if (ok) lines.push(`${tag} OK — ${Object.keys(packages).length} ${noun}(s), ${count} listed file(s), all on disk, the list does not grow.`);
@@ -479,11 +650,12 @@ export function testArgv(root, suite = suiteOf()) {
 
 /** The suite's whole command after `pnpm exec`: its script, then its `args`. */
 export function suiteArgv(root, suite = suiteOf()) {
+  if (suite.argv) return [...suite.argv];
   return [...testArgv(root, suite), ...(suite.args ?? [])];
 }
 
-function vitest(cwd, argv, out) {
-  const r = spawnSync("pnpm", ["exec", ...argv, "--reporter=default", "--reporter=json", `--outputFile.json=${out}`], { cwd, stdio: "inherit", env: suiteEnv() });
+function vitest(cwd, argv, out, extraEnv = {}) {
+  const r = spawnSync("pnpm", ["exec", ...argv, "--reporter=default", "--reporter=json", `--outputFile.json=${out}`], { cwd, stdio: "inherit", env: { ...suiteEnv(), ...extraEnv } });
   let report = null;
   try {
     report = JSON.parse(readFileSync(out, "utf8"));
@@ -515,11 +687,27 @@ export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "r
   let ok = true;
   const lines = [];
   for (const member of Object.keys(check.members).sort()) {
-    const r = runPasses({ root, suite: packageSuite(suite, member), files: check.members[member], shard: null });
-    ok = ok && r.ok;
-    lines.push(...r.lines);
+    for (const [s, files] of memberRuns(root, suite, member, check.members[member])) {
+      const r = runPasses({ root, suite: s, files, shard: null });
+      ok = ok && r.ok;
+      lines.push(...r.lines);
+    }
   }
   return { ok, lines: [...check.lines, ...lines] };
+}
+
+/**
+ * The runs of one member of a group: `[[suite, listed files]]`. The job member
+ * gives one run per file of the full-tree job, each in its own vitest process
+ * as `vitest run <file>` with its step's env, as that job runs it.
+ */
+export function memberRuns(root, group, member, listed) {
+  const one = packageSuite(group, member);
+  if (member !== JOB_MEMBER) return [[one, listed]];
+  return jobMember(root, one).files.map(({ file, env }) => [
+    { ...one, name: `${one.name} ${file}`, tag: `[required-only-${group.name}-suite ${member} ${file}]`, argv: ["vitest", "run", file], env, only: file },
+    Object.hasOwn(listed, file) ? { [file]: listed[file] } : {},
+  ]);
 }
 
 /** Both passes of one suite (one folder) over its listed `files`. */
@@ -536,8 +724,11 @@ function runPasses({ root, suite, files, shard }) {
   const part = shard ? ` shard ${shard.index}/${shard.count}` : "";
   const shardArgs = shard ? [`--shard=${shard.index}/${shard.count}`] : [];
   console.log(`${tag} pass 1${part}: \`${base.join(" ")}${shardArgs.length ? ` ${shardArgs[0]}` : ""}\` in ${suite.dir} without the ${listed.length} listed file(s)`);
-  const first = vitest(cwd, [...base, ...shardArgs, ...local.flatMap((f) => ["--exclude", literalGlob(f)])], join(dir, "pass1.json"));
-  if (!first.report) {
+  // A one-file run whose file is listed has nothing left for pass 1.
+  const first = suite.only && listed.includes(suite.only) ? { skipped: true } : vitest(cwd, [...base, ...shardArgs, ...local.flatMap((f) => ["--exclude", literalGlob(f)])], join(dir, "pass1.json"), suite.env);
+  if (first.skipped) {
+    lines.push(`${tag} pass 1: its one file is listed; nothing else runs.`);
+  } else if (!first.report) {
     ok = false;
     lines.push(`${tag} FAIL — pass 1 wrote no report (vitest exit ${first.status}).`);
   } else if (first.status !== 0) {
@@ -556,7 +747,7 @@ function runPasses({ root, suite, files, shard }) {
     lines.push(`${tag} pass 2 (the ${listed.length} listed file(s) alone) runs in shard 1, not in${part}.`);
   } else if (listed.length) {
     console.log(`${tag} pass 2: the ${listed.length} listed file(s) alone; each must still fail`);
-    const second = vitest(cwd, [...base, ...local], join(dir, "pass2.json"));
+    const second = vitest(cwd, suite.only ? base : [...base, ...local], join(dir, "pass2.json"), suite.env);
     if (!second.report) {
       ok = false;
       lines.push(`${tag} FAIL — pass 2 wrote no report (vitest exit ${second.status}).`);
