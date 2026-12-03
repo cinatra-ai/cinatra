@@ -592,8 +592,15 @@ of the gate's literal rules (`walkProductFiles`: no test, spec, story or test ru
 `fixtures.ts`, `conformance-fixtures.ts` or `testing.ts`; a file the parser cannot read fails).
 No scope is resolved. The reading collects, once per file, every value name the file declares
 anywhere (imports other than `import type`, parameters, `var`, `let` and `const` names, catch
-variables, and the names of functions, classes, enums and namespaces; types are not values). A
-table declaration is a call, at any depth, with a plain string first argument, whose callee is:
+variables, and the names of functions, classes, enums and namespaces; a property, method, enum
+member or label name is no binding). Type syntax is erased and is not entered at all, decided by the
+parser's node kind or modifier: every type node (function and constructor types, type literals,
+mapped, conditional and indexed types, type predicates; the expression of an `extends` clause is
+entered, its type arguments are not), a type alias and an interface, a declaration with the
+`declare` modifier, a function, method or constructor without a body (an overload signature, an
+abstract method), a type parameter, an index signature, and `import type`, `export type` and a
+specifier marked `type`. So `type F = (pgTable: unknown) => void` declares no `pgTable`. A table
+declaration is a call, at any depth, with a plain string first argument, whose callee is:
 
 - a name whose ONLY declaration in the file is the import of the binding `pgTable` from
   `drizzle-orm/pg-core` (the only module core imports `pgTable` and `pgSchema` from), under any

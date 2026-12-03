@@ -4388,6 +4388,47 @@ describe("core/extension border — vendor-short-name-in-core-table and vendor-s
     expect(got).toEqual([`${TABLE_RULE} src/lib/factory.ts table zorblax_factory carries zorblax`]);
   });
 
+  // Review of pull request 5522: names inside type syntax are no value declarations.
+  it("tables: the value names a file declares, one row per form; type syntax is not entered", () => {
+    const g = gate as unknown as { valueDeclarationNames?: (i: { file: string; text: string }) => string[] };
+    const rows: [string, string, string[]][] = [
+      ["function type parameter", "type F = (pgTable: unknown) => void;", []],
+      ["interface method parameter", "interface I { m(pgTable: string): void }", []],
+      ["overload signature (no) and implementation (yes)", "function f(pgTable: string): void;\nfunction f(other: unknown) { return other; }", ["f", "other"]],
+      ["declare function", "declare function f(pgTable: string): void;", []],
+      ["abstract method without body", "abstract class A { abstract m(pgTable: string): void }", ["A"]],
+      ["type predicate: the parameter is a value", "function isT(pgTable: unknown): pgTable is string { return true; }", ["isT", "pgTable"]],
+      ["arrow function parameter", "const g = (pgTable: number) => pgTable;", ["g", "pgTable"]],
+      ["destructured parameter", "function h({ pgTable }: { pgTable: number }) { return pgTable; }", ["h", "pgTable"]],
+      ["catch variable", "try { x(); } catch (pgTable) { y(); }", ["pgTable"]],
+      ["class property and method names are no bindings", "class C { pgTable = 1; m() { return 1; } pgSchema() { return 2; } }", ["C"]],
+      ["enum member is no binding; the enum's own name is", "enum E { pgTable }", ["E"]],
+      ["label", "pgTable: for (;;) { break pgTable; }", []],
+      ["namespace", "namespace pgTable { export const a = 1; }", ["a", "pgTable"]],
+      ["type parameter and index signature", "function k<pgTable>(v: pgTable) { return v; }\ntype M = { [pgTable: string]: number };", ["k", "v"]],
+      [
+        "declare const, import type and a type-marked specifier",
+        'declare const pgTable: number;\nimport type { pgSchema } from "drizzle-orm/pg-core";\nimport { type pgView } from "drizzle-orm/pg-core";',
+        [],
+      ],
+    ];
+    const got = rows.map(([label, text]) => [label, g.valueDeclarationNames?.({ file: "src/lib/x.ts", text }) ?? "not a function"]);
+    expect(got).toEqual(rows.map(([label, , want]) => [label, want]));
+  });
+
+  it("tables: a parameter inside a type does not hide the drizzle import (the reviewer's case)", () => {
+    const got = declaredFindings({
+      "src/lib/typed.ts": [
+        'import { pgTable } from "drizzle-orm/pg-core";',
+        "type F = (pgTable: unknown) => void;",
+        "export const use: F = () => undefined;",
+        'export const rows = pgTable("zorblax_rows", {});',
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([`${TABLE_RULE} src/lib/typed.ts table zorblax_rows carries zorblax`]);
+  });
+
   it("jobs: a type-only export list exports no loop job id; a value export list does", () => {
     const got = declaredFindings({
       "src/lib/background-jobs-names.ts": [
