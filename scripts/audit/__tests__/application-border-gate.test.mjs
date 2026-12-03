@@ -16,6 +16,19 @@
 //        the SDK's setup-page modules (cinatra#3968);
 //   T-A7 class 4 over every file kind and every value form in its scope;
 //   T-A8 class 4 names resolve as the language binds them (shadowing forms).
+//   T-A9 class 4 reads through the transparent wrappers in every position. It
+//        adds tests of what the gate already reads (the change touches the
+//        header and the documentation only), so each is declared for the
+//        red-first check.
+// red-first-pin: a parenthesis, as, satisfies and ! are read through in the tag position
+// red-first-pin: a parenthesis, as, satisfies and ! are read through in a constant and in the content value
+// red-first-pin: the control: a library element in the same positions gives no finding
+//   T-A10 the reading-born admission of the floor: a new setup key of a file
+//        unchanged at the base, in an unchanged scanning context (the
+//        workspace packages);
+//   T-A11 class 4 stage 2: the result of a same-module function (a direct
+//        call of a function declaration or a const arrow function, its own
+//        returns only).
 //
 // Fixture trees live under a temporary directory and use an owner outside the
 // organisation's shape (`@example-org/...`); they are removed after the suite.
@@ -815,6 +828,221 @@ describe("T-A8 class 4 — names resolve as the language binds them (cinatra#396
     const alias = "src/s/registry-alias.tsx";
     const aliasText = [...head, `const Registry = { Form: LocalForm };`, `const Parts = Registry;`, `export const v = ${el("<Parts.Form />")};`, ""].join("\n");
     expect((scanFixture({ [alias]: aliasText }).setup ?? {})[`${alias} :: setup :: ConnectorSetupColumns`]).toBeUndefined();
+  });
+});
+
+describe("T-A9 class 4 — the transparent wrappers in every position (cinatra#3968)", () => {
+  const COLUMNS = "@cinatra-ai/sdk-ui/connector-setup-columns";
+  const head = [
+    `import { ConnectorSetupColumns } from "${COLUMNS}";`,
+    `import { ExampleSchemaForm } from "@/components/example-schema-form";`,
+    `function LocalForm() { return null; }`,
+  ];
+  const el = (fields) => `<ConnectorSetupColumns fields={${fields}} aside={null} />`;
+  const key = (rel) => `${rel} :: setup :: ConnectorSetupColumns`;
+  const scanOne = (rel, lines) => scanFixture({ [rel]: [...head, ...lines, ""].join("\n") }).setup ?? {};
+
+  it("a parenthesis, as, satisfies and ! are read through in the tag position", () => {
+    for (const [name, lines] of [
+      ["parenthesis", [`const Picked = (ExampleSchemaForm);`]],
+      ["as", [`const Picked = ExampleSchemaForm as unknown as typeof LocalForm;`]],
+      ["satisfies", [`const Picked = ExampleSchemaForm satisfies unknown;`]],
+      ["non-null", [`const Picked = ExampleSchemaForm!;`]],
+    ]) {
+      const rel = `src/w/tag-${name}.tsx`;
+      expect(scanOne(rel, [...lines, `export const v = ${el("<Picked />")};`])[key(rel)], name).toBe(1);
+    }
+  });
+
+  it("a parenthesis, as, satisfies and ! are read through in a constant and in the content value", () => {
+    for (const [name, lines, fields] of [
+      ["constant-parenthesis", [`const nodes = ((<LocalForm />));`], `nodes`],
+      ["constant-as", [`const nodes = [<LocalForm key="a" />] as unknown[];`], `nodes`],
+      ["constant-satisfies", [`const nodes = [<LocalForm key="a" />] satisfies unknown[];`], `nodes`],
+      ["constant-non-null", [`const nodes = [<LocalForm key="a" />]!;`], `nodes`],
+      ["content-parenthesis", [], `((<LocalForm />))`],
+      ["content-as", [], `(<LocalForm />) as unknown`],
+      ["content-satisfies", [], `(<LocalForm />) satisfies unknown`],
+      ["content-non-null", [`const nodes = [<LocalForm key="a" />];`], `nodes!`],
+    ]) {
+      const rel = `src/w/${name}.tsx`;
+      expect(scanOne(rel, [...lines, `export const v = ${el(fields)};`])[key(rel)], name).toBe(1);
+    }
+  });
+
+  it("the control: a library element in the same positions gives no finding", () => {
+    const rel = "src/w/library.tsx";
+    const lines = [`import { Spinner } from "example-library";`, `const Picked = Spinner as typeof Spinner;`, `export const v = ${el("(<Picked />)!")};`];
+    expect(scanOne(rel, lines)[key(rel)]).toBeUndefined();
+  });
+});
+
+describe("T-A10 the reading-born admission: a new setup key of a file unchanged at the base (cinatra#3968)", () => {
+  const FILE = "src/c/view.tsx";
+  const KEY = `${FILE} :: setup :: ConnectorSetupColumns`;
+  const OTHER = "src/c/other.tsx :: setup :: ConnectorSetupColumns";
+  const floor = (setup) => ({ ceilings: {}, setup: Object.fromEntries(Object.entries(setup).map(([k, count]) => [k, { count, owner: "x" }])) });
+  const git = (cwd, ...args) => execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "ignore"] });
+  // A repository whose base commit holds FILE; the worktree then edits or removes files per case.
+  const baseRepo = () => {
+    const root = makeTree({ [FILE]: "export const v = 1;\n", "packages/kit/package.json": JSON.stringify({ name: "@example-org/kit" }) });
+    git(root, "init", "-q");
+    git(root, "add", "-A");
+    git(root, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "base");
+    return root;
+  };
+
+  it("the file test: byte-identical at the base is unchanged; an edited file and a file absent at the base are not", () => {
+    expect(typeof gate.fileUnchangedAtRef).toBe("function");
+    const root = baseRepo();
+    expect(gate.fileUnchangedAtRef(root, "HEAD", FILE)).toBe(true);
+    writeFileSync(join(root, "src/c/new.tsx"), "export const w = 1;\n");
+    expect(gate.fileUnchangedAtRef(root, "HEAD", "src/c/new.tsx")).toBe(false);
+    writeFileSync(join(root, FILE), "export const v = 2;\n");
+    expect(gate.fileUnchangedAtRef(root, "HEAD", FILE)).toBe(false);
+  });
+
+  it("a new setup key in a file unchanged at the base is admitted by the base guard and written by --write-baseline", () => {
+    const unchanged = (rel) => rel === FILE;
+    expect(baseGrowth(floor({ [OTHER]: 1 }), floor({ [OTHER]: 1, [KEY]: 1 }), { isUnchangedAtBase: unchanged })).toEqual([]);
+    const written = writeBaselineDoc(floor({ [OTHER]: 1 }), { ceilings: {}, setup: { [OTHER]: 1, [KEY]: 1 } }, { isUnchangedAtBase: unchanged });
+    expect(written.setup[KEY]).toEqual({ count: 1, owner: UNASSIGNED_OWNER });
+    expect(written.setup[OTHER]).toEqual({ count: 1, owner: "x" });
+  });
+
+  it("the same key is refused when its file differs from the base or is absent there, and a raised count is always refused", () => {
+    expect(typeof gate.fileUnchangedAtRef).toBe("function");
+    const root = baseRepo();
+    const atBase = (rel) => gate.fileUnchangedAtRef(root, "HEAD", rel);
+    // Unchanged file: admitted (the control of this test).
+    expect(baseGrowth(floor({}), floor({ [KEY]: 1 }), { isUnchangedAtBase: atBase })).toEqual([]);
+    // A raised count on an existing key, file unchanged: refused.
+    expect(baseGrowth(floor({ [KEY]: 1 }), floor({ [KEY]: 2 }), { isUnchangedAtBase: atBase })).toEqual([`setup: ${KEY} (1 -> 2)`]);
+    expect(() => writeBaselineDoc(floor({ [KEY]: 1 }), { ceilings: {}, setup: { [KEY]: 2 } }, { isUnchangedAtBase: atBase })).toThrow(/GROWN/);
+    // A file absent at the base: refused.
+    const fresh = "src/c/new.tsx :: setup :: ConnectorSetupColumns";
+    writeFileSync(join(root, "src/c/new.tsx"), "export const w = 1;\n");
+    expect(baseGrowth(floor({}), floor({ [fresh]: 1 }), { isUnchangedAtBase: atBase })).toEqual([`setup: ${fresh} (0 -> 1)`]);
+    // The file changed against the base: refused, by the guard and by --write-baseline.
+    writeFileSync(join(root, FILE), "export const v = 2;\n");
+    expect(baseGrowth(floor({}), floor({ [KEY]: 1 }), { isUnchangedAtBase: atBase })).toEqual([`setup: ${KEY} (0 -> 1)`]);
+    expect(() => writeBaselineDoc(floor({}), { ceilings: {}, setup: { [KEY]: 1 } }, { isUnchangedAtBase: atBase })).toThrow(/GROWN/);
+  });
+
+  it("the scanning context: with the workspace packages changed against the base, nothing is admitted, also for an unchanged file", () => {
+    expect(typeof gate.baseAdmission).toBe("function");
+    const root = baseRepo();
+    // Both inputs as at the base: the unchanged file's new key is admitted.
+    const same = gate.baseAdmission(root, "HEAD");
+    expect(same.packagesChanged).toBe(false);
+    expect(baseGrowth(floor({}), floor({ [KEY]: 1 }), { isUnchangedAtBase: same.isUnchangedAtBase })).toEqual([]);
+    // A new workspace package: the file is still identical, but nothing is admitted.
+    mkdirSync(join(root, "packages/extra"), { recursive: true });
+    writeFileSync(join(root, "packages/extra/package.json"), JSON.stringify({ name: "@example-org/extra" }));
+    const added = gate.baseAdmission(root, "HEAD");
+    expect(gate.fileUnchangedAtRef(root, "HEAD", FILE)).toBe(true);
+    expect(added.packagesChanged).toBe(true);
+    expect(baseGrowth(floor({}), floor({ [KEY]: 1 }), { isUnchangedAtBase: added.isUnchangedAtBase })).toEqual([`setup: ${KEY} (0 -> 1)`]);
+    expect(() => writeBaselineDoc(floor({}), { ceilings: {}, setup: { [KEY]: 1 } }, { isUnchangedAtBase: added.isUnchangedAtBase })).toThrow(/GROWN/);
+  });
+
+  it("the scanning context: a renamed workspace package changes it; the same packages in the same paths do not", () => {
+    expect(typeof gate.workspacePackagesUnchangedAtRef).toBe("function");
+    const root = baseRepo();
+    expect(gate.workspacePackagesUnchangedAtRef(root, "HEAD")).toBe(true);
+    writeFileSync(join(root, "packages/kit/package.json"), JSON.stringify({ name: "@example-org/kit-renamed" }));
+    expect(gate.workspacePackagesUnchangedAtRef(root, "HEAD")).toBe(false);
+    expect(gate.baseAdmission(root, "HEAD").isUnchangedAtBase(FILE)).toBe(false);
+    writeFileSync(join(root, "packages/kit/package.json"), JSON.stringify({ name: "@example-org/kit" }));
+    expect(gate.workspacePackagesUnchangedAtRef(root, "HEAD")).toBe(true);
+    expect(gate.baseAdmission(root, "HEAD").isUnchangedAtBase(FILE)).toBe(true);
+  });
+
+  it("the admission applies to setup only: a new ceiling key of an unchanged file stays refused", () => {
+    const unchanged = () => true;
+    const base = { ceilings: { "a.ts": { count: 1, owner: "x" } }, setup: {} };
+    const committed = { ceilings: { "a.ts": { count: 1, owner: "x" }, "b.ts": { count: 1, owner: "x" } }, setup: { [KEY]: { count: 1, owner: "x" } } };
+    expect(baseGrowth(base, committed, { isUnchangedAtBase: unchanged })).toEqual(["ceilings: b.ts (0 -> 1)"]);
+  });
+});
+
+describe("T-A11 class 4 — the result of a same-module function (cinatra#3968, stage 2)", () => {
+  const COLUMNS = "@cinatra-ai/sdk-ui/connector-setup-columns";
+  const head = [
+    `import { ConnectorSetupColumns } from "${COLUMNS}";`,
+    `import { FieldGroup } from "@/components/ui/field";`,
+    `import { Library } from "example-library";`,
+    `function LocalForm() { return null; }`,
+  ];
+  const el = (fields) => `<ConnectorSetupColumns fields={${fields}} aside={null} />`;
+  const key = (rel) => `${rel} :: setup :: ConnectorSetupColumns`;
+  const scanOne = (rel, lines) => scanFixture({ [rel]: [...head, ...lines, ""].join("\n") }).setup ?? {};
+  const control = () => {
+    const rel = "src/k/control.tsx";
+    expect(scanOne(rel, [`export const v = ${el("<LocalForm />")};`])[key(rel)]).toBe(1);
+  };
+
+  it("the schema-config form's form: a const arrow with a block body whose own return draws an application element", () => {
+    const rel = "src/k/render-group.tsx";
+    const lines = [
+      `export function Form(p) {`,
+      `  const renderGroup = (fields) => {`,
+      `    const shown = fields.filter((f) => !!f);`,
+      `    const first = shown.findIndex((f) => f.kind === "x");`,
+      `    return (`,
+      `      <FieldGroup>`,
+      `        {shown.map((field, i) => { if (i === first) { return null; } return <Library key={i} />; })}`,
+      `      </FieldGroup>`,
+      `    );`,
+      `  };`,
+      `  return ${el("renderGroup(p.fields)")};`,
+      `}`,
+    ];
+    expect(scanOne(rel, lines)[key(rel)]).toBe(1);
+  });
+
+  it.each([
+    ["a const arrow with an expression body", [`const pick = (x) => (x ? <Library /> : <LocalForm />);`], `pick(1)`],
+    ["a function declaration", [`function pick() { return <LocalForm />; }`], `pick()`],
+    ["a later return after an early one", [`function pick(x) { if (!x) return null; return <LocalForm />; }`], `pick(1)`],
+    ["a return inside switch", [`const pick = (x) => { switch (x) { case 1: return <LocalForm />; default: return null; } };`], `pick(1)`],
+    ["a return inside try and a loop", [`function pick(x) { try { for (const i of x) { if (i) return <LocalForm />; } } catch { return null; } return null; }`], `pick([1])`],
+    ["a returned constant of the body", [`function pick() { const node = <LocalForm />; return node; }`], `pick()`],
+    ["a returned array and fragment", [`const pick = () => [<Library key="a" />, <><LocalForm /></>];`], `pick()`],
+    ["a recursive local component judged as a JSX tag while its body is read (review two's case)", [`const Local = ({ d }) => (d ? <Local d={d - 1} /> : <Library />);`], `Local({ d: 1 })`],
+    ["a call in parentheses, cast or asserted", [`const pick = () => <LocalForm />;`], `((pick()) as unknown)!`],
+  ])("%s is a finding", (_name, lines, fields) => {
+    const rel = "src/k/form.tsx";
+    expect(scanOne(rel, [...lines, `export const v = ${el(fields)};`])[key(rel)]).toBe(1);
+  });
+
+  it.each([
+    ["a nested function declaration (review three's case)", [`function pick() { function nested() { return <LocalForm />; } void nested; return null; }`], `pick()`],
+    ["a nested function expression", [`function pick() { const nested = function () { return <LocalForm />; }; void nested; return null; }`], `pick()`],
+    ["a nested arrow function", [`const pick = () => { const nested = () => { return <LocalForm />; }; void nested; return null; };`], `pick()`],
+    ["a method in an object literal", [`function pick() { const o = { m() { return <LocalForm />; } }; void o; return null; }`], `pick()`],
+    ["a class method", [`function pick() { class K { m() { return <LocalForm />; } } void K; return null; }`], `pick()`],
+    ["a getter", [`function pick() { const o = { get g() { return <LocalForm />; } }; void o; return null; }`], `pick()`],
+    ["a constructor", [`function pick() { class K { constructor() { return { v: <LocalForm /> }; } } void K; return null; }`], `pick()`],
+  ])("%s: its returns are not the callee's, no finding", (_name, lines, fields) => {
+    control();
+    const rel = "src/k/nested.tsx";
+    expect(scanOne(rel, [...lines, `export const v = ${el(fields)};`])[key(rel)]).toBeUndefined();
+  });
+
+  it.each([
+    ["a const function expression", [`const pick = function () { return <LocalForm />; };`], `pick()`],
+    ["a function reached through an alias", [`const pick = () => <LocalForm />;`, `const alias = pick;`], `alias()`],
+    ["a method of a module object", [`const helpers = { render: () => <LocalForm /> };`], `helpers.render()`],
+    ["an array method", [], `[1].map((i) => <LocalForm key={i} />)`],
+    ["a call inside a returned value (one level deep)", [`const inner = () => <LocalForm />;`, `const outer = () => inner();`], `outer()`],
+    ["recursion through calls", [`function a(n) { return n ? b(n - 1) : <Library />; }`, `function b(n) { return a(n); }`], `a(2)`],
+    ["an imported function", [`import { renderForm } from "@/components/example-form-factory";`], `renderForm()`],
+    ["a callee that returns its parameter", [`const pass = (x) => x;`], `pass(null)`],
+  ])("stated limit: %s gives no finding", (_name, lines, fields) => {
+    control();
+    const rel = "src/k/limit.tsx";
+    expect(scanOne(rel, [...lines, `export const v = ${el(fields)};`])[key(rel)]).toBeUndefined();
   });
 });
 
