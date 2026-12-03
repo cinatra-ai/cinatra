@@ -1,0 +1,115 @@
+// THE PACK'S OWN VALUES (cinatra#4730).
+//
+// The validator measures an override against the values the pack keeps for the
+// tokens the operator did not change, and the admin screen shows the pack
+// value beside each override. Both read the two baselines the design gates
+// already keep in step with `packages/design/src/tokens.css`:
+//
+//   - scripts/design/baselines/token-names.json    the 196 pinned names
+//   - scripts/design/baselines/tokens-snapshot.json the value of every token
+//                                                    per scope (`pnpm design:tokens:check`)
+//
+// Reading the baselines keeps ONE token source (cinatra#4726): no second copy
+// of a value is written here. The retro pack's light values are `:root` with
+// the `.cinatra` block on top; its dark values are `:root` with `.dark` on top,
+// which is how the legacy root classes compose them today (src/lib/mode.ts).
+
+import tokenNames from "../../../scripts/design/baselines/token-names.json";
+import tokensSnapshot from "../../../scripts/design/baselines/tokens-snapshot.json";
+import type { Mode } from "@cinatra-ai/sdk-ui/use-mode";
+import type { ThemePack } from "./operator-theme";
+
+type Scopes = Record<string, readonly string[]>;
+type Rules = Record<string, Record<string, string>>;
+
+const SCOPES = (tokenNames as { scopes: Scopes }).scopes;
+const RULES = (tokensSnapshot as { rules: Rules }).rules;
+
+/** The scopes whose names are raw tokens an operator may address. */
+const RAW_SCOPES = [":root", ".cinatra", ".dark"] as const;
+/** The Tailwind binding scope: utility names, never set directly. */
+const BINDING_SCOPE = "@theme inline";
+
+/** Every pinned token name, over all scopes. */
+export const PINNED_TOKEN_NAMES: ReadonlySet<string> = new Set(
+  Object.values(SCOPES).flat(),
+);
+
+/** The raw token names (the `:root`, `.cinatra` and `.dark` scopes). */
+export const RAW_TOKEN_NAMES: ReadonlySet<string> = new Set(
+  RAW_SCOPES.flatMap((scope) => SCOPES[scope] ?? []),
+);
+
+/** The `@theme inline` binding names (`--color-*`, `--text-*`, ...). */
+export const BINDING_TOKEN_NAMES: ReadonlySet<string> = new Set(SCOPES[BINDING_SCOPE] ?? []);
+
+export type TokenKind =
+  /** A colour: the palette, the grounds, the inks, the status colours. */
+  | "colour"
+  /** A corner radius. */
+  | "radius"
+  /** A box shadow (expert mode only). */
+  | "shadow"
+  /** The type scale: sizes, line heights, tracking. Never settable. */
+  | "type"
+  /** A Tailwind binding name. Never settable: set the raw token it binds. */
+  | "binding"
+  /** Not a pinned name. */
+  | "unknown";
+
+const RADIUS_TOKENS = new Set(["--radius", "--r-card", "--r-panel", "--r-control", "--r-chip"]);
+const SHADOW_TOKENS = new Set(["--cinatra-shadow-soft", "--cinatra-shadow-strong"]);
+const TYPE_TOKEN_RE =
+  /^--(page-title-|listing-title-|modal-title-|rating-average-|kicker-tracking|page-label-tracking|picker-prefix-tracking|badge-text-|badge-tracking|title-tracking-|font-|text-|leading-|tracking-)/;
+
+export function tokenKind(name: string): TokenKind {
+  if (BINDING_TOKEN_NAMES.has(name) && !RAW_TOKEN_NAMES.has(name)) return "binding";
+  if (!RAW_TOKEN_NAMES.has(name)) return "unknown";
+  if (RADIUS_TOKENS.has(name)) return "radius";
+  if (SHADOW_TOKENS.has(name)) return "shadow";
+  if (TYPE_TOKEN_RE.test(name)) return "type";
+  return "colour";
+}
+
+/** The raw tokens of one kind, sorted. */
+export function tokensOfKind(kind: TokenKind): string[] {
+  return [...RAW_TOKEN_NAMES].filter((name) => tokenKind(name) === kind).sort();
+}
+
+const PACK_SCOPES: Record<ThemePack, Record<Mode, readonly string[]>> = {
+  retro: { light: [":root", ".cinatra"], dark: [":root", ".dark"] },
+};
+
+/**
+ * The pack's declared values for one mode: later scopes win, as in the
+ * cascade. Values are as written (`var(--surface)` stays a reference).
+ */
+export function packValues(pack: ThemePack, mode: Mode): Readonly<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const scope of PACK_SCOPES[pack][mode]) {
+    Object.assign(out, RULES[scope] ?? {});
+  }
+  return out;
+}
+
+const VAR_RE = /^var\(\s*(--[a-z0-9-]+)\s*(?:,\s*([^)]*))?\)$/i;
+
+/**
+ * Follow `var(--x)` references inside one value table until a literal is
+ * reached. Returns `null` on a cycle or a dangling reference. A value that is
+ * not a plain `var()` (a `color-mix()`, a shadow list) is returned as written.
+ */
+export function resolveTokenValue(
+  values: Readonly<Record<string, string>>,
+  token: string,
+  depth = 0,
+): string | null {
+  const raw = values[token];
+  if (raw === undefined) return null;
+  const ref = raw.trim().match(VAR_RE);
+  if (!ref) return raw.trim();
+  if (depth > 12) return null;
+  const resolved = resolveTokenValue(values, ref[1], depth + 1);
+  if (resolved !== null) return resolved;
+  return ref[2] !== undefined ? ref[2].trim() : null;
+}

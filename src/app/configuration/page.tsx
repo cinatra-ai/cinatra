@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import {
   Code2,
+  Palette,
   Tag,
   TriangleAlert,
 } from "lucide-react";
@@ -103,6 +104,18 @@ const administrationSections: AdministrationSection[] = [
       { label: "Installed", href: "/configuration/extensions" },
       { label: "Archived", href: "/configuration/extensions?tab=archived" },
       { label: "Upload", href: "/configuration/extensions/upload" },
+    ],
+  },
+  {
+    // The operator layer (cinatra#4730): the instance's theme pack, the
+    // validated override diff on it, and the branding slot.
+    title: "Appearance",
+    description: "Theme pack, validated colour and radius overrides, and the branding slot.",
+    href: "/configuration/appearance",
+    icon: Palette,
+    links: [
+      { label: "Overrides", href: "/configuration/appearance" },
+      { label: "Branding", href: "/configuration/appearance" },
     ],
   },
   {
