@@ -496,6 +496,23 @@ IMPORT_FAILURES=$(node "${CHECK_DIR}/boot-log-extension-imports.mjs" --repo-root
   || fail "app start log shows an extension import failing at start:"$'\n'"${IMPORT_FAILURES}"
 echo "    boot log OK (loader reported; no fatal markers; no failed extension import)"
 
+# cinatra#5362: the required-only boot writes no database row named after an
+# extension that is not installed. Every row of every ordinary table of the
+# fresh database, one line per row (`<schema>.<table><TAB><row as JSON>`), read
+# by the border gate's leaf reading against the absent set of the two locks;
+# known places stand in scripts/ci/boot-rows-absent-extensions.list.json.
+echo "==> fresh-DB assertion: no row the boot wrote names an absent extension"
+BOOT_ROWS=$(docker exec -i "$PG" psql -U postgres -d postgres -tA -v ON_ERROR_STOP=1 <<'SQL'
+SELECT format('SELECT %L || chr(9) || row_to_json(t)::text FROM %I.%I t', n.nspname || '.' || c.relname, n.nspname, c.relname)
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_toast%'
+ORDER BY 1 \gexec
+SQL
+) || fail "could not dump the rows of the fresh database."
+ROW_FINDINGS=$(node "${CHECK_DIR}/boot-rows-absent-extensions.mjs" --repo-root "${CHECK_DIR}/../.." <<<"$BOOT_ROWS" 2>&1) \
+  || fail "the required-only boot wrote rows named after an absent extension:"$'\n'"${ROW_FINDINGS}"
+printf '%s\n' "$ROW_FINDINGS" | sed 's/^/    /'
+
 # ── 6c. Required-extension deploy-materialization assertion (ops#436) ────────
 # The app booted with CINATRA_EXTENSION_DATA_ROOT=${EXTENSION_DATA_ROOT}; the
 # agent runtime tree is the PROJECTED mount `<root>/.agent-mount` (cinatra#793 —

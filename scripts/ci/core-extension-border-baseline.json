@@ -16,6 +16,7 @@
     "pack-table-literal",
     "pack-type-id-in-core",
     "port-shape",
+    "single-family-step-kind-in-core",
     "single-package-declaration-reader",
     "skill-legacy-exception",
     "unbounded-port-member"
@@ -1124,6 +1125,41 @@
       "rule": "pack-type-id-in-core",
       "key": "src/lib/trigger-email-send-use-cases.ts::@cinatra-ai/email:body",
       "reason": "standing debt: the send use cases name pack-declared type ids to read the objects they assemble. cinatra#4523 removes it."
+    },
+    {
+      "rule": "single-family-step-kind-in-core",
+      "key": "packages/agents/src/register-default-renderers.ts::campaign-recipients-review",
+      "reason": "A step-screen kind that only the email extension family uses, under a name with no package word. cinatra#4852 removes it: the agent declares its step with a generic kind and the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
+    },
+    {
+      "rule": "single-family-step-kind-in-core",
+      "key": "packages/agents/src/register-default-renderers.ts::cta",
+      "reason": "A step-screen kind that only the email extension family uses, under a name with no package word. cinatra#3470 removes it: the agent declares its screen and the product draws it; the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
+    },
+    {
+      "rule": "single-family-step-kind-in-core",
+      "key": "packages/agents/src/register-default-renderers.ts::final-list-review",
+      "reason": "A step-screen kind that only the list curator agent uses, under a name with no package word. cinatra#3470 removes it: the agent declares its screen and the product draws it; the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
+    },
+    {
+      "rule": "single-family-step-kind-in-core",
+      "key": "packages/agents/src/register-default-renderers.ts::list-picker",
+      "reason": "A step-screen kind that only the email extension family uses, under a name with no package word. cinatra#5291 removes it: the list step is drawn from A2UI data and the list picker code leaves core and the extensions. It stood in the core kind table when this rule landed (cinatra#5364)."
+    },
+    {
+      "rule": "single-family-step-kind-in-core",
+      "key": "packages/agents/src/register-default-renderers.ts::scrape-schema-review",
+      "reason": "A step-screen kind that only the list curator agent uses, under a name with no package word. cinatra#3470 removes it: the agent declares its screen and the product draws it; the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
+    },
+    {
+      "rule": "single-family-step-kind-in-core",
+      "key": "packages/agents/src/register-default-renderers.ts::send-confirmation",
+      "reason": "A step-screen kind that only the email extension family uses, under a name with no package word. cinatra#4852 removes it: the agent declares its step with a generic kind and the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
+    },
+    {
+      "rule": "single-family-step-kind-in-core",
+      "key": "packages/agents/src/register-default-renderers.ts::wayflow-setup-form",
+      "reason": "A step-screen kind that only the email extension family uses, under a name with no package word. cinatra#3470 removes it: the agent declares its screen and the product draws it with a generic kind; the key leaves the table. It stood in the core kind table when this rule landed (cinatra#5364)."
     },
     {
       "rule": "unbounded-port-member",

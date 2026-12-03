@@ -1,0 +1,113 @@
+// cinatra#5362 stage 1: a boot with only the required extensions writes no
+// database row named after an extension that is not installed. This file pins
+// the pure row reader (scripts/ci/boot-rows-absent-extensions.mjs) with made-up
+// packages only, that it reads names the border gate's way (one shared leaf
+// reading), and that prod-boot-e2e.sh runs it on the fresh database's rows.
+//
+// The modules are imported dynamically so this file LOADS on a tree that lacks
+// them and fails there by assertion.
+
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { describe, expect, it } from "vitest";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const MODULE = resolve(HERE, "..", "boot-rows-absent-extensions.mjs");
+const LEAF_READING = resolve(HERE, "..", "lib", "pack-leaf-reading.mjs");
+const BORDER_GATE = resolve(HERE, "..", "core-extension-border-gate.mjs");
+const SCRIPT = resolve(HERE, "..", "prod-boot-e2e.sh");
+const LIST = resolve(HERE, "..", "boot-rows-absent-extensions.list.json");
+
+const mod = await import(MODULE).catch(() => ({}));
+const lib = await import(LEAF_READING).catch(() => ({}));
+
+const REQUIRED = "@madeup-vendor/needed-pack-connector";
+const ABSENT = "@madeup-vendor/plane-connector";
+const ABSENT_AGENT = "@madeup-other/spare-flow-agent";
+const required = new Set([REQUIRED]);
+const absent = new Set([ABSENT, ABSENT_AGENT]);
+const anchor = { table: "cinatra.installed_extension", row: { package_name: REQUIRED } };
+
+const findings = (rows) => {
+  expect(typeof mod.rowFindings).toBe("function");
+  return mod.rowFindings(rows, absent);
+};
+
+describe("boot-rows-absent-extensions (cinatra#5362)", () => {
+  it("flags a row value that names a made-up absent extension by its scoped name", () => {
+    const rows = [{ table: "cinatra.settings", row: { key: "provider", value: { package: ABSENT } } }];
+    expect(findings(rows)).toEqual([`cinatra.settings /value/package -> ${ABSENT}`]);
+  });
+
+  it("flags a JSON key, a value inside a text column that holds JSON, and writes array indexes as *", () => {
+    const rows = [
+      { table: "cinatra.jobs", row: { config: JSON.stringify({ "spare-flow-agent": true }) } },
+      { table: "cinatra.jobs", row: { list: ["x", `/api/plane-connector/sync`] } },
+    ];
+    expect(findings(rows)).toEqual([
+      `cinatra.jobs /config/spare-flow-agent (key) -> ${ABSENT_AGENT}`,
+      `cinatra.jobs /list/* -> ${ABSENT}`,
+    ]);
+  });
+
+  it("does not flag a row that names a required extension, or an ordinary word that holds a short name", () => {
+    const rows = [
+      anchor,
+      { table: "cinatra.notes", row: { a: "plane", b: "airplane connector", c: "plane-connector-like", d: "spare-flow" } },
+    ];
+    expect(findings(rows)).toEqual([]);
+  });
+
+  it("judges the findings against the list: unlisted and stale places fail, listed ones pass", () => {
+    expect(typeof mod.judge).toBe("function");
+    const rows = [anchor, { table: "cinatra.settings", row: { v: ABSENT } }];
+    const key = `cinatra.settings /v -> ${ABSENT}`;
+    const unlisted = mod.judge({ rows, required, absent, listed: {} });
+    expect(unlisted.ok).toBe(false);
+    expect(unlisted.lines.join("\n")).toContain(`    ${JSON.stringify(key)}: "<repo#N>",`);
+    expect(mod.judge({ rows, required, absent, listed: { [key]: "cinatra#1" } }).ok).toBe(true);
+    const stale = mod.judge({ rows: [anchor], required, absent, listed: { [key]: "cinatra#1" } });
+    expect(stale.ok).toBe(false);
+    expect(stale.stale).toEqual([key]);
+  });
+
+  it("fails closed on a dump that reads nothing", () => {
+    expect(typeof mod.judge).toBe("function");
+    expect(() => mod.judge({ rows: [], required, absent, listed: {} })).toThrow(/no row/);
+    expect(() => mod.judge({ rows: [{ table: "a.b", row: { v: "x" } }], required, absent, listed: {} })).toThrow(/required extension/);
+    expect(() => mod.parseRows("cinatra.t\tnot json")).toThrow(/not a JSON row/);
+    expect(() => mod.parseRows("no-tab-here")).toThrow(/<schema>\.<table>/);
+  });
+
+  it("derives the absent set from the two locks: the full set minus the required one", () => {
+    expect(typeof mod.lockSets).toBe("function");
+    const dir = mkdtempSync(join(tmpdir(), "boot-rows-"));
+    const lock = (names) => JSON.stringify({ packages: names.map((packageName) => ({ packageName })) });
+    writeFileSync(join(dir, "cinatra-required-extensions.lock.json"), lock([REQUIRED]));
+    writeFileSync(join(dir, "cinatra-dev-extensions.lock.json"), lock([ABSENT, REQUIRED]));
+    const sets = mod.lockSets(dir);
+    expect([...sets.required]).toEqual([REQUIRED]);
+    expect([...sets.absent]).toEqual([ABSENT]);
+  });
+
+  it("reads names with the border gate's own leaf reading, not a second one", async () => {
+    const gate = await import(BORDER_GATE);
+    expect(typeof lib.packLeafNames).toBe("function");
+    expect(gate.packLeafNames).toBe(lib.packLeafNames);
+    expect(gate.leafParts).toBe(lib.leafParts);
+  });
+
+  it("the committed list parses", () => {
+    expect(typeof mod.parseList).toBe("function");
+    expect(typeof mod.parseList(readFileSync(LIST, "utf8"))).toBe("object");
+  });
+
+  it("prod-boot-e2e.sh runs the reader on the fresh database's rows", () => {
+    expect(readFileSync(SCRIPT, "utf8")).toContain(
+      'node "${CHECK_DIR}/boot-rows-absent-extensions.mjs" --repo-root "${CHECK_DIR}/../.." <<<"$BOOT_ROWS"',
+    );
+  });
+});
