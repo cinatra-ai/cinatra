@@ -28,11 +28,51 @@
  *
  * Both palettes are walked: the page is rendered once in light and once in dark,
  * and the assertions are made in each.
+ *
+ * THE EXTENSION POINTS (cinatra#5057). Each assertion that a made-up package's
+ * contribution reaches the product surface runs through `point(id, ...)` under
+ * an id of ./booted-app-points.ts, which also holds the one expected-failure
+ * list: a listed point must fail for its stated reason, an unlisted one must
+ * pass, and the list only shrinks against the base branch.
  */
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { deflateRawSync } from "node:zlib";
 
+import {
+  EXPECTED_FAILURE_REASONS,
+  EXPECTED_FAILURES,
+  type BootedAppPoint,
+} from "./booted-app-points";
+
 const SHOT_DIR = process.env.E2E_UPLOAD_SHOT_DIR ?? null;
+
+/**
+ * ONE EXTENSION POINT, ASSERTED. An unlisted point must pass. A point on the
+ * expected-failure list must fail, and for the reason the list states: a listed
+ * point that passes fails the walk ("remove it from the list"), and so does one
+ * that fails for another reason. The in-process border proof words and decides
+ * it the same way (src/lib/__tests__/made-up-extension-border-proof.test.ts).
+ */
+async function point(id: BootedAppPoint, run: () => Promise<void>): Promise<void> {
+  const issue = EXPECTED_FAILURES[id];
+  if (issue === undefined) {
+    await test.step(`${id} — passes`, run);
+    return;
+  }
+  await test.step(`${id} — fails as listed (${issue}); remove it from the list once it passes`, async () => {
+    let failure: unknown = null;
+    try {
+      await run();
+    } catch (error) {
+      failure = error ?? new Error("thrown without a value");
+    }
+    expect(failure, `${id} now PASSES: remove it from EXPECTED_FAILURES (${issue})`).not.toBeNull();
+    expect(
+      String((failure as Error)?.message ?? failure),
+      `${id} fails, but not for its stated reason`,
+    ).toMatch(EXPECTED_FAILURE_REASONS[id]!);
+  });
+}
 
 // ---------------------------------------------------------------------------
 // A minimal STORED-method ZIP writer. The upload form reads a real archive, so
@@ -200,6 +240,10 @@ const RUN_TAG = process.env.E2E_UPLOAD_RUN_TAG ?? Date.now().toString(36);
 // extension core does not know (cinatra#5327, part of cinatra#5057).
 const VENDOR = "quorvane";
 
+// The made-up artifact renderer's marker: an attribute no core surface draws,
+// whose value is the package that drew it.
+const RENDERER_MARKER = `data-${VENDOR}-note-renderer`;
+
 // The KIND-AT-END naming convention the product enforces on every road: a
 // package of a kind is named `@<vendor>/<slug>-<kind>` (the skill packaging
 // verdict and the artifact validator both refuse anything else), so the run
@@ -304,10 +348,31 @@ function packageZip(
     const objectTypes = [
       { type: `${packageName("artifact", tag)}:note`, claim: "dedicated" },
     ];
-    (manifest.cinatra as Record<string, unknown>).artifact = { accepts, objectTypes };
+    // The pack also ships the VIEW of its type, declared as a real artifact
+    // extension declares one: a `detail` renderer in the port-less
+    // `cinatra.artifact.ui` block (packages/sdk-extensions/src/artifact-contract.ts),
+    // its entry a module inside the package. The module draws one element with a
+    // made-up marker that names this package, which is what the
+    // `artifact.drawn-by-package-renderer` point looks for on the object's page.
+    const ui = {
+      abiVersion: 1,
+      sdkAbiRange: "^2.5.0",
+      renderers: { detail: { entry: "./src/renderers/detail.mjs", propsApiVersion: 1 } },
+    };
+    (manifest.cinatra as Record<string, unknown>).artifact = { accepts, objectTypes, ui };
     files.push({
       name: "cinatra/artifact.json",
-      content: JSON.stringify({ accepts, objectTypes }),
+      content: JSON.stringify({ accepts, objectTypes, ui }),
+    });
+    files.push({
+      name: "src/renderers/detail.mjs",
+      content:
+        'import { createElement } from "react";\n' +
+        "export default function UploadWalkNoteDetail() {\n" +
+        `  return createElement("div", { ${JSON.stringify(RENDERER_MARKER)}: ${JSON.stringify(
+          packageName("artifact", tag),
+        )} }, "A note drawn by the made-up renderer.");\n` +
+        "}\n",
     });
   }
   return storedZip([
@@ -541,11 +606,10 @@ async function installAtChosenScope(page: Page): Promise<void> {
 
 for (const palette of PALETTES) {
   test.describe(`upload screen — completing the install — ${palette}`, () => {
-    // The three kinds a supplied package can actually reach `finalized` for.
-    // A supplied CONNECTOR is refused on purpose: its install exists to run
-    // `register(ctx)` in this process and an unsigned supplied package is not
-    // admitted to do that. That refusal is its own assertion below — it is the
-    // per-kind execution boundary observed from the screen.
+    // The three kinds whose install lands on a LISTING of that kind. The fourth,
+    // the CONNECTOR, lands on its own configuration surface instead, so it has
+    // its own cell below, beside the connector that declares no access scope
+    // and is refused by name.
     for (const kind of ["agent", "skill", "artifact"] as const) {
       test(`CELL4 ${palette}: a ${kind} package installs and is then visible where that kind lives`, async ({
         page,
@@ -616,11 +680,13 @@ for (const palette of PALETTES) {
       // configuration page, rendered — never the not-found page a wrong address
       // or a refusing gate produces.
       await expect(page.getByText("Page not found")).toHaveCount(0);
-      await expect(page.getByRole("heading", { name: slug })).toBeVisible({
-        timeout: 30_000,
-      });
-      await expect(page.locator('[data-conformance-id="connector-setup"]')).toBeVisible({
-        timeout: 30_000,
+      await point("connector.setup-surface-rendered", async () => {
+        await expect(page.getByRole("heading", { name: slug })).toBeVisible({
+          timeout: 30_000,
+        });
+        await expect(page.locator('[data-conformance-id="connector-setup"]')).toBeVisible({
+          timeout: 30_000,
+        });
       });
       // Nothing was refused on the way: no toast carries a refusal.
       await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
@@ -1050,6 +1116,10 @@ for (const palette of PALETTES) {
     test(`CELL4 ${palette}: an object made in the artifacts area files under the pack's declared type, and the type filter offers it`, async ({
       page,
     }) => {
+      // Past the filing, the cell opens the object's own page and reads which
+      // renderer drew it (cinatra#5057): one page load more than the filing
+      // walk, so it asks for the longer budget.
+      test.slow();
       await installThroughUpload(
         page,
         "artifact",
@@ -1082,7 +1152,9 @@ for (const palette of PALETTES) {
       // The DECLARED type is on offer — not the built-in floor alone.
       const declaredType = `${packageName("artifact", DEEP_TAG)}:note`;
       const row = page.getByTestId("artifacts-picker-type").filter({ hasText: declaredType });
-      await expect(row).toHaveCount(1, { timeout: 60_000 });
+      await point("artifact.object-type-listed", async () => {
+        await expect(row).toHaveCount(1, { timeout: 60_000 });
+      });
       await shot(page, `cell4-artifact-type-offered-${palette}`);
       await row.scrollIntoViewIfNeeded();
       await row.click();
@@ -1102,6 +1174,53 @@ for (const palette of PALETTES) {
         timeout: 30_000,
       });
       await shot(page, `cell4-artifact-filed-${palette}`);
+
+      // …and the object's own page is drawn by the PACKAGE's renderer: the
+      // module its `cinatra.artifact.ui` block declares, read by the marker that
+      // module draws. Reached the way a person reaches it, through the row's own
+      // Open link. The page's display region names the rung that answered
+      // (`data-render-dispatch`, src/app/artifacts/[id]/page.tsx), and a
+      // renderer that cannot mount says so in the degraded notice
+      // (`artifact-renderer-degraded`); the point reports both when the marker
+      // is not there, so a listed failure is read against what the page drew.
+      await point("artifact.drawn-by-package-renderer", async () => {
+        await page
+          .locator("li")
+          .filter({ hasText: `upload-walk-${DEEP_TAG}.txt` })
+          .getByRole("link", { name: "Open", exact: true })
+          .first()
+          .click();
+        await page.waitForURL(/\/artifacts\/[^/?#]+\/?(?:[?#].*)?$/, { timeout: 60_000 });
+        await applyPalette(page, palette);
+        const display = page.locator("[data-render-dispatch]");
+        await expect(display).toHaveCount(1, { timeout: 60_000 });
+        const drawn = page.locator(
+          `[${RENDERER_MARKER}="${packageName("artifact", DEEP_TAG)}"]`,
+        );
+        // A display loaded at run time mounts in the browser after the page
+        // arrives, so the marker is given the time a mount takes.
+        const count = await drawn
+          .first()
+          .waitFor({ state: "attached", timeout: 10_000 })
+          .then(
+            () => drawn.count(),
+            () => 0,
+          );
+        await shot(page, `cell4-artifact-drawn-${palette}`);
+        if (count !== 1) {
+          const dispatch = await display.getAttribute("data-render-dispatch");
+          const degraded = page.getByTestId("artifact-renderer-degraded");
+          const failureClass =
+            (await degraded.count()) > 0
+              ? await degraded.first().getAttribute("data-render-failure-class")
+              : null;
+          throw new Error(
+            `the artifact page draws: dispatch "${dispatch}", degraded notice ${failureClass ?? "none"}, ` +
+              `elements of the package's renderer ${count} (wanted: 1 element ${RENDERER_MARKER}=` +
+              `"${packageName("artifact", DEEP_TAG)}")`,
+          );
+        }
+      });
     });
   });
 }

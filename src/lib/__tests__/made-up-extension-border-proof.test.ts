@@ -214,6 +214,12 @@ import {
   compareFloorWithBase,
   newKeys,
 } from "../../../scripts/audit/lib/floor-base-guard.mjs";
+// The one form of an expected-failure list, shared with the booted
+// application's list (tests/e2e/extensions-upload/booted-app-points.ts).
+import {
+  listGrowth,
+  parseExpectedFailureIds,
+} from "../../../scripts/audit/lib/expected-failure-list.mjs";
 
 // ---------------------------------------------------------------------------
 // The made-up extensions. The scope and the slug occur nowhere in core.
@@ -2417,25 +2423,10 @@ describe("the artifact bridge decides over the install state", () => {
 });
 
 // ---------------------------------------------------------------------------
-// THE LIST ONLY SHRINKS against the base branch.
+// THE LIST ONLY SHRINKS against the base branch. The block is read by the
+// shared reader of scripts/audit/lib/expected-failure-list.mjs
+// (`parseExpectedFailureIds`, and `listGrowth` for the seed rule).
 // ---------------------------------------------------------------------------
-const BEGIN = "// BEGIN EXPECTED-FAILURES";
-const END = "// END EXPECTED-FAILURES";
-
-/** The point ids of the expected-failure block in a copy of this file. */
-export function parseExpectedFailureIds(text: string): string[] {
-  const lines = text.split("\n");
-  const begin = lines.findIndex((l) => l.trim() === BEGIN);
-  const end = lines.findIndex((l) => l.trim() === END);
-  if (begin < 0 || end < begin) throw new Error("the expected-failure block markers are missing");
-  const ids: string[] = [];
-  for (const line of lines.slice(begin + 1, end)) {
-    const m = /^\s*"([^"]+)":\s*"[^"]*",?\s*$/.exec(line);
-    if (m) ids.push(m[1]!);
-  }
-  return ids;
-}
-
 const POINTS_OPEN = "const POINTS: Record<string, () => Promise<void>> = {";
 
 /** The point ids of the POINTS object in a copy of this file (one `  "<id>": async` line each). */
@@ -2451,13 +2442,6 @@ export function parsePointIds(text: string): string[] {
     if (m) ids.push(m[1]!);
   }
   return ids;
-}
-
-/** The entries the head adds for points the base already has. An entry for a
- *  point the base does not have is that new point's seed, not growth. */
-export function listGrowth(base: { listed: string[]; points: string[] }, headListed: string[]): string[] {
-  const known = new Set(base.points);
-  return newKeys(base.listed, headListed).filter((id) => known.has(id));
 }
 
 describe("the expected-failure list only shrinks against the base branch", () => {
