@@ -1,6 +1,13 @@
 {
   "note": "Database row places a boot with only the required extensions writes that name an extension that is not installed (cinatra#5362), each with the issue that removes the write. Keys as scripts/ci/boot-rows-absent-extensions.mjs prints them. Shrink-only: no key is added against the base branch, and a key the boot no longer writes must leave the list.",
   "findings": {
+    "cinatra.agent_templates /origin/packageName -> @cinatra-ai/drupal-assistant (not installed)": "cinatra#5467",
+    "cinatra.agent_templates /origin/packageName -> @cinatra-ai/wordpress-assistant (not installed)": "cinatra#5467",
+    "cinatra.agent_templates /package_name -> @cinatra-ai/drupal-assistant (not installed)": "cinatra#5467",
+    "cinatra.agent_templates /package_name -> @cinatra-ai/wordpress-assistant (not installed)": "cinatra#5467",
+    "cinatra.agent_templates /package_name -> @cinatra/system-enrichment (not installed)": "cinatra#5476",
+    "cinatra.agent_templates /package_name -> @cinatra/system-research (not installed)": "cinatra#5476",
+    "cinatra.agent_templates /package_name -> @cinatra/system-scrape (not installed)": "cinatra#5476",
     "cinatra.skill_revision_contents /content -> @cinatra-ai/blog-wordpress-publish-agent": "cinatra#5409",
     "cinatra.skill_revision_contents /content -> @cinatra-ai/email-outreach-agent": "cinatra#5409",
     "cinatra.skills /payload/content -> @cinatra-ai/blog-wordpress-publish-agent": "cinatra#5409",

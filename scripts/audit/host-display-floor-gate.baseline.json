@@ -126,5 +126,109 @@
     "packages/agent-ui-protocol/src/a2ui-adapter.ts :: A2UI_MID_RUN_TRANSLATOR_KINDS :: send-output": {
       "owner": "cinatra#5376 (core's A2UI translator table holds no translator written for one extension's step)"
     }
+  },
+  "specialCases": {
+    "host-renderer-count :: packages/agents/src/register-default-renderers.ts #1": {
+      "owner": "application generic registrations: the binding loop of every extension renderer and the host setup form, personal skill, skill selector and schema fallback renderers; kept"
+    },
+    "host-renderer-count :: packages/agents/src/register-default-renderers.ts #2": {
+      "owner": "application generic registrations: the binding loop of every extension renderer and the host setup form, personal skill, skill selector and schema fallback renderers; kept"
+    },
+    "host-renderer-count :: packages/agents/src/register-default-renderers.ts #3": {
+      "owner": "application generic registrations: the binding loop of every extension renderer and the host setup form, personal skill, skill selector and schema fallback renderers; kept"
+    },
+    "host-renderer-count :: packages/agents/src/register-default-renderers.ts #4": {
+      "owner": "application generic registrations: the binding loop of every extension renderer and the host setup form, personal skill, skill selector and schema fallback renderers; kept"
+    },
+    "host-renderer-count :: packages/agents/src/register-default-renderers.ts #5": {
+      "owner": "application generic registrations: the binding loop of every extension renderer and the host setup form, personal skill, skill selector and schema fallback renderers; kept"
+    },
+    "host-renderer-count :: packages/agents/src/register-default-renderers.ts #6": {
+      "owner": "application generic registrations: the binding loop of every extension renderer and the host setup form, personal skill, skill selector and schema fallback renderers; kept"
+    },
+    "id-case :: packages/agents/src/hitl-gate-submit.ts :: !endsWith \":context-selector\"": {
+      "owner": "application generic context selector (ruled a generic kind in cinatra#3470 on 2026-11-18); kept"
+    },
+    "id-case :: packages/agents/src/hitl-gate-submit.ts :: !endsWith \":list-picker\"": {
+      "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
+    },
+    "id-case :: packages/agents/src/hitl-gate-submit.ts :: endsWith \":final-list-review\"": {
+      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
+    },
+    "id-case :: packages/agents/src/hitl-gate-submit.ts :: endsWith \":list-picker\"": {
+      "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
+    },
+    "id-case :: packages/agents/src/hitl-gate-submit.ts :: endsWith \":list-picker\" #2": {
+      "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
+    },
+    "id-case :: packages/agents/src/hitl-gate-submit.ts :: endsWith \":scrape-schema-review\"": {
+      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
+    },
+    "id-case :: packages/agents/src/hitl-gate-submit.ts :: endsWith \":setup-form\"": {
+      "owner": "cinatra#5445 (the setup form step is found by its declared binding, not by the id suffix :setup-form)"
+    },
+    "id-case :: packages/agents/src/hitl-gate-submit.ts :: endsWith \":setup-form\" #2": {
+      "owner": "cinatra#5445 (the setup form step is found by its declared binding, not by the id suffix :setup-form)"
+    },
+    "id-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: endsWith \"-output\"": {
+      "owner": "cinatra#5444 (the email output steps are found by their declared binding, not by the id suffix :output or -output)"
+    },
+    "id-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: endsWith \":final-list-review\"": {
+      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
+    },
+    "id-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: endsWith \":list-picker\"": {
+      "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
+    },
+    "id-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: endsWith \":output\"": {
+      "owner": "cinatra#5444 (the email output steps are found by their declared binding, not by the id suffix :output or -output)"
+    },
+    "id-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: endsWith \":scrape-schema-review\"": {
+      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
+    },
+    "id-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: endsWith \":setup-form\"": {
+      "owner": "cinatra#5445 (the setup form step is found by its declared binding, not by the id suffix :setup-form)"
+    },
+    "id-count :: packages/agents/src/hitl-gate-submit.ts :: == #1": {
+      "owner": "application generic setup form: the comparison with its own renderer id; kept"
+    },
+    "id-count :: packages/agents/src/hitl-gate-submit.ts :: startsWith #1": {
+      "owner": "application generic setup form: the comparison with its own renderer id; kept"
+    },
+    "id-count :: packages/agents/src/orchestrator-mid-run-hitl.ts :: == #1": {
+      "owner": "application generic lookup of a declared binding by its id; kept"
+    },
+    "suffix-case :: packages/agents/src/hitl-gate-submit.ts :: :context-selector": {
+      "owner": "application generic context selector (ruled a generic kind in cinatra#3470 on 2026-11-18); kept"
+    },
+    "suffix-case :: packages/agents/src/hitl-gate-submit.ts :: :final-list-review": {
+      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
+    },
+    "suffix-case :: packages/agents/src/hitl-gate-submit.ts :: :list-picker": {
+      "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
+    },
+    "suffix-case :: packages/agents/src/hitl-gate-submit.ts :: :scrape-schema-review": {
+      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
+    },
+    "suffix-case :: packages/agents/src/hitl-gate-submit.ts :: :setup-form": {
+      "owner": "cinatra#5445 (the setup form step is found by its declared binding, not by the id suffix :setup-form)"
+    },
+    "suffix-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: -output": {
+      "owner": "cinatra#5444 (the email output steps are found by their declared binding, not by the id suffix :output or -output)"
+    },
+    "suffix-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: :final-list-review": {
+      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
+    },
+    "suffix-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: :list-picker": {
+      "owner": "cinatra#5291 (the list step is drawn from A2UI data; the list picker leaves core and every package)"
+    },
+    "suffix-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: :output": {
+      "owner": "cinatra#5444 (the email output steps are found by their declared binding, not by the id suffix :output or -output)"
+    },
+    "suffix-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: :scrape-schema-review": {
+      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
+    },
+    "suffix-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: :setup-form": {
+      "owner": "cinatra#5445 (the setup form step is found by its declared binding, not by the id suffix :setup-form)"
+    }
   }
 }

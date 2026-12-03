@@ -245,3 +245,64 @@ describe("boot-rows-absent-extensions, the catalog (cinatra#5362 stage 2)", () =
     expect(text).toContain(`BOOT_ROWS+=$'\\n'"\${BOOT_CATALOG}"`);
   });
 });
+
+describe("boot-rows-absent-extensions, package names that are not installed (cinatra#5362 stage 3)", () => {
+  const REPO = resolve(HERE, "..", "..", "..");
+  const LONE = "@madeup-vendor/lone-thing";
+  const WORKSPACE = "@madeup-vendor/workspace-thing";
+  const RESERVED = "@madeup-vendor/reserved-assistant";
+  const isScopedName = (v) => /^@[^/]+\/[^/]+$/.test(v);
+  const opts = { workspace: new Set([WORKSPACE]), reserved: RESERVED, isScopedName };
+  const find = (rows) => {
+    expect(typeof mod.notInstalledFindings).toBe("function");
+    return mod.notInstalledFindings([anchor, ...rows], opts);
+  };
+
+  it("a package name that is neither installed nor a workspace package nor the reserved identity is a finding", () => {
+    expect(find([{ table: "cinatra.agent_templates", row: { id: "t1", package_name: LONE } }])).toEqual([
+      `cinatra.agent_templates /package_name -> ${LONE} (not installed)`,
+    ]);
+  });
+
+  it("an installed package, a workspace package, the reserved identity and a value that is no scoped name are not", () => {
+    expect(
+      find([
+        { table: "cinatra.agent_templates", row: { package_name: REQUIRED } },
+        { table: "cinatra.agent_templates", row: { package_name: WORKSPACE } },
+        { table: "cinatra.agent_templates", row: { package_name: RESERVED } },
+        { table: "cinatra.agent_templates", row: { package_name: "plain-name" } },
+        { table: "cinatra.notes", row: { title: LONE } },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("reads a packageName inside a row's JSON value, also in a text column that holds JSON", () => {
+    expect(
+      find([
+        { table: "cinatra.skills", row: { payload: JSON.stringify({ source: { packageName: LONE } }) } },
+        { table: "cinatra.jobs", row: { data: { items: [{ packageName: LONE }] } } },
+      ]),
+    ).toEqual([
+      `cinatra.jobs /data/items/*/packageName -> ${LONE} (not installed)`,
+      `cinatra.skills /payload/source/packageName -> ${LONE} (not installed)`,
+    ]);
+  });
+
+  it("judges nothing when no package is installed, and fails an unlisted finding with its full key", () => {
+    expect(typeof mod.notInstalledFindings).toBe("function");
+    const base = { required, absent, listed: {} };
+    expect(() => mod.judge({ ...base, rows: [{ table: "cinatra.x", row: { v: REQUIRED } }], packageNames: opts })).toThrow(/installed_extension/);
+    const verdict = mod.judge({ ...base, rows: [anchor, { table: "cinatra.agent_templates", row: { package_name: LONE } }], packageNames: opts });
+    expect(verdict.ok).toBe(false);
+    expect(verdict.lines.join("\n")).toContain(`"cinatra.agent_templates /package_name -> ${LONE} (not installed)": "<repo#N>",`);
+  });
+
+  it("reads the workspace names and core's reserved assistant identity from the checkout", () => {
+    expect(typeof mod.workspacePackageNames).toBe("function");
+    const workspace = mod.workspacePackageNames(REPO);
+    expect(workspace.has("@cinatra-ai/agents")).toBe(true);
+    const reserved = mod.reservedAssistantPackageName(REPO);
+    expect(isScopedName(reserved)).toBe(true);
+    expect(workspace.has(reserved), "the reserved identity is no workspace package").toBe(false);
+  });
+});
