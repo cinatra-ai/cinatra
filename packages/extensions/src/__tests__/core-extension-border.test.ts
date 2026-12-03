@@ -4334,6 +4334,29 @@ describe("core/extension border — reversed connector slugs and hand catalog re
     expect(readers("packages/connectors-catalog/src/index.ts", 'export * from "./descriptors.mjs";\n')).toEqual([]);
   });
 
+  it("reads an import or re-export only when one of its specifiers is a value: inline `type` specifiers are not reads", () => {
+    const C = '"@cinatra-ai/connectors-catalog"';
+    expect(readers("src/lib/t1.ts", `import { type Descriptor } from ${C};\n`)).toEqual([]);
+    expect(readers("src/lib/t2.ts", `export { type Descriptor } from ${C};\n`)).toEqual([]);
+    expect(readers("src/lib/t3.ts", `import { type Descriptor as D, type Other } from ${C};\n`)).toEqual([]);
+    expect(readers("src/lib/t4.ts", `import type Descriptor = require(${C});\n`)).toEqual([]);
+    expect(readers("src/lib/t5.ts", `import {} from ${C};\n`)).toEqual([]);
+    expect(readers("src/lib/v1.ts", `import { type Descriptor, listConnectorDescriptors } from ${C};\n`)).toEqual([`${READER} src/lib/v1.ts:1 ${CATALOG_DETAIL}`]);
+    expect(readers("src/lib/v2.ts", `export { type Descriptor, listConnectorDescriptors } from ${C};\n`)).toEqual([`${READER} src/lib/v2.ts:1 ${CATALOG_DETAIL}`]);
+  });
+
+  it("reads a default, namespace, side-effect, require and dynamic import of the catalog, and `export *`", () => {
+    const C = '"@cinatra-ai/connectors-catalog"';
+    const one = (file: string) => [`${READER} ${file}:1 ${CATALOG_DETAIL}`];
+    expect(readers("src/lib/f1.ts", `import catalog from ${C};\n`)).toEqual(one("src/lib/f1.ts"));
+    expect(readers("src/lib/f2.ts", `import * as catalog from ${C};\n`)).toEqual(one("src/lib/f2.ts"));
+    expect(readers("src/lib/f3.ts", `import ${C};\n`)).toEqual(one("src/lib/f3.ts"));
+    expect(readers("src/lib/f4.ts", `import catalog = require(${C});\n`)).toEqual(one("src/lib/f4.ts"));
+    expect(readers("src/lib/f5.ts", `export const load = () => import(${C});\n`)).toEqual(one("src/lib/f5.ts"));
+    expect(readers("src/lib/f6.ts", `export * from ${C};\n`)).toEqual(one("src/lib/f6.ts"));
+    expect(readers("src/lib/f7.ts", `export * as catalog from ${C};\n`)).toEqual(one("src/lib/f7.ts"));
+  });
+
   it("keys a file that imports the catalog root and a subpath by the file alone, in either import order", () => {
     const keysOf = (text: string) =>
       !more.scanHandCatalogReaders

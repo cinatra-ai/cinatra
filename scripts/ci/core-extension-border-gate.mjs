@@ -2013,6 +2013,56 @@ export function productPathAliases(repoRoot) {
     .map(([pattern, targets]) => ({ pattern, target: relative(repoRoot, join(base, targets[0])).split(sep).join("/") }));
 }
 
+/** The module a statement or call reads, and its value reads (cinatra#4873, cinatra#5364): the one
+ *  place that decides whether an import or export is type-only. Returns null when `node` names no
+ *  module by a string (a template without a substitution for `import()`), else `{ specifier, reads }`
+ *  where `reads` lists the VALUE reads as `{ kind, name, node }`; an empty list means type-only.
+ *  - `import type { … }`, `import type X`, `export type { … } from`, `import type X = require(…)`:
+ *    no value read.
+ *  - `import { a, type B }` / `export { a, type B } from`: each specifier without its own `type`
+ *    is a value read (`kind` "named", `name` the imported or exported name); `{ type B }` alone is
+ *    none, and so are empty braces.
+ *  - a default import `import X from`: a value read ("default").
+ *  - a namespace import `import * as ns from`, `export * from`, `export * as ns from`: a value read
+ *    ("namespace"); whether the namespace is later used only in type positions is not read.
+ *  - a side-effect import `import "…"`: a value read ("side-effect"): the module is loaded and runs.
+ *  - `import x = require("…")`: a value read ("require").
+ *  - a dynamic `import("…")`: a value read ("dynamic"). */
+export function moduleValueReads(node) {
+  const named = (elements) =>
+    elements.filter((el) => !el.isTypeOnly).map((el) => ({ kind: "named", name: (el.propertyName ?? el.name).text, node: el }));
+  if (ts.isImportDeclaration(node)) {
+    if (!ts.isStringLiteral(node.moduleSpecifier)) return null;
+    const specifier = node.moduleSpecifier.text;
+    const clause = node.importClause;
+    if (!clause) return { specifier, reads: [{ kind: "side-effect", name: null, node }] };
+    if (clause.isTypeOnly) return { specifier, reads: [] };
+    const reads = [];
+    if (clause.name) reads.push({ kind: "default", name: "default", node: clause.name });
+    if (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings)) reads.push({ kind: "namespace", name: null, node: clause.namedBindings });
+    else if (clause.namedBindings) reads.push(...named(clause.namedBindings.elements));
+    return { specifier, reads };
+  }
+  if (ts.isExportDeclaration(node)) {
+    if (!node.moduleSpecifier || !ts.isStringLiteral(node.moduleSpecifier)) return null;
+    const specifier = node.moduleSpecifier.text;
+    if (node.isTypeOnly) return { specifier, reads: [] };
+    if (!node.exportClause || ts.isNamespaceExport(node.exportClause)) return { specifier, reads: [{ kind: "namespace", name: null, node }] };
+    return { specifier, reads: named(node.exportClause.elements) };
+  }
+  if (ts.isImportEqualsDeclaration(node)) {
+    const ref = node.moduleReference;
+    if (!ts.isExternalModuleReference(ref) || !ts.isStringLiteral(ref.expression)) return null;
+    return { specifier: ref.expression.text, reads: node.isTypeOnly ? [] : [{ kind: "require", name: null, node }] };
+  }
+  if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+    const arg = node.arguments[0];
+    if (!arg || !(ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg))) return null;
+    return { specifier: arg.text, reads: [{ kind: "dynamic", name: null, node }] };
+  }
+  return null;
+}
+
 /** `single-package-declaration-reader` (cinatra#4873, stage 1): a module of core VALUE-imports a
  *  per-primitive declaration array of a workspace package from outside that package. Read with the
  *  TypeScript parser: every static import declaration `import { X } from "<specifier>"` (also
@@ -2039,14 +2089,14 @@ export function scanSinglePackageDeclarationReaders({ file, text, workspaceDirs 
   const out = [];
   const counts = new Map();
   for (const stmt of sf.statements) {
-    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
-    const clause = stmt.importClause;
-    if (!clause || clause.isTypeOnly || !clause.namedBindings || !ts.isNamedImports(clause.namedBindings)) continue;
-    const owner = specifierOwner(stmt.moduleSpecifier.text, file, { workspaceDirs, aliases });
+    if (!ts.isImportDeclaration(stmt)) continue;
+    // The value reads of one import, decided by moduleValueReads; this rule reads the named ones.
+    const read = moduleValueReads(stmt);
+    const values = (read?.reads ?? []).filter((r) => r.kind === "named");
+    if (values.length === 0) continue;
+    const owner = specifierOwner(read.specifier, file, { workspaceDirs, aliases });
     if (owner === own) continue;
-    for (const el of clause.namedBindings.elements) {
-      if (el.isTypeOnly) continue;
-      const imported = (el.propertyName ?? el.name).text;
+    for (const { name: imported, node: el } of values) {
       if (!PRIMITIVE_METADATA_NAME_RE.test(imported)) continue;
       out.push(
         finding(
@@ -2076,9 +2126,11 @@ export const HAND_CATALOG_DIR = "packages/connectors-catalog";
 export const HAND_CATALOG_READER_DETAIL = "reads the hand catalog";
 
 /** A core module that reads the hand catalog (cinatra#5364): one finding per file, at its first
- *  read. Read with the TypeScript parser: a static import declaration that is not type-only, an
- *  export declaration with a module specifier that is not type-only, and a dynamic `import()` whose
- *  argument is a string literal or a template without a substitution. The package of the specifier
+ *  read. Read with the TypeScript parser: an import or export declaration, an `import x =
+ *  require(…)` or a dynamic `import()` with at least one VALUE read, as moduleValueReads decides
+ *  (the same function the declaration reader uses): `import { type X }` alone, `import type` and
+ *  `export type` are not reads; a default, namespace, side-effect or `require` import, a dynamic
+ *  import and any specifier without its own `type` are. The package of the specifier
  *  (`specifierOwner`, as the declaration reader rule reads it) must be HAND_CATALOG_DIR. The
  *  catalog's own files, declaration files and fixture or test helper modules are not read. A file
  *  that reads the catalog only through another core module's re-export is found at the
@@ -2089,18 +2141,13 @@ export function scanHandCatalogReaders({ file, text, workspaceDirs = new Map(), 
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file));
   let first = null;
   const specifiers = new Set();
-  const consider = (spec, node) => {
-    if (specifierOwner(spec.text, file, { workspaceDirs, aliases }) !== HAND_CATALOG_DIR) return;
-    specifiers.add(spec.text);
-    const at = node.getStart(sf);
-    if (!first || at < first.at) first = { at };
-  };
   const visit = (n) => {
-    if (ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier) && !n.importClause?.isTypeOnly) consider(n.moduleSpecifier, n);
-    else if (ts.isExportDeclaration(n) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier) && !n.isTypeOnly) consider(n.moduleSpecifier, n);
-    else if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword) {
-      const arg = n.arguments[0];
-      if (arg && (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg))) consider(arg, n);
+    // One function decides what is a value read (moduleValueReads), as for the declaration reader.
+    const read = moduleValueReads(n);
+    if (read && read.reads.length > 0 && specifierOwner(read.specifier, file, { workspaceDirs, aliases }) === HAND_CATALOG_DIR) {
+      specifiers.add(read.specifier);
+      const at = n.getStart(sf);
+      if (!first || at < first.at) first = { at };
     }
     ts.forEachChild(n, visit);
   };
