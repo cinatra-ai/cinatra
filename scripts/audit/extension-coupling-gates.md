@@ -531,7 +531,12 @@ with the TypeScript compiler API and refuses a new occurrence of:
    `satisfies`, `!`; a `<T>` cast is read through too, but it is TypeScript
    syntax a file holding JSX cannot use), a conditional (`a ? b : c`), a logical (`&&`,
    `||`, `??`) or comma expression (its right operand), an array literal and
-   its spread elements (`[...nodes]`), a fragment or an element's children,
+   its spread elements (`[...nodes]`), a fragment, an element's children, or
+   a direct call of a function of the module (stage 2: a function
+   declaration or a `const` arrow function; what it returns, its expression
+   body or the `return` statements that belong to it, as the compiler's
+   `forEachReturnStatement` visits them, never a nested function's; the
+   schema-config form's `renderGroup(...)`),
    contains a JSX element whose tag is (i) a lower-case HTML tag,
    (ii) a component imported from application code (`@/`, a relative path, a
    workspace package) or declared in the module, also through a one-level
@@ -556,16 +561,23 @@ with the TypeScript compiler API and refuses a new occurrence of:
    holds no JSX. Nothing else is a finding.
    Key `file :: setup :: export`, with its count. The floor holds the page shell of the
    schema-config setup form and the status card the setup route puts into
-   one connector's status column. **Next stage** (not read): the result of a
-   same-module function used as setup content (the call reading:
-   `src/components/extensions/schema-config-connector-form.tsx` fills
-   `fields` with `renderGroup(...)`); any other value that is not a JSX
-   element (strings, numbers, other calls such as a factory, props and
-   parameters, imported values, string concatenation), method calls on
-   arrays (`[].concat(...)`, `.map(...)`), `createElement` calls, and content
-   passed through an application wrapper component or forwarded through a
-   parameter (the same form's status column).
-   **Stated limits:** an alias of an SDK component, spread attributes (also
+   one connector's status column, and (stage 2) the columns the
+   schema-config form fills with `renderGroup(...)`. **Next stage** (not
+   read): any other value that is not a JSX element (strings, numbers, calls
+   of imported functions such as a factory, props and parameters, imported
+   values, string concatenation), an awaited call, `createElement` calls, and
+   content passed through an application wrapper component or forwarded
+   through a parameter (the status column of
+   `src/components/extensions/schema-config-connector-form.tsx`).
+   **Stated limits:** of a call, only a direct call of a function
+   declaration or a `const` arrow function of the module is read (a `const`
+   function expression, a function reached through an alias or held in a
+   property or a parameter, and an array method such as `.map`, `.flatMap`
+   or `[].concat` are not), and a call that leads back into a function
+   already on the call path (recursion) gives no finding from that edge (a
+   call inside a returned value is not read: the reading is one level
+   deep); an
+   alias of an SDK component, spread attributes (also
    `{...{ fields: <Form /> }}`; an object literal and its spread are not
    read), a
    dynamic import or `require` of the SDK modules, a setup page drawn without
@@ -574,6 +586,17 @@ with the TypeScript compiler API and refuses a new occurrence of:
    path before parsing it), and a registry reached through an alias (a
    registry base must be a `const` initialized directly to an object literal;
    `const Parts = Registry;` then `<Parts.Form />` is not read).
+   **Admitted growth:** the floor admits one growth against the base (the
+   base guard, and `--write-baseline` with `APPLICATION_BORDER_BASE` set): a
+   new `setup` key whose file is byte-identical at the base and whose
+   scanning context is unchanged (the workspace packages the classification
+   reads, each `packages/<dir>/package.json` path with its name, are the same
+   at the base), because then only a wider reading of the gate can make it
+   appear, while a change that adds a setup crossing changes the file or the
+   packages, so its key is not admitted (a raised count, a changed file and a
+   file absent at the base stay refused); the other inputs of the
+   classification are the gate's own scripts, whose change is the wider
+   reading itself.
 
 `connector-artifact-road-gate.mjs` refuses a new **class 6 road**: from a
 module that faces connectors to a module that creates an artifact.
