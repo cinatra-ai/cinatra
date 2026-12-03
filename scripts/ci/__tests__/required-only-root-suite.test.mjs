@@ -7,9 +7,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 // The module is loaded inside each test.
-let SKIP_RULE, fileStatus, JOB_MEMBER, jobVitestFiles, workflowTiers, memberRuns, READERS_LIST, checkReaders, readsSignal, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
+let EARLY_RETURNS_LIST, checkEarlyReturns, extensionEarlyReturns, SKIP_RULE, fileStatus, JOB_MEMBER, jobVitestFiles, workflowTiers, memberRuns, READERS_LIST, checkReaders, readsSignal, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
 const load = async () => {
-  ({ SKIP_RULE, fileStatus, JOB_MEMBER, jobVitestFiles, workflowTiers, memberRuns, READERS_LIST, checkReaders, readsSignal, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv } =
+  ({ EARLY_RETURNS_LIST, checkEarlyReturns, extensionEarlyReturns, SKIP_RULE, fileStatus, JOB_MEMBER, jobVitestFiles, workflowTiers, memberRuns, READERS_LIST, checkReaders, readsSignal, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv } =
     await import("../required-only-root-suite.mjs"));
 };
 
@@ -34,8 +34,9 @@ function repo(baseFiles, { withList = true } = {}) {
   git(root, "config", "user.name", "t");
   for (const f of ["src/a.test.ts", "src/b.test.ts"]) write(root, f, "export {};\n");
   if (withList) write(root, LIST_REL, listDoc(baseFiles));
-  // The root suite's --check also reads the signal's readers (none here).
+  // The root suite's --check also reads the signal's readers and the early returns (none here).
   if (READERS_LIST) write(root, READERS_LIST, listDoc([]));
+  if (EARLY_RETURNS_LIST) write(root, EARLY_RETURNS_LIST, listDoc([]));
   git(root, "add", "-A");
   git(root, "commit", "-q", "-m", "base");
   return root;
@@ -699,6 +700,88 @@ describe("the two passes", () => {
   it("excludes a path with glob characters as itself", async () => {
     await load();
     expect(literalGlob("src/app/x/[id]/__tests__/a.test.ts")).toBe("src/app/x/\\[id\\]/__tests__/a.test.ts");
+  });
+});
+
+describe("an early return on an absent extension (cinatra#5058)", () => {
+  const EL = "scripts/ci/required-only-extension-early-returns.list.json";
+  const F = "src/lib/__tests__/guarded.test.ts";
+  const GUARDED = [
+    'import { existsSync } from "node:fs";',
+    'import path from "node:path";',
+    'const DIR = path.join(process.cwd(), "extensions", "cinatra-ai", "x-connector");',
+    'it("reads the tree", () => {',
+    '  if (!existsSync(DIR)) return;',
+    "  expect(1).toBe(1);",
+    "});",
+    "",
+  ].join("\n");
+  const ready = async () => {
+    await load();
+    expect(EARLY_RETURNS_LIST).toBe(EL);
+    expect(typeof checkEarlyReturns).toBe("function");
+  };
+  /** A repository whose base holds F (guarded), this script naming the list, and the list with `baseListed`. */
+  function eRepo(baseListed = [F]) {
+    const root = repo([]);
+    write(root, F, GUARDED);
+    write(root, SCRIPT_REL, `// reads ${EL}\n`);
+    write(root, EL, listDoc(baseListed));
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base 14");
+    return root;
+  }
+
+  it("a listed file with the guard passes, and the root suite's --check carries the verdict", async () => {
+    await ready();
+    const root = eRepo();
+    const r = checkEarlyReturns({ root, env: ENV });
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+    expect(r.findings).toEqual({ [F]: [5] });
+    expect(runCheck({ root, env: ENV }).lines.join("\n")).toMatch(/\[required-only-extension-early-returns\] OK — 1 file/);
+  });
+
+  it("refuses a made-up test file with the guard that is not listed, with its path and line", async () => {
+    await ready();
+    const root = eRepo();
+    const G = "packages/agents/src/__tests__/new.test.ts";
+    write(root, G, ['import fs from "node:fs";', 'const HAS = fs.existsSync("extensions/cinatra-ai/y-agent/package.json");', 'const RUN = Boolean(process.env.X) && HAS;', 'beforeAll(() => {', '  if (!RUN) {', '    return;', '  }', '});', ''].join("\n"));
+    const r = checkEarlyReturns({ root, env: ENV });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toMatch(/1 test file\(s\) return early[\s\S]*- packages\/agents\/src\/__tests__\/new\.test\.ts \(line 5\)/);
+    expect(runCheck({ root, env: ENV }).ok).toBe(false);
+  });
+
+  it("a listed file that drops the guard is stale", async () => {
+    await ready();
+    const root = eRepo();
+    write(root, F, GUARDED.replace("  if (!existsSync(DIR)) return;\n", ""));
+    const r = checkEarlyReturns({ root, env: ENV });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toMatch(/no longer return early[\s\S]*- src\/lib\/__tests__\/guarded\.test\.ts/);
+  });
+
+  it("a database guard, a guard in a comment, a return with a value and a guard outside a test are no finding", async () => {
+    await ready();
+    const { createRequire } = await import("node:module");
+    const ts = createRequire(import.meta.url)("typescript");
+    const none = [
+      'const HAS_DB = Boolean(process.env.SUPABASE_DB_URL);\nit("a", () => {\n  if (!HAS_DB) return;\n});\n',
+      'import { existsSync } from "node:fs";\nit("a", () => {\n  // if (!existsSync("extensions/a")) return;\n  /* if (!existsSync("extensions/a")) return; */\n});\n',
+      'import { existsSync } from "node:fs";\nit("a", () => {\n  if (!existsSync("extensions/a")) return undefined;\n});\n',
+      'import { existsSync } from "node:fs";\nfunction helper() {\n  if (!existsSync("extensions/a")) return;\n}\nit("a", () => helper());\n',
+      'import { existsSync } from "node:fs";\nit("a", () => {\n  if (!existsSync("src/extensions-like/a")) return;\n});\n',
+    ];
+    for (const text of none) expect(extensionEarlyReturns("src/x.test.ts", text, ts), text).toEqual([]);
+    const some = 'import { existsSync } from "node:fs";\nit.each([1])("a %s", () => {\n  if (!existsSync(`extensions/${"a"}`)) return;\n});\n';
+    expect(extensionEarlyReturns("src/x.test.ts", some, ts)).toEqual([3]);
+  });
+
+  it("the committed list names exactly the files with the guard today", async () => {
+    await ready();
+    const r = checkEarlyReturns({ root: REPO_ROOT, env: {} });
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+    expect(Object.keys(r.findings)).toEqual(["packages/agents/src/__tests__/repair-findings-input-road-4424.test.ts", "src/lib/__tests__/integration/blog-pipeline-install-record-heal.integration.test.ts"]);
   });
 });
 

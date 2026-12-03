@@ -73,6 +73,34 @@
 //     listed files run in a second pass, which may fail per file, and every
 //     file that passes there must leave the list.
 //
+// EARLY RETURNS ON AN ABSENT EXTENSION (required-only-extension-early-returns.list.json):
+// a test file that RETURNS early from a test or hook when an extension path is
+// absent passes in the pruned tree without running those cases. The --check of
+// the root suite reads every test file (`*.test.<js|mjs|cjs|jsx|ts|mts|cts|tsx>`)
+// git tracks or would track that names `existsSync` and `extensions`, with the
+// TypeScript parser (a comment is never a guard), and finds a guard of this
+// form: in the callback of `it`, `test`, `beforeAll` or `beforeEach` (also
+// `it.each(...)(...)` and the like), a statement `if (<cond>) return;` (no
+// value; a block holding only that return counts) whose <cond> holds a call
+// `existsSync(<path>)` (or `<x>.existsSync`) where <path> holds the string
+// "extensions" or a string with an `extensions/` segment, or a constant of the
+// same file built from one; or a constant of the same file initialised from
+// such a call (directly or through another such constant, as in
+// `RUN = HAS_DB && HAS_PKG`). A file with such a guard must stand on that list,
+// each line with the issue that moves the proof into the extension (or "not run
+// in this job: <reason>" when that is the truth); an unlisted file fails with
+// its path and lines, a listed file without the guard fails as stale, and the
+// list only shrinks against the base. Limits, stated: a guard that reaches the
+// path through another module or a helper; a guard written as a ternary or an
+// `&&` short-circuit instead of a return, or nested deeper than the
+// callback's own statements; a `skipIf` on a single case (that case is skipped
+// and the file still passes: the partial-skip limit below); a conditional
+// `expect`; a return on what a file under `extensions/` holds rather than on
+// whether it is there; an early return in a `describe` callback or an
+// `afterAll`/`afterEach` hook; a caught error of a missing file; and cases
+// generated only for the extensions on disk (a loop or filter over the tree),
+// where an absent extension makes no case at all.
+//
 // A FULLY SKIPPED FILE DID NOT PASS (FULLY_SKIPPED_DID_NOT_PASS). The runner
 // reads vitest's JSON report per file: `testResults[].status` ("passed" or
 // "failed") and each test's `testResults[].assertionResults[].status`
@@ -553,9 +581,10 @@ export function runCheck({ root = REPO_ROOT, env = process.env, suite: name = "r
   let ok = guard.ok && outside.length === 0 && gone.length === 0;
   if (ok) lines.push(`${tag} OK — ${Object.keys(files).length} listed file(s), all on disk, ${guard.grewByRule ? "the list grew only by the rule's introducing change" : "the list does not grow"}.`);
   if (name === "root") {
-    const r = checkReaders({ root, env });
-    ok = ok && r.ok;
-    lines.push(...r.lines);
+    for (const r of [checkReaders({ root, env }), checkEarlyReturns({ root, env })]) {
+      ok = ok && r.ok;
+      lines.push(...r.lines);
+    }
   }
   return { ok, lines, files };
 }
@@ -610,6 +639,114 @@ function signalCandidates(root) {
   if (r.status === 1) return [];
   if (r.status !== 0) throw new Error(`git grep exited ${r.status}: ${(r.stderr ?? "").trim()}`);
   return r.stdout.split("\n").filter(Boolean).filter((f) => f !== SCRIPT_REL && f !== SCRIPT_TEST_REL).sort();
+}
+
+/** The list of the test files that return early on an absent extension path (see the header). */
+export const EARLY_RETURNS_LIST = "scripts/ci/required-only-extension-early-returns.list.json";
+const HOOK_CALLS = new Set(["it", "test", "beforeAll", "beforeEach"]);
+
+/** The lines of a file's early returns on an absent extension path (see EARLY RETURNS ON AN ABSENT EXTENSION). */
+export function extensionEarlyReturns(rel, text, ts) {
+  const kind = /\.tsx$/.test(rel) ? ts.ScriptKind.TSX : /\.jsx$/.test(rel) ? ts.ScriptKind.JSX : /\.[cm]?ts$/.test(rel) ? ts.ScriptKind.TS : ts.ScriptKind.JS;
+  const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, kind);
+  const decls = [];
+  const collect = (n) => {
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) decls.push(n);
+    ts.forEachChild(n, collect);
+  };
+  collect(sf);
+  const pathConsts = new Set();
+  const presenceConsts = new Set();
+  const holds = (e, pred) => {
+    let hit = false;
+    const v = (n) => {
+      if (hit) return;
+      if (pred(n)) hit = true;
+      else ts.forEachChild(n, v);
+    };
+    v(e);
+    return hit;
+  };
+  const extString = (n) => (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n) ? n.text === "extensions" || /(?:^|\/)extensions\//.test(n.text) : ts.isTemplateExpression(n) && /(?:^|\/)extensions(?:\/|$)/.test(n.head.text));
+  const isPath = (e) => holds(e, (n) => extString(n) || (ts.isIdentifier(n) && pathConsts.has(n.text)));
+  const isExists = (n) => {
+    if (!ts.isCallExpression(n) || !n.arguments[0]) return false;
+    const e = n.expression;
+    const named = (ts.isIdentifier(e) && e.text === "existsSync") || (ts.isPropertyAccessExpression(e) && e.name.text === "existsSync");
+    return named && isPath(n.arguments[0]);
+  };
+  const isPresence = (e) => holds(e, (n) => isExists(n) || (ts.isIdentifier(n) && presenceConsts.has(n.text)));
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const d of decls) {
+      const name = d.name.text;
+      if (!presenceConsts.has(name) && isPresence(d.initializer)) {
+        presenceConsts.add(name);
+        grew = true;
+      } else if (!pathConsts.has(name) && !presenceConsts.has(name) && isPath(d.initializer)) {
+        pathConsts.add(name);
+        grew = true;
+      }
+    }
+  }
+  const hookName = (e) => {
+    while (ts.isCallExpression(e) || ts.isPropertyAccessExpression(e)) e = e.expression;
+    return ts.isIdentifier(e) ? e.text : null;
+  };
+  const lines = [];
+  const visit = (n) => {
+    if (ts.isCallExpression(n) && HOOK_CALLS.has(hookName(n.expression))) {
+      for (const fn of n.arguments) {
+        if (!(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) || !fn.body || !ts.isBlock(fn.body)) continue;
+        for (const st of fn.body.statements) {
+          if (!ts.isIfStatement(st)) continue;
+          const t = st.thenStatement;
+          const ret = ts.isReturnStatement(t) ? t : ts.isBlock(t) && t.statements.length === 1 && ts.isReturnStatement(t.statements[0]) ? t.statements[0] : null;
+          if (ret && !ret.expression && isPresence(st.expression)) lines.push(sf.getLineAndCharacterOfPosition(st.getStart(sf)).line + 1);
+        }
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return lines;
+}
+
+/** The test files that return early on an absent extension path, against their list: `{ ok, lines, findings }`. */
+export function checkEarlyReturns({ root = REPO_ROOT, env = process.env } = {}) {
+  const suite = { name: "extension-early-returns", tag: "[required-only-extension-early-returns]", list: EARLY_RETURNS_LIST };
+  const { tag, list } = suite;
+  const p = join(root, list);
+  if (!existsSync(p)) return { ok: false, lines: [`${tag} FAIL — the list ${list} is missing; an absent list is not an empty one.`] };
+  let listed;
+  try {
+    listed = parseList(readFileSync(p, "utf8"));
+  } catch (e) {
+    return { ok: false, lines: [`${tag} FAIL — the list ${list} is not readable (${e.message}).`] };
+  }
+  const findings = {};
+  try {
+    const ts = requireTs();
+    const r = spawnSync("git", ["grep", "-l", "-F", "--untracked", "-e", "existsSync", "--", ...SCRIPT_EXTS.map((x) => `*.test.${x}`)], { cwd: root, encoding: "utf8" });
+    if (r.status !== 0 && r.status !== 1) throw new Error(`git grep exited ${r.status}: ${(r.stderr ?? "").trim()}`);
+    for (const f of (r.stdout ?? "").split("\n").filter(Boolean).sort()) {
+      const text = readFileSync(join(root, f), "utf8");
+      if (!text.includes("extensions")) continue;
+      const at = extensionEarlyReturns(f, text, ts);
+      if (at.length) findings[f] = at;
+    }
+  } catch (e) {
+    return { ok: false, lines: [`${tag} FAIL — the test files cannot be read (${e.message}).`] };
+  }
+  const guard = checkBase({ root, env, files: listed, suite });
+  const lines = [...guard.lines];
+  const unlisted = Object.keys(findings).filter((f) => !Object.hasOwn(listed, f));
+  const stale = Object.keys(listed).filter((f) => !Object.hasOwn(findings, f)).sort();
+  if (unlisted.length) lines.push(`${tag} FAIL — ${unlisted.length} test file(s) return early when an extension path is absent and are not on ${list}; such a case passes in the pruned tree without running. Use \`it.skipIf\` or move the proof into the extension; a new file is refused (the list only shrinks):`, ...unlisted.map((f) => `  - ${f} (line ${findings[f].join(", ")})`));
+  if (stale.length) lines.push(`${tag} FAIL — ${stale.length} listed file(s) no longer return early on an absent extension path or are gone; REMOVE them from ${list}:`, ...stale.map((f) => `  - ${f}`));
+  const ok = guard.ok && unlisted.length === 0 && stale.length === 0;
+  if (ok) lines.push(`${tag} OK — ${Object.keys(findings).length} file(s) with an early return on an absent extension path, all listed, none stale, the list does not grow.`);
+  return { ok, lines, findings };
 }
 
 /** The readers of the signal against their list: `{ ok, lines, readers }`. */
