@@ -310,6 +310,22 @@ describe("rule: an agent declares no host-run code in its manifest", () => {
     pkg.name = "zz-any-name-at-all";
     expect(hostRunHits(pkg).map((f) => f.file)).toEqual(["package.json"]);
   });
+  // cinatra#3828, next stage of the agent rule: `cinatra.migrationsDir` names migration modules the
+  // host imports and runs at install (src/lib/extension-install-pipeline.ts), for a package of any
+  // kind. The product counts every present value as a declaration (runtime-loader.ts: `!== undefined`).
+  it("an agent with a cinatra.migrationsDir fails, whatever the value", () => {
+    for (const migrationsDir of ["./migrations", "", "  ", null, 0, {}, []]) {
+      const hits = hostRunHits(pkgOf("agent", { migrationsDir }));
+      expect(hits.map((f) => f.file), JSON.stringify(migrationsDir)).toEqual(["package.json"]);
+      expect(hits[0].detail).toContain("cinatra.migrationsDir");
+    }
+  });
+  // red-first-pin: a connector, a skill, an artifact and a workflow with a cinatra.migrationsDir pass: the rule concerns agents only
+  it("a connector, a skill, an artifact and a workflow with a cinatra.migrationsDir pass: the rule concerns agents only", () => {
+    for (const kind of ["connector", "skill", "artifact", "workflow"]) {
+      expect(hostRunHits(pkgOf(kind, { migrationsDir: "./migrations" })), kind).toEqual([]);
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

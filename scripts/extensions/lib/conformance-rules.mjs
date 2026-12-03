@@ -674,7 +674,14 @@ export function checkKindRoles(pkg, publishedFiles) {
 //     `runStaticBundleActivation`), whatever its kind;
 //   - `cinatra.fieldRenderers[].component`: a renderer component the generator
 //     turns into a literal import (`GENERATED_FIELD_RENDERER_COMPONENTS`);
-//   - `cinatra.views`: a chat view component, same generator, every kind.
+//   - `cinatra.views`: a chat view component, same generator, every kind;
+//   - `cinatra.migrationsDir` (cinatra#3828, next stage): a directory of
+//     migration modules the host imports and runs at a trusted-signed install
+//     (`src/lib/extension-install-pipeline.ts`, `src/lib/extension-migration-host.ts`),
+//     with no kind filter. Here the decision is "the key holds any value":
+//     the product counts every present value as a declaration
+//     (`packages/sdk-extensions/src/runtime-loader.ts`, `!== undefined`) and
+//     refuses a malformed one at install, so `null` and `""` are findings too.
 // Fields the host does not read for an agent, or reads only under a condition
 // the manifest cannot show, are not in the rule (see the pull request text).
 // ---------------------------------------------------------------------------
@@ -732,10 +739,17 @@ function chatViewFindings(pkg, block) {
   return [finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares cinatra.views: the host loads each entry as a chat view component. An agent declares no host-run code.`)];
 }
 
+/** `cinatra.migrationsDir`: the key with any value is a finding (the product's own test is `!== undefined`). */
+function migrationsDirFindings(pkg, block) {
+  if (!hasOwn(block, "migrationsDir") || block.migrationsDir === undefined) return [];
+  return [finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares cinatra.migrationsDir ${JSON.stringify(block.migrationsDir)}: the host imports and runs the migration modules of a declared directory at install. An agent declares no host-run code.`)];
+}
+
 /**
  * RULE: a package of kind `agent` declares no host-run code in its manifest:
  * no `cinatra.tools`, no `cinatra.serverEntry`, no `cinatra.fieldRenderers`
- * entry with a `component`, no `cinatra.views`. Reads the manifest only.
+ * entry with a `component`, no `cinatra.views`, no `cinatra.migrationsDir`.
+ * Reads the manifest only.
  */
 export function hostRunCodeInAgentFindings(pkg) {
   if (kindOf(pkg) !== AGENT_KIND || !isPlainObject(pkg.cinatra)) return [];
@@ -745,6 +759,7 @@ export function hostRunCodeInAgentFindings(pkg) {
     ...serverEntryFindings(pkg, block),
     ...rendererComponentFindings(pkg, block),
     ...chatViewFindings(pkg, block),
+    ...migrationsDirFindings(pkg, block),
   ];
 }
 
