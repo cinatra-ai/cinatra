@@ -24,9 +24,76 @@
     "unbounded-port-member",
     "vendor-short-name-in-core-name",
     "pack-named-core-tool-table",
-    "pack-named-tool-name-set"
+    "pack-named-tool-name-set",
+    "pack-slug-reversed-in-core",
+    "hand-catalog-reader-in-core"
   ],
   "entries": [
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "packages/extensions/src/connector-handler.ts::@cinatra-ai/connectors-catalog",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/configuration-needs.server.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/connection-identity-seam.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/connection-use-gate.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/connector-client-providers.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/connector-instance-write-authority.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/connector-policy.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/connector-readiness.server.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/connector-setup-pages.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/connectors-registry.server.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/dev-auto-setup.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/installed-connectors.server.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/register-google-oauth-provider.ts::@cinatra-ai/connectors-catalog/descriptors.mjs",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
     {
       "rule": "pack-named-core-tool-table",
       "key": "packages/agents/src/mcp/schemas.ts::email_outreach_initial_drafts_update",
@@ -1540,6 +1607,76 @@
       "rule": "pack-slug-in-core-root-json",
       "key": "package.json::zip-artifact (@cinatra-ai/zip-artifact) at /dependencies/@cinatra-ai~1zip-artifact (key)",
       "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed. cinatra#5318 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agent-ui-protocol/src/schema-enricher.ts::connector-gmail (@cinatra-ai/gmail-connector)",
+      "reason": "The schema enricher recognizes a legacy data-contract id that carries the gmail connector's former reversed package name. cinatra#4523 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-apify (@cinatra-ai/apify-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-apollo (@cinatra-ai/apollo-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-gemini (@cinatra-ai/gemini-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-github (@cinatra-ai/github-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-gmail (@cinatra-ai/gmail-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-google-appointment-schedules (@cinatra-ai/google-appointment-schedules-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-google-calendar (@cinatra-ai/google-calendar-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-linkedin (@cinatra-ai/linkedin-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-mcp-client (@cinatra-ai/mcp-client-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-media-feeds (@cinatra-ai/media-feeds-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-nango (@cinatra-ai/nango-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-openai (@cinatra-ai/openai-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-youtube (@cinatra-ai/youtube-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
     },
     {
       "rule": "pack-step-kind-in-core",

@@ -183,6 +183,21 @@ read, by exact path: `config/build-config.manifest.json`, the hand-kept input of
 its comment and annotation fields may name packs; reading it is a next stage. It landed with one
 entry: the embedded skill that `config/skill-packaging-legacy-exceptions.json` names by its pack.
 
+Reversed connector slugs (cinatra#5364, rule `pack-slug-reversed-in-core`). In the stage 1 positions
+(a string literal, a template without a substitution, JSX text), split by the same separators, a part
+that equals `connector-<stem>` for a pinned connector `<stem>-connector` is a finding, recorded under
+its own rule id. Only the connector kind is read: the reversed forms of the other kinds are ordinary
+words of core today (`agent-planner`, `artifact-contract`). A reversed slug in a template span, a
+regular expression or JSON is not read.
+
+Core readers of the hand catalog (cinatra#5364, rule `hand-catalog-reader-in-core`). A core module
+under `src/` or `packages/*/src`, outside `packages/connectors-catalog` itself, that imports that
+package is a finding, one per file at its first read: a static import that is not type-only, a
+re-export that is not type-only, or a dynamic `import()` of a string literal or a template without a
+substitution, with the package of the specifier resolved as the declaration reader rule resolves it.
+Stated limit: a file that reads the catalog only through another core module's re-export is found at
+the re-exporting file, not at the consumer; a `require()` and a computed `import()` are not read.
+
 Not read in this stage (next stages, tracked in the issue): stylesheets, YAML,
 `config/build-config.manifest.json`, JSON in root directories other than `src/`, `packages/` and
 `config/` (`scripts/`, `migrations/`, `tests/`, `public/`, `.github/`, `docker/`),

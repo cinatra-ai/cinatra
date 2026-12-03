@@ -128,6 +128,11 @@
 // `*TOOL_NAMES`/`*ToolNames` is read as the passthrough sets are. The same word rules decide; the
 // contract doc's sections of `pack-named-core-tool` and `pack-named-passthrough` state the limits.
 //
+// REVERSED SLUGS AND HAND CATALOG READERS (cinatra#5364, rules `pack-slug-reversed-in-core` and
+// `hand-catalog-reader-in-core`): a pinned connector's reversed slug `connector-<stem>` in the stage 1
+// positions of `pack-slug-in-core`, and a core module that imports the hand catalog of connectors
+// (packages/connectors-catalog). The contract doc's sections state what is read and the limits.
+//
 // RETIRED WORD RULES (cinatra#5060): the five `registry-word-in-core*` rules matched host job
 // names, capability ids, capability id arguments and capability constants against a list of border
 // words. An extension may have any name, so a list of words cannot be the border; the rules and their
@@ -1510,15 +1515,50 @@ export function scanDeclaredTypeIds({ file, text, declaredTypeIds, packs, worksp
   return out;
 }
 
+/** `pack-slug-reversed-in-core` (cinatra#5364): the rule id of a connector's reversed slug. */
+export const PACK_SLUG_REVERSED_RULE = "pack-slug-reversed-in-core";
+
+/** The reversed slug of every pinned connector (cinatra#5364): `connector-<stem>` for a leaf
+ *  `<stem>-connector` (packLeafNames), mapped to the package(s) that carry it. Only the connector
+ *  kind: the reversed forms of the other kinds (`agent-planner`, `artifact-contract`) are ordinary
+ *  words of core today. */
+export function reversedConnectorLeaves(packs) {
+  const out = new Map();
+  for (const [leaf, owners] of packLeafNames(packs)) {
+    if (!leaf.endsWith("-connector")) continue;
+    const reversed = `connector-${leaf.slice(0, -"-connector".length)}`;
+    out.set(reversed, [...new Set([...(out.get(reversed) ?? []), ...owners])].sort());
+  }
+  return out;
+}
+
 export function scanPackLeafLiterals({ file, text, packs }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const leaves = packLeafNames(packs);
+  const reversed = reversedConnectorLeaves(packs);
   const out = [];
   const counts = new Map();
   walk(sf, (n) => {
     let found = [];
     let rule = "pack-slug-in-core";
+    // cinatra#5364: the reversed connector slug, read in the stage 1 positions only (a string
+    // literal, a template without a substitution, JSX text), split by the same separators.
+    const plain = ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n) ? n.text : ts.isJsxText(n) ? n.text.trim() : null;
+    if (plain !== null) {
+      for (const slug of leafParts(plain, reversed)) {
+        const owners = reversed.get(slug);
+        out.push(
+          finding(
+            PACK_SLUG_REVERSED_RULE,
+            file,
+            sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1,
+            occurrenceDetail(counts, PACK_SLUG_REVERSED_RULE, `${slug} (${owners.join(", ")})`),
+            `core names the connector ${owners.join(", ")} by its reversed slug; behaviour follows a declaration, never a pack's name`,
+          ),
+        );
+      }
+    }
     if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) found = leafParts(n.text, leaves);
     else if (ts.isJsxText(n)) found = leafParts(n.text.trim(), leaves);
     else if (isTemplateSpanLiteral(n)) {
@@ -1969,6 +2009,54 @@ export function scanSinglePackageDeclarationReaders({ file, text, workspaceDirs 
     }
   }
   return out;
+}
+
+/** `hand-catalog-reader-in-core` (cinatra#5364): the rule id of a core module that reads the hand
+ *  catalog of connectors. */
+export const HAND_CATALOG_READER_RULE = "hand-catalog-reader-in-core";
+
+/** The hand catalog of connectors (cinatra#5317 removes it): a core workspace package, named by its
+ *  folder, whose descriptors list connectors by hand. */
+export const HAND_CATALOG_DIR = "packages/connectors-catalog";
+
+/** A core module that reads the hand catalog (cinatra#5364): one finding per file, at its first
+ *  read. Read with the TypeScript parser: a static import declaration that is not type-only, an
+ *  export declaration with a module specifier that is not type-only, and a dynamic `import()` whose
+ *  argument is a string literal or a template without a substitution. The package of the specifier
+ *  (`specifierOwner`, as the declaration reader rule reads it) must be HAND_CATALOG_DIR. The
+ *  catalog's own files, declaration files and fixture or test helper modules are not read. A file
+ *  that reads the catalog only through another core module's re-export is found at the
+ *  re-exporting file. The detail is the specifier. */
+export function scanHandCatalogReaders({ file, text, workspaceDirs = new Map(), aliases = [] }) {
+  if (DECLARATION_FILE_RE.test(file) || FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return [];
+  if (ownerOfPath(file) === HAND_CATALOG_DIR) return [];
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file));
+  let first = null;
+  const consider = (spec, node) => {
+    if (specifierOwner(spec.text, file, { workspaceDirs, aliases }) !== HAND_CATALOG_DIR) return;
+    const at = node.getStart(sf);
+    if (!first || at < first.at) first = { at, specifier: spec.text };
+  };
+  const visit = (n) => {
+    if (ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier) && !n.importClause?.isTypeOnly) consider(n.moduleSpecifier, n);
+    else if (ts.isExportDeclaration(n) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier) && !n.isTypeOnly) consider(n.moduleSpecifier, n);
+    else if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      const arg = n.arguments[0];
+      if (arg && (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg))) consider(arg, n);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  if (!first) return [];
+  return [
+    finding(
+      HAND_CATALOG_READER_RULE,
+      file,
+      sf.getLineAndCharacterOfPosition(first.at).line + 1,
+      first.specifier,
+      "core reads the hand catalog of connectors; a host reader takes connectors from the registry or the manifests it iterates",
+    ),
+  ];
 }
 
 const KIND_KEY_RE = /^(.*?)::(.+?) \((@[^()]+)\)(?: \(occurrence (\d+)\))?$/;
@@ -2709,6 +2797,9 @@ export const KNOWN_RULES = new Set([
   // cinatra#5364: tool table keys and tool-name sets of one pack's domain.
   "pack-named-core-tool-table",
   "pack-named-tool-name-set",
+  // cinatra#5364: reversed connector slugs and core readers of the hand catalog.
+  "pack-slug-reversed-in-core",
+  "hand-catalog-reader-in-core",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -2945,6 +3036,7 @@ export function scanRepository({
       findings.push(...scanPackLeafLiterals({ file, text, packs }));
       findings.push(...scanPackShortNameSets({ file, text, packs }));
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
+      findings.push(...scanHandCatalogReaders({ file, text, workspaceDirs, aliases }));
       const kinds = scanStepScreenKindTables({ file, text, packs, singleFamilyKinds: families });
       findings.push(...kinds.findings);
       kindTables += kinds.tables;

@@ -4225,3 +4225,100 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
     }, 120_000);
   });
 });
+
+// cinatra#5364: a pinned connector's reversed slug `connector-<stem>` (rule `pack-slug-reversed-in-core`)
+// and a core module that imports the hand catalog of connectors (rule `hand-catalog-reader-in-core`).
+describe("core/extension border — reversed connector slugs and hand catalog readers", () => {
+  type Reader = (input: { file: string; text: string; workspaceDirs?: Map<string, string>; aliases?: unknown[] }) => Finding[];
+  const more = gate as unknown as {
+    scanHandCatalogReaders?: Reader;
+    scanPackLeafLiterals: (input: { file: string; text: string; packs: Set<string> }) => Finding[];
+  };
+  const PACKS_HERE = new Set(["@example-org/quill-connector", "@example-org/brisk-agent", "@example-org/paper-artifact"]);
+  const REVERSED = "pack-slug-reversed-in-core";
+  const READER = "hand-catalog-reader-in-core";
+  const reversed = (text: string, file = "src/lib/x.ts") =>
+    more
+      .scanPackLeafLiterals({ file, text, packs: PACKS_HERE })
+      .filter((f) => f.rule === REVERSED)
+      .map((f) => `${f.line} ${f.detail}`);
+
+  it("reads a connector's reversed slug as a whole part of a string, a template without a substitution and JSX text", () => {
+    const text = [
+      "export const A = [",
+      '  "connector-quill",',
+      '  "/setup/connector-quill?x=1",',
+      "  `connector-quill`,",
+      "];",
+    ].join("\n");
+    expect(reversed(text)).toEqual([
+      "2 connector-quill (@example-org/quill-connector)",
+      "3 connector-quill (@example-org/quill-connector) (occurrence 2)",
+      "4 connector-quill (@example-org/quill-connector) (occurrence 3)",
+    ]);
+    expect(reversed("export const C = () => <p>connector-quill</p>;\n", "src/lib/x.tsx")).toEqual(["1 connector-quill (@example-org/quill-connector)"]);
+  });
+
+  it("does not read the reversed form of another kind, a longer word, a comment or a template with a substitution", () => {
+    const text = [
+      'export const B = ["agent-brisk", "artifact-paper", "connector-quills", "my-connector-quill", "quill-connector-x"];',
+      "// connector-quill",
+      "export const T = `connector-quill/${id}`;",
+    ].join("\n");
+    expect(reversed(text)).toEqual([]);
+  });
+
+  const DIRS = new Map([["@cinatra-ai/connectors-catalog", "packages/connectors-catalog"]]);
+  const readers = (file: string, text: string): string[] => {
+    if (!more.scanHandCatalogReaders) return ["not a function"];
+    return more.scanHandCatalogReaders({ file, text, workspaceDirs: DIRS, aliases: [] }).map((f) => `${f.rule} ${f.file}:${f.line} ${f.detail}`);
+  };
+
+  it("reads one finding per core file at its first value import, re-export or dynamic import of the catalog package", () => {
+    expect(
+      readers(
+        "src/lib/a.ts",
+        [
+          'import type { Descriptor } from "@cinatra-ai/connectors-catalog";',
+          'import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";',
+          'export const later = () => import("@cinatra-ai/connectors-catalog");',
+        ].join("\n"),
+      ),
+    ).toEqual([`${READER} src/lib/a.ts:2 @cinatra-ai/connectors-catalog/descriptors.mjs`]);
+    expect(readers("src/lib/c.ts", 'export { listConnectorDescriptors } from "@cinatra-ai/connectors-catalog";\n')).toEqual([
+      `${READER} src/lib/c.ts:1 @cinatra-ai/connectors-catalog`,
+    ]);
+    expect(readers("src/lib/d.ts", "export const load = () => import(`@cinatra-ai/connectors-catalog/descriptors.mjs`);\n")).toEqual([
+      `${READER} src/lib/d.ts:1 @cinatra-ai/connectors-catalog/descriptors.mjs`,
+    ]);
+    expect(readers("packages/foo/src/x.ts", 'import "../../connectors-catalog/src/descriptors.mjs";\n')).toEqual([
+      `${READER} packages/foo/src/x.ts:1 ../../connectors-catalog/src/descriptors.mjs`,
+    ]);
+  });
+
+  it("does not read a type-only import, a comment, a string, a computed import, another package or the catalog's own files", () => {
+    const text = [
+      'import type { Descriptor } from "@cinatra-ai/connectors-catalog";',
+      'export type { Descriptor as D } from "@cinatra-ai/connectors-catalog";',
+      '// import { x } from "@cinatra-ai/connectors-catalog";',
+      'export const NAME = "@cinatra-ai/connectors-catalog";',
+      "export const load = () => import(NAME);",
+      'import { y } from "@cinatra-ai/connectors";',
+    ].join("\n");
+    expect(readers("src/lib/b.ts", text)).toEqual([]);
+    expect(readers("packages/connectors-catalog/src/index.ts", 'export * from "./descriptors.mjs";\n')).toEqual([]);
+  });
+
+  it("the real tree: every finding of both rules is recorded with the issue that removes it, and nothing else is", () => {
+    const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+    const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    for (const rule of [REVERSED, READER]) {
+      const found = r.findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
+      const entries = doc.entries.filter((x: { rule: string }) => x.rule === rule) as { key: string; reason: string }[];
+      expect(doc.rules).toContain(rule);
+      expect(found.length).toBeGreaterThan(0);
+      expect(entries.map((x) => x.key).sort()).toEqual(found);
+      expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5364")).map((x) => x.key)).toEqual([]);
+    }
+  }, 60_000);
+});
