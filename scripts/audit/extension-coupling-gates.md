@@ -506,25 +506,21 @@ with the TypeScript compiler API and refuses a new occurrence of:
    columns' `fields` and `aside` (the status column). Header text and state
    copy are not read. The value of such a prop is a finding exactly when it,
    directly or through a same-module constant, a parenthesis, a cast (`as`,
-   `satisfies`, `!`, `<T>`), a conditional (`a ? b : c`), a logical (`&&`,
-   `||`, `??`) or comma expression (its right operand), an array literal and
-   its spread elements (`[...nodes]`), a fragment, an element's children, or
-   a call the module can read (stage 2: what a function of the module
-   returns, called directly or given to `.map` or `.flatMap`; React's
-   `createElement`, its type read as a JSX tag and its children as
-   children), contains a JSX or `createElement` element whose tag is (i) a
-   lower-case HTML tag (a string type for `createElement`),
+   `satisfies`, `!`; a `<T>` cast is read through too, but it is TypeScript
+   syntax a file holding JSX cannot use), a conditional (`a ? b : c`), a
+   logical (`&&`, `||`, `??`) or comma expression (its right operand), an
+   array literal and its spread elements (`[...nodes]`), a fragment, an
+   element's children, or a call of a function of the module (stage 2: what
+   it returns, called directly or given to `.map` or `.flatMap`; the
+   schema-config form's `renderGroup(...)`), contains a JSX element whose tag
+   is (i) a lower-case HTML tag,
    (ii) a component imported from application code (`@/`, a relative path, a
    workspace package) or declared in the module, also through a one-level
    object-literal registry (a member may be a value, a function or a method),
    or (iii) a component made by a call given a loader with a literal
    application import path (inline, or through same-module constants or a
    function declaration); a component reached through a conditional, logical
-   or comma expression is read in the same way. The SDK element itself is
-   also read when it is drawn with `createElement` (its props as an object
-   literal, the page shell's children as further arguments) and through a
-   same-module `const` alias (`const Columns = ConnectorSetupColumns`).
-   Names are resolved by the
+   or comma expression is read in the same way. Names are resolved by the
    TypeScript compiler (a program of the one file, no library, no type
    check), so every shadowing form of the language (a static block, a named
    function or class expression, a catch clause, a loop head, a parameter and
@@ -539,8 +535,7 @@ with the TypeScript compiler API and refuses a new occurrence of:
    binding read as a bare value is still judged as a JSX tag
    (`fields={MaybeForm && <MaybeForm />}`). Every JavaScript file is read with
    JSX, as Next's build reads it (`.js`, `.jsx`, `.mjs`, `.cjs`); a `.ts` file
-   holds no JSX and is read through `createElement`. Nothing else is a
-   finding.
+   holds no JSX. Nothing else is a finding.
    Key `file :: setup :: export`, with its count. The floor holds the page
    shell of the schema-config setup page, the columns the schema-config form
    fills with `renderGroup(...)` (both leave core with cinatra#5468), and the
@@ -550,21 +545,27 @@ with the TypeScript compiler API and refuses a new occurrence of:
    `src/components/extensions/schema-config-connector-form.tsx`, whose value
    is set by its callers in other files), content passed through an
    application wrapper component, and a call of an imported function.
-   **Stated limits:** spread attributes (also `{...{ fields: <Form /> }}`,
-   and `createElement` props that are not an object literal), a dynamic
-   import or `require` of the SDK modules, a setup page drawn without the SDK
-   modules, a registry or an SDK element reached through anything but a
-   same-module `const` (`const Parts = Registry;` then `<Parts.Form />` is not
-   read), array methods other than `.map` and `.flatMap` (`[].concat(...)`), a
-   call of a function held in a parameter or a property, and an SDK module
-   path spelled with an escaped character (the gate searches the module text
-   for the plain path before parsing it).
+   **Stated limits:** an element drawn with `createElement`, the SDK element
+   through an alias (`const Columns = ConnectorSetupColumns`), spread
+   attributes (also `{...{ fields: <Form /> }}`), a dynamic import or
+   `require` of the SDK modules, a setup page drawn without the SDK modules, a
+   registry reached through anything but a same-module `const` (`const Parts
+   = Registry;` then `<Parts.Form />` is not read), array methods other than
+   `.map` and `.flatMap` (`[].concat(...)`), a call of a function held in a
+   parameter or a property, and an SDK module path spelled with an escaped
+   character (the gate searches the module text for the plain path before
+   parsing it).
    **Admitted growth:** the floor admits one growth against the base (the
    base guard, and `--write-baseline` with `APPLICATION_BORDER_BASE` set): a
-   new `setup` key whose file is byte-identical at the base, because only a
-   wider reading of the gate can make it appear, while a change that adds a
-   setup crossing changes the file, so its key is not admitted (a raised
-   count, a changed file and a file absent at the base stay refused).
+   new `setup` key whose file is byte-identical at the base and whose
+   scanning context is unchanged (the workspace packages the classification
+   reads, each `packages/<dir>/package.json` path with its name, are the same
+   at the base), because then only a wider reading of the gate can make it
+   appear, while a change that adds a setup crossing changes the file or the
+   packages, so its key is not admitted (a raised count, a changed file and a
+   file absent at the base stay refused); the other inputs of the
+   classification are the gate's own scripts, whose change is the wider
+   reading itself.
 
 `connector-artifact-road-gate.mjs` refuses a new **class 6 road**: from a
 module that faces connectors to a module that creates an artifact.

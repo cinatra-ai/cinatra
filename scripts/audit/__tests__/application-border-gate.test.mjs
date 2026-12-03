@@ -16,12 +16,13 @@
 //        the SDK's setup-page modules (cinatra#3968);
 //   T-A7 class 4 over every file kind and every value form in its scope;
 //   T-A8 class 4 names resolve as the language binds them (shadowing forms);
-//   T-A9 class 4 stage 2: calls, createElement and a same-file alias of the
-//        SDK element. Its wrapper test and its parameter limit pass on the tree
+//   T-A9 class 4 stage 2: a call of a function of the module, called directly
+//        or given to .map or .flatMap. Its wrapper test and its parameter limit pass on the tree
 //        before stage 2 (both behave there as here), so they are declared for
 //        the red-first check.
 //   T-A10 the reading-born admission of the floor: a new setup key of a file
-//        unchanged at the base.
+//        unchanged at the base, in an unchanged scanning context (the
+//        workspace packages).
 // red-first-pin: the type-only wrappers are read through in a tag, in a constant and in a content value
 // red-first-pin: stated limit: a status column passed in through a parameter is not followed to its call sites
 //
@@ -564,9 +565,9 @@ describe("T-A6 class 4 — application code draws a connector's setup page (cina
     }
   });
 
-  it("next stage: content passed through an application wrapper is not read; createElement is read (stage 2)", () => {
-    expect(found["src/n/create-element.tsx :: setup :: ConnectorSetupColumns"]).toBe(1);
-    expect(Object.keys(found).filter((k) => k.startsWith("src/n/"))).toEqual(["src/n/create-element.tsx :: setup :: ConnectorSetupColumns"]);
+  it("next stage: createElement and content passed through an application wrapper are not read", () => {
+    expect(found[pageKey("page-nested")]).toBe(1);
+    expect(Object.keys(found).filter((k) => k.startsWith("src/n/"))).toEqual([]);
   });
 
   it("a loader reached through same-module constants is read like an inline loader", () => {
@@ -826,8 +827,7 @@ describe("T-A8 class 4 — names resolve as the language binds them (cinatra#396
   });
 });
 
-describe("T-A9 class 4 — calls, createElement and a same-file alias of the SDK element (cinatra#3968, stage 2)", () => {
-  const PAGE = "@cinatra-ai/sdk-ui/connector-setup-page";
+describe("T-A9 class 4 — a call of a function of the module (cinatra#3968, stage 2)", () => {
   const COLUMNS = "@cinatra-ai/sdk-ui/connector-setup-columns";
   const head = [
     `import { ConnectorSetupColumns } from "${COLUMNS}";`,
@@ -836,7 +836,6 @@ describe("T-A9 class 4 — calls, createElement and a same-file alias of the SDK
   ];
   const el = (fields) => `<ConnectorSetupColumns fields={${fields}} aside={null} />`;
   const columnsKey = (rel) => `${rel} :: setup :: ConnectorSetupColumns`;
-  const pageKey = (rel) => `${rel} :: setup :: ConnectorSetupPage`;
   const scanOne = (rel, lines) => scanFixture({ [rel]: [...lines, ""].join("\n") }).setup ?? {};
 
   it.each([
@@ -868,75 +867,6 @@ describe("T-A9 class 4 — calls, createElement and a same-file alias of the SDK
     }
   });
 
-  it("React's createElement draws the SDK element: named, default and namespace imports of react", () => {
-    for (const [name, imports, call] of [
-      ["named", [`import { createElement } from "react";`], `createElement`],
-      ["default", [`import React from "react";`], `React.createElement`],
-      ["namespace", [`import * as R from "react";`], `R.createElement`],
-    ]) {
-      const rel = `src/e/${name}.tsx`;
-      const lines = [...head, ...imports, `export const v = ${call}(ConnectorSetupColumns, { fields: ${call}(LocalForm), aside: null });`];
-      expect(scanOne(rel, lines)[columnsKey(rel)], name).toBe(1);
-    }
-  });
-
-  it("createElement: the page shell's children arguments, an HTML type, JSX content, and a .ts file with a <T> cast", () => {
-    const children = "src/e/page-children.tsx";
-    const pageLines = [
-      `import { createElement } from "react";`,
-      `import { ConnectorSetupPage } from "${PAGE}";`,
-      `function LocalForm() { return null; }`,
-      `export const v = createElement(ConnectorSetupPage, { title: "t" }, createElement(LocalForm));`,
-    ];
-    expect(scanOne(children, pageLines)[pageKey(children)]).toBe(1);
-    const html = "src/e/html.tsx";
-    const htmlLines = [...head, `import { createElement } from "react";`, `export const v = createElement(ConnectorSetupColumns, { fields: createElement("input"), aside: null });`];
-    expect(scanOne(html, htmlLines)[columnsKey(html)]).toBe(1);
-    const jsx = "src/e/jsx-content.tsx";
-    const jsxLines = [...head, `import { createElement } from "react";`, `export const v = createElement(ConnectorSetupColumns, { fields: <LocalForm />, aside: null });`];
-    expect(scanOne(jsx, jsxLines)[columnsKey(jsx)]).toBe(1);
-    const tsFile = "src/e/no-jsx.ts";
-    const tsLines = [
-      `import { createElement, type ReactNode } from "react";`,
-      `import { ConnectorSetupColumns } from "${COLUMNS}";`,
-      `function LocalForm() { return null; }`,
-      `const body = <ReactNode>createElement(LocalForm);`,
-      `export const v = createElement(ConnectorSetupColumns, { fields: body, aside: null });`,
-    ];
-    expect(scanOne(tsFile, tsLines)[columnsKey(tsFile)]).toBe(1);
-  });
-
-  it("createElement gives no finding without application content, from another module, or with props it cannot read", () => {
-    const control = "src/e/control.tsx";
-    const controlLines = [...head, `import { createElement } from "react";`, `export const v = createElement(ConnectorSetupColumns, { fields: <LocalForm />, aside: null });`];
-    expect(scanOne(control, controlLines)[columnsKey(control)]).toBe(1);
-    for (const [name, lines] of [
-      ["empty", [`import { createElement } from "react";`, `export const v = createElement(ConnectorSetupColumns, { fields: null, aside: null });`]],
-      ["not-react", [`import { createElement } from "example-library";`, `export const v = createElement(ConnectorSetupColumns, { fields: createElement(LocalForm), aside: null });`]],
-      ["props-not-a-literal", [`import { createElement } from "react";`, `export function F(p) { return createElement(ConnectorSetupColumns, p); }`]],
-      ["header-text", [`import { createElement } from "react";`, `export const v = createElement(ConnectorSetupColumns, { loadingLabel: createElement(LocalForm) });`]],
-    ]) {
-      const rel = `src/e/none-${name}.tsx`;
-      expect(scanOne(rel, [...head, ...lines])[columnsKey(rel)], name).toBeUndefined();
-    }
-  });
-
-  it("a same-file const alias of the SDK element is read, also through a second alias and a namespace member", () => {
-    for (const [name, lines, tag] of [
-      ["alias", [`const Columns = ConnectorSetupColumns;`], `Columns`],
-      ["two-aliases", [`const Columns = ConnectorSetupColumns;`, `const Shell = Columns;`], `Shell`],
-      ["namespace-member", [`import * as Setup from "${COLUMNS}";`, `const Columns = Setup.ConnectorSetupColumns;`], `Columns`],
-      ["cast", [`const Columns = ConnectorSetupColumns as typeof ConnectorSetupColumns;`], `Columns`],
-    ]) {
-      const rel = `src/a/${name}.tsx`;
-      const found = scanOne(rel, [...head, ...lines, `export const v = <${tag} fields={<LocalForm />} aside={null} />;`]);
-      expect(found[columnsKey(rel)], name).toBe(1);
-    }
-    const cycle = "src/a/cycle.tsx";
-    const cycleLines = [...head, `const A = B;`, `const B = A;`, `export const v = <A fields={<LocalForm />} aside={null} />;`];
-    expect(scanOne(cycle, cycleLines)[columnsKey(cycle)]).toBeUndefined();
-  });
-
   it("stated limit: a status column passed in through a parameter is not followed to its call sites", () => {
     const rel = "src/p/parameter.tsx";
     const lines = [...head, `export function Form({ aside }) { return <ConnectorSetupColumns fields={null} aside={aside} />; }`];
@@ -965,7 +895,7 @@ describe("T-A10 the reading-born admission: a new setup key of a file unchanged 
   const git = (cwd, ...args) => execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "ignore"] });
   // A repository whose base commit holds FILE; the worktree then edits or removes files per case.
   const baseRepo = () => {
-    const root = makeTree({ [FILE]: "export const v = 1;\n" });
+    const root = makeTree({ [FILE]: "export const v = 1;\n", "packages/kit/package.json": JSON.stringify({ name: "@example-org/kit" }) });
     git(root, "init", "-q");
     git(root, "add", "-A");
     git(root, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "base");
@@ -1007,6 +937,35 @@ describe("T-A10 the reading-born admission: a new setup key of a file unchanged 
     writeFileSync(join(root, FILE), "export const v = 2;\n");
     expect(baseGrowth(floor({}), floor({ [KEY]: 1 }), { isUnchangedAtBase: atBase })).toEqual([`setup: ${KEY} (0 -> 1)`]);
     expect(() => writeBaselineDoc(floor({}), { ceilings: {}, setup: { [KEY]: 1 } }, { isUnchangedAtBase: atBase })).toThrow(/GROWN/);
+  });
+
+  it("the scanning context: with the workspace packages changed against the base, nothing is admitted, also for an unchanged file", () => {
+    expect(typeof gate.baseAdmission).toBe("function");
+    const root = baseRepo();
+    // Both inputs as at the base: the unchanged file's new key is admitted.
+    const same = gate.baseAdmission(root, "HEAD");
+    expect(same.packagesChanged).toBe(false);
+    expect(baseGrowth(floor({}), floor({ [KEY]: 1 }), { isUnchangedAtBase: same.isUnchangedAtBase })).toEqual([]);
+    // A new workspace package: the file is still identical, but nothing is admitted.
+    mkdirSync(join(root, "packages/extra"), { recursive: true });
+    writeFileSync(join(root, "packages/extra/package.json"), JSON.stringify({ name: "@example-org/extra" }));
+    const added = gate.baseAdmission(root, "HEAD");
+    expect(gate.fileUnchangedAtRef(root, "HEAD", FILE)).toBe(true);
+    expect(added.packagesChanged).toBe(true);
+    expect(baseGrowth(floor({}), floor({ [KEY]: 1 }), { isUnchangedAtBase: added.isUnchangedAtBase })).toEqual([`setup: ${KEY} (0 -> 1)`]);
+    expect(() => writeBaselineDoc(floor({}), { ceilings: {}, setup: { [KEY]: 1 } }, { isUnchangedAtBase: added.isUnchangedAtBase })).toThrow(/GROWN/);
+  });
+
+  it("the scanning context: a renamed workspace package changes it; the same packages in the same paths do not", () => {
+    expect(typeof gate.workspacePackagesUnchangedAtRef).toBe("function");
+    const root = baseRepo();
+    expect(gate.workspacePackagesUnchangedAtRef(root, "HEAD")).toBe(true);
+    writeFileSync(join(root, "packages/kit/package.json"), JSON.stringify({ name: "@example-org/kit-renamed" }));
+    expect(gate.workspacePackagesUnchangedAtRef(root, "HEAD")).toBe(false);
+    expect(gate.baseAdmission(root, "HEAD").isUnchangedAtBase(FILE)).toBe(false);
+    writeFileSync(join(root, "packages/kit/package.json"), JSON.stringify({ name: "@example-org/kit" }));
+    expect(gate.workspacePackagesUnchangedAtRef(root, "HEAD")).toBe(true);
+    expect(gate.baseAdmission(root, "HEAD").isUnchangedAtBase(FILE)).toBe(true);
   });
 
   it("the admission applies to setup only: a new ceiling key of an unchanged file stays refused", () => {

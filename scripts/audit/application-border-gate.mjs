@@ -52,43 +52,39 @@
 //     (`loadingLabel`, `errorLabel`) are not read.
 //     The value of such a prop is a finding exactly when it, directly or
 //     through a same-module constant, a parenthesis, a cast (`as`,
-//     `satisfies`, `!`, `<T>`), a conditional, a logical (`&&`, `||`, `??`) or
-//     comma expression (its right operand), an array literal and its spread
-//     elements, a fragment, an element's children, or a CALL the module can
-//     read (stage 2: what a function of the module returns, called directly
-//     or given to `.map` or `.flatMap`; React's `createElement`, its type
-//     read as a JSX tag and its children as children), CONTAINS A JSX ELEMENT
-//     (or a `createElement` element) whose tag is (i) a lower-case HTML tag
-//     (a string type for `createElement`), (ii) a component imported from
-//     application code (the `@/` alias, a relative path, a workspace package)
-//     or declared in the module, also through a one-level object-literal
-//     registry (member access; a member may be a value, a function or a
-//     method), or (iii) a component made by a call given a loader with a
-//     literal application import path (`lazy(() => import("@/…"))`; the
-//     loader inline or reached through same-module constants or a function
-//     declaration). The SDK element itself is also read when it is drawn
-//     with `createElement` (its props as an object literal, the page shell's
-//     children as further arguments) and through a same-module `const` alias
-//     (`const Columns = ConnectorSetupColumns`). Names are resolved by the
-//     TypeScript compiler over the one file (moduleBindings): a name is
-//     followed only when it has exactly one value declaration that is an
-//     import, a function or class declaration, or a `const` with an
-//     initializer; a `let` or `var` binding, a destructured name, a
-//     parameter and a catch variable are values the gate cannot tell, and
-//     give no finding. Nothing else is a finding.
+//     `satisfies`, `!`; a `<T>` cast is read through too, but it is TypeScript
+//     syntax a file holding JSX cannot use), a conditional, a logical (`&&`,
+//     `||`, `??`) or comma expression (its right operand), an array literal
+//     and its spread elements, a fragment, an element's children, or a CALL
+//     of a function of the module (stage 2: what it returns, called directly
+//     or given to `.map` or `.flatMap`; the schema-config form's
+//     `renderGroup(...)`), CONTAINS A JSX ELEMENT whose tag is (i) a
+//     lower-case HTML tag, (ii) a component imported from application code
+//     (the `@/` alias, a relative path, a workspace package) or declared in
+//     the module, also through a one-level object-literal registry (member
+//     access; a member may be a value, a function or a method), or (iii) a
+//     component made by a call given a loader with a literal application
+//     import path (`lazy(() => import("@/…"))`; the loader inline or reached
+//     through same-module constants or a function declaration). Names are
+//     resolved by the TypeScript compiler over the one file (moduleBindings):
+//     a name is followed only when it has exactly one value declaration that
+//     is an import, a function or class declaration, or a `const` with an
+//     initializer; a `let` or `var` binding, a destructured name, a parameter
+//     and a catch variable are values the gate cannot tell, and give no
+//     finding. Nothing else is a finding.
 //     Key `<file> :: setup :: <SDK export name>`, with its count.
 //     NEXT STAGE (not read): content passed in through a parameter or a prop
 //     (`aside={aside}` in `schema-config-connector-form.tsx`, whose value is
 //     set by its callers in other files), content passed through an
 //     application wrapper component, and a call of an imported function.
-//     STATED LIMITS: spread attributes (also in `createElement` props that
-//     are not an object literal), a dynamic import or require of the SDK
-//     modules, a setup page drawn without the SDK modules, a registry or an
-//     SDK element reached through anything but a same-module `const`, array
-//     methods other than `.map` and `.flatMap` (`[].concat(...)`), a call of a
-//     function held in a parameter or a property, and an SDK module path
-//     spelled with an escaped character (the module text is searched for the
-//     plain path before it is parsed).
+//     STATED LIMITS: an element drawn with `createElement`, the SDK element
+//     through an alias (`const Columns = ConnectorSetupColumns`), spread
+//     attributes, a dynamic import or require of the SDK modules, a setup page
+//     drawn without the SDK modules, a registry reached through anything but a
+//     same-module `const`, array methods other than `.map` and `.flatMap`
+//     (`[].concat(...)`), a call of a function held in a parameter or a
+//     property, and an SDK module path spelled with an escaped character (the
+//     module text is searched for the plain path before it is parsed).
 //
 // EXEMPT, each with its reason (also in scripts/audit/extension-coupling-gates.md):
 //   - the generator-emitted files (PERMANENT_EXEMPT_FILES): generator output
@@ -111,10 +107,15 @@
 // base holds no floor; a section the base floor does not hold yet is being
 // introduced and is not constrained). ONE growth is admitted, by the base guard
 // and by `--write-baseline` with APPLICATION_BORDER_BASE set: a NEW `setup` key
-// whose file is byte-identical at the base, because only a wider reading of the
-// gate can make it appear, while a change that ADDS a setup crossing changes the
-// file, so its key is not admitted (a raised count, a changed file and a file
-// absent at the base stay refused). A floor that carries a section other
+// whose file is byte-identical at the base AND whose scanning context is
+// unchanged (the workspace packages the classification reads, each
+// `packages/<dir>/package.json` path with its name, are the same at the base),
+// because then only a wider reading of the gate can make it appear, while a
+// change that ADDS a setup crossing changes the file or the packages, so its
+// key is not admitted (a raised count, a changed file and a file absent at the
+// base stay refused). The other inputs of the classification are the gate's
+// own scripts (the `@/` alias, the SDK module list, the props), whose change
+// is the wider reading itself. A floor that carries a section other
 // than `ceilings` and `setup` fails (a `types` section is class 1, recorded by
 // the core ledger). Every entry names its `owner`, the extension that will own
 // the code; `--write-baseline` writes a new entry with owner UNASSIGNED and the
@@ -414,26 +415,94 @@ export function isApplicationSpecifier(specifier, workspacePackages) {
   return workspacePackages.has(packageNameOf(specifier));
 }
 
-/** The names the workspace packages declare. */
-export function workspacePackageNames(repoRoot) {
-  const names = new Set();
-  let dirs = [];
-  try {
-    dirs = readdirSync(join(repoRoot, "packages"));
-  } catch {
-    return names;
-  }
-  for (const dir of dirs) {
-    const manifest = join(repoRoot, "packages", dir, "package.json");
-    if (!existsSync(manifest)) continue;
+/**
+ * The workspace packages the classification reads, as Map<manifest path, name>:
+ * every `packages/<dir>/package.json` that declares a non-empty string name.
+ * `listDirs()` gives the entries of `packages/`, `readManifest(path)` a
+ * manifest's text or null, so the working tree and a base reference are read
+ * by the same rule.
+ */
+function readWorkspacePackages(listDirs, readManifest) {
+  const packages = new Map();
+  for (const dir of listDirs()) {
+    const path = `packages/${dir}/package.json`;
+    const text = readManifest(path);
+    if (text === null) continue;
     try {
-      const name = JSON.parse(readFileSync(manifest, "utf8")).name;
-      if (typeof name === "string" && name) names.add(name);
+      const name = JSON.parse(text).name;
+      if (typeof name === "string" && name) packages.set(path, name);
     } catch {
       // an unreadable manifest names no package
     }
   }
-  return names;
+  return packages;
+}
+
+/** The workspace packages of the working tree (Map<manifest path, name>). */
+export function workspacePackageManifests(repoRoot) {
+  return readWorkspacePackages(
+    () => {
+      try {
+        return readdirSync(join(repoRoot, "packages"));
+      } catch {
+        return [];
+      }
+    },
+    (path) => (existsSync(join(repoRoot, path)) ? readFileSync(join(repoRoot, path), "utf8") : null),
+  );
+}
+
+/** The workspace packages at the reference `ref` (Map<manifest path, name>), read with git. */
+export function workspacePackageManifestsAtRef(repoRoot, ref) {
+  const git = (args) =>
+    execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+  return readWorkspacePackages(
+    () => {
+      try {
+        return git(["ls-tree", "--name-only", `${ref}:packages`]).split("\n").filter(Boolean);
+      } catch {
+        return [];
+      }
+    },
+    (path) => {
+      try {
+        return git(["show", `${ref}:${path}`]);
+      } catch {
+        return null;
+      }
+    },
+  );
+}
+
+/** The names the workspace packages declare. */
+export function workspacePackageNames(repoRoot) {
+  return new Set(workspacePackageManifests(repoRoot).values());
+}
+
+/** Are the workspace packages (each manifest path with its name) the same at `ref` as in the working tree? */
+export function workspacePackagesUnchangedAtRef(repoRoot, ref) {
+  const now = workspacePackageManifests(repoRoot);
+  const atRef = workspacePackageManifestsAtRef(repoRoot, ref);
+  if (now.size !== atRef.size) return false;
+  for (const [path, name] of now) if (atRef.get(path) !== name) return false;
+  return true;
+}
+
+/** The refusal note when the scanning context changed against the base. */
+export const PACKAGES_CHANGED_NOTE =
+  "the workspace packages changed against the base: a new setup key cannot be told from a new crossing; " +
+  "land the wider reading and the package change apart";
+
+/**
+ * The admission against the base reference `ref`: a key's file must be
+ * byte-identical at `ref` AND the workspace packages the classification reads
+ * must be the same there; if they are not, nothing is admitted
+ * (`packagesChanged`). Without a reference nothing is admitted.
+ */
+export function baseAdmission(repoRoot, ref) {
+  if (!ref) return { packagesChanged: false, isUnchangedAtBase: () => false };
+  if (!workspacePackagesUnchangedAtRef(repoRoot, ref)) return { packagesChanged: true, isUnchangedAtBase: () => false };
+  return { packagesChanged: false, isUnchangedAtBase: (rel) => fileUnchangedAtRef(repoRoot, ref, rel) };
 }
 
 function isFunctionLike(node) {
@@ -539,30 +608,6 @@ function importsApplicationModule(body, ctx) {
 }
 
 /**
- * Is `call` React's `createElement`? The callee is a name imported from
- * `react` as `createElement`, or `createElement` read from a default or
- * namespace import of `react` (`React.createElement`).
- */
-function isCreateElementCall(call, bindings) {
-  if (!ts.isCallExpression(call)) return false;
-  const callee = unwrapExpression(call.expression);
-  if (ts.isIdentifier(callee)) {
-    return (bindings.get(callee) ?? []).some(
-      (e) => e.kind === "import" && !e.typeOnly && e.specifier === "react" && e.exported === "createElement",
-    );
-  }
-  if (ts.isPropertyAccessExpression(callee) && callee.name.text === "createElement" && ts.isIdentifier(callee.expression)) {
-    return (bindings.get(callee.expression) ?? []).some(
-      (e) =>
-        !e.typeOnly &&
-        e.specifier === "react" &&
-        (e.kind === "namespace" || (e.kind === "import" && e.exported === "default")),
-    );
-  }
-  return false;
-}
-
-/**
  * The expressions a function returns: the body of an arrow function written
  * as an expression, else every `return` value of its body outside nested
  * functions.
@@ -602,22 +647,12 @@ function moduleFunctionOf(node, ctx) {
 const ARRAY_CALLBACK_METHODS = new Set(["map", "flatMap"]);
 
 /**
- * Does a call give content that contains an application element? Read:
- * React's `createElement` (its type as a JSX tag, its children as children);
- * a call of a function of the module (what it returns); and `.map` or
+ * Does a call give content that contains an application element? Read: a
+ * call of a function of the module (what it returns), and `.map` or
  * `.flatMap` given a function of the module (what the callback returns). Any
  * other call is not read.
  */
 function callContainsApplicationElement(call, ctx, seen) {
-  if (isCreateElementCall(call, ctx.bindings)) {
-    const [type, , ...children] = call.arguments;
-    if (!type) return false;
-    const typeExpr = unwrapExpression(type);
-    const tagApplication = ts.isStringLiteralLike(typeExpr)
-      ? typeExpr.text.length > 0
-      : componentIsApplication(typeExpr, ctx, seen);
-    return tagApplication || children.some((c) => containsApplicationElement(c, ctx, seen));
-  }
   let target = moduleFunctionOf(call.expression, ctx);
   const callee = unwrapExpression(call.expression);
   if (!target && ts.isPropertyAccessExpression(callee) && ARRAY_CALLBACK_METHODS.has(callee.name.text) && call.arguments[0]) {
@@ -683,28 +718,13 @@ export function containsApplicationElement(node, ctx, seen = new Set()) {
   return false;
 }
 
-/**
- * The SDK export a JSX tag (or a `createElement` type) names when it is bound
- * by a static import from a class 4 module, directly or through same-module
- * `const` aliases (`const Columns = ConnectorSetupColumns`), or null.
- */
-function setupModuleExportOf(node, bindings, seen = new Set()) {
-  const tag = unwrapExpression(node);
-  if (!tag) return null;
+/** The SDK export a JSX tag names when it is bound by a static import from a class 4 module, or null. */
+function setupModuleExportOf(tag, bindings) {
   if (ts.isIdentifier(tag)) {
-    const entries = bindings.get(tag) ?? [];
-    const entry = entries.find(
+    const entry = (bindings.get(tag) ?? []).find(
       (e) => e.kind === "import" && !e.typeOnly && CONNECTOR_SETUP_PAGE_MODULES.includes(e.specifier),
     );
-    if (entry) return entry.exported;
-    const alias = entries.find((e) => e.kind === "variable" && e.initializer);
-    if (!alias) return null;
-    let exported = null;
-    followOnce(seen, alias, () => {
-      exported = setupModuleExportOf(alias.initializer, bindings, seen);
-      return false;
-    });
-    return exported;
+    return entry ? entry.exported : null;
   }
   if (ts.isPropertyAccessExpression(tag) && ts.isIdentifier(tag.expression)) {
     const ns = (bindings.get(tag.expression) ?? []).find(
@@ -730,22 +750,6 @@ export function setupPageMounts(rel, text, { workspacePackages = new Set() } = {
       children = node.children;
     } else if (ts.isJsxSelfClosingElement(node)) {
       opening = node;
-    }
-    if (isCreateElementCall(node, bindings) && node.arguments[0]) {
-      const exported = setupModuleExportOf(node.arguments[0], bindings);
-      if (exported) {
-        const reads = SETUP_CONTENT_PROPS.get(exported) ?? ANY_SETUP_EXPORT;
-        const props = unwrapExpression(node.arguments[1]);
-        const fromProps =
-          Boolean(props) &&
-          ts.isObjectLiteralExpression(props) &&
-          reads.props.some((name) => {
-            const member = objectLiteralMember(props, name);
-            return Boolean(member) && !ts.isMethodDeclaration(member) && containsApplicationElement(member, ctx);
-          });
-        const fromChildren = reads.childSyntax && node.arguments.slice(2).some((child) => containsApplicationElement(child, ctx));
-        if (fromProps || fromChildren) found.set(exported, (found.get(exported) ?? 0) + 1);
-      }
     }
     if (opening) {
       const exported = setupModuleExportOf(opening.tagName, bindings);
@@ -1097,8 +1101,9 @@ function main() {
   }
   const committed = existsSync(BASELINE_PATH) ? JSON.parse(readFileSync(BASELINE_PATH, "utf8")) : null;
   // Byte identity is read at the base reference only: without APPLICATION_BORDER_BASE
-  // nothing is admitted (a file committed with a new crossing is identical at HEAD).
-  const isUnchangedAtBase = baseRef ? (rel) => fileUnchangedAtRef(REPO_ROOT, baseRef, rel) : () => false;
+  // nothing is admitted (a file committed with a new crossing is identical at HEAD);
+  // nor when the workspace packages the classification reads changed against the base.
+  const { packagesChanged, isUnchangedAtBase } = baseAdmission(REPO_ROOT, baseRef);
 
   if (args.includes("--write-baseline")) {
     let doc;
@@ -1106,6 +1111,7 @@ function main() {
       doc = writeBaselineDoc(committed, live, { isUnchangedAtBase });
     } catch (err) {
       console.error(`${TAG} FAIL — ${err.message}`);
+      if (packagesChanged && err.grown) console.error(`  (${PACKAGES_CHANGED_NOTE})`);
       process.exit(1);
     }
     writeFileSync(BASELINE_PATH, JSON.stringify(doc, null, 2) + "\n");
@@ -1148,6 +1154,7 @@ function main() {
       if (grew.length) {
         console.error(`${TAG} FAIL — the committed floor GREW vs ${baseRef} (shrink-only; no regenerate can raise it):`);
         grew.forEach((g) => console.error(`  + ${g}`));
+        if (packagesChanged) console.error(`  (${PACKAGES_CHANGED_NOTE})`);
         process.exit(1);
       }
     }
