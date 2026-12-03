@@ -16,6 +16,13 @@
 //        the SDK's setup-page modules (cinatra#3968);
 //   T-A7 class 4 over every file kind and every value form in its scope;
 //   T-A8 class 4 names resolve as the language binds them (shadowing forms).
+//   T-A9 class 4 reads through the transparent wrappers in every position. It
+//        adds tests of what the gate already reads (the change touches the
+//        header and the documentation only), so each is declared for the
+//        red-first check.
+// red-first-pin: a parenthesis, as, satisfies and ! are read through in the tag position
+// red-first-pin: a parenthesis, as, satisfies and ! are read through in a constant and in the content value
+// red-first-pin: the control: a library element in the same positions gives no finding
 //
 // Fixture trees live under a temporary directory and use an owner outside the
 // organisation's shape (`@example-org/...`); they are removed after the suite.
@@ -815,6 +822,52 @@ describe("T-A8 class 4 — names resolve as the language binds them (cinatra#396
     const alias = "src/s/registry-alias.tsx";
     const aliasText = [...head, `const Registry = { Form: LocalForm };`, `const Parts = Registry;`, `export const v = ${el("<Parts.Form />")};`, ""].join("\n");
     expect((scanFixture({ [alias]: aliasText }).setup ?? {})[`${alias} :: setup :: ConnectorSetupColumns`]).toBeUndefined();
+  });
+});
+
+describe("T-A9 class 4 — the transparent wrappers in every position (cinatra#3968)", () => {
+  const COLUMNS = "@cinatra-ai/sdk-ui/connector-setup-columns";
+  const head = [
+    `import { ConnectorSetupColumns } from "${COLUMNS}";`,
+    `import { ExampleSchemaForm } from "@/components/example-schema-form";`,
+    `function LocalForm() { return null; }`,
+  ];
+  const el = (fields) => `<ConnectorSetupColumns fields={${fields}} aside={null} />`;
+  const key = (rel) => `${rel} :: setup :: ConnectorSetupColumns`;
+  const scanOne = (rel, lines) => scanFixture({ [rel]: [...head, ...lines, ""].join("\n") }).setup ?? {};
+
+  it("a parenthesis, as, satisfies and ! are read through in the tag position", () => {
+    for (const [name, lines] of [
+      ["parenthesis", [`const Picked = (ExampleSchemaForm);`]],
+      ["as", [`const Picked = ExampleSchemaForm as unknown as typeof LocalForm;`]],
+      ["satisfies", [`const Picked = ExampleSchemaForm satisfies unknown;`]],
+      ["non-null", [`const Picked = ExampleSchemaForm!;`]],
+    ]) {
+      const rel = `src/w/tag-${name}.tsx`;
+      expect(scanOne(rel, [...lines, `export const v = ${el("<Picked />")};`])[key(rel)], name).toBe(1);
+    }
+  });
+
+  it("a parenthesis, as, satisfies and ! are read through in a constant and in the content value", () => {
+    for (const [name, lines, fields] of [
+      ["constant-parenthesis", [`const nodes = ((<LocalForm />));`], `nodes`],
+      ["constant-as", [`const nodes = [<LocalForm key="a" />] as unknown[];`], `nodes`],
+      ["constant-satisfies", [`const nodes = [<LocalForm key="a" />] satisfies unknown[];`], `nodes`],
+      ["constant-non-null", [`const nodes = [<LocalForm key="a" />]!;`], `nodes`],
+      ["content-parenthesis", [], `((<LocalForm />))`],
+      ["content-as", [], `(<LocalForm />) as unknown`],
+      ["content-satisfies", [], `(<LocalForm />) satisfies unknown`],
+      ["content-non-null", [`const nodes = [<LocalForm key="a" />];`], `nodes!`],
+    ]) {
+      const rel = `src/w/${name}.tsx`;
+      expect(scanOne(rel, [...lines, `export const v = ${el(fields)};`])[key(rel)], name).toBe(1);
+    }
+  });
+
+  it("the control: a library element in the same positions gives no finding", () => {
+    const rel = "src/w/library.tsx";
+    const lines = [`import { Spinner } from "example-library";`, `const Picked = Spinner as typeof Spinner;`, `export const v = ${el("(<Picked />)!")};`];
+    expect(scanOne(rel, lines)[key(rel)]).toBeUndefined();
   });
 });
 
