@@ -1,14 +1,18 @@
 "use client";
 
-// The appearance screen's client half (cinatra#4730). Four cards, as the
-// appearance drawing lays them out: mode (the person's, applied at once through
-// next-themes, the same road the command menu takes), theme pack (one pack to
-// choose today), the override diff on the pack as a table with its measured
-// readings and the refusals of the last write at their rows, and the branding
-// slot. Saving PUTs the whole set to /api/admin/appearance; a 422 carries every
-// refusal and nothing is stored.
+// The appearance screen's client half (cinatra#4730, #4731). Five cards: mode
+// (the person's, applied at once through next-themes, the same road the command
+// menu takes), theme pack (one pack to choose today), the theme builder ("Build
+// from brand colours", #4731), the override diff on the pack as a table with its
+// measured readings and the refusals at their rows, and the branding slot.
+//
+// The readings are live: every change of the draft goes to the preview road
+// (POST /api/admin/appearance/preview), which runs the save road's validator
+// and stores nothing, so the table shows the current draft's measurements and
+// refusals, not only those of the last write. Saving PUTs the whole set to
+// /api/admin/appearance; a 422 carries every refusal and nothing is stored.
 
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import { useTheme } from "next-themes";
 import { useMode } from "@cinatra-ai/sdk-ui/use-mode";
 
@@ -20,6 +24,7 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/lib/cinatra-toast";
 import { appearanceRows, appearanceSummary, formatMeasured, type AppearanceRow } from "@/lib/theme/appearance-view-model";
+import { applyDerivedToDraft, type PreviewResponse } from "@/lib/theme/builder-view-model";
 import {
   OVERRIDE_SCOPES,
   THEME_PACKS,
@@ -29,6 +34,8 @@ import {
 } from "@/lib/theme/operator-theme";
 import { tokensOfKind } from "@/lib/theme/theme-pack-values";
 import type { Measurement, Refusal } from "@/lib/theme/validate-overrides";
+
+import { BrandBuilder, PREVIEW_ROUTE } from "./brand-builder";
 
 type Props = {
   initialSet: OperatorThemeSet;
@@ -42,6 +49,7 @@ const MODE_CHOICES = [
 ] as const;
 
 const SCOPE_LABEL: Record<OverrideScope, string> = { shared: "both modes", light: "light", dark: "dark" };
+const LIVE_CHECK_DEBOUNCE_MS = 250;
 
 function cloneSet(set: OperatorThemeSet): OperatorThemeSet {
   return {
@@ -67,6 +75,41 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
   const [newValue, setNewValue] = useState("");
 
   const rows = useMemo(() => appearanceRows(stored, measurements, refusals, draft), [stored, measurements, refusals, draft]);
+
+  // Live checks (#4731): the draft's readings come from the server's validator,
+  // never from a client copy of the rules. The stored set needs no round trip:
+  // its measurements arrived with the page or the last save.
+  const draftKey = JSON.stringify({ overrides: draft.overrides, pack: draft.pack, expert });
+  const storedKey = JSON.stringify({ overrides: stored.overrides, pack: stored.pack, expert });
+  useEffect(() => {
+    if (draftKey === storedKey) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const response = await fetch(PREVIEW_ROUTE, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({ set: JSON.parse(draftKey), expert }),
+        });
+        if (!response.ok) return;
+        const json = (await response.json()) as PreviewResponse;
+        setMeasurements(json.measurements);
+        setRefusals(json.refusals);
+      } catch {
+        // A failed preview leaves the last readings in place; the save road still decides.
+      }
+    }, LIVE_CHECK_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [draftKey, storedKey, expert]);
+
+  function applyDerived(set: OperatorThemeSet) {
+    setDraft((current) => applyDerivedToDraft(current, { set }));
+    toast.success("Derived palette applied as draft. Save to store it.");
+  }
   const settable = useMemo(
     () => [...tokensOfKind("colour"), ...tokensOfKind("radius"), ...(expert ? tokensOfKind("shadow") : [])],
     [expert],
@@ -203,12 +246,15 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
         </CardContent>
       </Card>
 
+      <BrandBuilder onApply={applyDerived} />
+
       <Card>
         <CardHeader>
           <CardTitle>Overrides</CardTitle>
           <CardDescription>
             A diff on top of the pack. Every value is checked on the server before it is stored: text at 4.5:1, boundaries and
-            the focus ring at 3:1, the status colours kept apart. {appearanceSummary(rows, stored)}.
+            the focus ring at 3:1, the status colours kept apart. The readings below follow the draft as you edit it.{" "}
+            {appearanceSummary(rows, stored)}.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
@@ -351,8 +397,13 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
       </Card>
 
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" onClick={save} disabled={pending}>
-          Save appearance
+        <Button
+          type="button"
+          onClick={save}
+          disabled={pending || refusals.length > 0}
+          title={refusals.length > 0 ? `${refusals.length} ${refusals.length === 1 ? "issue is" : "issues are"} open; the server would refuse this draft` : undefined}
+        >
+          Save appearance{refusals.length > 0 ? ` (${refusals.length} open)` : ""}
         </Button>
         <Button type="button" variant="outline" onClick={resetAll} disabled={pending}>
           Remove all overrides and branding
