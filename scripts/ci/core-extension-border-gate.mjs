@@ -1509,15 +1509,28 @@ export const MANIFEST_NAME_FIELDS = [
   ["cinatra.widgetStream.agentSlug", (c) => [c.widgetStream].flat().map((w) => w?.agentSlug)],
 ];
 
-/** The skill names an extension declares (cinatra#5512): the values of `cinatra.capabilities`, the map
- *  from a capability key to the extension's own skill slug. The object condition mirrors the product's
- *  resolver (packages/skills/src/extension-skill-resolver.ts, `if (rawCaps && typeof rawCaps === "object"
- *  && !Array.isArray(rawCaps))`); a value that is not a non-empty string is skipped, as the resolver's
- *  `if (typeof v === "string" && v)` skips it (manifestShortNames applies that). Read by the rule
- *  `pack-skill-name-set-in-core` only. */
-export const MANIFEST_SKILL_NAME_FIELDS = [
-  ["cinatra.capabilities", (c) => (c.capabilities && typeof c.capabilities === "object" && !Array.isArray(c.capabilities) ? Object.values(c.capabilities) : [])],
-];
+/** The capability skill names (cinatra#5512): the values of `cinatra.capabilities`, the map from a
+ *  capability key to the extension's own skill slug, as Map<name, declaring packages (sorted)>. Read
+ *  from every manifest the product's resolver (packages/skills/src/extension-skill-resolver.ts) takes as
+ *  a possible provider: one that declares a `cinatra.kind` (`if (!kind) return null;`), of ANY kind,
+ *  because a caller chooses the kinds it accepts (`allowKinds`, default `skill`; an artifact provider is
+ *  accepted when allowed). Not the short-name exclusion of artifact packs: that belongs to
+ *  manifestShortNames. The object condition is the resolver's (`if (rawCaps && typeof rawCaps ===
+ *  "object" && !Array.isArray(rawCaps))`), and so is the value condition (`if (typeof v === "string" &&
+ *  v)`). Read by the rule `pack-skill-name-set-in-core` only. */
+export function manifestSkillNames(manifests) {
+  const names = new Map();
+  for (const [p, manifest] of manifests) {
+    const c = manifest?.cinatra;
+    if (!c?.kind) continue;
+    const raw = c.capabilities;
+    if (!(raw && typeof raw === "object" && !Array.isArray(raw))) continue;
+    for (const v of Object.values(raw)) {
+      if (typeof v === "string" && v) names.set(v, [...new Set([...(names.get(v) ?? []), String(p)])].sort());
+    }
+  }
+  return names;
+}
 
 /** The names the manifests of the pinned extensions declare (MANIFEST_NAME_FIELDS), as
  *  Map<name, declaring packages (sorted)>. `manifests` is Map<package name, parsed package.json>. A
@@ -1543,6 +1556,15 @@ export function manifestShortNames(manifests, fields = MANIFEST_NAME_FIELDS) {
  *  a manifest that cannot be read or parsed throws, as a missing extension directory does for the
  *  declared type ids, because a missing manifest would drop its names without saying so. */
 export function loadManifestShortNames(repoRoot, pinnedPacks, fields = MANIFEST_NAME_FIELDS) {
+  return manifestShortNames(readPinnedManifests(repoRoot, pinnedPacks), fields);
+}
+
+/** manifestSkillNames over the manifest of every pinned package, by the same reading and failure. */
+export function loadManifestSkillNames(repoRoot, pinnedPacks) {
+  return manifestSkillNames(readPinnedManifests(repoRoot, pinnedPacks));
+}
+
+function readPinnedManifests(repoRoot, pinnedPacks) {
   const manifests = new Map();
   const unread = [];
   for (const p of [...pinnedPacks].sort()) {
@@ -1560,7 +1582,7 @@ export function loadManifestShortNames(repoRoot, pinnedPacks, fields = MANIFEST_
         "read the short names without them",
     );
   }
-  return manifestShortNames(manifests, fields);
+  return manifests;
 }
 
 const EQUALITY_TOKENS = new Set([
@@ -1743,7 +1765,7 @@ export function scanPackShortNameSets({ file, text, packs, declaredNames = new M
 }
 
 /** `pack-skill-name-set-in-core` (cinatra#5512): a closed set, read as `pack-short-name-set-in-core`
- *  reads it, whose names with the capability skill names added (MANIFEST_SKILL_NAME_FIELDS) belong to
+ *  reads it, whose names with the capability skill names added (manifestSkillNames) belong to
  *  two or more packs and hold at least one skill name that the rule above does not read. A rule of its
  *  own: the finding of the rule above cannot change its key, as the base guard refuses a changed key. */
 export const PACK_SKILL_NAME_SET_RULE = "pack-skill-name-set-in-core";
@@ -2991,7 +3013,7 @@ export function scanRepository({
   // fixture tree that passes `declaredTypeIds` has none).
   const declaredNames = declaredTypeIds ? new Map() : loadManifestShortNames(repoRoot, pinnedPacks);
   // cinatra#5512: the capability skill names, by the same reader.
-  const skillNames = declaredTypeIds ? new Map() : loadManifestShortNames(repoRoot, pinnedPacks, MANIFEST_SKILL_NAME_FIELDS);
+  const skillNames = declaredTypeIds ? new Map() : loadManifestSkillNames(repoRoot, pinnedPacks);
   // `singleFamilyKinds` likewise (cinatra#5364); the real run reads the manifests.
   const families = singleFamilyKinds ?? loadSingleFamilyStepKinds(repoRoot);
   const aliases = productPathAliases(repoRoot);

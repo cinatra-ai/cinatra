@@ -885,7 +885,7 @@ describe("core/extension border — a short name is also a name the manifest dec
       .violations.filter((f) => f.rule === "pack-skill-name-set-in-core" || f.rule === "pack-short-name-set-in-core")
       .map((f) => `${f.rule} ${f.file}:${f.line} ${f.detail}`)
       .sort();
-  const SKILLS = { [RELAY]: { capabilities: { "desk.open": "brisk-desk", "note.write": "harbor-note" } } };
+  const SKILLS = { [RELAY]: { kind: "connector", capabilities: { "desk.open": "brisk-desk", "note.write": "harbor-note" } } };
 
   it("a set of one extension's capability skill name and another pack's short name is a finding of the skill-name rule", () => {
     const { root, baselinePath } = tree(SKILLS, { "src/lib/skills.ts": 'export const S = ["brisk-desk", "quill-ledger"];\n' });
@@ -916,11 +916,44 @@ describe("core/extension border — a short name is also a name the manifest dec
 
   it("a capability value that is not a non-empty string, and a capabilities list, are skipped without a crash", () => {
     const { root, baselinePath } = tree(
-      { [RELAY]: { capabilities: { "desk.open": 5, "desk.close": "", "note.write": "harbor-note" } }, [LEDGER]: { capabilities: ["brisk-desk"] } },
+      { [RELAY]: { kind: "connector", capabilities: { "desk.open": 5, "desk.close": "", "note.write": "harbor-note" } }, [LEDGER]: { kind: "connector", capabilities: ["brisk-desk"] } },
       { "src/lib/skills.ts": 'export const S = ["harbor-note", "quill-ledger"];\nexport const T = ["brisk-desk", "zephyr-relay"];\n' },
     );
     try {
       expect(ruleFindings(root, baselinePath)).toEqual(["pack-skill-name-set-in-core src/lib/skills.ts:1 harbor-note, quill-ledger (array literal)"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // The product's resolver takes a capability from a manifest of any declared kind a caller allows
+  // (`allowKinds`), an artifact included; a manifest without `cinatra.kind` is never a provider.
+  const ARTIFACT_SKILL = {
+    [NOTES]: { kind: "artifact", capabilities: { "note.make": "inkwell" }, artifact: { objectTypes: [{ type: "@example-org/notes:note" }] } },
+  };
+
+  it("an artifact's capability skill name beside another pack's short name is a finding of the skill-name rule", () => {
+    const { root, baselinePath } = tree(ARTIFACT_SKILL, { "src/lib/skills.ts": 'export const S = ["inkwell", "quill-ledger"];\n' });
+    try {
+      expect(ruleFindings(root, baselinePath)).toEqual(["pack-skill-name-set-in-core src/lib/skills.ts:1 inkwell, quill-ledger (array literal)"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("an artifact's own short name is still no pack short name", () => {
+    const { root, baselinePath } = tree(ARTIFACT_SKILL, { "src/lib/skills.ts": 'export const S = ["notes", "quill-ledger"];\n' });
+    try {
+      expect(ruleFindings(root, baselinePath)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("the capabilities of a manifest without a declared kind are not read", () => {
+    const { root, baselinePath } = tree({ [RELAY]: { capabilities: { "desk.open": "brisk-desk" } } }, { "src/lib/skills.ts": 'export const S = ["brisk-desk", "quill-ledger"];\n' });
+    try {
+      expect(ruleFindings(root, baselinePath)).toEqual([]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

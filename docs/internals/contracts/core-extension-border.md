@@ -225,13 +225,17 @@ extension itself (`providerConfigKey`, `sourceTemplateId`, `roles`, `tools[].nam
 The skill names an extension declares (cinatra#5512), the string values of `cinatra.capabilities`
 (the map from a capability key to the extension's own skill slug; a value that is not a non-empty
 string is skipped, as the product's resolver skips it), are read by the same manifest reader for the
-rule `pack-skill-name-set-in-core`. It reads the same closed sets as this rule, with the skill names
+rule `pack-skill-name-set-in-core`. They are read from every pinned manifest that declares a
+`cinatra.kind`, of any kind, an artifact included, because the product's resolver takes such a manifest
+as a provider whenever a caller allows its kind (`allowKinds`, default `skill`); the exclusion of
+artifact packs above applies to short names only. It reads the same closed sets as this rule, with the skill names
 added, and reports a set only when its names belong to two or more different packs and it holds at
 least one skill name that this rule's own names do not hold; a set this rule already explains is not
 reported twice. It is a rule of its own because a finding of this rule cannot change its key: the
 check's base guard refuses a changed key by design. The assistant's skill bundle array in
 `src/lib/assistant-runtime/cinatra-assistant-sidecar.ts` is therefore recorded under both rules, and
-cinatra#4524 removes both.
+cinatra#4524 removes both. Next stage: a skill name that exists only as a `SKILL.md` folder under
+`skills/`, and the capabilities of manifests installed at run time and not pinned.
 
 What the check reads: the product source files of stage 1 (same files, parser and exclusions). A
 closed set whose string members are EXACTLY the short names of two or more different packs is a
