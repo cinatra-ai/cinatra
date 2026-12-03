@@ -4275,7 +4275,7 @@ describe("core/extension border — vendor-short-name-in-core-table and vendor-s
   });
 
   // The review of a853b01bd (cinatra#5357): each reader reads exactly its stated declarations.
-  it("tables: a call counts only when its callee resolves to the drizzle import; a parameter or local of the same name does not", () => {
+  it("tables: a name counts only when the file declares it once, as the drizzle import; a parameter or local of the same name drops it", () => {
     const got = declaredFindings({
       // The reviewer's collision: the file imports pgTable, a nested function has a parameter of the same name.
       "src/lib/collision.ts": [
@@ -4311,7 +4311,7 @@ describe("core/extension border — vendor-short-name-in-core-table and vendor-s
     ]);
   });
 
-  it("tables: a table declared inside a function is read when its name resolves to drizzle, at any depth", () => {
+  it("tables: a table declared inside a function is read at any depth when its names are drizzle's", () => {
     const got = declaredFindings({
       // The form of the main store: a factory with a local schema const.
       "src/lib/store-factory.ts": [
@@ -4348,6 +4348,64 @@ describe("core/extension border — vendor-short-name-in-core-table and vendor-s
       `${TABLE_RULE} src/lib/alias-inside.ts table zorblax_inner carries zorblax`,
       `${TABLE_RULE} src/lib/store-factory.ts table zorblax_factory carries zorblax`,
     ]);
+  });
+
+  // The second review of the cure (cinatra#5357): fixture modules, a second declaration in any
+  // block, and type-only export lists.
+  it("tables: a fixture module is not read, and a second declaration of the name in a namespace or static block drops it", () => {
+    const got = declaredFindings({
+      "src/lib/fixtures.ts": 'import { pgTable } from "drizzle-orm/pg-core";\nexport const t = pgTable("zorblax_fixture", {});\n',
+      "src/lib/in-namespace.ts": [
+        'import { pgTable as table } from "drizzle-orm/pg-core";',
+        "const localFactory = (n: string) => n;",
+        "export namespace Local {",
+        "  var table = localFactory;",
+        '  export const r = table("zorblax_records");',
+        "}",
+        "",
+      ].join("\n"),
+      "src/lib/in-static-block.ts": [
+        'import { pgTable as table } from "drizzle-orm/pg-core";',
+        "const localFactory = (n: string) => n;",
+        "export class Holder {",
+        "  static r: string;",
+        "  static {",
+        "    var table = localFactory;",
+        '    Holder.r = table("zorblax_static");',
+        "  }",
+        "}",
+        "",
+      ].join("\n"),
+      "src/lib/factory.ts": [
+        'import { pgSchema } from "drizzle-orm/pg-core";',
+        "export function createTables(schemaName: string) {",
+        "  const schema = pgSchema(schemaName);",
+        '  return { a: schema.table("zorblax_factory", {}) };',
+        "}",
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([`${TABLE_RULE} src/lib/factory.ts table zorblax_factory carries zorblax`]);
+  });
+
+  it("jobs: a type-only export list exports no loop job id; a value export list does", () => {
+    const got = declaredFindings({
+      "src/lib/background-jobs-names.ts": [
+        'export const BACKGROUND_JOB_NAMES = { REGISTRY_POLL: "registry-poll" } as const;',
+        'const ZORBLAX_A_LOOP_JOB_ID = "zorblax-a-loop";',
+        "type ZORBLAX_A_LOOP_JOB_ID = typeof ZORBLAX_A_LOOP_JOB_ID;",
+        "export type { ZORBLAX_A_LOOP_JOB_ID };",
+        'const ZORBLAX_B_LOOP_JOB_ID = "zorblax-b-loop";',
+        "type ZORBLAX_B_LOOP_JOB_ID = typeof ZORBLAX_B_LOOP_JOB_ID;",
+        "export { type ZORBLAX_B_LOOP_JOB_ID };",
+        'const ZORBLAX_C_LOOP_JOB_ID = "zorblax-c-loop";',
+        "export { ZORBLAX_C_LOOP_JOB_ID };",
+        'export declare const ZORBLAX_D_LOOP_JOB_ID = "zorblax-d-loop";',
+        "export const USE = ZORBLAX_A_LOOP_JOB_ID + ZORBLAX_B_LOOP_JOB_ID;",
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([`${JOB_RULE} src/lib/background-jobs-names.ts job id zorblax-c-loop carries zorblax`]);
   });
 
   it("jobs: an exported loop job id is read also through an export list; nothing else in the module is read", () => {

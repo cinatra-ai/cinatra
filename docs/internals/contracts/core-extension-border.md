@@ -585,29 +585,32 @@ declaration of the same name in one file gets ` (occurrence 2)`.
 
 #### `vendor-short-name-in-core-table`
 
-What the check reads: the code files under `src/` and `packages/<name>/src`, with the exclusions of
-every reading of this gate (tests, specs, fixtures, stories, type declarations, the `SKIP_DIRS`
-folders, the generated map folders and the design fixture folder). In each file it parses with
-TypeScript, and resolves names lexically: the nearest declaration of a name is found by walking
-outward from its use through the enclosing blocks, functions and the module (a parameter, a
-`const`, `let` or `var`, a function, class or enum declaration, a catch or `for` variable, or an
-import). A table declaration is a call, at any depth, with a plain string first argument, whose
-callee is:
+What the check reads: the code files under `src/` and `packages/<name>/src`, chosen by the file walk
+of the gate's literal rules (`walkProductFiles`: no test, spec, story or test runner file, no
+`SKIP_DIRS` folder, no generated map folder, no design fixture folder) and parsed by their parser
+(`parseLiteralRuleFile`: no declaration file, no fixture or test helper module such as
+`fixtures.ts`, `conformance-fixtures.ts` or `testing.ts`; a file the parser cannot read fails).
+No scope is resolved. The reading collects, once per file, every value name the file declares
+anywhere (imports other than `import type`, parameters, `var`, `let` and `const` names, catch
+variables, and the names of functions, classes, enums and namespaces; types are not values). A
+table declaration is a call, at any depth, with a plain string first argument, whose callee is:
 
-- a name whose nearest declaration is the import of the binding `pgTable` from
+- a name whose ONLY declaration in the file is the import of the binding `pgTable` from
   `drizzle-orm/pg-core` (the only module core imports `pgTable` and `pgSchema` from), under any
   local name (`pgTable("user", {...})`, and `t("user", {...})` after `import { pgTable as t }`);
-- `<s>.table`, where the nearest declaration of `<s>` is a `const` whose initializer is a call of a
-  name that resolves, by the same walk, to the import of `pgSchema` (`const schema =
+- `<s>.table`, where EVERY declaration of `<s>` in the file is a `const` whose initializer is a call
+  of a name whose only declaration is the import of `pgSchema` (`const schema =
   pgSchema(schemaName)` inside the table factory of `src/lib/drizzle-store.ts`, then
   `schema.table("metadata", {...})`), or where `<s>` is such a call itself
   (`pgSchema("x").table("name", {...})`).
 
-A name whose nearest declaration is a parameter or any other local (a function's parameter called
-`pgTable`, a local `const pgTable = ...`) is not drizzle's, and its calls are not read. On main the
-reading reads all 118 drizzle table declarations; two carry a vendor short name.
+On main the reading reads all 118 drizzle table declarations; two carry a vendor short name.
 
 Stated limits:
+
+- A file that declares the local name of `pgTable` or `pgSchema`, or a `.table` receiver, a second
+  time anywhere (a parameter, a local, a `var` in a namespace or static block) is not read for that
+  name at all; every drizzle table declaration on main is still read.
 
 - A schema object that reaches a call through a parameter, an import from another module or an
   object property is not followed; on main every `.table` receiver is a `const` of the same file.
@@ -628,15 +631,17 @@ Next stage: the `CREATE TABLE` statements in core's raw SQL, once a parser for t
 What the check reads: the module `src/lib/background-jobs-names.ts`, where core declares its
 background job names: the map whose values type the name parameter of `enqueueBackgroundJob`
 (`BackgroundJobName`), so the type checker refuses a job name this map does not declare, and the loop
-job ids the boot seed uses. Parsed with TypeScript, it reads exactly two things in that module and
-nothing else:
+job ids the boot seed uses. Parsed by the parser of the gate's literal rules (`parseLiteralRuleFile`),
+it reads exactly two things in that module and nothing else:
 
 - the plain string values of the properties of the object literal that initializes the module-level
   `const` named `BACKGROUND_JOB_NAMES` (kind `job`);
 - the plain string initializer of every module-level `const` whose name ends in `_LOOP_JOB_ID` and
-  that the module exports, by an inline `export` or by an `export { ... }` list of the module itself;
-  in `export { X as Y }` the constant X counts, whatever name it is exported under (kind `job id`,
-  for example `ANTHROPIC_SKILL_UPLOAD_RECONCILE_SWEEP_LOOP_JOB_ID`).
+  that the module exports as a value, by an inline `export` or by an `export { ... }` list of the
+  module itself; in `export { X as Y }` the constant X counts, whatever name it is exported under; a
+  type-only list `export type { X }` and a type-only specifier `export { type X }` export no value
+  and do not count, and neither does a `declare const` (kind `job id`, for example
+  `ANTHROPIC_SKILL_UPLOAD_RECONCILE_SWEEP_LOOP_JOB_ID`).
 
 Wrappers such as `as const` are read through. A symlink at the module path, and a module without a
 module-level `const` named `BACKGROUND_JOB_NAMES`, fail the check. On main the reading reads 34 job
