@@ -601,14 +601,21 @@ What the check reads:
   first target, as the check's other import reading (`single-package-declaration-reader`) resolves
   it. The path is completed to a file: the path itself, else the path with a code file extension,
   else its `index` file.
+- A workspace package subpath (stage 2), when no path alias matches it: `@scope/name/<subpath>` of a
+  package under `packages/` goes through that package's own `package.json` `exports` map, read
+  with `JSON.parse`, in exactly one form: the key `./<subpath>` exactly, with a plain string target
+  that starts with `./` and holds no `..` segment and no `*`. This is the only form core's route
+  entry files use today (20 specifiers, for example `@cinatra-ai/sdk-ui/nango` ->
+  `./src/nango.ts`); all 20 resolve. The bare package root is resolved through its `tsconfig.json`
+  alias, as above. A `package.json` that does not parse fails the check.
 - A finding: the resolved module file, or a folder on its path, is a name
   `vendor-short-name-in-core-name` reports. A folder that the page itself stands in is the page's
   own name and is left to that rule. Each import gives one finding, keyed
   `<page>::imports <module file> (<the vendor-name rule's detail>)`; a second import of the same
   module in the same page carries `(occurrence 2)`.
 
-The rule had 10 findings when it was seeded: 5 API routes and 5 imports of 3 pages. Each one stands in
-the ledger with the issue that removes it.
+The rule had 11 findings when it was seeded: 5 API routes and 6 imports of 3 pages, one of them
+through a workspace package export. Each one stands in the ledger with the issue that removes it.
 
 Stated limits:
 
@@ -616,16 +623,19 @@ Stated limits:
   vendor-named one is not read.
 - A specifier built at run time (a dynamic `import()` or `require()` with a variable or a template
   with a substitution) is not read.
-- A bare package specifier that no path alias of `tsconfig.json` maps is not read, a workspace
-  package's subpath export among them (`@cinatra-ai/sdk-ui/nango`, which
-  `src/app/configuration/skills/page.tsx` imports today).
+- Of a workspace package's `exports` map only the exact string form above is read. A wildcard key
+  (`./x/*`), a conditional target (`{ "types": …, "default": … }`), an array target, a key ending in
+  `/`, a target with `..` or `*`, a subpath the map does not list, and a package without an
+  `exports` object derive nothing. None of these forms occurs among the specifiers of core's route
+  entry files today (0 of them is left unresolved); the only conditional entry in a workspace
+  package (`@cinatra-ai/sdk-extensions/test-host-context`) is not imported by them.
+- A bare specifier of a package outside `packages/` (an npm dependency) is not read.
 - A page that imports a module whose name carries no vendor name is never a finding.
 
 Next stage:
 
 - non-page components and server actions under `src/app` (client components next to a page);
-- re-export and import chains past the first hop;
-- workspace package subpath exports (the `exports` map of `packages/<name>/package.json`).
+- re-export and import chains past the first hop.
 
 ### Retired word rules (cinatra#5060)
 

@@ -2677,13 +2677,37 @@ function moduleFileOf(repoRoot, path) {
   return null;
 }
 
+/** The repo-relative file a workspace package specifier names through the package's own `exports`
+ *  map (cinatra#5361, stage 2), or null. Read is exactly one form, the one core's route entry files
+ *  use: `@scope/name/<subpath>` (or `name/<subpath>`) of a workspace package (`workspaceDirs`), whose
+ *  `package.json` `exports` object has the key `./<subpath>` exactly, with a plain string target that
+ *  starts with `./` and holds no `..` segment and no `*`. Every other form derives nothing: the bare
+ *  package (`.`), a wildcard key, a conditional or array target, a key ending in `/`, a package
+ *  without an `exports` object. A `package.json` that does not parse fails closed. */
+export function workspaceExportPath(repoRoot, specifier, workspaceDirs = new Map()) {
+  const segs = specifier.split("/");
+  const nameLength = specifier.startsWith("@") ? 2 : 1;
+  const name = segs.slice(0, nameLength).join("/");
+  const subpath = segs.slice(nameLength).join("/");
+  if (!workspaceDirs.has(name) || subpath === "") return null;
+  const dir = workspaceDirs.get(name);
+  const manifest = JSON.parse(readFileSync(join(repoRoot, dir, "package.json"), "utf8"));
+  const exportsMap = manifest?.exports;
+  if (!exportsMap || typeof exportsMap !== "object" || Array.isArray(exportsMap)) return null;
+  const target = Object.hasOwn(exportsMap, `./${subpath}`) ? exportsMap[`./${subpath}`] : null;
+  if (typeof target !== "string" || !target.startsWith("./") || target.includes("*")) return null;
+  if (target.split("/").includes("..")) return null;
+  return posix.join(dir, target);
+}
+
 /** The findings of `core-page-imports-vendor-named-module`: a route entry file (ROUTE_ENTRY_FILE_RE)
  *  under `src/app`, as `names` lists it (coreDefinedNames, so with that walk's exclusions), names in
- *  an import form of moduleSpecifiersOf a relative or tsconfig-aliased specifier (specifierPath) whose
- *  module file, or a folder on that file's path, is a name `vendorFindings` reports. A folder the
- *  page itself stands in is the page's own name and is left to `vendor-short-name-in-core-name`.
- *  One hop: what the imported module imports in turn is not read. */
-export function pageVendorImportFindings({ repoRoot, names, vendorFindings, aliases = [] }) {
+ *  an import form of moduleSpecifiersOf a relative or tsconfig-aliased specifier (specifierPath), or
+ *  a workspace package subpath its `exports` map names (workspaceExportPath), whose module file, or a
+ *  folder on that file's path, is a name `vendorFindings` reports. A folder the page itself stands
+ *  in is the page's own name and is left to `vendor-short-name-in-core-name`. One hop: what the
+ *  imported module imports in turn is not read. */
+export function pageVendorImportFindings({ repoRoot, names, vendorFindings, aliases = [], workspaceDirs = new Map() }) {
   const reported = new Map(vendorFindings.map((f) => [f.file, f.detail]));
   const out = [];
   for (const n of names) {
@@ -2691,7 +2715,8 @@ export function pageVendorImportFindings({ repoRoot, names, vendorFindings, alia
     const own = posix.dirname(n.file);
     const counts = new Map();
     for (const { specifier, line } of moduleSpecifiersOf({ file: n.file, text: readFileSync(join(repoRoot, n.file), "utf8") })) {
-      const path = specifierPath(specifier, n.file, aliases);
+      // tsconfig paths first, as the compiler resolves them; a workspace package's exports map after.
+      const path = specifierPath(specifier, n.file, aliases) ?? workspaceExportPath(repoRoot, specifier, workspaceDirs);
       if (path === null) continue;
       const imported = moduleFileOf(repoRoot, path) ?? path;
       let named = reported.has(imported) ? imported : null;
@@ -3053,7 +3078,7 @@ export function scanRepository({
     const vendorFindings = vendorShortNameFindings({ names, vendors: vendorShortNames ?? deriveVendorShortNames(repoRoot, pinnedPacks) });
     findings.push(...vendorFindings);
     // cinatra#5361, stage 1: a route entry file that imports a module the line above reports.
-    findings.push(...pageVendorImportFindings({ repoRoot, names, vendorFindings, aliases }));
+    findings.push(...pageVendorImportFindings({ repoRoot, names, vendorFindings, aliases, workspaceDirs }));
   }
   findings.push(...packShapedDomainFindings({ repoRoot, entries: baseline.entries }));
 

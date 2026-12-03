@@ -4201,11 +4201,66 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       expect(got).toEqual([VENDOR_PAGE_FINDING]);
     });
 
+    // cinatra#5361, stage 2: a workspace package subpath resolved through the package's own `exports`
+    // map. The one form read is the one core's route entry files use: an exact `./<subpath>` key with
+    // a plain string target. Each fixture carries a page that reaches a made-up vendor-named file
+    // that way, so a fixture without this reading fails by assertion.
+    const PKG = (exportsMap: Record<string, unknown>) => ({
+      "packages/made/package.json": JSON.stringify({ name: "@made/pkg", exports: { "./zorblax": "./src/zorblax-bridge.ts", ...exportsMap } }),
+      "packages/made/src/zorblax-bridge.ts": "export const z = 1;\n",
+      "src/app/pkg/page.tsx": 'import { z } from "@made/pkg/zorblax";\nexport default function P() { return z; }\n',
+    });
+    const PKG_FINDING = "src/app/pkg/page.tsx imports packages/made/src/zorblax-bridge.ts (file zorblax-bridge carries zorblax)";
+
+    it("finds a page that imports a vendor-named package file through an exact `exports` subpath with a string target", () => {
+      const got = pageFindings({
+        ...PKG({ "./client": "./src/zorblax/client.ts" }),
+        "packages/made/src/zorblax/client.ts": "export const y = 1;\n",
+        "src/app/pkg/layout.tsx": 'export { y } from "@made/pkg/client";\n',
+      });
+      expect(got).toEqual([
+        VENDOR_PAGE_FINDING,
+        "src/app/pkg/layout.tsx imports packages/made/src/zorblax/client.ts (folder zorblax carries zorblax)",
+        PKG_FINDING,
+      ]);
+    });
+
+    it("a package subpath whose `exports` target is a file without a vendor name is no finding", () => {
+      const got = pageFindings({
+        ...PKG({ "./plain": "./src/plain.ts" }),
+        "packages/made/src/plain.ts": "export const p = 1;\n",
+        "src/app/plain/page.tsx": 'import { p } from "@made/pkg/plain";\nexport default function P() { return p; }\n',
+      });
+      expect(got).toEqual([VENDOR_PAGE_FINDING, PKG_FINDING]);
+    });
+
+    it("scope: a specifier the exact string form does not resolve derives nothing (no key, bare package, wildcard, conditional, `..`)", () => {
+      const got = pageFindings({
+        ...PKG({
+          ".": "./src/zorblax-bridge.ts",
+          "./w/*": "./src/*.ts",
+          "./cond": { types: "./src/zorblax-bridge.ts", default: "./src/zorblax-bridge.ts" },
+          "./up": "./../../src/lib/zorblax-sync.ts",
+        }),
+        "src/app/other/page.tsx": [
+          'import "@made/pkg/missing";',
+          'import "@made/pkg";',
+          'import "@made/pkg/w/zorblax-bridge";',
+          'import "@made/pkg/cond";',
+          'import "@made/pkg/up";',
+          "export default function P() { return null; }",
+          "",
+        ].join("\n"),
+      });
+      expect(got).toEqual([VENDOR_PAGE_FINDING, PKG_FINDING]);
+    });
+
     it("is a rule of its own, and on the real tree every finding is recorded with its removing issue, and nothing else is", () => {
       expect(gate.KNOWN_RULES.has(PAGE_RULE)).toBe(true);
       const r = vgate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
       const found = r.findings.filter((f) => f.rule === PAGE_RULE).map((f) => `${f.file}::${f.detail}`).sort();
       expect(found).toContain("src/app/setup/secrets/page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)");
+      expect(found).toContain("src/app/configuration/skills/page.tsx::imports packages/sdk-ui/src/nango.ts (file nango carries nango)");
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.rules).toContain(PAGE_RULE);
       const recorded = doc.entries.filter((x: { rule: string }) => x.rule === PAGE_RULE);

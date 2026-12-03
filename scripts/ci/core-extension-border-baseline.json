@@ -53,6 +53,11 @@
     },
     {
       "rule": "core-page-imports-vendor-named-module",
+      "key": "src/app/configuration/skills/page.tsx::imports packages/sdk-ui/src/nango.ts (file nango carries nango)",
+      "reason": "A standing core page that imports, through a workspace package export, a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+    },
+    {
+      "rule": "core-page-imports-vendor-named-module",
       "key": "src/app/configuration/skills/page.tsx::imports src/app/configuration/skills/save-skills-github-pat-form.tsx (file save-skills-github-pat-form carries github)",
       "reason": "A standing core page that imports a module core names after one vendor: the skills source of one vendor. cinatra#5069 removes it."
     },
