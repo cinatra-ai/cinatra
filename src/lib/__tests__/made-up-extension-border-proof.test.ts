@@ -299,7 +299,6 @@ const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
   "kind-ending.skill-packaging-verdict": "cinatra#5466",
   "kind-ending.on-disk-connector-path-match": "cinatra#5466",
   "kind-ending.dev-loader-kind": "cinatra#5466",
-  "kind-ending.cli-kind-of-a-lock-entry": "cinatra#5466",
   "family.llm-provider-adapter": "cinatra#5116",
   "llm-provider.offered": "cinatra#5115",
   "llm-provider.default-choice": "cinatra#5115",
@@ -320,16 +319,14 @@ const EXPECTED_FAILURE_REASONS: Readonly<Record<string, RegExp>> = {
   // The kind-ending rules (cinatra#5362): each road's own refusal of a made-up
   // name without a kind ending.
   "kind-ending.upload-connector-validator":
-    /did not pass the connector validator: package name "@quorvane\/vellith" does not match the kind-at-end convention/,
+    /did not pass the connector validator: package name "@quorvane\/vellith" does not match the kind-at-end convention \(expected [^)]*\)\. Nothing was written\.$/,
   "kind-ending.upload-artifact-validator":
-    /did not pass the artifact validator: package name "@quorvane\/vellith-notes" does not match the kind-at-end convention/,
+    /did not pass the artifact validator: package name "@quorvane\/vellith-notes" does not match the kind-at-end convention \(expected [^)]*\)\. Nothing was written\.$/,
   "kind-ending.skill-packaging-verdict":
     /^finalized: false; reason: pipeline-threw:\[skill-packaging\] refusing to install @quorvane\/vellith-lore [\s\S]*\[package-suffix\] package name must be SINGULAR/,
   "kind-ending.on-disk-connector-path-match": /^package name "@quorvane\/vellith" does not match the generic-vendor connector regex \(wanted: valid\)$/,
   // The dev loader answers `unknown` for a connector the boundary refuses.
   "kind-ending.dev-loader-kind": /^the dev loader reads "@quorvane\/vellith" as: unknown \(wanted: /,
-  // The CLI's suffix table answers null for a name without a kind ending.
-  "kind-ending.cli-kind-of-a-lock-entry": /^the CLI names the kind of "@quorvane\/vellith": null \(wanted: /,
   // The ctx.capabilities port throws its own guard message: the made-up package
   // is not a first-party host-build extension (src/lib/extension-host-context.ts).
   "family.llm-provider-adapter": /not a first-party host-build extension\) may not register the host-internal system capability/,
@@ -785,7 +782,7 @@ import { __loadOnePackageForTests as loadOneDevPackage } from "@/lib/extensions-
 import { extensionRegistry } from "@cinatra-ai/extensions";
 import { checkConnectorRealpathMatch, createConnectorExtensionHandler } from "@cinatra-ai/extensions/connector-handler";
 import { createArtifactExtensionHandler } from "@cinatra-ai/extensions/artifact-handler";
-import { deriveKindFromName } from "../../../packages/cli/src/cinatra-dev-extensions.mjs";
+import { parseDevExtensionFlags, selectEntries } from "../../../packages/cli/src/cinatra-dev-extensions.mjs";
 import { listExtensionMcpTools } from "@/lib/extension-mcp-registry";
 import { registerAllCapabilities } from "@/lib/mcp-server";
 import { createMcpRuntimeServer } from "../../../packages/mcp-server/src/runtime-server";
@@ -1675,14 +1672,17 @@ const POINTS: Record<string, () => Promise<void>> = {
     expectObserved(`the dev loader reads "${BARE}" as: ${loaded.kind}`, `the dev loader reads "${BARE}" as: connector`);
   },
 
-  // (k6) The dev-extension CLI names the kind of a lock entry it has not cloned
-  // yet (packages/cli/src/cinatra-dev-extensions.mjs `deriveKindFromName`).
-  // red-first-pin: kind-ending.cli-kind-of-a-lock-entry — fails as listed
-  "kind-ending.cli-kind-of-a-lock-entry": async () => {
-    expectObserved(
-      `the CLI names the kind of "${BARE}": ${deriveKindFromName(BARE, undefined)}`,
-      `the CLI names the kind of "${BARE}": connector`,
-    );
+  // (k6) The dev-extension CLI selects the `cinatra.devExtensions` entries it
+  // clones (packages/cli/src/cinatra-dev-extensions.mjs `selectEntries`, with the
+  // flags `parseDevExtensionFlags` reads). An entry may declare its kind
+  // (`{ url, kind }`); the CLI honours the declaration before any name ending.
+  // A made-up connector without a kind ending, declared as a connector, is
+  // selected by `--kind connector` as a connector.
+  // red-first-pin: kind-ending.cli-declared-kind — passes
+  "kind-ending.cli-declared-kind": async () => {
+    const config = { [BARE]: { url: "https://example.invalid/quorvane/vellith.git", kind: "connector" } };
+    const selected = selectEntries(config, parseDevExtensionFlags(["--kind", "connector"]));
+    expect(selected.map((e) => `${e.pkgName} ${e.kind}`)).toEqual([`${BARE} connector`]);
   },
   // --- end of the kind-ending rules ------------------------------------------
 
