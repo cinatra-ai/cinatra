@@ -2638,16 +2638,28 @@ export const PAGE_IMPORT_RULE = "core-page-imports-vendor-named-module";
  *  route reader defines them (scripts/audit/lib/app-entry-file.mjs, cinatra#5363): a file is one when
  *  `appEntryReading` reads it, and a folder is walked unless `appDirWalk` skips it, given whether this
  *  gate's own walk prunes it (SKIP_DIRS, GENERATED_PATHS, FIXTURE_PATHS). So a page under a folder
- *  named `dist` or `tests` is read, a test double folder is not. A symlink fails closed, as in
- *  coreDefinedNames. */
+ *  named `dist` or `tests` is read, a test double folder is not. The shared reader decides by path
+ *  only and says nothing about symlinks, so its decisions are applied first: a symlink fails closed
+ *  only when it is itself a route entry file by `appEntryReading`, or points at a folder that
+ *  `appDirWalk` would walk. Any other symlink (a helper, one in a skipped or test double folder) is
+ *  not a subject of this rule and is left alone. */
 export function routeEntryFiles(repoRoot) {
   const out = [];
   const walkDir = (abs, rel) => {
     for (const e of readdirSync(abs, { withFileTypes: true })) {
       const r = `${rel}/${e.name}`;
-      if (e.isSymbolicLink()) throw vendorReadFailure(`${r} is a symlink; a symlink is never followed`);
-      if (e.isDirectory()) {
-        const pruned = SKIP_DIRS.has(e.name) || GENERATED_PATHS.has(r) || FIXTURE_PATHS.has(r);
+      const pruned = SKIP_DIRS.has(e.name) || GENERATED_PATHS.has(r) || FIXTURE_PATHS.has(r);
+      if (e.isSymbolicLink()) {
+        let pointsAtFolder = false;
+        try {
+          pointsAtFolder = statSync(join(abs, e.name)).isDirectory();
+        } catch {
+          // a dangling symlink points at nothing
+        }
+        if (appEntryReading(r) === "read" || (pointsAtFolder && appDirWalk(r, pruned) !== "skip")) {
+          throw vendorReadFailure(`${r} is a symlink; a symlink is never followed`);
+        }
+      } else if (e.isDirectory()) {
         if (appDirWalk(r, pruned) !== "skip") walkDir(join(abs, e.name), r);
       } else if (e.isFile() && appEntryReading(r) === "read") {
         out.push(r);
@@ -2658,11 +2670,14 @@ export function routeEntryFiles(repoRoot) {
   return out.sort();
 }
 
-/** The module specifiers a file names, as { specifier, line }: static `import … from` (type-only
- *  and side-effect imports included), `export … from` (type-only included), `import x = require()`,
- *  and a dynamic `import()`, a `require()` call or an `import("…")` type whose first argument is a
- *  string literal or a template without a substitution. Only the file's syntax is visited: a type
- *  named inside a JSDoc comment is not read. A file the parser cannot read fails closed. */
+/** The module specifiers a file names in module syntax, as { specifier, line }: static
+ *  `import … from` (type-only and side-effect imports included), `export … from` (type-only
+ *  included), the import-equals declaration `import x = require("…")`, a dynamic `import(…)` (a
+ *  keyword) whose first argument is a string literal or a template without a substitution, and an
+ *  `import("…")` type node. A call of a function named `require` is not read: it is a call of an
+ *  identifier, which a local binding can shadow, not module syntax. Only the file's syntax is
+ *  visited: a type named inside a JSDoc comment is not read. A file the parser cannot read fails
+ *  closed. */
 export function moduleSpecifiersOf({ file, text }) {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file));
   const broken = (sf.parseDiagnostics ?? [])[0];
@@ -2681,9 +2696,8 @@ export function moduleSpecifiersOf({ file, text }) {
   const visit = (n) => {
     if (ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) add(n.moduleSpecifier);
     else if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference)) add(n.moduleReference.expression);
-    else if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === "require"))) {
-      add(n.arguments[0]);
-    } else if (ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument)) add(n.argument.literal);
+    else if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword) add(n.arguments[0]);
+    else if (ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument)) add(n.argument.literal);
     ts.forEachChild(n, visit);
   };
   visit(sf);

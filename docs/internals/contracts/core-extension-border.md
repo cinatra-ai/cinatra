@@ -593,13 +593,18 @@ What the check reads:
   walked unless `appDirWalk` skips it, given whether this gate's own walk prunes it: so a page under
   a folder named `dist`, `tests` or `design-fixtures` is read, and `node_modules`, `.next` and the
   test double folders are not. A `page.mts` or `route.mjs` is a helper, not an entry file. Other
-  files next to the entry files (client components, server actions) are not read in this stage.
-- The import forms, read with the TypeScript parser over the file's syntax (not its comments):
-  `import … from "…"` (with or without import attributes) and a side-effect `import "…"`,
-  `export … from "…"` and `export * as … from "…"`, `import x = require("…")` (exported or not),
-  a dynamic `import("…")` or a `require("…")` call whose first argument is a string or a template
-  without a substitution, and an `import("…")` type node in TypeScript syntax. Type-only imports are
-  read too: a type import still names the module. A `.js`,
+  files next to the entry files (client components, server actions) are not read in this stage. The
+  shared reader decides by path only, so its decisions come first, and a symlink fails the check
+  only when it is itself a route entry file or points at a folder the walk would enter; any other
+  symlink is left alone.
+- The import forms: module syntax only, read with the TypeScript parser over the file's syntax
+  (not its comments), each a keyword form that no name in the file can shadow: an import
+  declaration `import … from "…"` (with or without import attributes) and a side-effect
+  `import "…"`; an export declaration `export … from "…"` and `export * as … from "…"`; an
+  import-equals declaration `import x = require("…")` (exported or not); a dynamic `import(…)`
+  whose first argument is a string or a template without a substitution; and an `import("…")` type
+  node in TypeScript syntax. Type-only imports are read too: a type import still names the module.
+  A `.js`,
   `.mjs` or `.cjs` file is parsed as JSX, as Next.js reads it. A file the parser cannot read fails
   the check with a message that names the file.
 - The resolution: a relative specifier is joined to the page's folder; a specifier that a path alias
@@ -633,12 +638,17 @@ Stated limits:
 
 - One hop only: a page that imports an extension-neutral module which re-exports from, or imports, a
   vendor-named one is not read.
-- A specifier built at run time (a dynamic `import()` or `require()` with a variable or a template
-  with a substitution) is not read.
+- A specifier built at run time (a dynamic `import()` with a variable or a template with a
+  substitution) is not read.
+- A specifier with a trailing slash (a folder import such as `@/lib/x/`) is not completed to the
+  folder's index file the way the walk compares names, so it is not read.
 - An import through a workspace package's `exports` map is not read. Only relative and
   `tsconfig.json`-aliased specifiers are resolved; no `exports` map is consulted.
 - A bare specifier of a package outside `packages/` (an npm dependency) is not read.
-- `require` is read by its name: a `require` that is renamed or aliased is not read.
+- A CommonJS `require()` call is not read (route entry files are ES modules; count of `require(`
+  calls in the 253 route entry files today: 0). A call of a function named `require` is a call of
+  an identifier that a local binding can shadow, not module syntax, and this check does no scope
+  resolution.
 - `import()` type nodes in TypeScript syntax are read; a type named only inside a JSDoc comment of a
   JavaScript file (`@type`, `@param`, `@typedef` and the other tags) is not read. TypeScript's
   public API reaches the type expressions of some tags (`getJSDocCommentsAndTags`: `@type`,

@@ -4156,13 +4156,49 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       "src/app/dash/page.tsx": 'import { a } from "@/lib/zorblax-sync";\nexport default function P() { return a; }\n',
     };
     const VENDOR_PAGE_FINDING = "src/app/dash/page.tsx imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)";
-    const pageFindings = (files: Record<string, string>): string[] =>
-      withTree({ ...TSCONFIG, ...VENDOR_PAGE, ...files }, (root) => {
-        const baselinePath = path.join(root, "ledger.json");
-        writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
-        const r = vgate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map(), vendorShortNames: derive(root) });
-        return r.violations.filter((f) => f.rule === PAGE_RULE).map((f) => `${f.file} ${f.detail}`).sort();
+    const pageFindings = (files: Record<string, string>, links: Record<string, string> = {}): string[] =>
+      withTree(
+        { ...TSCONFIG, ...VENDOR_PAGE, ...files },
+        (root) => {
+          const baselinePath = path.join(root, "ledger.json");
+          writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+          const r = vgate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map(), vendorShortNames: derive(root) });
+          return r.violations.filter((f) => f.rule === PAGE_RULE).map((f) => `${f.file} ${f.detail}`).sort();
+        },
+        links,
+      );
+    // The findings, or the message the check fails with, so a failure is asserted on, not thrown.
+    const pageFindingsOrFailure = (files: Record<string, string>, links: Record<string, string> = {}): string[] => {
+      try {
+        return pageFindings(files, links);
+      } catch (err) {
+        return [`threw: ${(err as Error).message}`];
+      }
+    };
+
+    // Symlinks are judged only among the shared route reader's subjects: a symlinked helper, or a
+    // symlinked test double folder, is not a route entry file and is left alone.
+    it("leaves a symlinked helper under a `tests` folder and a symlinked test double folder alone: no failure, no finding", () => {
+      const got = pageFindingsOrFailure(
+        { "src/lib/plain-utils.ts": "export const b = 1;\n" },
+        { "src/app/x/tests/helper.ts": "src/lib/plain-utils.ts", "src/app/x/__tests__": "src/lib" },
+      );
+      expect(got).toEqual([VENDOR_PAGE_FINDING]);
+    });
+
+    it("still fails closed on a symlinked route entry file in a folder it walks", () => {
+      const got = pageFindingsOrFailure({ "src/lib/plain-utils.ts": "export const b = 1;\n" }, { "src/app/x/dist/page.tsx": "src/lib/plain-utils.ts" });
+      expect(got).toEqual(["threw: [core-extension-border] src/app/x/dist/page.tsx is a symlink; a symlink is never followed — the vendor-short-name-in-core-name rule fails closed rather than read nothing"]);
+    });
+
+    // A call of a function named `require` is not module syntax: a local binding can shadow it.
+    it("reads no call of a function named `require`: a route that calls its own `require` parameter with a vendor-named path is no finding", () => {
+      const got = pageFindings({
+        "src/app/req/route.ts":
+          'export function GET(require: (id: string) => string) { return new Response(require("@/lib/zorblax-sync")); }\n',
       });
+      expect(got).toEqual([VENDOR_PAGE_FINDING]);
+    });
 
     it("finds route entry files that import a made-up vendor-named core module or a file in a vendor-named folder, and no other file", () => {
       const got = pageFindings({
@@ -4187,7 +4223,6 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       ["a side-effect import", 'import "@/lib/zorblax-sync";\nexport default function P() { return null; }\n'],
       ["an export … from", 'export { a } from "@/lib/zorblax-sync";\nexport default function P() { return null; }\n'],
       ["an import … = require()", 'import z = require("@/lib/zorblax-sync");\nexport default function P() { return z.a; }\n'],
-      ["a require() call", 'const z = require("@/lib/zorblax-sync");\nexport default function P() { return z.a; }\n'],
       ["a dynamic import()", 'export default async function P() { return (await import("@/lib/zorblax-sync")).a; }\n'],
       ["an import() type", 'export type M = typeof import("@/lib/zorblax-sync");\nexport default function P() { return null; }\n'],
       ["a type-only import", 'import type { a } from "@/lib/zorblax-sync";\nexport default function P(): typeof a | null { return null; }\n'],
@@ -4198,7 +4233,6 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       ["an export * as … from", 'export * as z from "@/lib/zorblax-sync";\nexport default function P() { return null; }\n'],
       ["an exported import … = require()", 'export import z = require("@/lib/zorblax-sync");\nexport default function P() { return z.a; }\n'],
       ["a dynamic import() of a template without a substitution", "export default async function P() { return (await import(`@/lib/zorblax-sync`)).a; }\n"],
-      ["a require() of a template without a substitution", "const z = require(`@/lib/zorblax-sync`);\nexport default function P() { return z.a; }\n"],
     ])("reads %s", (_form, text) => {
       expect(pageFindings({ "src/app/form/page.tsx": text })).toEqual([VENDOR_PAGE_FINDING, FORM_FINDING]);
     });
