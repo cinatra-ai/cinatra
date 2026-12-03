@@ -112,5 +112,19 @@
     }
   },
   "mimeConstructions": {},
-  "hostMounts": {}
+  "hostMounts": {},
+  "translators": {
+    "packages/agent-ui-protocol/src/a2ui-adapter.ts :: A2UI_MID_RUN_TRANSLATOR_KINDS :: drafts-output": {
+      "owner": "cinatra#5376 (core's A2UI translator table holds no translator written for one extension's step)"
+    },
+    "packages/agent-ui-protocol/src/a2ui-adapter.ts :: A2UI_MID_RUN_TRANSLATOR_KINDS :: followups-output": {
+      "owner": "cinatra#5376 (core's A2UI translator table holds no translator written for one extension's step)"
+    },
+    "packages/agent-ui-protocol/src/a2ui-adapter.ts :: A2UI_MID_RUN_TRANSLATOR_KINDS :: recipients-output": {
+      "owner": "cinatra#5376 (core's A2UI translator table holds no translator written for one extension's step)"
+    },
+    "packages/agent-ui-protocol/src/a2ui-adapter.ts :: A2UI_MID_RUN_TRANSLATOR_KINDS :: send-output": {
+      "owner": "cinatra#5376 (core's A2UI translator table holds no translator written for one extension's step)"
+    }
+  }
 }

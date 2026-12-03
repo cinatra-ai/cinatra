@@ -223,6 +223,8 @@ describe("the role rules hold for any name", () => {
 // ---------------------------------------------------------------------------
 
 const HOST_RUN_CODE = "roles.host-run-code-declared-in-agent";
+const MIGRATIONS_DIR = "roles.migrations-dir-declared-in-agent";
+const migrationsDirHits = (pkg) => roleFindings(pkg).filter((f) => f.rule === MIGRATIONS_DIR);
 const hostRunHits = (pkg, files) => roleFindings(pkg, files).filter((f) => f.rule === HOST_RUN_CODE);
 const TOOL = { name: "made_up_tool", module: "./cinatra/tools/made-up.mjs" };
 
@@ -309,6 +311,22 @@ describe("rule: an agent declares no host-run code in its manifest", () => {
     const pkg = pkgOf("agent", { tools: [TOOL] });
     pkg.name = "zz-any-name-at-all";
     expect(hostRunHits(pkg).map((f) => f.file)).toEqual(["package.json"]);
+  });
+  // cinatra#3828, next stage of the agent rule: `cinatra.migrationsDir` names migration modules the
+  // host imports and runs at install (src/lib/extension-install-pipeline.ts), for a package of any
+  // kind. The product counts every present value as a declaration (runtime-loader.ts: `!== undefined`).
+  it("an agent with a cinatra.migrationsDir fails, whatever the value, under a rule of its own", () => {
+    for (const migrationsDir of ["./migrations", "", "  ", null, 0, {}, []]) {
+      const hits = migrationsDirHits(pkgOf("agent", { migrationsDir }));
+      expect(hits.map((f) => f.file), JSON.stringify(migrationsDir)).toEqual(["package.json"]);
+      expect(hits[0].detail).toContain("cinatra.migrationsDir");
+    }
+  });
+  // red-first-pin: a connector, a skill, an artifact and a workflow with a cinatra.migrationsDir pass: the rule concerns agents only
+  it("a connector, a skill, an artifact and a workflow with a cinatra.migrationsDir pass: the rule concerns agents only", () => {
+    for (const kind of ["connector", "skill", "artifact", "workflow"]) {
+      expect(migrationsDirHits(pkgOf(kind, { migrationsDir: "./migrations" })), kind).toEqual([]);
+    }
   });
 });
 
