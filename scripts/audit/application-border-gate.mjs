@@ -55,8 +55,12 @@
 //     `satisfies`, `!`; a `<T>` cast is read through too, but it is TypeScript
 //     syntax a file holding JSX cannot use), a conditional, a logical (`&&`,
 //     `||`, `??`) or comma expression (its right operand), an array literal
-//     and its spread elements, a fragment or an element's children, CONTAINS
-//     A JSX ELEMENT whose tag is (i) a lower-case HTML tag, (ii) a component
+//     and its spread elements, a fragment, an element's children, or a DIRECT
+//     CALL of a function of the module (stage 2: a function declaration or a
+//     `const` arrow function; what it returns, its expression body or the
+//     `return` statements that belong to it, as the compiler's
+//     forEachReturnStatement visits them, never a nested function's; the
+//     schema-config form's `renderGroup(...)`), CONTAINS A JSX ELEMENT whose tag is (i) a lower-case HTML tag, (ii) a component
 //     imported from application code (the `@/` alias, a relative path, a
 //     workspace package) or declared in the module, also through a one-level
 //     object-literal registry (member access; a member may be a value, a
@@ -76,16 +80,20 @@
 //     Every JavaScript file is read with JSX, as Next's build reads it.
 //     Nothing else is a finding.
 //     Key `<file> :: setup :: <SDK export name>`, with its count.
-//     NEXT STAGE (not read): the result of a same-module function used as
-//     setup content (the call reading: `schema-config-connector-form.tsx`
-//     fills `fields` with `renderGroup(...)`); any other value that is not a
-//     JSX element (strings, numbers, other calls such as a factory, method
-//     calls on arrays, props and parameters, imported values, string
-//     concatenation); `createElement` calls; content passed through an
+//     NEXT STAGE (not read): any other value that is not a JSX element
+//     (strings, numbers, calls of imported functions such as a factory,
+//     props and parameters, imported values, string concatenation); an
+//     awaited call; `createElement` calls; content passed through an
 //     application wrapper component or forwarded through a parameter (the
-//     same form's status column).
-//     STATED LIMITS: an alias of an SDK component (`const Page =
-//     ConnectorSetupPage`), spread attributes, a dynamic import or require of
+//     schema-config form's status column).
+//     STATED LIMITS: of a call, only a direct call of a function declaration
+//     or a `const` arrow function of the module is read: a `const` function
+//     expression, a function reached through an alias or held in a property
+//     or a parameter, and an array method (`.map`, `.flatMap`, `[].concat`)
+//     are not; a call that leads back into a function already on the call
+//     path (recursion) gives no finding from that edge (a call inside a
+//     returned value is not read: the reading is one level deep); an alias of an SDK
+//     component (`const Page = ConnectorSetupPage`), spread attributes, a dynamic import or require of
 //     the SDK modules, a setup page drawn without the SDK modules, a `let` or
 //     `var` binding (not followed, see above), a registry reached through an
 //     alias (a registry base must be a `const` initialized directly to an
@@ -111,7 +119,17 @@
 // unresolvable reference and refuses a committed floor that grew against the
 // base (a new key, also at count 0, or a raised count; no constraint when the
 // base holds no floor; a section the base floor does not hold yet is being
-// introduced and is not constrained). A floor that carries a section other
+// introduced and is not constrained). ONE growth is admitted, by the base guard
+// and by `--write-baseline` with APPLICATION_BORDER_BASE set: a NEW `setup` key
+// whose file is byte-identical at the base AND whose scanning context is
+// unchanged (the workspace packages the classification reads, each
+// `packages/<dir>/package.json` path with its name, are the same at the base),
+// because then only a wider reading of the gate can make it appear, while a
+// change that ADDS a setup crossing changes the file or the packages, so its
+// key is not admitted (a raised count, a changed file and a file absent at the
+// base stay refused). The other inputs of the classification are the gate's
+// own scripts (the `@/` alias, the SDK module list, the props), whose change
+// is the wider reading itself. A floor that carries a section other
 // than `ceilings` and `setup` fails (a `types` section is class 1, recorded by
 // the core ledger). Every entry names its `owner`, the extension that will own
 // the code; `--write-baseline` writes a new entry with owner UNASSIGNED and the
@@ -144,6 +162,8 @@ export const SECTIONS = Object.freeze(["ceilings", "setup"]);
 /** The rule of the core/extension border gate that records a type id held in core. */
 export const TYPE_ID_RULE = "pack-type-id-in-core";
 export const UNASSIGNED_OWNER = "UNASSIGNED";
+/** The sections the reading-born admission applies to (a new key of an unchanged file). */
+const ADMITTED_SECTIONS = new Set(["setup"]);
 /** The SDK modules a connector draws its own setup page with (class 4). */
 export const CONNECTOR_SETUP_PAGE_MODULES = Object.freeze([
   "@cinatra-ai/sdk-ui/connector-setup-page",
@@ -225,6 +245,23 @@ export function countTopLevelValueNames(text, rel) {
     }
   }
   return names.size;
+}
+
+/** Is `rel` byte-identical in the worktree and at `ref`? */
+export function fileUnchangedAtRef(repoRoot, ref, rel) {
+  let atRef;
+  try {
+    atRef = execFileSync("git", ["show", `${ref}:${rel}`], {
+      cwd: repoRoot,
+      stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  } catch {
+    return false;
+  }
+  const path = join(repoRoot, rel);
+  if (!existsSync(path)) return false;
+  return Buffer.compare(atRef, readFileSync(path)) === 0;
 }
 
 /** Is `value` a claimed id, or the id shape under a claimed namespace? (Read by
@@ -392,26 +429,94 @@ export function isApplicationSpecifier(specifier, workspacePackages) {
   return workspacePackages.has(packageNameOf(specifier));
 }
 
-/** The names the workspace packages declare. */
-export function workspacePackageNames(repoRoot) {
-  const names = new Set();
-  let dirs = [];
-  try {
-    dirs = readdirSync(join(repoRoot, "packages"));
-  } catch {
-    return names;
-  }
-  for (const dir of dirs) {
-    const manifest = join(repoRoot, "packages", dir, "package.json");
-    if (!existsSync(manifest)) continue;
+/**
+ * The workspace packages the classification reads, as Map<manifest path, name>:
+ * every `packages/<dir>/package.json` that declares a non-empty string name.
+ * `listDirs()` gives the entries of `packages/`, `readManifest(path)` a
+ * manifest's text or null, so the working tree and a base reference are read
+ * by the same rule.
+ */
+function readWorkspacePackages(listDirs, readManifest) {
+  const packages = new Map();
+  for (const dir of listDirs()) {
+    const path = `packages/${dir}/package.json`;
+    const text = readManifest(path);
+    if (text === null) continue;
     try {
-      const name = JSON.parse(readFileSync(manifest, "utf8")).name;
-      if (typeof name === "string" && name) names.add(name);
+      const name = JSON.parse(text).name;
+      if (typeof name === "string" && name) packages.set(path, name);
     } catch {
       // an unreadable manifest names no package
     }
   }
-  return names;
+  return packages;
+}
+
+/** The workspace packages of the working tree (Map<manifest path, name>). */
+export function workspacePackageManifests(repoRoot) {
+  return readWorkspacePackages(
+    () => {
+      try {
+        return readdirSync(join(repoRoot, "packages"));
+      } catch {
+        return [];
+      }
+    },
+    (path) => (existsSync(join(repoRoot, path)) ? readFileSync(join(repoRoot, path), "utf8") : null),
+  );
+}
+
+/** The workspace packages at the reference `ref` (Map<manifest path, name>), read with git. */
+export function workspacePackageManifestsAtRef(repoRoot, ref) {
+  const git = (args) =>
+    execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+  return readWorkspacePackages(
+    () => {
+      try {
+        return git(["ls-tree", "--name-only", `${ref}:packages`]).split("\n").filter(Boolean);
+      } catch {
+        return [];
+      }
+    },
+    (path) => {
+      try {
+        return git(["show", `${ref}:${path}`]);
+      } catch {
+        return null;
+      }
+    },
+  );
+}
+
+/** The names the workspace packages declare. */
+export function workspacePackageNames(repoRoot) {
+  return new Set(workspacePackageManifests(repoRoot).values());
+}
+
+/** Are the workspace packages (each manifest path with its name) the same at `ref` as in the working tree? */
+export function workspacePackagesUnchangedAtRef(repoRoot, ref) {
+  const now = workspacePackageManifests(repoRoot);
+  const atRef = workspacePackageManifestsAtRef(repoRoot, ref);
+  if (now.size !== atRef.size) return false;
+  for (const [path, name] of now) if (atRef.get(path) !== name) return false;
+  return true;
+}
+
+/** The refusal note when the scanning context changed against the base. */
+export const PACKAGES_CHANGED_NOTE =
+  "the workspace packages changed against the base: a new setup key cannot be told from a new crossing; " +
+  "land the wider reading and the package change apart";
+
+/**
+ * The admission against the base reference `ref`: a key's file must be
+ * byte-identical at `ref` AND the workspace packages the classification reads
+ * must be the same there; if they are not, nothing is admitted
+ * (`packagesChanged`). Without a reference nothing is admitted.
+ */
+export function baseAdmission(repoRoot, ref) {
+  if (!ref) return { packagesChanged: false, isUnchangedAtBase: () => false };
+  if (!workspacePackagesUnchangedAtRef(repoRoot, ref)) return { packagesChanged: true, isUnchangedAtBase: () => false };
+  return { packagesChanged: false, isUnchangedAtBase: (rel) => fileUnchangedAtRef(repoRoot, ref, rel) };
 }
 
 function isFunctionLike(node) {
@@ -516,6 +621,69 @@ function importsApplicationModule(body, ctx) {
   return found;
 }
 
+/**
+ * The compiler's own visit of the `return` statements that belong to one
+ * function body: it descends only into statements that can hold such a
+ * `return` (blocks, `if`, loops, `switch`, `try`, labels) and never into an
+ * expression or a declaration, so the returns of a nested function, method,
+ * accessor, constructor or class are never reached. It is not in the
+ * compiler's public typings, so its absence fails the scan closed.
+ */
+function forEachOwnReturn(body, visit) {
+  if (typeof ts.forEachReturnStatement !== "function") {
+    throw new Error("the TypeScript compiler no longer offers forEachReturnStatement; the setup call reading cannot read a function's returns");
+  }
+  ts.forEachReturnStatement(body, (statement) => {
+    visit(statement);
+    return undefined;
+  });
+}
+
+/**
+ * The function a direct call names in the module, or null: a function
+ * declaration with a body, or a `const` initialized to an arrow function.
+ */
+function moduleFunctionOfCall(call, ctx) {
+  const callee = unwrapExpression(call.expression);
+  if (!callee || !ts.isIdentifier(callee)) return null;
+  for (const entry of ctx.bindings.get(callee) ?? []) {
+    if (entry.kind === "declared" && ts.isFunctionDeclaration(entry.node) && entry.node.body) return entry.node;
+    const init = entry.kind === "variable" ? unwrapExpression(entry.initializer) : null;
+    if (init && ts.isArrowFunction(init)) return init;
+  }
+  return null;
+}
+
+/** The values a function returns: an arrow function's expression body, or the values of its own `return` statements. */
+function ownReturnedValues(fn) {
+  if (!ts.isBlock(fn.body)) return [fn.body];
+  const values = [];
+  forEachOwnReturn(fn.body, (statement) => {
+    if (statement.expression) values.push(statement.expression);
+  });
+  return values;
+}
+
+/**
+ * Does a direct call of a function of the module give content that contains
+ * an application element (stage 2, the call reading)? What the function
+ * returns is read by the content reading, ONE level deep: a call inside the
+ * returned value is not read again, so a call never leads back into a
+ * function being read (no recursion). The one-level state is the call
+ * reading's own and never decides whether a binding is judged as a JSX tag.
+ */
+function callContainsApplicationElement(call, ctx, seen) {
+  if (ctx.readingCall) return false;
+  const fn = moduleFunctionOfCall(call, ctx);
+  if (!fn) return false;
+  ctx.readingCall = true;
+  try {
+    return ownReturnedValues(fn).some((value) => containsApplicationElement(value, ctx, seen));
+  } finally {
+    ctx.readingCall = false;
+  }
+}
+
 /** Is a JSX tag (i) a lower-case HTML tag or an application component (ii, iii)? */
 function tagIsApplication(tag, ctx, seen) {
   if (ts.isIdentifier(tag)) {
@@ -558,6 +726,7 @@ export function containsApplicationElement(node, ctx, seen = new Set()) {
   if (isComma(expr)) return containsApplicationElement(expr.right, ctx, seen);
   if (ts.isArrayLiteralExpression(expr)) return expr.elements.some((el) => containsApplicationElement(el, ctx, seen));
   if (ts.isSpreadElement(expr)) return containsApplicationElement(expr.expression, ctx, seen);
+  if (ts.isCallExpression(expr)) return callContainsApplicationElement(expr, ctx, seen);
   if (ts.isIdentifier(expr)) {
     return (ctx.bindings.get(expr) ?? []).some(
       (entry) =>
@@ -592,7 +761,7 @@ export function setupPageMounts(rel, text, { workspacePackages = new Set() } = {
   if (!CONNECTOR_SETUP_PAGE_MODULES.some((specifier) => text.includes(specifier))) return found;
   const sf = parse(rel, text);
   const bindings = moduleBindings(sf);
-  const ctx = { bindings, workspacePackages };
+  const ctx = { bindings, workspacePackages, readingCall: false };
   const visit = (node) => {
     let opening = null;
     let children = [];
@@ -816,7 +985,24 @@ export function ownerProblems(doc) {
  * introduced by this change and is not constrained. An invalid count on either
  * side fails.
  */
-export function baseGrowth(baseDoc, committedDoc) {
+/**
+ * The reading-born admission (`setup` only): a NEW key (absent from
+ * `previousDoc`) whose file is byte-identical at the base. The code did not
+ * change, only the gate's reading did; a key already on the previous floor is
+ * never admitted to grow.
+ */
+function admittedGrowth(section, key, previousDoc, isUnchangedAtBase) {
+  if (!ADMITTED_SECTIONS.has(section)) return false;
+  if (Object.hasOwn(previousDoc?.[section] ?? {}, key)) return false;
+  return isUnchangedAtBase(fileOfKey(key));
+}
+
+/** The key of a `diffGrown` entry (`<key> (<from> -> <to>)`). */
+function keyOfGrownEntry(entry) {
+  return entry.slice(0, entry.lastIndexOf(" ("));
+}
+
+export function baseGrowth(baseDoc, committedDoc, { isUnchangedAtBase = () => false } = {}) {
   const grown = [
     ...countProblems(baseDoc).map((p) => `base floor: ${p}`),
     ...countProblems(committedDoc).map((p) => `committed floor: ${p}`),
@@ -825,7 +1011,9 @@ export function baseGrowth(baseDoc, committedDoc) {
     if (!holdsSection(baseDoc, section)) continue;
     const base = sectionCounts(baseDoc, section);
     const committed = sectionCounts(committedDoc, section);
-    for (const entry of diffGrown(base, committed)) grown.push(`${section}: ${entry}`);
+    for (const entry of diffGrown(base, committed)) {
+      if (!admittedGrowth(section, keyOfGrownEntry(entry), baseDoc, isUnchangedAtBase)) grown.push(`${section}: ${entry}`);
+    }
     // A new key is growth even at count 0 (diffGrown sees no rise from an absent 0).
     for (const [k, c] of Object.entries(committed)) {
       if (c === 0 && !Object.hasOwn(base, k)) grown.push(`${section}: ${k} (new key at count 0)`);
@@ -850,11 +1038,12 @@ export function baseRefProblem(ref, repoRoot, variable) {
 
 /**
  * The floor document `--write-baseline` writes. Refuses (throws) a floor that
- * grew against `committedDoc` (a new key, also at count 0, or a raised count);
- * a section `committedDoc` does not hold yet is introduced. Existing owners are
+ * grew against `committedDoc` (a new key, also at count 0, or a raised count),
+ * except the reading-born admission (a new `setup` key whose file is unchanged
+ * at the base); a section `committedDoc` does not hold yet is introduced. Existing owners are
  * kept; a new entry is written with owner UNASSIGNED.
  */
-export function writeBaselineDoc(committedDoc, live) {
+export function writeBaselineDoc(committedDoc, live, { isUnchangedAtBase = () => false } = {}) {
   if (committedDoc) {
     const invalid = countProblems(committedDoc);
     if (invalid.length) {
@@ -864,7 +1053,9 @@ export function writeBaselineDoc(committedDoc, live) {
     for (const section of SECTIONS) {
       if (!holdsSection(committedDoc, section)) continue;
       const counts = live[section] ?? {};
-      for (const entry of diffGrown(sectionCounts(committedDoc, section), counts)) grown.push(`${section}: ${entry}`);
+      for (const entry of diffGrown(sectionCounts(committedDoc, section), counts)) {
+        if (!admittedGrowth(section, keyOfGrownEntry(entry), committedDoc, isUnchangedAtBase)) grown.push(`${section}: ${entry}`);
+      }
       // A new key is never written, also at count 0.
       for (const [k, c] of Object.entries(counts)) {
         if (c === 0 && !Object.hasOwn(committedDoc[section], k)) grown.push(`${section}: ${k} (new key at count 0)`);
@@ -872,7 +1063,8 @@ export function writeBaselineDoc(committedDoc, live) {
     }
     if (grown.length) {
       const err = new Error(
-        `refusing to write a GROWN floor (shrink-only; move the code into the extension that owns it instead):\n` +
+        `refusing to write a GROWN floor (shrink-only; move the code into the extension that owns it instead; a new ` +
+          `setup key of a file unchanged since the base is admitted only with APPLICATION_BORDER_BASE set to the base branch):\n` +
           grown.map((g) => `  + ${g}`).join("\n"),
       );
       err.grown = grown;
@@ -928,13 +1120,18 @@ function main() {
     process.exit(2);
   }
   const committed = existsSync(BASELINE_PATH) ? JSON.parse(readFileSync(BASELINE_PATH, "utf8")) : null;
+  // Byte identity is read at the base reference only: without APPLICATION_BORDER_BASE
+  // nothing is admitted (a file committed with a new crossing is identical at HEAD);
+  // nor when the workspace packages the classification reads changed against the base.
+  const { packagesChanged, isUnchangedAtBase } = baseAdmission(REPO_ROOT, baseRef);
 
   if (args.includes("--write-baseline")) {
     let doc;
     try {
-      doc = writeBaselineDoc(committed, live);
+      doc = writeBaselineDoc(committed, live, { isUnchangedAtBase });
     } catch (err) {
       console.error(`${TAG} FAIL — ${err.message}`);
+      if (packagesChanged && err.grown) console.error(`  (${PACKAGES_CHANGED_NOTE})`);
       process.exit(1);
     }
     writeFileSync(BASELINE_PATH, JSON.stringify(doc, null, 2) + "\n");
@@ -973,10 +1170,11 @@ function main() {
       baseText = null; // the reference resolves but holds no floor: the introducing change, no constraint
     }
     if (baseText) {
-      const grew = baseGrowth(JSON.parse(baseText), committed);
+      const grew = baseGrowth(JSON.parse(baseText), committed, { isUnchangedAtBase });
       if (grew.length) {
         console.error(`${TAG} FAIL — the committed floor GREW vs ${baseRef} (shrink-only; no regenerate can raise it):`);
         grew.forEach((g) => console.error(`  + ${g}`));
+        if (packagesChanged) console.error(`  (${PACKAGES_CHANGED_NOTE})`);
         process.exit(1);
       }
     }
