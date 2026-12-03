@@ -1405,17 +1405,56 @@ export function stripTableValue(expr) {
   }
 }
 
-/** The name the runtime uses for a key that is fixed in the source, or null. */
+/**
+ * The runtime key (the property name string) of a number or bigint literal, with
+ * an optional sign, or null. The parser already gives a number literal's text in
+ * decimal (hex, octal, binary, exponent and separators resolved), so String(Number())
+ * is the runtime's own ToString. A bigint keeps its spelling, so BigInt() reads it.
+ * `+` on a bigint throws at run time: not fixed.
+ */
+function numericKey(e, sign) {
+  if (ts.isNumericLiteral(e)) {
+    const n = Number(e.text);
+    return String(sign === "-" ? -n : n);
+  }
+  if (ts.isBigIntLiteral(e)) {
+    if (sign === "+") return null;
+    const n = BigInt(e.text.slice(0, -1).replace(/_/g, ""));
+    return String(sign === "-" ? -n : n);
+  }
+  return null;
+}
+
+function stripParens(e) {
+  let x = e;
+  while (ts.isParenthesizedExpression(x)) x = x.expression;
+  return x;
+}
+
+/**
+ * The name the runtime uses for a property name that is fixed in the source, or
+ * null (not fixed). Fixed: an identifier; a string literal; a number or bigint
+ * literal (`0x10` -> "16", `1e3` -> "1000", `1_000` -> "1000", `1n` -> "1"); in
+ * brackets, a string, a template without substitutions, a number or bigint
+ * literal, or one of those numbers with a single `-` or `+` (`[-1]` -> "-1",
+ * `[+1]` -> "1", `[-0]` -> "0"; `[+1n]` throws at run time, so it is not fixed).
+ * Every other computed expression is not fixed.
+ */
 function fixedKeyName(name) {
   if (ts.isComputedPropertyName(name)) {
-    let e = name.expression;
-    while (ts.isParenthesizedExpression(e)) e = e.expression;
+    const e = stripParens(name.expression);
     if (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) return e.text;
-    if (ts.isNumericLiteral(e)) return String(Number(e.text));
+    if (ts.isNumericLiteral(e) || ts.isBigIntLiteral(e)) return numericKey(e, "");
+    if (
+      ts.isPrefixUnaryExpression(e) &&
+      (e.operator === ts.SyntaxKind.MinusToken || e.operator === ts.SyntaxKind.PlusToken)
+    ) {
+      return numericKey(stripParens(e.operand), e.operator === ts.SyntaxKind.MinusToken ? "-" : "+");
+    }
     return null;
   }
   if (ts.isIdentifier(name) || ts.isStringLiteral(name)) return name.text;
-  if (ts.isNumericLiteral(name)) return String(Number(name.text));
+  if (ts.isNumericLiteral(name) || ts.isBigIntLiteral(name)) return numericKey(name, "");
   return null;
 }
 
@@ -1425,8 +1464,8 @@ function fixedKeyName(name) {
  * absent or does not parse; it holds no top-level `const` exported under the
  * table's name (`export const` or a local `export { <local> as <name> }`), or more than one; the value (through parentheses, `as`, `satisfies`,
  * `<T>x` and `Object.freeze(...)` only) is not an object literal; or a member has
- * no fixed name (a spread, or a computed key that is not a string or number
- * literal). A member with a fixed name is one entry: a property, a shorthand
+ * no fixed name (fixedKeyName: a spread, a computed key other than a literal, or
+ * a `__proto__:` that sets the prototype). A member with a fixed name is one entry: a property, a shorthand
  * property, a method or a getter (a setter alone gives no entry to look up).
  * The entry's name is the key the runtime looks up; a name written twice is one entry.
  */
@@ -1459,14 +1498,21 @@ export function readTranslatorTable(text, rel = TRANSLATOR_TABLE_MODULE, tableNa
   const names = [];
   for (const m of value.properties) {
     if (ts.isSetAccessorDeclaration(m)) continue; // a setter alone gives no entry to look up
+    // `__proto__: x` (not in brackets, not shorthand) sets the object's prototype and adds no
+    // entry the lookup can read by its own name: not fixed.
+    const setsPrototype =
+      ts.isPropertyAssignment(m) && !ts.isComputedPropertyName(m.name) && fixedKeyName(m.name) === "__proto__";
     const name = ts.isShorthandPropertyAssignment(m)
       ? m.name.text
-      : ts.isPropertyAssignment(m) || ts.isMethodDeclaration(m) || ts.isGetAccessorDeclaration(m)
+      : (ts.isPropertyAssignment(m) && !setsPrototype) || ts.isMethodDeclaration(m) || ts.isGetAccessorDeclaration(m)
         ? fixedKeyName(m.name)
-        : null; // a spread
+        : null; // a spread, or a prototype set by `__proto__:`
     if (name === null) {
       const { line } = sf.getLineAndCharacterOfPosition(m.getStart(sf));
-      throw new ScannerError(`${rel}:${line + 1}: a member of ${where} has no fixed name (a spread or a computed key); the check cannot read it`);
+      throw new ScannerError(
+        `${rel}:${line + 1}: a member of ${where} has no fixed name (a spread, a computed key that is not a literal, ` +
+          "or a `__proto__:` that sets the prototype); the check cannot read it",
+      );
     }
     names.push(name);
   }

@@ -75,6 +75,66 @@ describe("the entries of the table", () => {
     ).toEqual(["quillOutput", "maple-output", "42", "birch-output", "7", "ledgerOutput", "fern-output", "cedar-output"]);
   });
 
+  // Every property-name form an object literal can have, with the key the runtime uses.
+  // A row's expected value is the list of entries it gives, or NOT_FIXED (the check stops).
+  const NOT_FIXED = /has no fixed name/;
+  const FORMS = [
+    ["identifier", "quillOutput: t", ["quillOutput"]],
+    ["keyword as identifier", "default: t", ["default"]],
+    ["double-quoted string", '"maple-output": t', ["maple-output"]],
+    ["single-quoted string", "'maple-output': t", ["maple-output"]],
+    ["decimal number", "42: t", ["42"]],
+    ["fraction", "0.5: t", ["0.5"]],
+    ["hex number", "0x10: t", ["16"]],
+    ["octal number", "0o17: t", ["15"]],
+    ["binary number", "0b11: t", ["3"]],
+    ["exponent", "1e3: t", ["1000"]],
+    ["large exponent", "1e21: t", ["1e+21"]],
+    ["numeric separators", "1_000: t", ["1000"]],
+    ["bigint", "1n: t", ["1"]],
+    ["hex bigint", "0x10n: t", ["16"]],
+    ["string in brackets", '["birch-output"]: t', ["birch-output"]],
+    ["template without substitutions in brackets", "[`cedar-output`]: t", ["cedar-output"]],
+    ["number in brackets", "[7]: t", ["7"]],
+    ["hex number in brackets", "[0x10]: t", ["16"]],
+    ["negative number in brackets", "[-1]: t", ["-1"]],
+    ["positive sign in brackets", "[+1]: t", ["1"]],
+    ["negative zero in brackets", "[-0]: t", ["0"]],
+    ["negative number in parentheses in brackets", "[(-(1))]: t", ["-1"]],
+    ["bigint in brackets", "[1n]: t", ["1"]],
+    ["negative bigint in brackets", "[-1n]: t", ["-1"]],
+    ["positive sign on a bigint (throws at run time)", "[+1n]: t", NOT_FIXED],
+    ["template with a substitution in brackets", "[`a-${key}`]: t", NOT_FIXED],
+    ["name in brackets", "[key]: t", NOT_FIXED],
+    ["two signs in brackets", "[- -1]: t", NOT_FIXED],
+    ["sign on a name in brackets", "[-key]: t", NOT_FIXED],
+    ["shorthand", "ledgerOutput", ["ledgerOutput"]],
+    ["method", '"fern-output"(surfaceId: string) { return t(surfaceId); }', ["fern-output"]],
+    ["getter", 'get "cedar-output"() { return t; }', ["cedar-output"]],
+    ["setter alone", 'set "only-setter-output"(_v: unknown) {}', []],
+    ["spread", "...more()", NOT_FIXED],
+    ["__proto__ that sets the prototype", "__proto__: t", NOT_FIXED],
+    ["quoted __proto__ that sets the prototype", '"__proto__": t', NOT_FIXED],
+    ["__proto__ in brackets (an own entry)", '["__proto__"]: t', ["__proto__"]],
+  ];
+  it.each(FORMS)("property-name form: %s", (_label, member, expected) => {
+    const r = namesOf(tableOf(objectOf([member])));
+    if (expected === NOT_FIXED) expect(String(r)).toMatch(NOT_FIXED);
+    else expect(r).toEqual(expected);
+  });
+
+  it("each fixed form's expected key is the key the JavaScript runtime gives", () => {
+    const t = () => [];
+    const key = "x";
+    void key;
+    const runtime = {
+      quillOutput: t, default: t, "maple-output": t, 42: t, 0.5: t, 0x10: t, 0o17: t, 0b11: t, 1e3: t, 1e21: t, 1_000: t,
+      ["birch-output"]: t, [`cedar-output`]: t, [7]: t, [-1]: t, [+1]: t, [-0]: t, [-1n]: t, ["__proto__"]: t,
+    };
+    const fixed = FORMS.filter(([, , e]) => Array.isArray(e) && e.length === 1).map(([, , e]) => e[0]);
+    for (const k of Object.keys(runtime)) expect(fixed).toContain(k);
+  });
+
   it.each([
     ["as const", `${objectOf(['"quill-output": t'])} as const`],
     ["satisfies", `${objectOf(['"quill-output": t'])} satisfies Record<string, Translator>`],

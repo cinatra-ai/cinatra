@@ -247,9 +247,15 @@ package that the two locks name, under `extensions/`.
   parentheses, `as` (also `as const`), `satisfies`, `<T>x` and
   `Object.freeze(...)` only, and must be an object literal.
 - Each member is one entry under the key the runtime looks up: a property, a
-  shorthand property, a method or a getter (a setter alone gives no entry). The
-  key may be an identifier, a string or a number, or a string or number in
-  brackets. A name written twice is one entry.
+  shorthand property, a method or a getter (a setter alone gives no entry). A
+  key is fixed when it is an identifier, a string, or a number or bigint in any
+  spelling (`0x10` gives "16", `1e3` gives "1000", `1_000` gives "1000", `1n`
+  gives "1"). In brackets, a key is fixed when it is a string, a template
+  without substitutions, or a number or bigint with at most one `-` or `+`
+  (`[-1]` gives "-1", `[+1]` gives "1", `[-0]` gives "0"). `[+1n]` is not
+  fixed, because it throws at run time. Every other key is not fixed. So is
+  `__proto__:` without brackets, because it sets the prototype and adds no
+  entry. A name written twice is one entry.
 - The users of an entry are the packages whose bindings name it, plus the
   packages that the binding's `id` and `declaredBy` name. The family is the
   users plus every package that reaches one of them through the packages its
@@ -260,9 +266,9 @@ package that the two locks name, under `extensions/`.
 The check fails closed (exit 2, with a message that says what it could not
 read) when: the module is absent or does not parse; it holds no `const`
 exported under the table's name, or more than one; the value is not an object
-literal through the wrappers above; a member has no fixed name (a spread, or a
-computed key that is not a string or number); or a locked package has no
-readable manifest.
+literal through the wrappers above; a member has no fixed name (a spread, a
+key in brackets that is not one of the fixed forms above, or a `__proto__:`
+that sets the prototype); or a locked package has no readable manifest.
 
 The section is a shrink-only list like the others: a new entry fails, a
 removed entry is stale until `--write-baseline` drops it, and the base guard
@@ -289,6 +295,9 @@ Stated limits:
 
 - The check does not read the lookup. Any other table or other way of choosing
   a mid-run translator by name is not read.
+- Only `Object.freeze(...)` spelled out by that name is read through. A freeze
+  through another name (for example `const { freeze } = Object` or an alias of
+  `Object`) leaves a value that is not an object literal, and the check stops.
 - A branch for one step inside a translator that stays generic (for example a
   fixed heading in the setup form) is not read.
 - An entry that no pinned extension names yet passes. It becomes a finding in
