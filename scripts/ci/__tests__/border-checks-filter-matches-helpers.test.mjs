@@ -73,7 +73,7 @@ function globToRegExp(glob) {
       } else out += ".*";
     } else if (c === "*") out += "[^/]*";
     else if (c === "?") out += "[^/]";
-    else out += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    else out += c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   }
   return new RegExp(`^${out}$`);
 }
@@ -110,10 +110,14 @@ function gatesPnpmRuns(doc) {
 /** The border scripts that no step of gates-pnpm runs as `node <script>` (alone, after `&&`, `;`, `|` or on its own line). */
 function missingBorderScripts(doc) {
   const runs = gatesPnpmRuns(doc);
-  return BORDER_SCRIPTS.filter((script) => {
-    const re = new RegExp(`(?:^|[\\s;&|(])node\\s+${script.replace(/[.]/g, "\\.")}(?=[\\s;&|)]|$)`, "m");
-    return !runs.some((run) => re.test(run.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n")));
-  });
+  // Tokens, not a pattern built from the path: `node` followed by the script, split at blanks, `;`, `&`, `|` and parentheses.
+  const tokens = runs.flatMap((run) =>
+    run
+      .split("\n")
+      .filter((l) => !/^\s*#/.test(l))
+      .map((l) => l.split(/[\s;&|()]+/)),
+  );
+  return BORDER_SCRIPTS.filter((script) => !tokens.some((line) => line.some((t, i) => t === "node" && line[i + 1] === script)));
 }
 
 /** The relative specifiers of the top-level import and export-from declarations of one file. */
