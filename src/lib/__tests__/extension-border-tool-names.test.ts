@@ -15,9 +15,15 @@
 //      (the one builder of the mount, the delegated-chat plan and an agent run's served
 //      names) with the host's registration pass (`registerAllCapabilities`). Its capability
 //      plan records every `registerTool` call at the server's one choke point, the reserved
-//      built-ins the runtime server adds after the pass (`system_screen_lookup`) included.
-//      A name the server registers more often than the extension roads account for is
-//      registered by core itself and is not an extension's.
+//      built-ins the runtime server adds after the pass (`system_screen_lookup`) included,
+//      with the outcome of each. The primitive-handler road (`collectAllPrimitiveHandlers`)
+//      is read beside it. Only SERVED names count (`plan.servable`, the handler map's keys);
+//      a refused, collision-skipped or duplicate attempt is nobody's. Who registered a served
+//      name (namesByRegistrant): an entry stamped with an extension's provenance
+//      (`dispatchTarget.kind` `extension-*`, `ownerPackage`) is that extension's; an entry
+//      without a stamp is a connector's when the connector's module or handler factory of the
+//      generated manifest produces the name, and core's otherwise. Extension names that core
+//      also serves are core's.
 // Only the outer edges are stubbed: the database (the root suite's stub, and the two
 // lifecycle reads of the boot loader below, which answer "every bundled record is live").
 //
@@ -95,18 +101,27 @@
 // unless CINATRA_REQUIRE_EXTENSIONS=1, which turns a missing tree into a failure.
 //
 // red-first-pin: counts a name only when an extension registers it and core does not
-// red-first-pin: a name that core registers more often than the extension roads is core's
 // red-first-pin: compares the crossings with the recorded list both ways
 // red-first-pin: the recorded list may not grow against the base
 // red-first-pin: the recorded list does not grow against the base branch
 // red-first-pin: seeds the prefix reading once, and then never lets it grow
 // red-first-pin: decides a gone prefix entry with missing extensions by its token alone
+// red-first-pin: core, served
+// red-first-pin: core, refused
+// red-first-pin: core, duplicate (the second attempt is refused)
+// red-first-pin: extension, served
+// red-first-pin: extension, refused
+// red-first-pin: extension, duplicate of another extension's name (the second attempt is refused)
+// red-first-pin: extension, colliding with a core name (shadowed: not served as the extension's)
+// red-first-pin: a connector module's registration (no stamp) is the connector's by the manifest's record, and refused it is nobody's
+// red-first-pin: on the primitive-handler road a served key a connector's handler factory produces is the connector's, any other is core's
 
 import { describe, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
+import { z } from "zod";
 
 vi.mock("@/lib/static-bundle-lifecycle", () => ({ ensureStaticBundleLifecycleAnchors: async () => undefined }));
 vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
@@ -172,18 +187,54 @@ export function extensionToolOwners(
   return owners;
 }
 
-/** The names core registers itself: the host pass registered the name more often than
- *  the connector modules and the replayed extension tools account for. */
-export function coreRegisteredNames(
-  passCounts: ReadonlyMap<string, number>,
-  moduleCounts: ReadonlyMap<string, number>,
-  replayed: ReadonlySet<string>,
-): Set<string> {
-  const core = new Set<string>();
-  for (const [name, count] of passCounts) {
-    if (count - (moduleCounts.get(name) ?? 0) - (replayed.has(name) ? 1 : 0) > 0) core.add(name);
+/** One entry of the host's capability plan, as far as the derivation reads it. */
+type PlanEntry = {
+  registeredName: string;
+  ownerPackage: string | null;
+  dispatchTarget: { kind: string } | null;
+  identityFailure: string | null;
+};
+type PlanLike = { entries: readonly PlanEntry[]; servable: readonly PlanEntry[] };
+
+/** Who registered each name the host SERVES, on its two tool roads.
+ *  The MCP road: the entries of the assembled server's capability plan that `registerTool` accepted
+ *  (`plan.servable`). The registrant of an entry is read from its own fields: an entry whose
+ *  `dispatchTarget.kind` is `extension-default` or `extension-versioned` carries the provenance the
+ *  host stamps on an extension's replayed registration, and its `ownerPackage` is that extension. An
+ *  entry without a stamp is planned under the host's identity (`ownerPackage` = the host package,
+ *  `dispatchTarget.kind` = `host`); the plan does not tell core from a connector module there, so the
+ *  source the product records decides: a name a connector MCP module of the generated manifest
+ *  registers (`connectorModuleNames`, slug-keyed) is that connector's, any other is core's. An entry
+ *  whose identity failed (`identityFailure`) names no registrant and counts as core's, so it can only
+ *  suppress a finding, never make one.
+ *  The primitive-handler road (`collectAllPrimitiveHandlers`): a served key a connector primitive
+ *  handler factory of the generated manifest produces (`connectorHandlerNames`) is that connector's,
+ *  any other key is core's.
+ *  A refused, collision-skipped or duplicate attempt is not served and belongs to neither set. */
+export function namesByRegistrant(input: {
+  plan: PlanLike;
+  connectorModuleNames: ReadonlyMap<string, readonly string[]>;
+  servedHandlerNames: Iterable<string>;
+  connectorHandlerNames: ReadonlyMap<string, readonly string[]>;
+}): { coreNames: Set<string>; registrations: { name: string; owner: string }[] } {
+  const coreNames = new Set<string>();
+  const registrations: { name: string; owner: string }[] = [];
+  for (const e of input.plan.servable) {
+    const name = e.registeredName;
+    if (e.identityFailure === null && e.ownerPackage && /^extension-/.test(e.dispatchTarget?.kind ?? "")) {
+      registrations.push({ name, owner: e.ownerPackage });
+    } else if (e.identityFailure === null && input.connectorModuleNames.has(name)) {
+      for (const slug of input.connectorModuleNames.get(name)!) registrations.push({ name, owner: slug });
+    } else {
+      coreNames.add(name);
+    }
   }
-  return core;
+  for (const name of input.servedHandlerNames) {
+    const slugs = input.connectorHandlerNames.get(name);
+    if (slugs) for (const slug of slugs) registrations.push({ name, owner: slug });
+    else coreNames.add(name);
+  }
+  return { coreNames, registrations };
 }
 
 function requireReader() {
@@ -306,23 +357,6 @@ describe("tool-name border: the comparison (made-up packages)", () => {
       new Set(["shared_list"]),
     );
     expect([...owners]).toEqual([["acme_widget_send", ["@zz-vendor/acme-connector"]]]);
-  });
-
-  it("a name that core registers more often than the extension roads is core's", () => {
-    const core = coreRegisteredNames(
-      new Map([
-        ["core_only", 1],
-        ["module_only", 1],
-        ["replayed_only", 1],
-        ["module_and_core", 2],
-      ]),
-      new Map([
-        ["module_only", 1],
-        ["module_and_core", 1],
-      ]),
-      new Set(["replayed_only"]),
-    );
-    expect([...core].sort()).toEqual(["core_only", "module_and_core"]);
   });
 
   it("reports an exact literal and not a longer literal that contains the name", () => {
@@ -636,6 +670,143 @@ describe("tool-name border: the comparison (made-up packages)", () => {
   });
 });
 
+describe("tool-name border: whose names the host serves, read from the real plan builder (made-up registrations)", () => {
+  type Server = { registerTool: (name: string, config: unknown, cb: () => unknown) => unknown };
+  const VALID = () => ({ inputSchema: z.object({}) });
+  // A raw JSON Schema: no Standard Schema, so the SDK's registerTool rejects it at registration.
+  const REJECTED = () => ({ inputSchema: { type: "object" } });
+  /** The config an extension's replayed registration carries: the provenance the host stamps. */
+  const stamped = async (pkg: string, name: string, base: Record<string, unknown>) => {
+    const { primitiveProvenanceStamp } = await import("@cinatra-ai/mcp-server/capability-plan");
+    return {
+      ...base,
+      ...primitiveProvenanceStamp({
+        ownerPackage: pkg,
+        resolvedVersion: "1.0.0",
+        dispatchTarget: { kind: "extension-default", packageName: pkg, version: "1.0.0", name },
+      }),
+    };
+  };
+  /** Registers like the product's pass: a refused registration is caught and the pass goes on. */
+  const tryRegister = (server: Server, name: string, config: unknown) => {
+    try {
+      server.registerTool(name, config, () => ({ content: [] }));
+    } catch {
+      // refused: the plan records the outcome
+    }
+  };
+  /** The plan the product's builder (`createMcpRuntimeServer`) hands over for these registrations. */
+  const planOf = async (register: (server: Server) => Promise<void>): Promise<PlanLike> => {
+    const { createMcpRuntimeServer } = await import("@cinatra-ai/mcp-server");
+    let plan: PlanLike | undefined;
+    await createMcpRuntimeServer({
+      name: "zz-mcp-server",
+      version: "0.0.0",
+      registerCapabilities: (server) => register(server as unknown as Server),
+      onCapabilityPlan: (p) => {
+        plan = p;
+      },
+    });
+    expect(plan).toBeDefined();
+    return plan!;
+  };
+  const sets = (plan: PlanLike, extra: Partial<Parameters<typeof namesByRegistrant>[0]> = {}) => {
+    const { coreNames, registrations } = namesByRegistrant({
+      plan,
+      connectorModuleNames: new Map(),
+      servedHandlerNames: [],
+      connectorHandlerNames: new Map(),
+      ...extra,
+    });
+    return { coreNames, owners: extensionToolOwners(registrations, coreNames) };
+  };
+  const ACME = "@zz-vendor/acme-connector";
+
+  // registrant x outcome -> core set / extension set
+  const table: { row: string; register: (s: Server) => Promise<void>; core: string[]; extension: [string, string[]][] }[] = [
+    { row: "core, served", register: async (s) => tryRegister(s, "zz_core_status", VALID()), core: ["zz_core_status"], extension: [] },
+    { row: "core, refused", register: async (s) => tryRegister(s, "zz_core_bad", REJECTED()), core: [], extension: [] },
+    {
+      row: "core, duplicate (the second attempt is refused)",
+      register: async (s) => {
+        tryRegister(s, "zz_core_twice", VALID());
+        tryRegister(s, "zz_core_twice", VALID());
+      },
+      core: ["zz_core_twice"],
+      extension: [],
+    },
+    { row: "extension, served", register: async (s) => tryRegister(s, "acme_send", await stamped(ACME, "acme_send", VALID())), core: [], extension: [["acme_send", [ACME]]] },
+    { row: "extension, refused", register: async (s) => tryRegister(s, "acme_bad", await stamped(ACME, "acme_bad", REJECTED())), core: [], extension: [] },
+    {
+      row: "extension, duplicate of another extension's name (the second attempt is refused)",
+      register: async (s) => {
+        tryRegister(s, "acme_send", await stamped(ACME, "acme_send", VALID()));
+        tryRegister(s, "acme_send", await stamped("@zz-vendor/beta-connector", "acme_send", VALID()));
+      },
+      core: [],
+      extension: [["acme_send", [ACME]]],
+    },
+    {
+      row: "extension, colliding with a core name (shadowed: not served as the extension's)",
+      register: async (s) => {
+        tryRegister(s, "zz_core_status", VALID());
+        tryRegister(s, "zz_core_status", await stamped(ACME, "zz_core_status", VALID()));
+      },
+      core: ["zz_core_status"],
+      extension: [],
+    },
+  ];
+  for (const { row, register, core, extension } of table) {
+    it(`${row}`, async () => {
+      const { coreNames, owners } = sets(await planOf(register));
+      // The runtime server's own reserved built-in is core's in every row.
+      expect([...coreNames].sort()).toEqual([...core, "system_screen_lookup"].sort());
+      expect([...owners]).toEqual(extension);
+    });
+  }
+
+  it("a connector module's registration (no stamp) is the connector's by the manifest's record, and refused it is nobody's", async () => {
+    const plan = await planOf(async (s) => {
+      tryRegister(s, "zz_mod_list", VALID());
+      tryRegister(s, "zz_mod_bad", REJECTED());
+    });
+    const { coreNames, owners } = sets(plan, { connectorModuleNames: new Map([["zz_mod_list", ["acme-connector"]], ["zz_mod_bad", ["acme-connector"]]]) });
+    expect([...coreNames]).toEqual(["system_screen_lookup"]);
+    expect([...owners]).toEqual([["zz_mod_list", ["acme-connector"]]]);
+  });
+
+  it("on the primitive-handler road a served key a connector's handler factory produces is the connector's, any other is core's", async () => {
+    const plan = await planOf(async () => undefined);
+    const { coreNames, owners } = sets(plan, {
+      servedHandlerNames: ["acme_handler_get", "zz_core_handler_get"],
+      connectorHandlerNames: new Map([["acme_handler_get", ["acme-connector"]]]),
+    });
+    expect([...coreNames].sort()).toEqual(["system_screen_lookup", "zz_core_handler_get"]);
+    expect([...owners]).toEqual([["acme_handler_get", ["acme-connector"]]]);
+  });
+
+  it("a served extension tool beside a refused one of the same extension: the prefix in core is a finding", async () => {
+    const plan = await planOf(async (s) => {
+      tryRegister(s, "acme_send", await stamped(ACME, "acme_send", VALID()));
+      tryRegister(s, "acme_bad", await stamped(ACME, "acme_bad", REJECTED()));
+    });
+    const { coreNames, owners } = sets(plan);
+    const files = [{ file: "src/lib/zz-core.ts", text: 'if (name.startsWith("acme_")) run();' }];
+    expect(findToolNameCrossings(files, owners, coreNames).map(keyOf)).toEqual(["src/lib/zz-core.ts::acme_ (prefix)"]);
+  });
+
+  it("an extension name that collides with a core name is core's: neither the name nor its prefix is a finding", async () => {
+    const plan = await planOf(async (s) => {
+      tryRegister(s, "zz_core_status", VALID());
+      tryRegister(s, "zz_core_status", await stamped(ACME, "zz_core_status", VALID()));
+      tryRegister(s, "zz_core_send", await stamped(ACME, "zz_core_send", VALID()));
+    });
+    const { coreNames, owners } = sets(plan);
+    const files = [{ file: "src/lib/zz-core.ts", text: 'run("zz_core_status"); n.startsWith("zz_core_");' }];
+    expect(findToolNameCrossings(files, owners, coreNames).map(keyOf)).toEqual([]);
+  });
+});
+
 describe("tool-name border: the stale check when pinned extensions are missing (made-up packages)", () => {
   const has = (present: string[]) => (scope: string, name: string) => present.includes(`@${scope}/${name}`);
   const recorded: RecordedEntry[] = [
@@ -762,7 +933,8 @@ async function loadFactory(slug: string, entry: { load: () => Promise<unknown>; 
   return factory as (...args: unknown[]) => unknown;
 }
 
-/** Every tool the extensions register, with its owner, and the names core registers itself. */
+/** Every tool the extensions register, with its owner, and the names core registers itself: who
+ *  registered each name the host serves (namesByRegistrant). */
 async function readRegisteredTools() {
   // The boot wiring that runs before activation, as src/instrumentation.node.ts imports it.
   const boot = readFileSync(path.join(REPO_ROOT, "src/instrumentation.node.ts"), "utf8");
@@ -773,32 +945,29 @@ async function readRegisteredTools() {
   const failed = results.filter((r) => r.status === "failed");
   expect(failed.map((r) => `${r.packageName}: ${String((r as { error?: unknown }).error ?? (r as { reason?: string }).reason)}`)).toEqual([]);
 
-  const { listExtensionMcpTools, getEffectiveExtensionMcpTool } = await import("@/lib/extension-mcp-registry");
-  const registrations: { name: string; owner: string }[] = listExtensionMcpTools().map((t) => ({ name: t.name, owner: t.packageName }));
-
+  // The registration source the product records for a registration without a stamp: the
+  // slug-keyed connector entries of the generated manifest, each loaded as the host loads it.
   const { GENERATED_CONNECTOR_MCP_MODULES, GENERATED_CONNECTOR_PRIMITIVE_HANDLERS } = await import("@/lib/generated/extensions.server");
-  const moduleCounts = new Map<string, number>();
+  const add = (map: Map<string, string[]>, name: string, slug: string) => map.set(name, [...(map.get(name) ?? []), slug]);
+  const connectorModuleNames = new Map<string, string[]>();
   for (const [slug, entry] of Object.entries(GENERATED_CONNECTOR_MCP_MODULES)) {
     const mod = (await loadFactory(slug, entry))({}) as { registerCapabilities: (s: never) => unknown };
-    await mod.registerCapabilities(
-      recordingServer((name) => {
-        registrations.push({ name, owner: slug });
-        moduleCounts.set(name, (moduleCounts.get(name) ?? 0) + 1);
-      }),
-    );
+    await mod.registerCapabilities(recordingServer((name) => add(connectorModuleNames, name, slug)));
   }
+  const connectorHandlerNames = new Map<string, string[]>();
   for (const [slug, entry] of Object.entries(GENERATED_CONNECTOR_PRIMITIVE_HANDLERS)) {
     const handlers = (await loadFactory(slug, entry))() as Record<string, unknown>;
-    for (const name of Object.keys(handlers)) registrations.push({ name, owner: slug });
+    for (const name of Object.keys(handlers)) add(connectorHandlerNames, name, slug);
   }
 
-  // The host's assembled MCP server, built the way the product builds it: `createMcpRuntimeServer`
-  // (the one builder of the mount, the delegated-chat plan and an agent run's served names) with the
-  // host's registration pass. Its capability plan records every `registerTool` call at the server's
-  // one choke point, including the reserved built-ins the runtime server registers after the pass.
+  // The MCP road: the host's server assembled the way the product assembles it,
+  // `createMcpRuntimeServer` (the one builder of the mount, the delegated-chat plan and an agent
+  // run's served names) with the host's registration pass. Its capability plan records every
+  // `registerTool` call at the server's one choke point, the reserved built-ins the runtime server
+  // registers after the pass included, with the outcome of each.
   const { registerAllCapabilities } = await import("@/lib/mcp-server");
   const { createMcpRuntimeServer } = await import("@cinatra-ai/mcp-server");
-  let plan: { entries: readonly { registeredName: string }[] } | undefined;
+  let plan: PlanLike | undefined;
   await createMcpRuntimeServer({
     name: "cinatra-mcp-server",
     version: "0.2.0",
@@ -808,10 +977,11 @@ async function readRegisteredTools() {
     },
   });
   expect(plan, "the runtime server hands over its capability plan").toBeDefined();
-  const passCounts = new Map<string, number>();
-  for (const { registeredName } of plan!.entries) passCounts.set(registeredName, (passCounts.get(registeredName) ?? 0) + 1);
-  const replayed = new Set([...passCounts.keys()].filter((name) => getEffectiveExtensionMcpTool(name)));
-  return { registrations, coreNames: coreRegisteredNames(passCounts, moduleCounts, replayed), packs: results.length };
+  // The primitive-handler road: the map the chat assistant's function tools and the agent
+  // passthrough serve (`collectAllPrimitiveHandlers`).
+  const { collectAllPrimitiveHandlers } = await import("@/lib/primitive-handlers");
+  const servedHandlerNames = Object.keys(await collectAllPrimitiveHandlers());
+  return { ...namesByRegistrant({ plan: plan!, connectorModuleNames, servedHandlerNames, connectorHandlerNames }), packs: results.length };
 }
 
 function coreFiles(): { file: string; text: string }[] {
