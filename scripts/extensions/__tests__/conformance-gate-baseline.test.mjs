@@ -247,6 +247,114 @@ describe("one key per crossing of the agent rule (cinatra#5424)", () => {
   });
 });
 
+// cinatra#5424, stage 2: the setup page exports rule and the UI imports rule, one key per crossing.
+const EXPORT_RULE = "roles.setup-page-export-outside-connector";
+const UI_RULE = "roles.ui-import-in-agent-skill-or-workflow";
+const exportKey = (sub) => `${EXPORT_RULE}::package.json::exports[${JSON.stringify(sub)}]`;
+const uiKey = (file, spec) => `${UI_RULE}::${file}::imports[${JSON.stringify(spec)}]`;
+const VIEW_FILE = "src/view.tsx";
+const TWO_UI = 'import React from "react";\nimport { createRoot } from "react-dom/client";\nexport const V = () => <div />;\nexport const r = createRoot;\n';
+
+/** A made-up skill package: its `exports`, and the files it ships. */
+function skillWith({ exports, shipped = {} }) {
+  const root = mkdtempSync(join(tmpdir(), "conformance-baseline-"));
+  temps.push(root);
+  const files = {
+    "package.json": JSON.stringify({ name: AGENT, version: "0.0.1", license: "Apache-2.0", files: ["src"], ...(exports ? { exports } : {}), cinatra: { kind: "skill", apiVersion: "cinatra.ai/v1", dependencies: [] } }),
+    "README.md": "# Sample skill\n",
+    ...shipped,
+  };
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, rel)), { recursive: true });
+    writeFileSync(join(root, rel), text);
+  }
+  return root;
+}
+
+describe("one key per crossing of the setup page exports rule and the UI imports rule (cinatra#5424)", () => {
+  const BOTH_EXPORTS = { "./setup-page": "./src/setup-page.js", "./settings-page": "./src/settings-page.js" };
+  async function run(opts, recorded) {
+    const m = await gate();
+    expect(m.findingKey, "the check exports findingKey").toBeTypeOf("function");
+    const result = m.runConformanceGate({ packageDir: skillWith(opts), sdkRoot: REPO_ROOT, baseline: { [AGENT]: Object.fromEntries(recorded.map((k) => [k, "example#1"])) } });
+    const ours = (f) => f.rule === EXPORT_RULE || f.rule === UI_RULE || f.rule.startsWith("baseline.");
+    return { result, blocking: result.blocking.filter(ours).map(m.findingKey).sort(), known: result.known.filter(ours).map(m.findingKey).sort() };
+  }
+
+  it("a package recorded for one setup page export that declares the other fails for the other", async () => {
+    const r = await run({ exports: BOTH_EXPORTS }, [exportKey("./setup-page")]);
+    expect(r.blocking).toEqual([exportKey("./settings-page")]);
+    expect(r.known).toEqual([exportKey("./setup-page")]);
+  });
+
+  it("a package recorded for one UI package in a file that imports a second one fails for the second", async () => {
+    const r = await run({ shipped: { [VIEW_FILE]: TWO_UI } }, [uiKey(VIEW_FILE, "react")]);
+    expect(r.blocking).toEqual([uiKey(VIEW_FILE, "react-dom/client")]);
+    expect(r.known).toEqual([uiKey(VIEW_FILE, "react")]);
+  });
+
+  it("control: each crossing recorded under its own key is known and the package conforms", async () => {
+    const keys = [exportKey("./setup-page"), exportKey("./settings-page"), uiKey(VIEW_FILE, "react"), uiKey(VIEW_FILE, "react-dom/client")];
+    const shipped = { [VIEW_FILE]: TWO_UI, "src/setup-page.js": "export default {};\n", "src/settings-page.js": "export default {};\n" };
+    const r = await run({ exports: BOTH_EXPORTS, shipped }, keys);
+    expect(r.known).toEqual([...keys].sort());
+    expect(r.result.blocking).toEqual([]);
+    expect(r.result.conform).toBe(true);
+  });
+
+  const stripped = (fs) => fs.map(({ rule, file, detail }) => ({ rule, file, detail }));
+
+  it("a base finding of either rule maps to its crossing one to one; unknown wording maps to none", async () => {
+    const m = await gate();
+    expect(m.baseCrossingOf, "the check exports baseCrossingOf").toBeTypeOf("function");
+    const rules = await import("../lib/conformance-rules.mjs");
+    const skill = { name: AGENT, cinatra: { kind: "skill" } };
+    const exp = rules.setupPageExportFindings({ ...skill, exports: BOTH_EXPORTS });
+    const notYet = rules.setupPageExportFindings({ ...skill, exports: { ".": "./a.js", import: "./a.js" } });
+    const ui = rules.uiImportFindings(skill, [VIEW_FILE, "src/other.ts"], (rel) => (rel === VIEW_FILE ? TWO_UI : 'export * from "@cinatra-ai/sdk-ui";\n'));
+    const all = [...exp, ...notYet, ...ui];
+    const items = all.map((f) => f.item);
+    expect(items).toEqual([
+      'exports["./settings-page"]',
+      'exports["./setup-page"]',
+      "exports",
+      'imports["@cinatra-ai/sdk-ui"]',
+      'imports["react"]',
+      'imports["react-dom/client"]',
+    ]);
+    expect(stripped(all).map(m.baseCrossingOf)).toEqual(items);
+    expect(new Set(all.map(m.findingKey)).size).toBe(all.length);
+    expect(m.baseCrossingOf({ rule: UI_RULE, file: VIEW_FILE, detail: "some other wording" })).toBe(null);
+    expect(m.baseCrossingOf({ rule: EXPORT_RULE, file: "package.json", detail: "some other wording" })).toBe(null);
+    // a message of one rule under another rule's name names nothing
+    expect(m.baseCrossingOf({ ...stripped(ui)[0], rule: EXPORT_RULE })).toBe(null);
+  });
+
+  it("the split of a recorded UI-import key: the same crossings are admitted; an equal-count substitution admits nothing", async () => {
+    const m = await gate();
+    expect(m.provenSplitKeys, "the check exports provenSplitKeys").toBeTypeOf("function");
+    expect(m.baseCrossingOf, "the check exports baseCrossingOf").toBeTypeOf("function");
+    const rules = await import("../lib/conformance-rules.mjs");
+    const skill = { name: AGENT, cinatra: { kind: "skill" } };
+    const read = () => rules.uiImportFindings(skill, [VIEW_FILE], () => TWO_UI);
+    const base = { [AGENT]: { [`${UI_RULE}::${VIEW_FILE}`]: "example#1" } };
+    const head = { [AGENT]: { [uiKey(VIEW_FILE, "react")]: "example#1", [uiKey(VIEW_FILE, "react-dom/client")]: "example#1" } };
+    const args = { base, head, locksEqual: true, manifestOf: () => skill };
+    expect(m.provenSplitKeys({ ...args, baseRead: () => stripped(read()), headRead: read })).toEqual([
+      { pkg: AGENT, key: uiKey(VIEW_FILE, "react") },
+      { pkg: AGENT, key: uiKey(VIEW_FILE, "react-dom/client") },
+    ]);
+    // the base reads react, the head reads react-dom/client only: one each, not the same crossing
+    const sub = m.provenSplitKeys({
+      ...args,
+      head: { [AGENT]: { [uiKey(VIEW_FILE, "react-dom/client")]: "example#1" } },
+      baseRead: () => stripped(read()).slice(0, 1),
+      headRead: () => read().slice(1),
+    });
+    expect(sub).toEqual([]);
+  });
+});
+
 describe("core's run enforces", () => {
   it("the core workflow sets CONFORMANCE_ENFORCE to \"1\"", () => {
     const text = readFileSync(WORKFLOW, "utf8");
