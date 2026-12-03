@@ -11,7 +11,8 @@
 //        suite on every pull request, so the floor is held there;
 //   T-A6 class 4 — application code that draws a connector's setup page with
 //        the SDK's setup-page modules (cinatra#3968);
-//   T-A7 class 4 over every file kind and every value form in its scope.
+//   T-A7 class 4 over every file kind and every value form in its scope;
+//   T-A8 class 4 names resolve as the language binds them (shadowing forms).
 //
 // Fixture trees live under a temporary directory and use an owner outside the
 // organisation's shape (`@example-org/...`); they are removed after the suite.
@@ -703,6 +704,61 @@ describe("T-A7 class 4 — every file kind and every value form in the stated sc
     const spread = "src/f/limit-spread-attribute.tsx";
     const text = [`import { ConnectorSetupColumns } from "${COLUMNS}";`, ...local, `export const v = <ConnectorSetupColumns {...{ fields: <LocalForm /> }} aside={null} />;`, ""].join("\n");
     expect(scanOne(spread, text)[key(spread)]).toBeUndefined();
+  });
+});
+
+describe("T-A8 class 4 — names resolve as the language binds them (cinatra#3968)", () => {
+  const COLUMNS = "@cinatra-ai/sdk-ui/connector-setup-columns";
+  const head = [
+    `import { ConnectorSetupColumns } from "${COLUMNS}";`,
+    `import { ExampleSchemaForm } from "@/components/example-schema-form";`,
+    `function LocalForm() { return null; }`,
+  ];
+  // The outer constant holds an application element; each inner binding of the same name does not.
+  const outer = `const content = <LocalForm />;`;
+  const el = (fields) => `<ConnectorSetupColumns fields={${fields}} aside={null} />`;
+  const cases = [
+    ["the plain same-scope constant", true, [outer, `export const v = ${el("content")};`]],
+    ["a var in a class static block (the reviewer's first case)", false, [outer, `export class K { static { var content = null; void ${el("content")}; } }`]],
+    ["a named function expression (the reviewer's second case)", false, [outer, `export const build = function content() { return ${el("content && null")}; };`]],
+    ["a named class expression", false, [outer, `export const K = class content { m() { return ${el("content")}; } };`]],
+    ["a catch clause variable", false, [outer, `export function f() { try { return null; } catch (content) { return ${el("content")}; } }`]],
+    ["a for-of head", false, [outer, `export function f() { for (const content of [null]) { return ${el("content")}; } return null; }`]],
+    ["a parameter", false, [outer, `export function f(content) { return ${el("content")}; }`]],
+    ["a parameter default that refers to an earlier parameter", false, [outer, `export function f(content = null, view = ${el("content")}) { return view; }`]],
+    ["a hoisted inner function declaration", false, [outer, `export function f() { const v = ${el("content")}; return v; function content() { return null; } }`]],
+    ["an import shadowed by a local", false, [`export function f(ExampleSchemaForm) { return ${el("<ExampleSchemaForm />")}; }`]],
+  ];
+
+  it.each(cases)("%s: followed only when the name is the application element (finding: %s)", (_name, finding, lines) => {
+    const rel = "src/s/view.tsx";
+    const found = scanFixture({ [rel]: [...head, ...lines, ""].join("\n") }).setup ?? {};
+    // The control module, the same head with the element given in place, is always a finding.
+    const control = "src/s/control.tsx";
+    const controlFound = scanFixture({ [control]: [...head, `export const v = ${el("<LocalForm />")};`, ""].join("\n") }).setup ?? {};
+    expect(controlFound[`${control} :: setup :: ConnectorSetupColumns`]).toBe(1);
+    expect(found[`${rel} :: setup :: ConnectorSetupColumns`]).toBe(finding ? 1 : undefined);
+  });
+
+  it("a name with a type or overload signatures of the same name is still followed; a value name declared twice is not", () => {
+    const typed = "src/s/typed.tsx";
+    const typedText = [...head, `type content = unknown;`, outer, `export const v = ${el("content")};`, ""].join("\n");
+    expect((scanFixture({ [typed]: typedText }).setup ?? {})[`${typed} :: setup :: ConnectorSetupColumns`]).toBe(1);
+    const overloaded = "src/s/overloaded.tsx";
+    const overloadedText = [...head, `function Pick(): null;`, `function Pick() { return null; }`, `export const v = ${el("<Pick />")};`, ""].join("\n");
+    expect((scanFixture({ [overloaded]: overloadedText }).setup ?? {})[`${overloaded} :: setup :: ConnectorSetupColumns`]).toBe(1);
+    const twice = "src/s/twice.jsx";
+    const twiceText = [...head, `function Form() { return null; }`, `function Form() { return null; }`, `export const v = ${el("<Form />")};`, ""].join("\n");
+    expect((scanFixture({ [twice]: twiceText }).setup ?? {})[`${twice} :: setup :: ConnectorSetupColumns`]).toBeUndefined();
+  });
+
+  it("stated limit: a registry reached through an alias is not read; the direct registry is", () => {
+    const direct = "src/s/registry-direct.tsx";
+    const directText = [...head, `const Parts = { Form: LocalForm };`, `export const v = ${el("<Parts.Form />")};`, ""].join("\n");
+    expect((scanFixture({ [direct]: directText }).setup ?? {})[`${direct} :: setup :: ConnectorSetupColumns`]).toBe(1);
+    const alias = "src/s/registry-alias.tsx";
+    const aliasText = [...head, `const Registry = { Form: LocalForm };`, `const Parts = Registry;`, `export const v = ${el("<Parts.Form />")};`, ""].join("\n");
+    expect((scanFixture({ [alias]: aliasText }).setup ?? {})[`${alias} :: setup :: ConnectorSetupColumns`]).toBeUndefined();
   });
 });
 

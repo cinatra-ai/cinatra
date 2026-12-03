@@ -322,11 +322,17 @@ with the TypeScript compiler API and refuses a new occurrence of:
    or (iii) a component made by a call given a loader with a literal
    application import path (inline, or through same-module constants or a
    function declaration); a component reached through a conditional, logical
-   or comma expression is read in the same way. Names are resolved through their enclosing scopes,
-   so a parameter or an inner declaration shadows a module constant. Only a
-   `const` with an initializer is followed; a `let` or `var` binding, a
-   destructured name and a parameter give no finding, because the gate cannot
-   tell their value. The bookkeeping of followed constants only stops a
+   or comma expression is read in the same way. Names are resolved by the
+   TypeScript compiler (a program of the one file, no library, no type
+   check), so every shadowing form of the language (a static block, a named
+   function or class expression, a catch clause, a loop head, a parameter and
+   its default, a hoisted declaration, a local over an import) binds as
+   JavaScript binds it. A name is followed only when its symbol has exactly
+   one value declaration (type names and overload signatures do not count)
+   and that declaration is an import, a function or class declaration, or a
+   `const` with an initializer; a `let` or `var` binding, a destructured name,
+   a parameter, a catch variable, a global and a value name declared more
+   than once give no finding, because the gate cannot tell their value. The bookkeeping of followed constants only stops a
    cycle: a binding read as a bare value is still judged as a JSX tag
    (`fields={MaybeForm && <MaybeForm />}`). Every JavaScript file is read with
    JSX, as Next's build reads it (`.js`, `.jsx`, `.mjs`, `.cjs`); a `.ts` file
@@ -339,15 +345,19 @@ with the TypeScript compiler API and refuses a new occurrence of:
    parameters, imported values, string concatenation), method calls on
    arrays (`[].concat(...)`, `.map(...)`) and every other call, `createElement`
    calls, and content passed through an application wrapper component. Today this
-   stage holds the schema-config form, which fills `fields` with a call
-   (`renderGroup(...)`) and the status column with a forwarded parameter.
+   stage holds the schema-config form
+   (`src/components/extensions/schema-config-connector-form.tsx`), which fills
+   `fields` with a call (`renderGroup(...)`) and forwards the status column
+   through a parameter.
    **Stated limits:** an alias of an SDK component, spread attributes (also
    `{...{ fields: <Form /> }}`; an object literal and its spread are not
    read), a
    dynamic import or `require` of the SDK modules, a setup page drawn without
    the SDK modules, a `let` or `var` binding, and an SDK module path spelled
    with an escaped character (the gate searches the module text for the plain
-   path before parsing it).
+   path before parsing it), and a registry reached through an alias (a
+   registry base must be a `const` initialized directly to an object literal;
+   `const Parts = Registry;` then `<Parts.Form />` is not read).
 
 `connector-artifact-road-gate.mjs` refuses a new **class 6 road**: from a
 module that faces connectors to a module that creates an artifact.

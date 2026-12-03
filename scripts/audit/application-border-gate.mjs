@@ -291,101 +291,93 @@ function unwrapExpression(node) {
   return node;
 }
 
-function isScopeNode(node) {
+/** Does a declaration carry no value (a type name or an overload signature without a body)? */
+function isTypeOnlyDeclaration(decl) {
   return (
-    ts.isSourceFile(node) ||
-    ts.isBlock(node) ||
-    ts.isModuleBlock(node) ||
-    ts.isCaseBlock(node) ||
-    ts.isCatchClause(node) ||
-    ts.isForStatement(node) ||
-    ts.isForInStatement(node) ||
-    ts.isForOfStatement(node) ||
-    ts.isFunctionLike(node)
+    ts.isTypeAliasDeclaration(decl) ||
+    ts.isInterfaceDeclaration(decl) ||
+    ts.isTypeParameterDeclaration(decl) ||
+    (ts.isFunctionDeclaration(decl) && !decl.body)
   );
 }
 
-function nearestFunctionScope(node) {
-  let current = node;
-  while (current && !ts.isSourceFile(current) && !ts.isFunctionLike(current)) current = current.parent;
-  return current;
-}
-
-function nearestScope(node) {
-  let current = node;
-  while (current && !isScopeNode(current)) current = current.parent;
-  return current;
+/** The binding entry one value declaration gives, or null when the gate does not follow it. */
+function entryOfDeclaration(decl) {
+  if (ts.isImportSpecifier(decl)) {
+    const clause = decl.parent.parent;
+    const specifier = clause.parent.moduleSpecifier;
+    if (!ts.isStringLiteral(specifier)) return null;
+    return {
+      kind: "import",
+      specifier: specifier.text,
+      exported: (decl.propertyName ?? decl.name).text,
+      typeOnly: clause.isTypeOnly || decl.isTypeOnly,
+    };
+  }
+  if (ts.isImportClause(decl) && ts.isStringLiteral(decl.parent.moduleSpecifier)) {
+    return { kind: "import", specifier: decl.parent.moduleSpecifier.text, exported: "default", typeOnly: decl.isTypeOnly };
+  }
+  if (ts.isNamespaceImport(decl) && ts.isStringLiteral(decl.parent.parent.moduleSpecifier)) {
+    return { kind: "namespace", specifier: decl.parent.parent.moduleSpecifier.text, typeOnly: decl.parent.isTypeOnly };
+  }
+  if (ts.isFunctionDeclaration(decl) || ts.isClassDeclaration(decl)) return { kind: "declared", node: decl };
+  if (
+    ts.isVariableDeclaration(decl) &&
+    ts.isIdentifier(decl.name) &&
+    decl.initializer &&
+    ts.isVariableDeclarationList(decl.parent) &&
+    decl.parent.flags & ts.NodeFlags.Const
+  ) {
+    return { kind: "variable", initializer: decl.initializer };
+  }
+  return null;
 }
 
 /**
- * The bindings of a module BY SCOPE: imports, function and class
- * declarations, variables, parameters (also destructured) and other
- * destructured names, each in the scope that declares it. `get(identifier)`
- * resolves a name from the place it is used, through the enclosing scopes, so
- * a parameter or an inner declaration shadows a module constant of the same
- * name. Only a `const` with an initializer is followed; a `let`, a `var`, a
- * catch variable, a destructured name and a parameter are bindings whose value
- * the gate cannot tell, so they give no finding. A `var` belongs to its
- * function.
+ * The bindings of one module, resolved by the TypeScript compiler, not by a
+ * scope walk of the gate's own: a program of this one file (no other file, no
+ * library, no type check) gives each identifier the symbol JavaScript's
+ * scoping binds it to, so a static block, a named function or class
+ * expression, a catch clause, a loop head, a parameter and its default, a
+ * hoisted declaration and a local that shadows an import resolve as the
+ * language resolves them. `get(identifier)` returns the one entry the gate
+ * follows, or none: a name is followed only when its symbol has exactly one
+ * value declaration and that declaration is an import, a function or class
+ * declaration, or a `const` with an initializer. Anything else (a `let`, a
+ * `var`, a parameter, a destructured name, a catch variable, a merged or
+ * overloaded name, a global) gives no finding (cinatra#3968).
  */
 function moduleBindings(sf) {
-  const scopes = new Map();
-  const add = (scope, name, entry) => {
-    if (!scopes.has(scope)) scopes.set(scope, new Map());
-    const names = scopes.get(scope);
-    if (!names.has(name)) names.set(name, []);
-    names.get(name).push(entry);
+  const fileName = sf.fileName;
+  const host = {
+    getSourceFile: (name) => (name === fileName ? sf : undefined),
+    fileExists: (name) => name === fileName,
+    readFile: (name) => (name === fileName ? sf.text : undefined),
+    getDefaultLibFileName: () => "no-library",
+    writeFile: () => {},
+    getCurrentDirectory: () => "/",
+    getCanonicalFileName: (name) => name,
+    useCaseSensitiveFileNames: () => true,
+    getNewLine: () => "\n",
+    getDirectories: () => [],
+    directoryExists: () => false,
   };
-  const addPattern = (scope, name, entry) => {
-    if (ts.isIdentifier(name)) add(scope, name.text, entry);
-    else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
-      for (const el of name.elements) if (!ts.isOmittedExpression(el)) addPattern(scope, el.name, entry);
-    }
-  };
-  const visit = (node) => {
-    if (ts.isImportDeclaration(node) && node.importClause && ts.isStringLiteral(node.moduleSpecifier)) {
-      const specifier = node.moduleSpecifier.text;
-      const clause = node.importClause;
-      if (clause.name) add(sf, clause.name.text, { kind: "import", specifier, exported: "default", typeOnly: clause.isTypeOnly });
-      const named = clause.namedBindings;
-      if (named && ts.isNamespaceImport(named)) {
-        add(sf, named.name.text, { kind: "namespace", specifier, typeOnly: clause.isTypeOnly });
-      } else if (named) {
-        for (const el of named.elements) {
-          add(sf, el.name.text, {
-            kind: "import",
-            specifier,
-            exported: (el.propertyName ?? el.name).text,
-            typeOnly: clause.isTypeOnly || el.isTypeOnly,
-          });
-        }
-      }
-    } else if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) {
-      add(nearestScope(node.parent), node.name.text, { kind: "declared", node });
-    } else if (ts.isVariableDeclaration(node)) {
-      const list = ts.isVariableDeclarationList(node.parent) ? node.parent : null;
-      const isConst = Boolean(list && list.flags & ts.NodeFlags.Const);
-      const isBlockScoped = Boolean(list && list.flags & (ts.NodeFlags.Const | ts.NodeFlags.Let));
-      // A `var` belongs to its function (or the module); `let`, `const` and a catch variable to their block.
-      const scope = list && !isBlockScoped ? nearestFunctionScope(node.parent) : nearestScope(node.parent);
-      if (ts.isIdentifier(node.name) && isConst) add(scope, node.name.text, { kind: "variable", initializer: node.initializer });
-      else if (ts.isIdentifier(node.name)) add(scope, node.name.text, { kind: "mutable" });
-      else addPattern(scope, node.name, { kind: "binding" });
-    } else if (ts.isParameter(node)) {
-      addPattern(node.parent, node.name, { kind: "parameter" });
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
+  const options = { noResolve: true, noLib: true, allowJs: true, jsx: ts.JsxEmit.Preserve, types: [], noEmit: true };
+  const checker = ts.createProgram({ rootNames: [fileName], options, host }).getTypeChecker();
+  // One entry object per declaration, so the cycle guard sees the same binding again.
+  const entries = new Map();
   return {
     get(identifier) {
-      const name = identifier.text;
-      for (let current = identifier.parent; current; current = current.parent) {
-        if (!isScopeNode(current)) continue;
-        const entries = scopes.get(current)?.get(name);
-        if (entries) return entries;
-      }
-      return undefined;
+      const parent = identifier.parent;
+      const symbol =
+        parent && ts.isShorthandPropertyAssignment(parent) && parent.name === identifier
+          ? checker.getShorthandAssignmentValueSymbol(parent)
+          : checker.getSymbolAtLocation(identifier);
+      const decls = (symbol?.declarations ?? []).filter((d) => !isTypeOnlyDeclaration(d));
+      if (decls.length !== 1) return [];
+      if (!entries.has(decls[0])) entries.set(decls[0], entryOfDeclaration(decls[0]));
+      const entry = entries.get(decls[0]);
+      return entry ? [entry] : [];
     },
   };
 }
