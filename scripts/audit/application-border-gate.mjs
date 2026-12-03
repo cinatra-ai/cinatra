@@ -51,34 +51,44 @@
 //     Header text (`title`, `label`, `description`) and state copy
 //     (`loadingLabel`, `errorLabel`) are not read.
 //     The value of such a prop is a finding exactly when it, directly or
-//     through a same-module constant, a parenthesis, a conditional or logical
-//     expression, an array literal, a fragment or an element's children,
-//     CONTAINS A JSX ELEMENT whose tag is (i) a lower-case HTML tag, (ii) a
-//     component imported from application code (the `@/` alias, a relative
-//     path, a workspace package) or declared in the module, also through a
-//     one-level object-literal registry (member access; a member may be a
-//     value, a function or a method), or (iii) a component made by a call given
-//     a loader with a literal application import path (`lazy(() =>
-//     import("@/…"))`; the loader inline or reached through same-module
-//     constants or a function declaration). A name is resolved from the place
-//     it is used through its enclosing scopes, so a parameter (also
-//     destructured) or an inner declaration shadows a module constant. Only a
-//     `const` with an initializer is followed; a `let` or `var` binding (whether
-//     reassigned or not), a destructured name and a parameter are values the
-//     gate cannot tell, and give no finding. Nothing else is a finding.
+//     through a same-module constant, a parenthesis, a cast (`as`,
+//     `satisfies`, `!`, `<T>`), a conditional, a logical (`&&`, `||`, `??`) or
+//     comma expression (its right operand), an array literal and its spread
+//     elements, a fragment, an element's children, or a CALL the module can
+//     read (stage 2: what a function of the module returns, called directly
+//     or given to `.map` or `.flatMap`; React's `createElement`, its type
+//     read as a JSX tag and its children as children), CONTAINS A JSX ELEMENT
+//     (or a `createElement` element) whose tag is (i) a lower-case HTML tag
+//     (a string type for `createElement`), (ii) a component imported from
+//     application code (the `@/` alias, a relative path, a workspace package)
+//     or declared in the module, also through a one-level object-literal
+//     registry (member access; a member may be a value, a function or a
+//     method), or (iii) a component made by a call given a loader with a
+//     literal application import path (`lazy(() => import("@/…"))`; the
+//     loader inline or reached through same-module constants or a function
+//     declaration). The SDK element itself is also read when it is drawn
+//     with `createElement` (its props as an object literal, the page shell's
+//     children as further arguments) and through a same-module `const` alias
+//     (`const Columns = ConnectorSetupColumns`). Names are resolved by the
+//     TypeScript compiler over the one file (moduleBindings): a name is
+//     followed only when it has exactly one value declaration that is an
+//     import, a function or class declaration, or a `const` with an
+//     initializer; a `let` or `var` binding, a destructured name, a
+//     parameter and a catch variable are values the gate cannot tell, and
+//     give no finding. Nothing else is a finding.
 //     Key `<file> :: setup :: <SDK export name>`, with its count.
-//     NEXT STAGE (not read): any value that is not a JSX element (strings,
-//     numbers, calls such as a factory, props and parameters, imported values,
-//     string concatenation); `createElement` calls; content passed through an
-//     application wrapper component. Today this stage holds the schema-config
-//     form (`schema-config-connector-form.tsx`): it fills `fields` with a call
-//     (`renderGroup(...)`) and the status column with a forwarded parameter.
-//     STATED LIMITS: an alias of an SDK component (`const Page =
-//     ConnectorSetupPage`), spread attributes, a dynamic import or require of
-//     the SDK modules, a setup page drawn without the SDK modules, a `let` or
-//     `var` binding (not followed, see above), and an SDK module path spelled
-//     with an escaped character (the module text is searched for the plain
-//     path before it is parsed).
+//     NEXT STAGE (not read): content passed in through a parameter or a prop
+//     (`aside={aside}` in `schema-config-connector-form.tsx`, whose value is
+//     set by its callers in other files), content passed through an
+//     application wrapper component, and a call of an imported function.
+//     STATED LIMITS: spread attributes (also in `createElement` props that
+//     are not an object literal), a dynamic import or require of the SDK
+//     modules, a setup page drawn without the SDK modules, a registry or an
+//     SDK element reached through anything but a same-module `const`, array
+//     methods other than `.map` and `.flatMap` (`[].concat(...)`), a call of a
+//     function held in a parameter or a property, and an SDK module path
+//     spelled with an escaped character (the module text is searched for the
+//     plain path before it is parsed).
 //
 // EXEMPT, each with its reason (also in scripts/audit/extension-coupling-gates.md):
 //   - the generator-emitted files (PERMANENT_EXEMPT_FILES): generator output
@@ -99,7 +109,12 @@
 // unresolvable reference and refuses a committed floor that grew against the
 // base (a new key, also at count 0, or a raised count; no constraint when the
 // base holds no floor; a section the base floor does not hold yet is being
-// introduced and is not constrained). A floor that carries a section other
+// introduced and is not constrained). ONE growth is admitted, by the base guard
+// and by `--write-baseline` with APPLICATION_BORDER_BASE set: a NEW `setup` key
+// whose file is byte-identical at the base, because only a wider reading of the
+// gate can make it appear, while a change that ADDS a setup crossing changes the
+// file, so its key is not admitted (a raised count, a changed file and a file
+// absent at the base stay refused). A floor that carries a section other
 // than `ceilings` and `setup` fails (a `types` section is class 1, recorded by
 // the core ledger). Every entry names its `owner`, the extension that will own
 // the code; `--write-baseline` writes a new entry with owner UNASSIGNED and the
@@ -132,6 +147,8 @@ export const SECTIONS = Object.freeze(["ceilings", "setup"]);
 /** The rule of the core/extension border gate that records a type id held in core. */
 export const TYPE_ID_RULE = "pack-type-id-in-core";
 export const UNASSIGNED_OWNER = "UNASSIGNED";
+/** The sections the reading-born admission applies to (a new key of an unchanged file). */
+const ADMITTED_SECTIONS = new Set(["setup"]);
 /** The SDK modules a connector draws its own setup page with (class 4). */
 export const CONNECTOR_SETUP_PAGE_MODULES = Object.freeze([
   "@cinatra-ai/sdk-ui/connector-setup-page",
@@ -213,6 +230,23 @@ export function countTopLevelValueNames(text, rel) {
     }
   }
   return names.size;
+}
+
+/** Is `rel` byte-identical in the worktree and at `ref`? */
+export function fileUnchangedAtRef(repoRoot, ref, rel) {
+  let atRef;
+  try {
+    atRef = execFileSync("git", ["show", `${ref}:${rel}`], {
+      cwd: repoRoot,
+      stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  } catch {
+    return false;
+  }
+  const path = join(repoRoot, rel);
+  if (!existsSync(path)) return false;
+  return Buffer.compare(atRef, readFileSync(path)) === 0;
 }
 
 /** Is `value` a claimed id, or the id shape under a claimed namespace? (Read by
@@ -504,6 +538,97 @@ function importsApplicationModule(body, ctx) {
   return found;
 }
 
+/**
+ * Is `call` React's `createElement`? The callee is a name imported from
+ * `react` as `createElement`, or `createElement` read from a default or
+ * namespace import of `react` (`React.createElement`).
+ */
+function isCreateElementCall(call, bindings) {
+  if (!ts.isCallExpression(call)) return false;
+  const callee = unwrapExpression(call.expression);
+  if (ts.isIdentifier(callee)) {
+    return (bindings.get(callee) ?? []).some(
+      (e) => e.kind === "import" && !e.typeOnly && e.specifier === "react" && e.exported === "createElement",
+    );
+  }
+  if (ts.isPropertyAccessExpression(callee) && callee.name.text === "createElement" && ts.isIdentifier(callee.expression)) {
+    return (bindings.get(callee.expression) ?? []).some(
+      (e) =>
+        !e.typeOnly &&
+        e.specifier === "react" &&
+        (e.kind === "namespace" || (e.kind === "import" && e.exported === "default")),
+    );
+  }
+  return false;
+}
+
+/**
+ * The expressions a function returns: the body of an arrow function written
+ * as an expression, else every `return` value of its body outside nested
+ * functions.
+ */
+function returnedExpressions(fn) {
+  if (!fn.body) return [];
+  if (!ts.isBlock(fn.body)) return [fn.body];
+  const out = [];
+  const visit = (node) => {
+    if (ts.isFunctionLike(node)) return;
+    if (ts.isReturnStatement(node) && node.expression) out.push(node.expression);
+    ts.forEachChild(node, visit);
+  };
+  ts.forEachChild(fn.body, visit);
+  return out;
+}
+
+/**
+ * The function a callee names in the module, or null: a function written in
+ * place, a function declaration, or a `const` initialized to an arrow function
+ * or a function expression (reached as `get` resolves names).
+ */
+function moduleFunctionOf(node, ctx) {
+  const expr = unwrapExpression(node);
+  if (!expr) return null;
+  if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) return { key: expr, fn: expr };
+  if (!ts.isIdentifier(expr)) return null;
+  for (const entry of ctx.bindings.get(expr) ?? []) {
+    if (entry.kind === "declared" && ts.isFunctionDeclaration(entry.node) && entry.node.body) return { key: entry, fn: entry.node };
+    const init = entry.kind === "variable" ? unwrapExpression(entry.initializer) : null;
+    if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) return { key: entry, fn: init };
+  }
+  return null;
+}
+
+/** Array methods whose callback's return values become the array the call gives. */
+const ARRAY_CALLBACK_METHODS = new Set(["map", "flatMap"]);
+
+/**
+ * Does a call give content that contains an application element? Read:
+ * React's `createElement` (its type as a JSX tag, its children as children);
+ * a call of a function of the module (what it returns); and `.map` or
+ * `.flatMap` given a function of the module (what the callback returns). Any
+ * other call is not read.
+ */
+function callContainsApplicationElement(call, ctx, seen) {
+  if (isCreateElementCall(call, ctx.bindings)) {
+    const [type, , ...children] = call.arguments;
+    if (!type) return false;
+    const typeExpr = unwrapExpression(type);
+    const tagApplication = ts.isStringLiteralLike(typeExpr)
+      ? typeExpr.text.length > 0
+      : componentIsApplication(typeExpr, ctx, seen);
+    return tagApplication || children.some((c) => containsApplicationElement(c, ctx, seen));
+  }
+  let target = moduleFunctionOf(call.expression, ctx);
+  const callee = unwrapExpression(call.expression);
+  if (!target && ts.isPropertyAccessExpression(callee) && ARRAY_CALLBACK_METHODS.has(callee.name.text) && call.arguments[0]) {
+    target = moduleFunctionOf(call.arguments[0], ctx);
+  }
+  if (!target) return false;
+  return followOnce(seen, target.key, () =>
+    returnedExpressions(target.fn).some((value) => containsApplicationElement(value, ctx, seen)),
+  );
+}
+
 /** Is a JSX tag (i) a lower-case HTML tag or an application component (ii, iii)? */
 function tagIsApplication(tag, ctx, seen) {
   if (ts.isIdentifier(tag)) {
@@ -546,6 +671,7 @@ export function containsApplicationElement(node, ctx, seen = new Set()) {
   if (isComma(expr)) return containsApplicationElement(expr.right, ctx, seen);
   if (ts.isArrayLiteralExpression(expr)) return expr.elements.some((el) => containsApplicationElement(el, ctx, seen));
   if (ts.isSpreadElement(expr)) return containsApplicationElement(expr.expression, ctx, seen);
+  if (ts.isCallExpression(expr)) return callContainsApplicationElement(expr, ctx, seen);
   if (ts.isIdentifier(expr)) {
     return (ctx.bindings.get(expr) ?? []).some(
       (entry) =>
@@ -557,13 +683,28 @@ export function containsApplicationElement(node, ctx, seen = new Set()) {
   return false;
 }
 
-/** The SDK export a JSX tag names when it is bound by a static import from a class 4 module, or null. */
-function setupModuleExportOf(tag, bindings) {
+/**
+ * The SDK export a JSX tag (or a `createElement` type) names when it is bound
+ * by a static import from a class 4 module, directly or through same-module
+ * `const` aliases (`const Columns = ConnectorSetupColumns`), or null.
+ */
+function setupModuleExportOf(node, bindings, seen = new Set()) {
+  const tag = unwrapExpression(node);
+  if (!tag) return null;
   if (ts.isIdentifier(tag)) {
-    const entry = (bindings.get(tag) ?? []).find(
+    const entries = bindings.get(tag) ?? [];
+    const entry = entries.find(
       (e) => e.kind === "import" && !e.typeOnly && CONNECTOR_SETUP_PAGE_MODULES.includes(e.specifier),
     );
-    return entry ? entry.exported : null;
+    if (entry) return entry.exported;
+    const alias = entries.find((e) => e.kind === "variable" && e.initializer);
+    if (!alias) return null;
+    let exported = null;
+    followOnce(seen, alias, () => {
+      exported = setupModuleExportOf(alias.initializer, bindings, seen);
+      return false;
+    });
+    return exported;
   }
   if (ts.isPropertyAccessExpression(tag) && ts.isIdentifier(tag.expression)) {
     const ns = (bindings.get(tag.expression) ?? []).find(
@@ -589,6 +730,22 @@ export function setupPageMounts(rel, text, { workspacePackages = new Set() } = {
       children = node.children;
     } else if (ts.isJsxSelfClosingElement(node)) {
       opening = node;
+    }
+    if (isCreateElementCall(node, bindings) && node.arguments[0]) {
+      const exported = setupModuleExportOf(node.arguments[0], bindings);
+      if (exported) {
+        const reads = SETUP_CONTENT_PROPS.get(exported) ?? ANY_SETUP_EXPORT;
+        const props = unwrapExpression(node.arguments[1]);
+        const fromProps =
+          Boolean(props) &&
+          ts.isObjectLiteralExpression(props) &&
+          reads.props.some((name) => {
+            const member = objectLiteralMember(props, name);
+            return Boolean(member) && !ts.isMethodDeclaration(member) && containsApplicationElement(member, ctx);
+          });
+        const fromChildren = reads.childSyntax && node.arguments.slice(2).some((child) => containsApplicationElement(child, ctx));
+        if (fromProps || fromChildren) found.set(exported, (found.get(exported) ?? 0) + 1);
+      }
     }
     if (opening) {
       const exported = setupModuleExportOf(opening.tagName, bindings);
@@ -804,7 +961,24 @@ export function ownerProblems(doc) {
  * introduced by this change and is not constrained. An invalid count on either
  * side fails.
  */
-export function baseGrowth(baseDoc, committedDoc) {
+/**
+ * The reading-born admission (`setup` only): a NEW key (absent from
+ * `previousDoc`) whose file is byte-identical at the base. The code did not
+ * change, only the gate's reading did; a key already on the previous floor is
+ * never admitted to grow.
+ */
+function admittedGrowth(section, key, previousDoc, isUnchangedAtBase) {
+  if (!ADMITTED_SECTIONS.has(section)) return false;
+  if (Object.hasOwn(previousDoc?.[section] ?? {}, key)) return false;
+  return isUnchangedAtBase(fileOfKey(key));
+}
+
+/** The key of a `diffGrown` entry (`<key> (<from> -> <to>)`). */
+function keyOfGrownEntry(entry) {
+  return entry.slice(0, entry.lastIndexOf(" ("));
+}
+
+export function baseGrowth(baseDoc, committedDoc, { isUnchangedAtBase = () => false } = {}) {
   const grown = [
     ...countProblems(baseDoc).map((p) => `base floor: ${p}`),
     ...countProblems(committedDoc).map((p) => `committed floor: ${p}`),
@@ -813,7 +987,9 @@ export function baseGrowth(baseDoc, committedDoc) {
     if (!holdsSection(baseDoc, section)) continue;
     const base = sectionCounts(baseDoc, section);
     const committed = sectionCounts(committedDoc, section);
-    for (const entry of diffGrown(base, committed)) grown.push(`${section}: ${entry}`);
+    for (const entry of diffGrown(base, committed)) {
+      if (!admittedGrowth(section, keyOfGrownEntry(entry), baseDoc, isUnchangedAtBase)) grown.push(`${section}: ${entry}`);
+    }
     // A new key is growth even at count 0 (diffGrown sees no rise from an absent 0).
     for (const [k, c] of Object.entries(committed)) {
       if (c === 0 && !Object.hasOwn(base, k)) grown.push(`${section}: ${k} (new key at count 0)`);
@@ -838,11 +1014,12 @@ export function baseRefProblem(ref, repoRoot, variable) {
 
 /**
  * The floor document `--write-baseline` writes. Refuses (throws) a floor that
- * grew against `committedDoc` (a new key, also at count 0, or a raised count);
- * a section `committedDoc` does not hold yet is introduced. Existing owners are
+ * grew against `committedDoc` (a new key, also at count 0, or a raised count),
+ * except the reading-born admission (a new `setup` key whose file is unchanged
+ * at the base); a section `committedDoc` does not hold yet is introduced. Existing owners are
  * kept; a new entry is written with owner UNASSIGNED.
  */
-export function writeBaselineDoc(committedDoc, live) {
+export function writeBaselineDoc(committedDoc, live, { isUnchangedAtBase = () => false } = {}) {
   if (committedDoc) {
     const invalid = countProblems(committedDoc);
     if (invalid.length) {
@@ -852,7 +1029,9 @@ export function writeBaselineDoc(committedDoc, live) {
     for (const section of SECTIONS) {
       if (!holdsSection(committedDoc, section)) continue;
       const counts = live[section] ?? {};
-      for (const entry of diffGrown(sectionCounts(committedDoc, section), counts)) grown.push(`${section}: ${entry}`);
+      for (const entry of diffGrown(sectionCounts(committedDoc, section), counts)) {
+        if (!admittedGrowth(section, keyOfGrownEntry(entry), committedDoc, isUnchangedAtBase)) grown.push(`${section}: ${entry}`);
+      }
       // A new key is never written, also at count 0.
       for (const [k, c] of Object.entries(counts)) {
         if (c === 0 && !Object.hasOwn(committedDoc[section], k)) grown.push(`${section}: ${k} (new key at count 0)`);
@@ -860,7 +1039,8 @@ export function writeBaselineDoc(committedDoc, live) {
     }
     if (grown.length) {
       const err = new Error(
-        `refusing to write a GROWN floor (shrink-only; move the code into the extension that owns it instead):\n` +
+        `refusing to write a GROWN floor (shrink-only; move the code into the extension that owns it instead; a new ` +
+          `setup key of a file unchanged since the base is admitted only with APPLICATION_BORDER_BASE set to the base branch):\n` +
           grown.map((g) => `  + ${g}`).join("\n"),
       );
       err.grown = grown;
@@ -916,11 +1096,14 @@ function main() {
     process.exit(2);
   }
   const committed = existsSync(BASELINE_PATH) ? JSON.parse(readFileSync(BASELINE_PATH, "utf8")) : null;
+  // Byte identity is read at the base reference only: without APPLICATION_BORDER_BASE
+  // nothing is admitted (a file committed with a new crossing is identical at HEAD).
+  const isUnchangedAtBase = baseRef ? (rel) => fileUnchangedAtRef(REPO_ROOT, baseRef, rel) : () => false;
 
   if (args.includes("--write-baseline")) {
     let doc;
     try {
-      doc = writeBaselineDoc(committed, live);
+      doc = writeBaselineDoc(committed, live, { isUnchangedAtBase });
     } catch (err) {
       console.error(`${TAG} FAIL — ${err.message}`);
       process.exit(1);
@@ -961,7 +1144,7 @@ function main() {
       baseText = null; // the reference resolves but holds no floor: the introducing change, no constraint
     }
     if (baseText) {
-      const grew = baseGrowth(JSON.parse(baseText), committed);
+      const grew = baseGrowth(JSON.parse(baseText), committed, { isUnchangedAtBase });
       if (grew.length) {
         console.error(`${TAG} FAIL — the committed floor GREW vs ${baseRef} (shrink-only; no regenerate can raise it):`);
         grew.forEach((g) => console.error(`  + ${g}`));
