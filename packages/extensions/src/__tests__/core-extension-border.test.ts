@@ -4411,6 +4411,17 @@ describe("core/extension border — vendor-short-name-in-core-table and vendor-s
         'declare const pgTable: number;\nimport type { pgSchema } from "drizzle-orm/pg-core";\nimport { type pgView } from "drizzle-orm/pg-core";',
         [],
       ],
+      // Review two of pull request 5522: the parser's generic predicates decide every signature form.
+      ["abstract get accessor", "abstract class A { abstract get pgTable(): number }", ["A"]],
+      ["abstract set accessor", "abstract class A { abstract set v(pgTable: number) }", ["A"]],
+      ["set accessor with a body: the parameter is a value", "class B { set v(pgTable: number) { this.x = pgTable; } x = 0 }", ["B", "pgTable"]],
+      ["interface accessor signatures", "interface I { get v(): number; set v(pgTable: number) }", []],
+      ["call and construct signatures in an interface", "interface I { (pgTable: string): void; new (pgSchema: string): I }", []],
+      ["call and construct signatures in a type literal", "type T = { (pgTable: string): void; new (pgSchema: string): T };", []],
+      ["function type and constructor type", "type F = (pgTable: string) => void;\ntype C = new (pgSchema: string) => object;", []],
+      ["a variable inside declare namespace", "declare namespace N { const pgTable: number; }", []],
+      ["a variable inside declare global", "declare global { var pgTable: number; }\nexport {};", []],
+      ["object literal method with a body: the parameter is a value", "const o = { m(pgTable: number) { return pgTable; } };", ["o", "pgTable"]],
     ];
     const got = rows.map(([label, text]) => [label, g.valueDeclarationNames?.({ file: "src/lib/x.ts", text }) ?? "not a function"]);
     expect(got).toEqual(rows.map(([label, , want]) => [label, want]));
@@ -4427,6 +4438,20 @@ describe("core/extension border — vendor-short-name-in-core-table and vendor-s
       ].join("\n"),
     });
     expect(got).toEqual([`${TABLE_RULE} src/lib/typed.ts table zorblax_rows carries zorblax`]);
+  });
+
+  it("tables: an abstract setter's parameter does not hide the drizzle import (review two's case)", () => {
+    const got = declaredFindings({
+      "src/lib/abstract-setter.ts": [
+        'import { pgTable } from "drizzle-orm/pg-core";',
+        "export abstract class Holder {",
+        "  abstract set rows(pgTable: unknown);",
+        "}",
+        'export const rows = pgTable("zorblax_abstract", {});',
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([`${TABLE_RULE} src/lib/abstract-setter.ts table zorblax_abstract carries zorblax`]);
   });
 
   it("jobs: a type-only export list exports no loop job id; a value export list does", () => {

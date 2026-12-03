@@ -2661,16 +2661,26 @@ function boundIdentifiers(name, decl, out = []) {
  *  `var`, `let` and `const` names (a plain `const x = <init>`: kind `const` with its initializer;
  *  every other one, destructuring names included, kind `other`), catch variables, and the names of
  *  functions, classes, enums and namespaces. No scope is resolved. Not counted: a property, method,
- *  enum member or label name (none is a binding). Type syntax is erased and is NOT ENTERED at all
- *  (isErasedSyntax), decided by the parser's node kind or modifier:
- *  - every type node (`ts.isTypeNode`: function and constructor types, type literals, mapped,
- *    conditional and indexed types, type predicates and the rest), except the expression of a
- *    heritage clause (`extends B<T>`), whose type arguments are type nodes and are not entered;
- *  - a type alias (`type X = ...`) and an interface;
- *  - a declaration with the `declare` modifier (variable, function, class, enum, namespace);
- *  - a function, method or constructor without a body (an overload signature, an abstract method);
- *  - a type parameter (`<T>`) and an index signature (`[key: string]: T`);
- *  - `import type`, `export type` and an import or export specifier marked `type`. */
+ *  enum member or label name (none is a binding), and a type alias, interface or type parameter name
+ *  (none is collected). Erased syntax is decided only by the parser's generic predicates and flags,
+ *  never by a list of kinds:
+ *  - a node with the `Ambient` node flag is not entered: everything the parser reads in a `declare`
+ *    context (a `declare` declaration, every member of a `declare namespace`, `declare global` or
+ *    `declare module` block);
+ *  - a type node (`ts.isTypeNode`) is not entered, except the expression of a heritage clause
+ *    (`extends B<T>`, the one type node that holds a value expression), whose type arguments are type
+ *    nodes again;
+ *  - parameters are value bindings only of a function-like node (`ts.isFunctionLike`) that has a body;
+ *    a function-like node without a body (an overload, an abstract member or accessor, a call,
+ *    construct, method or index signature, an accessor signature) is not entered at all;
+ *  - an import clause or specifier is read only when the parser's own `isTypeOnly` flag is unset.
+ *  The kinds of named value declarations (function, class, enum, namespace) stay a list: the API has
+ *  no predicate for "declares a value name in its enclosing scope" (`ts.isDeclarationStatement` also
+ *  holds type aliases, interfaces and exports, and leaves out function and class expressions).
+ *  Direction of errors: an erased name wrongly counted as a value makes the file unread for that
+ *  name, a silent wrong pass; a value binding wrongly not counted makes a same-named local look like
+ *  the import, a wrong finding that fails loudly. When in doubt the code does not count a name, so
+ *  that any error is a visible failure a reviewer sees in CI, never a crossing that passes in silence. */
 export function valueDeclarationsOf(sf) {
   const names = new Map();
   const add = (name, entry) => {
@@ -2681,7 +2691,12 @@ export function valueDeclarationsOf(sf) {
     for (const [id] of boundIdentifiers(name, null)) add(id.text, ts.isIdentifier(name) ? entry : { kind: "other" });
   };
   const visit = (n) => {
-    if (isErasedSyntax(n)) return;
+    if (n.flags & ts.NodeFlags.Ambient) return;
+    if (ts.isTypeNode(n) && !ts.isExpressionWithTypeArguments(n)) return;
+    if (ts.isFunctionLike(n)) {
+      if (n.body === undefined) return;
+      for (const p of n.parameters) addBinding(p.name, { kind: "other" });
+    }
     if (ts.isImportDeclaration(n)) {
       const c = n.importClause;
       if (c && !c.isTypeOnly) {
@@ -2702,8 +2717,6 @@ export function valueDeclarationsOf(sf) {
     if (ts.isVariableDeclarationList(n)) {
       const isConst = Boolean(n.flags & ts.NodeFlags.Const);
       for (const d of n.declarations) addBinding(d.name, isConst && d.initializer ? { kind: "const", init: d.initializer } : { kind: "other" });
-    } else if (ts.isParameter(n)) {
-      addBinding(n.name, { kind: "other" });
     } else if (ts.isCatchClause(n) && n.variableDeclaration) {
       addBinding(n.variableDeclaration.name, { kind: "other" });
     } else if (
@@ -2722,19 +2735,6 @@ export function valueDeclarationsOf(sf) {
   };
   visit(sf);
   return names;
-}
-
-/** True for syntax that the compiler erases and that therefore declares no value name: the list in
- *  the comment of valueDeclarationsOf. */
-function isErasedSyntax(n) {
-  if (ts.isTypeNode(n) && !ts.isExpressionWithTypeArguments(n)) return true;
-  if (ts.isTypeAliasDeclaration(n) || ts.isInterfaceDeclaration(n)) return true;
-  if (ts.isTypeParameterDeclaration(n) || ts.isIndexSignatureDeclaration(n)) return true;
-  if (ts.canHaveModifiers(n) && (ts.getModifiers(n) ?? []).some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)) return true;
-  if ((ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n) || ts.isConstructorDeclaration(n)) && !n.body) return true;
-  if (ts.isExportDeclaration(n) && n.isTypeOnly) return true;
-  if ((ts.isImportSpecifier(n) || ts.isExportSpecifier(n)) && n.isTypeOnly) return true;
-  return Boolean(ts.isImportClause(n) && n.isTypeOnly);
 }
 
 /** The value names a code file declares (valueDeclarationsOf), sorted: for the test of the table

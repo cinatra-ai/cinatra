@@ -593,13 +593,17 @@ of the gate's literal rules (`walkProductFiles`: no test, spec, story or test ru
 No scope is resolved. The reading collects, once per file, every value name the file declares
 anywhere (imports other than `import type`, parameters, `var`, `let` and `const` names, catch
 variables, and the names of functions, classes, enums and namespaces; a property, method, enum
-member or label name is no binding). Type syntax is erased and is not entered at all, decided by the
-parser's node kind or modifier: every type node (function and constructor types, type literals,
-mapped, conditional and indexed types, type predicates; the expression of an `extends` clause is
-entered, its type arguments are not), a type alias and an interface, a declaration with the
-`declare` modifier, a function, method or constructor without a body (an overload signature, an
-abstract method), a type parameter, an index signature, and `import type`, `export type` and a
-specifier marked `type`. So `type F = (pgTable: unknown) => void` declares no `pgTable`. A table
+member or label name is no binding). Erased syntax is decided by the parser's generic predicates,
+not by a list of kinds: a node with the `Ambient` flag (everything in a `declare` context, members
+of `declare namespace` and `declare global` included) and a type node (`ts.isTypeNode`; the
+expression of an `extends` clause is entered, its type arguments are not) are not entered;
+parameters count only for a function-like node (`ts.isFunctionLike`) that has a body, so no
+overload, abstract member or accessor, call, construct, method, index or accessor signature, and no
+function or constructor type declares a name; an import counts only without the parser's
+`isTypeOnly` flag. So `type F = (pgTable: unknown) => void` and `abstract set v(pgTable: unknown)`
+declare no `pgTable`. When in doubt a name is not counted: a missed value binding can only make a
+same-named local look like the import (a wrong finding that fails visibly), while a counted erased
+name would leave the file unread (a wrong pass). A table
 declaration is a call, at any depth, with a plain string first argument, whose callee is:
 
 - a name whose ONLY declaration in the file is the import of the binding `pgTable` from
