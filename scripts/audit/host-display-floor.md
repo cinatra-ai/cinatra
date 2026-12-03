@@ -207,7 +207,28 @@ refuses every item at the head that the base does not hold:
   without a literal (for example `xRenderer === gate.xRenderer`). A new one
   adds `#<n+1>`, which the base does not hold, so it is refused; a count that
   stays or falls adds nothing. No source text of an expression is kept, so a
-  rename inside a comparison passes (cinatra#5335).
+  rename inside a comparison passes (cinatra#5335);
+- `host-renderer :: <file> :: "<id>"` — a host renderer registered outside the
+  kind table, with a literal id. The registry adds an entry only through its
+  `register` method, so a registration is a call
+  `fieldRendererRegistry.register({ id, ... })` (or `<x>.fieldRendererRegistry.register`).
+  It is read in every code file of `src/` and `packages/*/src` whose text names
+  `fieldRendererRegistry`, generated sources included; tests, specs, fixtures,
+  stories and type declarations are left out. A repeat in the file adds ` #2`,
+  ` #3`;
+- `host-renderer-count :: <file> #1` … `#<n>` — the n registrations of the file
+  whose id is not a literal (a constant, `b.id`, a shorthand `{ id }`, a spread,
+  an argument that is not an object literal). A new one adds `#<n+1>`, so it is
+  refused; a rename of a local variable passes. Today the product has six, all
+  counted, in `packages/agents/src/register-default-renderers.ts`: four
+  host-internal entries keyed by constants and two in the binding loop.
+
+An extension's field renderer is not a core registration. It is a data row of
+the generated binding map (`GENERATED_FIELD_RENDERER_BINDINGS`), and every row
+reaches the registry through the one binding loop of the kind table's module.
+A new row is data, not a call, so it adds no item. The head files that name the
+registry are read at the head and at the base with the same code; a file only
+the base holds cannot add a head item, so it is not read.
 
 A removed item passes; there is nothing to ratchet. The kind table or the
 validator absent at the head is a scanner error (exit 2); a module absent at
@@ -222,11 +243,17 @@ id is recognised by its three written forms only; a local alias of it is not
 followed, and the key of `<x>["x-renderer"]` must be the plain string
 (`schema[("x-renderer")]` is not recognised).
 
+Stated limits of the registration reading: the registry under another name (an
+alias, a parameter), `register` called with brackets, and a change to the array
+that `list()` returns are not read (each needs a deliberate disguise). A change
+inside an existing counted registration is not seen; the count stays. A
+registration moved to another file is refused, because the file is part of its
+item.
+
 Not read (next stage): an `.endsWith(` argument that is not a string literal on
 a receiver other than the renderer id; a method called with brackets
 (`x["startsWith"](...)`); another comparison method (`indexOf`, `has`, a RegExp
-test); a renderer-id special case in another module; a host renderer registered
-outside the kind table.
+test); a renderer-id special case in another module.
 
 ## A2UI translators for one extension family (cinatra#5361, stage 1)
 

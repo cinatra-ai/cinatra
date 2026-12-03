@@ -7,15 +7,14 @@ name: Extension Conformance Gate
 # pinned-lock bump that regresses a companion repo's conformance is caught
 # here, not just in that repo's own CI.
 #
-# POSTURE: detection/report on this first rollout, same posture
-# extension-ioc-gate.yml shipped with for the closely related IoC gate. This
-# checker's OWN fleet spot-check (see scripts/extensions/lib/
-# conformance-rules.mjs's NODE_FS_ALLOWLIST/PROCESS_ENV_ALLOWLIST comments)
-# found real, previously-untracked node:fs/process.env violations in MORE
-# connectors than #981/#982's text names — enforcing hard on day one would
-# block on remediation this PR does not own. Set CONFORMANCE_ENFORCE=1 once
-# the fleet re-scan (this job, run for real against all 82 repos) is clean or
-# every remaining finding is triaged into the baseline.
+# POSTURE: enforcing (cinatra#3828). A package with a blocking finding fails
+# this job. Each finding that is known today is recorded in
+# scripts/audit/extension-conformance-known-findings.json with the issue that
+# removes it; the checker reports a recorded finding as KNOWN, and fails on a
+# recorded entry whose finding is gone (remove the entry in the change that
+# cures it). The list only shrinks: the "Border floors — base guard" step of
+# gates.yml compares it with the base branch's copy. An extension
+# repository's own run reads no list.
 #
 # The "a seeded violation fails the build" acceptance proof lives in the
 # deterministic unit-test fixtures (scripts/extensions/__tests__/
@@ -43,7 +42,7 @@ on:
       - 'scripts/ci/sync-dev-extensions.mjs'
       - 'scripts/extensions/conformance-gate.mjs'
       - 'scripts/extensions/lib/conformance-rules.mjs'
-      - 'scripts/extensions/conformance-gate.baseline.json'
+      - 'scripts/audit/extension-conformance-known-findings.json'
       - 'packages/sdk-extensions/src/host-context.ts'
       - 'packages/sdk-extensions/src/artifact-contract.ts'
       - 'packages/sdk-extensions/src/access-config.ts'
@@ -66,7 +65,7 @@ on:
       - 'scripts/ci/sync-dev-extensions.mjs'
       - 'scripts/extensions/conformance-gate.mjs'
       - 'scripts/extensions/lib/conformance-rules.mjs'
-      - 'scripts/extensions/conformance-gate.baseline.json'
+      - 'scripts/audit/extension-conformance-known-findings.json'
       - 'packages/sdk-extensions/src/host-context.ts'
       - 'packages/sdk-extensions/src/artifact-contract.ts'
       - 'packages/sdk-extensions/src/access-config.ts'
@@ -86,10 +85,10 @@ jobs:
     if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'merge-queue/') || startsWith(github.head_ref, 'merge-batch/'))) }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
     timeout-minutes: 20
-    # POSTURE: report-only for the initial rollout. Set CONFORMANCE_ENFORCE=1
-    # to block once the fleet is clean or fully triaged (see header comment).
+    # POSTURE: enforcing; a finding the list does not record fails the job
+    # (see header comment).
     env:
-      CONFORMANCE_ENFORCE: "0"
+      CONFORMANCE_ENFORCE: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
