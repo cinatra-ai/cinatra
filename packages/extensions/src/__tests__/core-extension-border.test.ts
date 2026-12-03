@@ -3711,3 +3711,343 @@ describe("core/extension border — pack-named-core-tool", () => {
     expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5354")).map((x) => x.key)).toEqual([]);
   }, 60_000);
 });
+
+// cinatra#5357, stage 1: core file, folder and route names that carry a vendor extension's short name.
+const { symlinkSync } = await import("node:fs");
+
+describe("core/extension border — vendor-short-name-in-core-name", () => {
+  const RULE = "vendor-short-name-in-core-name";
+  type Vendor = { packages: string[]; host: string };
+  type VendorGate = {
+    deriveVendorShortNames?: (repoRoot: string, pinnedPacks: Iterable<string>) => Map<string, Vendor>;
+    loadPackUniverse?: (repoRoot: string) => { pinnedPacks: Set<string> };
+    scanRepository: (input: {
+      repoRoot: string;
+      baselinePath?: string;
+      ports?: boolean;
+      declaredTypeIds?: Map<string, string[]>;
+      singleFamilyKinds?: Map<string, string[]>;
+      coreToolRegistrations?: { primitiveName: string; file: string; road: string; line: number }[];
+      vendorShortNames?: Map<string, Vendor> | null;
+    }) => { findings: Finding[]; violations: Finding[] };
+  };
+  const vgate = gate as unknown as VendorGate;
+  // The rule is called with the pinned packages it is given; by default the four made-up ones below.
+  const derive = (root: string, pinned: Iterable<string> = PACKAGES) => vgate.deriveVendorShortNames?.(root, pinned) ?? new Map<string, Vendor>();
+  const e = (key: string, rule = RULE) => ({ rule, key, reason: "a standing name recorded in a fixture ledger" });
+
+  // Made-up extensions: one calls a host that carries its short name (a vendor), one calls a host
+  // that does not, one names only a placeholder host, and one everyday word names no host at all.
+  // The derivation reads plain `http:` and `https:` endpoint literals only; a template with a
+  // substitution and other schemes (`wss:`, `ws:` and others) are a named next stage of the rule.
+  const EXTENSIONS: Record<string, string> = {
+    "extensions/example-org/zorblax-connector/src/client.ts":
+      'export const call = (p: string) => fetch("https://api.zorblax.dev/x/" + p);\n',
+    "extensions/example-org/plinth-connector/src/client.ts":
+      'export const call = () => fetch("https://api.other-host.io/x");\n// https://api.plinth.io is only a comment\n',
+    "extensions/example-org/quokka-connector/src/client.ts": 'export const base = "https://quokka.example.com";\n',
+    "extensions/example-org/quokka-connector/src/__tests__/client.test.ts": 'fetch("https://api.quokka.io");\n',
+    "extensions/example-org/lantern-artifact/src/index.ts": 'export const kind = "lantern";\n',
+  };
+  const PACKAGES = ["zorblax-connector", "plinth-connector", "quokka-connector", "lantern-artifact"].map((n) => `@example-org/${n}`);
+
+  // A fixture tree with the four extensions locked and materialized, the source roots the rule
+  // requires, a kind table (the gate fails closed without one) and the given files. `links` maps a
+  // symlink path to its target, both relative to the tree.
+  const withTree = <T,>(files: Record<string, string>, read: (root: string) => T, links: Record<string, string> = {}): T => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-vendor-names-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const lock = JSON.stringify({ packages: PACKAGES.map((packageName) => ({ packageName })) });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      put("src/app/page.tsx", "export default function P() { return null; }\n");
+      put(
+        "packages/agents/src/synthetic-kind-table.ts",
+        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+      );
+      for (const [f, text] of Object.entries({ ...EXTENSIONS, ...files })) put(f, text);
+      for (const [link, target] of Object.entries(links)) {
+        mkdirSync(path.dirname(path.join(root, link)), { recursive: true });
+        symlinkSync(path.join(root, target), path.join(root, link));
+      }
+      return read(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  // This rule's findings in a fixture tree, as `file detail`, sorted.
+  const vendorFindings = (files: Record<string, string>, links: Record<string, string> = {}): string[] =>
+    withTree(
+      files,
+      (root) => {
+        const baselinePath = path.join(root, "ledger.json");
+        writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+        const r = vgate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map(), vendorShortNames: derive(root) });
+        return r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file} ${f.detail}`).sort();
+      },
+      links,
+    );
+
+  it("derives a vendor only from an extension whose own code names an http: or https: host that carries its short name", () => {
+    const derived = withTree({}, (root) => [...derive(root).entries()]);
+    expect(derived).toEqual([["zorblax", { packages: ["@example-org/zorblax-connector"], host: "api.zorblax.dev" }]]);
+  });
+
+  it("reports a file of any extension, a folder and a route that carry the vendor's short name, one finding per name", () => {
+    const got = vendorFindings({
+      "src/lib/zorblax-sync.ts": "export const a = 1;\n",
+      "packages/chat/src/zorblax-theme.css": ".a {}\n",
+      "src/components/zorblax-mark.svg": "<svg/>\n",
+      "src/lib/zorblax/index.ts": "export const b = 1;\n",
+      "src/app/api/zorblax/route.ts": "export const c = 1;\n",
+      "src/.zorblax-rc": "x\n",
+    });
+    expect(got).toEqual([
+      "packages/chat/src/zorblax-theme.css file zorblax-theme carries zorblax",
+      "src/.zorblax-rc file .zorblax-rc carries zorblax",
+      "src/app/api/zorblax route zorblax carries zorblax",
+      "src/components/zorblax-mark.svg file zorblax-mark carries zorblax",
+      "src/lib/zorblax folder zorblax carries zorblax",
+      "src/lib/zorblax-sync.ts file zorblax-sync carries zorblax",
+    ]);
+  });
+
+  it("reads no everyday-word short name without a host, no host that does not carry the name, no placeholder and no partial word", () => {
+    const got = vendorFindings({
+      "src/lib/lantern-utils.ts": "export const a = 1;\n",
+      "src/lib/plinth-client.ts": "export const b = 1;\n",
+      "src/lib/quokka-store.ts": "export const c = 1;\n",
+      "src/lib/zorblaxes.ts": "export const d = 1;\n",
+      "packages/chat/README-zorblax.md": "outside the package's src\n",
+    });
+    expect(got).toEqual([]);
+  });
+
+  // One word splitter for all three kinds: the same vendor word in each spelling is found in each.
+  // Each spelling stands under its own parent folder, because a file system that ignores case would
+  // merge `ZorblaxSync` with `zorblaxSync` in one folder.
+  it("finds the vendor word in every spelling for every kind of name", () => {
+    const spellings: Record<string, string> = {
+      kebab: "zorblax-sync",
+      snake: "zorblax_sync",
+      camel: "zorblaxSync",
+      pascal: "ZorblaxSync",
+      constant: "ZORBLAX_SYNC",
+      dots: "zorblax.sync",
+      digits: "zorblax2sync",
+    };
+    const files: Record<string, string> = {};
+    for (const [form, sp] of Object.entries(spellings)) {
+      files[`src/lib/spell-${form}/${sp}.ts`] = "export const a = 1;\n";
+      files[`src/lib/dir-${form}/${sp}/x.ts`] = "export const b = 1;\n";
+      files[`src/app/route-${form}/${sp}/page.tsx`] = "export default function P() { return null; }\n";
+    }
+    const got = vendorFindings(files).map((l) => l.replace(/^\S+ /, ""));
+    const missing: string[] = [];
+    for (const [form, sp] of Object.entries(spellings)) {
+      for (const kind of ["file", "folder", "route"]) if (!got.includes(`${kind} ${sp} carries zorblax`)) missing.push(`${kind} ${form}`);
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it("never follows a symlink: a symlinked root or a symlinked child file or folder fails the check", () => {
+    const real = { "elsewhere/zorblax-a.ts": "export const a = 1;\n", "elsewhere/dir/zorblax-b.ts": "export const b = 1;\n" };
+    expect(() => vendorFindings({ ...real, "packages/linked/package.json": "{}\n" }, { "packages/linked/src": "elsewhere" })).toThrow(
+      /packages\/linked\/src is a symlink; a symlink is never followed/,
+    );
+    expect(() => vendorFindings(real, { "src/lib/zorblax-link.ts": "elsewhere/zorblax-a.ts" })).toThrow(
+      /src\/lib\/zorblax-link\.ts is a symlink; a symlink is never followed/,
+    );
+    expect(() => vendorFindings(real, { "src/lib/linked-dir": "elsewhere/dir" })).toThrow(/src\/lib\/linked-dir is a symlink; a symlink is never followed/);
+    expect(() => vendorFindings(real, { "packages/linked": "elsewhere" })).toThrow(/packages\/linked is a symlink; a symlink is never followed/);
+  });
+
+  it("a dangling symlink at packages/<name>/src fails the check like any other symlink", () => {
+    expect(() => vendorFindings({ "packages/linked/package.json": "{}\n" }, { "packages/linked/src": "nowhere" })).toThrow(
+      /packages\/linked\/src is a symlink; a symlink is never followed/,
+    );
+  });
+
+  it("reads an endpoint only from a string literal without whitespace that is a whole http(s) URL", () => {
+    const CLIENT = "extensions/example-org/quokka-connector/src/client.ts";
+    const derivesQuokka = (literal: string) =>
+      withTree({ [CLIENT]: `export const value = ${JSON.stringify(literal)};\n` }, (root) => derive(root).has("quokka"));
+    expect([
+      derivesQuokka("https://quokka.test (placeholder)"),
+      derivesQuokka("https://api.quokka.io is the endpoint"),
+      derivesQuokka("https://api.quokka.io/ is the endpoint"),
+      derivesQuokka("https://api.quokka.io/\tv1"),
+      derivesQuokka("https://api.quokka.io/\nv1"),
+      derivesQuokka("https://api.quokka.io/v1"),
+    ]).toEqual([false, false, false, false, false, true]);
+  });
+
+  // The three cases where an earlier reading decided with one piece of code and took the host with
+  // another (cinatra#5357 reviews). The host now comes from the URL parser alone.
+  it("the review cases: text after an origin derives nothing, and a URL without slashes derives its host", () => {
+    const CLIENT = "extensions/example-org/quokka-connector/src/client.ts";
+    const derivesQuokka = (literal: string) =>
+      withTree({ [CLIENT]: `export const value = ${JSON.stringify(literal)};\n` }, (root) => derive(root).get("quokka")?.host ?? null);
+    expect([
+      derivesQuokka("https://api.quokka.io (placeholder)"),
+      derivesQuokka("https://api.quokka.io/ is the endpoint"),
+      derivesQuokka("https:quokka.io/v1"),
+      derivesQuokka("https:api.quokka.io/v1"),
+    ]).toEqual([null, null, "quokka.io", "api.quokka.io"]);
+  });
+
+  it("an IP address, localhost or a single-label host is no outside host and derives no vendor", () => {
+    const CLIENT = "extensions/example-org/quokka-connector/src/client.ts";
+    const literals = [
+      "http://2130706433/quokka",
+      "http://3405803781/quokka",
+      "http://0x7f.1/quokka",
+      "http://[::1]/quokka",
+      "http://[2001:db8::1]/quokka",
+      "http://localhost:3000/quokka",
+      "http://quokka/v1",
+      "http://quokka.localhost/v1",
+    ];
+    const g = gate as unknown as { extensionOutsideHosts?: (dir: string) => Map<string, string> };
+    for (const literal of literals) {
+      const got = withTree({ [CLIENT]: `export const value = ${JSON.stringify(literal)};\n` }, (root) => ({
+        hosts: [...(g.extensionOutsideHosts?.(path.join(root, "extensions/example-org/quokka-connector")) ?? new Map([["not a function", ""]])).keys()],
+        vendor: derive(root).has("quokka"),
+      }));
+      expect({ literal, ...got }).toEqual({ literal, hosts: [], vendor: false });
+    }
+  });
+
+  // One source for the host: for every literal the rule accepts, the host it reads is the URL
+  // parser's hostname of that literal, whatever spelling the literal uses; nothing else is read.
+  it("one source: the host of an accepted literal is exactly the URL parser's hostname of it", () => {
+    const CLIENT = "extensions/example-org/quokka-connector/src/client.ts";
+    const g = gate as unknown as {
+      endpointHostOf?: (text: string) => string | null;
+      extensionOutsideHosts?: (dir: string) => Map<string, string>;
+    };
+    const literals = [
+      "https://api.quokka.io/v1",
+      "https:api.quokka.io/v1",
+      "https:/api.quokka.io/v1",
+      "HTTPS://API.Quokka.IO:443/v1",
+      "https://reader@api.quokka.io/v1",
+      "https://api.quokka.io\\v1",
+      "https://api.quokka.io./v1",
+      "http://xn--bcher-kva.quokka.io/",
+      "http://bücher.quokka.io/",
+    ];
+    for (const literal of literals) {
+      const parsed = new URL(literal).hostname;
+      const read = withTree({ [CLIENT]: `export const value = ${JSON.stringify(literal)};\n` }, (root) => [
+        ...(g.extensionOutsideHosts?.(path.join(root, "extensions/example-org/quokka-connector")) ?? new Map()).keys(),
+      ]);
+      expect({ literal, host: g.endpointHostOf?.(literal) ?? "not a function", read }).toEqual({ literal, host: parsed, read: [parsed] });
+    }
+    // A literal the parser refuses, or reads with another scheme or without a host, gives no host.
+    for (const literal of ["https://", "https://api.quokka.io/ x", "wss://api.quokka.io/v1", "mailto:a@quokka.io", "file:///quokka.io/x", "api.quokka.io/v1"]) {
+      expect({ literal, host: g.endpointHostOf ? g.endpointHostOf(literal) : "not a function" }).toEqual({ literal, host: null });
+    }
+  });
+
+  it("scope: an endpoint written as a template with a substitution is not read, so it derives no vendor in this stage", () => {
+    const CLIENT = "extensions/example-org/quokka-connector/src/client.ts";
+    const text = "export const call = (t: string, p: string) => fetch(`https://${t}.quokka.io/v1/${p}`, { base: `https://api.quokka.io/${p}` });\n";
+    expect(withTree({ [CLIENT]: text }, (root) => derive(root).has("quokka"))).toBe(false);
+  });
+
+  it("compares a short name with `.` or `_` the same way as one with `-`, on both sides", () => {
+    const g = gate as unknown as {
+      nameWordParts?: (n: string) => string[];
+      carriesShortName?: (parts: string[], s: string) => boolean;
+      vendorShortNameFindings?: (i: { names: { kind: string; name: string; file: string }[]; vendors: Map<string, Vendor> }) => Finding[];
+    };
+    const carries = (name: string, short: string) => g.carriesShortName?.(g.nameWordParts?.(name) ?? [], short) ?? "not a function";
+    expect([carries("acme-cloud", "acme_cloud"), carries("acme-cloud-client", "acme.cloud")]).toEqual([true, true]);
+    const vendors = new Map<string, Vendor>([["acme_cloud", { packages: ["@cinatra-ai/acme_cloud-agent"], host: "api.acme-cloud.io" }]]);
+    const names = [{ kind: "file", name: "acme-cloud-client", file: "src/lib/acme-cloud-client.ts" }];
+    expect((g.vendorShortNameFindings?.({ names, vendors }) ?? []).map((f) => f.detail)).toEqual(["file acme-cloud-client carries acme_cloud"]);
+  });
+
+  it("fails when a required anchor is missing instead of reading nothing", () => {
+    const scan = (root: string) => {
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      return vgate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map(), vendorShortNames: derive(root) });
+    };
+    expect(() => withTree({}, (root) => (rmSync(path.join(root, "src/app"), { recursive: true }), scan(root)))).toThrow(/src\/app\/ is missing/);
+    expect(() => withTree({}, (root) => (rmSync(path.join(root, "extensions/example-org/lantern-artifact"), { recursive: true }), derive(root)))).toThrow(
+      /lantern-artifact is not a real directory/,
+    );
+  });
+
+  // The production path: the whole check run as the CLI runs it (`scanRepository` with no reading
+  // passed in), so the pinned packages come from the check's own lock reading and the rule runs with
+  // every other rule. The made-up tree holds what the other readings need: a manifest for each pinned
+  // package (one declares an object type), core's tool inventory with one registration, and a
+  // registration contract.
+  it("runs in the whole check: a core file named after a pinned vendor extension is a violation of the real run", () => {
+    const manifests = Object.fromEntries(
+      PACKAGES.map((n) => [
+        `extensions/${n.slice(1)}/package.json`,
+        JSON.stringify(n.endsWith("-artifact") ? { name: n, cinatra: { artifact: { objectTypes: [{ type: `${n}:note` }] } } } : { name: n }),
+      ]),
+    );
+    const got = withTree(
+      {
+        ...manifests,
+        "src/lib/zorblax-sync.ts": "export const a = 1;\n",
+        "src/lib/tools.ts": 'export function reg(server: { registerTool(n: string, o: object, f: () => null): void }) {\n  server.registerTool("list_notes", {}, () => null);\n}\n',
+        "src/lib/authz/__generated__/inventory.json": JSON.stringify({ primitives: [{ primitiveName: "list_notes", file: "src/lib/tools.ts", road: "mcp", line: 2 }] }),
+        "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true, lib: ["esnext"], module: "esnext", moduleResolution: "bundler", types: [] } }),
+        "packages/sdk-extensions/src/register.ts":
+          "export interface ExtensionServerContext {\n  readonly logger: { info(message: string): void };\n}\nexport interface ExtensionServerEntry {\n  register(ctx: ExtensionServerContext): void | Promise<void>;\n}\n",
+      },
+      (root) => {
+        const baselinePath = path.join(root, "ledger.json");
+        writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+        return vgate.scanRepository({ repoRoot: root, baselinePath }).violations.map((f) => `${f.rule} ${f.file} ${f.detail}`).sort();
+      },
+    );
+    expect(got).toEqual([`${RULE} src/lib/zorblax-sync.ts file zorblax-sync carries zorblax`]);
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = "src/lib/zorblax-sync.ts::file zorblax-sync carries zorblax";
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then shrink-only", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const other = "src/lib/zorblax-other.ts::file zorblax-other carries zorblax";
+      expect(growth([...gate.KNOWN_RULES], [e(KEY)], [e(KEY), e(other)]).growth).toEqual([`new entry: ${RULE}::${other}`]);
+    });
+
+    it("the real tree: every finding of the rule is recorded with its removing issue, and nothing else is", () => {
+      const r = vgate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      expect(doc.rules).toContain(RULE);
+      const recorded = doc.entries.filter((x: { rule: string }) => x.rule === RULE);
+      expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
+      expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
+      expect(derive(REPO_ROOT, vgate.loadPackUniverse?.(REPO_ROOT).pinnedPacks ?? []).size).toBeGreaterThan(0);
+    }, 120_000);
+  });
+});
