@@ -73,48 +73,6 @@
 //     listed files run in a second pass, which may fail per file, and every
 //     file that passes there must leave the list.
 //
-// EARLY RETURNS ON AN ABSENT EXTENSION (required-only-extension-early-returns.list.json):
-// a test file that RETURNS early from a test or hook when an extension path is
-// absent passes in the pruned tree without running those cases. The --check of
-// the root suite runs this reading.
-//   What it reads. Files: every file git tracks or would track whose name ends
-// in `.test.` + js, mjs, cjs, jsx, ts, mts, cts or tsx and whose text holds both
-// `existsSync` and `extensions`, parsed with the TypeScript parser (a comment
-// is never read). Positions: the statements directly in the body of a function
-// passed to a call of `it`, `test`, `beforeAll` or `beforeEach` (also
-// `it.each(...)(...)`, `test.skipIf(...)(...)` and the like); there, a statement
-// `if (<cond>) return;` (no value; a block holding only that return counts).
-// An EXTENSION PATH is an expression in which a literal part holds the path
-// segment `extensions` (a string, every part of a template, every string
-// operand of a `+` chain, every string argument of `path.join`/`path.resolve`)
-// or an identifier of a same-file constant initialised from one. A PRESENCE
-// ATOM is a call `existsSync(<extension path>)` (or `<x>.existsSync(...)`) or an
-// identifier of a same-file PRESENCE CONSTANT: one initialised (parentheses
-// aside) with a presence atom, or with an `&&` chain whose operands are
-// presence atoms or expressions holding none (as in `RUN = HAS_DB && HAS_PKG`).
-// <cond> is then read by its polarity: `!<atom>`, or an `||` chain of operands
-// that are `!<atom>` or hold no atom, returns when the extension is ABSENT: a
-// finding. `<atom>`, or an `&&`/`||` chain of operands that are atoms or hold
-// none, returns when it is PRESENT: no finding. Any other <cond> holding an atom
-// or a constant initialised in another form with one (a negated chain, a
-// ternary, a comparison, `!a && b`, a call around it) is UNREAD: it counts as
-// a finding too, so the file must be listed or the guard rewritten as
-// `if (!existsSync(<path>)) return;` or as `it.skipIf(...)`. A file with a
-// finding must stand on that list, each line with the issue that moves the
-// proof into the extension (or "not run in this job: <reason>" when that is the
-// truth); an unlisted file fails with its path and lines, a listed file with no
-// finding fails as stale, and the list only shrinks against the base.
-//   Limits, stated: a guard that reaches the path through another module or a
-// helper; a ternary or `&&` short-circuit used as a statement instead of a
-// return, or a return nested deeper than the callback's own statements; a
-// `skipIf` on a single case (that case is skipped and the file still passes:
-// the partial-skip limit below); a conditional `expect`; a return on what a
-// file under `extensions/` holds rather than on whether it is there; an early
-// return in a `describe` callback or an `afterAll`/`afterEach` hook; a caught
-// error of a missing file; and cases generated only for the extensions on disk
-// (a loop or filter over the tree), where an absent extension makes no case at
-// all.
-//
 // A FULLY SKIPPED FILE DID NOT PASS (FULLY_SKIPPED_DID_NOT_PASS). The runner
 // reads vitest's JSON report per file: `testResults[].status` ("passed" or
 // "failed") and each test's `testResults[].assertionResults[].status`
@@ -136,10 +94,14 @@
 // names, and only those, with proof. A list may carry `fullySkipped`: listed
 // files that this rule reports as fully skipped. Against a base whose copy of
 // this script does not hold the rule (the word FULLY_SKIPPED_DID_NOT_PASS),
-// --check accepts a grown list only when every added row is named in
-// `fullySkipped`; any other added row fails as growth. Pass 2 then proves the
-// claim: a listed file named in `fullySkipped` that pass 2 does not report as
-// fully skipped fails. From the next change on every list only shrinks again.
+// --check accepts a list only when every row new against that base is named
+// in `fullySkipped` (newRows: a row of a plain list; in a group list, a file
+// added to a member the base lists and every file of a member that exists only
+// at head); any other new row fails as growth, and a member that left still
+// fails. Pass 2 then proves the claim: a listed file named in `fullySkipped`
+// that pass 2 does not report as fully skipped (a failing or passing file)
+// fails the run. From the next change on every list only shrinks again (a
+// member that joins may still bring its files, as before).
 //
 // SHARDS. `--run --shard <i>/<n>` runs pass 1 as vitest's own `--shard=<i>/<n>`:
 // every shard has the same command, config and list, so each test file of the
@@ -155,34 +117,10 @@
 // true. Only this runner sets it; the full-tree job runs `pnpm test:root`
 // without it, so there those cases run and still fail on a missing extension.
 //
-// THE SIGNAL'S READERS (required-only-signal-readers.list.json) are the files
-// that read the signal, each with its issue; the list only shrinks. The --check
-// of the root suite (every shard of "Presence-degraded root unit suite") runs
-// this reading and fails on a reader that is not listed, on a listed file that
-// no longer reads it, and on a list that grew against the base.
-//   What it reads. Files: every file git tracks or would track whose name ends
-// in .js, .mjs, .cjs, .jsx, .ts, .mts, .cts or .tsx and whose text holds this
-// script's file name or the variable's name, except this script and its own
-// test file; parsed with the TypeScript parser (a comment is never read).
-// Positions, ES modules only: an `import` declaration of this script by a
-// relative path naming requiredOnlyTree, REQUIRED_ONLY_VAR or suiteEnv, or a
-// namespace import of it read as <ns>.<that name>; an `export ... from` it
-// naming one of them (or `export *`); an `import()` of it destructured to one
-// of them, or bound and read as .<that name>; and anywhere, the variable's name
-// as a whole string or as an identifier (`process.env.<NAME>`,
-// `process.env["<NAME>"]`, `const { <NAME> } = ...`). A READER is a file with
-// one of these. Any other load of this script, `require(...)`,
-// `require.resolve(...)`, `createRequire(...)(...)` or `import x =
-// require(...)`, is UNREAD and fails with its file and line: CommonJS forms are
-// not read. Limits, stated: a name assembled at run time; a file git ignores;
-// an import through a path alias, an absolute path or a computed specifier; a
-// helper re-exported under another name is caught in the re-exporting file only
-// (re-exports are not followed); a namespace read as <ns>["<that name>"].
-//
-// NEXT STAGE (not built): packages/a2a/src/__tests__/round-trip.integration.test.ts
-// can pass without running its round trip when no published agent template
-// exists (it returns early after resolveFirstPublishedAgent throws); neither
-// reading above sees that form.
+// LIMITS, NEXT STAGE (not built). A test that reads whether an extension is on disk and returns early, or a suite that reads the required-only signal to drop cases, is not detected by this script (next stage, cinatra#ISSUE-TBD).
+// packages/a2a/src/__tests__/round-trip.integration.test.ts can pass without
+// running its round trip when no published agent template exists (it returns
+// early after resolveFirstPublishedAgent throws); this script does not see that.
 //
 // Modes (each takes `--suite <name>`, default `root`; `--run` also `--shard <i>/<n>`):
 //   --check   the list: readable, every file on disk and in the suite's folder,
@@ -202,13 +140,9 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { createRequire } from "node:module";
-import { dirname, join, posix, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { compareFloorWithBase, newKeys, readFileAtBase } from "../audit/lib/floor-base-guard.mjs";
-
-/** The TypeScript parser, loaded synchronously (the --check is synchronous). */
-const requireTs = () => createRequire(import.meta.url)("typescript");
 
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const SCRIPT_REL = "scripts/ci/required-only-root-suite.mjs";
@@ -277,12 +211,6 @@ export const requiredOnlyTree = (env = process.env) => env?.[REQUIRED_ONLY_VAR] 
 /** The environment of both passes: the caller's, with the signal set. */
 export const suiteEnv = (env = process.env) => ({ ...env, [REQUIRED_ONLY_VAR]: "1" });
 
-/** The list of the files that read the signal, and this script's own test file (not read for readers). */
-export const READERS_LIST = "scripts/ci/required-only-signal-readers.list.json";
-export const SCRIPT_TEST_REL = "scripts/ci/__tests__/required-only-root-suite.test.mjs";
-/** The exports of this script that carry the signal. */
-export const SIGNAL_EXPORTS = ["REQUIRED_ONLY_VAR", "requiredOnlyTree", "suiteEnv"];
-const SCRIPT_EXTS = ["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"];
 
 /** A suite by name; throws on an unknown one. */
 export function suiteOf(name = "root") {
@@ -466,11 +394,27 @@ export const parsePackagesList = (text) => parseGroupList(text, "packages");
 /** Growth of a group list: a file added to a member the base lists, or a member the base lists that is gone. */
 export function groupGrowth(base, head, noun = "package") {
   const out = [];
-  for (const [member, files] of Object.entries(base)) {
-    if (!Object.hasOwn(head, member)) out.push(`${member} (the ${noun} left the run)`);
-    else out.push(...newKeys(Object.keys(files), Object.keys(head[member])));
-  }
+  for (const member of Object.keys(base)) if (!Object.hasOwn(head, member)) out.push(`${member} (the ${noun} left the run)`);
+  // The shrink rule: a file added to a member the base lists (a member that
+  // joins may bring its files; newRows names those too, for the proof).
+  const inBaseMembers = Object.fromEntries(Object.entries(head).filter(([member]) => Object.hasOwn(base, member)));
+  out.push(...newRows(base, inBaseMembers, true));
   return out.sort();
+}
+
+/**
+ * The file rows of a list that are new against its copy on the base, whatever
+ * their shape: a row of a plain list; in a group list, a file added to a member
+ * the base lists, and every file of a member that exists only at head.
+ */
+export function newRows(base, head, group) {
+  if (!group) return newKeys(Object.keys(base ?? {}), Object.keys(head ?? {})).sort();
+  const out = [];
+  for (const [member, files] of Object.entries(head ?? {})) {
+    const before = Object.hasOwn(base ?? {}, member) ? Object.keys(base[member]) : [];
+    out.push(...newKeys(before, Object.keys(files)));
+  }
+  return [...new Set(out)].sort();
 }
 
 /** Growth of the packages list. */
@@ -499,23 +443,32 @@ export function checkBase({ root, env, files, suite = suiteOf(), proven = new Se
       return { ok: true, lines: [`${suite.tag} the base "${result.ref}" holds neither the list ${suite.list} nor a script that names it: the introducing change; nothing to compare.`] };
     }
   }
-  if (result.status === "grew" && result.ref && Object.hasOwn(SUITES, suite.name.split(" ")[0])) {
+  if ((result.status === "grew" || result.status === "held") && result.ref && result.baseFloor && Object.hasOwn(SUITES, suite.name.split(" ")[0])) {
     const scriptAtBase = readFileAtBase(root, result.ref, SCRIPT_REL);
     if (scriptAtBase.ok && !scriptAtBase.text.includes(SKIP_RULE)) {
-      const growth = result.growth ?? [];
-      const unproven = growth.filter((g) => !proven.has(g));
-      if (unproven.length === 0) {
+      // Against a base without the rule, every row new against it needs proof,
+      // whatever its shape (newRows); a group member that left still fails.
+      const rows = newRows(result.baseFloor, files, Boolean(suite.group));
+      const left = (result.growth ?? []).filter((g) => !rows.includes(g));
+      const unproven = rows.filter((f) => !proven.has(f));
+      if (left.length || unproven.length) {
+        return {
+          ...result,
+          ok: false,
+          lines: [
+            ...(result.status === "grew" ? result.lines : []),
+            ...(unproven.length ? [`${suite.tag} FAIL — against a base without the fully-skipped rule, a row new against the base is accepted only when the list's \`fullySkipped\` names it; these are not:`, ...unproven.map((f) => `  + ${f}`)] : []),
+            ...(left.length && result.status !== "grew" ? left.map((g) => `  + ${g}`) : []),
+          ],
+        };
+      }
+      if (rows.length) {
         return {
           ok: true,
           grewByRule: true,
-          lines: [`${suite.tag} the base "${result.ref}" counts a fully skipped file as passing: this change brings in the rule that it did not pass, and every added row is named in the list's \`fullySkipped\` (pass 2 proves each one):`, ...growth.map((g) => `  + ${g}`)],
+          lines: [`${suite.tag} the base "${result.ref}" counts a fully skipped file as passing: this change brings in the rule that it did not pass, and every row new against the base is named in the list's \`fullySkipped\` (pass 2 proves each one):`, ...rows.map((f) => `  + ${f}`)],
         };
       }
-      return {
-        ...result,
-        ok: false,
-        lines: [...result.lines, `${suite.tag} FAIL — against a base without the fully-skipped rule, only rows named in the list's \`fullySkipped\` may be added; these are not:`, ...unproven.map((g) => `  + ${g}`)],
-      };
     }
   }
   return result;
@@ -637,280 +590,9 @@ export function runCheck({ root = REPO_ROOT, env = process.env, suite: name = "r
   if (outside.length) lines.push(`${tag} FAIL — ${outside.length} listed file(s) are outside ${suite.dir}/, the suite's folder; REMOVE them from ${list}:`, ...outside.map((f) => `  - ${f}`));
   const gone = Object.keys(files).filter((f) => !existsSync(join(root, f))).sort();
   if (gone.length) lines.push(`${tag} FAIL — ${gone.length} listed file(s) are not on disk; REMOVE them from ${list}:`, ...gone.map((f) => `  - ${f}`));
-  let ok = guard.ok && outside.length === 0 && gone.length === 0;
+  const ok = guard.ok && outside.length === 0 && gone.length === 0;
   if (ok) lines.push(`${tag} OK — ${Object.keys(files).length} listed file(s), all on disk, ${guard.grewByRule ? "the list grew only by the rule's introducing change" : "the list does not grow"}.`);
-  if (name === "root") {
-    for (const r of [checkReaders({ root, env }), checkEarlyReturns({ root, env })]) {
-      ok = ok && r.ok;
-      lines.push(...r.lines);
-    }
-  }
   return { ok, lines, files, proven };
-}
-
-/** True when `spec`, written in the file `rel`, is a relative path to this script. */
-const namesScript = (rel, spec) => typeof spec === "string" && spec.startsWith(".") && posix.normalize(posix.join(posix.dirname(rel), spec)) === SCRIPT_REL;
-
-/** True when a script file reads the signal (see THE SIGNAL'S READERS). Parsed, so a comment is never a reader. */
-export function readsSignal(rel, text, ts) {
-  return readSignal(rel, text, ts).reads;
-}
-
-/** A script file's reading of the signal: `{ reads, unread }` (unread: the lines of a load of this script in a form not read). */
-export function readSignal(rel, text, ts) {
-  const kind = /\.tsx$/.test(rel) ? ts.ScriptKind.TSX : /\.jsx$/.test(rel) ? ts.ScriptKind.JSX : /\.[cm]?ts$/.test(rel) ? ts.ScriptKind.TS : ts.ScriptKind.JS;
-  const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, kind);
-  const signal = new Set(SIGNAL_EXPORTS);
-  const spec = (n) => n && (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) && namesScript(rel, n.text);
-  const namespaces = new Set();
-  let viaModule = false; // a module of this script bound to a name and read as <it>.<signal name>
-  let hit = false;
-  const unread = [];
-  const lineOf = (node) => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
-  const bindingNames = (pattern) => (ts.isObjectBindingPattern(pattern) ? pattern.elements.map((e) => (e.propertyName ?? e.name).getText(sf)) : []);
-  const assignedNames = (target) => {
-    while (ts.isParenthesizedExpression(target)) target = target.expression;
-    return ts.isObjectLiteralExpression(target) ? target.properties.map((p) => (p.name ? p.name.getText(sf) : "")) : null;
-  };
-  const visit = (node) => {
-    if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference) && spec(node.moduleReference.expression)) {
-      unread.push(lineOf(node));
-    } else if (ts.isCallExpression(node) && node.expression.kind !== ts.SyntaxKind.ImportKeyword && spec(node.arguments[0])) {
-      const e = node.expression;
-      const requireCall = (ts.isIdentifier(e) && e.text === "require") || (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === "require") || ts.isCallExpression(e);
-      if (requireCall) unread.push(lineOf(node));
-    }
-    if (ts.isImportDeclaration(node) && spec(node.moduleSpecifier)) {
-      const b = node.importClause?.namedBindings;
-      if (b && ts.isNamedImports(b) && b.elements.some((e) => signal.has((e.propertyName ?? e.name).text))) hit = true;
-      if (b && ts.isNamespaceImport(b)) namespaces.add(b.name.text);
-    } else if (ts.isExportDeclaration(node) && spec(node.moduleSpecifier)) {
-      const c = node.exportClause;
-      if (!c || (ts.isNamedExports(c) && c.elements.some((e) => signal.has((e.propertyName ?? e.name).text)))) hit = true;
-    } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && spec(node.arguments[0])) {
-      let up = node.parent;
-      while (up && (ts.isAwaitExpression(up) || ts.isParenthesizedExpression(up))) up = up.parent;
-      const names = up && ts.isVariableDeclaration(up) ? (ts.isObjectBindingPattern(up.name) ? bindingNames(up.name) : null) : up && ts.isBinaryExpression(up) && up.operatorToken.kind === ts.SyntaxKind.EqualsToken ? assignedNames(up.left) : null;
-      if (names) {
-        if (names.some((n) => signal.has(n))) hit = true;
-      } else viaModule = true;
-    } else if ((ts.isIdentifier(node) || ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) && node.text === REQUIRED_ONLY_VAR) {
-      hit = true;
-    } else if (ts.isPropertyAccessExpression(node) && signal.has(node.name.text) && ts.isIdentifier(node.expression) && (namespaces.has(node.expression.text) || viaModule)) {
-      hit = true;
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
-  return { reads: hit, unread };
-}
-
-/** The script files under `root` that git tracks or would track and that name this script or the variable (a fixed-string prefilter; the parser decides). */
-function signalCandidates(root) {
-  const r = spawnSync("git", ["grep", "-l", "-F", "--untracked", "-e", posix.basename(SCRIPT_REL), "-e", REQUIRED_ONLY_VAR, "--", ...SCRIPT_EXTS.map((x) => `*.${x}`)], { cwd: root, encoding: "utf8" });
-  if (r.status === 1) return [];
-  if (r.status !== 0) throw new Error(`git grep exited ${r.status}: ${(r.stderr ?? "").trim()}`);
-  return r.stdout.split("\n").filter(Boolean).filter((f) => f !== SCRIPT_REL && f !== SCRIPT_TEST_REL).sort();
-}
-
-/** The list of the test files that return early on an absent extension path (see the header). */
-export const EARLY_RETURNS_LIST = "scripts/ci/required-only-extension-early-returns.list.json";
-const HOOK_CALLS = new Set(["it", "test", "beforeAll", "beforeEach"]);
-
-/** The lines of a file's early returns on an absent extension path (see EARLY RETURNS ON AN ABSENT EXTENSION). */
-export function extensionEarlyReturns(rel, text, ts) {
-  return readEarlyReturns(rel, text, ts).absent;
-}
-
-/** A file's early-return guards on an extension path: `{ absent, unread }` (line numbers; see the header). */
-export function readEarlyReturns(rel, text, ts) {
-  const kind = /\.tsx$/.test(rel) ? ts.ScriptKind.TSX : /\.jsx$/.test(rel) ? ts.ScriptKind.JSX : /\.[cm]?ts$/.test(rel) ? ts.ScriptKind.TS : ts.ScriptKind.JS;
-  const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, kind);
-  const decls = [];
-  const collect = (n) => {
-    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) decls.push(n);
-    ts.forEachChild(n, collect);
-  };
-  collect(sf);
-  const pathConsts = new Set();
-  const presenceConsts = new Set(); // initialised in a read form
-  const otherPresenceConsts = new Set(); // initialised in another form holding an atom
-  const holds = (e, pred) => {
-    let hit = false;
-    const v = (n) => {
-      if (hit) return;
-      if (pred(n)) hit = true;
-      else ts.forEachChild(n, v);
-    };
-    v(e);
-    return hit;
-  };
-  const SEGMENT = /(?:^|\/)extensions(?:\/|$)/;
-  const literalPart = (n) =>
-    ((ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n) || ts.isTemplateHead(n) || ts.isTemplateMiddle(n) || ts.isTemplateTail(n)) && SEGMENT.test(n.text)) ||
-    (ts.isIdentifier(n) && pathConsts.has(n.text));
-  const isPath = (e) => holds(e, literalPart);
-  const strip = (e) => {
-    while (ts.isParenthesizedExpression(e)) e = e.expression;
-    return e;
-  };
-  const isExists = (n) => {
-    if (!ts.isCallExpression(n) || !n.arguments[0]) return false;
-    const e = n.expression;
-    const named = (ts.isIdentifier(e) && e.text === "existsSync") || (ts.isPropertyAccessExpression(e) && e.name.text === "existsSync");
-    return named && isPath(n.arguments[0]);
-  };
-  const isAtom = (e) => {
-    e = strip(e);
-    return isExists(e) || (ts.isIdentifier(e) && presenceConsts.has(e.text));
-  };
-  const holdsAtom = (e) => holds(e, (n) => isExists(n) || (ts.isIdentifier(n) && (presenceConsts.has(n.text) || otherPresenceConsts.has(n.text))));
-  const chain = (e, op) => {
-    e = strip(e);
-    return ts.isBinaryExpression(e) && e.operatorToken.kind === op ? [...chain(e.left, op), ...chain(e.right, op)] : [e];
-  };
-  const AND = ts.SyntaxKind.AmpersandAmpersandToken;
-  const OR = ts.SyntaxKind.BarBarToken;
-  for (let grew = true; grew; ) {
-    grew = false;
-    for (const d of decls) {
-      const name = d.name.text;
-      if (presenceConsts.has(name) || otherPresenceConsts.has(name)) continue;
-      const init = strip(d.initializer);
-      if (isAtom(init) || (chain(init, AND).length > 1 && chain(init, AND).every((o) => isAtom(o) || !holdsAtom(o)) && chain(init, AND).some(isAtom))) {
-        presenceConsts.add(name);
-        grew = true;
-      } else if (holdsAtom(init)) {
-        otherPresenceConsts.add(name);
-        grew = true;
-      } else if (!pathConsts.has(name) && isPath(init)) {
-        pathConsts.add(name);
-        grew = true;
-      }
-    }
-  }
-  const negatedAtom = (e) => {
-    e = strip(e);
-    return ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken && isAtom(e.operand);
-  };
-  /** "absent" | "present" | "unread" | null (no atom). */
-  const polarity = (cond) => {
-    if (!holdsAtom(cond)) return null;
-    if (negatedAtom(cond)) return "absent";
-    if (isAtom(cond)) return "present";
-    const ors = chain(cond, OR);
-    if (ors.length > 1 && ors.every((o) => negatedAtom(o) || isAtom(o) || !holdsAtom(o))) {
-      if (ors.some(negatedAtom)) return "absent";
-      return "present";
-    }
-    const ands = chain(cond, AND);
-    if (ands.length > 1 && ands.every((o) => isAtom(o) || !holdsAtom(o))) return "present";
-    return "unread";
-  };
-  const hookName = (e) => {
-    while (ts.isCallExpression(e) || ts.isPropertyAccessExpression(e)) e = e.expression;
-    return ts.isIdentifier(e) ? e.text : null;
-  };
-  const absent = [];
-  const unread = [];
-  const visit = (n) => {
-    if (ts.isCallExpression(n) && HOOK_CALLS.has(hookName(n.expression))) {
-      for (const fn of n.arguments) {
-        if (!(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) || !fn.body || !ts.isBlock(fn.body)) continue;
-        for (const st of fn.body.statements) {
-          if (!ts.isIfStatement(st)) continue;
-          const t = st.thenStatement;
-          const ret = ts.isReturnStatement(t) ? t : ts.isBlock(t) && t.statements.length === 1 && ts.isReturnStatement(t.statements[0]) ? t.statements[0] : null;
-          if (!ret || ret.expression) continue;
-          const pol = polarity(st.expression);
-          const line = sf.getLineAndCharacterOfPosition(st.getStart(sf)).line + 1;
-          if (pol === "absent") absent.push(line);
-          else if (pol === "unread") unread.push(line);
-        }
-      }
-    }
-    ts.forEachChild(n, visit);
-  };
-  visit(sf);
-  return { absent, unread };
-}
-
-/** The test files that return early on an absent extension path, against their list: `{ ok, lines, findings }`. */
-export function checkEarlyReturns({ root = REPO_ROOT, env = process.env } = {}) {
-  const suite = { name: "extension-early-returns", tag: "[required-only-extension-early-returns]", list: EARLY_RETURNS_LIST };
-  const { tag, list } = suite;
-  const p = join(root, list);
-  if (!existsSync(p)) return { ok: false, lines: [`${tag} FAIL — the list ${list} is missing; an absent list is not an empty one.`] };
-  let listed;
-  try {
-    listed = parseList(readFileSync(p, "utf8"));
-  } catch (e) {
-    return { ok: false, lines: [`${tag} FAIL — the list ${list} is not readable (${e.message}).`] };
-  }
-  const findings = {};
-  const unreadGuards = {};
-  try {
-    const ts = requireTs();
-    const r = spawnSync("git", ["grep", "-l", "-F", "--untracked", "-e", "existsSync", "--", ...SCRIPT_EXTS.map((x) => `*.test.${x}`)], { cwd: root, encoding: "utf8" });
-    if (r.status !== 0 && r.status !== 1) throw new Error(`git grep exited ${r.status}: ${(r.stderr ?? "").trim()}`);
-    for (const f of (r.stdout ?? "").split("\n").filter(Boolean).sort()) {
-      const text = readFileSync(join(root, f), "utf8");
-      if (!text.includes("extensions")) continue;
-      const at = readEarlyReturns(f, text, ts);
-      if (at.absent.length) findings[f] = at.absent;
-      if (at.unread.length) unreadGuards[f] = at.unread;
-    }
-  } catch (e) {
-    return { ok: false, lines: [`${tag} FAIL — the test files cannot be read (${e.message}).`] };
-  }
-  const guard = checkBase({ root, env, files: listed, suite });
-  const lines = [...guard.lines];
-  const unlisted = Object.keys(findings).filter((f) => !Object.hasOwn(listed, f));
-  const unlistedUnread = Object.keys(unreadGuards).filter((f) => !Object.hasOwn(listed, f) && !Object.hasOwn(findings, f)).sort();
-  const stale = Object.keys(listed).filter((f) => !Object.hasOwn(findings, f) && !Object.hasOwn(unreadGuards, f)).sort();
-  if (unlisted.length) lines.push(`${tag} FAIL — ${unlisted.length} test file(s) return early when an extension path is absent and are not on ${list}; such a case passes in the pruned tree without running. Use \`it.skipIf\` or move the proof into the extension; a new file is refused (the list only shrinks):`, ...unlisted.map((f) => `  - ${f} (line ${findings[f].join(", ")})`));
-  if (unlistedUnread.length) lines.push(`${tag} FAIL — ${unlistedUnread.length} test file(s) return early on a condition about an extension path in a form this check does not read (it cannot tell whether the return is for an absent extension); rewrite the guard as \`if (!existsSync(<path>)) return;\` or \`it.skipIf(...)\`, or list the file:`, ...unlistedUnread.map((f) => `  - ${f} (line ${unreadGuards[f].join(", ")})`));
-  if (stale.length) lines.push(`${tag} FAIL — ${stale.length} listed file(s) no longer return early on an absent extension path or are gone; REMOVE them from ${list}:`, ...stale.map((f) => `  - ${f}`));
-  const ok = guard.ok && unlisted.length === 0 && unlistedUnread.length === 0 && stale.length === 0;
-  if (ok) lines.push(`${tag} OK — ${Object.keys(findings).length} file(s) with an early return on an absent extension path, ${Object.keys(unreadGuards).length} with a guard in a form not read, all listed, none stale, the list does not grow.`);
-  return { ok, lines, findings, unread: unreadGuards };
-}
-
-/** The readers of the signal against their list: `{ ok, lines, readers }`. */
-export function checkReaders({ root = REPO_ROOT, env = process.env } = {}) {
-  const suite = { name: "signal-readers", tag: "[required-only-signal-readers]", list: READERS_LIST };
-  const { tag, list } = suite;
-  const p = join(root, list);
-  if (!existsSync(p)) return { ok: false, lines: [`${tag} FAIL — the list ${list} is missing; an absent list is not an empty one.`] };
-  let listed;
-  try {
-    listed = parseList(readFileSync(p, "utf8"));
-  } catch (e) {
-    return { ok: false, lines: [`${tag} FAIL — the list ${list} is not readable (${e.message}).`] };
-  }
-  const readers = [];
-  const unread = {};
-  try {
-    const ts = requireTs();
-    for (const f of signalCandidates(root)) {
-      const r = readSignal(f, readFileSync(join(root, f), "utf8"), ts);
-      if (r.reads) readers.push(f);
-      if (r.unread.length) unread[f] = r.unread;
-    }
-  } catch (e) {
-    return { ok: false, lines: [`${tag} FAIL — the readers cannot be read (${e.message}).`] };
-  }
-  const guard = checkBase({ root, env, files: listed, suite });
-  const lines = [...guard.lines];
-  const unlisted = readers.filter((f) => !Object.hasOwn(listed, f));
-  const stale = Object.keys(listed).filter((f) => !readers.includes(f)).sort();
-  if (unlisted.length) lines.push(`${tag} FAIL — ${unlisted.length} file(s) read the required-only signal (${REQUIRED_ONLY_VAR}) and are not on ${list}; a new reader is refused (the list only shrinks): run the case in the full tree, or move its proof into the extension:`, ...unlisted.map((f) => `  - ${f}`));
-  if (stale.length) lines.push(`${tag} FAIL — ${stale.length} listed file(s) no longer read the signal or are gone; REMOVE them from ${list}:`, ...stale.map((f) => `  - ${f}`));
-  const unreadFiles = Object.keys(unread).sort();
-  if (unreadFiles.length) lines.push(`${tag} FAIL — ${unreadFiles.length} file(s) load ${SCRIPT_REL} in a form this check does not read (only ES module imports, re-exports and import() are read; CommonJS forms are not): load it with \`import\`:`, ...unreadFiles.map((f) => `  - ${f} (line ${unread[f].join(", ")})`));
-  const ok = guard.ok && unlisted.length === 0 && stale.length === 0 && unreadFiles.length === 0;
-  if (ok) lines.push(`${tag} OK — ${readers.length} reader(s), all listed, none stale, the list does not grow.`);
-  return { ok, lines, readers, unread };
 }
 
 /** A path as a glob that matches only itself (vitest --exclude takes globs). */

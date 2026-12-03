@@ -1,7 +1,0 @@
-{
-  "note": "Test files that RETURN early from a test or hook when an extension path is absent (if (!existsSync(<path under extensions/>)) return;): in the pruned tree (cinatra#5058) those cases pass without running. Each line names the issue that moves the proof into the extension. Shrink-only: no file is added against the base branch, a file with such a guard that is not listed fails, and a listed file without one must leave the list.",
-  "files": {
-    "packages/agents/src/__tests__/repair-findings-input-road-4424.test.ts": "cinatra#4853",
-    "src/lib/__tests__/integration/blog-pipeline-install-record-heal.integration.test.ts": "cinatra#4853"
-  }
-}

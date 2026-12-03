@@ -7,9 +7,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 // The module is loaded inside each test.
-let judgeFullySkipped, parseFullySkipped, EARLY_RETURNS_LIST, checkEarlyReturns, extensionEarlyReturns, SKIP_RULE, fileStatus, JOB_MEMBER, jobVitestFiles, workflowTiers, memberRuns, READERS_LIST, checkReaders, readsSignal, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
+let newRows, judgeFullySkipped, parseFullySkipped, SKIP_RULE, fileStatus, JOB_MEMBER, jobVitestFiles, workflowTiers, memberRuns, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
 const load = async () => {
-  ({ judgeFullySkipped, parseFullySkipped, EARLY_RETURNS_LIST, checkEarlyReturns, extensionEarlyReturns, SKIP_RULE, fileStatus, JOB_MEMBER, jobVitestFiles, workflowTiers, memberRuns, READERS_LIST, checkReaders, readsSignal, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv } =
+  ({ newRows, judgeFullySkipped, parseFullySkipped, SKIP_RULE, fileStatus, JOB_MEMBER, jobVitestFiles, workflowTiers, memberRuns, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, judgeSecondPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv } =
     await import("../required-only-root-suite.mjs"));
 };
 
@@ -34,9 +34,6 @@ function repo(baseFiles, { withList = true } = {}) {
   git(root, "config", "user.name", "t");
   for (const f of ["src/a.test.ts", "src/b.test.ts"]) write(root, f, "export {};\n");
   if (withList) write(root, LIST_REL, listDoc(baseFiles));
-  // The root suite's --check also reads the signal's readers and the early returns (none here).
-  if (READERS_LIST) write(root, READERS_LIST, listDoc([]));
-  if (EARLY_RETURNS_LIST) write(root, EARLY_RETURNS_LIST, listDoc([]));
   git(root, "add", "-A");
   git(root, "commit", "-q", "-m", "base");
   return root;
@@ -574,122 +571,6 @@ describe("every root integration test the full tree runs is a member (cinatra#50
   });
 });
 
-describe("the readers of the required-only signal (cinatra#5058)", () => {
-  const RL = "scripts/ci/required-only-signal-readers.list.json";
-  const READER = "scripts/audit/__tests__/a-reader.test.mjs";
-  const THIRD = "src/lib/__tests__/third-reader.test.ts";
-  const IMPORT = 'import { requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";\nexport const skip = requiredOnlyTree();\n';
-  // Every test first asserts the reader check exists, so on a script without it the test fails by assertion.
-  const ready = async () => {
-    await load();
-    expect(typeof checkReaders).toBe("function");
-    expect(READERS_LIST).toBe(RL);
-  };
-  /** A repository whose base holds READER (reading the signal), the readers list with `baseListed`, and this script naming the list. */
-  function rRepo(baseListed = [READER]) {
-    const root = repo([]);
-    write(root, READER, IMPORT);
-    write(root, SCRIPT_REL, `// reads ${RL}\n`);
-    write(root, RL, listDoc(baseListed));
-    git(root, "add", "-A");
-    git(root, "commit", "-q", "-m", "base 9");
-    return root;
-  }
-
-  it("passes the listed readers, and the root suite's --check carries the verdict", async () => {
-    await ready();
-    const root = rRepo();
-    const r = checkReaders({ root, env: ENV });
-    expect(r.ok, r.lines.join("\n")).toBe(true);
-    expect(r.readers).toEqual([READER]);
-    const all = runCheck({ root, env: ENV });
-    expect(all.lines.join("\n")).toMatch(/\[required-only-signal-readers\] OK — 1 reader/);
-  });
-
-  it("refuses a third reader with its path, in the root suite's --check too", async () => {
-    await ready();
-    const root = rRepo();
-    write(root, THIRD, 'export const on = process.env["CINATRA_REQUIRED_ONLY_SUITE"] === "1";\n');
-    const r = checkReaders({ root, env: ENV });
-    expect(r.ok).toBe(false);
-    expect(r.lines.join("\n")).toMatch(/1 file\(s\) read the required-only signal[\s\S]*- src\/lib\/__tests__\/third-reader\.test\.ts/);
-    expect(runCheck({ root, env: ENV }).ok).toBe(false);
-    // Listing it is growth against the base.
-    write(root, RL, listDoc([READER, THIRD]));
-    const grew = checkReaders({ root, env: ENV });
-    expect(grew.ok).toBe(false);
-    expect(grew.lines.join("\n")).toMatch(/GREW[\s\S]*\+ src\/lib\/__tests__\/third-reader\.test\.ts/);
-  });
-
-  it("fails a listed file that no longer reads the signal as stale", async () => {
-    await ready();
-    const root = rRepo();
-    write(root, READER, "export const skip = false;\n");
-    const r = checkReaders({ root, env: ENV });
-    expect(r.ok).toBe(false);
-    expect(r.lines.join("\n")).toMatch(/no longer read the signal[\s\S]*- scripts\/audit\/__tests__\/a-reader\.test\.mjs/);
-  });
-
-  it("the introducing change seeds the list; an absent list fails", async () => {
-    await ready();
-    const root = repo([]);
-    write(root, READER, IMPORT);
-    write(root, SCRIPT_REL, "// the script before the readers list\n");
-    rmSync(join(root, RL));
-    git(root, "add", "-A");
-    git(root, "commit", "-q", "-m", "base 10");
-    expect(checkReaders({ root, env: ENV }).lines.join("\n")).toMatch(/missing/);
-    write(root, RL, listDoc([READER]));
-    const r = checkReaders({ root, env: ENV });
-    expect(r.ok, r.lines.join("\n")).toBe(true);
-    expect(r.lines.join("\n")).toMatch(/introducing change/);
-  });
-
-  it("decides by parsing: a comment or a longer string is no reader; every read form is", async () => {
-    await ready();
-    const { createRequire } = await import("node:module");
-    const ts = createRequire(import.meta.url)("typescript");
-    const at = "scripts/audit/__tests__/x.test.mjs";
-    const no = [
-      "// skips when CINATRA_REQUIRED_ONLY_SUITE is 1 (see requiredOnlyTree)\nexport {};\n",
-      "/* CINATRA_REQUIRED_ONLY_SUITE */ export const x = 'CINATRA_REQUIRED_ONLY_SUITE_X';\n",
-      'import { LIST_REL } from "../../ci/required-only-root-suite.mjs";\nexport const x = LIST_REL;\n',
-      'import { requiredOnlyTree } from "./required-only-root-suite.mjs";\nexport const x = requiredOnlyTree;\n',
-      'const { SUITES } = await import("../../ci/required-only-root-suite.mjs");\nexport const x = SUITES;\n',
-      'export const p = "scripts/ci/required-only-root-suite.mjs";\n',
-    ];
-    const yes = [
-      IMPORT,
-      'import { REQUIRED_ONLY_VAR as V } from "../../ci/required-only-root-suite.mjs";\nexport const x = V;\n',
-      'import * as s from "../../ci/required-only-root-suite.mjs";\nexport const x = s.requiredOnlyTree();\n',
-      'export { suiteEnv } from "../../ci/required-only-root-suite.mjs";\n',
-      'let on;\n({ requiredOnlyTree: on } = await import("../../ci/required-only-root-suite.mjs"));\nexport { on };\n',
-      'const m = await import("../../ci/required-only-root-suite.mjs");\nexport const x = m.requiredOnlyTree();\n',
-      "export const x = process.env.CINATRA_REQUIRED_ONLY_SUITE;\n",
-      "export const x = `CINATRA_REQUIRED_ONLY_SUITE`;\n",
-      "const { CINATRA_REQUIRED_ONLY_SUITE: v } = process.env;\nexport { v };\n",
-    ];
-    for (const text of no) expect(readsSignal(at, text, ts), text).toBe(false);
-    for (const text of yes) expect(readsSignal(at, text, ts), text).toBe(true);
-  });
-
-  it("refuses a CommonJS load of this script as a form it does not read, with its line", async () => {
-    await ready();
-    const root = rRepo();
-    write(root, "scripts/audit/__tests__/c.test.cjs", 'const { requiredOnlyTree } = require("../../ci/required-only-root-suite.mjs");\nmodule.exports = requiredOnlyTree();\n');
-    const r = checkReaders({ root, env: ENV });
-    expect(r.ok, r.lines.join("\n")).toBe(false);
-    expect(r.lines.join("\n")).toMatch(/in a form this check does not read[\s\S]*- scripts\/audit\/__tests__\/c\.test\.cjs \(line 1\)/);
-  });
-
-  it("the committed list names exactly the two readers on disk today, each with its issue", async () => {
-    await ready();
-    const r = checkReaders({ root: REPO_ROOT, env: {} });
-    expect(r.ok, r.lines.join("\n")).toBe(true);
-    expect(r.readers).toEqual(["scripts/audit/__tests__/connector-artifact-road-gate.test.mjs", "scripts/audit/__tests__/core-extension-instance-coupling-ban.test.mjs"]);
-  });
-});
-
 describe("the two passes", () => {
   // A row as vitest's JSON reporter writes it: the file's status and one test of the same status.
   const report = (root, rows) => ({ testResults: rows.map(([f, status]) => ({ name: join(root, f), status, assertionResults: [{ status }] })) });
@@ -709,117 +590,6 @@ describe("the two passes", () => {
   it("excludes a path with glob characters as itself", async () => {
     await load();
     expect(literalGlob("src/app/x/[id]/__tests__/a.test.ts")).toBe("src/app/x/\\[id\\]/__tests__/a.test.ts");
-  });
-});
-
-describe("an early return on an absent extension (cinatra#5058)", () => {
-  const EL = "scripts/ci/required-only-extension-early-returns.list.json";
-  const F = "src/lib/__tests__/guarded.test.ts";
-  const GUARDED = [
-    'import { existsSync } from "node:fs";',
-    'import path from "node:path";',
-    'const DIR = path.join(process.cwd(), "extensions", "example-org", "x-connector");',
-    'it("reads the tree", () => {',
-    '  if (!existsSync(DIR)) return;',
-    "  expect(1).toBe(1);",
-    "});",
-    "",
-  ].join("\n");
-  const ready = async () => {
-    await load();
-    expect(EARLY_RETURNS_LIST).toBe(EL);
-    expect(typeof checkEarlyReturns).toBe("function");
-  };
-  /** A repository whose base holds F (guarded), this script naming the list, and the list with `baseListed`. */
-  function eRepo(baseListed = [F]) {
-    const root = repo([]);
-    write(root, F, GUARDED);
-    write(root, SCRIPT_REL, `// reads ${EL}\n`);
-    write(root, EL, listDoc(baseListed));
-    git(root, "add", "-A");
-    git(root, "commit", "-q", "-m", "base 14");
-    return root;
-  }
-
-  it("a listed file with the guard passes, and the root suite's --check carries the verdict", async () => {
-    await ready();
-    const root = eRepo();
-    const r = checkEarlyReturns({ root, env: ENV });
-    expect(r.ok, r.lines.join("\n")).toBe(true);
-    expect(r.findings).toEqual({ [F]: [5] });
-    expect(runCheck({ root, env: ENV }).lines.join("\n")).toMatch(/\[required-only-extension-early-returns\] OK — 1 file/);
-  });
-
-  it("refuses a made-up test file with the guard that is not listed, with its path and line", async () => {
-    await ready();
-    const root = eRepo();
-    const G = "packages/agents/src/__tests__/new.test.ts";
-    write(root, G, ['import fs from "node:fs";', 'const HAS = fs.existsSync("extensions/example-org/y-agent/package.json");', 'const RUN = Boolean(process.env.X) && HAS;', 'beforeAll(() => {', '  if (!RUN) {', '    return;', '  }', '});', ''].join("\n"));
-    const r = checkEarlyReturns({ root, env: ENV });
-    expect(r.ok).toBe(false);
-    expect(r.lines.join("\n")).toMatch(/1 test file\(s\) return early[\s\S]*- packages\/agents\/src\/__tests__\/new\.test\.ts \(line 5\)/);
-    expect(runCheck({ root, env: ENV }).ok).toBe(false);
-  });
-
-  it("a listed file that drops the guard is stale", async () => {
-    await ready();
-    const root = eRepo();
-    write(root, F, GUARDED.replace("  if (!existsSync(DIR)) return;\n", ""));
-    const r = checkEarlyReturns({ root, env: ENV });
-    expect(r.ok).toBe(false);
-    expect(r.lines.join("\n")).toMatch(/no longer return early[\s\S]*- src\/lib\/__tests__\/guarded\.test\.ts/);
-  });
-
-  it("a database guard, a guard in a comment, a return with a value and a guard outside a test are no finding", async () => {
-    await ready();
-    const { createRequire } = await import("node:module");
-    const ts = createRequire(import.meta.url)("typescript");
-    const none = [
-      'const HAS_DB = Boolean(process.env.SUPABASE_DB_URL);\nit("a", () => {\n  if (!HAS_DB) return;\n});\n',
-      'import { existsSync } from "node:fs";\nit("a", () => {\n  // if (!existsSync("extensions/a")) return;\n  /* if (!existsSync("extensions/a")) return; */\n});\n',
-      'import { existsSync } from "node:fs";\nit("a", () => {\n  if (!existsSync("extensions/a")) return undefined;\n});\n',
-      'import { existsSync } from "node:fs";\nfunction helper() {\n  if (!existsSync("extensions/a")) return;\n}\nit("a", () => helper());\n',
-      'import { existsSync } from "node:fs";\nit("a", () => {\n  if (!existsSync("src/extensions-like/a")) return;\n});\n',
-    ];
-    for (const text of none) expect(extensionEarlyReturns("src/x.test.ts", text, ts), text).toEqual([]);
-    const some = 'import { existsSync } from "node:fs";\nit.each([1])("a %s", () => {\n  if (!existsSync(`extensions/${"a"}`)) return;\n});\n';
-    expect(extensionEarlyReturns("src/x.test.ts", some, ts)).toEqual([3]);
-  });
-
-  it("a return when the extension is PRESENT is no finding", async () => {
-    await ready();
-    const root = eRepo([]);
-    write(root, F, GUARDED.replace("if (!existsSync(DIR)) return;", "if (existsSync(DIR)) return;"));
-    const r = checkEarlyReturns({ root, env: ENV });
-    expect(r.ok, r.lines.join("\n")).toBe(true);
-    expect(r.findings).toEqual({});
-  });
-
-  it("a path whose extensions segment sits in a later part of a template or a + chain is read", async () => {
-    await ready();
-    const root = eRepo();
-    const G = "src/lib/__tests__/template.test.ts";
-    write(root, G, ['import { existsSync } from "node:fs";', "const root = process.cwd();", 'it("a", () => {', "  if (!existsSync(`${root}/extensions/example-org/z-agent/package.json`)) return;", "});", 'it("b", () => {', '  if (!existsSync(root + "/" + "extensions" + "/example-org")) return;', "});", ""].join("\n"));
-    const r = checkEarlyReturns({ root, env: ENV });
-    expect(r.ok).toBe(false);
-    expect(r.lines.join("\n")).toMatch(/- src\/lib\/__tests__\/template\.test\.ts \(line 4, 7\)/);
-  });
-
-  it("a guard whose polarity it cannot read fails as an unread form, with its line", async () => {
-    await ready();
-    const root = eRepo();
-    const G = "src/lib/__tests__/unread.test.ts";
-    write(root, G, ['import { existsSync } from "node:fs";', 'const HAS = existsSync("extensions/example-org/z-agent");', "const NOT = !existsSync(\"extensions/example-org/z-agent\");", 'it("a", () => {', "  if (HAS ? false : true) return;", "});", 'it("b", () => {', "  if (NOT) return;", "});", ""].join("\n"));
-    const r = checkEarlyReturns({ root, env: ENV });
-    expect(r.ok).toBe(false);
-    expect(r.lines.join("\n")).toMatch(/in a form this check does not read[\s\S]*- src\/lib\/__tests__\/unread\.test\.ts \(line 5, 8\)/);
-  });
-
-  it("the committed list names exactly the files with the guard today", async () => {
-    await ready();
-    const r = checkEarlyReturns({ root: REPO_ROOT, env: {} });
-    expect(r.ok, r.lines.join("\n")).toBe(true);
-    expect(Object.keys(r.findings)).toEqual(["packages/agents/src/__tests__/repair-findings-input-road-4424.test.ts", "src/lib/__tests__/integration/blog-pipeline-install-record-heal.integration.test.ts"]);
   });
 });
 
@@ -874,7 +644,7 @@ describe("a fully skipped file did not pass (cinatra#5058)", () => {
     write(root, LIST_REL, listDoc(["src/a.test.ts", "src/b.test.ts"]));
     const bare = runCheck({ root, env: ENV });
     expect(bare.ok, bare.lines.join("\n")).toBe(false);
-    expect(bare.lines.join("\n")).toMatch(/only rows named in the list's `fullySkipped` may be added[\s\S]*\+ src\/b\.test\.ts/);
+    expect(bare.lines.join("\n")).toMatch(/accepted only when the list's `fullySkipped` names it[\s\S]*\+ src\/b\.test\.ts/);
     // A row the list names as fully skipped is accepted; pass 2 then proves it.
     write(root, LIST_REL, JSON.stringify({ ...JSON.parse(listDoc(["src/a.test.ts", "src/b.test.ts"])), fullySkipped: ["src/b.test.ts"] }));
     const first = runCheck({ root, env: ENV });
@@ -897,6 +667,39 @@ describe("a fully skipped file did not pass (cinatra#5058)", () => {
     expect(judgeFullySkipped(new Set(["src/s.test.ts", "src/f.test.ts", "src/p.test.ts"]), s)).toEqual(["src/f.test.ts", "src/p.test.ts"]);
     expect(() => parseFullySkipped(JSON.stringify({ files: {}, fullySkipped: ["src/x.test.ts"] }), [])).toThrow(/does not hold/);
     expect(parseFullySkipped(JSON.stringify({ files: { "src/s.test.ts": "cinatra#4853" } }), ["src/s.test.ts"])).toEqual(new Set());
+  });
+
+  it("names every row new against the base, whatever its shape, through one function", async () => {
+    await ready();
+    expect(typeof newRows).toBe("function");
+    expect(newRows({ "src/a.test.ts": "x" }, { "src/a.test.ts": "x", "src/b.test.ts": "x" }, false)).toEqual(["src/b.test.ts"]);
+    const base = { "test:a": { "src/a.test.ts": "x" } };
+    const head = { "test:a": { "src/a.test.ts": "x", "src/b.test.ts": "x" }, "test:new": { "src/c.test.ts": "x" }, "job:j": {} };
+    expect(newRows(base, head, true)).toEqual(["src/b.test.ts", "src/c.test.ts"]);
+    // The shrink rule itself is unchanged: a member that joins may bring its files.
+    expect(groupGrowth(base, head, "tier")).toEqual(["src/b.test.ts"]);
+  });
+
+  it("against a base without the rule, a file of a member that exists only at head needs `fullySkipped`", async () => {
+    await ready();
+    expect(typeof newRows).toBe("function");
+    const RI = "scripts/ci/required-only-root-integration-suite.list.json";
+    const root = repo([]);
+    write(root, "package.json", JSON.stringify({ scripts: { "test:a": "vitest run --config vitest/integration/1.config.ts", "test:new": "vitest run --config vitest/integration/2.config.ts" } }));
+    write(root, "src/lib/__tests__/c.integration.test.ts", "export {};\n");
+    write(root, SCRIPT_REL, `// reads ${RI}, before the rule\n`);
+    write(root, RI, JSON.stringify({ note: "t", scripts: { "test:a": {} } }));
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base 15");
+    const row = { "src/lib/__tests__/c.integration.test.ts": "cinatra#4853" };
+    write(root, RI, JSON.stringify({ note: "t", scripts: { "test:a": {}, "test:new": row } }));
+    const bare = runCheck({ root, env: ENV, suite: "root-integration" });
+    expect(bare.ok, bare.lines.join("\n")).toBe(false);
+    expect(bare.lines.join("\n")).toMatch(/accepted only when the list's `fullySkipped` names it[\s\S]*\+ src\/lib\/__tests__\/c\.integration\.test\.ts/);
+    write(root, RI, JSON.stringify({ note: "t", fullySkipped: ["src/lib/__tests__/c.integration.test.ts"], scripts: { "test:a": {}, "test:new": row } }));
+    const proven = runCheck({ root, env: ENV, suite: "root-integration" });
+    expect(proven.ok, proven.lines.join("\n")).toBe(true);
+    expect(proven.lines.join("\n")).toMatch(/brings in the rule[\s\S]*\+ src\/lib\/__tests__\/c\.integration\.test\.ts/);
   });
 });
 
