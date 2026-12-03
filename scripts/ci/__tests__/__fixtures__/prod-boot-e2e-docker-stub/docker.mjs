@@ -276,7 +276,8 @@ function execPg(cmd, stdin) {
       let at = row;
       const segs = pointer.split("/").slice(1);
       segs.forEach((seg, i) => {
-        at[seg] = i === segs.length - 1 ? `see ${pkg}` : {};
+        // A not-installed key names the package itself as the value; a leaf key a text that holds it.
+        at[seg] = i === segs.length - 1 ? (pkg.endsWith(" (not installed)") ? pkg.slice(0, -" (not installed)".length) : `see ${pkg}`) : {};
         at = at[seg];
       });
       process.stdout.write(`${table}\t${JSON.stringify(row)}\n`);
