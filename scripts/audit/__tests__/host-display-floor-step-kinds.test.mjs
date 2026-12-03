@@ -330,3 +330,93 @@ describe("every form and position of a renderer-id comparison is keyed by its li
     expect(grownAfter(base, head)).toEqual([`id-count :: ${SUBMIT} :: startsWith(id) #2`]);
   });
 });
+
+// Host renderers registered outside the kind table: each call
+// `fieldRendererRegistry.register({ id, ... })` in a code file of the product. A
+// literal id is an item keyed by that id; any other id is only counted per file.
+describe("a host renderer registered outside the kind table is refused (cinatra#5335)", () => {
+  const HOST = "packages/agents/src/example-org-made-up-host.ts";
+  const GENERATED = "src/lib/generated/example-org-made-up-renderers.ts";
+  const HEAD = `import { fieldRendererRegistry } from "./field-renderer-registry";\nconst Floor = () => null;\n`;
+  const call = (id) => `fieldRendererRegistry.register({ id: ${id}, priority: 1, condition: () => false, renderer: Floor });\n`;
+  let fx;
+  const fxGit = (...args) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.org", ...args], {
+      cwd: fx,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  const fxWrite = (rel, text) => {
+    mkdirSync(dirname(join(fx, rel)), { recursive: true });
+    writeFileSync(join(fx, rel), text);
+  };
+  const commitHost = (text) => {
+    fxWrite(HOST, text);
+    fxGit("add", "-A");
+    fxGit("commit", "-q", "--allow-empty", "-m", "base");
+    return fxGit("rev-parse", "HEAD");
+  };
+  const showAt = (sha) => (r) => {
+    try {
+      return fxGit("show", `${sha}:${r}`);
+    } catch {
+      return null; // absent at that commit
+    }
+  };
+  const itemsAt = (sha, rel) =>
+    [...gate.stepKindItems(showAt(sha), { registryFiles: [rel] })].filter((x) => x.startsWith("host-"));
+
+  beforeAll(() => {
+    fx = mkdtempSync(join(tmpdir(), "step-kinds-hosts-"));
+    fxGit("init", "-q");
+    fxWrite(TABLE, original(TABLE));
+    fxWrite(VALIDATOR, original(VALIDATOR));
+  });
+
+  afterAll(() => {
+    if (fx) rmSync(fx, { recursive: true, force: true });
+  });
+
+  it("refuses a registration with a literal id added outside the table", () => {
+    const base = commitHost(HEAD);
+    fxWrite(HOST, `${HEAD}${call(`"@example-org/made-up:${MADE_UP_KIND}"`)}`);
+    expect(gate.checkStepKindGrowth(fx, base)).toEqual([`host-renderer :: ${HOST} :: "@example-org/made-up:${MADE_UP_KIND}"`]);
+  });
+
+  it("refuses a registration with a literal id in a generated source", () => {
+    const base = commitHost(HEAD);
+    fxWrite(GENERATED, `import { fieldRendererRegistry } from "@cinatra-ai/agents";\nconst Floor = () => null;\n${call(`"${MADE_UP_KIND}"`)}`);
+    try {
+      expect(gate.checkStepKindGrowth(fx, base)).toEqual([`host-renderer :: ${GENERATED} :: "${MADE_UP_KIND}"`]);
+    } finally {
+      rmSync(join(fx, "src"), { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a registration whose id is not a literal: the count grows", () => {
+    const base = commitHost(`${HEAD}const madeUpId = "${MADE_UP_KIND}";\n${call("madeUpId")}`);
+    fxWrite(HOST, `${HEAD}const madeUpId = "${MADE_UP_KIND}";\n${call("madeUpId")}${call("`${madeUpId}-2`")}`);
+    expect(gate.checkStepKindGrowth(fx, base)).toEqual([`host-renderer-count :: ${HOST} #2`]);
+  });
+
+  it("does not refuse a renamed local variable inside a registration", () => {
+    const base = commitHost(`${HEAD}const madeUpId = "${MADE_UP_KIND}";\n${call("madeUpId")}`);
+    expect(itemsAt(base, HOST)).toEqual([`host-renderer-count :: ${HOST} #1`]);
+    fxWrite(HOST, `${HEAD}const renamedId = "${MADE_UP_KIND}";\n${call("renamedId")}`);
+    expect(gate.checkStepKindGrowth(fx, base)).toEqual([]);
+  });
+
+  it("accepts a removed registration", () => {
+    const base = commitHost(`${HEAD}${call(`"${MADE_UP_KIND}"`)}${call("Symbol.name")}`);
+    expect(itemsAt(base, HOST)).toEqual([`host-renderer :: ${HOST} :: "${MADE_UP_KIND}"`, `host-renderer-count :: ${HOST} #1`]);
+    fxWrite(HOST, HEAD);
+    expect(gate.checkStepKindGrowth(fx, base)).toEqual([]);
+  });
+
+  it("reads the product's own registrations as counts, the same at head and base", () => {
+    commitHost(HEAD);
+    const head = [...gate.stepKindItems((rel) => original(rel), { registryFiles: [TABLE] })].filter((x) => x.startsWith("host-"));
+    expect(head).toEqual([1, 2, 3, 4, 5, 6].map((n) => `host-renderer-count :: ${TABLE} #${n}`));
+    expect(itemsAt(fxGit("rev-parse", "HEAD"), TABLE)).toEqual(head);
+  });
+});
