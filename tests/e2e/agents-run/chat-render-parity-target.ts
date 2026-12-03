@@ -236,14 +236,11 @@ export function createChatLiveTarget(deps: ChatLiveTargetDeps): AsyncRenderTarge
 
       // 4. Assert the theme actually applied (else we would silently compare
       //    against the wrong-theme golden).
-      const htmlClass = await page.evaluate(() => document.documentElement.className);
-      const themeApplied =
-        theme === "github-dark"
-          ? htmlClass.split(/\s+/).includes("dark")
-          : !htmlClass.split(/\s+/).includes("dark");
+      const htmlMode = await page.evaluate(() => document.documentElement.getAttribute("data-mode"));
+      const themeApplied = theme === "github-dark" ? htmlMode === "dark" : htmlMode !== "dark";
       if (!themeApplied) {
         throw new Error(
-          `/chat did not resolve to ${theme} (html class="${htmlClass}") — cannot ` +
+          `/chat did not resolve to ${theme} (html data-mode="${htmlMode}") — cannot ` +
             `compare against the ${theme} golden`,
         );
       }

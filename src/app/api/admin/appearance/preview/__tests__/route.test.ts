@@ -99,10 +99,11 @@ describe("POST /api/admin/appearance/preview", () => {
 
   it("derives a passing diff from brand inputs and stores nothing", async () => {
     getActorContext.mockResolvedValue(admin);
-    const response = await post({ brand: { accent: "#f59e0b", radiusStep: 3 } });
+    const response = await post({ pack: "retro", brand: { accent: "#f59e0b", radiusStep: 3 } });
     expect(response.status).toBe(200);
     const json = await response.json();
     expect(json.ok).toBe(true);
+    expect(json.set.pack).toBe("retro");
     expect(json.refusals).toEqual([]);
     expect(json.set.overrides.light["--primary"]).toBe("#a66900");
     expect(json.set.overrides.shared["--radius"]).toBe("0.75rem");
@@ -113,6 +114,16 @@ describe("POST /api/admin/appearance/preview", () => {
     expect(validateOperatorTheme(json.set).ok).toBe(true);
     expect(writeConnectorConfigToDatabase).not.toHaveBeenCalled();
     expect(logAuditEventStrict).not.toHaveBeenCalled();
+  });
+
+  it("derives over the default pack, neutral, when the body names no pack and nothing is stored (cinatra#4728)", async () => {
+    getActorContext.mockResolvedValue(admin);
+    const response = await post({ brand: { accent: "#2559c9" } });
+    expect(response.status).toBe(200);
+    const json = await response.json();
+    expect(json.set.pack).toBe("neutral");
+    expect(json.refusals).toEqual([]);
+    expect(validateOperatorTheme(json.set).ok).toBe(true);
   });
 
   it("names a brand input that is not a colour at its field", async () => {

@@ -3,21 +3,23 @@
 // The validated diff is written as one inline <style> in the document head,
 // before first paint and with no client fetch, under fully qualified selectors:
 //
-//   :root[data-theme="<pack>"]                      the shared values
-//   :root[data-theme="<pack>"][data-mode="light"]   the light values
-//   :root[data-theme="<pack>"][data-mode="dark"]    the dark values
+//   html:root[data-theme="<pack>"][data-theme]                              shared  (0,3,1)
+//   html:root[data-theme="<pack>"][data-theme]:not([data-mode="dark"])      light   (0,4,1)
+//   html:root[data-theme="<pack>"][data-theme][data-mode="dark"]            dark    (0,4,1)
 //
-// `:root` is part of each selector on purpose. The pack's own blocks still key
-// on the legacy root classes `.cinatra` and `.dark` (specificity 0,1,0, see
-// src/lib/mode.ts); `:root[data-theme]` is 0,2,0 and `:root[data-theme][data-mode]`
-// is 0,3,0, so the operator's values win over the pack in both modes whatever
-// the order of the stylesheets, and a per-mode value wins over a shared one.
+// The weights are on purpose. Since cinatra#4728 the pack blocks of the design
+// package are `:root[data-theme="<pack>"]:not([data-mode="dark"])` and
+// `:root[data-theme="<pack>"][data-mode="dark"]`, both 0,3,0. The type
+// selector `html` and the repeated `[data-theme]` lift the shared values above
+// either pack block, and a per-mode value above a shared one, whatever the
+// order of the stylesheets. Light is "not dark", the same test the pack's own
+// light block makes, so a root whose mode is not written yet takes light.
 //
 // Only validated values reach this file; the renderer still holds every name
 // and value to the validator's character set, so a stored row that was edited
 // by hand can never write a `}` or a `<` into the page.
 
-import { CURRENT_THEME_PACK } from "@/lib/mode";
+import { resolveThemePack } from "@/lib/mode";
 import { hasOperatorOverrides, type OperatorThemeSet, type TokenOverrides } from "./operator-theme";
 import { PINNED_TOKEN_NAMES } from "./theme-pack-values";
 import { isSafeCssValue } from "./validate-overrides";
@@ -44,18 +46,29 @@ export function renderOperatorThemeCss(set: OperatorThemeSet | null | undefined)
   const blocks: string[] = [];
   const shared = declarations(set.overrides.shared);
   if (shared.length > 0) {
-    blocks.push(`:root[data-theme="${pack}"]{${shared.join(";")}}`);
+    blocks.push(`${operatorSelector(pack)}{${shared.join(";")}}`);
   }
   for (const mode of ["light", "dark"] as const) {
     const values = declarations(set.overrides[mode]);
     if (values.length > 0) {
-      blocks.push(`:root[data-theme="${pack}"][data-mode="${mode}"]{${values.join(";")}}`);
+      blocks.push(`${operatorSelector(pack, mode)}{${values.join(";")}}`);
     }
   }
   return blocks.length > 0 ? blocks.join("\n") : null;
 }
 
-/** The pack the root carries: the stored one, or the build-time constant. */
-export function themePackOf(set: OperatorThemeSet | null | undefined): string {
-  return set?.pack ?? CURRENT_THEME_PACK;
+/** The selector the operator's values for one pack (and one mode) are written under. */
+export function operatorSelector(pack: string, mode?: "light" | "dark"): string {
+  const base = `html:root[data-theme="${pack}"][data-theme]`;
+  if (mode === "light") return `${base}:not([data-mode="dark"])`;
+  if (mode === "dark") return `${base}[data-mode="dark"]`;
+  return base;
+}
+
+/**
+ * The pack the root carries: the person's own choice when it names a shipped
+ * pack, else the instance's stored pack, else the default pack (neutral).
+ */
+export function themePackOf(set: OperatorThemeSet | null | undefined, personChoice: string | null = null): string {
+  return resolveThemePack(personChoice, set?.pack ?? null);
 }

@@ -44,11 +44,8 @@ async function visitInTheme(
   }, theme);
   await page.reload({ waitUntil: "networkidle" });
   await page.evaluate(() => document.fonts?.ready ?? Promise.resolve());
-  const root = await page.evaluate(() => document.documentElement.className);
-  expect(
-    root.split(/\s+/),
-    `the root carries "${root}" rather than the ${theme} palette's own class`,
-  ).toContain(theme === "dark" ? "dark" : "cinatra");
+  const root = await page.evaluate(() => document.documentElement.getAttribute("data-mode"));
+  expect(root, `the root carries data-mode="${root}" rather than the ${theme} mode`).toBe(theme === "dark" ? "dark" : "light");
 }
 
 async function open(

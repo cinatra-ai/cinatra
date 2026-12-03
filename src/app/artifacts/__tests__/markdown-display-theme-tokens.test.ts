@@ -118,8 +118,12 @@ describe("the control ground the Code view's editor has to answer", () => {
     // If this rule is ever moved into a cascade layer, or stops being scoped to
     // the theme class, the display's own override can be re-read rather than
     // left as a rule nobody remembers the reason for.
-    expect(CSS).toMatch(/\.cinatra textarea:not\(\[data-slot="input-group-control"\]\)/);
-    const at = CSS.indexOf('.cinatra textarea:not([data-slot="input-group-control"])');
+    // Since cinatra#4728 the light-mode scope is written as
+    // `:is(.cinatra, :where(:root:not([data-mode="dark"])))`, the specificity
+    // the `.cinatra` prefix had.
+    const LIGHT_SCOPE = ':is(.cinatra, :where(:root:not([data-mode="dark"])))';
+    expect(CSS).toContain(`${LIGHT_SCOPE} textarea:not([data-slot="input-group-control"])`);
+    const at = CSS.indexOf(`${LIGHT_SCOPE} textarea:not([data-slot="input-group-control"])`);
     const before = CSS.slice(0, at);
     const opened = (before.match(/@layer [a-z, ]+\{/g) ?? []).length;
     const closed = (before.match(/\n\}/g) ?? []).length;

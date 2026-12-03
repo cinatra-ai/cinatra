@@ -204,8 +204,8 @@ async function open(page: Page, theme: string, path = HARNESS) {
       page.evaluate(
         (value) =>
           value === "dark"
-            ? document.documentElement.classList.contains("dark")
-            : !document.documentElement.classList.contains("dark"),
+            ? document.documentElement.getAttribute("data-mode") === "dark"
+            : document.documentElement.getAttribute("data-mode") !== "dark",
         theme,
       ),
     )
