@@ -568,13 +568,103 @@ Next stage:
   vendor derivation;
 - a field in the extension manifest that names the outside system, so the self-hosted systems
   become readable too;
-- table names (drizzle's `pgTable` and SQL `CREATE TABLE`), including the tables defined under
-  `migrations/core/`;
-- background job names;
+- table names and background job names: read by the two rules of stage 2 below;
 - SDK exports;
 - the same derived vendor set can serve the single-short-name reading of cinatra#5356;
 - an extension checked out at a custom path (`path` in its `cinatra.devExtensions` entry): today
   only `extensions/<scope without @>/<name>` is read.
+
+### `vendor-short-name-in-core-table` and `vendor-short-name-in-core-job` (cinatra#5357, stage 2)
+
+Core declares no table and no background job after an extension that talks to one outside vendor.
+Both rules use the vendor short names of `vendor-short-name-in-core-name` (derived from the pinned
+extensions, never listed in core) and its word-part comparison: one splitter for the declared name
+and the short name, so `anthropic_skill_sync`, `AnthropicSkillSync` and `anthropic-skill-sync` all
+carry `anthropic`. Each finding is keyed `<path>::<kind> <name> carries <short name>`; a second
+declaration of the same name in one file gets ` (occurrence 2)`.
+
+#### `vendor-short-name-in-core-table`
+
+What the check reads: the code files under `src/` and `packages/<name>/src`, chosen by the file walk
+of the gate's literal rules (`walkProductFiles`: no test, spec, story or test runner file, no
+`SKIP_DIRS` folder, no generated map folder, no design fixture folder) and parsed by their parser
+(`parseLiteralRuleFile`: no declaration file, no fixture or test helper module such as
+`fixtures.ts`, `conformance-fixtures.ts` or `testing.ts`; a file the parser cannot read fails).
+No scope is resolved. The reading collects, once per file, every value name the file declares
+anywhere (imports other than `import type`, parameters, `var`, `let` and `const` names, catch
+variables, and the names of functions, classes, enums and namespaces; types are not values). A
+table declaration is a call, at any depth, with a plain string first argument, whose callee is:
+
+- a name whose ONLY declaration in the file is the import of the binding `pgTable` from
+  `drizzle-orm/pg-core` (the only module core imports `pgTable` and `pgSchema` from), under any
+  local name (`pgTable("user", {...})`, and `t("user", {...})` after `import { pgTable as t }`);
+- `<s>.table`, where EVERY declaration of `<s>` in the file is a `const` whose initializer is a call
+  of a name whose only declaration is the import of `pgSchema` (`const schema =
+  pgSchema(schemaName)` inside the table factory of `src/lib/drizzle-store.ts`, then
+  `schema.table("metadata", {...})`), or where `<s>` is such a call itself
+  (`pgSchema("x").table("name", {...})`).
+
+On main the reading reads all 118 drizzle table declarations; two carry a vendor short name.
+
+Stated limits:
+
+- A file that declares the local name of `pgTable` or `pgSchema`, or a `.table` receiver, a second
+  time anywhere (a parameter, a local, a `var` in a namespace or static block) is not read for that
+  name at all; every drizzle table declaration on main is still read.
+- Redundant parentheses around the callee or the receiver (`(pgTable)("x", {})`,
+  `(schema).table("x", {})`) are not read.
+
+- A schema object that reaches a call through a parameter, an import from another module or an
+  object property is not followed; on main every `.table` receiver is a `const` of the same file.
+- A table name built at run time or passed through a variable (`pgTable(NAME, ...)`) is not read.
+- A table declared in raw SQL is not read: the `CREATE TABLE` statements in template literals of
+  core's schema modules (`src/lib/drizzle-store.ts`, `src/lib/*-schema.ts`) and of
+  `migrations/core/*.mjs`. They write the schema name as a substitution, and SQL text is not parsed
+  by a platform parser here. On main two vendor-named tables exist only there: `nango_connection`
+  (`src/lib/drizzle-store.ts`) and `anthropic_skill_reconcile_outbox`
+  (`src/lib/skill-lifecycle-schema.ts`).
+- A namespace import of drizzle (`import * as pg from "drizzle-orm/pg-core"`) is not read; main has
+  none.
+
+Next stage: the `CREATE TABLE` statements in core's raw SQL, once a parser for them is in the gate.
+
+#### `vendor-short-name-in-core-job`
+
+What the check reads: the module `src/lib/background-jobs-names.ts`, where core declares its
+background job names: the map whose values type the name parameter of `enqueueBackgroundJob`
+(`BackgroundJobName`), so the type checker refuses a job name this map does not declare, and the loop
+job ids the boot seed uses. Parsed by the parser of the gate's literal rules (`parseLiteralRuleFile`),
+it reads exactly two things in that module and nothing else:
+
+- the plain string values of the properties of the object literal that initializes the module-level
+  `const` named `BACKGROUND_JOB_NAMES` (kind `job`);
+- the plain string initializer of every module-level `const` whose name ends in `_LOOP_JOB_ID` and
+  that the module exports as a value, by an inline `export` or by an `export { ... }` list of the
+  module itself; in `export { X as Y }` the constant X counts, whatever name it is exported under; a
+  type-only list `export type { X }` and a type-only specifier `export { type X }` export no value
+  and do not count, and neither does a `declare const` (kind `job id`, for example
+  `ANTHROPIC_SKILL_UPLOAD_RECONCILE_SWEEP_LOOP_JOB_ID`).
+
+Wrappers such as `as const` are read through. A symlink at the module path, and a module without a
+module-level `const` named `BACKGROUND_JOB_NAMES`, fail the check. On main the reading reads 34 job
+names and 16 job ids; four carry a vendor short name.
+
+Stated limits:
+
+- A job name or job id passed through a variable or built at run time (`` `agent-builder-${id}` ``,
+  the per-call job ids of the enqueue sites) is not read.
+- A job name declared in another module is not read; the type of `enqueueBackgroundJob` keeps core's
+  job names in this one module, and the jobs an extension registers belong to the extension.
+- A tree without the module has no job names to read (a fixture tree of another rule). On main the
+  module is also required by `scripts/audit/perpetual-system-loops-gate.mjs`, and this rule's
+  real-tree test requires its findings, so a move of the module does not pass in silence.
+- Any other declaration of the module is not read: another exported string or object, a `let`, a
+  loop job id `const` that is not exported, a number, and a key of the map (the key is an export
+  member name, the next stage).
+
+Next stage: the names core exports (exported functions, constants, classes, types, interfaces and
+enums under the same roots); on main 390 exported identifiers carry a vendor short name, so they
+land in their own stage.
 
 ### Retired word rules (cinatra#5060)
 
