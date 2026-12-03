@@ -683,6 +683,17 @@ describe("core/extension border — an empty development lock is accepted, as th
     });
   });
 
+  it("a development lock whose list holds only rows without a package name still fails, the product's loader refuses such a row", () => {
+    withTree({ required: named, dev: '{"packages":[{}]}' }, (t) => {
+      expect(() => scan(t)).toThrow(/no named package in cinatra-dev-extensions\.lock\.json/);
+    });
+    // A package name that is not text is counted as named by the lock reading; the scan then
+    // stops further on (the name is not a string), so the tree is refused either way.
+    withTree({ required: named, dev: '{"packages":[{"packageName":5}]}' }, (t) => {
+      expect(() => scan(t)).toThrow();
+    });
+  });
+
   it("a development lock that is not valid JSON still fails", () => {
     withTree({ required: named, dev: "{ not json" }, (t) => {
       expect(() => scan(t)).toThrow();

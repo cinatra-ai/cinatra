@@ -2295,7 +2295,7 @@ export function loadPackUniverse(repoRoot, baselineEntries = []) {
       packs.add(row.packageName);
       named += 1;
     }
-    if (named === 0 && !(lock === DEV_LOCK && Array.isArray(doc.packages))) empty.push(lock);
+    if (named === 0 && !(lock === DEV_LOCK && Array.isArray(doc.packages) && doc.packages.length === 0)) empty.push(lock);
   }
   // FAIL CLOSED. An absent lock — or one carrying no named package at all —
   // would thin the pack universe and quietly turn the type-id and passthrough
