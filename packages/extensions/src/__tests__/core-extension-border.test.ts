@@ -610,6 +610,86 @@ describe("core/extension border — the pack universe is durable", () => {
   });
 });
 
+// cinatra#5493: the product's own loader (loadDevExtensionPins) accepts an empty development lock
+// when the required lock covers every configured extension, and the lock generator writes exactly
+// that state. The border check read it as a defect. The first case fails by assertion on a tree
+// without the change (the scan throws "cannot read the pack universe").
+describe("core/extension border — an empty development lock is accepted, as the product's loader does", () => {
+  const PACK = "@example-org/quill-ledger-agent";
+  const tree = (locks: { required?: string; dev?: string }) => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-empty-dev-lock-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    spawnSync("git", ["init", "-q"], { cwd: root });
+    if (locks.required !== undefined) put("cinatra-required-extensions.lock.json", locks.required);
+    if (locks.dev !== undefined) put("cinatra-dev-extensions.lock.json", locks.dev);
+    put("src/lib/plain.ts", 'export const T = "plain";\n');
+    put(
+      "packages/agents/src/synthetic-kind-table.ts",
+      'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+    );
+    const baselinePath = path.join(root, "ledger.json");
+    writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+    return { root, baselinePath };
+  };
+  const named = JSON.stringify({ schemaVersion: 1, packages: [{ packageName: PACK, repo: "example-org/quill-ledger-agent", resolvedSha: "0".repeat(40) }] });
+  const empty = JSON.stringify({ schemaVersion: 1, packages: [] });
+  const scan = (t: { root: string; baselinePath: string }) =>
+    gate.scanRepository({ repoRoot: t.root, baselinePath: t.baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
+  const withTree = (locks: { required?: string; dev?: string }, body: (t: { root: string; baselinePath: string }) => void) => {
+    const t = tree(locks);
+    try {
+      body(t);
+    } finally {
+      rmSync(t.root, { recursive: true, force: true });
+    }
+  };
+
+  it("the whole scan reads a tree whose required lock names the package and whose development lock is empty", () => {
+    withTree({ required: named, dev: empty }, (t) => {
+      expect(scan(t).violations).toEqual([]);
+    });
+  });
+
+  it("the pack universe holds the required lock's package when the development lock is empty", () => {
+    withTree({ required: named, dev: empty }, (t) => {
+      expect(gate.loadPackUniverse(t.root).packs.has(PACK)).toBe(true);
+    });
+  });
+
+  it("an empty required lock still fails, also beside a development lock that names a package", () => {
+    withTree({ required: empty, dev: named }, (t) => {
+      expect(() => scan(t)).toThrow(/cannot read the pack universe .*no named package in cinatra-required-extensions\.lock\.json/);
+    });
+  });
+
+  it("two locks that together name no package still fail", () => {
+    withTree({ required: empty, dev: empty }, (t) => {
+      expect(() => scan(t)).toThrow(/cannot read the pack universe/);
+    });
+  });
+
+  it("a missing development lock file still fails", () => {
+    withTree({ required: named }, (t) => {
+      expect(() => scan(t)).toThrow(/cannot read the pack universe \(1 of 2 committed locks/);
+    });
+  });
+
+  it("a development lock whose packages is not a list still fails", () => {
+    withTree({ required: named, dev: JSON.stringify({ schemaVersion: 1 }) }, (t) => {
+      expect(() => scan(t)).toThrow(/no named package in cinatra-dev-extensions\.lock\.json/);
+    });
+  });
+
+  it("a development lock that is not valid JSON still fails", () => {
+    withTree({ required: named, dev: "{ not json" }, (t) => {
+      expect(() => scan(t)).toThrow();
+    });
+  });
+});
+
 // cinatra#4531: `pack-type-id-in-core` reads the object type ids the pinned extensions DECLARE in
 // their manifests, so it holds for an extension of any package name and any namespace. On a tree
 // without the declared reading the first case fails by assertion (no finding, no throw).

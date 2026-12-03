@@ -492,8 +492,9 @@ that is not one, never hide one. The line-count ratchet on a pack-shaped core mo
 is a size ratchet, not a content one: a module may be edited inside its recorded size,
 and the text rules still run over every file inside it. A tree missing either committed
 lock is refused rather than scanned, because an empty pack universe would turn the type
-id and passthrough rules off without saying so — and each lock must name at least one
-package, so one lock cannot cover for an empty other. A missing ledger is refused for
+id and passthrough rules off without saying so. An empty development lock is accepted when
+the required lock names a package (the product's loader accepts it too); an empty required
+lock, a missing lock, or two locks that together name no package fail. A missing ledger is refused for
 the same reason: an absent ledger is not an empty one. The ledger-growth check needs the
 default branch in the checkout; where a shallow clone cannot produce it, the check is
 skipped and the named-and-justified rules still stand.

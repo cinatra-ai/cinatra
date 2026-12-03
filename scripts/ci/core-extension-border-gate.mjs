@@ -2280,7 +2280,8 @@ export function packShapedDomainFindings({ repoRoot, entries }) {
 
 export function loadPackUniverse(repoRoot, baselineEntries = []) {
   const packs = new Set();
-  const locks = ["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"];
+  const DEV_LOCK = "cinatra-dev-extensions.lock.json";
+  const locks = ["cinatra-required-extensions.lock.json", DEV_LOCK];
   const empty = [];
   let read = 0;
   for (const lock of locks) {
@@ -2294,12 +2295,14 @@ export function loadPackUniverse(repoRoot, baselineEntries = []) {
       packs.add(row.packageName);
       named += 1;
     }
-    if (named === 0) empty.push(lock);
+    if (named === 0 && !(lock === DEV_LOCK && Array.isArray(doc.packages))) empty.push(lock);
   }
   // FAIL CLOSED. An absent lock — or one carrying no named package at all —
   // would thin the pack universe and quietly turn the type-id and passthrough
   // rules off, so such a tree is refused rather than reported clean. EACH lock
-  // must answer; one lock cannot cover for the other.
+  // must answer, and the required lock must name a package; the development lock
+  // may be empty, as the product's loader accepts it (packages/cli
+  // loadDevExtensionPins) when the required lock covers every configured extension.
   if (read !== locks.length || empty.length || packs.size === 0) {
     throw new Error(
       `[core-extension-border] cannot read the pack universe (${read} of ${locks.length} committed locks, ` +
