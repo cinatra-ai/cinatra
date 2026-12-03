@@ -1128,6 +1128,8 @@ export const ADMITTED_KINDS_CONST = "KNOWN_FIELD_RENDERER_KINDS";
 export const SUFFIX_CASE_MODULES = Object.freeze([
   "packages/agents/src/hitl-gate-submit.ts",
   "packages/agents/src/orchestrator-mid-run-hitl.ts",
+  // cinatra#5361: the run panel's classification of the email output steps by id suffix.
+  "packages/agents/src/orchestrator-stepper-panel.tsx",
 ]);
 
 /** Every key of the kind table, as a string. */
@@ -2125,6 +2127,16 @@ export function checkBaseGuard(root, baseRef, committed) {
     if (s in baseFloor) continue;
     const known = baseScript !== null && baseScript.includes(`"${s}"`);
     baseFloor[s] = known ? {} : committed?.[s] ?? {};
+  }
+  // The same rule for a module added to SUFFIX_CASE_MODULES (cinatra#5361): a recorded special
+  // case of a module-list kind is seeded once, when the base's own script does not name its
+  // module. Registrations are read from every file that names the registry, not from a list of
+  // the script, so they are never seeded this way.
+  for (const [k, v] of Object.entries(committed?.specialCases ?? {})) {
+    const m = /^(?:suffix-case|id-case|id-count) :: (\S+) :: /.exec(k);
+    if (m && baseScript !== null && !baseScript.includes(`"${m[1]}"`) && !(k in (baseFloor.specialCases ?? {}))) {
+      baseFloor.specialCases = { ...baseFloor.specialCases, [k]: v };
+    }
   }
   const grew = checkFloor(baseFloor, committed).grown;
   if (grew.length > 0) {

@@ -183,10 +183,12 @@ refuses every item at the head that the base does not hold:
   in `scripts/extensions/agent-binding-kinds.mjs` (the kinds the manifest
   validator admits);
 - `suffix-case :: <file> :: <literal>` — each string literal passed as the first
-  argument to a call `<x>.endsWith(...)` in `packages/agents/src/hitl-gate-submit.ts`
-  and `packages/agents/src/orchestrator-mid-run-hitl.ts` (the renderer-id
-  special cases of the gate submit and the mid-run classification);
-- `id-case :: <file> :: <form> "<literal>"` — in the same two modules, each
+  argument to a call `<x>.endsWith(...)` in the modules of `SUFFIX_CASE_MODULES`:
+  `packages/agents/src/hitl-gate-submit.ts`,
+  `packages/agents/src/orchestrator-mid-run-hitl.ts` and
+  `packages/agents/src/orchestrator-stepper-panel.tsx` (the renderer-id special
+  cases of the gate submit, the mid-run classification and the run panel);
+- `id-case :: <file> :: <form> "<literal>"` — in the same modules, each
   comparison of the renderer id (`xRenderer`, `<x>.xRenderer` or
   `<x>["x-renderer"]`, with `!`, `as` and parentheses removed) with a string
   literal or a template without substitutions. One rule holds for every form:
@@ -257,7 +259,13 @@ item.
 Not read (next stage): an `.endsWith(` argument that is not a string literal on
 a receiver other than the renderer id; a method called with brackets
 (`x["startsWith"](...)`); another comparison method (`indexOf`, `has`, a RegExp
-test); a renderer-id special case in another module.
+test); a renderer-id special case in another module. Three modules were read for
+this and hold no special case for one extension, so they are not in the list:
+`packages/agent-ui-protocol/src/a2ui-adapter.ts` (`xRenderer !==` the grouped
+setup form's id, a renderer of core's own agent builder, which no lock names),
+`packages/agents/src/oas-compiler.ts` (the context selector's suffix, which
+cinatra#3470 ruled a generic kind) and `packages/agents/src/execution.ts` (a
+lookup of the context selector by its kind name, not a comparison of an id).
 
 ## Special cases recorded with their removing issue (cinatra#5361, next stage)
 
@@ -268,20 +276,28 @@ others.
 
 What the check reads: the special-case items of the step kind reading
 (`specialCaseItems`), read at the head only. These are the `suffix-case`,
-`id-case` and `id-count` items of `packages/agents/src/hitl-gate-submit.ts` and
-`packages/agents/src/orchestrator-mid-run-hitl.ts`, and the `host-renderer` and
+`id-case` and `id-count` items of the modules of `SUFFIX_CASE_MODULES`
+(`packages/agents/src/hitl-gate-submit.ts`,
+`packages/agents/src/orchestrator-mid-run-hitl.ts` and, since the third stage,
+`packages/agents/src/orchestrator-stepper-panel.tsx`), and the `host-renderer` and
 `host-renderer-count` items of every code file that names
 `fieldRendererRegistry`. The keys are the same as in the reading above. It
 needs no extension tree. A new item is refused, also without a base. A removed
-item is stale until `--write-baseline` drops it.
+item is stale until `--write-baseline` drops it. A module added to
+`SUFFIX_CASE_MODULES` brings its existing special cases once: the base guard
+takes a `suffix-case`, `id-case` or `id-count` item from the change only when
+the base's own copy of this script does not name that item's module. A
+registration is never taken that way, because no module list of the script
+decides which files are read for it.
 
 Each owner names the issue that removes the special case. A special case that
 the application keeps as a generic road says so instead, in the form
 `application generic …` (the binding loop, the setup form's own id, the lookup
-of a declared binding, the host's own renderers). The list landed with these
+of a declared binding, the host's own renderers, the run panel's comparisons
+with its own renderer ids). The list landed with these
 removing issues: cinatra#5291 (the list picker), cinatra#3470 (the list
 curator's review steps), cinatra#5444 (the email output steps that the mid-run
-classification finds by the id suffix `:output` or `-output`) and cinatra#5445
+classification and the run panel find by the id suffix `:output` or `-output`) and cinatra#5445
 (the setup form step found by the id suffix `:setup-form`). The test is
 `__tests__/host-display-floor-special-cases.test.mjs` (root suite).
 
@@ -366,9 +382,7 @@ Stated limits:
 
 Next stage: any other table or other mechanism that chooses a mid-run
 translator by name (a second table beside this one, a switch); writes into the
-table after its declaration; a renderer-id special case in `a2ui-adapter.ts`
-(today the setup form's `xRenderer !==` comparison); a new presentation hint
-type for one step; vendor forms in application pages and direct imports of one
+table after its declaration; a new presentation hint type for one step; vendor forms in application pages and direct imports of one
 card component (cinatra#5361).
 
 ## The one double reading

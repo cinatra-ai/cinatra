@@ -6,9 +6,11 @@
 // with the issue that removes it, as a list that only shrinks. Every name in
 // the made-up modules here is made up.
 
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
 import * as gate from "../host-display-floor-gate.mjs";
 
 const SUBMIT = "packages/agents/src/hitl-gate-submit.ts";
@@ -43,6 +45,68 @@ describe("the special cases of made-up modules", () => {
 
   it("a module that is absent holds no item", () => {
     expect(itemsOf({}, [REGISTRY])).toEqual([]);
+  });
+});
+
+describe("the stepper panel's special cases are read (cinatra#5361, third stage)", () => {
+  const PANEL = "packages/agents/src/orchestrator-stepper-panel.tsx";
+
+  it("the stepper panel is one of the modules whose special cases are read", () => {
+    expect(gate.SUFFIX_CASE_MODULES ?? []).toContain(PANEL);
+  });
+
+  it("reads a made-up special case of the stepper panel", () => {
+    const texts = { [PANEL]: `export const isPick = (c: { xRenderer: string }) => c.xRenderer.endsWith("${MADE_UP}");\n` };
+    expect(itemsOf(texts)).toEqual([`id-case :: ${PANEL} :: endsWith "${MADE_UP}"`, `suffix-case :: ${PANEL} :: ${MADE_UP}`]);
+  });
+});
+
+describe("a module that the base's script does not read seeds its special cases once", () => {
+  const SCRIPT = "scripts/audit/host-display-floor-gate.mjs";
+  const NEW_MODULE = "packages/example-host/src/example-panel.tsx";
+  const KEY = `suffix-case :: ${NEW_MODULE} :: ${MADE_UP}`;
+  const REG_KEY = `host-renderer :: ${NEW_MODULE} :: "@example-org/ledger-agent:pick"`;
+  const repos = [];
+  afterAll(() => {
+    for (const r of repos) rmSync(r, { recursive: true, force: true });
+  });
+  const floor = (specialCases) => {
+    const f = Object.fromEntries((gate.SECTIONS ?? []).map((x) => [x, {}]));
+    f.specialCases = specialCases;
+    return f;
+  };
+  const baseRepo = (scriptText) => {
+    const repo = mkdtempSync(join(tmpdir(), "special-cases-base-"));
+    repos.push(repo);
+    const git = (...args) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.org", ...args], { cwd: repo, encoding: "utf8" }).trim();
+    git("init", "-q");
+    for (const [rel, text] of [
+      [gate.BASELINE_REL, JSON.stringify(floor({}))],
+      [SCRIPT, scriptText],
+    ]) {
+      mkdirSync(dirname(join(repo, rel)), { recursive: true });
+      writeFileSync(join(repo, rel), text);
+    }
+    git("add", "-A");
+    git("commit", "-q", "-m", "base");
+    return { repo, ref: git("rev-parse", "HEAD") };
+  };
+  const SECTIONS_TEXT = (gate.SECTIONS ?? []).map((x) => `"${x}"`).join(", ");
+
+  it("seeds a special case of a module the base's script does not name", () => {
+    const { repo, ref } = baseRepo(`const SECTIONS = [${SECTIONS_TEXT}];\n`);
+    expect(gate.checkBaseGuard(repo, ref, floor({ [KEY]: { owner: "cinatra#1" } })).ok).toBe(true);
+  });
+
+  it("refuses it once the base's script names the module", () => {
+    const { repo, ref } = baseRepo(`const SECTIONS = [${SECTIONS_TEXT}];\nconst M = ["${NEW_MODULE}"];\n`);
+    expect(gate.checkBaseGuard(repo, ref, floor({ [KEY]: { owner: "cinatra#1" } })).ok).toBe(false);
+  });
+
+  it("never seeds a registration, which no module list of the script decides", () => {
+    const { repo, ref } = baseRepo(`const SECTIONS = [${SECTIONS_TEXT}];\n`);
+    expect(gate.checkBaseGuard(repo, ref, floor({ [REG_KEY]: { owner: "cinatra#1" } })).ok).toBe(false);
   });
 });
 
