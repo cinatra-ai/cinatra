@@ -649,12 +649,14 @@ describe("core/extension border — an empty development lock is accepted, as th
 
   it("the whole scan reads a tree whose required lock names the package and whose development lock is empty", () => {
     withTree({ required: named, dev: empty }, (t) => {
+      expect(() => scan(t)).not.toThrow();
       expect(scan(t).violations).toEqual([]);
     });
   });
 
   it("the pack universe holds the required lock's package when the development lock is empty", () => {
     withTree({ required: named, dev: empty }, (t) => {
+      expect(() => gate.loadPackUniverse(t.root)).not.toThrow();
       expect(gate.loadPackUniverse(t.root).packs.has(PACK)).toBe(true);
     });
   });
