@@ -18,14 +18,15 @@
 // the root package.json scripts, the vitest/integration configs). The list is
 // keyed by tier config, as the checker's answer is.
 //
-// Next stage (cinatra#5528): the root integration test files that a step runs
-// on its own (`pnpm exec vitest run <file>`, the eleven of the job
-// extension-lifecycle-db-tests) are not read; they need a classification the
-// checker does not give as one answer. Forms of the checker's tier rule that do
-// not credit a run (each a tier the checker's own direction 4 then reports as
-// ungated): `pnpm -w <tier>`, a step whose working-directory is an expression,
-// a tier script with forwarded arguments (`pnpm <tier> --no-coverage`), and a
-// direct `vitest run --config ./vitest/integration/<x>` with a `./` prefix.
+// The root test files that a step runs on its own (`pnpm exec vitest run
+// <file>`) are compared with the suite root-integration-files by
+// scripts/ci/__tests__/required-only-root-files-run.test.mjs.
+// Stated limits: forms of the checker's tier rule that do not credit a run,
+// none used by a workflow today (each a tier the checker's own direction 4
+// then reports as ungated): `pnpm -w <tier>`, a step whose working-directory is
+// an expression, a tier script with forwarded arguments (`pnpm <tier>
+// --no-coverage`), and a direct `vitest run --config ./vitest/integration/<x>`
+// with a `./` prefix.
 
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";

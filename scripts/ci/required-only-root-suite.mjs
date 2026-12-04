@@ -288,7 +288,7 @@
 //
 // LIMITS, NEXT STAGE (not built). A test that reads whether an extension is on disk and returns early is not detected by this script (next stage, cinatra#5525).
 // A non-test helper module or a vitest config or setup file that reads the signal is not covered by the code check, and the readers list takes only files of the root suite: a reader in another suite (agents, packages, root-integration-files; none today) is refused until the check reads that suite's file list (next stage, cinatra#5525).
-// The single root integration test files a workflow runs (the suite root-integration-files) are not compared with the workflow's steps by any test: the list is written by hand from "Extension-anchor lifecycle DB tests" (next stage, cinatra#5528). The tiers a workflow runs are compared with this run by the test named above.
+// The single root test files a workflow runs on its own, outside the root unit include, are compared with the members of the suite root-integration-files by scripts/ci/__tests__/required-only-root-files-run.test.mjs, in the command forms the pinned-tests checker's header lists (cinatra#5528); that each member's `env` equals the variables its full-tree step sets is not compared (next stage, cinatra#5528). The tiers a workflow runs are compared with this run by the test named above.
 // The integration suite of packages/a2a is not run here yet (next stage,
 // cinatra#5528). Before it can join: (1) packages/a2a/vitest.integration.config.ts
 // (resolve, lines 18-26) cannot resolve the workspace packages that root src/
