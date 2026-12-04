@@ -204,10 +204,60 @@
 // true. Only this runner sets it; the full-tree job runs `pnpm test:root`
 // without it, so there those cases run and still fail on a missing extension.
 //
+// A SUITE THAT READS THE SIGNAL IS RECORDED AT RUN TIME (cinatra#5525). What it
+// does: both passes of a folder also set READERS_VAR to one report file, and
+// requiredOnlyTree(), the one reader of the signal, appends the test file that
+// called it to that file: the file the test runner is running, read by
+// runningTestFile() through vitest's documented `expect.getState().testPath`
+// on the global expect vitest sets in each worker (read in vitest 4.1.10; no
+// import, so the script still runs outside vitest, where it reads nothing), else
+// "(unknown caller)". A reader passes nothing. After the passes, the recorded files are compared with
+// `signalReaders` in required-only-signal-readers.list.json (suites that drop
+// cases under the signal, each with the issue that removes the reading) and
+// with its `machinery` (tests of the required-only machinery itself, which
+// read the signal to do their work, each with a reason phrase, no issue: today
+// this script's own test, whose full-tree proof skips itself under the
+// signal): a recorded file that is in neither fails,
+// "(unknown caller)" fails, and a listed file that ran in this run (it is in a
+// pass's report) and was not recorded fails as stale. A tree without the list
+// fails when a file read the signal (in this repository a test requires the
+// list). No code is read.
+//   A reader must go through requiredOnlyTree(). The test
+// scripts/ci/__tests__/required-only-signal-readers.test.mjs checks that in
+// CODE (unlistedSignalNameHolders, holdsSignalName: the TypeScript parser): no
+// tracked test file holds a name of REQUIRED_ONLY_NAMES (the variable's name
+// and the constant's) as an identifier (`process.env.NAME`, `env.NAME`, an
+// object key, an imported or referenced name) or as a string literal or
+// template without substitutions whose whole value is the name
+// (`process.env["NAME"]`, `getenv("NAME")`), except the files in
+// `signalReaders` and `machinery`; the list takes no other exception. A
+// comment, a regular expression, or a longer string that merely contains the
+// name (a fixture's file text, a message) is no reading. The same
+// test requires each listed file to be one the ROOT suite runs, by the root
+// suite's own file list (listedReadersNotRun: `vitest list --filesOnly` with
+// the root suite's command, the file set vitest itself globs from the root
+// configuration's include and exclude); a listed file it does not run fails as
+// "listed, but no required-only suite runs it".
+//   So the loop is closed: a test file may spell the signal's name only when it
+// stands in `signalReaders` or `machinery`, each of those is a file the root
+// suite runs, and the root required-only run fails one that ran without a
+// recorded read as stale (each shard judges the files its own passes ran, and
+// every file of the suite runs in exactly one shard). A file that reads the
+// signal without requiredOnlyTree() therefore cannot hide behind a list entry:
+// the code check names it, and listing it makes the run demand a recorded read
+// it never makes, or fails because no required-only suite runs it.
+//   Stated limits: a name built from pieces (`"CINATRA_" + x`), taken from an
+// alias of REQUIRED_ONLY_NAMES, or read through another module than this
+// script's is not seen by the code check; a non-test module that calls
+// requiredOnlyTree() is recorded as the test file that runs it; a file in
+// `machinery` is trusted to read the signal only for the machinery's own work
+// (the run proves that it reads it, not why).
+//
 // WHICH ROOT INTEGRATION TIERS THE WORKFLOWS RUN is not read by this script:
 // scripts/ci/__tests__/required-only-tiers-not-yet-run.test.mjs takes them from scripts/audit/ci-pinned-tests-exist.mjs and fails on one that this run does not cover and scripts/ci/required-only-tiers-not-yet-run.list.json does not name (cinatra#5528).
 //
-// LIMITS, NEXT STAGE (not built). A test that reads whether an extension is on disk and returns early, or a suite that reads the required-only signal to drop cases, is not detected by this script (next stage, cinatra#5525).
+// LIMITS, NEXT STAGE (not built). A test that reads whether an extension is on disk and returns early is not detected by this script (next stage, cinatra#5525).
+// A non-test helper module or a vitest config or setup file that reads the signal is not covered by the code check, and the readers list takes only files of the root suite: a reader in another suite (agents, packages; none today) is refused until the check reads that suite's file list (next stage, cinatra#5525).
 // The single root integration test files that workflows run one by one do not run in the required-only tree yet (next stage, cinatra#5528); the tiers a workflow runs are compared with this run by the test named above.
 // The integration suite of packages/a2a is not run here yet (next stage,
 // cinatra#5528). Before it can join: (1) packages/a2a/vitest.integration.config.ts
@@ -254,8 +304,9 @@
 // Exit 0 ok, 1 failed, 2 error.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createRequire } from "node:module";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { compareFloorWithBase, newKeys, readFileAtBase } from "../audit/lib/floor-base-guard.mjs";
@@ -305,11 +356,76 @@ export const BASE_VAR = "REQUIRED_ONLY_LIST_BASE";
 export const DEFAULT_ISSUE = "cinatra#4853";
 export const REQUIRED_ONLY_VAR = "CINATRA_REQUIRED_ONLY_SUITE";
 
-/** True only when the environment says the suite runs with only the required extensions (set by suiteEnv, never by default). */
-export const requiredOnlyTree = (env = process.env) => env?.[REQUIRED_ONLY_VAR] === "1";
+/** The names the readers text check searches as whole words: the variable's name and this constant's name. */
+export const REQUIRED_ONLY_NAMES = Object.freeze([REQUIRED_ONLY_VAR, "REQUIRED_ONLY_VAR"]);
 
-/** The environment of both passes: the caller's, with the signal set. */
-export const suiteEnv = (env = process.env) => ({ ...env, [REQUIRED_ONLY_VAR]: "1" });
+/** The report file of the signal's readers (see A SUITE THAT READS THE SIGNAL); set by suiteEnv with a path. */
+export const READERS_VAR = "CINATRA_REQUIRED_ONLY_READERS";
+export const READERS_LIST_REL = "scripts/ci/required-only-signal-readers.list.json";
+export const UNKNOWN_CALLER = "(unknown caller)";
+
+/**
+ * True only when the environment says the suite runs with only the required
+ * extensions (set by suiteEnv, never by default). When the environment names a
+ * readers report, it also appends the test file the test runner is running
+ * there (runningTestFile()), else UNKNOWN_CALLER.
+ */
+export function requiredOnlyTree(env = process.env) {
+  const report = env?.[READERS_VAR];
+  if (report) appendFileSync(report, `${runningTestFile() ?? UNKNOWN_CALLER}\n`);
+  return env?.[REQUIRED_ONLY_VAR] === "1";
+}
+
+/**
+ * The test file vitest is running, or null outside a vitest worker: vitest's
+ * documented `expect.getState().testPath`, read on the global expect that
+ * vitest defines in each worker under Symbol.for("expect-global") (the
+ * GLOBAL_EXPECT that @vitest/expect exports), so this script imports nothing
+ * from vitest.
+ */
+export function runningTestFile() {
+  const path = globalThis[Symbol.for("expect-global")]?.getState?.()?.testPath;
+  return typeof path === "string" && path ? path : null;
+}
+
+/** The environment of both passes: the caller's, with the signal set (and the readers report, when given). */
+export const suiteEnv = (env = process.env, readers = undefined) => ({ ...env, [REQUIRED_ONLY_VAR]: "1", ...(readers ? { [READERS_VAR]: readers } : {}) });
+
+/** The signal readers list: `{ readers: { file: issue }, machinery: { file: reason } }`; throws on a list that is not one, or one with `textExceptions`. */
+export function parseReadersList(text) {
+  const doc = JSON.parse(text);
+  const sr = doc?.signalReaders;
+  if (!sr || typeof sr !== "object" || Array.isArray(sr)) throw new Error("the list has no `signalReaders` object");
+  const readers = parseList(JSON.stringify({ files: sr }));
+  const machinery = doc?.machinery ?? {};
+  if (!machinery || typeof machinery !== "object" || Array.isArray(machinery)) throw new Error("its `machinery` is not an object of file: reason");
+  for (const [file, reason] of Object.entries(machinery)) {
+    if (typeof reason !== "string" || !reason.trim() || ISSUE_RE.test(reason.trim())) throw new Error(`the reason of ${file} in \`machinery\` is empty or an issue: a part of the required-only machinery takes a reason phrase, not an issue`);
+    if (Object.hasOwn(readers, file)) throw new Error(`${file} stands in both \`signalReaders\` and \`machinery\`: one of them`);
+  }
+  if (doc && Object.hasOwn(doc, "textExceptions")) throw new Error("the list has a `textExceptions` key: a test file may spell the signal's name only when it stands in `signalReaders` or `machinery`, which the run proves; remove the key");
+  return { readers, machinery: { ...machinery } };
+}
+
+/** The recorded readers report as repository-relative files (UNKNOWN_CALLER kept as itself). */
+export function recordedReaders(text, root) {
+  const real = existsSync(root) ? realpathSync(root) : root;
+  const out = new Set();
+  for (const line of String(text).split("\n")) {
+    if (!line) continue;
+    if (line === UNKNOWN_CALLER) out.add(line);
+    else out.add(relative(line.startsWith(real + sep) ? real : root, line).split(sep).join("/"));
+  }
+  return out;
+}
+
+/** The readers verdict: recorded files not listed (add), listed files that ran and were not recorded (stale). */
+export function judgeReaders(recorded, listed, ran, machinery = {}) {
+  const all = { ...listed, ...machinery };
+  const unlisted = [...recorded].filter((f) => !Object.hasOwn(all, f)).sort();
+  const stale = Object.keys(all).filter((f) => ran.has(f) && !recorded.has(f)).sort();
+  return { unlisted, stale };
+}
 
 
 /** A suite by name; throws on an unknown one. */
@@ -388,6 +504,61 @@ export function parseFullySkipped(text, listedFiles) {
   const outside = doc.fullySkipped.filter((f) => !listedFiles.includes(f));
   if (outside.length) throw new Error(`its \`fullySkipped\` names file(s) the list does not hold: ${outside.join(", ")}`);
   return new Set(doc.fullySkipped);
+}
+
+let tsParser = null;
+/** The TypeScript parser (a root devDependency), loaded on first use; a plain error when it cannot be loaded. */
+function typescript() {
+  if (tsParser) return tsParser;
+  try {
+    tsParser = createRequire(import.meta.url)("typescript");
+  } catch (e) {
+    throw new Error(`the package \`typescript\` (a root devDependency) could not be loaded to read the test files: ${String(e?.message ?? e).split("\n")[0]}`);
+  }
+  return tsParser;
+}
+
+/** A source file read with the TypeScript parser, by the file's extension. */
+function parse(rel, text) {
+  const ts = typescript();
+  const kind = /\.tsx$/.test(rel) ? ts.ScriptKind.TSX : /\.[cm]?ts$/.test(rel) ? ts.ScriptKind.TS : /\.jsx$/.test(rel) ? ts.ScriptKind.JSX : ts.ScriptKind.JS;
+  return { ts, sf: ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, false, kind) };
+}
+
+/**
+ * Whether a test file holds a name of `names` in CODE, read with the
+ * TypeScript parser: an identifier with that text (the property name of
+ * `process.env.NAME` or `env.NAME`, an object key, an imported or referenced
+ * name), or a string literal or template without substitutions whose WHOLE
+ * value is the name (`process.env["NAME"]`, `getenv("NAME")`, `["NAME"]`,
+ * `{ "NAME": 1 }`). A comment, a regular expression, and a longer string or
+ * template that merely contains the name (a fixture's file text, a message)
+ * do not count.
+ */
+export function holdsSignalName(rel, text, names = REQUIRED_ONLY_NAMES) {
+  const { ts, sf } = parse(rel, text);
+  let hit = false;
+  const visit = (node) => {
+    if (hit) return;
+    if (ts.isIdentifier(node) || ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) hit = names.includes(node.text);
+    if (!hit) ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return hit;
+}
+
+/** The tracked test files (a `__tests__` folder or a `.test`/`.spec` name) that hold a signal name in code (holdsSignalName), sorted. */
+export function signalNameHolders(root = REPO_ROOT) {
+  const r = spawnSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  if (r.status !== 0) throw new Error(`git ls-files exited ${r.status}`);
+  const tests = r.stdout.split("\0").filter((f) => /(?:^|\/)__tests__\/|\.(?:test|spec)\.[cm]?[jt]sx?$/.test(f) && /\.[cm]?[jt]sx?$/.test(f));
+  return tests.filter((f) => existsSync(join(root, f)) && holdsSignalName(f, readFileSync(join(root, f), "utf8"))).sort();
+}
+
+/** The holders of a signal name (signalNameHolders) that stand in neither `signalReaders` nor `machinery`. */
+export function unlistedSignalNameHolders(root = REPO_ROOT) {
+  const { readers, machinery } = parseReadersList(readFileSync(join(root, READERS_LIST_REL), "utf8"));
+  return signalNameHolders(root).filter((f) => !Object.hasOwn(readers, f) && !Object.hasOwn(machinery, f));
 }
 
 /** The two kinds of group: the members' key in the list, the form of a member, and the word for one. */
@@ -808,7 +979,11 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
   const part = shard ? ` shard ${shard.index}/${shard.count}` : "";
   const shardArgs = shard ? [`--shard=${shard.index}/${shard.count}`] : [];
   console.log(`${tag} pass 1${part}: \`${base.join(" ")}${shardArgs.length ? ` ${shardArgs[0]}` : ""}\` in ${suite.dir} without the ${both}`);
-  const first = vitest(cwd, [...base, ...shardArgs, ...local.flatMap((f) => ["--exclude", literalGlob(f)])], join(dir, "pass1.json"));
+  // Both passes name the same readers report (A SUITE THAT READS THE SIGNAL IS RECORDED AT RUN TIME).
+  const readers = join(dir, "readers.txt");
+  const ranFiles = new Set();
+  const first = vitest(cwd, [...base, ...shardArgs, ...local.flatMap((f) => ["--exclude", literalGlob(f)])], join(dir, "pass1.json"), suiteEnv(process.env, readers));
+  if (first.report) for (const f of reportRows(first.report, root).keys()) ranFiles.add(f);
   // Every file of pass 1 must pass: a strict run (rule 2).
   const firstError = runError(first, { strict: true, root, excluded: [...listed, ...named] });
   if (firstError) {
@@ -853,7 +1028,8 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
     let runsOk = true;
     for (const [i, run] of runs.entries()) {
       const kind = run.strict ? "the files that must be fully skipped" : "the files that must still fail";
-      const second = vitest(cwd, [...base, ...run.files.map((f) => suitePath(suite, f))], join(dir, `pass2-${i + 1}.json`));
+      const second = vitest(cwd, [...base, ...run.files.map((f) => suitePath(suite, f))], join(dir, `pass2-${i + 1}.json`), suiteEnv(process.env, readers));
+      if (second.report) for (const f of reportRows(second.report, root).keys()) ranFiles.add(f);
       const error = runError(second, { strict: run.strict, root, asked: run.files });
       if (error) {
         runsOk = false;
@@ -882,6 +1058,37 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
     }
     ok = ok && runsOk;
   }
+  // The signal's readers (see A SUITE THAT READS THE SIGNAL IS RECORDED AT RUN TIME).
+  // A tree without the readers list in which nothing read the signal has
+  // nothing to compare (a made-up suite); in this repository the list's
+  // presence is a test of its own (required-only-signal-readers.test.mjs).
+  const recorded = recordedReaders(existsSync(readers) ? readFileSync(readers, "utf8") : "", root);
+  let readersList;
+  let machinery = {};
+  const listPath = join(root, READERS_LIST_REL);
+  if (existsSync(listPath) || recorded.size) {
+    try {
+      ({ readers: readersList, machinery } = parseReadersList(readFileSync(listPath, "utf8")));
+    } catch (e) {
+      ok = false;
+      lines.push(`${tag} FAIL — the signal readers list ${READERS_LIST_REL} is missing or not readable (${e.message}) while ${recorded.size} file(s) read the signal; an absent list is not an empty one.`);
+    }
+  }
+  if (readersList) {
+    const { unlisted, stale } = judgeReaders(recorded, readersList, ranFiles, machinery);
+    if (unlisted.length) {
+      ok = false;
+      lines.push(
+        `${tag} FAIL — ${unlisted.length} test file(s) read the required-only signal and are not in \`signalReaders\` or \`machinery\`; ADD them to ${READERS_LIST_REL}: a suite that drops cases under the signal goes in \`signalReaders\` with the issue that removes the reading; a test of the required-only machinery itself goes in \`machinery\` with a reason:`,
+        ...snippet(unlisted),
+      );
+    }
+    if (stale.length) {
+      ok = false;
+      lines.push(`${tag} FAIL — ${stale.length} file(s) in \`signalReaders\` or \`machinery\` ran and did not read the signal; REMOVE them from ${READERS_LIST_REL}:`, ...stale.map((f) => `  - ${f}`));
+    }
+    if (!unlisted.length && !stale.length) lines.push(`${tag} signal readers OK — ${recorded.size} file(s) read the required-only signal, each in \`signalReaders\` or \`machinery\`.`);
+  }
   return { ok, lines };
 }
 
@@ -909,8 +1116,8 @@ const FULL_TREE_WRONG = { "skippedInBothTrees:ran": RUNS_WITH_EXTENSIONS, "fully
 export const VITEST_WORKER_VARS = Object.freeze(["VITEST", "VITEST_MODE", "VITEST_POOL_ID", "VITEST_WORKER_ID", "VITEST_VM_POOL"]);
 
 /**
- * The environment of the full-tree proof: the caller's without the signal and
- * without the variables vitest sets on its own workers (VITEST_WORKER_VARS; the
+ * The environment of the full-tree proof: the caller's without the signal, its
+ * readers report (READERS_VAR) and the variables vitest sets on its own workers (VITEST_WORKER_VARS; the
  * nested run is a run of its own); every other variable, the worker cap
  * included, passes through. A suite
  * whose config needs CINATRA_TEST_DB_URL (the agents integration config throws
@@ -918,7 +1125,8 @@ export const VITEST_WORKER_VARS = Object.freeze(["VITEST", "VITEST_MODE", "VITES
  * the root suite's placeholder: no database, as the job has none.
  */
 export function fullTreeEnv(env = process.env) {
-  const out = Object.fromEntries(Object.entries(env).filter(([k]) => k !== REQUIRED_ONLY_VAR && !VITEST_WORKER_VARS.includes(k)));
+  // Nor the readers report of a required-only run (A SUITE THAT READS THE SIGNAL): the nested full-tree run is no part of it.
+  const out = Object.fromEntries(Object.entries(env).filter(([k]) => k !== REQUIRED_ONLY_VAR && k !== READERS_VAR && !VITEST_WORKER_VARS.includes(k)));
   if (!out.CINATRA_TEST_DB_URL && out.SUPABASE_DB_URL) out.CINATRA_TEST_DB_URL = out.SUPABASE_DB_URL;
   return out;
 }
@@ -1065,11 +1273,24 @@ export async function derive({ root = REPO_ROOT, files } = {}) {
   return { note: NOTE, files: sorted };
 }
 
-function suiteFiles(root, suite) {
+/**
+ * The files of `signalReaders` and `machinery` that the root suite does not
+ * run, by the root suite's own file list (suiteFiles: `vitest list
+ * --filesOnly` with its command): "listed, but no required-only suite runs it".
+ */
+export function listedReadersNotRun(root = REPO_ROOT) {
+  const { readers, machinery } = parseReadersList(readFileSync(join(root, READERS_LIST_REL), "utf8"));
+  const runs = new Set(suiteFiles(root, suiteOf("root")));
+  return [...Object.keys(readers), ...Object.keys(machinery)].filter((f) => !runs.has(f)).sort();
+}
+
+/** The suite's test files (repository-relative), as vitest lists them with the suite's own command. */
+export function suiteFiles(root, suite) {
   const out = join(mkdtempSync(join(tmpdir(), "required-only-")), "files.json");
   const r = spawnSync("pnpm", ["exec", ...suiteArgv(root, suite), "--filesOnly", `--json=${out}`].map((a) => (a === "run" ? "list" : a)), { cwd: join(root, suite.dir), stdio: "ignore" });
   if (r.status !== 0) throw new Error(`vitest list exited ${r.status}`);
-  return JSON.parse(readFileSync(out, "utf8")).map((x) => relative(root, x.file).split(sep).join("/"));
+  const real = realpathSync(root); // vitest writes real paths (a temporary folder may sit behind a link)
+  return JSON.parse(readFileSync(out, "utf8")).map((x) => relative(x.file.startsWith(real + sep) ? real : root, x.file).split(sep).join("/"));
 }
 
 async function main() {
