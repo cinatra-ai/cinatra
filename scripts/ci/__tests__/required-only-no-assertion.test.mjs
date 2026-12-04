@@ -161,8 +161,9 @@ describe("a test that asserts nothing in the required-only tree (cinatra#5525)",
     expect(text(r)).not.toMatch(/"src\/multi\.test\.mjs"/);
   }, RUN);
 
-  it("importsAssert reads each way a file loads the assert module, and nothing else; the two words stay a plain text test", async () => {
-    const { importsAssert, isSubject, subjectText, ASSERT_MODULES } = await mod();
+  it("assertsUncounted reads each way a file loads the assert module, and nothing else; the two words stay a plain text test", async () => {
+    const { assertsUncounted, isSubject, subjectText, ASSERT_MODULES } = await mod();
+    expect(typeof assertsUncounted).toBe("function");
     expect(ASSERT_MODULES).toEqual(["node:assert", "node:assert/strict", "assert", "assert/strict"]);
     const words = 'existsSync(join("extensions", x));\n';
     for (const code of [
@@ -174,13 +175,13 @@ describe("a test that asserts nothing in the required-only tree (cinatra#5525)",
       'const assert = await import("assert");',
       "const assert = await import(`node:assert`);",
     ]) {
-      expect(importsAssert("src/a.test.mjs", `${words}${code}\n`), code).toBe(true);
+      expect(assertsUncounted("src/a.test.mjs", `${words}${code}\n`), code).toBe(true);
       expect(isSubject("src/a.test.mjs", `${words}${code}\n`), code).toBe(false);
     }
-    expect(importsAssert("src/a.test.ts", 'import assert = require("node:assert");\n')).toBe(true);
-    expect(importsAssert("src/a.test.ts", 'import type { AssertionError } from "node:assert";\n')).toBe(false);
+    expect(assertsUncounted("src/a.test.ts", 'import assert = require("node:assert");\n')).toBe(true);
+    expect(assertsUncounted("src/a.test.ts", 'import type { AssertionError } from "node:assert";\n')).toBe(false);
     // A declaration counts only when it brings a value binding.
-    expect(importsAssert("src/a.test.ts", 'import { type AssertionError, strict as assert } from "node:assert";\n')).toBe(true);
+    expect(assertsUncounted("src/a.test.ts", 'import { type AssertionError, strict as assert } from "node:assert";\n')).toBe(true);
     for (const code of [
       'import { type AssertionError } from "node:assert";',
       'import type assert = require("node:assert");',
@@ -188,7 +189,7 @@ describe("a test that asserts nothing in the required-only tree (cinatra#5525)",
       'import "node:assert";',
       'export { strict } from "node:assert";',
     ]) {
-      expect(importsAssert("src/a.test.ts", `${words}${code}\n`), code).toBe(false);
+      expect(assertsUncounted("src/a.test.ts", `${words}${code}\n`), code).toBe(false);
       expect(isSubject("src/a.test.ts", `${words}${code}\n`), code).toBe(true);
     }
     for (const code of [
@@ -200,10 +201,53 @@ describe("a test that asserts nothing in the required-only tree (cinatra#5525)",
       'expect(text).toMatch(/from "node:assert"/);',
       'const name = "assert"; const assert = await import(`node:${name}`);',
     ]) {
-      expect(importsAssert("src/a.test.mjs", `${words}${code}\n`), code).toBe(false);
+      expect(assertsUncounted("src/a.test.mjs", `${words}${code}\n`), code).toBe(false);
       expect(isSubject("src/a.test.mjs", `${words}${code}\n`), code).toBe(true);
     }
     expect(subjectText('import assert from "node:assert";\nexistsSync("extensions")')).toBe(true);
+  });
+
+  it("a subject-worded file whose test asserts through vitest's expectTypeOf is no pass 3 subject; the whole run passes", async () => {
+    const { runSuite, assertsUncounted } = await mod();
+    expect(typeof assertsUncounted).toBe("function");
+    const typeOnly = [
+      'import { existsSync } from "node:fs";',
+      'import { expectTypeOf, it } from "vitest";',
+      'it("types the example-org extensions folder check", () => expectTypeOf(existsSync).returns.toEqualTypeOf<boolean>());',
+      "",
+    ].join("\n");
+    const listed = { files: { "src/early.test.mjs": "cinatra#4853" }, noAssertions: ["src/early.test.mjs"] };
+    const r = runSuite({ root: await suiteRepo({ ...listed, extra: { "src/types.test.ts": typeOnly } }), env: {} });
+    expect(r.ok, text(r)).toBe(true);
+    expect(text(r)).toMatch(/pass 3 OK — 2 file\(s\)/);
+    expect(text(r)).not.toMatch(/"src\/types\.test\.ts"/);
+  }, RUN);
+
+  it("vitest's type assertions count only as a value import or a call through a namespace import of vitest", async () => {
+    const { assertsUncounted, isSubject, TYPE_ASSERTIONS } = await mod();
+    expect(typeof assertsUncounted).toBe("function");
+    expect(TYPE_ASSERTIONS).toEqual(["expectTypeOf", "assertType"]);
+    const words = 'existsSync(join("extensions", x));\n';
+    for (const code of [
+      'import { expectTypeOf, it } from "vitest";',
+      'import { assertType } from "vitest";',
+      'import { expectTypeOf as typeOf } from "vitest";',
+      'import * as v from "vitest";\nv.expectTypeOf(1).toBeNumber();',
+    ]) {
+      expect(assertsUncounted("src/a.test.ts", `${words}${code}\n`), code).toBe(true);
+      expect(isSubject("src/a.test.ts", `${words}${code}\n`), code).toBe(false);
+    }
+    for (const code of [
+      'import { type ExpectTypeOf, it } from "vitest";',
+      'import type { expectTypeOf } from "vitest";',
+      'import { it, expect } from "vitest";',
+      'import * as v from "vitest";\nv.it("x", () => v.expect(1).toBe(1));',
+      'import { expectTypeOf } from "expect-type-elsewhere";',
+      'const SOURCE = `\nimport { expectTypeOf } from "vitest";\n`;',
+    ]) {
+      expect(assertsUncounted("src/a.test.ts", `${words}${code}\n`), code).toBe(false);
+      expect(isSubject("src/a.test.ts", `${words}${code}\n`), code).toBe(true);
+    }
   });
 
   it("the three records stay apart: `noAssertions` holds only files of `files`, never one in `fullySkipped`", async () => {

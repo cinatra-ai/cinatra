@@ -233,18 +233,25 @@
 // cinatra#5525). What it reads: the TEXT of each test file pass 1 ran. A file
 // whose text holds the word `existsSync` and the word `extensions` (each as a
 // whole word, anywhere in the file: a plain text test, no names are followed)
-// is a subject file, unless it imports Node's assert module (importsAssert:
-// the file is read with the TypeScript parser, loaded on first use; an import
-// declaration that brings a value binding (default, namespace, or a named
-// specifier that is not type-only; a bare `import "node:assert"` binds
-// nothing), an `import x = require(...)` that is not type-only, a
-// `require(...)` call or an `import(...)` call whose specifier is a string
-// literal or a template without substitutions equal to one of ASSERT_MODULES;
-// an import written over several lines counts, text in a string, template,
-// comment or regular expression does not; when `typescript` cannot be loaded,
-// pass 3 fails the run with that reason): --expect.requireAssertions counts
-// only `expect` assertions, so such a file would be called assertionless when
-// it is not. What it does: pass 3 (unit suites only, see the group
+// is a subject file, unless it asserts by means vitest's assertion count does
+// not see (assertsUncounted, read with the TypeScript parser, loaded on first
+// use; when `typescript` cannot be loaded, pass 3 fails the run with that
+// reason): (a) it imports Node's assert module (an import declaration that
+// brings a value binding: default, namespace, or a named specifier that is not
+// type-only; a bare `import "node:assert"` binds nothing; an `import x =
+// require(...)` that is not type-only; a `require(...)` or `import(...)` call;
+// each with a string literal or a template without substitutions equal to one
+// of ASSERT_MODULES), or (b) it imports `expectTypeOf` or `assertType` from
+// "vitest" as a value (a named specifier that is not type-only), or calls one
+// as a property of a namespace import of "vitest"; a namespace or default
+// import alone does not count. An import written over several lines counts;
+// text in a string, template, comment or regular expression does not. Why:
+// --expect.requireAssertions fails a test whose `assertionCalls` is 0
+// (vitest 4.1.10, dist/chunks/test.DNmyFkvJ.js:4366), and only `expect`
+// raises that count: node:assert does not, `assertType` is an empty function
+// (dist/chunks/index.DdgEv5B1.js:8), and `expectTypeOf` (expect-type 1.3.0,
+// dist/index.js:47) returns no-op checks; such a file would be called
+// assertionless when it is not. What it does: pass 3 (unit suites only, see the group
 // lists above) runs the subject files of pass 1 and, in shard 1, the
 // `noAssertions` rows once more, with the suite's own command plus
 // `--expect.requireAssertions` (vitest fails a test that ran no `expect`
@@ -278,11 +285,14 @@
 // empty ledger: the subject words stay `existsSync` alone. A try/catch around
 // such a call that returns early is not seen. A name built from pieces of
 // these words is not seen. A subject file that asserts through node:assert is
-// not judged by pass 3 (today 2 tracked root-suite files, both node:test
-// files: scripts/audit/__tests__/agent-extension-code-gate.test.mjs and
-// route-graph-ratchet.test.mjs); a file that loads the assert module through a
-// specifier built at run time, or asserts through another library, is still a
-// subject.
+// not judged by pass 3, so its run-time early returns are not seen (today 2
+// tracked root-suite files, both node:test files:
+// scripts/audit/__tests__/agent-extension-code-gate.test.mjs and
+// route-graph-ratchet.test.mjs); the same holds for a subject file that
+// imports vitest's type assertions (today none). A file that loads the assert
+// module through a specifier built at run time, reaches the type assertions
+// through vitest globals, a destructured `await import("vitest")` or an alias
+// of the namespace, or asserts through another library, is still a subject.
 //
 // SHARDS. `--run --shard <i>/<n>` runs pass 1 as vitest's own `--shard=<i>/<n>`:
 // every shard has the same command, config and list, so each test file of the
@@ -319,10 +329,16 @@
 // fails when a file read the signal (in this repository a test requires the
 // list). No code is read.
 //   A reader must go through requiredOnlyTree(). The test
-// scripts/ci/__tests__/required-only-signal-readers.test.mjs checks that as
-// TEXT: no tracked test file holds a name of REQUIRED_ONLY_NAMES (the
-// variable's name and the constant's) as a whole word, except the files in
-// `signalReaders` and `machinery`; the list takes no other exception. The same
+// scripts/ci/__tests__/required-only-signal-readers.test.mjs checks that in
+// CODE (unlistedSignalNameHolders, holdsSignalName: the TypeScript parser): no
+// tracked test file holds a name of REQUIRED_ONLY_NAMES (the variable's name
+// and the constant's) as an identifier (`process.env.NAME`, `env.NAME`, an
+// object key, an imported or referenced name) or as a string literal or
+// template without substitutions whose whole value is the name
+// (`process.env["NAME"]`, `getenv("NAME")`), except the files in
+// `signalReaders` and `machinery`; the list takes no other exception. A
+// comment, a regular expression, or a longer string that merely contains the
+// name (a fixture's file text, a message) is no reading. The same
 // test requires each listed file to be one the ROOT suite runs, by the root
 // suite's own file list (listedReadersNotRun: `vitest list --filesOnly` with
 // the root suite's command, the file set vitest itself globs from the root
@@ -615,27 +631,42 @@ function typescript() {
   try {
     tsParser = createRequire(import.meta.url)("typescript");
   } catch (e) {
-    throw new Error(`the package \`typescript\` (a root devDependency) could not be loaded to read the test files' assert imports: ${String(e?.message ?? e).split("\n")[0]}`);
+    throw new Error(`the package \`typescript\` (a root devDependency) could not be loaded to read the test files: ${String(e?.message ?? e).split("\n")[0]}`);
   }
   return tsParser;
 }
 
-/**
- * Whether a test file imports Node's assert module, read with the TypeScript
- * parser: an import declaration that brings a value binding (a default or
- * namespace import, or a named specifier that is not type-only, in a clause
- * that is not type-only), an `import x =
- * require(...)`, a `require(...)` call or an `import(...)` call whose
- * specifier is a string literal or a template without substitutions in
- * ASSERT_MODULES. A re-export (`export ... from`) binds nothing here and a
- * `typeof import(...)` is a type, not a call: neither counts. Throws when
- * `typescript` cannot be loaded.
- */
-export function importsAssert(rel, text) {
+/** The type-assertion functions vitest exports; they never touch the assertion count (see A TEST THAT ASSERTS NOTHING). */
+export const TYPE_ASSERTIONS = Object.freeze(["expectTypeOf", "assertType"]);
+
+/** A source file read with the TypeScript parser, by the file's extension. */
+function parse(rel, text) {
   const ts = typescript();
   const kind = /\.tsx$/.test(rel) ? ts.ScriptKind.TSX : /\.[cm]?ts$/.test(rel) ? ts.ScriptKind.TS : /\.jsx$/.test(rel) ? ts.ScriptKind.JSX : ts.ScriptKind.JS;
-  const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, false, kind);
-  const named = (n) => Boolean(n) && (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) && ASSERT_MODULES.includes(n.text);
+  return { ts, sf: ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, false, kind) };
+}
+
+/**
+ * Whether a test file asserts by means vitest's assertion count does not see,
+ * read with the TypeScript parser:
+ *   (a) it imports Node's assert module: an import declaration that brings a
+ *       value binding (a default or namespace import, or a named specifier
+ *       that is not type-only, in a clause that is not type-only), an `import
+ *       x = require(...)` that is not type-only, a `require(...)` call or an
+ *       `import(...)` call whose specifier is a string literal or a template
+ *       without substitutions in ASSERT_MODULES;
+ *   (b) it imports a type-assertion function of TYPE_ASSERTIONS from "vitest"
+ *       as a value (a named specifier that is not type-only, in a clause that
+ *       is not type-only), or calls one as a property of a namespace import of
+ *       "vitest" (`import * as v from "vitest"; v.expectTypeOf(...)`); a
+ *       namespace or default import of "vitest" alone does not count.
+ * A re-export (`export ... from`) binds nothing here and a `typeof import(...)`
+ * is a type, not a call: neither counts. Throws when `typescript` cannot be
+ * loaded.
+ */
+export function assertsUncounted(rel, text) {
+  const { ts, sf } = parse(rel, text);
+  const spec = (n) => (n && (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) ? n.text : null);
   // A value binding, as connector-artifact-road-gate.mjs reads it per specifier:
   // a default or namespace import, or a named specifier that is not type-only,
   // in a clause that is not type-only. A bare `import "node:assert"` binds nothing.
@@ -645,20 +676,73 @@ export function importsAssert(rel, text) {
     (Boolean(clause.name) ||
       (Boolean(clause.namedBindings) &&
         (ts.isNamespaceImport(clause.namedBindings) || clause.namedBindings.elements.some((el) => ts.isImportSpecifier(el) && !el.isTypeOnly))));
+  // The namespace imports of "vitest" (top-level statements, before any call is read).
+  const namespaces = new Set();
+  for (const st of sf.statements) {
+    const clause = ts.isImportDeclaration(st) && spec(st.moduleSpecifier) === "vitest" ? st.importClause : null;
+    if (clause && !clause.isTypeOnly && clause.namedBindings && ts.isNamespaceImport(clause.namedBindings)) namespaces.add(clause.namedBindings.name.text);
+  }
   let hit = false;
   const visit = (node) => {
     if (hit) return;
-    if (ts.isImportDeclaration(node) && valueBinding(node.importClause) && named(node.moduleSpecifier)) hit = true;
-    else if (ts.isImportEqualsDeclaration(node) && !node.isTypeOnly && ts.isExternalModuleReference(node.moduleReference) && named(node.moduleReference.expression)) hit = true;
-    else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require")) && named(node.arguments[0])) hit = true;
-    else ts.forEachChild(node, visit);
+    if (ts.isImportDeclaration(node)) {
+      const from = spec(node.moduleSpecifier);
+      const clause = node.importClause;
+      if (ASSERT_MODULES.includes(from) && valueBinding(clause)) hit = true;
+      else if (from === "vitest" && clause && !clause.isTypeOnly && clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+        hit = clause.namedBindings.elements.some((el) => !el.isTypeOnly && TYPE_ASSERTIONS.includes((el.propertyName ?? el.name).text));
+      }
+    } else if (ts.isImportEqualsDeclaration(node)) {
+      hit = !node.isTypeOnly && ts.isExternalModuleReference(node.moduleReference) && ASSERT_MODULES.includes(spec(node.moduleReference.expression));
+    } else if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      if ((callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && callee.text === "require")) && ASSERT_MODULES.includes(spec(node.arguments[0]))) hit = true;
+      else if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && namespaces.has(callee.expression.text) && TYPE_ASSERTIONS.includes(callee.name.text)) hit = true;
+    }
+    if (!hit) ts.forEachChild(node, visit);
   };
   visit(sf);
   return hit;
 }
 
-/** A subject file of pass 3: it holds the two words (subjectText) and does not import an assert module (importsAssert). */
-export const isSubject = (rel, text) => subjectText(text) && !importsAssert(rel, text);
+/** A subject file of pass 3: it holds the two words (subjectText) and asserts by no means the assertion count does not see (assertsUncounted). */
+export const isSubject = (rel, text) => subjectText(text) && !assertsUncounted(rel, text);
+
+/**
+ * Whether a test file holds a name of `names` in CODE, read with the
+ * TypeScript parser: an identifier with that text (the property name of
+ * `process.env.NAME` or `env.NAME`, an object key, an imported or referenced
+ * name), or a string literal or template without substitutions whose WHOLE
+ * value is the name (`process.env["NAME"]`, `getenv("NAME")`, `["NAME"]`,
+ * `{ "NAME": 1 }`). A comment, a regular expression, and a longer string or
+ * template that merely contains the name (a fixture's file text, a message)
+ * do not count.
+ */
+export function holdsSignalName(rel, text, names = REQUIRED_ONLY_NAMES) {
+  const { ts, sf } = parse(rel, text);
+  let hit = false;
+  const visit = (node) => {
+    if (hit) return;
+    if (ts.isIdentifier(node) || ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) hit = names.includes(node.text);
+    if (!hit) ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return hit;
+}
+
+/** The tracked test files (a `__tests__` folder or a `.test`/`.spec` name) that hold a signal name in code (holdsSignalName), sorted. */
+export function signalNameHolders(root = REPO_ROOT) {
+  const r = spawnSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  if (r.status !== 0) throw new Error(`git ls-files exited ${r.status}`);
+  const tests = r.stdout.split("\0").filter((f) => /(?:^|\/)__tests__\/|\.(?:test|spec)\.[cm]?[jt]sx?$/.test(f) && /\.[cm]?[jt]sx?$/.test(f));
+  return tests.filter((f) => existsSync(join(root, f)) && holdsSignalName(f, readFileSync(join(root, f), "utf8"))).sort();
+}
+
+/** The holders of a signal name (signalNameHolders) that stand in neither `signalReaders` nor `machinery`. */
+export function unlistedSignalNameHolders(root = REPO_ROOT) {
+  const { readers, machinery } = parseReadersList(readFileSync(join(root, READERS_LIST_REL), "utf8"));
+  return signalNameHolders(root).filter((f) => !Object.hasOwn(readers, f) && !Object.hasOwn(machinery, f));
+}
 
 /**
  * A list's `noAssertions`: a flat set of files of `files` (in a group list, of
