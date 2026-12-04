@@ -32,6 +32,7 @@
      the section rule's full-strength text ink. */
   --color-line-control: var(--line-control);
   --color-accent-soft: var(--accent-soft);
+  --color-indigo-ink: var(--indigo-ink);
   /* Fabric stripe utility tokens. */
   --color-stripe-mid: var(--stripe-mid);
   --color-stripe-light: var(--stripe-light);
