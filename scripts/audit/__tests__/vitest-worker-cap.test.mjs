@@ -534,3 +534,20 @@ describe("stable inventory identities", () => {
     expect(f.check().failures.join("\n")).toMatch(/duplicate test step identity/);
   });
 });
+
+// cinatra#5528 (review of #5593): the checker's one launcher walk and its
+// reading of a disabled switch.
+describe("cinatra#5528 — worker-cap sees runs behind npm --prefix, yarn --cwd and a disabled zero-test switch", () => {
+  it("sees vitest behind npm --prefix <dir> exec and yarn --cwd <dir>", () => {
+    expect(literalRunner("npm --prefix packages/p exec vitest")).toBe("vitest");
+    expect(literalRunner("yarn --cwd packages/p vitest --project x")).toBe("vitest");
+    expect(literalRunner("npm --prefix packages/p exec vitest run x.test.ts")).toBe("vitest");
+    expect(literalRunner("yarn --cwd packages/p vitest run x.test.ts")).toBe("vitest");
+  });
+
+  it("sees a vitest run whose zero-test switch is off", () => {
+    expect(literalRunner("pnpm exec vitest run --clearCache=false a.test.ts")).toBe("vitest");
+    expect(literalRunner("pnpm exec vitest run --no-clearCache a.test.ts")).toBe("vitest");
+    expect(literalRunner("pnpm exec vitest run --clearCache a.test.ts")).toBe(null);
+  });
+});

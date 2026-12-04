@@ -50,6 +50,7 @@ import { join } from "node:path";
 import {
   REPO_ROOT,
   bareNodeScriptRun,
+  commandWordIndex,
   extractRunBlocks,
   enforcingSegmentsInBlock,
   hasTerminalFlag,
@@ -97,18 +98,6 @@ const TEST_SCRIPT_RE = /(^|[:._-])test([:._-]|$)/i;
 const HOSTED_LABEL_RE = /\b(?:ubuntu|windows|macos)-(?:latest|\d[\w.]*)\b/i;
 
 /**
- * Two token-walk constants MIRRORED from `ci-pinned-tests-exist.mjs`, which
- * keeps them private. They are shell vocabulary, not a parser: `reachesPlaywright`
- * below needs the same "step over the launcher" walk `runnerArgv` performs, and
- * `runnerArgv` itself is reused unchanged for vitest and node:test.
- */
-const LAUNCHER_WORDS = new Set([
-  "pnpm", "pnpx", "npx", "npm", "yarn", "corepack", "exec", "env", "command", "nice", "time",
-  "timeout", "cross-env", "dotenv",
-]);
-const LAUNCHER_VALUE_FLAGS = new Set(["--filter", "-F", "-C", "--dir", "--workspace-root", "--kill-after"]);
-
-/**
  * Test runners this repository does NOT use. Seeing one in command position is
  * a FIFTH exception class and is REPORTED — an unrecognized runner that simply
  * returned null would leave the advertised fifth-class refusal unreachable.
@@ -118,10 +107,9 @@ const FOREIGN_RUNNER_WORDS = new Set([
 ]);
 
 /**
- * The COMMAND-position word of one shell segment, with the token after it: the
- * same "step over the launcher" walk `runnerArgv` performs, which that helper
- * keeps to itself because it models only the two runners its own gate cares
- * about. The resolved-runner contract needs the word itself — playwright and a
+ * The COMMAND-position word of one shell segment, with the token after it,
+ * found by the checker's own launcher walk (`commandWordIndex`, shared with
+ * `runnerArgv`). The resolved-runner contract needs the word itself — playwright and a
  * foreign runner are both classified from it.
  */
 export function commandWord(seg) {
@@ -129,18 +117,12 @@ export function commandWord(seg) {
   if (!trimmed || trimmed.startsWith("#")) return null;
   const toks = shellTokens(trimmed);
   if (hasTerminalFlag(toks)) return null;
-  for (let i = 0; i < toks.length; i++) {
-    const t = toks[i];
-    const prev = i > 0 ? toks[i - 1] : "";
-    if (LAUNCHER_VALUE_FLAGS.has(prev)) continue; // this token is that flag's value
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) continue; // FOO=bar env assignment
-    if (t.startsWith("-")) continue; // a launcher flag
-    if (/^\d+(?:\.\d+)?[smhd]?$/.test(t)) continue; // `timeout … 780 …`
-    if (LAUNCHER_WORDS.has(t)) continue;
-    const word = t.includes("/") ? t.slice(t.lastIndexOf("/") + 1) : t;
-    return { word, next: toks[i + 1] ?? "" };
-  }
-  return null;
+  // The checker's one launcher walk (commandWordIndex), not a copy of it.
+  const i = commandWordIndex(toks);
+  if (i === -1) return null;
+  const t = toks[i];
+  const word = t.includes("/") ? t.slice(t.lastIndexOf("/") + 1) : t;
+  return { word, next: toks[i + 1] ?? "" };
 }
 
 /** Does this segment invoke `playwright test` in COMMAND position? */

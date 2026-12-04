@@ -3047,3 +3047,45 @@ describe("cinatra#5528 — vitest's own options", () => {
     }
   });
 });
+
+// cinatra#5528 (review of #5593): a switch's value counts, and one launcher walk.
+describe("cinatra#5528 — a disabled switch is not a mode; the one launcher walk", () => {
+  it("a zero-test switch written off runs the test: --clearCache=false, --no-clearCache", () => {
+    expect(hasTerminalFlag(["--clearCache=false"])).toBe(false);
+    expect(runnerArgv("pnpm exec vitest run --clearCache=false a.test.ts")?.runner).toBe("vitest");
+    expect(pinnedTestsInBlock("pnpm exec vitest run --clearCache=false a.test.ts").map((p) => p.token)).toEqual(["a.test.ts"]);
+    expect(pinnedTestsInBlock("pnpm exec vitest run --no-clearCache a.test.ts").map((p) => p.token)).toEqual(["a.test.ts"]);
+    expect(hasTerminalFlag(["--clearCache=true"])).toBe(true);
+  });
+
+  it("reads a switch as vitest's own parser does: on or off, for every spelling", async () => {
+    expect(hasTerminalFlag(["--clearCache=false"]), "a disabled switch").toBe(false);
+    const { parseCLI } = await import("vitest/node");
+    const spellings = [
+      "--clearCache", "--clearCache=true", "--clearCache=false", "--clearCache=0", "--clearCache=no", "--no-clearCache",
+      "--mergeReports", "--mergeReports=dir", "--mergeReports=false",
+      "--listTags", "--listTags=json", "--listTags=false", "--no-listTags",
+    ];
+    for (const w of spellings) {
+      const name = w.replace(/^--(no-)?/, "").split("=")[0];
+      const opt = parseCLI(["vitest", "run", w, "--", "x"]).options[name];
+      expect(hasTerminalFlag([w]), w).toBe(opt !== undefined && opt !== false);
+    }
+  });
+
+  it("a boolean narrowing switch written off does not narrow: --passWithNoTests=false", () => {
+    expect(invocationCannotProveExecution("pnpm exec vitest run a.test.ts --passWithNoTests=false")).toBe(false);
+    expect(invocationCannotProveExecution("pnpm exec vitest run a.test.ts --passWithNoTests")).toBe(true);
+  });
+
+  it("npm --prefix <dir> test is the script `test` in that folder, not a script named after the folder", () => {
+    expect(packageScriptInvocation("npm --prefix packages/p test")?.script).toBe("test");
+    expect(packageScriptInvocation("yarn --cwd packages/p test")?.script).toBe("test");
+    expect(packageScriptInvocation("pnpm run --filter @x/p test")?.script).toBe("test");
+    expect(segmentTargetDir("npm --prefix packages/p test", "", new Map())).toBe("packages/p");
+  });
+
+  it("a pnpm switch is not read as taking a value: --workspace-root before the runner", () => {
+    expect(runnerArgv("pnpm --workspace-root vitest run a.test.ts")?.runner).toBe("vitest");
+  });
+});
