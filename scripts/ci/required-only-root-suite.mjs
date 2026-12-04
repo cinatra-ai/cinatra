@@ -52,13 +52,54 @@
 //     listed files run in a second pass, which may fail per file, and every
 //     file that passes there must leave the list.
 //
+// A FULLY SKIPPED FILE DID NOT PASS (FULLY_SKIPPED_DID_NOT_PASS). The runner
+// reads vitest's JSON report per file: `testResults[].status` ("passed" or
+// "failed") and each test's `testResults[].assertionResults[].status`
+// ("passed", "failed", "skipped", "pending", "todo"). A file passes only when
+// its status is "passed" AND at least one of its tests has status "passed". A
+// file in which no test ran (every test skipped, pending or todo, or its suite
+// skipped; also a report row without tests) did not pass: in pass 1 it is
+// reported like a failing file, and in pass 2 a listed file that did not pass
+// stays listed. So a test that skips itself when an optional extension is
+// absent can no longer pass there without proving anything. Limit, stated: a
+// file that skips only SOME of its cases for lack of an extension still
+// passes when one of its cases ran; it is not seen.
+//   A file skipped ONLY because an optional extension is absent stands in
+// `files` with the issue that moves the proof into the extension, as any
+// other listed file, and the list's `fullySkipped` names it.
+//   A FILE SKIPPED EVERYWHERE is skipped in the full tree as well: an env
+// flag or a live service no job of this suite sets (it may run in another
+// job that sets it), a manual proof, a `describe.skip`. It is not a border
+// matter and takes no issue: a plain list names it in `skippedEverywhere`,
+// `{ file: reason }`, the reason a short phrase ("needs WAYFLOW_HEALTH_URL").
+// Such a file leaves pass 1 and runs in pass 2 with the listed files; there it
+// must still be fully skipped, else the run fails ("it runs now": remove it).
+// It is not counted with `files` (so not against the root list's ceiling).
+// A group list does not take the field yet (next stage).
+//   The change that brings in this rule may add to the lists the files it
+// names, and only those, with proof. A list may carry `fullySkipped`: listed
+// files that this rule reports as fully skipped. Against a base whose copy of
+// this script does not hold the rule (the word FULLY_SKIPPED_DID_NOT_PASS),
+// --check accepts a list only when every row new against that base is named
+// in `fullySkipped` (newRows: a row of a plain list; in a group list, a file
+// added to a member the base lists and every file of a member that exists only
+// at head); any other new row fails as growth, and a member that left still
+// fails. Pass 2 then proves the claim: a listed file named in `fullySkipped`
+// that pass 2 does not report as fully skipped (a failing or passing file)
+// fails the run. Against such a base, a row new in `skippedEverywhere` is
+// accepted the same way (pass 2 proves it). From the next change on every list,
+// `skippedEverywhere` included, only shrinks again (a member that joins may
+// still bring its files, as before).
+//
 // SHARDS. `--run --shard <i>/<n>` runs pass 1 as vitest's own `--shard=<i>/<n>`:
 // every shard has the same command, config and list, so each test file of the
-// suite runs in exactly one shard. Pass 2 (the listed files, which must still
-// fail) is not split: it runs whole in shard 1, because its verdict names a
-// listed file that did not run and a split would call the other shard's files
-// "not run". The list check runs at the start of every shard (it is a read of
-// the same files; both shards give the same verdict).
+// suite runs in exactly one shard, and every shard leaves out the listed files
+// and those skipped everywhere. Pass 2 (both kinds, each with its verdict) is
+// not split: it runs whole in shard 1, because its verdict names a listed file
+// that did not run and a split would call the other shard's files "not run";
+// so a file of either kind is proven in shard 1, whichever shard pass 1 would
+// have given it. The list check runs at the start of every shard (it is a read
+// of the same files; both shards give the same verdict).
 //
 // THE SIGNAL. Both passes run vitest with REQUIRED_ONLY_VAR set to "1"
 // (suiteEnv). A test case that reads the whole extension tree and fails closed
@@ -66,12 +107,43 @@
 // true. Only this runner sets it; the full-tree job runs `pnpm test:root`
 // without it, so there those cases run and still fail on a missing extension.
 //
+// LIMITS, NEXT STAGE (not built). A test that reads whether an extension is on disk and returns early, or a suite that reads the required-only signal to drop cases, is not detected by this script (next stage, cinatra#5525).
+// Which integration tiers the workflows run is not read by this script; a tier added to a workflow without a list entry is not detected (next stage, cinatra#5528).
+// The integration suite of packages/a2a is not run here yet (next stage,
+// cinatra#5528). Before it can join: (1) packages/a2a/vitest.integration.config.ts
+// (resolve, lines 18-26) cannot resolve the workspace packages that root src/
+// and packages/agents import without a root node_modules link (first:
+// src/lib/org-write/authority.ts:22, @cinatra-ai/org-write-kernel); (2)
+// packages/a2a/src/__tests__/round-trip.integration.test.ts:128-133 returns
+// early, and passes, when no published agent template exists; (3)
+// packages/a2a/src/__tests__/resubscribe-integration.test.ts is a real-Redis
+// integration test (its header, lines 1-18) that the config's include
+// (vitest.integration.config.ts:29, `*.integration.test.ts`) does not select,
+// and its mock at line 29 names `@cinatra/agent-builder`, not the
+// `@cinatra-ai/agents` import the handler uses.
+// The integration suite of packages/dashboards is not run here yet either
+// (next stage, cinatra#5528); no job runs it with DASH_DB_IT/TWIN_DB_IT today.
+// Run against a real database with only the required extensions (pull request
+// 5529), 4 of its 8 files failed for reasons that are not extensions:
+// adopt-extension-dashboards, mutation-service-v12-wrap,
+// upgrade-extension-dashboards and workspace-dashboards-2811
+// (.integration.test.ts). The errors: "DashboardOrgWriteAuthorityError:
+// dashboards org-write seam: the actor carries no org-write authority"
+// (adopt-extension-dashboards), code 42703, an unknown column, on the insert
+// into and select from "cinatra"."dashboards" (mutation-service-v12-wrap),
+// "expected +0 to be 1" (upgrade-extension-dashboards), and `null value in
+// column "slug" of relation "organization"`. Its vitest.integration.config.ts also
+// lacks `tsconfigPaths`, so twin-writer-substrate and twin-backfill-substrate
+// cannot resolve @cinatra-ai/artifacts from root src/lib/artifacts/artifact-read.ts:9.
+//
 // Modes (each takes `--suite <name>`, default `root`; `--run` also `--shard <i>/<n>`):
 //   --check   the list: readable, every file on disk and in the suite's folder,
 //             no growth against the base.
-//   --run     pass 1: the suite without the listed files (must pass; one shard
-//             of it with --shard); pass 2: the listed files alone (each must
-//             still fail; with --shard, in shard 1 only).
+//   --run     pass 1: the suite without the listed files and those skipped
+//             everywhere (must pass; one shard of it with --shard); pass 2:
+//             both kinds alone (each listed file must still fail, each file
+//             skipped everywhere must still be fully skipped; with --shard, in
+//             shard 1 only).
 //             Each failure prints the exact file list to add or remove.
 //   --derive  print a candidate list: every test file of the suite whose strings
 //             name an optional extension (a pinned package outside
@@ -139,6 +211,7 @@ export const requiredOnlyTree = (env = process.env) => env?.[REQUIRED_ONLY_VAR] 
 /** The environment of both passes: the caller's, with the signal set. */
 export const suiteEnv = (env = process.env) => ({ ...env, [REQUIRED_ONLY_VAR]: "1" });
 
+
 /** A suite by name; throws on an unknown one. */
 export function suiteOf(name = "root") {
   if (!Object.hasOwn(SUITES, name)) throw new Error(`unknown suite "${name}" (known: ${Object.keys(SUITES).join(", ")})`);
@@ -151,6 +224,8 @@ export function suitePath(suite, file) {
   return file.startsWith(`${suite.dir}/`) ? file.slice(suite.dir.length + 1) : null;
 }
 const ISSUE_RE = /^(?:[a-z0-9._-]+\/)?[a-z0-9._-]+#[1-9][0-9]*$/i;
+/** The word the base's copy of this script holds once the fully-skipped rule is in (see the header). */
+export const SKIP_RULE = "FULLY_SKIPPED_DID_NOT_PASS";
 const NOTE =
   "Core test files that cannot pass with only the required extensions present (cinatra#5058), each with the issue that moves its proof into the extension. " +
   "Shrink-only: no file is added against the base branch, and a file that passes without the optional extensions must leave the list.";
@@ -161,9 +236,60 @@ export function parseList(text) {
   if (!doc?.files || typeof doc.files !== "object" || Array.isArray(doc.files)) throw new Error("the list has no `files` object");
   for (const [file, issue] of Object.entries(doc.files)) {
     if (typeof issue !== "string" || !ISSUE_RE.test(issue)) throw new Error(`the issue of ${file} is not of the form repo#N`);
-    if (file.startsWith("/") || file.includes("\\") || file.split("/").includes("..")) throw new Error(`${file} is not a repository-relative path`);
+    if (!isRepoRelative(file)) throw new Error(`${file} is not a repository-relative path`);
   }
   return doc.files;
+}
+
+const isRepoRelative = (file) => !(file.startsWith("/") || file.includes("\\") || file.split("/").includes(".."));
+
+/**
+ * A list's `skippedEverywhere` (see A FILE SKIPPED EVERYWHERE) as
+ * `{ file: reason }`; throws when it is not one, when a reason is empty or an
+ * issue, or when a file also stands in `files`. A group list does not take it.
+ */
+export function parseSkippedEverywhere(text, listedFiles = [], group = false) {
+  const doc = JSON.parse(text);
+  const field = doc?.skippedEverywhere;
+  if (field === undefined) return {};
+  if (group) throw new Error("its `skippedEverywhere` is not taken by a group list (next stage)");
+  if (!field || typeof field !== "object" || Array.isArray(field)) throw new Error("its `skippedEverywhere` is not an object of file: reason");
+  for (const [file, reason] of Object.entries(field)) {
+    if (typeof reason !== "string" || !reason.trim()) throw new Error(`the reason of ${file} in \`skippedEverywhere\` is empty`);
+    if (ISSUE_RE.test(reason.trim())) throw new Error(`the reason of ${file} in \`skippedEverywhere\` is an issue: a file skipped everywhere is not a border matter; name why it is skipped`);
+    if (!isRepoRelative(file)) throw new Error(`${file} is not a repository-relative path`);
+    if (listedFiles.includes(file)) throw new Error(`${file} stands both in \`files\` and in \`skippedEverywhere\`: it is skipped for an absent extension or everywhere, not both`);
+  }
+  return { ...field };
+}
+
+/** Pass 2's proof of `skippedEverywhere`: the named files that ran a test (`runs`) and those the run did not report (`notRun`). */
+export function judgeSkippedEverywhere(named, statuses) {
+  const runs = [];
+  const notRun = [];
+  for (const f of named) {
+    if (!statuses.has(f)) notRun.push(f);
+    else if (statuses.get(f) !== "skipped") runs.push(f);
+  }
+  return { runs: runs.sort(), notRun: notRun.sort() };
+}
+
+/**
+ * A list's `fullySkipped` (see A FULLY SKIPPED FILE DID NOT PASS): a set of
+ * listed files; throws when it is not an array of listed files.
+ */
+export function parseFullySkipped(text, listedFiles) {
+  const doc = JSON.parse(text);
+  if (doc?.fullySkipped === undefined) return new Set();
+  if (!Array.isArray(doc.fullySkipped) || doc.fullySkipped.some((f) => typeof f !== "string")) throw new Error("its `fullySkipped` is not a list of files");
+  const outside = doc.fullySkipped.filter((f) => !listedFiles.includes(f));
+  if (outside.length) throw new Error(`its \`fullySkipped\` names file(s) the list does not hold: ${outside.join(", ")}`);
+  return new Set(doc.fullySkipped);
+}
+
+/** Pass 2's proof of `fullySkipped`: the named files the run reported as anything but fully skipped. */
+export function judgeFullySkipped(proven, statuses) {
+  return [...proven].filter((f) => statuses.has(f) && statuses.get(f) !== "skipped").sort();
 }
 
 /** The two kinds of group: the members' key in the list, the form of a member, and the word for one. */
@@ -191,11 +317,27 @@ export const parsePackagesList = (text) => parseGroupList(text, "packages");
 /** Growth of a group list: a file added to a member the base lists, or a member the base lists that is gone. */
 export function groupGrowth(base, head, noun = "package") {
   const out = [];
-  for (const [member, files] of Object.entries(base)) {
-    if (!Object.hasOwn(head, member)) out.push(`${member} (the ${noun} left the run)`);
-    else out.push(...newKeys(Object.keys(files), Object.keys(head[member])));
-  }
+  for (const member of Object.keys(base)) if (!Object.hasOwn(head, member)) out.push(`${member} (the ${noun} left the run)`);
+  // The shrink rule: a file added to a member the base lists (a member that
+  // joins may bring its files; newRows names those too, for the proof).
+  const inBaseMembers = Object.fromEntries(Object.entries(head).filter(([member]) => Object.hasOwn(base, member)));
+  out.push(...newRows(base, inBaseMembers, true));
   return out.sort();
+}
+
+/**
+ * The file rows of a list that are new against its copy on the base, whatever
+ * their shape: a row of a plain list; in a group list, a file added to a member
+ * the base lists, and every file of a member that exists only at head.
+ */
+export function newRows(base, head, group) {
+  if (!group) return newKeys(Object.keys(base ?? {}), Object.keys(head ?? {})).sort();
+  const out = [];
+  for (const [member, files] of Object.entries(head ?? {})) {
+    const before = Object.hasOwn(base ?? {}, member) ? Object.keys(base[member]) : [];
+    out.push(...newKeys(before, Object.keys(files)));
+  }
+  return [...new Set(out)].sort();
 }
 
 /** Growth of the packages list. */
@@ -206,7 +348,36 @@ export const packagesGrowth = (base, head) => groupGrowth(base, head, "package")
  * copy of this script is absent or does not name the list, is the introducing
  * change; a base whose script names the list but lacks it fails closed.
  */
-export function checkBase({ root, env, files, suite = suiteOf() }) {
+export function checkBase({ root, env, files, suite = suiteOf(), proven = new Set(), everywhere = {} }) {
+  const r = checkFilesBase({ root, env, files, suite, proven });
+  const named = Object.keys(everywhere);
+  if (!r.ok || !r.ref || !named.length) return r;
+  const listAtBase = readFileAtBase(root, r.ref, suite.list);
+  let before = {};
+  try {
+    if (listAtBase.ok) before = parseSkippedEverywhere(listAtBase.text);
+  } catch {
+    before = {};
+  }
+  const added = named.filter((f) => !Object.hasOwn(before, f)).sort();
+  if (!added.length) return r;
+  const scriptAtBase = readFileAtBase(root, r.ref, SCRIPT_REL);
+  if (scriptAtBase.ok && !scriptAtBase.text.includes(SKIP_RULE)) {
+    return {
+      ...r,
+      grewByRule: true,
+      lines: [...r.lines, `${suite.tag} the base "${r.ref}" counts a fully skipped file as passing: this change brings in the rule, and names in \`skippedEverywhere\` the files skipped in the full tree as well (pass 2 proves each one is still fully skipped):`, ...added.map((f) => `  + ${f}`)],
+    };
+  }
+  return {
+    ...r,
+    ok: false,
+    lines: [...r.lines, `${suite.tag} FAIL — \`skippedEverywhere\` GREW against the base "${r.ref}"; it only shrinks:`, ...added.map((f) => `  + ${f}`)],
+  };
+}
+
+/** checkBase for the list's `files` (and `fullySkipped`). */
+function checkFilesBase({ root, env, files, suite, proven }) {
   const result = compareFloorWithBase({
     gate: `required-only-${suite.name}-suite`,
     envVar: BASE_VAR,
@@ -222,6 +393,35 @@ export function checkBase({ root, env, files, suite = suiteOf() }) {
     const introducing = scriptAtBase.ok ? !scriptAtBase.text.includes(suite.list) : /is not on the base/.test(scriptAtBase.reason);
     if (introducing) {
       return { ok: true, lines: [`${suite.tag} the base "${result.ref}" holds neither the list ${suite.list} nor a script that names it: the introducing change; nothing to compare.`] };
+    }
+  }
+  if ((result.status === "grew" || result.status === "held") && result.ref && result.baseFloor && Object.hasOwn(SUITES, suite.name.split(" ")[0])) {
+    const scriptAtBase = readFileAtBase(root, result.ref, SCRIPT_REL);
+    if (scriptAtBase.ok && !scriptAtBase.text.includes(SKIP_RULE)) {
+      // Against a base without the rule, every row new against it needs proof,
+      // whatever its shape (newRows); a group member that left still fails.
+      const rows = newRows(result.baseFloor, files, Boolean(suite.group));
+      const left = (result.growth ?? []).filter((g) => !rows.includes(g));
+      const unproven = rows.filter((f) => !proven.has(f));
+      if (left.length || unproven.length) {
+        return {
+          ...result,
+          ok: false,
+          lines: [
+            ...(result.status === "grew" ? result.lines : []),
+            ...(unproven.length ? [`${suite.tag} FAIL — against a base without the fully-skipped rule, a row new against the base is accepted only when the list's \`fullySkipped\` names it; these are not:`, ...unproven.map((f) => `  + ${f}`)] : []),
+            ...(left.length && result.status !== "grew" ? left.map((g) => `  + ${g}`) : []),
+          ],
+        };
+      }
+      if (rows.length) {
+        return {
+          ok: true,
+          grewByRule: true,
+          ref: result.ref,
+          lines: [`${suite.tag} the base "${result.ref}" counts a fully skipped file as passing: this change brings in the rule that it did not pass, and every row new against the base is named in the list's \`fullySkipped\` (pass 2 proves each one):`, ...rows.map((f) => `  + ${f}`)],
+        };
+      }
     }
   }
   return result;
@@ -243,12 +443,16 @@ function checkGroup({ root, env, suite }) {
   if (!existsSync(p)) return { ok: false, lines: [`${tag} FAIL — the list ${list} is missing; an absent list is not an empty one.`] };
   const { noun } = GROUP_KINDS[suite.key];
   let packages;
+  let proven;
   try {
-    packages = parseGroupList(readFileSync(p, "utf8"), suite.key);
+    const text = readFileSync(p, "utf8");
+    packages = parseGroupList(text, suite.key);
+    proven = parseFullySkipped(text, Object.values(packages).flatMap((f) => Object.keys(f)));
+    parseSkippedEverywhere(text, [], true);
   } catch (e) {
     return { ok: false, lines: [`${tag} FAIL — the list ${list} is not readable (${e.message}).`] };
   }
-  const guard = checkBase({ root, env, files: packages, suite });
+  const guard = checkBase({ root, env, files: packages, suite, proven });
   const lines = [...guard.lines];
   let ok = guard.ok;
   for (const [dir, files] of Object.entries(packages)) {
@@ -266,8 +470,8 @@ function checkGroup({ root, env, suite }) {
     if (outside.length || gone.length) ok = false;
   }
   const count = Object.values(packages).reduce((n, f) => n + Object.keys(f).length, 0);
-  if (ok) lines.push(`${tag} OK — ${Object.keys(packages).length} ${noun}(s), ${count} listed file(s), all on disk, the list does not grow.`);
-  return { ok, lines, members: packages, ...(suite.key === "packages" ? { packages } : {}), files: Object.assign({}, ...Object.values(packages)) };
+  if (ok) lines.push(`${tag} OK — ${Object.keys(packages).length} ${noun}(s), ${count} listed file(s), all on disk, ${guard.grewByRule ? "the list grew only by the rule's introducing change" : "the list does not grow"}.`);
+  return { ok, lines, members: packages, ...(suite.key === "packages" ? { packages } : {}), files: Object.assign({}, ...Object.values(packages)), proven };
 }
 
 /** --check: `{ ok, lines, files }` (and `packages` for the packages group). */
@@ -278,20 +482,27 @@ export function runCheck({ root = REPO_ROOT, env = process.env, suite: name = "r
   const p = join(root, list);
   if (!existsSync(p)) return { ok: false, lines: [`${tag} FAIL — the list ${list} is missing; an absent list is not an empty one.`] };
   let files;
+  let proven;
+  let everywhere;
   try {
-    files = parseList(readFileSync(p, "utf8"));
+    const text = readFileSync(p, "utf8");
+    files = parseList(text);
+    proven = parseFullySkipped(text, Object.keys(files));
+    everywhere = parseSkippedEverywhere(text, Object.keys(files));
   } catch (e) {
     return { ok: false, lines: [`${tag} FAIL — the list ${list} is not readable (${e.message}).`] };
   }
-  const guard = checkBase({ root, env, files, suite });
+  const guard = checkBase({ root, env, files, suite, proven, everywhere });
   const lines = [...guard.lines];
-  const outside = Object.keys(files).filter((f) => suitePath(suite, f) === null).sort();
+  const all = [...Object.keys(files), ...Object.keys(everywhere)];
+  const outside = all.filter((f) => suitePath(suite, f) === null).sort();
   if (outside.length) lines.push(`${tag} FAIL — ${outside.length} listed file(s) are outside ${suite.dir}/, the suite's folder; REMOVE them from ${list}:`, ...outside.map((f) => `  - ${f}`));
-  const gone = Object.keys(files).filter((f) => !existsSync(join(root, f))).sort();
+  const gone = all.filter((f) => !existsSync(join(root, f))).sort();
   if (gone.length) lines.push(`${tag} FAIL — ${gone.length} listed file(s) are not on disk; REMOVE them from ${list}:`, ...gone.map((f) => `  - ${f}`));
   const ok = guard.ok && outside.length === 0 && gone.length === 0;
-  if (ok) lines.push(`${tag} OK — ${Object.keys(files).length} listed file(s), all on disk, the list does not grow.`);
-  return { ok, lines, files };
+  const counts = `${Object.keys(files).length} listed file(s) and ${Object.keys(everywhere).length} skipped everywhere`;
+  if (ok) lines.push(`${tag} OK — ${counts}, all on disk, ${guard.grewByRule ? "the list grew only by the rule's introducing change" : "the list does not grow"}.`);
+  return { ok, lines, files, proven, everywhere };
 }
 
 /** A path as a glob that matches only itself (vitest --exclude takes globs). */
@@ -304,9 +515,20 @@ export function fileStatuses(report, root) {
   for (const r of report?.testResults ?? []) {
     const name = String(r.name);
     const rel = relative(name.startsWith(real + sep) ? real : root, name).split(sep).join("/");
-    out.set(rel, r.status === "passed" ? "passed" : "failed");
+    out.set(rel, fileStatus(r));
   }
   return out;
+}
+
+/**
+ * One report row as "passed", "failed" or "skipped" (no test ran: see A FULLY
+ * SKIPPED FILE DID NOT PASS). A row without an `assertionResults` array is
+ * read as one where no test ran.
+ */
+export function fileStatus(row) {
+  const tests = Array.isArray(row?.assertionResults) ? row.assertionResults : [];
+  if (row?.status !== "passed" || tests.some((t) => t?.status === "failed")) return "failed";
+  return tests.some((t) => t?.status === "passed") ? "passed" : "skipped";
 }
 
 /** Pass 1 verdict: the files that did not pass are the ones to add (or fix). */
@@ -369,13 +591,13 @@ export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "r
   const check = runCheck({ root, env, suite: name });
   if (!check.ok) return check;
   if (!suite.group) {
-    const r = runPasses({ root, suite, files: check.files, shard });
+    const r = runPasses({ root, suite, files: check.files, shard, proven: check.proven, everywhere: check.everywhere });
     return { ok: r.ok, lines: [...check.lines, ...r.lines] };
   }
   let ok = true;
   const lines = [];
   for (const member of Object.keys(check.members).sort()) {
-    const r = runPasses({ root, suite: packageSuite(suite, member), files: check.members[member], shard: null });
+    const r = runPasses({ root, suite: packageSuite(suite, member), files: check.members[member], shard: null, proven: check.proven });
     ok = ok && r.ok;
     lines.push(...r.lines);
   }
@@ -383,45 +605,74 @@ export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "r
 }
 
 /** Both passes of one suite (one folder) over its listed `files`. */
-function runPasses({ root, suite, files, shard }) {
+function runPasses({ root, suite, files, shard, proven = new Set(), everywhere = {} }) {
   const { tag, list } = suite;
   const listed = Object.keys(files).sort();
-  const local = listed.map((f) => suitePath(suite, f));
+  const named = Object.keys(everywhere).sort();
+  // Both kinds leave pass 1 and run in pass 2, each with its own verdict.
+  const local = [...listed, ...named].map((f) => suitePath(suite, f));
   const base = suiteArgv(root, suite);
   const cwd = join(root, suite.dir);
   const dir = mkdtempSync(join(tmpdir(), "required-only-"));
   const lines = [];
   let ok = true;
+  const both = `${listed.length} listed file(s) and the ${named.length} skipped everywhere`;
 
   const part = shard ? ` shard ${shard.index}/${shard.count}` : "";
   const shardArgs = shard ? [`--shard=${shard.index}/${shard.count}`] : [];
-  console.log(`${tag} pass 1${part}: \`${base.join(" ")}${shardArgs.length ? ` ${shardArgs[0]}` : ""}\` in ${suite.dir} without the ${listed.length} listed file(s)`);
+  console.log(`${tag} pass 1${part}: \`${base.join(" ")}${shardArgs.length ? ` ${shardArgs[0]}` : ""}\` in ${suite.dir} without the ${both}`);
   const first = vitest(cwd, [...base, ...shardArgs, ...local.flatMap((f) => ["--exclude", literalGlob(f)])], join(dir, "pass1.json"));
   if (!first.report) {
     ok = false;
     lines.push(`${tag} FAIL — pass 1 wrote no report (vitest exit ${first.status}).`);
-  } else if (first.status !== 0) {
+  } else if (first.status !== 0 || judgeFirstPass(fileStatuses(first.report, root)).length) {
     ok = false;
-    const add = judgeFirstPass(fileStatuses(first.report, root));
-    lines.push(
-      `${tag} FAIL — pass 1 (vitest exit ${first.status}): ${add.length} file(s) fail with only the required extensions present${add.length ? "" : " (the report names none: read the vitest output above)"}.`,
-      `${tag} Fix them, or ADD them to ${list} with the issue that moves the proof into the extension:`,
-      ...snippet(add),
-    );
+    const statuses = fileStatuses(first.report, root);
+    const failed = [...statuses].filter(([, st]) => st === "failed").map(([f]) => f).sort();
+    const skipped = [...statuses].filter(([, st]) => st === "skipped").map(([f]) => f).sort();
+    if (first.status !== 0 || failed.length) {
+      lines.push(
+        `${tag} FAIL — pass 1 (vitest exit ${first.status}): ${failed.length} file(s) fail with only the required extensions present${failed.length ? "" : " (the report names none: read the vitest output above)"}.`,
+        `${tag} Fix them, or ADD them to ${list} with the issue that moves the proof into the extension:`,
+        ...snippet(failed),
+      );
+    }
+    if (skipped.length) {
+      lines.push(
+        `${tag} FAIL — pass 1: ${skipped.length} file(s) ran no test with only the required extensions present (every test skipped): they prove nothing here.`,
+        `${tag} RECORD them in ${list}. Skipped only because an optional extension is absent: in \`files\` with the issue that moves the proof into the extension, and in \`fullySkipped\`. Skipped in the full tree as well (an env flag or live service no unit job sets, a manual proof, a describe.skip): in \`skippedEverywhere\` with the reason, not an issue:`,
+        ...snippet(skipped),
+      );
+    }
   } else {
-    lines.push(`${tag} pass 1${part} OK — ${fileStatuses(first.report, root).size} test file(s) ran and pass with only the required extensions, ${listed.length} listed file(s) excluded.`);
+    lines.push(`${tag} pass 1${part} OK — ${fileStatuses(first.report, root).size} test file(s) ran and pass with only the required extensions, ${both} excluded.`);
   }
 
   if (shard && shard.index !== 1) {
-    lines.push(`${tag} pass 2 (the ${listed.length} listed file(s) alone) runs in shard 1, not in${part}.`);
-  } else if (listed.length) {
-    console.log(`${tag} pass 2: the ${listed.length} listed file(s) alone; each must still fail`);
+    lines.push(`${tag} pass 2 (the ${both}, alone) runs in shard 1, not in${part}.`);
+  } else if (listed.length || named.length) {
+    console.log(`${tag} pass 2: the ${both}, alone; each listed file must still fail, each file skipped everywhere must still be fully skipped`);
     const second = vitest(cwd, [...base, ...local], join(dir, "pass2.json"));
     if (!second.report) {
       ok = false;
       lines.push(`${tag} FAIL — pass 2 wrote no report (vitest exit ${second.status}).`);
     } else {
-      const { passed, notRun } = judgeSecondPass(listed, fileStatuses(second.report, root));
+      const statuses = fileStatuses(second.report, root);
+      const everywhereVerdict = judgeSkippedEverywhere(named, statuses);
+      if (everywhereVerdict.runs.length) {
+        ok = false;
+        lines.push(`${tag} FAIL — ${everywhereVerdict.runs.length} file(s) named in \`skippedEverywhere\` ran a test: it runs now: REMOVE them from \`skippedEverywhere\` in ${list}:`, ...everywhereVerdict.runs.map((f) => `  - ${f} (${statuses.get(f)})`));
+      }
+      if (everywhereVerdict.notRun.length) {
+        ok = false;
+        lines.push(`${tag} FAIL — ${everywhereVerdict.notRun.length} file(s) named in \`skippedEverywhere\` are not in the suite (not run); REMOVE them from ${list}:`, ...everywhereVerdict.notRun.map((f) => `  - ${f}`));
+      }
+      const { passed, notRun } = judgeSecondPass(listed, statuses);
+      const unproven = judgeFullySkipped(new Set(listed.filter((f) => proven.has(f))), statuses);
+      if (unproven.length) {
+        ok = false;
+        lines.push(`${tag} FAIL — ${unproven.length} file(s) named in the list's \`fullySkipped\` are not reported fully skipped by pass 2; REMOVE them from \`fullySkipped\` in ${list}:`, ...unproven.map((f) => `  - ${f} (${statuses.get(f)})`));
+      }
       if (passed.length) {
         ok = false;
         lines.push(`${tag} FAIL — ${passed.length} listed file(s) PASS without the optional extensions; REMOVE them from ${list}:`, ...passed.map((f) => `  - ${f}`));
@@ -430,7 +681,9 @@ function runPasses({ root, suite, files, shard }) {
         ok = false;
         lines.push(`${tag} FAIL — ${notRun.length} listed file(s) are not in the suite (not run); REMOVE them from ${list}:`, ...notRun.map((f) => `  - ${f}`));
       }
-      if (!passed.length && !notRun.length) lines.push(`${tag} pass 2 OK — every listed file still fails without the optional extensions.`);
+      if (!passed.length && !notRun.length && !unproven.length && !everywhereVerdict.runs.length && !everywhereVerdict.notRun.length) {
+        lines.push(`${tag} pass 2 OK — every listed file still fails without the optional extensions (${listed.length}); every file skipped everywhere is still fully skipped (${named.length}).`);
+      }
     }
   }
   return { ok, lines };
