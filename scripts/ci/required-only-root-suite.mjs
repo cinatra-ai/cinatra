@@ -235,7 +235,9 @@
 // whole word, anywhere in the file: a plain text test, no names are followed)
 // is a subject file, unless it imports Node's assert module (importsAssert:
 // the file is read with the TypeScript parser, loaded on first use; an import
-// declaration that is not type-only, an `import x = require(...)`, a
+// declaration that brings a value binding (default, namespace, or a named
+// specifier that is not type-only; a bare `import "node:assert"` binds
+// nothing), an `import x = require(...)` that is not type-only, a
 // `require(...)` call or an `import(...)` call whose specifier is a string
 // literal or a template without substitutions equal to one of ASSERT_MODULES;
 // an import written over several lines counts, text in a string, template,
@@ -620,20 +622,33 @@ function typescript() {
 
 /**
  * Whether a test file imports Node's assert module, read with the TypeScript
- * parser: an import declaration that is not type-only, an `import x =
+ * parser: an import declaration that brings a value binding (a default or
+ * namespace import, or a named specifier that is not type-only, in a clause
+ * that is not type-only), an `import x =
  * require(...)`, a `require(...)` call or an `import(...)` call whose
  * specifier is a string literal or a template without substitutions in
- * ASSERT_MODULES. Throws when `typescript` cannot be loaded.
+ * ASSERT_MODULES. A re-export (`export ... from`) binds nothing here and a
+ * `typeof import(...)` is a type, not a call: neither counts. Throws when
+ * `typescript` cannot be loaded.
  */
 export function importsAssert(rel, text) {
   const ts = typescript();
   const kind = /\.tsx$/.test(rel) ? ts.ScriptKind.TSX : /\.[cm]?ts$/.test(rel) ? ts.ScriptKind.TS : /\.jsx$/.test(rel) ? ts.ScriptKind.JSX : ts.ScriptKind.JS;
   const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, false, kind);
   const named = (n) => Boolean(n) && (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) && ASSERT_MODULES.includes(n.text);
+  // A value binding, as connector-artifact-road-gate.mjs reads it per specifier:
+  // a default or namespace import, or a named specifier that is not type-only,
+  // in a clause that is not type-only. A bare `import "node:assert"` binds nothing.
+  const valueBinding = (clause) =>
+    Boolean(clause) &&
+    !clause.isTypeOnly &&
+    (Boolean(clause.name) ||
+      (Boolean(clause.namedBindings) &&
+        (ts.isNamespaceImport(clause.namedBindings) || clause.namedBindings.elements.some((el) => ts.isImportSpecifier(el) && !el.isTypeOnly))));
   let hit = false;
   const visit = (node) => {
     if (hit) return;
-    if (ts.isImportDeclaration(node) && !node.importClause?.isTypeOnly && named(node.moduleSpecifier)) hit = true;
+    if (ts.isImportDeclaration(node) && valueBinding(node.importClause) && named(node.moduleSpecifier)) hit = true;
     else if (ts.isImportEqualsDeclaration(node) && !node.isTypeOnly && ts.isExternalModuleReference(node.moduleReference) && named(node.moduleReference.expression)) hit = true;
     else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require")) && named(node.arguments[0])) hit = true;
     else ts.forEachChild(node, visit);

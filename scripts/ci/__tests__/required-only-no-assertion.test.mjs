@@ -147,16 +147,17 @@ describe("a test that asserts nothing in the required-only tree (cinatra#5525)",
     expect(text(gone)).toMatch(/pass 3: 1 file\(s\) have a test that RAN and asserted nothing[\s\S]*"src\/assert\.test\.mjs": "cinatra#4853"/);
   }, RUN);
 
-  it("an assert import is read by the parser: a multiline import counts; one inside a template fixture or a block comment does not", async () => {
+  it("an assert import is read by the parser: a multiline import counts; one inside a template fixture or a block comment, or one that brings only a type, does not", async () => {
     const { runSuite } = await mod();
     const multi = NODE_ASSERT.replace('import assert from "node:assert/strict";', 'import {\n  strict as assert,\n} from "node:assert";');
     const fixture = `${NODE_ASSERT_GONE}const SOURCE = \`\nimport assert from "node:assert/strict";\n\`;\nvoid SOURCE;\n`;
     const comment = `/*\nimport assert from "node:assert";\n*/\n${NODE_ASSERT_GONE}`;
+    const typed = `import { type AssertionError } from "node:assert";\nexport type Seen = AssertionError;\n${NODE_ASSERT_GONE}`;
     const listed = { files: { "src/early.test.mjs": "cinatra#4853" }, noAssertions: ["src/early.test.mjs"] };
-    const r = runSuite({ root: await suiteRepo({ ...listed, extra: { "src/multi.test.mjs": multi, "src/fixture.test.mjs": fixture, "src/comment.test.mjs": comment } }), env: {} });
+    const r = runSuite({ root: await suiteRepo({ ...listed, extra: { "src/multi.test.mjs": multi, "src/fixture.test.mjs": fixture, "src/comment.test.mjs": comment, "src/typed.test.ts": typed } }), env: {} });
     expect(r.ok, text(r)).toBe(false);
     expect(text(r)).toMatch(/pass 1 OK/);
-    expect(text(r)).toMatch(/pass 3: 2 file\(s\) have a test that RAN and asserted nothing[\s\S]*"src\/comment\.test\.mjs": "cinatra#4853"[\s\S]*"src\/fixture\.test\.mjs": "cinatra#4853"/);
+    expect(text(r)).toMatch(/pass 3: 3 file\(s\) have a test that RAN and asserted nothing[\s\S]*"src\/comment\.test\.mjs": "cinatra#4853"[\s\S]*"src\/fixture\.test\.mjs": "cinatra#4853"[\s\S]*"src\/typed\.test\.ts": "cinatra#4853"/);
     expect(text(r)).not.toMatch(/"src\/multi\.test\.mjs"/);
   }, RUN);
 
@@ -169,7 +170,6 @@ describe("a test that asserts nothing in the required-only tree (cinatra#5525)",
       "import assert from 'node:assert/strict';",
       'import {\n  strict as assert,\n} from "node:assert";',
       'import * as assert from "assert/strict";',
-      'import "node:assert";',
       'const assert = require("node:assert/strict");',
       'const assert = await import("assert");',
       "const assert = await import(`node:assert`);",
@@ -179,6 +179,18 @@ describe("a test that asserts nothing in the required-only tree (cinatra#5525)",
     }
     expect(importsAssert("src/a.test.ts", 'import assert = require("node:assert");\n')).toBe(true);
     expect(importsAssert("src/a.test.ts", 'import type { AssertionError } from "node:assert";\n')).toBe(false);
+    // A declaration counts only when it brings a value binding.
+    expect(importsAssert("src/a.test.ts", 'import { type AssertionError, strict as assert } from "node:assert";\n')).toBe(true);
+    for (const code of [
+      'import { type AssertionError } from "node:assert";',
+      'import type assert = require("node:assert");',
+      'type T = typeof import("node:assert");',
+      'import "node:assert";',
+      'export { strict } from "node:assert";',
+    ]) {
+      expect(importsAssert("src/a.test.ts", `${words}${code}\n`), code).toBe(false);
+      expect(isSubject("src/a.test.ts", `${words}${code}\n`), code).toBe(true);
+    }
     for (const code of [
       'import { expect } from "vitest";',
       'import assertions from "node:assertions";',
