@@ -20,6 +20,11 @@
  *     reports THIS agent as failed does not fail the completed install: the
  *     install answers ok with a warning carrying the reason; a failure of
  *     ANOTHER agent in the report gives no warning;
+ *   - the verdict reads the runtime, never this install's row: an install
+ *     re-anchored to a new row, for an agent the runtime already serves, gives
+ *     no warning when the report says `changed` or names nothing for it and
+ *     the agent's card answers; a package the report names nowhere and whose
+ *     card is not served gives the warning;
  *   - a fresh install that is refused and rolled back never asks for a reload.
  *
  * The reload client is mocked as `agent-source-publish-detail-path-and-freeze`
@@ -126,6 +131,10 @@ vi.mock("../wayflow-reload-client", () => ({
   triggerWayflowReload: mockTriggerWayflowReload,
 }));
 
+// The agent's own card, read when the report names nothing for the package.
+const { mockPreflight } = vi.hoisted(() => ({ mockPreflight: vi.fn() }));
+vi.mock("../wayflow-preflight", () => ({ preflightWayflowAgent: mockPreflight }));
+
 import {
   installSuppliedArchiveAction,
   installSuppliedRepositoryAction,
@@ -168,6 +177,7 @@ beforeEach(() => {
   access.setExtensionInstallAccess.mockResolvedValue(undefined as never);
   store.readAgentTemplateByPackageName.mockResolvedValue({ id: "tpl-curator" } as never);
   mockTriggerWayflowReload.mockResolvedValue(RELOADED);
+  mockPreflight.mockResolvedValue({ code: "OK" });
 });
 
 afterEach(() => {
@@ -330,5 +340,55 @@ describe("a reload that cannot be delivered never fails the completed install", 
 
     expect(result.ok).toBe(true);
     expect(result.ok && result.warnings).toBeFalsy();
+  });
+});
+
+describe("the verdict reads the runtime, not this install's row", () => {
+  // A re-anchored install (organization to workspace): the target row is NEW,
+  // so nothing was live at this identity before, but the runtime already
+  // serves the package.
+  const EMPTY_DELTA = { ...RELOADED.report, added: [], changed: [], agents: 4 };
+
+  it("gives no warning for a re-anchored install the report names under `changed`", async () => {
+    mockTriggerWayflowReload.mockResolvedValueOnce({
+      ok: true,
+      report: { ...EMPTY_DELTA, changed: ["acme-agents/list-organizer-agent"] },
+    });
+
+    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+
+    expect(result.ok).toBe(true);
+    expect(result.ok && result.warnings).toBeFalsy();
+    expect(mockPreflight).not.toHaveBeenCalled();
+  });
+
+  it("gives no warning for a re-anchored install with an empty delta whose card the runtime serves", async () => {
+    mockTriggerWayflowReload.mockResolvedValueOnce({ ok: true, report: EMPTY_DELTA });
+    mockPreflight.mockResolvedValueOnce({ code: "OK" });
+
+    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+
+    expect(result.ok).toBe(true);
+    expect(result.ok && result.warnings).toBeFalsy();
+    expect(mockPreflight).toHaveBeenCalledTimes(1);
+    expect(mockPreflight.mock.calls[0]![0]).toBe(PACK);
+  });
+
+  it("warns for a package the report names nowhere and whose card the runtime does not serve", async () => {
+    mockTriggerWayflowReload.mockResolvedValueOnce({ ok: true, report: EMPTY_DELTA });
+    mockPreflight.mockResolvedValueOnce({
+      code: "WAYFLOW_AGENT_NOT_REGISTERED",
+      error: "not registered",
+      packageName: PACK,
+      expectedUrl: "http://runtime/agents/acme-agents/list-organizer-agent/.well-known/agent-card.json",
+    });
+
+    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+
+    expect(result.ok).toBe(true);
+    const warnings = result.ok ? (result.warnings ?? []) : [];
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/flow runtime has not loaded it/);
+    expect(warnings[0]).toContain("does not serve acme-agents/list-organizer-agent");
   });
 });
