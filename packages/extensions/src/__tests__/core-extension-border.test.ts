@@ -5926,6 +5926,120 @@ describe("core/extension border — vendor-short-name-in-core-table and vendor-s
     ]);
   });
 
+  // cinatra#5357, stage 3: the names core exports.
+  const EXPORT_RULE = "vendor-short-name-in-core-export";
+  const exportScan = (files: Record<string, string>, entries: { rule: string; key: string; reason: string }[] = []): string[] =>
+    withTree(files, (root) => {
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries }));
+      const r = sgate.scanRepository({
+        repoRoot: root,
+        baselinePath,
+        ports: false,
+        coreToolRegistrations: [],
+        declaredTypeIds: new Map(),
+        singleFamilyKinds: new Map(),
+        vendorShortNames: sgate.deriveVendorShortNames?.(root, PACKAGES) ?? new Map<string, Vendor>(),
+      });
+      return r.violations.filter((f) => f.rule === EXPORT_RULE).map((f) => `${f.file} ${f.detail}`).sort();
+    });
+  const API = [
+    "export function zorblaxSync() { return 1; }",
+    'export const ZORBLAX_KEY = "k";',
+    "export type ZorblaxClient = { id: string };",
+    "export interface ZorblaxOptions { a: number }",
+    "const zorblaxLocal = 1;",
+    "export { zorblaxLocal };",
+    "const inner = 2;",
+    "export { inner as ZorblaxInner };",
+    "export default function zorblaxDefault() { return 0; }",
+    "",
+  ].join("\n");
+
+  it("an exported function, const, type, interface, `export { X }`, `export { X as Y }` and a re-export named after the made-up vendor are findings", () => {
+    const got = exportScan({
+      "src/lib/api.ts": API,
+      "packages/chat/src/index.ts": 'export { zorblaxSync } from "../../../src/lib/api";\nexport * from "../../../src/lib/api";\nexport { ZORBLAX_KEY as key } from "../../../src/lib/api";\n',
+    });
+    expect(got).toEqual(
+      [
+        "packages/chat/src/index.ts export zorblaxSync carries zorblax",
+        "src/lib/api.ts export ZORBLAX_KEY carries zorblax",
+        "src/lib/api.ts export ZorblaxClient carries zorblax",
+        "src/lib/api.ts export ZorblaxInner carries zorblax",
+        "src/lib/api.ts export ZorblaxOptions carries zorblax",
+        "src/lib/api.ts export zorblaxLocal carries zorblax",
+        "src/lib/api.ts export zorblaxSync carries zorblax",
+      ].sort(),
+    );
+  });
+
+  it("a neutral export, an everyday-word extension, a partial word, a local name, `export default` and `export *` give no finding", () => {
+    const got = exportScan({
+      "src/lib/neutral.ts": [
+        "export const lanternCount = 1;",
+        "export function syncRuns() { return 1; }",
+        "export const zorblaxes = 1;",
+        "const zorblaxHidden = 1;",
+        "export default zorblaxHidden;",
+        'export * from "./other";',
+        "",
+      ].join("\n"),
+      "src/lib/other.ts": "export const plain = 1;\n",
+    });
+    expect(got).toEqual([]);
+  });
+
+  it("a type-only export list names an export; a fixture module is not read", () => {
+    const got = exportScan({
+      "src/lib/types-only.ts": 'type A = { id: string };\ntype B = { id: number };\nexport type { A as ZorblaxA };\nexport { type B as ZorblaxB };\n',
+      "src/lib/fixtures.ts": "export const zorblaxFixture = 1;\n",
+    });
+    expect(got).toEqual(["src/lib/types-only.ts export ZorblaxA carries zorblax", "src/lib/types-only.ts export ZorblaxB carries zorblax"]);
+  });
+
+  it("a new vendor-named export in a file that already has recorded entries is a violation; the recorded ones are not", () => {
+    const recorded = (name: string) => ({ rule: EXPORT_RULE, key: `src/lib/api.ts::export ${name} carries zorblax`, reason: "a standing name recorded in a fixture ledger" });
+    const got = exportScan(
+      { "src/lib/api.ts": "export function zorblaxSync() { return 1; }\nexport function zorblaxGc() { return 2; }\n" },
+      [recorded("zorblaxSync")],
+    );
+    expect(got).toEqual(["src/lib/api.ts export zorblaxGc carries zorblax"]);
+  });
+
+  it("the real tree: every export finding is recorded with its removing issue, and nothing else is", () => {
+    const r = sgate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+    const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    expect({ known: gate.KNOWN_RULES.has(EXPORT_RULE), listed: doc.rules.includes(EXPORT_RULE) }).toEqual({ known: true, listed: true });
+    const found = r.findings.filter((f) => f.rule === EXPORT_RULE).map((f) => `${f.file}::${f.detail}`).sort();
+    const recorded = doc.entries.filter((x: { rule: string }) => x.rule === EXPORT_RULE);
+    expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
+    expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason)).map((x: { key: string }) => x.key)).toEqual([]);
+  }, 120_000);
+
+  // The list only shrinks: once the last vendor-named export is gone, the rule stands with no entry.
+  it("a tree without any such export passes with no entry", () => {
+    const got = withTree({ "src/lib/api.ts": "export function syncRuns() { return 1; }\nexport type RunId = string;\n" }, (root) => {
+      const baselinePath = path.join(root, "ledger.json");
+      const r = sgate.scanRepository({
+        repoRoot: root,
+        baselinePath,
+        ports: false,
+        coreToolRegistrations: [],
+        declaredTypeIds: new Map(),
+        singleFamilyKinds: new Map(),
+        vendorShortNames: sgate.deriveVendorShortNames?.(root, PACKAGES) ?? new Map<string, Vendor>(),
+      });
+      const doc = JSON.parse(readFileSync(baselinePath, "utf8"));
+      return {
+        found: r.findings.filter((f) => f.rule === EXPORT_RULE).map((f) => `${f.file}::${f.detail}`),
+        recorded: doc.entries.filter((x: { rule: string }) => x.rule === EXPORT_RULE).map((x: { key: string }) => x.key),
+        stale: (r as unknown as { stale: string[] }).stale.filter((k) => k.startsWith(`${EXPORT_RULE}::`)),
+      };
+    });
+    expect(got).toEqual({ found: [], recorded: [], stale: [] });
+  });
+
   describe("the ledger of these rules", () => {
     const e = (rule: string, key: string) => ({ rule, key, reason: "a standing name recorded in a fixture ledger" });
     const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
