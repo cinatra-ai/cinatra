@@ -1,5 +1,11 @@
 {
   "note": "Core test files of the packages/agents unit suite that cannot pass with only the required extensions present (cinatra#5058), each with the issue that moves its proof into the extension. Shrink-only: no file is added against the base branch, and a file that passes without the optional extensions must leave the list.",
+  "returnsEarlyHere": {
+    "packages/agents/src/__tests__/repair-findings-input-road-4424.test.ts": {
+      "cinatra#4424 — the pinned CMS agents declare the input that gets the findings @cinatra-ai/drupal-agent: where the pinned tree is on disk, its manifest declares instructions and the drain projects the findings there": "cinatra#4853",
+      "cinatra#4424 — the pinned CMS agents declare the input that gets the findings @cinatra-ai/wordpress-agent: where the pinned tree is on disk, its manifest declares instructions and the drain projects the findings there": "cinatra#4853"
+    }
+  },
   "skippedInBothTrees": {
     "packages/agents/src/__tests__/publish-vendor-guard.test.ts": "describe.skip and it.todo",
     "packages/agents/src/__tests__/wayflow-health.red.test.ts": "needs WAYFLOW_HEALTH_URL or LOCAL_WAYFLOW (a live WayFlow)"
