@@ -132,7 +132,8 @@
 // `core-page-imports-vendor-named-package-export`): a route entry file that imports a module the
 // vendor-name rule reports. Stage 1 reads relative and tsconfig-aliased specifiers. Stage 2 reads a
 // bare specifier of a workspace package with an `exports` map: every target of the matched export
-// entry, under any condition, so no resolver is asked which one file a tool picks. Stage 2 is a rule
+// entry that some set of conditions can reach, in Node's order, so no resolver is asked which one
+// file a tool picks. Stage 2 is a rule
 // of its own because a rule on main only shrinks: a later stage of the same property is seeded once
 // with what it finds. Each specifier takes one road, so an import is reported once. See the contract
 // doc's section of the same names.
@@ -3589,14 +3590,15 @@ export const PAGE_EXPORTS_IMPORT_RULE = "core-page-imports-vendor-named-package-
  *  (a string, an array, or a conditions object without subpath keys) are the entry of `.`; else an
  *  exact subpath key first, then the pattern key with exactly one `*` whose prefix and suffix match,
  *  the longest prefix first, then the longest key, with every `*` of each target replaced by the
- *  matched part. Every target of that entry is taken: each condition branch, whatever its name,
- *  nested conditions and array members included; a `null` target is no target. Returns
- *  `{ targets }`, or `{ error }` with the reason when the entry cannot be read: no key matches, keys
- *  that mix subpaths and conditions, a target that is not a string, an array, an object or `null`, or
- *  a string target that is not a `./` path inside the package. */
+ *  matched part. The targets taken are every target that some set of conditions can reach, in
+ *  Node's order (reachableTargets). Returns `{ targets }`, or `{ error }` with the reason when the
+ *  entry cannot be read: a subpath ending in `/`, no key matches, keys that mix subpaths and
+ *  conditions, a matched part with an invalid segment, or an entry under which Node can throw (an
+ *  invalid target outside an array, a conditions object with an array index key). */
 export function exportEntryTargets(exportsValue, subpath) {
   const isSubpathMap = exportsValue !== null && typeof exportsValue === "object" && !Array.isArray(exportsValue) && Object.keys(exportsValue).some((k) => k.startsWith("."));
   if (isSubpathMap && Object.keys(exportsValue).some((k) => !k.startsWith("."))) return { error: "its exports map mixes subpath keys and condition keys" };
+  if (subpath.endsWith("/")) return { error: "the subpath ends in /, which Node refuses" };
   let entry;
   let star = null;
   if (!isSubpathMap) {
@@ -3618,21 +3620,89 @@ export function exportEntryTargets(exportsValue, subpath) {
     entry = exportsValue[best.key];
     star = subpath.slice(best.head.length, subpath.length - best.tail.length);
   }
+  if (star !== null && INVALID_SEGMENT(star.split(/[/\\]/))) return { error: `the matched part "${star}" holds an invalid segment` };
+  const r = reachableTargets(entry);
+  if (r.config) return { error: r.config };
+  if (r.ends.has("throw")) return { error: r.reason };
+  return { targets: [...new Set(r.targets.map((t) => (star === null ? t : t.replaceAll("*", star))))] };
+}
+
+/** A segment list that Node refuses in a target or a matched part: "", ".", ".." or "node_modules",
+ *  case insensitive (percent-encoded forms are not read). */
+const INVALID_SEGMENT = (segs) => segs.some((x) => x === "" || x === "." || x === ".." || x.toLowerCase() === "node_modules");
+
+/** The targets of an export entry that some set of conditions can reach, in Node's order, and the
+ *  other ways the entry can end. It follows PACKAGE_TARGET_RESOLVE of Node's ESM resolution
+ *  algorithm (doc/api/esm.md) step by step, with every condition other than `default` free to be
+ *  active or not; which conditions a tool sets is not read. Node's words:
+ *  - a string: "If target does not start with "./" ... throw an Invalid Package Target error"; "If
+ *    target split on "/" or "\" contains any "", ".", "..", or "node_modules" segments after the
+ *    first "." segment ... throw an Invalid Package Target error".
+ *  - an object: "For each property p of target, in object insertion order as, If p equals
+ *    "default" or conditions contains an entry for p, then ... Let resolved be the result of
+ *    PACKAGE_TARGET_RESOLVE(...). If resolved is equal to undefined, continue the loop. Return
+ *    resolved." and then "Return undefined." So a key is reached while every earlier key can let the
+ *    walk go on: a key other than `default` can be inactive; `default` is always active, and lets the
+ *    walk go on only when its value can come back undefined. "If target contains any index property
+ *    keys ... throw an Invalid Package Configuration error."
+ *  - an array: "If target.length is zero, return null." "For each item targetValue in target, do Let
+ *    resolved be the result of PACKAGE_TARGET_RESOLVE(...), continuing the loop on any Invalid
+ *    Package Target error. If resolved is undefined, continue the loop. Return resolved." So an item
+ *    is reached while every earlier item can be invalid or come back undefined; a valid string, and
+ *    `null`, end the walk ("Return resolved").
+ *  - "Otherwise, if target is null, return null." "Otherwise throw an Invalid Package Target error."
+ *  Returns `{ targets, ends, reason, config }`: `ends` holds the other outcomes the entry can have
+ *  ("undefined", "null", "throw"), `reason` names the first invalid target, `config` a configuration
+ *  error. Two keys of the same condition name on one path are judged independently (a stated limit:
+ *  it can only add a target, never hide one). */
+export function reachableTargets(v) {
+  if (typeof v === "string") {
+    if (!v.startsWith("./") || INVALID_SEGMENT(v.split(/[/\\]/).slice(1))) {
+      return { targets: [], ends: new Set(["throw"]), reason: `the target "${v}" is not a ./ path inside the package` };
+    }
+    return { targets: [v], ends: new Set() };
+  }
+  if (v === null) return { targets: [], ends: new Set(["null"]) };
   const targets = [];
-  const bad = [];
-  const walk = (v) => {
-    if (v === null) return;
-    if (typeof v === "string") {
-      const t = star === null ? v : v.replaceAll("*", star);
-      const parts = t.split("/").slice(1);
-      if (!t.startsWith("./") || parts.some((p) => p === "." || p === ".." || p === "node_modules")) bad.push(`the target "${v}" is not a ./ path inside the package`);
-      else targets.push(t);
-    } else if (Array.isArray(v)) v.forEach(walk);
-    else if (typeof v === "object") Object.values(v).forEach(walk);
-    else bad.push(`a target is a ${typeof v}, not a string, an array, an object or null`);
+  const ends = new Set();
+  let reason;
+  let config;
+  // `goesOn`: some set of conditions brings the walk to the next key or item.
+  let goesOn = true;
+  const take = (r, passes) => {
+    targets.push(...r.targets);
+    reason ??= r.reason;
+    config ??= r.config;
+    for (const e of r.ends) if (!passes.has(e)) ends.add(e);
   };
-  walk(entry);
-  return bad.length ? { error: bad[0] } : { targets };
+  if (Array.isArray(v)) {
+    if (v.length === 0) return { targets: [], ends: new Set(["null"]) };
+    let last = null;
+    for (const item of v) {
+      if (!goesOn) break;
+      const r = reachableTargets(item);
+      take(r, new Set(["undefined", "throw"]));
+      last = r;
+      goesOn = r.ends.has("undefined") || r.ends.has("throw");
+    }
+    // "Return or throw the last fallback resolution null return or error."
+    // An item that came back undefined gives undefined, as Node's own code does, so an enclosing
+    // conditions object goes on.
+    if (goesOn) for (const e of last.ends) ends.add(e);
+    return { targets, ends, reason: ends.has("throw") ? reason : undefined, config };
+  }
+  if (typeof v === "object") {
+    if (Object.keys(v).some((k) => /^(0|[1-9]\d*)$/.test(k))) return { targets: [], ends: new Set(), config: "a conditions object of its exports map has an array index key" };
+    for (const [p, value] of Object.entries(v)) {
+      if (!goesOn) break;
+      const r = reachableTargets(value);
+      take(r, new Set(["undefined"]));
+      if (p === "default") goesOn = r.ends.has("undefined");
+    }
+    if (goesOn) ends.add("undefined");
+    return { targets, ends, reason, config };
+  }
+  return { targets: [], ends: new Set(["throw"]), reason: `a target is a ${typeof v}, not a string, an array, an object or null` };
 }
 
 /** The findings of `core-page-imports-vendor-named-module` and of
@@ -3642,8 +3712,8 @@ export function exportEntryTargets(exportsValue, subpath) {
  *  product's tsconfig paths (specifierPath) and completed to a file by the application's path
  *  completion (`Modules.tryFile`); its finding is the first rule's. A bare specifier that no alias
  *  maps and whose package name is a workspace package (`workspaceDirs`) with an `exports` map is read
- *  through that map: every target of the matched export entry, under any condition
- *  (exportEntryTargets), each a finding of the second rule when it is vendor-named. Each specifier
+ *  through that map: every target of the matched export entry that some set of
+ *  conditions can reach, in Node's order (exportEntryTargets), each a finding of the second rule when it is vendor-named. Each specifier
  *  takes exactly one of the two roads, so one import is reported once. FAIL CLOSED: an export entry
  *  that cannot be read stops the check, naming page, line and specifier. A folder the page itself
  *  stands in is the page's own name and is left to `vendor-short-name-in-core-name`. One hop: what
