@@ -127,8 +127,10 @@ describe("a suite that reads the required-only signal (cinatra#5525)", () => {
     expect(typeof listedReadersNotRun).toBe("function");
     const root = await suiteRepo({ "src/named.test.mjs": READER }, { "src/named.test.mjs": "cinatra#5323", "src/node/direct.test.mjs": "cinatra#5323" }, { "src/missing.test.mjs": "its proof skips itself" });
     write(root, "vitest.config.mjs", 'export default { test: { include: ["src/**/*.test.mjs"], exclude: ["src/node/**"] } };\n');
-    // A node:test file the configuration excludes, which reads the signal directly.
-    write(root, "src/node/direct.test.mjs", `import { test } from "node:test";\ntest("drops its example-org case", { skip: process.env.${REQUIRED_ONLY_NAMES[0]} === "1" }, () => {});\n`);
+    // A node:test file the configuration excludes, which reads the signal directly. Its specifier is
+    // assembled here, so this file holds no import of node:test that would choose a runner by its text.
+    const runner = ["node", "test"].join(":");
+    write(root, "src/node/direct.test.mjs", `import { test } from "${runner}";\ntest("drops its example-org case", { skip: process.env.${REQUIRED_ONLY_NAMES[0]} === "1" }, () => {});\n`);
     expect(listedReadersNotRun(root)).toEqual(["src/missing.test.mjs", "src/node/direct.test.mjs"]);
   }, RUN);
 
