@@ -68,13 +68,15 @@ vi.mock("@/components/extension-permissions-client", () => ({
   ExtensionPermissionsClient: () => null,
 }));
 
+// The Sharing tab's body, stubbed: the test reads the panel views the section
+// hands it. The stub is held here, so the test never imports the module.
+const sharingPanels = vi.hoisted(() => ({ ConnectorSharingPanels: () => null }));
 vi.mock("@/components/extensions/connector-sharing-panels", () => ({
   CONNECTOR_SHARING_INTRO: "Choose who can use each of your saved connections.",
-  ConnectorSharingPanels: () => null,
+  ConnectorSharingPanels: sharingPanels.ConnectorSharingPanels,
 }));
 
 import { ConnectionSharingSection } from "@/components/extensions/connection-sharing-section";
-import { ConnectorSharingPanels } from "@/components/extensions/connector-sharing-panels";
 import type { PermissionsPanelProps } from "@cinatra-ai/sdk-ui/permissions-panel";
 import { EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL } from "@/lib/connection-use-gate";
 import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
@@ -173,7 +175,7 @@ function findElement(node: unknown, type: unknown): ReactElement | null {
 }
 
 function panelsOf(rendered: unknown): PanelView[] | null {
-  const el = findElement(rendered, ConnectorSharingPanels);
+  const el = findElement(rendered, sharingPanels.ConnectorSharingPanels);
   if (!el) return null;
   return (el.props as { panels: PanelView[] }).panels;
 }

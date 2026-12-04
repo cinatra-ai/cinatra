@@ -178,10 +178,18 @@ import {
 } from "@/lib/extension-capabilities-registry";
 import { NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 import { ConnectionSharingSection } from "@/components/extensions/connection-sharing-section";
-import {
-  ConnectorSharingPanels,
-  type ConnectorSharingPanelsProps,
-} from "@/components/extensions/connector-sharing-panels";
+import type { ConnectorSharingPanelsProps } from "@/components/extensions/connector-sharing-panels";
+// The section's Sharing body is the REAL panels module of the application: the
+// mock passes the module through unchanged and holds its component, so the
+// test takes the component the section itself loads and never imports it.
+const sharingPanels = vi.hoisted(() => ({
+  ConnectorSharingPanels: undefined as undefined | ((props: ConnectorSharingPanelsProps) => unknown),
+}));
+vi.mock("@/components/extensions/connector-sharing-panels", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/components/extensions/connector-sharing-panels")>();
+  sharingPanels.ConnectorSharingPanels = real.ConnectorSharingPanels;
+  return real;
+});
 
 /** The pointer records the fake gateway persisted (the pre-#3460 behaviour). */
 const savedPointerRecords: Array<{ connectorKey: string; connectionId: string }> = [];
@@ -248,6 +256,9 @@ async function renderSharingTab(): Promise<{
   body: unknown;
 }> {
   const section = await ConnectionSharingSection({ packageId: CONNECTOR_PACKAGE, variant: "tab" });
+  const ConnectorSharingPanels = sharingPanels.ConnectorSharingPanels;
+  expect(ConnectorSharingPanels, "the section loads its Sharing panels from the application's module").toBeTypeOf("function");
+  if (!ConnectorSharingPanels) return { section, panelViews: null, body: null };
   const [bodyProps] = collectPropsOfType(section, ConnectorSharingPanels);
   if (!bodyProps) return { section, panelViews: null, body: null };
   const props = bodyProps as unknown as ConnectorSharingPanelsProps;

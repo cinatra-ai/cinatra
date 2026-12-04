@@ -943,3 +943,80 @@ export function uiImportFindings(pkg, files, readText) {
   return found;
 }
 
+// ---------------------------------------------------------------------------
+// cinatra#3968: an extension package does not import the sharing panels.
+//
+// The application draws a connector's Sharing tab; a package of any kind draws
+// no Sharing page of its own. The panels live in the application
+// (cinatra#5336) and the SDK no longer exports them, so the rule forbids two
+// FIXED specifiers: the SDK path the panels had (no SDK export answers it any
+// more), and the panels' module in the application in its `@/` alias form. The
+// rule stays although the SDK path is gone: an extension must never draw
+// Sharing, and this reader also reads the files and forms the general import
+// rules do not (built output, `module.require()`, `import x = require()`, a type
+// `import()`).
+// ---------------------------------------------------------------------------
+
+/** The SDK path the panels had until cinatra#5336; the SDK no longer exports it. */
+export const SHARING_PANELS_SDK_SPECIFIER = "@cinatra-ai/sdk-ui/connector-sharing-panels";
+/** The panels' module in the application, in its `@/` alias form. */
+export const SHARING_PANELS_APP_SPECIFIER = "@/components/extensions/connector-sharing-panels";
+/** The specifiers the rule forbids. */
+export const SHARING_PANELS_SPECIFIERS = Object.freeze([SHARING_PANELS_SDK_SPECIFIER, SHARING_PANELS_APP_SPECIFIER]);
+
+export const SHARING_PANELS_RULES = Object.freeze({
+  sharingPanelsImport: "imports.sharing-panels-in-extension",
+});
+
+/**
+ * The module specifiers `text` (the code file `rel`) loads or names, sorted,
+ * each once: a static import (type-only included) and `import x = require()`,
+ * an export-from, a dynamic `import()`, a `require()` or `module.require()` and
+ * a type `import()` whose argument is a string literal (a template without a
+ * substitution included). A string elsewhere is no specifier. A file that does
+ * not parse is a ScannerError naming `label`.
+ */
+export function moduleSpecifiers(rel, text, label = rel) {
+  const ts = loadTypeScriptParser();
+  const sf = parseCodeFile(ts, rel, text, label);
+  const found = new Set();
+  const take = (node) => {
+    if (node && ts.isStringLiteralLike(node)) found.add(node.text);
+  };
+  const isRequire = (callee) =>
+    (ts.isIdentifier(callee) && callee.text === "require") ||
+    (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "module" && callee.name.text === "require");
+  const visit = (node) => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) take(node.moduleSpecifier);
+    else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) take(node.moduleReference.expression);
+    else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || isRequire(node.expression))) take(node.arguments[0]);
+    else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) take(node.argument.literal);
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return [...found].sort();
+}
+
+/**
+ * RULE (cinatra#3968): a code file of an extension package of any kind does
+ * not import the sharing panels under any of `specifiers`
+ * (`SHARING_PANELS_SPECIFIERS`). `files` and `readText` as for
+ * `uiImportFindings`. A file whose text holds none of the specifiers is not
+ * parsed; one that holds one is parsed, and only a parsed specifier is a
+ * finding. One finding per file and specifier, its `file` `<path> -> <specifier>`,
+ * so each crossing has a key of its own in the known-findings list.
+ */
+export function sharingPanelsImportFindings(pkg, files, readText, specifiers) {
+  if (!Array.isArray(specifiers) || specifiers.length === 0) return [];
+  const wanted = new Set(specifiers);
+  const found = [];
+  for (const rel of files.filter(isUiImportFile).sort()) {
+    const text = readText(rel);
+    if (!specifiers.some((s) => text.includes(s))) continue;
+    for (const spec of moduleSpecifiers(rel, text)) {
+      if (!wanted.has(spec)) continue;
+      found.push(finding(SHARING_PANELS_RULES.sharingPanelsImport, `${rel} -> ${spec}`, `a package of kind ${kindLabel(pkg)} imports the sharing panels ${JSON.stringify(spec)} (${rel}). The application draws a connector's Sharing tab; an extension package draws no Sharing page of its own.`));
+    }
+  }
+  return found;
+}

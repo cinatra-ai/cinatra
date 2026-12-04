@@ -18,6 +18,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
 import type { NangoConnectionIdentity } from "@cinatra-ai/extensions/connection-identity-store";
+import type { ConnectorSharingPanelsProps } from "@/components/extensions/connector-sharing-panels";
 
 // --- mocks ----------------------------------------------------------------
 let sessionUserId = "u1";
@@ -437,6 +438,17 @@ vi.mock("@cinatra-ai/sdk-ui/connection-status-card", () => ({
 vi.mock("@cinatra-ai/sdk-ui/permissions-panel", () => ({
   PermissionsPanel: stubs.ExtensionPermissionsClientStub,
 }));
+// The section's Sharing body is the REAL panels module of the application: the
+// mock passes the module through unchanged and holds its component, so the
+// test takes the component the section itself loads and never imports it.
+const sharingPanels = vi.hoisted(() => ({
+  ConnectorSharingPanels: undefined as undefined | ((props: ConnectorSharingPanelsProps) => unknown),
+}));
+vi.mock("@/components/extensions/connector-sharing-panels", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/components/extensions/connector-sharing-panels")>();
+  sharingPanels.ConnectorSharingPanels = real.ConnectorSharingPanels;
+  return real;
+});
 vi.mock("@/components/extension-permissions-client", () => ({
   ExtensionPermissionsClient: stubs.ExtensionPermissionsClientStub,
 }));
@@ -451,10 +463,6 @@ const { connectionSharingPagePackageId, EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL 
 const { ConnectionSharingSection } = await import(
   "@/components/extensions/connection-sharing-section"
 );
-const { ConnectorSharingPanels } = await import(
-  "@/components/extensions/connector-sharing-panels"
-);
-type ConnectorSharingPanelsProps = Parameters<typeof ConnectorSharingPanels>[0];
 const { getExtensionKindHooks } = await import("@cinatra-ai/extensions/permissions-kind-hooks");
 const { saveExtensionAccessPolicy } = await import(
   "@cinatra-ai/extensions/permissions-actions"
@@ -672,6 +680,9 @@ async function renderMcpServersSharingTab(): Promise<{
     packageId: mcpServersPagePackageId(),
     variant: "tab",
   });
+  const ConnectorSharingPanels = sharingPanels.ConnectorSharingPanels;
+  expect(ConnectorSharingPanels, "the section loads its Sharing panels from the application's module").toBeTypeOf("function");
+  if (!ConnectorSharingPanels) return { section, panelViews: null, body: null };
   const [bodyProps] = collectPropsOfType(section, ConnectorSharingPanels);
   if (!bodyProps) return { section, panelViews: null, body: null };
   const props = bodyProps as unknown as ConnectorSharingPanelsProps;
