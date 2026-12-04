@@ -1,5 +1,5 @@
 {
-  "note": "Root integration test files that a full-tree step runs on its own (`pnpm exec vitest run <file>`, job extension-lifecycle-db-tests), run the same way with only the required extensions present (cinatra#5528): each member under `tests` is a test file, with the files of it that cannot pass there (only the member itself, with the issue that moves its proof into the extension); `fullySkipped` names a listed file that runs no test there (its full-tree column is not proven here); `env` holds, per member, the variables its full-tree step sets. Shrink-only: no file is added against the base to a member the base lists, no member the base lists leaves the run, and a file that passes without the optional extensions must leave the list.",
+  "note": "Root integration test files that a full-tree step runs on its own (`pnpm exec vitest run <file>`, job extension-lifecycle-db-tests), run the same way with only the required extensions present (cinatra#5528): each member under `tests` is a test file, with the files of it that cannot pass there (only the member itself, with the issue that moves its proof into the extension); `fullySkipped` names a listed file that runs no test there (its full-tree column is not proven here); `env` holds, per member, the variables its full-tree step gets from the workflow, job and step `env`; `envBeyondFullTree` names each variable the member's process gets here (this job's own `env`) that the full-tree step does not set, with the reason (compared by scripts/ci/__tests__/required-only-root-files-env.test.mjs; it only shrinks). Shrink-only: no file is added against the base to a member the base lists, no member the base lists leaves the run, and a file that passes without the optional extensions must leave the list.",
   "tests": {
     "src/lib/__tests__/integration/anthropic-skill-upload-outbox.integration.test.ts": {},
     "src/lib/__tests__/integration/blog-pipeline-install-record-heal.integration.test.ts": {
@@ -20,38 +20,64 @@
   ],
   "env": {
     "src/lib/__tests__/integration/anthropic-skill-upload-outbox.integration.test.ts": {
-      "CINATRA_DB_INTEGRATION_TESTS": "1"
+      "CINATRA_DB_INTEGRATION_TESTS": "1",
+      "VITEST_MAX_WORKERS": "3"
     },
     "src/lib/__tests__/integration/blog-pipeline-install-record-heal.integration.test.ts": {
-      "CINATRA_DB_INTEGRATION_TESTS": "1"
+      "CINATRA_DB_INTEGRATION_TESTS": "1",
+      "VITEST_MAX_WORKERS": "3"
     },
     "src/lib/__tests__/integration/demote-optional-extension-anchors.test.ts": {
-      "CINATRA_DB_INTEGRATION_TESTS": "1"
+      "CINATRA_DB_INTEGRATION_TESTS": "1",
+      "VITEST_MAX_WORKERS": "3"
     },
     "src/lib/__tests__/integration/extension-declared-tables-boot-activation.integration.test.ts": {
-      "CINATRA_DB_INTEGRATION_TESTS": "1"
+      "CINATRA_DB_INTEGRATION_TESTS": "1",
+      "VITEST_MAX_WORKERS": "3"
     },
     "src/lib/__tests__/integration/install-batch-compensation-scope.integration.test.ts": {
-      "CINATRA_DB_INTEGRATION_TESTS": "1"
+      "CINATRA_DB_INTEGRATION_TESTS": "1",
+      "VITEST_MAX_WORKERS": "3"
     },
     "src/lib/__tests__/integration/org-write-archive-race.integration.test.ts": {
-      "CINATRA_DB_INTEGRATION_TESTS": "1"
+      "CINATRA_DB_INTEGRATION_TESTS": "1",
+      "VITEST_MAX_WORKERS": "3"
     },
     "src/lib/__tests__/integration/skill-injection-drop-ledger.integration.test.ts": {
-      "CINATRA_DB_INTEGRATION_TESTS": "1"
+      "CINATRA_DB_INTEGRATION_TESTS": "1",
+      "VITEST_MAX_WORKERS": "3"
     },
     "src/lib/dashboards/__tests__/integration/dashboard-actor-team-roles.integration.test.ts": {
-      "CINATRA_DB_INTEGRATION_TESTS": "1"
+      "CINATRA_DB_INTEGRATION_TESTS": "1",
+      "VITEST_MAX_WORKERS": "3"
     },
     "src/lib/execution/__tests__/run-seam-declared-environment.integration.test.ts": {
       "CINATRA_DB_INTEGRATION_TESTS": "1",
-      "SUPABASE_SCHEMA": "cinatra_exec_run_seam"
+      "SUPABASE_SCHEMA": "cinatra_exec_run_seam",
+      "VITEST_MAX_WORKERS": "3"
     },
     "src/lib/objects/__tests__/artifact-promotion-approvals.integration.test.ts": {
-      "CINATRA_DB_INTEGRATION_TESTS": "1"
+      "CINATRA_DB_INTEGRATION_TESTS": "1",
+      "VITEST_MAX_WORKERS": "3"
     },
     "src/lib/objects/__tests__/memory-promotion-atomic-apply.integration.test.ts": {
-      "CINATRA_DB_INTEGRATION_TESTS": "1"
+      "CINATRA_DB_INTEGRATION_TESTS": "1",
+      "VITEST_MAX_WORKERS": "3"
     }
+  },
+  "envBeyondFullTree": {
+    "A2A_DEV_BYPASS": "From the job-level `env` of \"Presence-degraded root integration suites\", which the root integration tiers of that job need (it is the one chat-hitl-held-turn-e2e gives them) and which a member's `env` cannot remove; the full-tree job sets none of it.",
+    "BETTER_AUTH_SECRET": "From the job-level `env` of \"Presence-degraded root integration suites\", which the root integration tiers of that job need (it is the one chat-hitl-held-turn-e2e gives them) and which a member's `env` cannot remove; the full-tree job sets none of it.",
+    "BETTER_AUTH_URL": "From the job-level `env` of \"Presence-degraded root integration suites\", which the root integration tiers of that job need (it is the one chat-hitl-held-turn-e2e gives them) and which a member's `env` cannot remove; the full-tree job sets none of it.",
+    "BULLMQ_QUEUE_NAME": "From the job-level `env` of \"Presence-degraded root integration suites\", which the root integration tiers of that job need (it is the one chat-hitl-held-turn-e2e gives them) and which a member's `env` cannot remove; the full-tree job sets none of it.",
+    "CINATRA_E2E_SETUP_BYPASS": "From the job-level `env` of \"Presence-degraded root integration suites\", which the root integration tiers of that job need (it is the one chat-hitl-held-turn-e2e gives them) and which a member's `env` cannot remove; the full-tree job sets none of it.",
+    "CINATRA_ENCRYPTION_KEY": "From the job-level `env` of \"Presence-degraded root integration suites\", which the root integration tiers of that job need (it is the one chat-hitl-held-turn-e2e gives them) and which a member's `env` cannot remove; the full-tree job sets none of it.",
+    "CINATRA_RUNTIME_MODE": "From the job-level `env` of \"Presence-degraded root integration suites\", which the root integration tiers of that job need (it is the one chat-hitl-held-turn-e2e gives them) and which a member's `env` cannot remove; the full-tree job sets none of it.",
+    "CINATRA_SKIP_DEV_PREFLIGHT": "From the job-level `env` of \"Presence-degraded root integration suites\", which the root integration tiers of that job need (it is the one chat-hitl-held-turn-e2e gives them) and which a member's `env` cannot remove; the full-tree job sets none of it.",
+    "NEXT_PUBLIC_APP_URL": "From the job-level `env` of \"Presence-degraded root integration suites\", which the root integration tiers of that job need (it is the one chat-hitl-held-turn-e2e gives them) and which a member's `env` cannot remove; the full-tree job sets none of it.",
+    "NEXT_PUBLIC_BETTER_AUTH_URL": "From the job-level `env` of \"Presence-degraded root integration suites\", which the root integration tiers of that job need (it is the one chat-hitl-held-turn-e2e gives them) and which a member's `env` cannot remove; the full-tree job sets none of it.",
+    "NEXT_PUBLIC_SITE_URL": "From the job-level `env` of \"Presence-degraded root integration suites\", which the root integration tiers of that job need (it is the one chat-hitl-held-turn-e2e gives them) and which a member's `env` cannot remove; the full-tree job sets none of it.",
+    "OPENAI_API_KEY": "From the job-level `env` of \"Presence-degraded root integration suites\", which the root integration tiers of that job need (it is the one chat-hitl-held-turn-e2e gives them) and which a member's `env` cannot remove; the full-tree job sets none of it.",
+    "SUPABASE_SCHEMA": "From the job-level `env` of \"Presence-degraded root integration suites\", which the root integration tiers of that job need (it is the one chat-hitl-held-turn-e2e gives them) and which a member's `env` cannot remove; its value cinatra is the schema the code takes when the variable is unset (src/lib/postgres-config.ts), and the run-seam member sets its own."
   }
 }
