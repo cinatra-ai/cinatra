@@ -46,6 +46,7 @@ import {
 import type { SuppliedPackageKind } from "@cinatra-ai/extension-types";
 import { adminFacingSuppliedInstallRefusal } from "./supplied-install-refusal-copy";
 import type { ReloadResult } from "./wayflow-reload-client";
+import { runtimeMountFailureReason } from "./runtime-mount-verdict";
 
 // ---------------------------------------------------------------------------
 // Result shapes. Deliberately serializable and message-only: a thrown message is
@@ -629,7 +630,12 @@ async function installAtScope(
 
   const isSkill = candidate.kind === "skill";
 
-  return withInstallLock(candidate.packageName, async (): Promise<SuppliedInstallResult> => {
+  // Set under the lock once the dispatcher has installed an AGENT package,
+  // read after it by the one runtime reload below (cinatra#5461).
+  let agentBytesInstalled = false;
+  let agentWasLiveBefore = false;
+
+  const result = await withInstallLock(candidate.packageName, async (): Promise<SuppliedInstallResult> => {
     // Snapshot BEFORE the install (under the lock): a re-upload over an existing
     // live row must never be uninstalled by the compensation below.
     const preRow = await readInstalledExtensionByIdentity(identity as never);
@@ -677,6 +683,8 @@ async function installAtScope(
       // replace the one sentence the operator has to act on.
       throw installErr;
     }
+    agentBytesInstalled = candidate.kind === "agent";
+    agentWasLiveBefore = hadLiveRowBefore;
 
     // THE AGENT KIND'S TEMPLATE, WHICH NOTHING ON THIS ROAD REGISTERED
     // (cinatra#3534). The dispatcher installs the PACKAGE; for an agent pack it
@@ -880,42 +888,6 @@ async function installAtScope(
       }
     }
 
-    // THE RUNTIME RELOAD THIS ROAD NEVER ASKED FOR (cinatra#5461). The install
-    // wrote the agent's files and its published marker into the flow runtime's
-    // mount, but the agent handler installs a supplied package root-only and
-    // leaves the reload to the batch saga, which this road does not run — so
-    // the runtime never mounted the agent. The same single call the batch saga
-    // and `agent_source_publish` make, once, after every durable write of this
-    // install (the access write included, so a rolled-back install is never
-    // mounted), for the agent kind alone, as the batch saga reloads only when
-    // an agent was installed. Best-effort, as on those roads: a reload that is
-    // not delivered never fails the completed install; it is a warning.
-    if (candidate.kind === "agent") {
-      let reload: ReloadResult;
-      try {
-        const { triggerWayflowReload } = await import("./wayflow-reload-client");
-        reload = await triggerWayflowReload();
-      } catch (reloadErr) {
-        reload = {
-          ok: false,
-          reason: "network",
-          detail: reloadErr instanceof Error ? reloadErr.message : String(reloadErr),
-        };
-      }
-      if (!reload.ok) {
-        // eslint-disable-next-line no-console
-        console.warn(
-          "[supplied-install-actions] agent runtime reload returned ok:false reason=%s detail=%s (%s is installed but the runtime may need a restart or another reload trigger)",
-          reload.reason,
-          reload.detail ?? "—",
-          candidate.packageName,
-        );
-        warnings.push(
-          "The agent is installed, but the flow runtime could not be told to load it, so it may not run until the runtime reloads or restarts.",
-        );
-      }
-    }
-
     return {
       ok: true,
       kind: candidate.kind,
@@ -926,6 +898,62 @@ async function installAtScope(
       ...(warnings.length > 0 ? { warnings } : {}),
     };
   });
+
+  // THE RUNTIME RELOAD THIS ROAD NEVER ASKED FOR (cinatra#5461). The dispatcher
+  // writes the agent's files into the flow runtime's mount, but the agent
+  // handler installs a supplied package root-only and leaves the reload to the
+  // batch saga, which this road does not run. So the reload is asked for here,
+  // once, on every exit that leaves this upload's agent bytes installed: the
+  // success, and the two refusals over a row that was live before, which keep
+  // the update installed (nothing is rolled back for them). A rolled-back fresh
+  // install changed nothing and does not reload. Agent kind only, as the batch
+  // saga reloads only when an agent was installed.
+  if (agentBytesInstalled && (result.ok || agentWasLiveBefore)) {
+    return withRuntimeReload(result, candidate.packageName, agentWasLiveBefore);
+  }
+  return result;
+}
+
+/**
+ * Ask the flow runtime to reload and read its report for THIS agent, with the
+ * agent import road's own verdict (`runtimeMountFailureReason`). Best-effort, as
+ * on the batch saga and `agent_source_publish`: a reload that is not delivered,
+ * that throws, or that reports this agent as not mounted never fails the
+ * install. The server log gets the reason; a successful result also carries it
+ * as a warning, and a refusal's answer is left as it was.
+ */
+async function withRuntimeReload(
+  result: SuppliedInstallResult,
+  packageName: string,
+  wasReinstall: boolean,
+): Promise<SuppliedInstallResult> {
+  let reload: ReloadResult;
+  try {
+    const { triggerWayflowReload } = await import("./wayflow-reload-client");
+    reload = await triggerWayflowReload();
+  } catch (reloadErr) {
+    reload = {
+      ok: false,
+      reason: "network",
+      detail: reloadErr instanceof Error ? reloadErr.message : String(reloadErr),
+    };
+  }
+  const unmounted = runtimeMountFailureReason(reload, packageName, wasReinstall);
+  if (!unmounted) return result;
+  // eslint-disable-next-line no-console
+  console.warn(
+    "[supplied-install-actions] %s is installed, but the flow runtime has not loaded it: %s",
+    packageName,
+    unmounted,
+  );
+  if (!result.ok) return result;
+  return {
+    ...result,
+    warnings: [
+      ...(result.warnings ?? []),
+      `The agent is installed, but the flow runtime has not loaded it (${withoutServerPaths(unmounted)}), so it may not run until the runtime reloads or restarts.`,
+    ],
+  };
 }
 
 /**

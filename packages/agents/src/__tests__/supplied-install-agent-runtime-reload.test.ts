@@ -12,11 +12,15 @@
  *   - a successful supplied install of an AGENT asks the runtime to reload
  *     exactly once, on the file road and on the repository road alike, and
  *     for an update over a row that was already live too;
+ *   - an update whose access write fails keeps the new bytes installed, so it
+ *     asks for the reload too, and its answer is unchanged;
  *   - a supplied install of another kind does not ask for a reload (the batch
  *     saga reloads only when an agent was installed);
- *   - a reload that cannot be delivered, or that throws, does not fail the
- *     completed install: the install answers ok with a warning;
- *   - an install that is refused and rolled back never asks for a reload.
+ *   - a reload that cannot be delivered, that throws, or that is delivered but
+ *     reports THIS agent as failed does not fail the completed install: the
+ *     install answers ok with a warning carrying the reason; a failure of
+ *     ANOTHER agent in the report gives no warning;
+ *   - a fresh install that is refused and rolled back never asks for a reload.
  *
  * The reload client is mocked as `agent-source-publish-detail-path-and-freeze`
  * mocks it; the rest of the module boundary is the one
@@ -135,7 +139,8 @@ const PIN = { resolvedSha: "e".repeat(40), contentDigest: "a".repeat(64) };
 const RELOADED = {
   ok: true,
   report: {
-    added: ["list-organizer-agent"],
+    // The runtime labels a mount `<vendor>/<slug>`: the package name without `@`.
+    added: ["acme-agents/list-organizer-agent"],
     changed: [],
     removed: [],
     failed: [],
@@ -219,6 +224,29 @@ describe("a supplied agent install asks the flow runtime to reload (cinatra#5461
     expect(mockTriggerWayflowReload).not.toHaveBeenCalled();
   });
 
+  it("reloads for an UPDATE whose access write fails, and answers as before", async () => {
+    canonical.readInstalledExtensionByIdentity.mockReset();
+    canonical.readInstalledExtensionByIdentity.mockResolvedValue({
+      id: "iext-1",
+      kind: "agent",
+      status: "active",
+    } as never);
+    access.setExtensionInstallAccess.mockRejectedValueOnce(new Error("access store down") as never);
+
+    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+
+    // The update stays installed (a live row is never rolled back) …
+    expect(registry.extensionRegistry.uninstall).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      ok: false,
+      error:
+        "The package installed, but the access scope could not be saved. The previous access still applies — set it on the extension's permissions page.",
+      stage: "access-partial",
+    });
+    // … so the runtime is told to load the bytes now on disk.
+    expect(mockTriggerWayflowReload).toHaveBeenCalledTimes(1);
+  });
+
   it("does not reload when the install is refused and rolled back", async () => {
     access.setExtensionInstallAccess.mockRejectedValueOnce(new Error("access store down") as never);
 
@@ -245,7 +273,7 @@ describe("a reload that cannot be delivered never fails the completed install", 
     expect(registry.extensionRegistry.uninstall).not.toHaveBeenCalled();
     const warnings = result.ok ? (result.warnings ?? []) : [];
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toMatch(/flow runtime could not be told to load it/);
+    expect(warnings[0]).toMatch(/flow runtime has not loaded it/);
   });
 
   it("answers ok with a warning when the reload throws", async () => {
@@ -257,6 +285,50 @@ describe("a reload that cannot be delivered never fails the completed install", 
     expect(registry.extensionRegistry.uninstall).not.toHaveBeenCalled();
     const warnings = result.ok ? (result.warnings ?? []) : [];
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toMatch(/flow runtime could not be told to load it/);
+    expect(warnings[0]).toMatch(/flow runtime has not loaded it/);
+  });
+
+  it("answers ok with a warning naming the runtime's reason when the delivered report lists THIS agent as failed", async () => {
+    mockTriggerWayflowReload.mockResolvedValueOnce({
+      ok: true,
+      report: {
+        added: [],
+        changed: [],
+        removed: [],
+        failed: [
+          {
+            label: "acme-agents/list-organizer-agent",
+            kind: "added",
+            error: "ValueError: unknown component type",
+          },
+        ],
+        agents: 3,
+        last_reload_at: "2026-12-04T00:00:00+00:00",
+      },
+    });
+
+    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+
+    expect(result.ok).toBe(true);
+    expect(registry.extensionRegistry.uninstall).not.toHaveBeenCalled();
+    const warnings = result.ok ? (result.warnings ?? []) : [];
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/flow runtime has not loaded it/);
+    expect(warnings[0]).toContain("ValueError: unknown component type");
+  });
+
+  it("gives no warning when the delivered report lists only ANOTHER agent as failed", async () => {
+    mockTriggerWayflowReload.mockResolvedValueOnce({
+      ok: true,
+      report: {
+        ...RELOADED.report,
+        failed: [{ label: "acme-agents/other-agent", kind: "added", error: "ValueError: boom" }],
+      },
+    });
+
+    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+
+    expect(result.ok).toBe(true);
+    expect(result.ok && result.warnings).toBeFalsy();
   });
 });
