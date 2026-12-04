@@ -5426,6 +5426,155 @@ describe("core/extension border — pack-identity-outside-product-roots", () => 
   });
 });
 
+// cinatra#5360, stage 2: `pack-slug-in-core-manifest-json`. The JSON leaf reading also reads the build
+// config manifest (config/build-config.manifest.json) and the migration ledger fragments
+// (migrations/manifest.d/*.json), minus their comment places; an array index is `[]` in the key. On a
+// tree without the reading every case fails by assertion.
+describe("core/extension border — pack-slug-in-core-manifest-json", () => {
+  const RULE = "pack-slug-in-core-manifest-json";
+  const SCOPED = "@example-org/quill-ledger-connector";
+  const QUILL = "quill-ledger-connector (@example-org/quill-ledger-connector)";
+  const MANIFEST = "config/build-config.manifest.json";
+  const FRAGMENT = "migrations/manifest.d/core__9101_made-up.json";
+  const e = (key: string, rule = RULE) => ({ rule, key, reason: "a standing leaf recorded in a fixture ledger" });
+
+  // A fixture tree with the pack named in a lock, a kind table (the gate fails closed without one)
+  // and the given files; returns the rule's findings as `file detail`, sorted.
+  const manifestFindings = (files: Record<string, string>): string[] => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-manifest-json-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const lock = JSON.stringify({ packages: [{ packageName: SCOPED }] });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      put(
+        "packages/agents/src/synthetic-kind-table.ts",
+        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+      );
+      for (const [f, text] of Object.entries(files)) put(f, text);
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
+      return r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file} ${f.detail}`).sort();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const TARGET = "./extensions/example-org/quill-ledger-connector/src/index.ts";
+  const manifest = (aliases: { alias: string; target: string }[]) =>
+    JSON.stringify({
+      "//": [`${SCOPED} is generated into tsconfig.json`],
+      tsconfigPaths: aliases,
+      nextServerExternalPackages: [{ comment: `${SCOPED} stays external` }, { package: "made-up-native-lib" }],
+      nextTranspilePackages: [{ comment: SCOPED }, { package: SCOPED }],
+    });
+  const fragment = (tables: string[]) =>
+    JSON.stringify({
+      seq: "9101",
+      file: "core/core__9101_made-up.mjs",
+      summary: `Drops the rows ${SCOPED} left behind.`,
+      destructive: true,
+      tables,
+    });
+
+  it("reports a pack in the manifest's aliases, targets and package entries and in a ledger fragment's tables, not in their comment places", () => {
+    const got = manifestFindings({
+      [MANIFEST]: manifest([
+        { alias: "@/*", target: "./src/*" },
+        { alias: SCOPED, target: TARGET },
+      ]),
+      [FRAGMENT]: fragment(["core_rows", "quill-ledger-connector"]),
+    });
+    expect(got).toEqual(
+      [
+        `${MANIFEST} ${QUILL} at /tsconfigPaths/[]/alias`,
+        `${MANIFEST} ${QUILL} at /tsconfigPaths/[]/target`,
+        `${MANIFEST} ${QUILL} at /nextTranspilePackages/[]/package`,
+        `${FRAGMENT} ${QUILL} at /tables/[]`,
+      ].sort(),
+    );
+  });
+
+  it("keeps a recorded key when a neutral line is inserted above it, and numbers a second pack line as a new occurrence", () => {
+    const one = manifestFindings({ [MANIFEST]: manifest([{ alias: SCOPED, target: TARGET }]) });
+    const shifted = manifestFindings({
+      [MANIFEST]: manifest([
+        { alias: "@/*", target: "./src/*" },
+        { alias: "@made-up/core-lib", target: "./packages/core-lib/src/index.ts" },
+        { alias: SCOPED, target: TARGET },
+      ]),
+    });
+    expect(shifted).toEqual(one);
+    const two = manifestFindings({
+      [MANIFEST]: manifest([
+        { alias: SCOPED, target: TARGET },
+        { alias: `${SCOPED}/sub`, target: TARGET },
+      ]),
+    });
+    expect(two.filter((x) => x.includes("(occurrence 2)"))).toEqual([
+      `${MANIFEST} ${QUILL} at /tsconfigPaths/[]/alias (occurrence 2)`,
+      `${MANIFEST} ${QUILL} at /tsconfigPaths/[]/target (occurrence 2)`,
+    ]);
+  });
+
+  it("reports a manifest or a ledger fragment that does not parse", () => {
+    const got = manifestFindings({ [MANIFEST]: "{ not json", [FRAGMENT]: "[" });
+    expect(got.length).toBe(2);
+    expect(got[0]).toMatch(/^config\/build-config\.manifest\.json form not read yet \(the file does not parse as JSON: /);
+    expect(got[1]).toMatch(/^migrations\/manifest\.d\/core__9101_made-up\.json form not read yet \(the file does not parse as JSON: /);
+  });
+
+  it("does not read the same name outside the stated files: the frozen legacy ledger, a subfolder or a non-JSON file of manifest.d, a manifest of the same name elsewhere", () => {
+    const pinned = fragment([`${SCOPED}`]);
+    const got = manifestFindings({
+      "migrations/manifest.json": JSON.stringify({ migrations: [JSON.parse(pinned)] }),
+      "migrations/manifest.d/nested/core__9102_made-up.json": pinned,
+      "migrations/manifest.d/core__9103_made-up.txt": pinned,
+      "config/other/build-config.manifest.json": manifest([{ alias: SCOPED, target: TARGET }]),
+      [FRAGMENT]: pinned,
+    });
+    expect(got).toEqual([`${FRAGMENT} ${QUILL} at /tables/[]`]);
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = `${MANIFEST}::${QUILL} at /tsconfigPaths/[]/alias`;
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then shrink-only", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [e(KEY)], [e(KEY), e(`${KEY} (occurrence 2)`)]);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY} (occurrence 2)`]);
+    });
+
+    it("the real tree: every finding of the rule is recorded with the issue that removes it, nothing else is", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
+      expect(doc.rules).toContain(RULE);
+      expect(found.length).toBeGreaterThan(0);
+      expect(entries.map((x) => x.key).sort()).toEqual(found);
+      expect(entries.filter((x) => !/cinatra#(5367|5318) removes it/.test(x.reason)).map((x) => x.key)).toEqual([]);
+    }, 60_000);
+  });
+});
+
 // cinatra#5364: a pinned connector's reversed slug `connector-<stem>` (rule `pack-slug-reversed-in-core`)
 // and a core module that imports the hand catalog of connectors (rule `hand-catalog-reader-in-core`).
 describe("core/extension border — reversed connector slugs and hand catalog readers", () => {
