@@ -1,10 +1,11 @@
 {
-  "note": "Core test files that read the required-only signal (requiredOnlyTree() of scripts/ci/required-only-root-suite.mjs) to drop cases when only the required extensions are present (cinatra#5525), each with the issue that removes the reading. A required-only run records every file that reads it; a recorded file not listed here fails, and a listed file that ran and did not read it fails as stale. `machinery`: tests of the required-only machinery itself that read the signal to do their work, each with a reason (no issue). Only the files of `signalReaders` and `machinery` may hold the signal variable's name or the constant's name; the list takes no other exception.",
+  "note": "Core test files that read the required-only signal (requiredOnlyTree() of scripts/ci/required-only-root-suite.mjs) to drop cases when only the required extensions are present (cinatra#5525), each with the issue that removes the reading. A required-only run records every file that reads it; a recorded file not listed here fails, and a listed file that ran and did not read it fails as stale. `machinery`: tests of the required-only machinery itself that read the signal to do their work, each with a reason (no issue). `namesOnly`: test files that hold the signal's name in code and do not read the signal, each with a reason (no issue); a run fails one that ran and read it. Only the files of `signalReaders`, `machinery` and `namesOnly` may hold the signal variable's name or the constant's name; the list takes no other exception.",
   "signalReaders": {
     "scripts/audit/__tests__/connector-artifact-road-gate.test.mjs": "cinatra#5323",
     "scripts/audit/__tests__/core-extension-instance-coupling-ban.test.mjs": "cinatra#5323"
   },
   "machinery": {
     "scripts/ci/__tests__/required-only-root-suite.test.mjs": "its full-tree proof of skippedInBothTrees skips itself in the required-only run"
-  }
+  },
+  "namesOnly": {}
 }

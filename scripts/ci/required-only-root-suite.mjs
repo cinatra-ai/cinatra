@@ -263,28 +263,44 @@
 // object key, an imported or referenced name) or as a string literal or
 // template without substitutions whose whole value is the name
 // (`process.env["NAME"]`, `getenv("NAME")`), except the files in
-// `signalReaders` and `machinery`; the list takes no other exception. A
+// `signalReaders`, `machinery` and `namesOnly`; the list takes no other exception. A
 // comment, a regular expression, or a longer string that merely contains the
-// name (a fixture's file text, a message) is no reading. The same
+// name (a fixture's file text, a message) is no reading. The code check does
+// not read the context of a holder (a type, a fixture property, a parser
+// test's input): it finds holders; the lists and the run decide what each
+// holder is. `namesOnly` (each with a reason phrase, no issue) names a holder
+// that holds the name and does not read the signal: the run fails one that ran
+// and has a recorded read ("listed as holding the name only, but it read the
+// signal"), and never calls it stale for having none (that is its claim). A
+// file in two of the three kinds is refused by --check. The same
 // test requires each listed file to be one the ROOT suite runs, by the root
 // suite's own file list (listedReadersNotRun: `vitest list --filesOnly` with
 // the root suite's command, the file set vitest itself globs from the root
 // configuration's include and exclude); a listed file it does not run fails as
 // "listed, but no required-only suite runs it".
 //   So the loop is closed: a test file may spell the signal's name only when it
-// stands in `signalReaders` or `machinery`, each of those is a file the root
-// suite runs, and the root required-only run fails one that ran without a
-// recorded read as stale (each shard judges the files its own passes ran, and
-// every file of the suite runs in exactly one shard). A file that reads the
-// signal without requiredOnlyTree() therefore cannot hide behind a list entry:
-// the code check names it, and listing it makes the run demand a recorded read
-// it never makes, or fails because no required-only suite runs it.
+// stands in `signalReaders`, `machinery` or `namesOnly`, each of those is a file the root
+// suite runs, and the root required-only run fails a reader entry that ran
+// without a recorded read as stale and a `namesOnly` entry that ran with one
+// (each shard judges the files its own passes ran, and every file of the suite
+// runs in exactly one shard). A file that reads the signal without
+// requiredOnlyTree() therefore cannot hide behind a reader entry: the code
+// check names it, and listing it as a reader makes the run demand a recorded
+// read it never makes, or fails because no required-only suite runs it.
+// Listed in `namesOnly`, it is not seen (stated limit below).
 //   Stated limits: a name built from pieces (`"CINATRA_" + x`), taken from an
 // alias of REQUIRED_ONLY_NAMES, or read through another module than this
 // script's is not seen by the code check; a non-test module that calls
 // requiredOnlyTree() is recorded as the test file that runs it; a file in
 // `machinery` is trusted to read the signal only for the machinery's own work
-// (the run proves that it reads it, not why).
+// (the run proves that it reads it, not why); a file in `namesOnly` is proven
+// not to read the signal through requiredOnlyTree(), so a direct read of the
+// variable in such a file (not through requiredOnlyTree()) is not seen: a
+// `namesOnly` entry is trusted to hold the name only, as its reason says; a
+// single test file's configured `env` (the root-integration-files list) may
+// set READERS_VAR, because only the signal variable is reserved there and the
+// suite's variables are applied last (passEnv), so such a suite could send its
+// reads to another report.
 //
 // WHICH ROOT INTEGRATION TIERS THE WORKFLOWS RUN is not read by this script:
 // scripts/ci/__tests__/required-only-tiers-not-yet-run.test.mjs takes them from scripts/audit/ci-pinned-tests-exist.mjs and fails on one that this run does not cover and scripts/ci/required-only-tiers-not-yet-run.list.json does not name (cinatra#5528).
@@ -428,7 +444,10 @@ export function runningTestFile() {
 /** The environment of both passes: the caller's, with the signal set (and the readers report, when given). */
 export const suiteEnv = (env = process.env, readers = undefined) => ({ ...env, [REQUIRED_ONLY_VAR]: "1", ...(readers ? { [READERS_VAR]: readers } : {}) });
 
-/** The signal readers list: `{ readers: { file: issue }, machinery: { file: reason } }`; throws on a list that is not one, or one with `textExceptions`. */
+/**
+ * The signal readers list: `{ readers: { file: issue }, machinery: { file: reason }, namesOnly: { file: reason } }`;
+ * throws on a list that is not one, on a file in two of the three, or on one with `textExceptions`.
+ */
 export function parseReadersList(text) {
   const doc = JSON.parse(text);
   const sr = doc?.signalReaders;
@@ -440,8 +459,14 @@ export function parseReadersList(text) {
     if (typeof reason !== "string" || !reason.trim() || ISSUE_RE.test(reason.trim())) throw new Error(`the reason of ${file} in \`machinery\` is empty or an issue: a part of the required-only machinery takes a reason phrase, not an issue`);
     if (Object.hasOwn(readers, file)) throw new Error(`${file} stands in both \`signalReaders\` and \`machinery\`: one of them`);
   }
-  if (doc && Object.hasOwn(doc, "textExceptions")) throw new Error("the list has a `textExceptions` key: a test file may spell the signal's name only when it stands in `signalReaders` or `machinery`, which the run proves; remove the key");
-  return { readers, machinery: { ...machinery } };
+  const namesOnly = doc?.namesOnly ?? {};
+  if (!namesOnly || typeof namesOnly !== "object" || Array.isArray(namesOnly)) throw new Error("its `namesOnly` is not an object of file: reason");
+  for (const [file, reason] of Object.entries(namesOnly)) {
+    if (typeof reason !== "string" || !reason.trim() || ISSUE_RE.test(reason.trim())) throw new Error(`the reason of ${file} in \`namesOnly\` is empty or an issue: a file that holds the signal's name and reads nothing takes a reason phrase, not an issue`);
+    if (Object.hasOwn(readers, file) || Object.hasOwn(machinery, file)) throw new Error(`${file} stands in \`namesOnly\` and in \`signalReaders\` or \`machinery\`: one of them`);
+  }
+  if (doc && Object.hasOwn(doc, "textExceptions")) throw new Error("the list has a `textExceptions` key: a test file may spell the signal's name only when it stands in `signalReaders`, `machinery` or `namesOnly`, which the run proves; remove the key");
+  return { readers, machinery: { ...machinery }, namesOnly: { ...namesOnly } };
 }
 
 /** The recorded readers report as repository-relative files (UNKNOWN_CALLER kept as itself). */
@@ -456,12 +481,18 @@ export function recordedReaders(text, root) {
   return out;
 }
 
-/** The readers verdict: recorded files not listed (add), listed files that ran and were not recorded (stale). */
-export function judgeReaders(recorded, listed, ran, machinery = {}) {
+/**
+ * The readers verdict: recorded files in no kind (add), files of
+ * `signalReaders` or `machinery` that ran and were not recorded (stale), and
+ * files of `namesOnly` that were recorded (`readsNamesOnly`: listed as holding
+ * the name only, but they read the signal).
+ */
+export function judgeReaders(recorded, listed, ran, machinery = {}, namesOnly = {}) {
   const all = { ...listed, ...machinery };
-  const unlisted = [...recorded].filter((f) => !Object.hasOwn(all, f)).sort();
+  const unlisted = [...recorded].filter((f) => !Object.hasOwn(all, f) && !Object.hasOwn(namesOnly, f)).sort();
   const stale = Object.keys(all).filter((f) => ran.has(f) && !recorded.has(f)).sort();
-  return { unlisted, stale };
+  const readsNamesOnly = Object.keys(namesOnly).filter((f) => recorded.has(f)).sort();
+  return { unlisted, stale, readsNamesOnly };
 }
 
 
@@ -592,10 +623,10 @@ export function signalNameHolders(root = REPO_ROOT) {
   return tests.filter((f) => existsSync(join(root, f)) && holdsSignalName(f, readFileSync(join(root, f), "utf8"))).sort();
 }
 
-/** The holders of a signal name (signalNameHolders) that stand in neither `signalReaders` nor `machinery`. */
+/** The holders of a signal name (signalNameHolders) that stand in none of `signalReaders`, `machinery` and `namesOnly`. */
 export function unlistedSignalNameHolders(root = REPO_ROOT) {
-  const { readers, machinery } = parseReadersList(readFileSync(join(root, READERS_LIST_REL), "utf8"));
-  return signalNameHolders(root).filter((f) => !Object.hasOwn(readers, f) && !Object.hasOwn(machinery, f));
+  const { readers, machinery, namesOnly } = parseReadersList(readFileSync(join(root, READERS_LIST_REL), "utf8"));
+  return signalNameHolders(root).filter((f) => !Object.hasOwn(readers, f) && !Object.hasOwn(machinery, f) && !Object.hasOwn(namesOnly, f));
 }
 
 /** The kinds of group: the members' key in the list, the form of a member, and the word for one. */
@@ -798,9 +829,23 @@ function checkGroup({ root, env, suite }) {
 /** The rows of `skippedInBothTrees` that lie in one member's folder. */
 const rowsOfMember = (everywhere, one) => Object.fromEntries(Object.entries(everywhere ?? {}).filter(([f]) => suitePath(one, f) !== null));
 
+/** Why the signal readers list (when on disk) is not readable (parseReadersList: a file in two kinds among them), else null. */
+function readersListError(root) {
+  const p = join(root, READERS_LIST_REL);
+  if (!existsSync(p)) return null;
+  try {
+    parseReadersList(readFileSync(p, "utf8"));
+    return null;
+  } catch (e) {
+    return e.message;
+  }
+}
+
 /** --check: `{ ok, lines, files }` (and `packages` for the packages group). */
 export function runCheck({ root = REPO_ROOT, env = process.env, suite: name = "root" } = {}) {
   const suite = suiteOf(name);
+  const readersError = readersListError(root);
+  if (readersError) return { ok: false, lines: [`${suite.tag} FAIL — the signal readers list ${READERS_LIST_REL} is not readable (${readersError}).`] };
   if (suite.group) return checkGroup({ root, env, suite });
   const { tag, list } = suite;
   const p = join(root, list);
@@ -1158,17 +1203,18 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
   const recorded = recordedReaders(existsSync(readers) ? readFileSync(readers, "utf8") : "", root);
   let readersList;
   let machinery = {};
+  let namesOnly = {};
   const listPath = join(root, READERS_LIST_REL);
   if (existsSync(listPath) || recorded.size) {
     try {
-      ({ readers: readersList, machinery } = parseReadersList(readFileSync(listPath, "utf8")));
+      ({ readers: readersList, machinery, namesOnly } = parseReadersList(readFileSync(listPath, "utf8")));
     } catch (e) {
       ok = false;
       lines.push(`${tag} FAIL — the signal readers list ${READERS_LIST_REL} is missing or not readable (${e.message}) while ${recorded.size} file(s) read the signal; an absent list is not an empty one.`);
     }
   }
   if (readersList) {
-    const { unlisted, stale } = judgeReaders(recorded, readersList, ranFiles, machinery);
+    const { unlisted, stale, readsNamesOnly } = judgeReaders(recorded, readersList, ranFiles, machinery, namesOnly);
     if (unlisted.length) {
       ok = false;
       lines.push(
@@ -1180,7 +1226,11 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
       ok = false;
       lines.push(`${tag} FAIL — ${stale.length} file(s) in \`signalReaders\` or \`machinery\` ran and did not read the signal; REMOVE them from ${READERS_LIST_REL}:`, ...stale.map((f) => `  - ${f}`));
     }
-    if (!unlisted.length && !stale.length) lines.push(`${tag} signal readers OK — ${recorded.size} file(s) read the required-only signal, each in \`signalReaders\` or \`machinery\`.`);
+    if (readsNamesOnly.length) {
+      ok = false;
+      lines.push(`${tag} FAIL — ${readsNamesOnly.length} file(s) are listed as holding the name only, but they read the signal: list them as readers (\`signalReaders\` with the issue that removes the reading, or \`machinery\` with a reason) instead of \`namesOnly\` in ${READERS_LIST_REL}:`, ...readsNamesOnly.map((f) => `  - ${f}`));
+    }
+    if (!unlisted.length && !stale.length && !readsNamesOnly.length) lines.push(`${tag} signal readers OK — ${recorded.size} file(s) read the required-only signal, each in \`signalReaders\` or \`machinery\`.`);
   }
   return { ok, lines };
 }
@@ -1371,14 +1421,14 @@ export async function derive({ root = REPO_ROOT, files } = {}) {
 }
 
 /**
- * The files of `signalReaders` and `machinery` that the root suite does not
+ * The files of `signalReaders`, `machinery` and `namesOnly` that the root suite does not
  * run, by the root suite's own file list (suiteFiles: `vitest list
  * --filesOnly` with its command): "listed, but no required-only suite runs it".
  */
 export function listedReadersNotRun(root = REPO_ROOT) {
-  const { readers, machinery } = parseReadersList(readFileSync(join(root, READERS_LIST_REL), "utf8"));
+  const { readers, machinery, namesOnly } = parseReadersList(readFileSync(join(root, READERS_LIST_REL), "utf8"));
   const runs = new Set(suiteFiles(root, suiteOf("root")));
-  return [...Object.keys(readers), ...Object.keys(machinery)].filter((f) => !runs.has(f)).sort();
+  return [...Object.keys(readers), ...Object.keys(machinery), ...Object.keys(namesOnly)].filter((f) => !runs.has(f)).sort();
 }
 
 /** The suite's test files (repository-relative), as vitest lists them with the suite's own command. */

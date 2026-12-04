@@ -29,7 +29,7 @@ const text = (r) => r.lines.join("\n");
 const RUN = 120_000;
 
 /** A made-up repository with a root suite whose test files import this script; vitest comes from this repository. */
-async function suiteRepo(tests, signalReaders, machinery = undefined) {
+async function suiteRepo(tests, signalReaders, machinery = undefined, namesOnly = undefined) {
   const { LIST_REL, REPO_ROOT, SCRIPT_REL } = await mod();
   const root = mkdtempSync(join(tmpdir(), "required-only-readers-"));
   dirs.push(root);
@@ -38,7 +38,7 @@ async function suiteRepo(tests, signalReaders, machinery = undefined) {
   write(root, "pnpm-workspace.yaml", "verifyDepsBeforeRun: false\n");
   symlinkSync(join(REPO_ROOT, "node_modules"), join(root, "node_modules"));
   write(root, LIST_REL, JSON.stringify({ note: "test", files: {} }));
-  write(root, READERS_LIST, JSON.stringify({ note: "test", signalReaders, ...(machinery ? { machinery } : {}) }));
+  write(root, READERS_LIST, JSON.stringify({ note: "test", signalReaders, ...(machinery ? { machinery } : {}), ...(namesOnly ? { namesOnly } : {}) }));
   const script = JSON.stringify(pathToFileURL(join(REPO_ROOT, SCRIPT_REL)).href);
   for (const [rel, body] of Object.entries(tests)) write(root, rel, `import { expect, it } from "vitest";\nimport { requiredOnlyTree } from ${script};\n${body}\n`);
   return root;
@@ -118,9 +118,9 @@ describe("a suite that reads the required-only signal (cinatra#5525)", () => {
     const { parseReadersList } = await mod();
     const listed = { "src/a.test.mjs": "cinatra#5323" };
     expect(() => parseReadersList(JSON.stringify({ signalReaders: listed }))).not.toThrow();
-    expect(parseReadersList(JSON.stringify({ signalReaders: listed, machinery: { "src/b.test.mjs": "its proof skips itself" } }))).toEqual({ readers: listed, machinery: { "src/b.test.mjs": "its proof skips itself" } });
+    expect(parseReadersList(JSON.stringify({ signalReaders: listed, machinery: { "src/b.test.mjs": "its proof skips itself" } }))).toEqual({ readers: listed, machinery: { "src/b.test.mjs": "its proof skips itself" }, namesOnly: {} });
     expect(() => parseReadersList(JSON.stringify({ signalReaders: listed, textExceptions: [] }))).toThrow(/`textExceptions`/);
-    expect(() => parseReadersList(JSON.stringify({ signalReaders: listed, textExceptions: ["src/c.test.mjs"] }))).toThrow(/stands in `signalReaders` or `machinery`/);
+    expect(() => parseReadersList(JSON.stringify({ signalReaders: listed, textExceptions: ["src/c.test.mjs"] }))).toThrow(/stands in `signalReaders`, `machinery` or `namesOnly`/);
   });
 
   it("a listed file that the root configuration excludes is named: listed, but no required-only suite runs it", async () => {
@@ -179,5 +179,56 @@ describe("a suite that reads the required-only signal (cinatra#5525)", () => {
     expect(listedReadersNotRun(REPO_ROOT), "listed, but no required-only suite runs it").toEqual([]);
     expect(signalNameHolders(REPO_ROOT).length).toBeGreaterThan(0);
     expect(unlistedSignalNameHolders(REPO_ROOT)).toEqual([]);
+  }, RUN);
+});
+
+// A test file that holds the signal's name in code and reads nothing (a type and
+// a fixture property named after it) stands in `namesOnly`; the run proves the
+// claim: such a file that reads the signal fails.
+describe("a test file that only holds the signal's name (cinatra#5525)", () => {
+  // The holder's text is built from the script's own name, so this file holds the name only inside longer strings.
+  const holder = (name) => [`type Flags = { ${name}?: string };`, `const fixture: Flags = { ${name}: "example" };`, 'it("keeps its fixture", () => expect(Object.keys(fixture)).toHaveLength(1));'].join("\n");
+
+  it("unlisted, the code check names it; listed in `namesOnly`, the code check and the run accept it", async () => {
+    const { judgeReaders, holdsSignalName, unlistedSignalNameHolders, runSuite, REQUIRED_ONLY_NAMES } = await mod();
+    expect(typeof judgeReaders).toBe("function");
+    expect(typeof judgeReaders(new Set(), {}, new Set(), {}, {}).readsNamesOnly).toBe("object");
+    const body = holder(REQUIRED_ONLY_NAMES[0]);
+    expect(holdsSignalName("src/typed.test.ts", body)).toBe(true);
+    const repo = (namesOnly) => {
+      const root = mkdtempSync(join(tmpdir(), "required-only-readers-"));
+      dirs.push(root);
+      write(root, "src/typed.test.ts", body);
+      write(root, READERS_LIST, JSON.stringify({ note: "test", signalReaders: {}, ...(namesOnly ? { namesOnly } : {}) }));
+      execFileSync("git", ["init", "-q"], { cwd: root });
+      execFileSync("git", ["add", "-A"], { cwd: root });
+      return root;
+    };
+    expect(unlistedSignalNameHolders(repo())).toEqual(["src/typed.test.ts"]);
+    expect(unlistedSignalNameHolders(repo({ "src/typed.test.ts": "a type and a fixture property named after the signal" }))).toEqual([]);
+    const r = runSuite({ root: await suiteRepo({ "src/typed.test.ts": body }, {}, undefined, { "src/typed.test.ts": "a type and a fixture property named after the signal" }), env: {} });
+    expect(r.ok, text(r)).toBe(true);
+    expect(text(r)).toMatch(/signal readers OK — 0 file\(s\)/);
+  }, RUN);
+
+  it("listed in `namesOnly` while it reads the signal, the run fails it: list it as a reader", async () => {
+    const { judgeReaders, runSuite } = await mod();
+    expect(typeof judgeReaders).toBe("function");
+    expect(judgeReaders(new Set(["src/a.test.mjs"]), {}, new Set(["src/a.test.mjs"]), {}, { "src/a.test.mjs": "holds the name" })).toEqual({ unlisted: [], stale: [], readsNamesOnly: ["src/a.test.mjs"] });
+    const r = runSuite({ root: await suiteRepo({ "src/named.test.mjs": READER }, {}, undefined, { "src/named.test.mjs": "holds the name only" }), env: {} });
+    expect(r.ok, text(r)).toBe(false);
+    expect(text(r)).toMatch(/1 file\(s\) are listed as holding the name only, but they read the signal: list them as readers[\s\S]*- src\/named\.test\.mjs/);
+    expect(text(r)).not.toMatch(/not in `signalReaders` or `machinery`/);
+  }, RUN);
+
+  it("--check refuses a file in two kinds, and a `namesOnly` entry with an issue", async () => {
+    const { parseReadersList, runCheck } = await mod();
+    expect(typeof parseReadersList).toBe("function");
+    expect(() => parseReadersList(JSON.stringify({ signalReaders: {}, machinery: { "src/a.test.mjs": "its proof" }, namesOnly: { "src/a.test.mjs": "holds the name" } }))).toThrow(/stands in `namesOnly` and in `signalReaders` or `machinery`/);
+    expect(() => parseReadersList(JSON.stringify({ signalReaders: {}, namesOnly: { "src/a.test.mjs": "cinatra#5323" } }))).toThrow(/a reason phrase, not an issue/);
+    const root = await suiteRepo({ "src/named.test.mjs": READER }, { "src/named.test.mjs": "cinatra#5323" }, undefined, { "src/named.test.mjs": "holds the name" });
+    const check = runCheck({ root, env: {} });
+    expect(check.ok, text(check)).toBe(false);
+    expect(text(check)).toMatch(/signal readers list [^\n]* is not readable \([^\n]*stands in `namesOnly` and in `signalReaders` or `machinery`/);
   }, RUN);
 });
