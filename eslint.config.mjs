@@ -298,8 +298,8 @@ function dynamicBansFor(...patternGroups) {
 // monorepo, so a stray `@/components/...` import silently couples an
 // extension to APP-PRIVATE modules. Extensions must consume the portable
 // sdk-ui primitives (`@cinatra-ai/sdk-ui/marketplace`, PageHeader / Button /
-// SectionHeader / ConnectorSettingsDialog) or their OWN vendored copies
-// (scripts/extensions/vendor-extension-primitives.mjs) — never the app tree.
+// SectionHeader / ConnectorSettingsDialog) or the host-shared primitives
+// served at run time — never the app tree.
 // STATIC-import ban only (documented): the dynamic-loader mirror would need
 // per-zone no-restricted-syntax restatements across the extension surface;
 // the realpath/package-boundary build gates already cover the dynamic path.
