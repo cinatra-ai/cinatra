@@ -2931,161 +2931,26 @@ describe("ci-pinned-tests-exist — exception files compared with the base", () 
   });
 });
 
-// cinatra#5528: spellings of a folder, a config and a pin that the checker
-// refused or misread although vitest and the shell read them plainly.
-describe("cinatra#5528 — spellings of a folder, a config and a pin the checker reads", () => {
-  it("reads a config named with one leading ./ as the same config, and nothing wider", () => {
-    expect(argvNamesConfig(["--config", "./a.ts"], "a.ts")).toBe(true);
-    expect(argvNamesConfig(["-c=./a.ts"], "a.ts")).toBe(true);
-    expect(wholesaleVitestArgv(["--config", "./vitest.config.ts"], "vitest.config.ts")).toBe(true);
-    expect(argvNamesConfig(["--config", "../a.ts"], "a.ts")).toBe(false);
-    expect(argvNamesConfig(["--config", "./b.ts"], "a.ts")).toBe(false);
-    expect(wholesaleVitestArgv(["--config", "./b.ts"], "vitest.config.ts")).toBe(false);
+// cinatra#5528: `pnpm -C <package> exec vitest run <files>` (a form the
+// workflows use) runs in that package, so its pins resolve there, not root-wide.
+describe("a pin under `pnpm -C <package>` resolves in that package (cinatra#5528)", () => {
+  const fixture = (run) => {
+    const root = mkdtempSync(join(tmpdir(), "pin-c-"));
+    const workflowDir = join(root, ".github", "workflows");
+    mkdirSync(workflowDir, { recursive: true });
+    writeFileSync(join(workflowDir, "w.yml"), `on: [pull_request]\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ${run}\n`);
+    return { root, workflowDir };
+  };
+  const tracked = ["packages/q/src/live.test.ts", "packages/r/src/stale.test.ts"];
+
+  it("reports a stale pin that only another package's file would satisfy", () => {
+    const { root, workflowDir } = fixture("pnpm -C packages/q exec vitest run src/stale.test.ts src/live.test.ts --no-coverage");
+    expect(findMissingPinnedTests(root, workflowDir, tracked, new Map()).map((m) => m.resolved)).toEqual(["packages/q/src/stale.test.ts"]);
   });
 
-  it("credits a direct run and a tier script whose --config starts with ./", () => {
-    expect(enforced(STEP("pnpm exec vitest run --config ./vitest/integration/1.config.ts"))).toBe(true);
-    expect(enforced(STEP("pnpm test:x"), { body: "vitest run --config ./vitest/integration/1.config.ts --no-coverage" })).toBe(true);
-    expect(enforced(STEP("pnpm exec vitest run --config ./vitest/integration/1.config.ts src/a.test.ts"))).toBe(false);
-    expect(enforced(STEP("pnpm exec vitest run --config ./vitest/integration/2.config.ts"))).toBe(false);
-  });
-
-  it("credits a package's own wholesale suite whose --config starts with ./ (direction 3, same comparison)", () => {
-    expect(wholesaleVitestArgv(["--config=./vitest.config.ts", "--no-coverage"], "vitest.config.ts")).toBe(true);
-    expect(wholesaleVitestArgv(["--config=./vitest.config.ts", "src/a.test.ts"], "vitest.config.ts")).toBe(false);
-  });
-
-  it("reads `.`, `./` and a trailing slash as the repository root, in a step folder, `pnpm -C` and `cd`", () => {
-    expect(enforced("jobs:\n  j:\n    steps:\n      - run: pnpm test:x\n        working-directory: .\n")).toBe(true);
-    expect(enforced("jobs:\n  j:\n    steps:\n      - run: pnpm test:x\n        working-directory: ./\n")).toBe(true);
-    expect(segmentTargetDir("pnpm -C . exec vitest run a.test.ts", "packages/x", new Map())).toBe("");
-    expect(segmentTargetDir("pnpm -C ./packages/x/ exec vitest run", "", new Map())).toBe("packages/x");
-    expect([...enforcingSegmentsInBlock("cd .\npnpm test:x")].map((s) => s.cwd)).toEqual(["", ""]);
-    expect(enforced("jobs:\n  j:\n    steps:\n      - run: pnpm test:x\n        working-directory: ./packages/x\n")).toBe(false);
-  });
-
-  it("reads a quoted pin with [ ], ( ) or @ literally, and not an unquoted [id], which the shell globs", () => {
-    const tokens = (body) => pinnedTestsInBlock(body).map((p) => p.token);
-    expect(tokens(`pnpm exec vitest run "src/app/[id]/a.test.ts"`)).toEqual(["src/app/[id]/a.test.ts"]);
-    expect(tokens(`pnpm exec vitest run 'src/app/(g)/b.test.ts'`)).toEqual(["src/app/(g)/b.test.ts"]);
-    expect(tokens(`pnpm exec vitest run 'src/app/@modal/(g)/c.test.ts'`)).toEqual(["src/app/@modal/(g)/c.test.ts"]);
-    expect(tokens("pnpm exec vitest run src/app/[id]/a.test.ts")).toEqual([]);
-  });
-
-  it("an inspection-only vitest mode runs no test: --listTags, --clearCache, --mergeReports", () => {
-    expect(hasTerminalFlag(["--listTags"])).toBe(true);
-    expect(hasTerminalFlag(["--mergeReports=.reports"])).toBe(true);
-    expect(runnerArgv("pnpm exec vitest run --clearCache a.test.ts")).toBe(null);
-    expect(pinnedTestsInBlock("pnpm exec vitest run --listTags a.test.ts")).toEqual([]);
-  });
-});
-
-// cinatra#5528: vitest's own options, read from one table (VITEST_BOOLEAN_OPTIONS).
-describe("cinatra#5528 — vitest's own options", () => {
-  const tokens = (body) => pinnedTestsInBlock(body).map((p) => p.token);
-
-  it("reads the word after a value-taking vitest option as its value, never as a pinned file", () => {
-    expect(tokens("pnpm exec vitest run -t agent-run-token.integration.test.ts")).toEqual([]);
-    expect(tokens("pnpm exec vitest run --testNamePattern a.test.ts b.test.ts")).toEqual(["b.test.ts"]);
-    expect(tokens("pnpm exec vitest run --dir src/lib a.test.ts")).toEqual(["a.test.ts"]);
-    expect(tokens("pnpm exec vitest run --outputFile.json out.test.ts a.test.ts")).toEqual(["a.test.ts"]);
-    expect(tokens("pnpm exec vitest run --shard 1/2 --unknownOption x.test.ts a.test.ts")).toEqual(["a.test.ts"]);
-    expect(tokens("pnpm exec vitest run -- a.test.ts")).toEqual([]);
-    // A boolean option, an inline value and a negation take no following word.
-    expect(tokens("pnpm exec vitest run --coverage --reporter=dot --no-file-parallelism a.test.ts")).toEqual(["a.test.ts"]);
-  });
-
-  it("a --dir or -C after the command word is the command's, not a package-manager selector", () => {
-    const pkgDirs = new Map([["@x/p", "packages/p"]]);
-    expect(segmentTargetDir("pnpm exec vitest run --dir src/lib/__tests__/integration a.test.ts", "", pkgDirs)).toBe("");
-    expect(segmentTargetDir("pnpm exec vitest run --dir . src/a.test.ts", "packages/p", pkgDirs)).toBe("packages/p");
-    expect(segmentTargetDir("pnpm test:x -C packages/p", "", pkgDirs)).toBe("");
-    // Before the command word a selector is still the launcher's.
-    expect(segmentTargetDir("pnpm --dir packages/p exec vitest run", "", pkgDirs)).toBe("packages/p");
-    expect(segmentTargetDir("npm --prefix packages/p exec vitest run", "", pkgDirs)).toBe("packages/p");
-  });
-
-  it("finds the runner behind npm --prefix <dir> and yarn --cwd <dir>, whose value is no command word", () => {
-    expect(runnerArgv("npm --prefix packages/p exec vitest run a.test.ts")?.runner).toBe("vitest");
-    expect(runnerArgv("yarn --cwd packages/p vitest run a.test.ts")?.runner).toBe("vitest");
-  });
-
-  it("the table agrees with vitest's own CLI: every option vitest declares, with or without a value", async () => {
-    const C = await import("../ci-pinned-tests-exist.mjs");
-    expect(typeof C.vitestOptionTakesValue, "vitestOptionTakesValue is exported").toBe("function");
-    const bin = join(C.REPO_ROOT, "node_modules", "vitest", "vitest.mjs");
-    const help = spawnSync(process.execPath, [bin, "--help", "--expand-help"], { encoding: "utf8" }).stdout;
-    const declared = [...help.matchAll(/^ {2}(?:-([A-Za-z]), )?--([A-Za-z][\w.-]*)( [<[])?/gm)];
-    expect(declared.length, "vitest's help lists its options").toBeGreaterThan(0);
-    const wrong = [];
-    for (const [, short, name, arg] of declared) {
-      const takes = arg !== undefined;
-      if (name.startsWith("no-")) continue; // a negation: boolean by cac's rule
-      if (C.vitestOptionTakesValue(`--${name}`) !== takes) wrong.push(`--${name}`);
-      if (short && C.vitestOptionTakesValue(`-${short}`) !== takes) wrong.push(`-${short}`);
-    }
-    expect(wrong, "options the table classifies against vitest's own declaration").toEqual([]);
-    // No stale entry: every boolean in the table is declared by vitest
-    // (`color` through `--no-color`).
-    const names = new Set(declared.flatMap(([, short, name]) => [name, short].filter(Boolean)));
-    const stale = [...C.VITEST_BOOLEAN_OPTIONS].filter((n) => !names.has(n) && !names.has(`no-${n}`));
-    expect(stale).toEqual([]);
-  });
-
-  it("vitest's own parser reads an unknown option's next word as its value, as the table assumes", async () => {
-    const C = await import("../ci-pinned-tests-exist.mjs");
-    expect(typeof C.vitestOptionTakesValue, "vitestOptionTakesValue is exported").toBe("function");
-    const { parseCLI } = await import("vitest/node");
-    const filter = (...a) => parseCLI(["vitest", "run", ...a, "a.test.ts"]).filter;
-    for (const opt of ["--unknownOption", "--pass-with-no-tests", "-t", "--dir"]) {
-      expect(filter(opt), opt).toEqual([]);
-      expect(C.vitestOptionTakesValue(opt), opt).toBe(true);
-    }
-    for (const opt of ["--coverage", "--passWithNoTests", "--no-file-parallelism", "-w", "--run"]) {
-      expect(filter(opt), opt).toEqual(["a.test.ts"]);
-      expect(C.vitestOptionTakesValue(opt), opt).toBe(false);
-    }
-  });
-});
-
-// cinatra#5528 (review of #5593): a switch's value counts, and one launcher walk.
-describe("cinatra#5528 — a disabled switch is not a mode; the one launcher walk", () => {
-  it("a zero-test switch written off runs the test: --clearCache=false, --no-clearCache", () => {
-    expect(hasTerminalFlag(["--clearCache=false"])).toBe(false);
-    expect(runnerArgv("pnpm exec vitest run --clearCache=false a.test.ts")?.runner).toBe("vitest");
-    expect(pinnedTestsInBlock("pnpm exec vitest run --clearCache=false a.test.ts").map((p) => p.token)).toEqual(["a.test.ts"]);
-    expect(pinnedTestsInBlock("pnpm exec vitest run --no-clearCache a.test.ts").map((p) => p.token)).toEqual(["a.test.ts"]);
-    expect(hasTerminalFlag(["--clearCache=true"])).toBe(true);
-  });
-
-  it("reads a switch as vitest's own parser does: on or off, for every spelling", async () => {
-    expect(hasTerminalFlag(["--clearCache=false"]), "a disabled switch").toBe(false);
-    const { parseCLI } = await import("vitest/node");
-    const spellings = [
-      "--clearCache", "--clearCache=true", "--clearCache=false", "--clearCache=0", "--clearCache=no", "--no-clearCache",
-      "--mergeReports", "--mergeReports=dir", "--mergeReports=false",
-      "--listTags", "--listTags=json", "--listTags=false", "--no-listTags",
-    ];
-    for (const w of spellings) {
-      const name = w.replace(/^--(no-)?/, "").split("=")[0];
-      const opt = parseCLI(["vitest", "run", w, "--", "x"]).options[name];
-      expect(hasTerminalFlag([w]), w).toBe(opt !== undefined && opt !== false);
-    }
-  });
-
-  it("a boolean narrowing switch written off does not narrow: --passWithNoTests=false", () => {
-    expect(invocationCannotProveExecution("pnpm exec vitest run a.test.ts --passWithNoTests=false")).toBe(false);
-    expect(invocationCannotProveExecution("pnpm exec vitest run a.test.ts --passWithNoTests")).toBe(true);
-  });
-
-  it("npm --prefix <dir> test is the script `test` in that folder, not a script named after the folder", () => {
-    expect(packageScriptInvocation("npm --prefix packages/p test")?.script).toBe("test");
-    expect(packageScriptInvocation("yarn --cwd packages/p test")?.script).toBe("test");
-    expect(packageScriptInvocation("pnpm run --filter @x/p test")?.script).toBe("test");
-    expect(segmentTargetDir("npm --prefix packages/p test", "", new Map())).toBe("packages/p");
-  });
-
-  it("a pnpm switch is not read as taking a value: --workspace-root before the runner", () => {
-    expect(runnerArgv("pnpm --workspace-root vitest run a.test.ts")?.runner).toBe("vitest");
+  it("credits only the package's own file as run", () => {
+    const { root, workflowDir } = fixture("pnpm -C packages/q exec vitest run src/stale.test.ts src/live.test.ts --no-coverage");
+    expect([...resolveWorkflowPins(root, workflowDir, tracked, new Map()).resolved]).toEqual(["packages/q/src/live.test.ts"]);
+    expect([...resolveEnforcedPins(root, workflowDir, tracked, new Map()).resolved]).toEqual(["packages/q/src/live.test.ts"]);
   });
 });
