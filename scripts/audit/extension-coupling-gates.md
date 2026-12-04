@@ -1499,6 +1499,49 @@ removing its scanner while keeping the id is a change to the gate's code,
 which the ledger ratchet does not judge. The rule reads names only: a pack-specific kind whose
 words match no pack (`final-list-review`, `send-confirmation`) is not seen.
 
+**Files outside `src/` and `packages/` (cinatra#5360, stage 1).** The same
+gate has the rule `pack-identity-outside-product-roots`. It runs the identity
+readings of the gate, unchanged, over the files outside the two product roots
+that the build, the boot and the migration runner load:
+
+- every code file (`.ts`, `.tsx`, `.mts`, `.cts`, `.mjs`, `.cjs`, `.js`,
+  `.jsx`) that is a direct child of the repository root: today
+  `next.config.ts`, `vitest.config.ts`, `vitest.placeholder-db-url.ts`,
+  `eslint.config.mjs`, `postcss.config.mjs`, the three `sentry.*.config.ts`,
+  `instrumentation-client.ts` and `.pnpmfile.cjs`; a new one is read by
+  default. Declaration, test and spec files are not read;
+- every code file under `migrations/core/`;
+- every JSON file under `docker/` (today
+  `docker/wayflow/context_subflow_template.json`; `docker/wayflow/tests/` is
+  skipped like every `tests` folder).
+
+A code file gets the text reading (table names, type ids, full package
+names), the declared type id reading and the leaf reading (a pack's name
+without its scope). A JSON file gets the JSON leaf reading. Each finding's
+detail starts with the rule id of the reading that found it. JSON under
+`config/` is already read by `pack-slug-in-core-config-json`. The rule landed
+with 113 entries: 42 in `next.config.ts` (the transpile list and two
+redirects), 1 in `vitest.config.ts`, 69 in four migrations and 1 in the
+context subflow template; each names the issue that removes it.
+
+Stated limits: the limits of the readings it runs; JSON under `migrations/`
+(`manifest.d`) and SQL files are not read. The migration reading reports the
+names of extensions the lock files pin (and the names the recorded list holds);
+a name no lock pins (a retired extension) is outside this stage: the retired
+workflow package that `migrations/core/core__0051_dashboard-contribution-lineage-and-orphan-sweep.mjs`
+names is not reported, nor is a new cleanup migration that writes it. A reading
+of every scoped name of a lock's scope that is no workspace package and no
+declared dependency is not built: of its 3 hits under `migrations/core/` (0 in
+the root code files and under `docker/`), 2 are core's reserved identity of the
+built-in assistant (`@cinatra-ai/cinatra-assistant`), which is no extension.
+Next stage: a declared list of core's reserved package identities, then the
+reading of names no lock pins in `migrations/core/`, then in `src/` and
+`packages/` (16 hits today). Also next stage:
+`config/build-config.manifest.json` (358 leaves today; its cure is to generate
+it from the extension manifests), `docker-compose*.yml` and other YAML, the
+pack lists in `package.json`, and short names without a kind suffix
+(cinatra#5356).
+
 ### The record road for registers
 
 Two guarded lists are registers of things allowed after a review, not floors
