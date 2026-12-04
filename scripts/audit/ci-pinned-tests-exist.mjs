@@ -157,6 +157,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join, posix } from "node:path";
 import { compareFloorWithBase, newKeys, reportFloorGuard } from "./lib/floor-base-guard.mjs";
+import { BARE_TEST_PATH_RE, QUOTED_TEST_PATH_RE } from "./lib/test-path-grammar.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = join(__dirname, "..", "..");
@@ -179,12 +180,54 @@ const RUNNER_LAUNCHERS = new Set([
 // Flags whose VALUE is a separate following token; that value is an argument to
 // the launcher, not a command word, so it must not terminate the walk.
 const LAUNCHER_VALUE_FLAGS = new Set(["--filter", "-F", "-C", "--dir", "--workspace-root", "--kill-after"]);
-// Vitest flags whose value is a SEPARATE following token. Anything else that is
-// not a flag is a positional operand — i.e. a filter that narrows the run.
-const VITEST_VALUE_FLAGS = new Set([
-  "config", "c", "project", "reporter", "outputFile", "exclude", "environment", "shard",
-  "pool", "maxWorkers", "minWorkers", "testTimeout", "hookTimeout", "root", "dir", "mode", "testNamePattern", "t",
+// VITEST'S OWN OPTIONS — the one table every reading of a vitest argv uses
+// (cinatra#5528). Source: vitest 4.1's CLI definition, `cliOptionsConfig` in
+// node_modules/vitest/dist/chunks/cac.*.js, as `vitest --help --expand-help`
+// prints it. vitest parses its argv with cac (mri): an option that is not
+// declared BOOLEAN takes the following word as its value — an UNKNOWN option
+// too (`vitest run --foo a.test.ts` filters nothing), and so does a kebab
+// spelling such as `--pass-with-no-tests`. So the table names the boolean
+// options (long names, dotted sub-options and short letters, as declared);
+// every other option takes a value unless it is written `--name=value` or
+// `--no-<name>`. `color` is boolean because `--no-color` is declared. The test
+// file checks this table against vitest's own help and parser.
+export const VITEST_BOOLEAN_OPTIONS = new Set([
+  "v", "version", "w", "watch", "h", "help", "ui", "open", "run", "color",
+  "api.strictPort", "api.allowExec", "api.allowWrite", "hideSkippedTests",
+  "coverage", "coverage.enabled", "coverage.clean", "coverage.cleanOnRerun", "coverage.reportOnFailure",
+  "coverage.allowExternal", "coverage.skipFull", "coverage.thresholds.100", "coverage.thresholds.perFile",
+  "coverage.excludeAfterRemap", "isolate", "globals", "dom",
+  "browser.enabled", "browser.headless", "browser.api.strictPort", "browser.api.allowExec", "browser.api.allowWrite",
+  "browser.isolate", "browser.ui", "browser.fileParallelism", "browser.trackUnhandledErrors", "browser.locators.exact",
+  "fileParallelism", "passWithNoTests", "logHeapUsage", "detectAsyncLeaks", "allowOnly", "dangerouslyIgnoreUnhandledErrors",
+  "sequence.shuffle", "sequence.shuffle.files", "sequence.shuffle.tests", "sequence.concurrent",
+  "diff.expand", "diff.includeChangeCounts", "diff.omitAnnotationLines", "diff.printBasicPrototype",
+  "expandSnapshotDiff", "disableConsoleIntercept",
+  "typecheck", "typecheck.enabled", "typecheck.only", "typecheck.allowJs", "typecheck.ignoreSourceErrors",
+  "cache", "expect", "expect.requireAssertions", "expect.poll", "printConsoleTrace", "includeTaskLocation",
+  "clearScreen", "standalone", "clearCache", "strictTags",
+  "experimental.fsModuleCache", "experimental.importDurations", "experimental.importDurations.failOnDanger",
+  "experimental.importDurations.thresholds", "experimental.viteModuleRunner", "experimental.nodeLoader",
+  "experimental.preParse",
 ]);
+// vitest's inspection-only modes: each exits without running a test file
+// (`--clearCache` clears the cache, `--mergeReports` merges earlier blob
+// reports, `--listTags` prints the tags). They join TERMINAL_FLAGS below.
+export const VITEST_ZERO_TEST_OPTIONS = Object.freeze(["clearCache", "mergeReports", "listTags"]);
+
+/**
+ * Does this vitest argv word take the NEXT word as its value? True for an
+ * option (`-x`, `--name`) that is not boolean in VITEST_BOOLEAN_OPTIONS, not
+ * written `--name=value` and not a `--no-<name>` negation. A word that is not
+ * an option, and `--` itself, take nothing.
+ */
+export function vitestOptionTakesValue(word) {
+  const t = String(word).replace(/^["']|["']$/g, "");
+  if (!t.startsWith("-") || t === "-" || t === "--" || t.includes("=")) return false;
+  const name = t.replace(/^-{1,2}/, "");
+  if (t.startsWith("--") && name.startsWith("no-")) return false;
+  return !VITEST_BOOLEAN_OPTIONS.has(name);
+}
 // The ONLY flags a wholesale root run may carry. This is an ALLOWLIST, not a
 // denylist of narrowing flags, because vitest keeps adding options that run
 // fewer tests — or none at all (`--clearCache`, `--mergeReports`, `--listTags`)
@@ -206,11 +249,6 @@ const VITEST_WHOLESALE_SAFE_FLAGS = new Set([
 // `--config`/`-c` is the one allowlisted flag whose VALUE is load-bearing: it
 // must name the root config or the run is a different suite entirely.
 const VITEST_CONFIG_FLAGS = new Set(["config", "c"]);
-// Flags whose value is a separate following token (subset of the allowlist).
-const VITEST_SAFE_VALUE_FLAGS = new Set([
-  "config", "c", "reporter", "outputFile", "pool", "maxWorkers", "minWorkers",
-  "testTimeout", "hookTimeout", "environment",
-]);
 // node:test flags that make `node --test <file>` run fewer tests than the file
 // contains — possibly none. A pin carrying one of these does not prove the
 // suite executed.
@@ -224,8 +262,13 @@ const NODE_NARROWING_FLAGS = new Set([
 // anything: `pnpm --help run test:root`, `vitest run --help <file>`,
 // `node --test --help <file>`. Each exits successfully, so a credited runner
 // behind one is coverage that provably never executes.
+// Vitest's inspection-only modes belong here too (cinatra#5528): `--clearCache`
+// clears the cache and exits, `--mergeReports` merges blob reports from earlier
+// runs and `--listTags` prints the tags; none of them runs a test file, so a
+// file named beside one is not run.
 export const TERMINAL_FLAGS = new Set([
   "--help", "-h", "--version", "-v", "-V", "--dry-run", "--list", "--print-config",
+  ...VITEST_ZERO_TEST_OPTIONS.map((name) => `--${name}`),
 ]);
 export function hasTerminalFlag(tokens) {
   return tokens.some((t) => TERMINAL_FLAGS.has(t.replace(/^["']|["']$/g, "").split("=")[0]));
@@ -390,26 +433,42 @@ export function runnerArgv(seg) {
   if (!trimmed || trimmed.startsWith("#")) return null; // shell comment line
   const toks = trimmed.split(/\s+/).filter(Boolean);
   if (hasTerminalFlag(toks)) return null; // prints help/version and exits 0
+  const i = commandWordIndex(toks);
+  if (i === -1) return null;
+  const t = toks[i];
+  if (t === "node" && toks[i + 1] === "--test") {
+    // `node --test --test-shard=2/2 <file>` exits 0 having run ZERO tests, so
+    // the pin proves the file EXISTS but not that its suite executed.
+    const narrowed = toks.some((tok) => NODE_NARROWING_FLAGS.has(tok.split("=")[0]));
+    return { runner: "node", argv: argvUntilRedirect(toks.slice(i + 2)), narrowed };
+  }
+  if ((t === "vitest" || t.endsWith("/vitest")) && toks[i + 1] === "run") {
+    return { runner: "vitest", argv: argvUntilRedirect(toks.slice(i + 2)) };
+  }
+  return null; // an unrecognized command word — this segment runs something else
+}
+
+// The index of a segment's COMMAND WORD in its tokens, or -1: the first word
+// that is not a launcher (RUNNER_LAUNCHERS), a launcher flag or a launcher
+// flag's value, an `X=y` environment assignment, or a number (`timeout … 780`).
+// Everything before it is the launcher's (`pnpm -C <dir> exec`, `env X=1`);
+// everything from it on is the command's own argv (cinatra#5528: so a vitest
+// `--dir` after `vitest run` is vitest's, not a package-manager selector).
+// runnerArgv and segmentTargetDir both use it, so they agree where the
+// launcher ends.
+export function commandWordIndex(toks) {
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i];
     const prev = i > 0 ? toks[i - 1] : "";
-    if (LAUNCHER_VALUE_FLAGS.has(prev)) continue; // this token is that flag's value
+    // this token is that flag's value (a selector's folder or package included)
+    if (LAUNCHER_VALUE_FLAGS.has(prev) || PM_DIR_FLAGS.has(prev) || PM_FILTER_FLAGS.has(prev)) continue;
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) continue; // FOO=bar env assignment
     if (t.startsWith("-")) continue; // a launcher flag
     if (/^\d+(?:\.\d+)?[smhd]?$/.test(t)) continue; // a duration/number (`timeout … 780 …`) — never a command name
-    if (t === "node" && toks[i + 1] === "--test") {
-      // `node --test --test-shard=2/2 <file>` exits 0 having run ZERO tests, so
-      // the pin proves the file EXISTS but not that its suite executed.
-      const narrowed = toks.some((tok) => NODE_NARROWING_FLAGS.has(tok.split("=")[0]));
-      return { runner: "node", argv: argvUntilRedirect(toks.slice(i + 2)), narrowed };
-    }
-    if ((t === "vitest" || t.endsWith("/vitest")) && toks[i + 1] === "run") {
-      return { runner: "vitest", argv: argvUntilRedirect(toks.slice(i + 2)) };
-    }
     if (RUNNER_LAUNCHERS.has(t)) continue;
-    return null; // an unrecognized command word — this segment runs something else
+    return i;
   }
-  return null;
+  return -1;
 }
 
 // Cut argv at the first redirection. A redirection TARGET is a file the shell
@@ -464,6 +523,27 @@ export function invokesRootSuite(seg, script = ROOT_SUITE_SCRIPT) {
   return false;
 }
 
+// A relative folder as this file compares folders (cinatra#5528): every leading
+// `./` and trailing `/` dropped, and the repository root spelled `""` however a
+// step writes it (`.`, `./`, `.//`). Nothing else is rewritten (`..`, inner
+// segments), so a folder this does not recognise still compares as itself.
+export function normalizeRelDir(dir) {
+  let d = String(dir).replace(/\/+$/, "");
+  while (d.startsWith("./")) d = d.slice(2).replace(/^\/+/, "");
+  return d === "." ? "" : d;
+}
+
+// Do two config paths, both relative to the same directory, name the same file?
+// One leading `./` is the only spelling difference read (cinatra#5528):
+// `--config ./vitest/integration/x.config.ts` and `--config
+// vitest/integration/x.config.ts` load the same config. Any other difference
+// (`../`, a doubled slash, an absolute path) still compares unequal, which
+// credits nothing: a false RED, never a false green.
+export function sameConfigPath(a, b) {
+  const strip = (p) => (typeof p === "string" && p.startsWith("./") ? p.slice(2) : p);
+  return strip(a) === strip(b);
+}
+
 // Is a vitest argv a WHOLESALE run of `expectedConfig` — every file the config
 // discovers, none filtered away? Shared by the root-suite check (direction 2)
 // and the package-suite check (direction 3) so the two can never disagree about
@@ -491,9 +571,9 @@ export function wholesaleVitestArgv(argv, expectedConfig) {
     if (VITEST_CONFIG_FLAGS.has(name)) {
       if (expectedConfig === null) return false; // redirected to another config
       const value = inlineValue ?? (argv[i + 1] ?? "").replace(/^["']|["']$/g, "");
-      if (value !== expectedConfig) return false;
+      if (!sameConfigPath(value, expectedConfig)) return false;
     }
-    if (inlineValue === null && isWholesaleSafeValueFlagName(name)) {
+    if (inlineValue === null && vitestOptionTakesValue(t) && i + 1 < argv.length && !argv[i + 1].replace(/^["']/, "").startsWith("-")) {
       // The value is a SEPARATE token, so it must be checked too: the loop
       // would otherwise step straight over `--reporter $ARGS`.
       if (i + 1 < argv.length && hasUnquotedExpansion(argv[i + 1])) return false;
@@ -539,9 +619,6 @@ export function hasUnquotedExpansion(token) {
 // classified in the allowlist by hand, which is the fail-closed property.
 function isWholesaleSafeFlagName(name) {
   return VITEST_WHOLESALE_SAFE_FLAGS.has(name) || name.startsWith("outputFile.");
-}
-function isWholesaleSafeValueFlagName(name) {
-  return VITEST_SAFE_VALUE_FLAGS.has(name) || name.startsWith("outputFile.");
 }
 
 // …and the script it names must still BE the wholesale root run. Rewriting
@@ -880,7 +957,7 @@ function stepWorkingDirectory(lines, runIdx, keyIndent) {
     // An expansion (`${{ env.WD }}`) names a directory this walk cannot know.
     // `unknown` is distinct from "" and disables every cwd-based judgement.
     if (hasUnquotedExpansion(raw) || raw === "") return { dir: "", unknown: true };
-    return { dir: raw.replace(/^["']|["']$/g, "").replace(/^\.\//, "").replace(/\/$/, ""), unknown: false };
+    return { dir: normalizeRelDir(raw.replace(/^["']|["']$/g, "")), unknown: false };
   }
   return { dir: "", unknown: false };
 }
@@ -1092,10 +1169,25 @@ export function pinnedTestsInBlock(body, fold = "literal", baseCwd = "", pkgDirs
     for (let k = 0; k < invocation.argv.length; k++) {
       const raw = invocation.argv[k];
       const token = raw.replace(/^["']|["']$/g, "");
-      if (!/^[\w@./-]+\.test\.(?:tsx|ts|mjs|mts|js)$/.test(token)) continue;
+      // The token grammar is the shared one (lib/test-path-grammar.mjs): a
+      // QUOTED word may carry `[ ] ( )`, an unquoted one may not (a limit).
+      const quoted = /^(["']).+\1$/.test(raw);
+      if (!(quoted ? QUOTED_TEST_PATH_RE : BARE_TEST_PATH_RE).test(token)) continue;
       if (token.includes("*")) continue; // glob filter, not a file
       const prev = k > 0 ? invocation.argv[k - 1].replace(/^["']|["']$/g, "") : "";
-      if (SKIP_AFTER_FLAGS.has(prev)) continue; // space form: `--exclude x.test.ts`
+      if (invocation.runner === "vitest") {
+        // vitest's own table: the word after any option that takes a value is
+        // that value (`-t <pattern>`, `--dir <path>`, an unknown `--foo x`), and
+        // after `--` vitest reads no filter at all.
+        if (k > 0 && vitestOptionTakesValue(invocation.argv[k - 1])) continue;
+        if (invocation.argv.slice(0, k).some((w) => w === "--")) continue;
+        // Limit, stated: under `--dir <d>` vitest discovers files below <d> and
+        // matches a filter against each path relative to <d> or against the
+        // filter resolved from the working folder (filterFiles in vitest's
+        // dist/chunks/cli-api.*.js). A pin is read relative to the step's
+        // folder as without `--dir`; that it lies below <d> is not checked
+        // (direction 3 refuses a run with `--dir`: invocationCannotProveExecution).
+      } else if (SKIP_AFTER_FLAGS.has(prev)) continue; // space form: `--exclude x.test.ts`
       out.push({ token, cwd: segCwd, runner: invocation.runner, narrowed: invocation.narrowed === true });
     }
     // `=`-form skip flags (`--exclude=x.test.ts`) never reach the loop above:
@@ -1910,7 +2002,12 @@ const PM_FILTER_FLAGS = new Set(["--filter", "-F"]);
 //     know which package it names.
 // The caller must NOT fall back to the cwd on null.
 export function segmentTargetDir(seg, cwd, pkgDirs) {
-  const toks = shellTokens(stripShellComment(seg).trim());
+  const all = shellTokens(stripShellComment(seg).trim());
+  // Only the LAUNCHER's words select a folder: from the command word on, a
+  // `--dir` or `-C` belongs to the command (vitest's `--dir`, a script's own
+  // arguments), not to the package manager (cinatra#5528).
+  const end = commandWordIndex(all);
+  const toks = end === -1 ? all : all.slice(0, end);
   const selected = [];
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i];
@@ -1925,7 +2022,7 @@ export function segmentTargetDir(seg, cwd, pkgDirs) {
     }
     if (PM_DIR_FLAGS.has(name)) {
       if (hasUnquotedExpansion(rawValue)) return null;
-      selected.push(value.replace(/^\.\//, "").replace(/\/$/, ""));
+      selected.push(normalizeRelDir(value));
       continue;
     }
     if (PM_ROOT_FLAGS.has(name)) selected.push("");
@@ -2114,7 +2211,7 @@ export function* enforcingSegmentsInBlock(script, baseCwd = "", file = "") {
       if (dir === "../.." || dir === "../../" || dir.startsWith("/")) cwd = "";
       else if (cwd === null) cwd = null;
       else if (dir === "..") cwd = posix.dirname(cwd || ".") === "." ? "" : posix.dirname(cwd);
-      else cwd = cwd ? posix.join(cwd, dir) : dir;
+      else cwd = normalizeRelDir(cwd ? posix.join(cwd, dir) : dir);
     }
     if (!errexit || unreliable) continue;
     const isSimple = cmds.length === 1;
@@ -2612,7 +2709,7 @@ export function argvNamesConfig(argv, config) {
     const eq = t.match(/^-{1,2}([\w.-]+)=(.*)$/);
     const name = eq ? eq[1] : t.replace(/^-+/, "");
     if (!VITEST_CONFIG_FLAGS.has(name)) continue;
-    if (unquoteWord(eq ? eq[2] : (argv[i + 1] ?? "")) === config) return true;
+    if (sameConfigPath(unquoteWord(eq ? eq[2] : (argv[i + 1] ?? "")), config)) return true;
   }
   return false;
 }
