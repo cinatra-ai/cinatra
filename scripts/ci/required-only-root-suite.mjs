@@ -296,11 +296,11 @@
 // A SUITE THAT READS THE SIGNAL IS RECORDED AT RUN TIME (cinatra#5525). What it
 // does: every pass also sets READERS_VAR to a report file of its own, and
 // requiredOnlyTree(), the one reader of the signal, appends the test file that
-// called it to that file: the file it is given as its second argument (a
-// reader passes `import.meta.url`), else the file vitest is running
-// (`globalThis.__vitest_worker__.filepath`: vitest 4.1 sets it in each worker
-// but does not document or type it, so the argument comes first), else
-// "(unknown caller)". After the passes, the recorded files are compared with
+// called it to that file: the file the test runner is running, read by
+// runningTestFile() through vitest's documented `expect.getState().testPath`
+// on the global expect vitest sets in each worker (read in vitest 4.1.10; no
+// import, so the script still runs outside vitest, where it reads nothing), else
+// "(unknown caller)". A reader passes nothing. After the passes, the recorded files are compared with
 // `signalReaders` in required-only-signal-readers.list.json (suites that drop
 // cases under the signal, each with the issue that removes the reading) and
 // with its `machinery` (tests of the required-only machinery itself, which
@@ -440,17 +440,25 @@ export const UNKNOWN_CALLER = "(unknown caller)";
 /**
  * True only when the environment says the suite runs with only the required
  * extensions (set by suiteEnv, never by default). When the environment names a
- * readers report, it also appends the calling test file there: `caller` (a
- * file URL or path; readers pass `import.meta.url`), else the file vitest runs.
+ * readers report, it also appends the test file the test runner is running
+ * there (runningTestFile()), else UNKNOWN_CALLER.
  */
-export function requiredOnlyTree(env = process.env, caller = undefined) {
+export function requiredOnlyTree(env = process.env) {
   const report = env?.[READERS_VAR];
-  if (report) {
-    const given = typeof caller === "string" && caller ? (caller.startsWith("file:") ? fileURLToPath(caller) : caller) : null;
-    const running = globalThis.__vitest_worker__?.filepath; // vitest 4.1, untyped: the fallback only
-    appendFileSync(report, `${given ?? (typeof running === "string" && running ? running : UNKNOWN_CALLER)}\n`);
-  }
+  if (report) appendFileSync(report, `${runningTestFile() ?? UNKNOWN_CALLER}\n`);
   return env?.[REQUIRED_ONLY_VAR] === "1";
+}
+
+/**
+ * The test file vitest is running, or null outside a vitest worker: vitest's
+ * documented `expect.getState().testPath`, read on the global expect that
+ * vitest defines in each worker under Symbol.for("expect-global") (the
+ * GLOBAL_EXPECT that @vitest/expect exports), so this script imports nothing
+ * from vitest.
+ */
+export function runningTestFile() {
+  const path = globalThis[Symbol.for("expect-global")]?.getState?.()?.testPath;
+  return typeof path === "string" && path ? path : null;
 }
 
 /** The environment of every pass: the caller's, with the signal set (and the readers report, when given). */

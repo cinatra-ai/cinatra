@@ -29,13 +29,13 @@ const GATE = join(REPO_ROOT, "scripts/audit/core-extension-instance-coupling-ban
 // and fails when an extension is missing (cinatra#5323).
 // The call is guarded so the file still loads on a script without the helper
 // (before cinatra#5323); the case below then fails by assertion.
-const REQUIRED_ONLY = typeof requiredOnlyTree === "function" && requiredOnlyTree(process.env, import.meta.url);
+const REQUIRED_ONLY = typeof requiredOnlyTree === "function" && requiredOnlyTree();
 it("reads the required-only signal from the suite runner's own helper (cinatra#5323)", () => {
   expect(typeof requiredOnlyTree).toBe("function");
-  expect(REQUIRED_ONLY).toBe(requiredOnlyTree(process.env, import.meta.url));
+  expect(REQUIRED_ONLY).toBe(requiredOnlyTree());
 });
 it.runIf(REQUIRED_ONLY)(`4 real-tree cases are skipped: ${REQUIRED_ONLY_VAR}=1, only the required extensions are present (cinatra#5323); the full-tree job runs them`, () => {
-  expect(requiredOnlyTree(process.env, import.meta.url)).toBe(true);
+  expect(requiredOnlyTree()).toBe(true);
 });
 
 function runGate(extraEnv = {}) {

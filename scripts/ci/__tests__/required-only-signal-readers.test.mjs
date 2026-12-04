@@ -1,5 +1,6 @@
 // A suite that reads the required-only signal is recorded at run time
-// (cinatra#5525). requiredOnlyTree() appends the calling test file to a report
+// (cinatra#5525). requiredOnlyTree() appends the test file the test runner is
+// running (vitest's expect.getState().testPath) to a report
 // the required-only run names; the run compares it with `signalReaders` of
 // required-only-signal-readers.list.json. A plain text check keeps every other
 // reader on that road: no tracked test file holds a name of the script's
@@ -10,7 +11,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 const mod = () => import("../required-only-root-suite.mjs");
@@ -41,21 +42,20 @@ async function suiteRepo(tests, signalReaders, machinery = undefined) {
   for (const [rel, body] of Object.entries(tests)) write(root, rel, `import { expect, it } from "vitest";\nimport { requiredOnlyTree } from ${script};\n${body}\n`);
   return root;
 }
-// A reader that names itself, one that leaves it to the worker, and a file that does not read the signal.
-const NAMED = 'const ON = requiredOnlyTree(process.env, import.meta.url);\nit.runIf(ON)("drops its example-org case", () => expect(ON).toBe(true));';
-const UNNAMED = 'const ON = requiredOnlyTree();\nit.runIf(ON)("drops its example-org case", () => expect(ON).toBe(true));';
+// A reader (it reads the signal at module level, as the real readers do) and a file that does not read the signal.
+const READER = 'const ON = requiredOnlyTree();\nit.runIf(ON)("drops its example-org case", () => expect(ON).toBe(true));';
 const NONE = 'it("reads nothing", () => expect(typeof requiredOnlyTree).toBe("function"));';
 
 describe("a suite that reads the required-only signal (cinatra#5525)", () => {
-  it("a reader that is not in `signalReaders` fails the run, by the file it names and by the file vitest runs", async () => {
+  it("a reader that is not in `signalReaders` fails the run, by the file the test runner runs", async () => {
     const { runSuite } = await mod();
-    const root = await suiteRepo({ "src/named.test.mjs": NAMED, "src/unnamed.test.mjs": UNNAMED, "src/none.test.mjs": NONE }, {});
+    const root = await suiteRepo({ "src/named.test.mjs": READER, "src/unnamed.test.mjs": READER, "src/none.test.mjs": NONE }, {});
     const r = runSuite({ root, env: {} });
     expect(r.ok, text(r)).toBe(false);
     expect(text(r)).toMatch(/2 test file\(s\) read the required-only signal and are not in `signalReaders`[\s\S]*"src\/named\.test\.mjs"[\s\S]*"src\/unnamed\.test\.mjs"/);
     expect(text(r)).not.toMatch(/none\.test\.mjs/);
     // Without the list, a reader still fails the run: an absent list is not an empty one.
-    const bare = await suiteRepo({ "src/named.test.mjs": NAMED }, {});
+    const bare = await suiteRepo({ "src/named.test.mjs": READER }, {});
     rmSync(join(bare, READERS_LIST));
     const gone = runSuite({ root: bare, env: {} });
     expect(gone.ok, text(gone)).toBe(false);
@@ -64,14 +64,14 @@ describe("a suite that reads the required-only signal (cinatra#5525)", () => {
 
   it("a listed reader is accepted; a listed file that ran and did not read the signal fails as stale", async () => {
     const { runSuite } = await mod();
-    const ok = runSuite({ root: await suiteRepo({ "src/named.test.mjs": NAMED, "src/none.test.mjs": NONE }, { "src/named.test.mjs": "cinatra#5323" }), env: {} });
+    const ok = runSuite({ root: await suiteRepo({ "src/named.test.mjs": READER, "src/none.test.mjs": NONE }, { "src/named.test.mjs": "cinatra#5323" }), env: {} });
     expect(ok.ok, text(ok)).toBe(true);
     expect(text(ok)).toMatch(/signal readers OK — 1 file\(s\)/);
-    const stale = runSuite({ root: await suiteRepo({ "src/named.test.mjs": NAMED, "src/none.test.mjs": NONE }, { "src/named.test.mjs": "cinatra#5323", "src/none.test.mjs": "cinatra#5323" }), env: {} });
+    const stale = runSuite({ root: await suiteRepo({ "src/named.test.mjs": READER, "src/none.test.mjs": NONE }, { "src/named.test.mjs": "cinatra#5323", "src/none.test.mjs": "cinatra#5323" }), env: {} });
     expect(stale.ok, text(stale)).toBe(false);
     expect(text(stale)).toMatch(/1 file\(s\) in `signalReaders` or `machinery` ran and did not read the signal; REMOVE[\s\S]*- src\/none\.test\.mjs/);
     // A test of the required-only machinery itself stands in `machinery`, with a reason and no issue.
-    const machine = runSuite({ root: await suiteRepo({ "src/named.test.mjs": NAMED, "src/none.test.mjs": NONE }, {}, { "src/named.test.mjs": "its proof skips itself in the required-only run" }), env: {} });
+    const machine = runSuite({ root: await suiteRepo({ "src/named.test.mjs": READER, "src/none.test.mjs": NONE }, {}, { "src/named.test.mjs": "its proof skips itself in the required-only run" }), env: {} });
     expect(machine.ok, text(machine)).toBe(true);
     expect(text(machine)).toMatch(/signal readers OK — 1 file\(s\)[^\n]*`machinery`/);
   }, RUN);
@@ -88,21 +88,29 @@ describe("a suite that reads the required-only signal (cinatra#5525)", () => {
     expect(env).toEqual({ PATH: "/x" });
   });
 
-  it("records the caller it is given, else the running file, else an unknown caller; never without a report", async () => {
-    const { requiredOnlyTree, recordedReaders, suiteEnv, READERS_VAR, UNKNOWN_CALLER } = await mod();
+  it("records the file the test runner runs (expect.getState().testPath), else an unknown caller; never without a report", async () => {
+    const { requiredOnlyTree, runningTestFile, recordedReaders, suiteEnv, READERS_VAR, UNKNOWN_CALLER, REPO_ROOT } = await mod();
     expect(READERS_VAR).toBe("CINATRA_REQUIRED_ONLY_READERS");
+    // The test runner gives this file: an upgrade that removes the reading fails here, not silently.
+    expect(runningTestFile()).toBe(fileURLToPath(import.meta.url));
     const dir = mkdtempSync(join(tmpdir(), "required-only-readers-"));
     dirs.push(dir);
     const report = join(dir, "readers.txt");
-    const env = suiteEnv({}, report);
-    expect(requiredOnlyTree(env, pathToFileURL(join(dir, "src/a.test.mjs")).href)).toBe(true);
-    expect(requiredOnlyTree(env)).toBe(true); // inside vitest: this file
-    expect(requiredOnlyTree(suiteEnv({}), "/elsewhere/b.test.mjs")).toBe(true); // no report: nothing recorded
-    const recorded = recordedReaders(readFileSync(report, "utf8"), dir);
-    expect(recorded.has("src/a.test.mjs")).toBe(true);
-    expect([...recorded].some((f) => f.endsWith("required-only-signal-readers.test.mjs"))).toBe(true);
-    expect(recorded.size).toBe(2);
-    expect(recordedReaders(`${UNKNOWN_CALLER}\n`, dir)).toEqual(new Set([UNKNOWN_CALLER]));
+    expect(requiredOnlyTree(suiteEnv({}, report))).toBe(true); // inside vitest: this file
+    expect(requiredOnlyTree(suiteEnv({}))).toBe(true); // no report: nothing recorded
+    // Without the global expect vitest sets (outside a vitest worker), the reading gives an unknown caller.
+    const key = Symbol.for("expect-global");
+    const saved = Object.getOwnPropertyDescriptor(globalThis, key);
+    let outside;
+    try {
+      Object.defineProperty(globalThis, key, { value: undefined, writable: true, configurable: true });
+      outside = [runningTestFile(), requiredOnlyTree(suiteEnv({}, report))];
+    } finally {
+      Object.defineProperty(globalThis, key, saved);
+    }
+    expect(outside).toEqual([null, true]);
+    expect(readFileSync(report, "utf8").split("\n").filter(Boolean)).toEqual([fileURLToPath(import.meta.url), UNKNOWN_CALLER]);
+    expect(recordedReaders(readFileSync(report, "utf8"), REPO_ROOT)).toEqual(new Set(["scripts/ci/__tests__/required-only-signal-readers.test.mjs", UNKNOWN_CALLER]));
   });
 
   it("the list takes no `textExceptions`: the text check's only exceptions are the run-proven files", async () => {

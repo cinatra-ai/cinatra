@@ -1042,7 +1042,7 @@ describe("the committed rows skipped in both trees, and those skipped only witho
 
   it("in the full tree, run the way its suite runs it, every row skipped in both trees is fully skipped and every `fullySkipped` row runs a test", async (ctx) => {
     await ready();
-    if (requiredOnlyTree(process.env, import.meta.url)) ctx.skip();
+    if (requiredOnlyTree()) ctx.skip();
     const { rows, failures } = proveSkippedInFullTree({ root: REPO_ROOT, env: process.env });
     // The `noAssertions` rows (cinatra#5525) run in the same proof, with --expect.requireAssertions.
     const noAssertionsRows = Object.keys(SUITES)
