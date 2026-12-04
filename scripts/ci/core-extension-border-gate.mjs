@@ -147,7 +147,7 @@
 // (cinatra#5356).
 //
 // TOOL-NAME SETS (cinatra#5364, rule `pack-named-tool-name-set`): a set named
-// `*TOOL_NAMES`/`*ToolNames` whose value is `new Set([...])` is read by the parser. The same word
+// `*TOOL_NAMES`/`*ToolNames` whose value is `new Set([...])` or an array literal is read by the parser. The same word
 // rules decide; the contract doc's sections of `pack-named-core-tool` and `pack-named-passthrough` state the limits.
 //
 // REVERSED SLUGS AND HAND CATALOG READERS (cinatra#5364, rules `pack-slug-reversed-in-core` and
@@ -547,20 +547,25 @@ export const PACK_NAMED_TOOL_NAME_SET_RULE = "pack-named-tool-name-set";
 /** The names a variable declaration holds when it is a tool-name set (cinatra#5364), or null. Read
  *  from the syntax tree of the TypeScript parser: the declared name is an identifier that ends in
  *  `TOOL_NAMES` or `ToolNames` (core's OUTWARD_EFFECT_TOOL_NAMES and HIDDEN_TOOL_NAMES); its
- *  initializer, after unwrap (parentheses, `as`, `as const`, `satisfies`, `!`), is `new Set(...)`
- *  with or without type arguments, whose first argument, after unwrap, is an array literal (trailing
- *  commas and any layout are the parser's). Each element, after unwrap, that is a string literal, a
+ *  initializer, after unwrap (parentheses, `as`, `as const`, `satisfies`, `!`), is an array literal
+ *  (core's RUN_START_TOOL_NAMES, LIFECYCLE_SLOT_TOOL_NAMES, RESERVED_HOST_TOOL_NAMES), or
+ *  `new Set(...)` with or without type arguments whose first argument, after unwrap, is an array
+ *  literal (trailing commas and any layout are the parser's). Each element, after unwrap, that is a string literal, a
  *  template without a substitution or an identifier whose every binding in the file is a `const` of
  *  one such string (resolveComputedKey) is a name, as `{ name, node }`. Not read: a spread, a call, a
- *  template with a substitution, a plain array or `Object.freeze([...])` (no tool-name set in core
- *  takes those forms today), and a set built after the declaration (`.add`). */
+ *  template with a substitution, `Object.freeze([...])` (no tool-name list in core takes that form
+ *  today), and a set built after the declaration (`.add`). */
 function toolNameSetNames(sf, decl) {
   if (!ts.isIdentifier(decl.name)) return null;
   const declared = decl.name.text;
   if (!(declared.endsWith("TOOL_NAMES") || declared.endsWith("ToolNames"))) return null;
   const init = decl.initializer && unwrap(decl.initializer);
-  if (!init || !ts.isNewExpression(init) || !ts.isIdentifier(init.expression) || init.expression.text !== "Set") return null;
-  const arg = init.arguments?.[0] && unwrap(init.arguments[0]);
+  if (!init) return null;
+  let arg = null;
+  if (ts.isArrayLiteralExpression(init)) arg = init;
+  else if (ts.isNewExpression(init) && ts.isIdentifier(init.expression) && init.expression.text === "Set") {
+    arg = init.arguments?.[0] && unwrap(init.arguments[0]);
+  }
   if (!arg || !ts.isArrayLiteralExpression(arg)) return null;
   const out = [];
   for (const el of arg.elements) {

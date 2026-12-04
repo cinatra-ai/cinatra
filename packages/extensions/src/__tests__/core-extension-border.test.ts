@@ -4409,6 +4409,20 @@ describe("core/extension border — pack-named-tool-name-set", () => {
     ]);
   });
 
+  it("reads a plain-array tool-name list by the same name rule, with the same wrappers", () => {
+    const text = [
+      'export const RUN_TOOL_NAMES: readonly string[] = ["quill_ledger_start", "agent_run",];',
+      'const SLOT_TOOL_NAMES = ["quill_notes_publish"] as const;',
+      'const hostToolNames = (["quill_ledger_send"] satisfies readonly string[]);',
+      'const NOT_A_TOOL_LIST = ["quill_ledger_other"];',
+    ].join("\n");
+    expect(read(text)).toEqual([
+      "pack-named-tool-name-set 1 quill_ledger_start",
+      "pack-named-tool-name-set 2 quill_notes_publish",
+      "pack-named-tool-name-set 3 quill_ledger_send",
+    ]);
+  });
+
   it("does not read declaration text inside a string or a comment as a tool-name set", () => {
     const text = [
       'export const HELP = \'const X_TOOL_NAMES = new Set(["quill_ledger_send"])\';',

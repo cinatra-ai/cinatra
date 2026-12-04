@@ -548,15 +548,17 @@ rule (a run of two or more leading words of a package's name, anywhere at `_` bo
 reads a set whose name ends in `TOOL_NAMES` or `ToolNames` (core's `OUTWARD_EFFECT_TOOL_NAMES` and
 `HIDDEN_TOOL_NAMES`), and records its findings under its own rule id. The set is read with the
 TypeScript parser: a variable declaration with such a name whose value, through parentheses, `as`,
-`as const`, `satisfies` and `!`, is `new Set(...)` (type arguments allowed) of an array literal, in
-any layout and with trailing commas. Its names are the elements that are a string literal, a
+`as const`, `satisfies` and `!`, is an array literal or `new Set(...)` (type arguments allowed) of an
+array literal, in any layout and with trailing commas. Core's plain-array lists are read the same
+way: `RUN_START_TOOL_NAMES` in `packages/chat/src/run-start-tool-names.ts` and
+`src/lib/lifecycle/lifecycle-run-outbox.ts`, `LIFECYCLE_SLOT_TOOL_NAMES` in
+`packages/chat/src/assistant-parts.ts` and `RESERVED_HOST_TOOL_NAMES` in `src/lib/mcp-server.ts`;
+their names are core's own (`agent_run`, `agent_named_start`, `system_screen_lookup`), so they have no
+finding. Its names are the elements that are a string literal, a
 template without a substitution, or an identifier bound only to a `const` of one such string. Text
-in a string or a comment is never a declaration. Not read: spreads and other elements, a plain
-array under such a name (core has four: `RUN_START_TOOL_NAMES` in
-`packages/chat/src/run-start-tool-names.ts` and `src/lib/lifecycle/lifecycle-run-outbox.ts`,
-`LIFECYCLE_SLOT_TOOL_NAMES` in `packages/chat/src/assistant-parts.ts` and `RESERVED_HOST_TOOL_NAMES`
-in `src/lib/mcp-server.ts`), `Object.freeze([...])` under such a name (core has none), and names
-added later with `.add`. Other `*NAMES` sets (host names, header names, folder names) are not tool-name sets and are
+in a string or a comment is never a declaration. Not read: spreads and other elements,
+`Object.freeze([...])` under such a name (core has none), and names added later with `.add` or
+`.push`. Other `*NAMES` sets (host names, header names, folder names) are not tool-name sets and are
 not read. A name in such a set is
 a finding also when nobody registers it; its entry says so.
 
