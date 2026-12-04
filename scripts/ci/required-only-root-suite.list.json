@@ -5,7 +5,7 @@
     "src/lib/__tests__/extension-tool-origin-blog-pipeline-development.test.ts"
   ],
   "ceiling": 59,
-  "skippedEverywhere": {
+  "skippedInBothTrees": {
     "src/lib/__tests__/agent-templates-schema.test.ts": "needs a real SUPABASE_DB_URL; no root unit job has a database",
     "src/lib/__tests__/connector-instance-invoker-live-scale-smoke.test.ts": "needs WP_BASE_URL and WP_MCP_BASIC_AUTH (a live WordPress)",
     "src/lib/__tests__/connector-instance-mcp-wire-negotiation.manual.test.ts": "manual: needs RUN_CONNECTOR_WIRE_PROOF=1 and a live WordPress",

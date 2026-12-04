@@ -67,17 +67,37 @@
 //   A file skipped ONLY because an optional extension is absent stands in
 // `files` with the issue that moves the proof into the extension, as any
 // other listed file, and the list's `fullySkipped` names it.
-//   A FILE SKIPPED EVERYWHERE is skipped in the full tree as well: an env
+//   A FILE SKIPPED IN BOTH TREES is skipped in the full tree as well: an env
 // flag or a live service no job of this suite sets (it may run in another
 // job that sets it), a manual proof, a `describe.skip`. It is not a border
-// matter and takes no issue: a plain list names it in `skippedEverywhere`,
+// matter and takes no issue: a plain list names it in `skippedInBothTrees`,
 // `{ file: reason }`, the reason a short phrase ("needs WAYFLOW_HEALTH_URL").
-// Such a file leaves pass 1 and runs in pass 2 with the listed files; there it
-// must still be fully skipped, else the run fails ("it runs now": remove it).
 // It is not counted with `files` (so not against the root list's ceiling).
+//   THE CLAIM, PROVEN TWICE. A row says: every test of the file is skipped in
+// this kind of job, with only the required extensions AND with all of them.
+//   - In the required-only tree by pass 2: the file leaves pass 1 and runs in
+//     pass 2 with the listed files; it must still be fully skipped, else the
+//     run fails ("it runs now": remove it).
+//   - In the full tree by proveSkippedInFullTree(), called by a test of
+//     __tests__/required-only-root-suite.test.mjs that the root unit job
+//     ("Perpetual core invariants", `pnpm test:root`) runs on every pull
+//     request: one vitest run per suite of its rows, with the suite's own
+//     command in its own folder, without the signal, in that job's
+//     environment (no database, no registry, no live service, no browser
+//     flag; a suite whose config needs CINATRA_TEST_DB_URL gets the root
+//     suite's placeholder, see fullTreeEnv). Every row must be fully skipped
+//     there, else the test fails: RUNS_WITH_EXTENSIONS (the file belongs in
+//     `files` and `fullySkipped`). Under the signal the test skips itself.
+//   Limit, stated: the claim is about THIS kind of job, not every job. A file
+// that is skipped here but runs in another full-tree job that starts a
+// service or sets a flag is still recorded here; two rows today:
+// tests/e2e/steps/__tests__/browser-control-names.test.mjs (the step tests
+// job sets E2E_STEPS_UNIT_BROWSER=1) and
+// packages/agents/src/__tests__/agent-source-publish-claim-preflight.integration.test.ts
+// (the gated agents integration job starts a disposable registry).
 //   The two fields differ on purpose. `files` records a border debt: a proof
-// that belongs in an extension, which must only shrink. `skippedEverywhere`
-// records a fact about where a test runs, and pass 2 proves it on every run;
+// that belongs in an extension, which must only shrink. `skippedInBothTrees`
+// records a fact about where a test runs, proven in both trees on every run;
 // so it is not compared with the base and may grow at any time (a new
 // env-gated or manual test file is fine work). Each row still needs a reason
 // phrase (not empty, not an issue), its file on disk and in the suite's
@@ -101,7 +121,7 @@
 // SHARDS. `--run --shard <i>/<n>` runs pass 1 as vitest's own `--shard=<i>/<n>`:
 // every shard has the same command, config and list, so each test file of the
 // suite runs in exactly one shard, and every shard leaves out the listed files
-// and those skipped everywhere. Pass 2 (both kinds, each with its verdict) is
+// and those skipped in both trees. Pass 2 (both kinds, each with its verdict) is
 // not split: it runs whole in shard 1, because its verdict names a listed file
 // that did not run and a split would call the other shard's files "not run";
 // so a file of either kind is proven in shard 1, whichever shard pass 1 would
@@ -147,9 +167,9 @@
 //   --check   the list: readable, every file on disk and in the suite's folder,
 //             no growth against the base.
 //   --run     pass 1: the suite without the listed files and those skipped
-//             everywhere (must pass; one shard of it with --shard); pass 2:
+//             in both trees (must pass; one shard of it with --shard); pass 2:
 //             both kinds alone (each listed file must still fail, each file
-//             skipped everywhere must still be fully skipped; with --shard, in
+//             skipped in both trees must still be fully skipped; with --shard, in
 //             shard 1 only).
 //             Each failure prints the exact file list to add or remove.
 //   --derive  print a candidate list: every test file of the suite whose strings
@@ -251,27 +271,27 @@ export function parseList(text) {
 const isRepoRelative = (file) => !(file.startsWith("/") || file.includes("\\") || file.split("/").includes(".."));
 
 /**
- * A list's `skippedEverywhere` (see A FILE SKIPPED EVERYWHERE) as
+ * A list's `skippedInBothTrees` (see A FILE SKIPPED IN BOTH TREES) as
  * `{ file: reason }`; throws when it is not one, when a reason is empty or an
  * issue, or when a file also stands in `files`. A group list does not take it.
  */
-export function parseSkippedEverywhere(text, listedFiles = [], group = false) {
+export function parseSkippedInBothTrees(text, listedFiles = [], group = false) {
   const doc = JSON.parse(text);
-  const field = doc?.skippedEverywhere;
+  const field = doc?.skippedInBothTrees;
   if (field === undefined) return {};
-  if (group) throw new Error("its `skippedEverywhere` is not taken by a group list (next stage)");
-  if (!field || typeof field !== "object" || Array.isArray(field)) throw new Error("its `skippedEverywhere` is not an object of file: reason");
+  if (group) throw new Error("its `skippedInBothTrees` is not taken by a group list (next stage)");
+  if (!field || typeof field !== "object" || Array.isArray(field)) throw new Error("its `skippedInBothTrees` is not an object of file: reason");
   for (const [file, reason] of Object.entries(field)) {
-    if (typeof reason !== "string" || !reason.trim()) throw new Error(`the reason of ${file} in \`skippedEverywhere\` is empty`);
-    if (ISSUE_RE.test(reason.trim())) throw new Error(`the reason of ${file} in \`skippedEverywhere\` is an issue: a file skipped everywhere is not a border matter; name why it is skipped`);
+    if (typeof reason !== "string" || !reason.trim()) throw new Error(`the reason of ${file} in \`skippedInBothTrees\` is empty`);
+    if (ISSUE_RE.test(reason.trim())) throw new Error(`the reason of ${file} in \`skippedInBothTrees\` is an issue: a file skipped in both trees is not a border matter; name why it is skipped`);
     if (!isRepoRelative(file)) throw new Error(`${file} is not a repository-relative path`);
-    if (listedFiles.includes(file)) throw new Error(`${file} stands both in \`files\` and in \`skippedEverywhere\`: it is skipped for an absent extension or everywhere, not both`);
+    if (listedFiles.includes(file)) throw new Error(`${file} stands both in \`files\` and in \`skippedInBothTrees\`: it is skipped for an absent extension or in both trees, not both`);
   }
   return { ...field };
 }
 
-/** Pass 2's proof of `skippedEverywhere`: the named files that ran a test (`runs`) and those the run did not report (`notRun`). */
-export function judgeSkippedEverywhere(named, statuses) {
+/** Pass 2's proof of `skippedInBothTrees`: the named files that ran a test (`runs`) and those the run did not report (`notRun`). */
+export function judgeSkippedInBothTrees(named, statuses) {
   const runs = [];
   const notRun = [];
   for (const f of named) {
@@ -354,8 +374,8 @@ export const packagesGrowth = (base, head) => groupGrowth(base, head, "package")
  * The list compared with its copy on the base. A base without the list, whose
  * copy of this script is absent or does not name the list, is the introducing
  * change; a base whose script names the list but lacks it fails closed.
- * Only `files` (with `fullySkipped`) is compared: `skippedEverywhere` is not
- * (see A FILE SKIPPED EVERYWHERE).
+ * Only `files` (with `fullySkipped`) is compared: `skippedInBothTrees` is not
+ * (see A FILE SKIPPED IN BOTH TREES).
  */
 export function checkBase({ root, env, files, suite = suiteOf(), proven = new Set() }) {
   const result = compareFloorWithBase({
@@ -427,7 +447,7 @@ function checkGroup({ root, env, suite }) {
     const text = readFileSync(p, "utf8");
     packages = parseGroupList(text, suite.key);
     proven = parseFullySkipped(text, Object.values(packages).flatMap((f) => Object.keys(f)));
-    parseSkippedEverywhere(text, [], true);
+    parseSkippedInBothTrees(text, [], true);
   } catch (e) {
     return { ok: false, lines: [`${tag} FAIL — the list ${list} is not readable (${e.message}).`] };
   }
@@ -467,7 +487,7 @@ export function runCheck({ root = REPO_ROOT, env = process.env, suite: name = "r
     const text = readFileSync(p, "utf8");
     files = parseList(text);
     proven = parseFullySkipped(text, Object.keys(files));
-    everywhere = parseSkippedEverywhere(text, Object.keys(files));
+    everywhere = parseSkippedInBothTrees(text, Object.keys(files));
   } catch (e) {
     return { ok: false, lines: [`${tag} FAIL — the list ${list} is not readable (${e.message}).`] };
   }
@@ -479,7 +499,7 @@ export function runCheck({ root = REPO_ROOT, env = process.env, suite: name = "r
   const gone = all.filter((f) => !existsSync(join(root, f))).sort();
   if (gone.length) lines.push(`${tag} FAIL — ${gone.length} listed file(s) are not on disk; REMOVE them from ${list}:`, ...gone.map((f) => `  - ${f}`));
   const ok = guard.ok && outside.length === 0 && gone.length === 0;
-  const counts = `${Object.keys(files).length} listed file(s) and ${Object.keys(everywhere).length} skipped everywhere`;
+  const counts = `${Object.keys(files).length} listed file(s) and ${Object.keys(everywhere).length} skipped in both trees`;
   if (ok) lines.push(`${tag} OK — ${counts}, all on disk, ${guard.grewByRule ? "the list grew only by the rule's introducing change" : "the list does not grow"}.`);
   return { ok, lines, files, proven, everywhere };
 }
@@ -543,8 +563,8 @@ export function suiteArgv(root, suite = suiteOf()) {
   return [...testArgv(root, suite), ...(suite.args ?? [])];
 }
 
-function vitest(cwd, argv, out) {
-  const r = spawnSync("pnpm", ["exec", ...argv, "--reporter=default", "--reporter=json", `--outputFile.json=${out}`], { cwd, stdio: "inherit", env: suiteEnv() });
+function vitest(cwd, argv, out, env = suiteEnv()) {
+  const r = spawnSync("pnpm", ["exec", ...argv, "--reporter=default", "--reporter=json", `--outputFile.json=${out}`], { cwd, stdio: "inherit", env });
   let report = null;
   try {
     report = JSON.parse(readFileSync(out, "utf8"));
@@ -595,7 +615,7 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
   const dir = mkdtempSync(join(tmpdir(), "required-only-"));
   const lines = [];
   let ok = true;
-  const both = `${listed.length} listed file(s) and the ${named.length} skipped everywhere`;
+  const both = `${listed.length} listed file(s) and the ${named.length} skipped in both trees`;
 
   const part = shard ? ` shard ${shard.index}/${shard.count}` : "";
   const shardArgs = shard ? [`--shard=${shard.index}/${shard.count}`] : [];
@@ -621,7 +641,7 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
         `${tag} FAIL — pass 1: ${skipped.length} file(s) ran no test with only the required extensions present (every test skipped): they prove nothing here.`,
         `${tag} RECORD each of them in ${list}, one of two ways:`,
         `${tag}   A file that needs an optional extension goes in \`files\` with the issue that moves its proof into the extension, and in \`fullySkipped\`.`,
-        `${tag}   A file that never runs in this job, with or without the extensions (an env flag or live service the job does not set, a manual proof, a describe.skip), goes in \`skippedEverywhere\` with the reason, not an issue.`,
+        `${tag}   A file that never runs in this job, with or without the extensions (an env flag or live service the job does not set, a manual proof, a describe.skip), goes in \`skippedInBothTrees\` with the reason, not an issue.`,
         ...snippet(skipped),
       );
     }
@@ -632,21 +652,21 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
   if (shard && shard.index !== 1) {
     lines.push(`${tag} pass 2 (the ${both}, alone) runs in shard 1, not in${part}.`);
   } else if (listed.length || named.length) {
-    console.log(`${tag} pass 2: the ${both}, alone; each listed file must still fail, each file skipped everywhere must still be fully skipped`);
+    console.log(`${tag} pass 2: the ${both}, alone; each listed file must still fail, each file skipped in both trees must still be fully skipped`);
     const second = vitest(cwd, [...base, ...local], join(dir, "pass2.json"));
     if (!second.report) {
       ok = false;
       lines.push(`${tag} FAIL — pass 2 wrote no report (vitest exit ${second.status}).`);
     } else {
       const statuses = fileStatuses(second.report, root);
-      const everywhereVerdict = judgeSkippedEverywhere(named, statuses);
+      const everywhereVerdict = judgeSkippedInBothTrees(named, statuses);
       if (everywhereVerdict.runs.length) {
         ok = false;
-        lines.push(`${tag} FAIL — ${everywhereVerdict.runs.length} file(s) named in \`skippedEverywhere\` ran a test: it runs now: REMOVE them from \`skippedEverywhere\` in ${list}:`, ...everywhereVerdict.runs.map((f) => `  - ${f} (${statuses.get(f)})`));
+        lines.push(`${tag} FAIL — ${everywhereVerdict.runs.length} file(s) named in \`skippedInBothTrees\` ran a test: it runs now: REMOVE them from \`skippedInBothTrees\` in ${list}:`, ...everywhereVerdict.runs.map((f) => `  - ${f} (${statuses.get(f)})`));
       }
       if (everywhereVerdict.notRun.length) {
         ok = false;
-        lines.push(`${tag} FAIL — ${everywhereVerdict.notRun.length} file(s) named in \`skippedEverywhere\` are not in the suite (not run); REMOVE them from ${list}:`, ...everywhereVerdict.notRun.map((f) => `  - ${f}`));
+        lines.push(`${tag} FAIL — ${everywhereVerdict.notRun.length} file(s) named in \`skippedInBothTrees\` are not in the suite (not run); REMOVE them from ${list}:`, ...everywhereVerdict.notRun.map((f) => `  - ${f}`));
       }
       const { passed, notRun } = judgeSecondPass(listed, statuses);
       const unproven = judgeFullySkipped(new Set(listed.filter((f) => proven.has(f))), statuses);
@@ -663,11 +683,56 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
         lines.push(`${tag} FAIL — ${notRun.length} listed file(s) are not in the suite (not run); REMOVE them from ${list}:`, ...notRun.map((f) => `  - ${f}`));
       }
       if (!passed.length && !notRun.length && !unproven.length && !everywhereVerdict.runs.length && !everywhereVerdict.notRun.length) {
-        lines.push(`${tag} pass 2 OK — every listed file still fails without the optional extensions (${listed.length}); every file skipped everywhere is still fully skipped (${named.length}).`);
+        lines.push(`${tag} pass 2 OK — every listed file still fails without the optional extensions (${listed.length}); every file skipped in both trees is still fully skipped (${named.length}).`);
       }
     }
   }
   return { ok, lines };
+}
+
+/** What a `skippedInBothTrees` row that runs in the full tree is. */
+export const RUNS_WITH_EXTENSIONS =
+  "it runs with the extensions present, so it is skipped here only because an extension is absent: it belongs in `files` with its issue and in `fullySkipped`";
+
+/**
+ * The environment of the full-tree proof: the caller's without the signal and
+ * without vitest's own variables (the nested run is a run of its own). A suite
+ * whose config needs CINATRA_TEST_DB_URL (the agents integration config throws
+ * without it) gets the caller's SUPABASE_DB_URL, which in the root unit job is
+ * the root suite's placeholder: no database, as the job has none.
+ */
+export function fullTreeEnv(env = process.env) {
+  const out = Object.fromEntries(Object.entries(env).filter(([k]) => k !== REQUIRED_ONLY_VAR && !k.startsWith("VITEST")));
+  if (!out.CINATRA_TEST_DB_URL && out.SUPABASE_DB_URL) out.CINATRA_TEST_DB_URL = out.SUPABASE_DB_URL;
+  return out;
+}
+
+/**
+ * The full-tree half of every `skippedInBothTrees` row (see A FILE SKIPPED IN
+ * BOTH TREES): per plain suite whose list names rows, ONE vitest run of those
+ * files with the suite's own command in its own folder, without the signal.
+ * Every named file must be reported fully skipped. Returns `{ rows, failures }`;
+ * a failure is `{ suite, file, status }`.
+ */
+export function proveSkippedInFullTree({ root = REPO_ROOT, env = process.env } = {}) {
+  const rows = [];
+  const failures = [];
+  for (const name of Object.keys(SUITES)) {
+    const suite = suiteOf(name);
+    if (suite.group || !existsSync(join(root, suite.list))) continue;
+    const text = readFileSync(join(root, suite.list), "utf8");
+    const named = Object.keys(parseSkippedInBothTrees(text, Object.keys(parseList(text)))).sort();
+    if (!named.length) continue;
+    const dir = mkdtempSync(join(tmpdir(), "required-only-full-"));
+    const r = vitest(join(root, suite.dir), [...suiteArgv(root, suite), ...named.map((f) => suitePath(suite, f))], join(dir, "full.json"), fullTreeEnv(env));
+    const statuses = r.report ? fileStatuses(r.report, root) : new Map();
+    for (const file of named) {
+      rows.push(file);
+      const status = statuses.get(file) ?? (r.report ? "not run" : `no report, vitest exit ${r.status}`);
+      if (status !== "skipped") failures.push({ suite: name, file, status });
+    }
+  }
+  return { rows, failures };
 }
 
 /** The optional extensions: every package the two locks pin that `cinatra.extensions` does not declare. */

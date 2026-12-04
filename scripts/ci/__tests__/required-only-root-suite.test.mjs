@@ -2,7 +2,7 @@
 // that cannot pass without the optional extensions only shrinks, names files
 // that exist, and the two-pass verdicts print the files to add or remove.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -546,35 +546,35 @@ describe("a fully skipped file did not pass (cinatra#5058)", () => {
   });
 });
 
-describe("a file skipped everywhere (cinatra#5058)", () => {
+describe("a file skipped in both trees (cinatra#5058)", () => {
   // The names this block reads, loaded inside each test as the others are.
-  let parseSkippedEverywhere, judgeSkippedEverywhere;
+  let parseSkippedInBothTrees, judgeSkippedInBothTrees;
   // Each test first asserts the helpers exist, so on a script without them the test fails by assertion.
   const ready = async () => {
     await load();
-    ({ parseSkippedEverywhere, judgeSkippedEverywhere } = await import("../required-only-root-suite.mjs"));
-    expect(typeof parseSkippedEverywhere).toBe("function");
-    expect(typeof judgeSkippedEverywhere).toBe("function");
+    ({ parseSkippedInBothTrees, judgeSkippedInBothTrees } = await import("../required-only-root-suite.mjs"));
+    expect(typeof parseSkippedInBothTrees).toBe("function");
+    expect(typeof judgeSkippedInBothTrees).toBe("function");
   };
   const row = (f, status, tests) => ({ name: join("/r", f), status, assertionResults: tests.map((t) => ({ status: t })) });
-  const doc = (files, everywhere, extra = {}) => JSON.stringify({ note: "test", ...extra, ...(everywhere ? { skippedEverywhere: everywhere } : {}), files: Object.fromEntries(files.map((f) => [f, "cinatra#4853"])) });
+  const doc = (files, everywhere, extra = {}) => JSON.stringify({ note: "test", ...extra, ...(everywhere ? { skippedInBothTrees: everywhere } : {}), files: Object.fromEntries(files.map((f) => [f, "cinatra#4853"])) });
 
   it("names each file with a reason, never an issue, and never a file that also stands in `files`", async () => {
     await ready();
-    expect(parseSkippedEverywhere(doc([], { "src/b.test.ts": "needs WAYFLOW_HEALTH_URL" }), [])).toEqual({ "src/b.test.ts": "needs WAYFLOW_HEALTH_URL" });
-    expect(parseSkippedEverywhere(doc([], null), [])).toEqual({});
-    expect(() => parseSkippedEverywhere(doc([], { "src/b.test.ts": " " }), [])).toThrow(/empty/);
-    expect(() => parseSkippedEverywhere(doc([], { "src/b.test.ts": "cinatra#4853" }), [])).toThrow(/not a border matter/);
-    expect(() => parseSkippedEverywhere(doc(["src/b.test.ts"], { "src/b.test.ts": "manual" }), ["src/b.test.ts"])).toThrow(/not both/);
-    expect(() => parseSkippedEverywhere(JSON.stringify({ files: {}, skippedEverywhere: ["src/b.test.ts"] }), [])).toThrow(/not an object/);
-    expect(() => parseSkippedEverywhere(doc([], { "src/b.test.ts": "manual" }), [], true)).toThrow(/group list/);
+    expect(parseSkippedInBothTrees(doc([], { "src/b.test.ts": "needs WAYFLOW_HEALTH_URL" }), [])).toEqual({ "src/b.test.ts": "needs WAYFLOW_HEALTH_URL" });
+    expect(parseSkippedInBothTrees(doc([], null), [])).toEqual({});
+    expect(() => parseSkippedInBothTrees(doc([], { "src/b.test.ts": " " }), [])).toThrow(/empty/);
+    expect(() => parseSkippedInBothTrees(doc([], { "src/b.test.ts": "cinatra#4853" }), [])).toThrow(/not a border matter/);
+    expect(() => parseSkippedInBothTrees(doc(["src/b.test.ts"], { "src/b.test.ts": "manual" }), ["src/b.test.ts"])).toThrow(/not both/);
+    expect(() => parseSkippedInBothTrees(JSON.stringify({ files: {}, skippedInBothTrees: ["src/b.test.ts"] }), [])).toThrow(/not an object/);
+    expect(() => parseSkippedInBothTrees(doc([], { "src/b.test.ts": "manual" }), [], true)).toThrow(/group list/);
   });
 
   it("pass 2 proves it: a named file must still be fully skipped; one that ran a test, or did not run, is named", async () => {
     await ready();
     const s = fileStatuses({ testResults: [row("src/s.test.ts", "passed", ["skipped"]), row("src/p.test.ts", "passed", ["passed"]), row("src/f.test.ts", "failed", ["failed"])] }, "/r");
-    expect(judgeSkippedEverywhere(["src/s.test.ts"], s)).toEqual({ runs: [], notRun: [] });
-    expect(judgeSkippedEverywhere(["src/s.test.ts", "src/p.test.ts", "src/f.test.ts", "src/x.test.ts"], s)).toEqual({ runs: ["src/f.test.ts", "src/p.test.ts"], notRun: ["src/x.test.ts"] });
+    expect(judgeSkippedInBothTrees(["src/s.test.ts"], s)).toEqual({ runs: [], notRun: [] });
+    expect(judgeSkippedInBothTrees(["src/s.test.ts", "src/p.test.ts", "src/f.test.ts", "src/x.test.ts"], s)).toEqual({ runs: ["src/f.test.ts", "src/p.test.ts"], notRun: ["src/x.test.ts"] });
   });
 
   it("may grow at any time, against a base with or without the rule, and is counted apart from `files`; `files` still only shrinks", async () => {
@@ -586,7 +586,7 @@ describe("a file skipped everywhere (cinatra#5058)", () => {
     write(root, LIST_REL, doc(["src/a.test.ts"], { "src/b.test.ts": "needs WAYFLOW_HEALTH_URL" }));
     const first = runCheck({ root, env: ENV });
     expect(first.ok, first.lines.join("\n")).toBe(true);
-    expect(first.lines.join("\n")).toMatch(/1 listed file\(s\) and 1 skipped everywhere/);
+    expect(first.lines.join("\n")).toMatch(/1 listed file\(s\) and 1 skipped in both trees/);
     expect(Object.keys(first.files)).toEqual(["src/a.test.ts"]);
     expect(first.everywhere).toEqual({ "src/b.test.ts": "needs WAYFLOW_HEALTH_URL" });
     // A named file that is not on disk fails.
@@ -611,7 +611,9 @@ describe("a file skipped everywhere (cinatra#5058)", () => {
   describe("both passes, with a stand-in for vitest", () => {
     // A `pnpm` on PATH that answers `pnpm exec vitest run ...` with a JSON
     // report from STATUSES: pass 1 reports every file it does not exclude,
-    // pass 2 the files it names. "pass", "fail" or "skip" per file.
+    // pass 2 the files it names. "pass", "fail" or "skip" per file; "ext"
+    // passes when a made-up extension folder `extensions/x` is present and is
+    // skipped when it is absent.
     const STATUSES = "REQUIRED_ONLY_TEST_STATUSES";
     const FAKE = [
       "#!/usr/bin/env node",
@@ -622,7 +624,7 @@ describe("a file skipped everywhere (cinatra#5058)", () => {
       "const excluded = new Set(); const named = [];",
       'for (let i = 0; i < args.length; i++) { if (args[i] === "--exclude") excluded.add(args[++i]); else if (!args[i].startsWith("--") && !["exec", "vitest", "run"].includes(args[i])) named.push(args[i]); }',
       "const files = named.length ? named : Object.keys(statuses).filter((f) => !excluded.has(f));",
-      'const map = { pass: ["passed", "passed"], fail: ["failed", "failed"], skip: ["passed", "skipped"] };',
+      'const map = { pass: ["passed", "passed"], fail: ["failed", "failed"], skip: ["passed", "skipped"], ext: fs.existsSync(path.join(process.cwd(), "extensions", "x")) ? ["passed", "passed"] : ["passed", "skipped"] };',
       "const testResults = files.map((f) => ({ name: path.join(process.cwd(), f), status: map[statuses[f]][0], assertionResults: [{ status: map[statuses[f]][1] }] }));",
       "fs.writeFileSync(out, JSON.stringify({ testResults }));",
       'process.exit(testResults.some((r) => r.status === "failed") ? 1 : 0);',
@@ -635,7 +637,7 @@ describe("a file skipped everywhere (cinatra#5058)", () => {
       }
       saved = undefined;
     });
-    const run = (list, statuses, shard = null) => {
+    const setup = (list, statuses) => {
       const root = mkdtempSync(join(tmpdir(), "required-only-run-"));
       dirs.push(root);
       write(root, "package.json", JSON.stringify({ scripts: { "test:root": "vitest run" } }));
@@ -646,17 +648,47 @@ describe("a file skipped everywhere (cinatra#5058)", () => {
       saved = { PATH: process.env.PATH, [STATUSES]: process.env[STATUSES] };
       process.env.PATH = `${join(root, "bin")}:${process.env.PATH}`;
       process.env[STATUSES] = JSON.stringify(statuses);
-      return runSuite({ root, env: {}, suite: "root", shard });
+      return root;
+    };
+    const run = (list, statuses, shard = null) => runSuite({ root: setup(list, statuses), env: {}, suite: "root", shard });
+
+    // The full-tree half: the script's own proof, run here on a made-up tree.
+    let proveSkippedInFullTree, RUNS_WITH_EXTENSIONS;
+    const readyFull = async () => {
+      await ready();
+      ({ proveSkippedInFullTree, RUNS_WITH_EXTENSIONS } = await import("../required-only-root-suite.mjs"));
+      expect(typeof proveSkippedInFullTree).toBe("function");
+      expect(RUNS_WITH_EXTENSIONS).toMatch(/belongs in `files` with its issue and in `fullySkipped`/);
     };
 
-    it("a file skipped everywhere and named leaves pass 1 and is proven fully skipped in pass 2", async () => {
+    it("the full-tree proof passes a row whose file is skipped with the extensions present as well", async () => {
+      await readyFull();
+      const root = setup(doc(["src/a.test.ts"], { "src/b.test.ts": "manual" }), { "src/a.test.ts": "fail", "src/b.test.ts": "skip", "src/c.test.ts": "pass" });
+      write(root, "extensions/x/package.json", "{}\n");
+      expect(proveSkippedInFullTree({ root, env: { ...process.env, CINATRA_REQUIRED_ONLY_SUITE: "1" } })).toEqual({ rows: ["src/b.test.ts"], failures: [] });
+    });
+
+    it("the full-tree proof fails a row whose file runs when the extension is present: it is skipped only for an absent extension", async () => {
+      await readyFull();
+      const statuses = { "src/a.test.ts": "fail", "src/e.test.ts": "ext", "src/c.test.ts": "pass" };
+      const list = doc(["src/a.test.ts"], { "src/e.test.ts": "needs the x extension" });
+      // Without the extension the row looks skipped in both trees, and pass 2 accepts it.
+      const pruned = run(list, statuses);
+      expect(pruned.ok, pruned.lines.join("\n")).toBe(true);
+      // In the full tree it runs.
+      const root = setup(list, statuses);
+      write(root, "extensions/x/package.json", "{}\n");
+      expect(proveSkippedInFullTree({ root, env: process.env })).toEqual({ rows: ["src/e.test.ts"], failures: [{ suite: "root", file: "src/e.test.ts", status: "passed" }] });
+    });
+
+    it("a file skipped in both trees and named leaves pass 1 and is proven fully skipped in pass 2", async () => {
       await ready();
       const r = run(doc(["src/a.test.ts"], { "src/b.test.ts": "manual" }), { "src/a.test.ts": "fail", "src/b.test.ts": "skip", "src/c.test.ts": "pass" });
-      expect(r.lines.join("\n")).toMatch(/pass 2 OK — every listed file still fails without the optional extensions \(1\); every file skipped everywhere is still fully skipped \(1\)/);
+      expect(r.lines.join("\n")).toMatch(/pass 2 OK — every listed file still fails without the optional extensions \(1\); every file skipped in both trees is still fully skipped \(1\)/);
       expect(r.ok, r.lines.join("\n")).toBe(true);
     });
 
-    it("a file named in `skippedEverywhere` that runs a test fails the run: it runs now", async () => {
+    it("a file named in `skippedInBothTrees` that runs a test fails the run: it runs now", async () => {
       await ready();
       const r = run(doc(["src/a.test.ts"], { "src/b.test.ts": "manual" }), { "src/a.test.ts": "fail", "src/b.test.ts": "pass", "src/c.test.ts": "pass" });
       expect(r.lines.join("\n")).toMatch(/ran a test: it runs now[\s\S]*- src\/b\.test\.ts \(passed\)/);
@@ -666,7 +698,7 @@ describe("a file skipped everywhere (cinatra#5058)", () => {
     it("a fully skipped file that is not named is reported by pass 1, with both records to choose from", async () => {
       await ready();
       const r = run(doc(["src/a.test.ts"], null), { "src/a.test.ts": "fail", "src/b.test.ts": "skip", "src/c.test.ts": "pass" });
-      expect(r.lines.join("\n")).toMatch(/1 file\(s\) ran no test[\s\S]*`skippedEverywhere` with the reason[\s\S]*"src\/b\.test\.ts"/);
+      expect(r.lines.join("\n")).toMatch(/1 file\(s\) ran no test[\s\S]*`skippedInBothTrees` with the reason[\s\S]*"src\/b\.test\.ts"/);
       expect(r.ok).toBe(false);
     });
 
@@ -675,13 +707,54 @@ describe("a file skipped everywhere (cinatra#5058)", () => {
       const list = doc(["src/a.test.ts"], { "src/b.test.ts": "manual" });
       const statuses = { "src/a.test.ts": "fail", "src/b.test.ts": "skip", "src/c.test.ts": "pass" };
       const two = run(list, statuses, { index: 2, count: 2 });
-      expect(two.lines.join("\n")).toMatch(/pass 2 \(the 1 listed file\(s\) and the 1 skipped everywhere, alone\) runs in shard 1/);
+      expect(two.lines.join("\n")).toMatch(/pass 2 \(the 1 listed file\(s\) and the 1 skipped in both trees, alone\) runs in shard 1/);
       expect(two.ok, two.lines.join("\n")).toBe(true);
       const one = run(list, statuses, { index: 1, count: 2 });
-      expect(one.lines.join("\n")).toMatch(/every file skipped everywhere is still fully skipped \(1\)/);
+      expect(one.lines.join("\n")).toMatch(/every file skipped in both trees is still fully skipped \(1\)/);
       expect(one.ok, one.lines.join("\n")).toBe(true);
     });
   });
+});
+
+// The committed `skippedInBothTrees` rows (cinatra#5058). The first test runs in
+// every tree. The second is the full-tree half of each row's claim: it runs
+// each row's file the way its suite runs it, with the extensions present, and
+// every test of it must be skipped. In the required-only tree it skips itself
+// (pass 2 proves the other half there), so this file is never fully skipped.
+describe("the committed rows skipped in both trees", () => {
+  let parseSkippedInBothTrees, proveSkippedInFullTree, RUNS_WITH_EXTENSIONS, requiredOnlyTree;
+  const ready = async () => {
+    await load();
+    ({ parseSkippedInBothTrees, proveSkippedInFullTree, RUNS_WITH_EXTENSIONS, requiredOnlyTree } = await import("../required-only-root-suite.mjs"));
+    expect(typeof proveSkippedInFullTree).toBe("function");
+  };
+  const rowsOf = () =>
+    Object.keys(SUITES)
+      .map((name) => suiteOf(name))
+      .filter((s) => !s.group)
+      .flatMap((s) => {
+        const text = readFileSync(join(REPO_ROOT, s.list), "utf8");
+        return Object.entries(parseSkippedInBothTrees(text, Object.keys(parseList(text)))).map(([file, reason]) => ({ suite: s.name, file, reason }));
+      });
+
+  it("every row has a reason and its file is on disk, in its suite's folder", async () => {
+    await ready();
+    const rows = rowsOf();
+    expect(rows.length).toBeGreaterThan(0);
+    for (const { suite, file, reason } of rows) {
+      expect(reason.trim(), file).not.toBe("");
+      expect(existsSync(join(REPO_ROOT, file)), file).toBe(true);
+      expect(suitePath(suiteOf(suite), file), file).not.toBeNull();
+    }
+  });
+
+  it("every row's file is fully skipped in the full tree as well, run the way its suite runs it", async (ctx) => {
+    await ready();
+    if (requiredOnlyTree()) ctx.skip();
+    const { rows, failures } = proveSkippedInFullTree({ root: REPO_ROOT, env: process.env });
+    expect(rows.length).toBe(rowsOf().length);
+    expect(failures, failures.map((f) => `${f.file} (${f.suite}, ${f.status}): ${RUNS_WITH_EXTENSIONS}`).join("\n")).toEqual([]);
+  }, 600_000);
 });
 
 describe("the required-only signal (cinatra#5323)", () => {
