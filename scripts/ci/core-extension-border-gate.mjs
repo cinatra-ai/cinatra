@@ -163,7 +163,7 @@
 //
 // COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
 // preserved). A comment that names a pack to explain a gap states knowledge; it
-// does not encode it.
+// does not encode it. The comments are found by the TypeScript parser (maskComments).
 //
 // THE BASELINE (scripts/ci/core-extension-border-baseline.json) is SHRINK-ONLY. It
 // records the crossings that stood on main the day this gate landed, each with
@@ -308,89 +308,61 @@ export function walkProductFiles(dir, acc = [], repoRoot = null, accept = isProd
   return acc;
 }
 
-/** Replace every comment with spaces, keeping newlines (so line numbers are
- *  unchanged) and never mistaking a `//` inside a string literal for one. */
-export function maskComments(text) {
-  let out = "";
-  let i = 0;
-  const n = text.length;
-  // A `/` opens a REGEX literal (not a comment) when the last significant
-  // character is one that cannot end an expression. Without this state a regex
-  // holding `/` or `*` reads as a comment and the masker would swallow the rest
-  // of the file, DROPPING real crossings — the gate must never lose text.
-  const opensRegex = () => {
-    for (let k = out.length - 1; k >= 0; k -= 1) {
-      const ch = out[k];
-      if (ch === " " || ch === "\n" || ch === "\t" || ch === "\r") continue;
-      return "(,=:[!&|?{};+-*%^~<>".includes(ch);
-    }
-    return true;
-  };
-  while (i < n) {
-    const c = text[i];
-    const next = text[i + 1];
-    if (c === "/" && next !== "/" && next !== "*" && opensRegex()) {
-      out += c;
-      i += 1;
-      let inClass = false;
-      while (i < n && text[i] !== "\n") {
-        if (text[i] === "\\") {
-          out += text[i] + (text[i + 1] ?? "");
-          i += 2;
-          continue;
-        }
-        if (text[i] === "[") inClass = true;
-        else if (text[i] === "]") inClass = false;
-        out += text[i];
-        i += 1;
-        if (!inClass && text[i - 1] === "/") break;
-      }
-      continue;
-    }
-    if (c === "/" && next === "/") {
-      while (i < n && text[i] !== "\n") {
-        out += " ";
-        i += 1;
-      }
-      continue;
-    }
-    if (c === "/" && next === "*") {
-      out += "  ";
-      i += 2;
-      while (i < n && !(text[i] === "*" && text[i + 1] === "/")) {
-        out += text[i] === "\n" ? "\n" : " ";
-        i += 1;
-      }
-      out += i < n ? "  " : "";
-      i += 2;
-      continue;
-    }
-    if (c === '"' || c === "'" || c === "`") {
-      const quote = c;
-      out += c;
-      i += 1;
-      while (i < n) {
-        if (text[i] === "\\") {
-          out += text[i] + (text[i + 1] ?? "");
-          i += 2;
-          continue;
-        }
-        out += text[i];
-        if (text[i] === quote) {
-          i += 1;
-          break;
-        }
-        if (text[i] === "\n" && quote !== "`") {
-          i += 1;
-          break;
-        }
-        i += 1;
-      }
-      continue;
-    }
-    out += c;
-    i += 1;
+/** The comment ranges of `text` as the TypeScript parser reads the file (cinatra#5360): the file is
+ *  parsed with the script kind of its extension (scriptKindOf: JSX for .tsx and .jsx), and for every
+ *  token of the syntax tree (Node.getChildren, which the parser builds with its own template and
+ *  regular expression re-scanning) the trivia before it is read at `token.pos`:
+ *  `ts.getTrailingCommentRanges` gives its comments up to the first line break (those that close the
+ *  line of the token before), `ts.getLeadingCommentRanges` the comments after it. The end-of-file
+ *  token gives the comments after the last token. So a comment
+ *  inside a template's `${ }`, between JSX attributes or after a regular expression that holds `//` is
+ *  found, and a `//` inside a string, a template or a regular expression is not a comment. JsxText is
+ *  no trivia (`<p>// x</p>` is text), so its position is not read; the comment nodes of JSDoc are
+ *  not walked (they lie inside a comment). The parser is error-tolerant: a file with parse
+ *  diagnostics still gives its tree and its comments, and those are masked; no other path is taken. */
+let lastParsed = { file: null, text: null, sf: null };
+
+/** One parse of a file (no parent pointers) for the comment reading and the literal rules; the last
+ *  file's tree is kept, so the readings of one file share one parse. */
+function parseSource(file, text) {
+  if (lastParsed.file !== file || lastParsed.text !== text) {
+    lastParsed = { file, text, sf: ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file)) };
   }
+  return lastParsed.sf;
+}
+
+function commentRanges(text, file) {
+  const sf = parseSource(file, text);
+  const ranges = new Map();
+  const visit = (node) => {
+    if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode) return;
+    const children = node.getChildren(sf);
+    if (children.length === 0) {
+      if (node.kind === ts.SyntaxKind.JsxText) return;
+      for (const r of ts.getTrailingCommentRanges(text, node.pos) ?? []) ranges.set(r.pos, r.end);
+      for (const r of ts.getLeadingCommentRanges(text, node.pos) ?? []) ranges.set(r.pos, r.end);
+      return;
+    }
+    for (const child of children) visit(child);
+  };
+  visit(sf);
+  return ranges;
+}
+
+let lastMasked = { text: null, file: null, out: null };
+
+/** Replace every comment with spaces, keeping newlines (so line numbers and offsets are unchanged).
+ *  The comments are found by the TypeScript parser (commentRanges), never by a hand-made reader.
+ *  `file` names the file only for its extension (the script kind); without it the text is read as
+ *  TypeScript. */
+export function maskComments(text, file = "file.ts") {
+  if (lastMasked.text === text && lastMasked.file === file) return lastMasked.out;
+  const chars = text.split("");
+  for (const [pos, end] of commentRanges(text, file)) {
+    for (let k = pos; k < end; k += 1) if (chars[k] !== "\n") chars[k] = " ";
+  }
+  const out = chars.join("");
+  lastMasked = { text, file, out };
   return out;
 }
 
@@ -461,7 +433,7 @@ function occurrenceDetail(counts, rule, detail) {
  *  pack's type id, and a branch on a pack's package name. */
 export function scanTextForCrossings({ file, text, packs, workspacePackages }) {
   const namespaces = packTypeNamespaces(packs, workspacePackages);
-  const masked = maskComments(text);
+  const masked = maskComments(text, file);
   const out = [];
   const counts = new Map();
   const push = (rule, line, detail, message) => {
@@ -554,7 +526,7 @@ const TOOL_SET_RE =
  *  by scope; the name may not be a pack's. */
 export function scanScopedToolAdmissions({ file, text, packs }) {
   if (!/(?:TOOLS|Tools)\s*(?::[^=]*?)?=\s*new Set/.test(text)) return [];
-  const masked = maskComments(text);
+  const masked = maskComments(text, file);
   const tokens = packNameTokens(packs);
   const out = [];
   const counts = new Map();
@@ -1375,7 +1347,7 @@ export function regexLiteralLeaves(literal, leaves) {
  *  file, a fixture or test helper module). A file the parser cannot read fails closed. */
 function parseLiteralRuleFile(file, text) {
   if (DECLARATION_FILE_RE.test(file) || FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return null;
-  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file));
+  const sf = parseSource(file, text);
   const broken = (sf.parseDiagnostics ?? [])[0];
   if (broken) {
     throw new Error(

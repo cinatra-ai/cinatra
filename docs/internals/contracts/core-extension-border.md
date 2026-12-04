@@ -23,7 +23,9 @@ Tests (also test helpers and stubs under `tests/` and `__stubs__/`), mocks, fixt
 are outside the scan: a
 pack name in a fixture is the fixture doing its job, and a pack name in a generated
 map is the materializer crossing. Comments are masked before every scan, so a comment
-that names a pack to explain a gap states knowledge without encoding it. The
+that names a pack to explain a gap states knowledge without encoding it. The comments are
+found by the TypeScript parser (also inside a template's `${ }`, after a regular expression and
+between JSX attributes); a `//` inside a string or a template is text, not a comment. The
 materialized `extensions/` tree is never walked; it is a pack's own source at a pin. Only the
 manifest of each locked package is read there, for the declared type ids and the step kinds the
 extensions use, and its flow file `cinatra/oas.json`, for the shape values the flows name (below).

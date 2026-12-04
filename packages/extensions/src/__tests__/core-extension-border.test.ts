@@ -56,7 +56,7 @@ type Finding = {
 };
 
 type GateModule = {
-  maskComments: (text: string) => string;
+  maskComments: (text: string, file?: string) => string;
   packNameTokens: (packs: Iterable<string>) => Set<string>;
   admissionCrossesBorder: (tool: string, tokens: Set<string>) => string | null;
   scanTextForCrossings: (input: {
@@ -4869,6 +4869,40 @@ describe("core/extension border — pack-identity-outside-product-roots", () => 
       "made-up.d.ts": `declare const x: "${SCOPED}";\n`,
     });
     expect(got).toEqual(codeFindings("next.config.ts"));
+  });
+
+  // The comments are found by the TypeScript parser: a comment inside a template's substitution, in a
+  // nested template, after a regular expression or between JSX attributes is masked; a `//` inside a
+  // string or a template is no comment.
+  describe("comments, as the TypeScript parser finds them", () => {
+    const MIGRATION = "migrations/core/core__9003_made-up.mjs";
+    const q = `"${SCOPED}"`;
+
+    it("does not report a pinned name that stands only in a comment inside a template's substitution", () => {
+      expect(findingsOf({ [MIGRATION]: "const value = 1;\nexport const S = `${/* " + q + " documents history */ value}`;\n" })).toEqual([]);
+    });
+
+    it("does not report a pinned name in a comment inside a nested template's substitution", () => {
+      expect(findingsOf({ [MIGRATION]: "const x = 1;\nexport const S = `a${`b${/* " + q + " */ x}`}`;\n" })).toEqual([]);
+    });
+
+    it("reports the same name written as a string inside a template's substitution", () => {
+      expect(findingsOf({ [MIGRATION]: "export const S = `${" + q + "}`;\n" })).toEqual(codeFindings(MIGRATION));
+    });
+
+    it("does not report a pinned name in a comment after a regular expression that holds a quote and `//`", () => {
+      const text = 'export function f(s) {\n  return /"\\/\\//.test(s); // ' + q + " was the old form\n}\n";
+      expect(findingsOf({ [MIGRATION]: text })).toEqual([]);
+    });
+
+    it("reads a `//` inside a string as text: the name after it on the line is still found", () => {
+      expect(findingsOf({ [MIGRATION]: `export const U = "https://example.invalid/"; export const P = ${q};\n` })).toEqual(codeFindings(MIGRATION));
+    });
+
+    it("does not report a pinned name in a comment between JSX attributes", () => {
+      const text = 'export const A = () => <a b="1" /* ' + q + ' */ c="2" />;\n';
+      expect(findingsOf({ "made-up.tsx": text })).toEqual([]);
+    });
   });
 
   describe("the ledger of this rule", () => {
