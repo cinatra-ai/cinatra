@@ -1559,6 +1559,17 @@ the limits of the JSON leaf reading. The pull request path filter of the gates
 workflow does not name `migrations/manifest.d/`; a new fragment always comes
 with its module under `migrations/core/`, which the filter names.
 
+**YAML (cinatra#5360, stage 3).** The rule `pack-slug-in-core-yaml` runs the
+leaf reading over the YAML files at the repository root (the compose files and
+`pnpm-workspace.yaml`; not `pnpm-lock.yaml`, which pnpm writes) and under
+`docker/`, parsed by the `yaml` package with aliases expanded. A `#` comment is
+not part of the parsed data. Keys are those of stage 2. It landed with no
+entry. `package.json` needs no new reading: stage 5 reads all of it except the
+three declared lists the lock tests hold equal to the locks. Stated limits:
+YAML under `.github/`, `scripts/` and tests folders is not read; the pull
+request filter of the gates workflow does not name the compose files or
+`docker/**/*.yml`, so such a change is checked on main after the merge.
+
 ### The record road for registers
 
 Two guarded lists are registers of things allowed after a review, not floors

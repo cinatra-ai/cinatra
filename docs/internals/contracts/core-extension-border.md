@@ -236,8 +236,34 @@ the declared type id and namespace readings of `pack-type-id-in-core` do not run
 The gates workflow starts the check on a pull request through its path filter, which names
 `config/**/*.json` and `migrations/core/**` but not `migrations/manifest.d/`; a new fragment always
 comes with its module under `migrations/core/` (the schema-migration gate refuses it otherwise, and
-refuses an edit of a shipped fragment), so an ordinary change runs the check. Next stage: the YAML and
-compose files, the pack lists in `package.json`, and names no lock pins (above).
+refuses an edit of a shipped fragment), so an ordinary change runs the check. Next stage: names no lock
+pins (above).
+
+YAML (cinatra#5360, stage 3, rule `pack-slug-in-core-yaml`). The leaf reading reads core's own YAML
+files that are direct children of the repository root (today `docker-compose.yml`,
+`docker-compose.dev.yml`, `docker-compose.exec.yml` and `pnpm-workspace.yaml`; a new one is read by
+default) and the YAML files under `docker/` at any depth (today the graphiti and verdaccio configs and the
+wayflow clone compose template), with the same name filter and folder skips as the JSON rules. Not read,
+by exact name: `pnpm-lock.yaml`, which pnpm writes from `package.json` and `pnpm-workspace.yaml` (the
+install runs with `--frozen-lockfile`, which fails on drift); its extension names follow the root
+dependencies that stage 5 reads in `package.json`. Every document of a file is parsed by the `yaml`
+package (YAML 1.2, a root devDependency that the gates job installs) and converted to plain data with
+its aliases expanded, so a name in an anchor is reported at every place it is used. A comment (`#` to the
+end of the line) is no part of the parsed data and is never read. The key is that of stage 2: an array
+index is `[]` and a repeat at the same place is an occurrence. A file that does not parse is a finding.
+The rule landed with no entry: no YAML file it reads names a pinned pack today (the compose service
+names are short names without a kind suffix, cinatra#5356). `package.json` needs no new reading: stage 5
+reads every place of it except the three declared lists, which the lock tests hold equal to the locks
+(`cinatra.extensions` is a bijection with the required lock, `cinatra.systemExtensions` the same set, and
+every key of `cinatra.devExtensions` is pinned in one of the two locks, and the dev lock pins nothing
+else); its root dependency edges
+on artifact packs and the vendored skill bundle's agent id stand on the list already. Stated limits: YAML
+under `.github/` (workflows and actions are run by CI, not loaded by the build, the boot or the
+deployment; 16 leaves stand in three workflows today), under `scripts/` and in tests folders is not
+read, nor a number, a boolean, a leaf joined to other characters or a short name without a kind suffix.
+The gates workflow's pull request filter names `pnpm-workspace.yaml` but not the compose files or
+`docker/**/*.yml`; a pull request that changes only those does not run the check before the merge, and
+the run on main after the merge does. Next stage: names no lock pins (above).
 
 Reversed connector slugs (cinatra#5364, rule `pack-slug-reversed-in-core`). In the stage 1 positions
 (a string literal, a template without a substitution, JSX text), split by the same separators, a part
@@ -263,7 +289,8 @@ through another core module's re-export is found at the re-exporting file, not a
 call of `require()` and a computed `import()` are not read; a namespace import used only in type
 positions counts as a read.
 
-Not read in this stage (next stages, tracked in the issue): stylesheets, YAML,
+Not read in this stage (next stages, tracked in the issue): stylesheets, YAML outside the files of
+`pack-slug-in-core-yaml` (above),
 JSON in root directories other than `src/`, `packages/` and
 `config/` (`scripts/`, `migrations/`, `tests/`, `public/`, `.github/`; JSON under `docker/` is read by
 `pack-identity-outside-product-roots` and `config/build-config.manifest.json` and
