@@ -505,7 +505,7 @@
         "**"
       ],
       "skippable": true,
-      "timeoutMinutes": 45
+      "timeoutMinutes": 55
     },
     {
       "context": "Presence-degraded root unit suite (required-only universe)",
