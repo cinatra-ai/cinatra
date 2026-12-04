@@ -129,7 +129,50 @@ type GateModule = {
   singleFamilyStepKinds?: (manifests: Map<string, unknown>) => Map<string, string[]>;
 };
 
-const gate: GateModule = (await import(pathToFileURL(GATE_PATH).href)) as unknown as GateModule;
+const loadedGate = (await import(pathToFileURL(GATE_PATH).href)) as unknown as GateModule;
+
+// ONE SCAN OF THE PRODUCT'S OWN TREE (cinatra#5516). Many tests below ask for exactly
+// `scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH })`, each a full scan of about 30 s on a CI
+// runner. Such a call returns the outcome of the first one; any other argument (another key, another ledger, a
+// made-up tree) passes through unchanged. The scan reads no environment value of its own; the key holds the values
+// that change what its `git ls-files` child sees, so a test that changes one gets a fresh scan. The shared result is
+// deep-frozen (a Set or Map refuses add/set/delete/clear), so a test that mutates it fails at once instead of
+// changing what the others read. A scan that throws is shared too: each such call re-throws the same error.
+const deepFreeze = <T>(value: T): T => {
+  if (value === null || typeof value !== "object" || Object.isFrozen(value)) return value;
+  if (value instanceof Set || value instanceof Map) {
+    const refuse = () => {
+      throw new TypeError("the shared real-tree scan result is read-only");
+    };
+    for (const m of ["add", "set", "delete", "clear"]) Object.defineProperty(value, m, { value: refuse });
+    for (const v of value.values()) deepFreeze(v);
+    if (value instanceof Map) for (const k of value.keys()) deepFreeze(k);
+  }
+  Object.freeze(value);
+  for (const v of Object.values(value)) deepFreeze(v);
+  return value;
+};
+const SCAN_ENV_KEYS = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CEILING_DIRECTORIES"];
+const sharedScans = new Map<string, { ok: true; value: ReturnType<GateModule["scanRepository"]> } | { ok: false; error: unknown }>();
+const sharedScan: GateModule["scanRepository"] = (input) => {
+  const keys = input ? Object.keys(input) : [];
+  const realTree =
+    keys.length === 2 && input.repoRoot === REPO_ROOT && input.baselinePath === BASELINE_PATH && keys.includes("repoRoot") && keys.includes("baselinePath");
+  if (!realTree) return loadedGate.scanRepository(input);
+  const key = JSON.stringify(SCAN_ENV_KEYS.map((k) => process.env[k] ?? null));
+  let outcome = sharedScans.get(key);
+  if (!outcome) {
+    try {
+      outcome = { ok: true, value: deepFreeze(loadedGate.scanRepository(input)) };
+    } catch (error) {
+      outcome = { ok: false, error };
+    }
+    sharedScans.set(key, outcome);
+  }
+  if (!outcome.ok) throw outcome.error;
+  return outcome.value;
+};
+const gate: GateModule = { ...loadedGate, scanRepository: sharedScan };
 
 const PACKS = new Set(["@cinatra-ai/blog-pipeline-agent", "@cinatra-ai/screenshot-artifact"]);
 const WORKSPACE = new Set(["@cinatra-ai/agents", "@cinatra-ai/extensions", "@cinatra-ai/chat"]);
