@@ -143,6 +143,11 @@
 // ApiNode) that only one extension family's flow files (`cinatra/oas.json`) name. The values are
 // derived from the pinned flows; see the border document.
 //
+// CORE'S TOOL TABLES (cinatra#5354, rule `pack-named-core-tool-table`): the same candidate rows, by the
+// same pack-name rule; a row with no registration call counts when the name is a key of a tool table
+// of its file (toolTableKeys: a top-level `const` object literal whose entries are tool
+// configurations). See the border document.
+//
 // COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
 // preserved). A comment that names a pack to explain a gap states knowledge; it
 // does not encode it.
@@ -664,6 +669,71 @@ export function serverRegisterToolCalls({ file, text }) {
   return out;
 }
 
+/** `pack-named-core-tool-table` (cinatra#5354): the rule id of a pack-named tool that core registers
+ *  as a key of a tool table. Its own rule id, because the base guard never lets a rule it already
+ *  ratchets gain an entry: `pack-named-core-tool` stays shrink-only, and this reading is seeded once. */
+export const PACK_NAMED_CORE_TOOL_TABLE_RULE = "pack-named-core-tool-table";
+
+/** The value of a tool table entry is the registration's own configuration: an object literal with
+ *  a `description` or an `inputSchema` member (the fields `server.registerTool` takes). */
+const TOOL_CONFIG_FIELDS = new Set(["description", "inputSchema"]);
+
+function unwrapExpression(node) {
+  let n = node;
+  while (n && (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isTypeAssertionExpression(n))) {
+    n = n.expression;
+  }
+  return n;
+}
+
+function isToolConfig(node) {
+  const v = unwrapExpression(node);
+  return (
+    !!v &&
+    ts.isObjectLiteralExpression(v) &&
+    v.properties.some((p) => p.name && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) && TOOL_CONFIG_FIELDS.has(p.name.text))
+  );
+}
+
+/** The keys of one file's tool tables (cinatra#5354), read from the syntax tree of the TypeScript
+ *  parser, as Map<name, line>. A TOOL TABLE is the object literal initializer (through parentheses,
+ *  `as`, `satisfies` and `<T>`) of a `const` declared at the top level of the file (exported or not),
+ *  at least one of whose members is a property whose value is a tool configuration: an object literal
+ *  with a `description` or an `inputSchema` member. Every member of a tool table must be a property
+ *  whose key is an identifier, a string literal or a template without a substitution and whose value
+ *  is an object literal. FAIL CLOSED: any other member of a tool table (a spread, a computed key, a
+ *  shorthand property, a method or an accessor, a numeric key, a value that is not an object literal)
+ *  throws, naming the file, the line and the member. The line is the key's line; the first key
+ *  counts. */
+export function toolTableKeys({ file, text }) {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindOf(file));
+  const out = new Map();
+  const lineAt = (node) => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+  for (const st of sf.statements) {
+    if (!ts.isVariableStatement(st) || !(st.declarationList.flags & ts.NodeFlags.Const)) continue;
+    for (const decl of st.declarationList.declarations) {
+      const init = unwrapExpression(decl.initializer);
+      if (!init || !ts.isObjectLiteralExpression(init)) continue;
+      if (!init.properties.some((p) => ts.isPropertyAssignment(p) && isToolConfig(p.initializer))) continue;
+      for (const p of init.properties) {
+        const key =
+          ts.isPropertyAssignment(p) && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name) || ts.isNoSubstitutionTemplateLiteral(p.name))
+            ? p.name.text
+            : null;
+        if (key === null || !ts.isObjectLiteralExpression(unwrapExpression(p.initializer))) {
+          throw new Error(
+            `[core-extension-border] ${file}:${lineAt(p)} — the tool table ${decl.name.getText(sf)} holds a member the ` +
+              `${PACK_NAMED_CORE_TOOL_TABLE_RULE} rule cannot read (${compact(p.getText(sf))}); write each tool as a property ` +
+              "with a literal key and an object literal value — the gate fails closed",
+          );
+        }
+        if (!out.has(key)) out.set(key, lineAt(p.name));
+      }
+    }
+  }
+  return out;
+}
+
 /** A tool that core registers itself under a name that starts with one pinned pack's name
  *  (cinatra#5354, stage 1). The candidates are the `mcp` rows of `rows` (readCoreToolRegistrations).
  *  The inventory builder finds them by matching text, comments and strings included, so a row is
@@ -691,6 +761,14 @@ export function scanCoreToolRegistrations({ rows, packs, readText }) {
     if (!calls.has(file)) calls.set(file, serverRegisterToolCalls({ file, text: texts.get(file) }));
     return calls.get(file);
   };
+  const tables = new Map();
+  const tableKeysIn = (file) => {
+    if (!tables.has(file)) tables.set(file, toolTableKeys({ file, text: texts.get(file) }));
+    return tables.get(file);
+  };
+  // Every file with an `mcp` row has its tool tables read, so an entry the reading cannot read fails
+  // the check wherever it stands, not only beside a pack-named row.
+  for (const r of rows) if (r?.road === "mcp") tableKeysIn(String(r?.file ?? ""));
   const out = [];
   const seen = new Set();
   for (const r of rows) {
@@ -700,7 +778,24 @@ export function scanCoreToolRegistrations({ rows, packs, readText }) {
     const token = packTokenStartingName(name, tokens);
     if (!token || seen.has(`${file}::${name}`)) continue;
     const line = callsIn(file).get(name);
-    if (line === undefined) continue;
+    // cinatra#5354: a row with no registration call counts when the name is a key of one of the
+    // file's tool tables (toolTableKeys), under its own rule. A name with a call is reported by the
+    // call only, so a place is reported once.
+    if (line === undefined) {
+      const keyLine = tableKeysIn(file).get(name);
+      if (keyLine === undefined) continue;
+      seen.add(`${file}::${name}`);
+      out.push(
+        finding(
+          PACK_NAMED_CORE_TOOL_TABLE_RULE,
+          file,
+          keyLine,
+          name,
+          `core registers a tool under one pack's name (${token}) as a key of its tool table; the tools of one extension family are that family's, declared by it and reached through the generic roads`,
+        ),
+      );
+      continue;
+    }
     seen.add(`${file}::${name}`);
     out.push(
       finding(
@@ -2997,6 +3092,8 @@ export const KNOWN_RULES = new Set([
   "pack-skill-name-set-in-core",
   // cinatra#5354: shape values that one extension family's flows name.
   "pack-flow-shape-in-core",
+  // cinatra#5354: the keys of core's tool tables.
+  "pack-named-core-tool-table",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that

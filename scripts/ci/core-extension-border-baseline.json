@@ -25,7 +25,8 @@
     "unbounded-port-member",
     "vendor-short-name-in-core-name",
     "vendor-short-name-decision-in-core",
-    "pack-flow-shape-in-core"
+    "pack-flow-shape-in-core",
+    "pack-named-core-tool-table"
   ],
   "entries": [
     {
@@ -37,6 +38,36 @@
       "rule": "pack-flow-shape-in-core",
       "key": "src/app/api/agents/passthrough/route.ts::test_delivery_send",
       "reason": "The passthrough reshapes the test-delivery send result when the flow asks for this shape value, which only the email test delivery agent's flow names. It is one of the email family's passthrough arms in the route; cinatra#4513 removes it. It stood in the route when this rule landed (cinatra#5354)."
+    },
+    {
+      "rule": "pack-named-core-tool-table",
+      "key": "packages/agents/src/mcp/schemas.ts::email_outreach_initial_drafts_update",
+      "reason": "Core registers this draft-edit primitive as a key of its agents tool table under a pack-shaped name; the passthrough admits the same name (recorded under pack-named-passthrough). cinatra#4513 removes it. It stood in the table when this rule landed (cinatra#5354)."
+    },
+    {
+      "rule": "pack-named-core-tool-table",
+      "key": "packages/agents/src/mcp/schemas.ts::email_outreach_recipients_update",
+      "reason": "Core registers this recipient-set primitive as a key of its agents tool table under a pack-shaped name; the passthrough admits the same name (recorded under pack-named-passthrough). cinatra#4513 removes it. It stood in the table when this rule landed (cinatra#5354)."
+    },
+    {
+      "rule": "pack-named-core-tool-table",
+      "key": "packages/agents/src/mcp/schemas.ts::email_test_delivery_parse_action",
+      "reason": "Core registers this test-delivery primitive as a key of its agents tool table under a pack-shaped name; the passthrough admits the same name (recorded under pack-named-passthrough). cinatra#4513 removes it. It stood in the table when this rule landed (cinatra#5354)."
+    },
+    {
+      "rule": "pack-named-core-tool-table",
+      "key": "packages/agents/src/mcp/schemas.ts::email_test_delivery_run_send",
+      "reason": "Core registers this test-delivery primitive as a key of its agents tool table under a pack-shaped name; the passthrough admits the same name (recorded under pack-named-passthrough). cinatra#4513 removes it. It stood in the table when this rule landed (cinatra#5354)."
+    },
+    {
+      "rule": "pack-named-core-tool-table",
+      "key": "src/lib/blog/mcp/registry.ts::blog_post_update",
+      "reason": "Core registers this blog tool as a key of the host-side blog domain tool table under a pack-shaped name. cinatra#4522 removes it with the rest of src/lib/blog. It stood in the table when this rule landed (cinatra#5354)."
+    },
+    {
+      "rule": "pack-named-core-tool-table",
+      "key": "src/lib/blog/mcp/registry.ts::blog_wordpress_content_convert",
+      "reason": "Core registers this blog tool as a key of the host-side blog domain tool table under a pack-shaped name. cinatra#4522 removes it with the rest of src/lib/blog. It stood in the table when this rule landed (cinatra#5354)."
     },
     {
       "rule": "pack-named-passthrough",

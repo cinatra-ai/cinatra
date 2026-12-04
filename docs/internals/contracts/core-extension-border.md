@@ -523,9 +523,7 @@ Stated limits.
 
 Next stage.
 
-- The keys of `*TOOL_META*` tables. The builder matches every indented key of such a block as text,
-  nested keys included, so this needs its own reading of a table's top-level keys. The six tools
-  above stand there.
+- The keys of `*TOOL_META*` tables: read by `pack-named-core-tool-table` (below).
 - The `register_ctx` road.
 - Type ids in a namespace that no extension declares, and shape values. They need a property that
   does not fail when a generic name gets its first user. None is known yet. (Shape values that an
@@ -597,6 +595,51 @@ Next stage.
   and are not read yet.
 - The three campaign type ids that only prompt text names (`@cinatra-ai/campaigns:recipients`,
   `:email-draft-bundle`, `:email-followup-bundle`): they have no exact reading on the extensions' side.
+
+### `pack-named-core-tool-table` (cinatra#5354)
+
+Most core tools are registered from a table: the registry module loops over an object literal whose
+keys are the tool names and whose values hold each tool's description and input schema, and calls
+`server.registerTool` with a variable name. `pack-named-core-tool` reads only a call with the name
+written in it, so it does not see these. This rule reads the tables.
+
+What the check reads. The same candidates as `pack-named-core-tool` (the authz inventory's `mcp` rows
+of core files) and the same name rule (the name starts with two or more leading words of a package
+the locks pin now). A row with no registration call of its name counts when the name is a key of a
+tool table of the row's file. A tool table is read with the TypeScript parser: the object literal that
+initializes a `const` declared at the top level of the file (exported or not, through parentheses,
+`as`, `satisfies` and `<T>`), when at least one of its members is a property whose value is a tool
+configuration (an object literal with a `description` or an `inputSchema` member). Its keys are its
+top-level property names (an identifier, a string literal or a template without a substitution);
+nested keys are not tool names. The tables of every file with an `mcp` row are read, whether or not
+the file has a pack-named row. A name that also has a registration call is reported by
+`pack-named-core-tool` only. One finding per tool name and file; the detail is the tool name.
+
+Fails closed: a member of a tool table that is not a property with a literal key and an object
+literal value (a spread, a computed key, a shorthand property, a method or an accessor, a numeric key,
+a value held in a variable) stops the check with the file, the line and the member.
+
+The rule landed with six entries: the four email tools of `packages/agents/src/mcp/schemas.ts`
+(`email_test_delivery_run_send`, `email_test_delivery_parse_action`,
+`email_outreach_initial_drafts_update`, `email_outreach_recipients_update`; cinatra#4513 removes
+them, as it removes their passthrough admissions) and the two blog tools of
+`src/lib/blog/mcp/registry.ts` (`blog_post_update`, `blog_wordpress_content_convert`; cinatra#4522
+removes them with the rest of `src/lib/blog`). Of the 186 table keys in the 20 files that hold a tool
+table (of 25 files with an `mcp` row), no other key starts with a package's words.
+
+Stated limits.
+
+- A table in a file with no `mcp` row of the inventory is not read; the inventory decides the
+  registration files.
+- A tool registered through a helper call (a function that takes the name and calls
+  `server.registerTool` itself), a table built at run time (a spread of another table, a loop, an
+  `Object.fromEntries`) and a table declared inside a function are not read; a table member of such a
+  form stops the check.
+- A pack-named core tool name that core writes outside a registration (in a comparison, a lookup or
+  an argument) is not read by this rule, nor by the tool-name test, which reads only the names the
+  extensions register. One stands on main: the comparison with `"blog_post_update"` in
+  `src/lib/dashboards/portlet-actions.ts`.
+- The limits of `pack-named-core-tool` on the name rule hold here too.
 
 ### `vendor-short-name-in-core-name` (cinatra#5357, stage 1)
 
