@@ -6500,3 +6500,156 @@ describe("core/extension border — vendor-short-name-in-core-table and vendor-s
     });
   });
 });
+
+// cinatra#5361, stage 3 (rule `core-app-file-imports-vendor-named-module`): a product code file under
+// src/app that is no route entry file is read as the two page rules read a route entry file. Each
+// made-up tree holds one locked extension whose code calls a host that carries its short name
+// (`zorblax`), a vendor-named core module, a workspace package whose `exports` entry names a
+// vendor-named file, and the files of the test. The findings of the two page rules and of this rule
+// are compared together, so a report under the wrong rule fails by assertion.
+describe("core/extension border — core-app-file-imports-vendor-named-module", () => {
+  const APP_RULE = "core-app-file-imports-vendor-named-module";
+  const PAGE_RULE = "core-page-imports-vendor-named-module";
+  const EXPORTS_RULE = "core-page-imports-vendor-named-package-export";
+  type Vendor = { packages: string[]; host: string };
+  type AppGate = {
+    deriveVendorShortNames: (repoRoot: string, pinnedPacks: Iterable<string>) => Map<string, Vendor>;
+    scanRepository: (input: {
+      repoRoot: string;
+      baselinePath?: string;
+      ports?: boolean;
+      declaredTypeIds?: Map<string, string[]>;
+      singleFamilyKinds?: Map<string, string[]>;
+      coreToolRegistrations?: { primitiveName: string; file: string; road: string; line: number }[];
+      vendorShortNames?: Map<string, Vendor> | null;
+    }) => { findings: Finding[]; violations: Finding[] };
+  };
+  const agate = gate as unknown as AppGate;
+  const PACKAGE = "@example-org/zorblax-connector";
+  const BASE: Record<string, string> = {
+    "cinatra-required-extensions.lock.json": JSON.stringify({ packages: [{ packageName: PACKAGE }] }),
+    "cinatra-dev-extensions.lock.json": JSON.stringify({ packages: [{ packageName: PACKAGE }] }),
+    "extensions/example-org/zorblax-connector/src/client.ts": 'export const call = (p: string) => fetch("https://api.zorblax.dev/x/" + p);\n',
+    "packages/agents/src/synthetic-kind-table.ts":
+      'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+    "tsconfig.json": JSON.stringify({ compilerOptions: { paths: { "@/*": ["./src/*"] } } }),
+    "src/lib/zorblax-sync.ts": "export const a = 1;\n",
+    "src/lib/plain-utils.ts": "export const b = 1;\n",
+    "packages/x/package.json": JSON.stringify({ name: "@example-org/x", exports: { "./a": "./src/zorblax-bridge.ts" } }),
+    "packages/x/src/zorblax-bridge.ts": "export const z = 1;\n",
+    "src/app/page.tsx": "export default function P() { return null; }\n",
+  };
+  // The findings of the three rules as `rule file detail`, sorted.
+  const run = (files: Record<string, string>): string[] => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-app-files-"));
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      for (const [f, text] of Object.entries({ ...BASE, ...files })) {
+        mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+        writeFileSync(path.join(root, f), text);
+      }
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      const vendors = agate.deriveVendorShortNames(root, [PACKAGE]);
+      const r = agate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map(), vendorShortNames: vendors });
+      return r.violations
+        .filter((f) => [APP_RULE, PAGE_RULE, EXPORTS_RULE].includes(f.rule))
+        .map((f) => `${f.rule} ${f.file} ${f.detail}`)
+        .sort();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const SYNC = "src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)";
+  const BRIDGE = "packages/x/src/zorblax-bridge.ts (file zorblax-bridge carries zorblax)";
+  // A helper that imports the vendor-named module: the control finding of the trees below.
+  const CONTROL = { "src/app/ctl/panel.tsx": 'import { a } from "../../lib/zorblax-sync";\nexport const Panel = () => a;\n' };
+  const CONTROL_FINDING = `${APP_RULE} src/app/ctl/panel.tsx imports ${SYNC}`;
+
+  it("a helper beside a page that imports a vendor-named module by a relative specifier is a finding", () => {
+    expect(run({ "src/app/dash/panel.tsx": 'import { a } from "../../lib/zorblax-sync";\nexport const Panel = () => a;\n' })).toEqual([
+      `${APP_RULE} src/app/dash/panel.tsx imports ${SYNC}`,
+    ]);
+  });
+
+  it('a server action file ("use server") that imports a vendor-named module by a tsconfig alias is a finding', () => {
+    expect(run({ "src/app/dash/actions.ts": '"use server";\nimport { a } from "@/lib/zorblax-sync";\nexport async function save() { return a; }\n' })).toEqual([
+      `${APP_RULE} src/app/dash/actions.ts imports ${SYNC}`,
+    ]);
+  });
+
+  it("a helper that imports a vendor-named file through a workspace package's `exports` entry is a finding of this rule", () => {
+    expect(run({ "src/app/dash/apis.tsx": 'import { z } from "@example-org/x/a";\nexport const Apis = () => z;\n' })).toEqual([
+      `${APP_RULE} src/app/dash/apis.tsx imports ${BRIDGE}`,
+    ]);
+  });
+
+  it("one import, one report: a page entry stays with the two page rules, a file that is no page entry is reported under this rule only", () => {
+    expect(
+      run({
+        "src/app/dash/page.tsx": 'import { a } from "@/lib/zorblax-sync";\nimport { z } from "@example-org/x/a";\nexport default function P() { return a + z; }\n',
+        "src/app/dash/view.tsx": 'import { a } from "@/lib/zorblax-sync";\nimport { z } from "@example-org/x/a";\nexport const V = () => a + z;\n',
+      }),
+    ).toEqual([
+      `${APP_RULE} src/app/dash/view.tsx imports ${BRIDGE}`,
+      `${APP_RULE} src/app/dash/view.tsx imports ${SYNC}`,
+      `${PAGE_RULE} src/app/dash/page.tsx imports ${SYNC}`,
+      `${EXPORTS_RULE} src/app/dash/page.tsx imports ${BRIDGE}`,
+    ]);
+  });
+
+  it("a helper that imports a core module whose name carries no vendor name is no finding", () => {
+    expect(run({ ...CONTROL, "src/app/dash/panel.tsx": 'import { b } from "@/lib/plain-utils";\nexport const Panel = () => b;\n' })).toEqual([CONTROL_FINDING]);
+  });
+
+  it.each([
+    ["a type-only import", 'import type { a } from "@/lib/zorblax-sync";\nexport const h = (x: typeof a) => x;\n'],
+    ["an export … from", 'export { a } from "@/lib/zorblax-sync";\n'],
+    ["a dynamic import() of a string literal", 'export const h = async () => (await import("@/lib/zorblax-sync")).a;\n'],
+  ])("reads %s in a file that is no page entry", (_form, text) => {
+    expect(run({ "src/app/form/helper.ts": text })).toEqual([`${APP_RULE} src/app/form/helper.ts imports ${SYNC}`]);
+  });
+
+  it("does not read a file under `__tests__` or under a test double folder", () => {
+    expect(
+      run({
+        ...CONTROL,
+        "src/app/dash/__tests__/helper.ts": 'import { a } from "@/lib/zorblax-sync";\nexport const h = a;\n',
+        "src/app/dash/__mocks__/helper.ts": 'import { a } from "@/lib/zorblax-sync";\nexport const h = a;\n',
+      }),
+    ).toEqual([CONTROL_FINDING]);
+  });
+
+  it("stated limit: one hop, so a helper that imports a neutral module re-exporting a vendor-named one is no finding", () => {
+    expect(
+      run({
+        ...CONTROL,
+        "src/lib/neutral-index.ts": 'export * from "./zorblax-sync";\n',
+        "src/app/hop/panel.tsx": 'import { a } from "@/lib/neutral-index";\nexport const Panel = () => a;\n',
+      }),
+    ).toEqual([CONTROL_FINDING]);
+  });
+
+  it("stated limit: a folder the file itself stands in is left to the vendor-name rule, so a helper importing its neighbour there is no finding", () => {
+    expect(
+      run({
+        ...CONTROL,
+        "src/app/zorblax/neighbour.ts": "export const n = 1;\n",
+        "src/app/zorblax/panel.tsx": 'import { n } from "./neighbour";\nexport const Panel = () => n;\n',
+      }),
+    ).toEqual([CONTROL_FINDING]);
+  });
+
+  it("is a rule of its own, and on the real tree every finding is recorded with its removing issue, and nothing else is", () => {
+    expect(gate.KNOWN_RULES.has(APP_RULE)).toBe(true);
+    const r = agate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+    const found = r.findings.filter((f) => f.rule === APP_RULE).map((f) => `${f.file}::${f.detail}`).sort();
+    expect(found).toContain("src/app/setup/model/actions.ts::imports src/lib/nango-system.ts (file nango-system carries nango)");
+    expect(found).toContain("src/app/configuration/llm/apis-page.tsx::imports packages/sdk-ui/src/nango.ts (file nango carries nango)");
+    const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    expect(doc.rules).toContain(APP_RULE);
+    const recorded = doc.entries.filter((x: { rule: string }) => x.rule === APP_RULE);
+    expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
+    expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
+  }, 120_000);
+});

@@ -2,6 +2,7 @@
   "note": "SHRINK-ONLY ledger of the core/extension border crossings that stood in this tree the day scripts/ci/core-extension-border-gate.mjs landed. Every entry names ONE file and ONE detail, and states in one line why it stands today; there is no wildcard and no shape match. A crossing outside this ledger fails CI immediately. A `pack-shaped-core-domain` entry additionally records the line count of every product file it holds: a NEW file inside it, or a recorded file above its recorded count, is a failure, because the ledger may shrink and never grow. Regenerate with `node scripts/ci/core-extension-border-gate.mjs --write-baseline`, which carries every stated reason forward and refuses to leave a new entry unexplained. See docs/internals/contracts/core-extension-border.md. `rules` lists the rules this ledger ratchets: a rule absent from it on the base branch is seeded in the pull request that adds it, and a listed rule never gains an entry.",
   "schemaVersion": 1,
   "rules": [
+    "core-app-file-imports-vendor-named-module",
     "core-page-imports-vendor-named-module",
     "core-page-imports-vendor-named-package-export",
     "materialized-extension-file",
@@ -39,6 +40,81 @@
     "pack-slug-in-core-manifest-json"
   ],
   "entries": [
+    {
+      "rule": "core-app-file-imports-vendor-named-module",
+      "key": "src/app/campaigns/actions.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+    },
+    {
+      "rule": "core-app-file-imports-vendor-named-module",
+      "key": "src/app/campaigns/actions.ts::imports src/lib/openai-connection-store.ts (file openai-connection-store carries openai)",
+      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the provider key store of one vendor. cinatra#5114 removes it."
+    },
+    {
+      "rule": "core-app-file-imports-vendor-named-module",
+      "key": "src/app/configuration/development/public-base-url-form.tsx::imports src/components/tailscale-logo.tsx (file tailscale-logo carries tailscale)",
+      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the logo of one vendor. cinatra#4519 removes it."
+    },
+    {
+      "rule": "core-app-file-imports-vendor-named-module",
+      "key": "src/app/configuration/llm/anthropic-diagnostics-card.tsx::imports src/app/configuration/llm/anthropic-diagnostics-contract.ts (file anthropic-diagnostics-contract carries anthropic)",
+      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the diagnostics contract of one vendor connector. cinatra#4519 removes it."
+    },
+    {
+      "rule": "core-app-file-imports-vendor-named-module",
+      "key": "src/app/configuration/llm/apis-page.tsx::imports packages/sdk-ui/src/nango.ts (file nango carries nango)",
+      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the gateway of one vendor in core, through the SDK package export. cinatra#5067 removes it."
+    },
+    {
+      "rule": "core-app-file-imports-vendor-named-module",
+      "key": "src/app/configuration/llm/apis-page.tsx::imports src/app/configuration/llm/anthropic-diagnostics-card.tsx (file anthropic-diagnostics-card carries anthropic)",
+      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the diagnostics card of one vendor connector. cinatra#4519 removes it."
+    },
+    {
+      "rule": "core-app-file-imports-vendor-named-module",
+      "key": "src/app/configuration/llm/apis-page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+    },
+    {
+      "rule": "core-app-file-imports-vendor-named-module",
+      "key": "src/app/configuration/llm/apis-page.tsx::imports src/lib/openai-connection-store.ts (file openai-connection-store carries openai)",
+      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the provider key store of one vendor. cinatra#5114 removes it."
+    },
+    {
+      "rule": "core-app-file-imports-vendor-named-module",
+      "key": "src/app/configuration/llm/apis-page.tsx::imports src/lib/openai-partial-save-notice.ts (file openai-partial-save-notice carries openai)",
+      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the save notice of one vendor provider. cinatra#5114 removes it."
+    },
+    {
+      "rule": "core-app-file-imports-vendor-named-module",
+      "key": "src/app/configuration/llm/diagnostics-actions.ts::imports src/app/configuration/llm/anthropic-diagnostics-contract.ts (file anthropic-diagnostics-contract carries anthropic)",
+      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the diagnostics contract of one vendor connector. cinatra#4519 removes it."
+    },
+    {
+      "rule": "core-app-file-imports-vendor-named-module",
+      "key": "src/app/configuration/llm/diagnostics-actions.ts::imports src/lib/anthropic-skill-probe-service.ts (file anthropic-skill-probe-service carries anthropic)",
+      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the skill probe of one vendor provider. cinatra#5117 removes it."
+    },
+    {
+      "rule": "core-app-file-imports-vendor-named-module",
+      "key": "src/app/setup/model/actions.ts::imports src/lib/anthropic-setup-consent-store.ts (file anthropic-setup-consent-store carries anthropic)",
+      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the setup consent store of one vendor provider. cinatra#5117 removes it."
+    },
+    {
+      "rule": "core-app-file-imports-vendor-named-module",
+      "key": "src/app/setup/model/actions.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+    },
+    {
+      "rule": "core-app-file-imports-vendor-named-module",
+      "key": "src/app/setup/model/openai-provider-step.tsx::imports src/lib/openai-connection-store.ts (file openai-connection-store carries openai)",
+      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the provider key store of one vendor. cinatra#5114 removes it."
+    },
+    {
+      "rule": "core-app-file-imports-vendor-named-module",
+      "key": "src/app/setup/setup-flash.ts::imports src/lib/openai-partial-save-notice.ts (file openai-partial-save-notice carries openai)",
+      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the save notice of one vendor provider. cinatra#5114 removes it."
+    },
     {
       "rule": "core-page-imports-vendor-named-module",
       "key": "src/app/api/app/setup-status/route.ts::imports src/lib/openai-connection-store.ts (file openai-connection-store carries openai)",
