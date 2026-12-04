@@ -5476,7 +5476,9 @@ jobs:
   # cinatra#5058: core's ROOT integration tiers with only the required
   # extensions present: the root package scripts named in
   # scripts/ci/required-only-root-integration-suite.list.json, each a plain
-  # `vitest run` of one vitest/integration config, one after the other. The
+  # `vitest run` of one vitest/integration config, one after the other; then
+  # (cinatra#5528) the root integration test files that "Extension-anchor
+  # lifecycle DB tests" runs one by one. The
   # database and Redis are this job's own service containers on RANDOM host
   # ports (cinatra#3267); no step starts a server or a step-run container, and
   # the prune writes its record to this job's own $RUNNER_TEMP, so no fixed
@@ -5494,8 +5496,9 @@ jobs:
     # prune, install and map regeneration included) + 1 for the Better Auth
     # schema pass + 19 for the 16 tiers (an estimate, not yet measured here:
     # about 35 s each with start-up, doubled for a loaded pool, pass 2 included)
-    # + the margin (5).
-    timeout-minutes: 45
+    # + 10 for the 11 single test files and the run-seam store schema (the same
+    # estimate) + the margin (5).
+    timeout-minutes: 55
     services:
       postgres:
         image: postgres:18
@@ -5598,6 +5601,21 @@ jobs:
 
       - name: Root integration tiers with only the required extensions (listed files must still fail)
         run: node scripts/ci/required-only-root-suite.mjs --run --suite root-integration
+
+      # The root integration test files that "Extension-anchor lifecycle DB
+      # tests" runs one by one (cinatra#5528), each as `vitest run <file>` with
+      # the variables its step there sets (the list's `env`). The run-seam file
+      # reads its own store schema, provisioned as in that job.
+      - name: Provision a store schema for the run-seam suite (cinatra#1705 AC9)
+        env:
+          SUPABASE_SCHEMA: cinatra_exec_run_seam
+        run: node --import tsx scripts/ci/apply-store-schema.mjs
+
+      - name: Required-only root integration file list (shrink-only, every file on disk)
+        run: node scripts/ci/required-only-root-suite.mjs --check --suite root-integration-files
+
+      - name: Root integration test files with only the required extensions (listed files must still fail)
+        run: node scripts/ci/required-only-root-suite.mjs --run --suite root-integration-files
 
   # Publish a GitHub Release for a semver v* tag with auto-generated notes
   # (merged PRs / commits since the previous tag). A SEPARATE job (least

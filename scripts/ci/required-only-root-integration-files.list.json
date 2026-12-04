@@ -1,0 +1,57 @@
+{
+  "note": "Root integration test files that a full-tree step runs on its own (`pnpm exec vitest run <file>`, job extension-lifecycle-db-tests), run the same way with only the required extensions present (cinatra#5528): each member under `tests` is a test file, with the files of it that cannot pass there (only the member itself, with the issue that moves its proof into the extension); `fullySkipped` names a listed file that runs no test there (its full-tree column is not proven here); `env` holds, per member, the variables its full-tree step sets. Shrink-only: no file is added against the base to a member the base lists, no member the base lists leaves the run, and a file that passes without the optional extensions must leave the list.",
+  "tests": {
+    "src/lib/__tests__/integration/anthropic-skill-upload-outbox.integration.test.ts": {},
+    "src/lib/__tests__/integration/blog-pipeline-install-record-heal.integration.test.ts": {
+      "src/lib/__tests__/integration/blog-pipeline-install-record-heal.integration.test.ts": "cinatra#4853"
+    },
+    "src/lib/__tests__/integration/demote-optional-extension-anchors.test.ts": {},
+    "src/lib/__tests__/integration/extension-declared-tables-boot-activation.integration.test.ts": {},
+    "src/lib/__tests__/integration/install-batch-compensation-scope.integration.test.ts": {},
+    "src/lib/__tests__/integration/org-write-archive-race.integration.test.ts": {},
+    "src/lib/__tests__/integration/skill-injection-drop-ledger.integration.test.ts": {},
+    "src/lib/dashboards/__tests__/integration/dashboard-actor-team-roles.integration.test.ts": {},
+    "src/lib/execution/__tests__/run-seam-declared-environment.integration.test.ts": {},
+    "src/lib/objects/__tests__/artifact-promotion-approvals.integration.test.ts": {},
+    "src/lib/objects/__tests__/memory-promotion-atomic-apply.integration.test.ts": {}
+  },
+  "fullySkipped": [
+    "src/lib/__tests__/integration/blog-pipeline-install-record-heal.integration.test.ts"
+  ],
+  "env": {
+    "src/lib/__tests__/integration/anthropic-skill-upload-outbox.integration.test.ts": {
+      "CINATRA_DB_INTEGRATION_TESTS": "1"
+    },
+    "src/lib/__tests__/integration/blog-pipeline-install-record-heal.integration.test.ts": {
+      "CINATRA_DB_INTEGRATION_TESTS": "1"
+    },
+    "src/lib/__tests__/integration/demote-optional-extension-anchors.test.ts": {
+      "CINATRA_DB_INTEGRATION_TESTS": "1"
+    },
+    "src/lib/__tests__/integration/extension-declared-tables-boot-activation.integration.test.ts": {
+      "CINATRA_DB_INTEGRATION_TESTS": "1"
+    },
+    "src/lib/__tests__/integration/install-batch-compensation-scope.integration.test.ts": {
+      "CINATRA_DB_INTEGRATION_TESTS": "1"
+    },
+    "src/lib/__tests__/integration/org-write-archive-race.integration.test.ts": {
+      "CINATRA_DB_INTEGRATION_TESTS": "1"
+    },
+    "src/lib/__tests__/integration/skill-injection-drop-ledger.integration.test.ts": {
+      "CINATRA_DB_INTEGRATION_TESTS": "1"
+    },
+    "src/lib/dashboards/__tests__/integration/dashboard-actor-team-roles.integration.test.ts": {
+      "CINATRA_DB_INTEGRATION_TESTS": "1"
+    },
+    "src/lib/execution/__tests__/run-seam-declared-environment.integration.test.ts": {
+      "CINATRA_DB_INTEGRATION_TESTS": "1",
+      "SUPABASE_SCHEMA": "cinatra_exec_run_seam"
+    },
+    "src/lib/objects/__tests__/artifact-promotion-approvals.integration.test.ts": {
+      "CINATRA_DB_INTEGRATION_TESTS": "1"
+    },
+    "src/lib/objects/__tests__/memory-promotion-atomic-apply.integration.test.ts": {
+      "CINATRA_DB_INTEGRATION_TESTS": "1"
+    }
+  }
+}

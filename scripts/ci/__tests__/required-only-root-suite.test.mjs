@@ -414,6 +414,116 @@ describe("the root integration tiers (cinatra#5058)", () => {
   });
 });
 
+// The root integration test files run one by one (cinatra#5528): the list check.
+const RF_LIST = "scripts/ci/required-only-root-integration-files.list.json";
+const RF_A = "src/lib/__tests__/integration/a.integration.test.ts";
+const RF_B = "src/lib/__tests__/integration/b.test.ts";
+/** A root integration files list: `members` as `{ file: [listed files] }`; `env` defaults to the database gate per member. */
+const rfDoc = (members, env, extra = {}) =>
+  JSON.stringify({
+    note: "test",
+    ...extra,
+    tests: Object.fromEntries(Object.entries(members).map(([k, fs]) => [k, Object.fromEntries(fs.map((f) => [f, "cinatra#4853"]))])),
+    env: env ?? Object.fromEntries(Object.keys(members).map((k) => [k, { CINATRA_DB_INTEGRATION_TESTS: "1" }])),
+  });
+
+describe("the root integration test files run one by one (cinatra#5528)", () => {
+  // Every test first asserts the suite exists, so on a script without it the test fails by assertion.
+  const ready = async () => {
+    await load();
+    expect(Object.keys(SUITES)).toContain("root-integration-files");
+  };
+  /** A repository whose base holds both files, this script naming the list, and optionally the list. */
+  function rfRepo(baseMembers, { script = `// reads ${RF_LIST}\n` } = {}) {
+    const root = repo([]);
+    for (const f of [RF_A, RF_B]) write(root, f, "export {};\n");
+    write(root, SCRIPT_REL, `${script}// ${SKIP_RULE} (a base that has the fully-skipped rule)\n`);
+    if (baseMembers) write(root, RF_LIST, rfDoc(baseMembers));
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "base rf");
+    return root;
+  }
+  const check = (root, env = {}) => runCheck({ root, env, suite: "root-integration-files" });
+
+  it("is a group of root test files, each run as `vitest run <file>` at the repository root", async () => {
+    await ready();
+    const g = suiteOf("root-integration-files");
+    expect(g).toMatchObject({ list: RF_LIST, group: true, key: "tests" });
+    const one = packageSuite(g, RF_A, { SUPABASE_SCHEMA: "own" });
+    expect(one).toMatchObject({ list: RF_LIST, dir: ".", only: RF_A, env: { SUPABASE_SCHEMA: "own" } });
+    expect(suiteArgv("/no/such/root", one)).toEqual(["vitest", "run", RF_A]);
+    for (const bad of ["tests/a.test.ts", "src/a.ts", "src/../a.test.ts", "src/./a.test.ts", "/src/a.test.ts"]) {
+      expect(() => parseGroupList(JSON.stringify({ tests: { [bad]: {} } }), "tests"), bad).toThrow(/src\/<path>\.test/);
+    }
+  });
+
+  it("--check refuses a member without an `env` entry, an `env` entry for a non-member, a non-literal value and the signal as a name", async () => {
+    await ready();
+    const root = rfRepo({ [RF_A]: [], [RF_B]: [] });
+    const cases = [
+      [{ [RF_A]: {} }, /has no `env` entry/],
+      [{ [RF_A]: {}, [RF_B]: {}, "src/c.test.ts": {} }, /names src\/c\.test\.ts, which is not a member/],
+      [{ [RF_A]: { CINATRA_DB_INTEGRATION_TESTS: 1 }, [RF_B]: {} }, /has CINATRA_DB_INTEGRATION_TESTS, not a plain NAME: "literal" pair/],
+      [{ [RF_A]: { SUPABASE_SCHEMA: "${{ env.X }}" }, [RF_B]: {} }, /has SUPABASE_SCHEMA, not a plain NAME/],
+      [{ [RF_A]: { lower: "1" }, [RF_B]: {} }, /has lower, not a plain NAME/],
+      [{ [RF_A]: { CINATRA_REQUIRED_ONLY_SUITE: "0" }, [RF_B]: {} }, /has CINATRA_REQUIRED_ONLY_SUITE, not a plain NAME/],
+    ];
+    for (const [env, re] of cases) {
+      write(root, RF_LIST, rfDoc({ [RF_A]: [], [RF_B]: [] }, env));
+      const r = check(root);
+      expect(r.ok, JSON.stringify(env)).toBe(false);
+      expect(r.lines.join("\n"), JSON.stringify(env)).toMatch(re);
+    }
+    write(root, RF_LIST, JSON.stringify({ note: "t", tests: { [RF_A]: {} } }));
+    expect(check(root).lines.join("\n")).toMatch(/the list has no `env` object/);
+  });
+
+  it("--check fails a member not on disk and a listed file that is not the member itself; it takes no `skippedInBothTrees`", async () => {
+    await ready();
+    const root = rfRepo({ [RF_A]: [], [RF_B]: [] });
+    write(root, RF_LIST, rfDoc({ [RF_A]: [RF_B], [RF_B]: [], "src/gone.test.ts": [] }));
+    const r = check(root);
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toMatch(/the file src\/gone\.test\.ts is not on disk; REMOVE it from/);
+    expect(r.lines.join("\n")).toMatch(/1 listed file\(s\) are outside src\/lib\/__tests__\/integration\/a\.integration\.test\.ts[^\n]*\n {2}- src\/lib\/__tests__\/integration\/b\.test\.ts/);
+    write(root, RF_LIST, rfDoc({ [RF_A]: [RF_A], [RF_B]: [] }, null, { skippedInBothTrees: { [RF_B]: "manual" } }));
+    expect(check(root).lines.join("\n")).toMatch(/`skippedInBothTrees` is not taken/);
+    write(root, RF_LIST, rfDoc({ [RF_A]: [RF_A], [RF_B]: [] }, null, { fullySkipped: [RF_A] }));
+    const ok = check(root);
+    expect(ok.ok, ok.lines.join("\n")).toBe(true);
+    expect(ok.envs).toEqual({ [RF_A]: { CINATRA_DB_INTEGRATION_TESTS: "1" }, [RF_B]: { CINATRA_DB_INTEGRATION_TESTS: "1" } });
+  });
+
+  it("a base whose script does not name the list is its introducing change; a file added to a member the base lists fails, and so does a member that left", async () => {
+    await ready();
+    const intro = rfRepo(null, { script: "// the script before the root integration files\n" });
+    write(intro, RF_LIST, rfDoc({ [RF_A]: [RF_A] }));
+    const r = check(intro, ENV);
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+    expect(r.lines.join("\n")).toMatch(/introducing change/);
+    const root = rfRepo({ [RF_A]: [], [RF_B]: [] });
+    write(root, RF_LIST, rfDoc({ [RF_A]: [RF_A], [RF_B]: [] }));
+    const grew = check(root, ENV);
+    expect(grew.ok).toBe(false);
+    expect(grew.lines.join("\n")).toMatch(/GREW[\s\S]*\+ src\/lib\/__tests__\/integration\/a\.integration\.test\.ts/);
+    write(root, RF_LIST, rfDoc({ [RF_A]: [] }));
+    expect(check(root, ENV).lines.join("\n")).toMatch(/b\.test\.ts \(the file left the run\)/);
+  });
+
+  it("the committed list is readable, every member is on disk, and each runs with the database gate its full-tree step sets", async () => {
+    await ready();
+    const r = check(REPO_ROOT);
+    expect(r.ok, r.lines.join("\n")).toBe(true);
+    expect(Object.keys(r.members)).toHaveLength(11);
+    for (const m of Object.keys(r.members)) expect(r.envs[m].CINATRA_DB_INTEGRATION_TESTS, m).toBe("1");
+    expect(Object.values(r.envs).filter((e) => e.SUPABASE_SCHEMA === "cinatra_exec_run_seam")).toHaveLength(1);
+    // The blog-pipeline test skips every case without the optional blog-post-artifact folder (review one of 5555).
+    const blog = "src/lib/__tests__/integration/blog-pipeline-install-record-heal.integration.test.ts";
+    expect(r.members[blog]).toEqual({ [blog]: "cinatra#4853" });
+    expect([...r.proven]).toEqual([blog]);
+  });
+});
+
 describe("the two passes", () => {
   // A row as vitest's JSON reporter writes it: the file's status and one test of the same status.
   const report = (root, rows) => ({ testResults: rows.map(([f, status]) => ({ name: join(root, f), status, assertionResults: [{ status }] })) });
@@ -671,6 +781,9 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
     // its `kill` ends the stand-in by that signal after the report is written.
     const STATUSES = "REQUIRED_ONLY_TEST_STATUSES";
     const RUN = "REQUIRED_ONLY_TEST_RUN";
+    // When set, the stand-in appends each run's files and these variables to that file.
+    const SEEN = "REQUIRED_ONLY_TEST_SEEN";
+    const SEEN_VARS = ["CINATRA_DB_INTEGRATION_TESTS", "SUPABASE_SCHEMA", "JOB_ONLY", "CINATRA_REQUIRED_ONLY_SUITE"];
     const FAKE = [
       "#!/usr/bin/env node",
       'const fs = require("node:fs"), path = require("node:path");',
@@ -689,6 +802,7 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
       'if (over.extra) testResults.push({ name: path.join(process.cwd(), over.extra), status: "passed", assertionResults: [{ status: "passed" }] });',
       "const report = { success: over.success ?? failedRows === 0, numFailedTestSuites: over.numFailedTestSuites ?? failedRows, numFailedTests: failedTests, testResults };",
       "fs.writeFileSync(out, JSON.stringify(report));",
+      `if (process.env.${SEEN}) fs.appendFileSync(process.env.${SEEN}, JSON.stringify({ files, env: Object.fromEntries(${JSON.stringify(SEEN_VARS)}.map((k) => [k, process.env[k]])) }) + "\\n");`,
       "if (over.kill) process.kill(process.pid, over.kill);",
       "process.exit(over.exit ?? (failedRows ? 1 : 0));",
     ].join("\n");
@@ -870,6 +984,103 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
       expect(one.ok, one.lines.join("\n")).toBe(true);
     });
 
+    // The root integration files list (cinatra#5528): each member runs alone, with its own variables.
+    describe("the root integration files, one by one", () => {
+      const C = "src/lib/__tests__/integration/c.test.ts";
+      const rfRun = (members, statuses, { env = null, extra = {}, over = null, job = {} } = {}) => {
+        const root = setup(doc([], null), statuses, null, over);
+        write(root, RF_LIST, rfDoc(members, env, extra));
+        const seen = join(root, "seen.ndjson");
+        const keep = Object.fromEntries([SEEN, ...Object.keys(job)].map((k) => [k, process.env[k]]));
+        Object.assign(process.env, { [SEEN]: seen }, job);
+        try {
+          const r = runSuite({ root, env: {}, suite: "root-integration-files" });
+          const runs = existsSync(seen) ? readFileSync(seen, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
+          return { ...r, text: r.lines.join("\n"), runs };
+        } finally {
+          for (const [k, v] of Object.entries(keep)) {
+            if (v === undefined) delete process.env[k];
+            else process.env[k] = v;
+          }
+        }
+      };
+      const readyRf = async () => {
+        await ready();
+        expect(Object.keys(SUITES)).toContain("root-integration-files");
+      };
+
+      it("each member runs alone, with its `env` merged over the job's and the signal kept; a member that passes needs no record", async () => {
+        await readyRf();
+        const env = { [RF_A]: { CINATRA_DB_INTEGRATION_TESTS: "1", SUPABASE_SCHEMA: "own" }, [RF_B]: { CINATRA_DB_INTEGRATION_TESTS: "1" } };
+        const r = rfRun({ [RF_A]: [], [RF_B]: [] }, { [RF_A]: "pass", [RF_B]: "pass", [C]: "pass" }, { env, job: { SUPABASE_SCHEMA: "cinatra", JOB_ONLY: "j" } });
+        expect(r.ok, r.text).toBe(true);
+        expect(r.runs).toEqual([
+          { files: [RF_A], env: { CINATRA_DB_INTEGRATION_TESTS: "1", SUPABASE_SCHEMA: "own", JOB_ONLY: "j", CINATRA_REQUIRED_ONLY_SUITE: "1" } },
+          { files: [RF_B], env: { CINATRA_DB_INTEGRATION_TESTS: "1", SUPABASE_SCHEMA: "cinatra", JOB_ONLY: "j", CINATRA_REQUIRED_ONLY_SUITE: "1" } },
+        ]);
+        expect(r.text).toMatch(/a\.integration\.test\.ts\] pass 1 OK — 1 test file\(s\) ran/);
+      });
+
+      it("a failing member that is not listed is reported with the row to add", async () => {
+        await readyRf();
+        const r = rfRun({ [RF_A]: [], [RF_B]: [] }, { [RF_A]: "fail", [RF_B]: "pass" });
+        expect(r.ok).toBe(false);
+        expect(r.text).toMatch(/a\.integration\.test\.ts\] FAIL — pass 1 \(vitest exit 1\): 1 file\(s\) fail with only the required extensions present\.[\s\S]*"src\/lib\/__tests__\/integration\/a\.integration\.test\.ts": "cinatra#4853",/);
+      });
+
+      it("a member listed in `files` has no pass 1 and must still fail in pass 2; one that passes there must leave the list", async () => {
+        await readyRf();
+        const failing = rfRun({ [RF_A]: [RF_A], [RF_B]: [] }, { [RF_A]: "fail", [RF_B]: "pass" });
+        expect(failing.ok, failing.text).toBe(true);
+        expect(failing.text).toMatch(/a\.integration\.test\.ts\] pass 1: the file is listed; it runs in pass 2 only\./);
+        expect(failing.runs.map((x) => x.files)).toEqual([[RF_A], [RF_B]]);
+        const passing = rfRun({ [RF_A]: [RF_A], [RF_B]: [] }, { [RF_A]: "pass", [RF_B]: "pass" });
+        expect(passing.ok).toBe(false);
+        expect(passing.text).toMatch(/1 listed file\(s\) PASS without the optional extensions; REMOVE them from[^\n]*\n {2}- src\/lib\/__tests__\/integration\/a\.integration\.test\.ts \(passed\)/);
+      });
+
+      it("a fully skipped member is recorded in `files` and `fullySkipped` only: unlisted, it is told the one way this list takes", async () => {
+        await readyRf();
+        const unlisted = rfRun({ [RF_A]: [], [RF_B]: [] }, { [RF_A]: "skip", [RF_B]: "pass" });
+        expect(unlisted.ok).toBe(false);
+        expect(unlisted.text).toMatch(/RECORD each of them in [^\n]*, the one way this list takes:/);
+        expect(unlisted.text).not.toMatch(/skippedInBothTrees/);
+        const listed = rfRun({ [RF_A]: [RF_A], [RF_B]: [] }, { [RF_A]: "skip", [RF_B]: "pass" }, { extra: { fullySkipped: [RF_A] } });
+        expect(listed.ok, listed.text).toBe(true);
+        expect(listed.text).toMatch(/or is fully skipped as `fullySkipped` names it \(1\)/);
+      });
+
+      it("a member's run goes through runError: a run killed by a signal, or one that reports another file, is refused", async () => {
+        await readyRf();
+        const killed = rfRun({ [RF_A]: [], [RF_B]: [] }, { [RF_A]: "pass", [RF_B]: "pass" }, { over: { when: RF_A, kill: "SIGKILL" } });
+        expect(killed.ok).toBe(false);
+        expect(killed.text).toMatch(/a\.integration\.test\.ts\] FAIL — pass 1: the test run did not end by itself: signal SIGKILL\./);
+        const extra = rfRun({ [RF_A]: [], [RF_B]: [] }, { [RF_A]: "pass", [RF_B]: "pass", [C]: "pass" }, { over: { when: RF_A, extra: C } });
+        expect(extra.ok).toBe(false);
+        expect(extra.text).toMatch(/a\.integration\.test\.ts\] FAIL — pass 1: the run reported a file it was not asked for: src\/lib\/__tests__\/integration\/c\.test\.ts\./);
+      });
+
+      it("a member's run whose file failed but which exits 0 is refused, listed (pass 2) or not (pass 1), and its file is not judged", async () => {
+        await readyRf();
+        const listed = rfRun({ [RF_A]: [RF_A], [RF_B]: [] }, { [RF_A]: "fail", [RF_B]: "pass" }, { over: { when: RF_A, exit: 0 } });
+        expect(listed.ok).toBe(false);
+        expect(listed.text).toMatch(/a\.integration\.test\.ts\] FAIL — pass 2, the files that must still fail \(1\): the test runner exited 0 although a file failed/);
+        const unlisted = rfRun({ [RF_A]: [], [RF_B]: [] }, { [RF_A]: "fail", [RF_B]: "pass" }, { over: { when: RF_A, exit: 0 } });
+        expect(unlisted.ok).toBe(false);
+        expect(unlisted.text).toMatch(/a\.integration\.test\.ts\] FAIL — pass 1: the test runner exited 0 although a file failed/);
+        expect(unlisted.text).not.toMatch(/fail with only the required extensions present/);
+      });
+
+      it("the full-tree proof leaves this list alone: its `fullySkipped` rows are not proven there (stated limit)", async () => {
+        await readyFull();
+        expect(Object.keys(SUITES)).toContain("root-integration-files");
+        const root = setup(doc([], null), { [RF_A]: "ext", [RF_B]: "pass" });
+        write(root, RF_LIST, rfDoc({ [RF_A]: [RF_A], [RF_B]: [] }, null, { fullySkipped: [RF_A] }));
+        write(root, "extensions/x/package.json", "{}\n");
+        expect(proveSkippedInFullTree({ root, env: process.env })).toEqual({ rows: [], failures: [] });
+      });
+    });
+
     // A run counts only when it agrees with its files (cinatra#5058, review two of 5543).
     describe("a run counts only when it agrees with its files", () => {
       const LIST = doc(["src/a.test.ts", "src/x.test.ts"], { "src/b.test.ts": "manual" }, { fullySkipped: ["src/x.test.ts"] });
@@ -904,6 +1115,20 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
         expect(r.ok, r.lines.join("\n")).toBe(false);
         expect(r.lines.join("\n")).toMatch(/the test runner reported an error outside the files' results: the report says success=true, numFailedTestSuites=1, numFailedTests=0 while 0 of its 2 file\(s\) failed/);
         expect(full({ when: "src/b.test.ts", numFailedTestSuites: 1 })).toEqual({ rows: ["src/b.test.ts", "src/x.test.ts"], failures: [runFailure("src/b.test.ts", "skippedInBothTrees", /numFailedTestSuites=1/)] });
+      });
+
+      // The exit agrees with the rows both ways (review one of 5555).
+      it("a run of rows expected to fail whose file failed but which exits 0 is refused, in pass 2 and in the full-tree proof", async () => {
+        await readyFull();
+        const { EXITED_ZERO } = await import("../required-only-root-suite.mjs");
+        expect(EXITED_ZERO).toBe("the test runner exited 0 although a file failed");
+        const r = pass2({ when: "src/a.test.ts", exit: 0 });
+        expect(r.ok, r.lines.join("\n")).toBe(false);
+        expect(r.lines.join("\n")).toMatch(/pass 2, the files that must still fail \(1\): the test runner exited 0 although a file failed: 1 of its 1 file\(s\) failed/);
+        expect(full({ when: "src/x.test.ts", exit: 0 }, { ...STATUSES_OF, "src/x.test.ts": "fail" })).toEqual({
+          rows: ["src/b.test.ts", "src/x.test.ts"],
+          failures: [runFailure("src/x.test.ts", "fullySkipped", /^the test runner exited 0 although a file failed: 1 of its 1 file\(s\) failed$/)],
+        });
       });
 
       it("pass 1 that exits 0 with `success: false` fails", async () => {
@@ -979,23 +1204,21 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
 // must run a test. In the required-only tree it skips itself
 // (pass 2 proves the other half there), so this file is never fully skipped.
 describe("the committed rows skipped in both trees, and those skipped only without the extensions", () => {
-  let parseSkippedInBothTrees, proveSkippedInFullTree, requiredOnlyTree, RECORDS;
+  let parseSkippedInBothTrees, proveSkippedInFullTree, requiredOnlyTree, RECORDS, FULL_TREE_SUITES;
   const ready = async () => {
     await load();
-    ({ parseSkippedInBothTrees, proveSkippedInFullTree, requiredOnlyTree, RECORDS } = await import("../required-only-root-suite.mjs"));
+    ({ parseSkippedInBothTrees, proveSkippedInFullTree, requiredOnlyTree, RECORDS, FULL_TREE_SUITES } = await import("../required-only-root-suite.mjs"));
     expect(typeof proveSkippedInFullTree).toBe("function");
     expect(RECORDS?.fullySkipped?.fullTree).toBe("ran");
+    // The suites the proof covers, from the script itself: not the root integration ones.
+    expect(FULL_TREE_SUITES).toEqual(["root", "agents", "packages", "agents-integration"]);
   };
-  // Every `fullySkipped` row of the plain lists and the packages list (the root integration list takes none).
+  // Every `fullySkipped` row of the lists the full-tree proof covers.
   const fullySkippedRows = () =>
-    Object.keys(SUITES)
-      .map((name) => suiteOf(name))
-      .filter((s) => s.key !== "scripts")
-      .flatMap((s) => JSON.parse(readFileSync(join(REPO_ROOT, s.list), "utf8")).fullySkipped ?? []);
+    FULL_TREE_SUITES.map((name) => suiteOf(name)).flatMap((s) => JSON.parse(readFileSync(join(REPO_ROOT, s.list), "utf8")).fullySkipped ?? []);
+  // Every `skippedInBothTrees` row of the lists the full-tree proof covers.
   const rowsOf = () =>
-    Object.keys(SUITES)
-      .map((name) => suiteOf(name))
-      .filter((s) => s.key !== "scripts")
+    FULL_TREE_SUITES.map((name) => suiteOf(name))
       .flatMap((s) => {
         const text = readFileSync(join(REPO_ROOT, s.list), "utf8");
         const listed = s.group ? Object.values(parseGroupList(text, s.key)).flatMap((f) => Object.keys(f)) : Object.keys(parseList(text));
@@ -1242,8 +1465,23 @@ describe("the workflow jobs", () => {
           "node scripts/apply-public-schema.mjs",
           "node scripts/ci/required-only-root-suite.mjs --check --suite root-integration",
           "node scripts/ci/required-only-root-suite.mjs --run --suite root-integration",
+          "node --import tsx scripts/ci/apply-store-schema.mjs",
+          "node scripts/ci/required-only-root-suite.mjs --check --suite root-integration-files",
+          "node scripts/ci/required-only-root-suite.mjs --run --suite root-integration-files",
         ]);
         expect(block).not.toContain("/tmp/");
+      });
+
+      it("provisions the run-seam store schema as the full-tree job does, before the root integration files run (cinatra#5528)", async () => {
+        await load();
+        expect(Object.keys(SUITES)).toContain("root-integration-files");
+        const stepOf = (b, text) => b.split(/^      - /m).find((s) => s.includes(text));
+        const own = stepOf(job(RI), "apply-store-schema.mjs");
+        const full = stepOf(job("extension-lifecycle-db-tests"), "apply-store-schema.mjs");
+        expect(own, "the store schema step").toBeTypeOf("string");
+        const envOf = (s) => s.split("\n").filter((l) => /^ {10}[A-Z_]+: /.test(l)).map((l) => l.trim());
+        expect(envOf(own)).toEqual(["SUPABASE_SCHEMA: cinatra_exec_run_seam"]);
+        expect(envOf(own)).toEqual(envOf(full));
       });
 
       it("has the service containers of the agents integration job, exports the database and Redis URLs, and runs one test file at a time", () => {

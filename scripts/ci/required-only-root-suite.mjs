@@ -26,6 +26,19 @@
 //             --config vitest/integration/<n>.config.ts`), one after the other,
 //             against the database and Redis of its own job ("Presence-degraded
 //             root integration suites").
+//   root-integration-files
+//             `vitest run <file>` at the repository root for each root test
+//             file its list names under `tests` (the files "Extension-anchor
+//             lifecycle DB tests" runs one by one, each in a step of its own),
+//             one after the other, in the job of the root integration tiers
+//             (cinatra#5528). Each file runs with the variables its list's
+//             `env` names for it (`{ file: { NAME: "literal" } }`, the ones its
+//             full-tree step sets), over the job's own environment. --check
+//             refuses a member without an `env` entry, an `env` entry for a
+//             non-member, a value that is not a plain literal and the signal
+//             variable as a name, and fails a member not on disk. A member's
+//             `files` may name only the member itself; a member so named has
+//             no pass 1, pass 2 runs it.
 //
 // THE ROOT INTEGRATION LIST (required-only-root-integration-suite.list.json)
 // is a group list like the packages list below, keyed by root package script
@@ -76,6 +89,11 @@
 //   `files` + `fullySkipped`   skipped (pass 2)          ran (full-tree proof)
 //   `skippedInBothTrees`       skipped (pass 2)          skipped (full-tree proof)
 //
+// On the root integration files list, `files` + `fullySkipped` has no proof in
+// the full-tree column: not proven in the full tree here; the full-tree job
+// "Extension-anchor lifecycle DB tests" runs the file, and does not fail when
+// it is skipped there (stated limit; see The group lists).
+//
 // Every other status is a failure that names the way out:
 //   - unlisted and failed: fix it or list it with its issue; unlisted and
 //     skipped: record it, needs an optional extension (`files` with the issue
@@ -117,7 +135,11 @@
 //      error is `testResults[].message`). Vitest 4's JSON reporter writes no
 //      list of unhandled errors: one shows only as a non-zero exit. Otherwise
 //      "the test runner reported an error outside the files' results", and no
-//      file of that run is judged.
+//      file of that run is judged. The exit agrees with the rows both ways: a
+//      run exits 0 exactly when no row failed, so a run that exits 0 although
+//      a row failed fails as "the test runner exited 0 although a file failed",
+//      and no file of that run is judged (a non-zero exit with no failed row:
+//      rules 2 and 3).
 //   2. A run whose files may only pass or be skipped must exit 0 with
 //      `success` true; a non-zero exit with no failed file fails the run,
 //      whatever the rows say (a failed file there is a wrong status itself).
@@ -130,6 +152,9 @@
 // rows (skipped) apart from the `fullySkipped` rows (ran); an error of one run
 // cannot be passed off as the expected failure of another file.
 //
+// The full-tree proof covers the lists of the suites root, agents, packages and
+// agents-integration (FULL_TREE_SUITES); the rows of root-integration and
+// root-integration-files are not proven there.
 // Who proves the full-tree column: proveSkippedInFullTree(), called by a test
 // of __tests__/required-only-root-suite.test.mjs that the root unit job
 // ("Perpetual core invariants", `pnpm test:root`) runs on every pull request.
@@ -152,6 +177,14 @@
 // database the root unit job does not have, so neither skip record could be
 // proven there in the full tree, and both are refused (next stage); a fully
 // skipped tier file therefore has no record yet and fails pass 1 or pass 2.
+// The root integration files list takes `files` and `fullySkipped`, not
+// `skippedInBothTrees`. Its files need a database too, so its `fullySkipped`
+// rows are proven in the required-only column only (pass 2): a file that runs
+// only when an optional extension is on disk (such as the blog-pipeline
+// install-record heal test) is fully skipped here and needs that record.
+// Limit, stated: the full-tree column is not proven here; the full-tree job
+// "Extension-anchor lifecycle DB tests" runs the file but passes it as well when
+// it is skipped there.
 //
 //   A `skippedInBothTrees` row is `{ file: reason }`, the reason a short phrase
 // ("needs WAYFLOW_HEALTH_URL"): an env flag or a live service no job of this
@@ -208,7 +241,7 @@
 // scripts/ci/__tests__/required-only-tiers-not-yet-run.test.mjs takes them from scripts/audit/ci-pinned-tests-exist.mjs and fails on one that this run does not cover and scripts/ci/required-only-tiers-not-yet-run.list.json does not name (cinatra#5528).
 //
 // LIMITS, NEXT STAGE (not built). A test that reads whether an extension is on disk and returns early, or a suite that reads the required-only signal to drop cases, is not detected by this script (next stage, cinatra#5525).
-// The single root integration test files that workflows run one by one do not run in the required-only tree yet (next stage, cinatra#5528); the tiers a workflow runs are compared with this run by the test named above.
+// The single root integration test files a workflow runs (the suite root-integration-files) are not compared with the workflow's steps by any test: the list is written by hand from "Extension-anchor lifecycle DB tests" (next stage, cinatra#5528). The tiers a workflow runs are compared with this run by the test named above.
 // The integration suite of packages/a2a is not run here yet (next stage,
 // cinatra#5528). Before it can join: (1) packages/a2a/vitest.integration.config.ts
 // (resolve, lines 18-26) cannot resolve the workspace packages that root src/
@@ -274,6 +307,10 @@ export const SUITES = {
   // A group of root package scripts: each member is a script of the root
   // package.json, run at the repository root (parseGroupList, key "scripts").
   "root-integration": { list: "scripts/ci/required-only-root-integration-suite.list.json", group: true, key: "scripts" },
+  // A group of single root test files: each member is a test file, run at the
+  // repository root as `vitest run <file>` with the variables the list's `env`
+  // names for it (parseGroupList, key "tests"; parseEnvs).
+  "root-integration-files": { list: "scripts/ci/required-only-root-integration-files.list.json", group: true, key: "tests" },
   // The arguments of the step "Agents integration tests — gated set
   // (packages/agents)" after its script's own `vitest run --config ...`: the
   // files it excludes are that job's known-red carve-out (not files that need an
@@ -353,7 +390,7 @@ export function parseSkippedInBothTrees(text, listedFiles = [], groupKey = null)
   const doc = JSON.parse(text);
   const field = doc?.skippedInBothTrees;
   if (field === undefined) return {};
-  if (groupKey === "scripts") throw new Error("its `skippedInBothTrees` is not taken by the root integration list: the full-tree proof runs in the root unit job, which has no database for its tiers (next stage)");
+  if (groupKey === "scripts" || groupKey === "tests") throw new Error("its `skippedInBothTrees` is not taken by the root integration list: the full-tree proof runs in the root unit job, which has no database for its tiers (next stage)");
   if (!field || typeof field !== "object" || Array.isArray(field)) throw new Error("its `skippedInBothTrees` is not an object of file: reason");
   // The packages list keys the field by package, as `packages`: { "packages/<name>": { file: reason } }.
   let rows = field;
@@ -390,11 +427,35 @@ export function parseFullySkipped(text, listedFiles) {
   return new Set(doc.fullySkipped);
 }
 
-/** The two kinds of group: the members' key in the list, the form of a member, and the word for one. */
+/** The kinds of group: the members' key in the list, the form of a member, and the word for one. */
 const GROUP_KINDS = {
   packages: { re: /^packages\/[a-z0-9][a-z0-9._-]*$/, form: "a workspace package folder of the form packages/<name>", noun: "package" },
   scripts: { re: /^test:[a-z0-9][a-z0-9:-]*$/, form: "a root package script of the form test:<name>", noun: "tier" },
+  tests: { re: /^src\/(?:(?!\.{1,2}\/)[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.test\.[cm]?[jt]sx?$/, form: "a root test file of the form src/<path>.test.<ext>", noun: "file" },
 };
+
+const ENV_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
+
+/**
+ * The `env` of the root integration files list: `{ member: { NAME: "value" } }`,
+ * one mapping of plain literals per member (the variables its full-tree step
+ * sets). Throws when a member has none, when it names a file that is no member,
+ * on a name that is not NAME form or is the signal, and on a value that is not
+ * a string without `$` or a backquote.
+ */
+export function parseEnvs(text, members) {
+  const envs = JSON.parse(text)?.env;
+  if (!envs || typeof envs !== "object" || Array.isArray(envs)) throw new Error("the list has no `env` object");
+  for (const m of members) if (!Object.hasOwn(envs, m)) throw new Error(`${m} has no \`env\` entry`);
+  for (const [m, vars] of Object.entries(envs)) {
+    if (!members.includes(m)) throw new Error(`its \`env\` names ${m}, which is not a member`);
+    if (!vars || typeof vars !== "object" || Array.isArray(vars)) throw new Error(`the \`env\` of ${m} is not an object`);
+    for (const [k, v] of Object.entries(vars)) {
+      if (!ENV_NAME_RE.test(k) || k === REQUIRED_ONLY_VAR || typeof v !== "string" || /[$`]/.test(v)) throw new Error(`the \`env\` of ${m} has ${k}, not a plain NAME: "literal" pair`);
+    }
+  }
+  return envs;
+}
 
 /** A group list as `{ member: { file: issue } }` (members under `key`); throws on a list that is not one. */
 export function parseGroupList(text, key = "packages") {
@@ -499,10 +560,16 @@ export function checkBase({ root, env, files, suite = suiteOf(), proven = new Se
 
 /**
  * A member of a group as a suite of its own: a package (its folder, the group's
- * script) or a root script (the repository root, that script).
+ * script), a root script (the repository root, that script) or a root test file
+ * (the repository root, `vitest run <file>`, with its `env`).
  */
-export function packageSuite(group, member) {
-  const where = group.key === "scripts" ? { dir: ".", script: member } : { dir: member, script: group.script };
+export function packageSuite(group, member, env = {}) {
+  const where =
+    group.key === "tests"
+      ? { dir: ".", only: member, argv: ["vitest", "run", member], env }
+      : group.key === "scripts"
+        ? { dir: ".", script: member }
+        : { dir: member, script: group.script };
   return { name: `${group.name} ${member}`, tag: `[required-only-${group.name}-suite ${member}]`, list: group.list, ...where };
 }
 
@@ -515,6 +582,7 @@ function checkGroup({ root, env, suite }) {
   let packages;
   let proven;
   let everywhere;
+  let envs = {};
   try {
     const text = readFileSync(p, "utf8");
     packages = parseGroupList(text, suite.key);
@@ -522,6 +590,7 @@ function checkGroup({ root, env, suite }) {
     proven = parseFullySkipped(text, listedFiles);
     if (suite.key === "scripts" && proven.size) throw new Error("its `fullySkipped` is not taken by the root integration list: the full-tree proof runs in the root unit job, which has no database for its tiers (next stage)");
     everywhere = parseSkippedInBothTrees(text, listedFiles, suite.key);
+    if (suite.key === "tests") envs = parseEnvs(text, Object.keys(packages));
   } catch (e) {
     return { ok: false, lines: [`${tag} FAIL — the list ${list} is not readable (${e.message}).`] };
   }
@@ -529,15 +598,20 @@ function checkGroup({ root, env, suite }) {
   const lines = [...guard.lines];
   let ok = guard.ok;
   for (const [dir, files] of Object.entries(packages)) {
-    const one = packageSuite(suite, dir);
+    const one = packageSuite(suite, dir, envs[dir]);
+    if (one.only && !existsSync(join(root, one.only))) {
+      ok = false;
+      lines.push(`${one.tag} FAIL — the ${noun} ${one.only} is not on disk; REMOVE it from ${list}.`);
+    }
     try {
       testArgv(root, one);
     } catch (e) {
       ok = false;
       lines.push(`${one.tag} FAIL — ${e.message}; a ${noun} runs here only with a plain \`vitest run\` (or bare \`vitest\`) script.`);
     }
-    const outside = Object.keys(files).filter((f) => suitePath(one, f) === null).sort();
-    if (outside.length) lines.push(`${one.tag} FAIL — ${outside.length} listed file(s) are outside ${one.dir}/; REMOVE them from ${list}:`, ...outside.map((f) => `  - ${f}`));
+    // A single test file's `files` may name only that file.
+    const outside = Object.keys(files).filter((f) => suitePath(one, f) === null || (one.only && f !== one.only)).sort();
+    if (outside.length) lines.push(`${one.tag} FAIL — ${outside.length} listed file(s) are outside ${one.only ?? `${one.dir}/`}; REMOVE them from ${list}:`, ...outside.map((f) => `  - ${f}`));
     if (outside.length) ok = false;
   }
   const gone = [...Object.values(packages).flatMap((f) => Object.keys(f)), ...Object.keys(everywhere)].filter((f) => !existsSync(join(root, f))).sort();
@@ -547,7 +621,7 @@ function checkGroup({ root, env, suite }) {
   }
   const count = Object.values(packages).reduce((n, f) => n + Object.keys(f).length, 0);
   if (ok) lines.push(`${tag} OK — ${Object.keys(packages).length} ${noun}(s), ${count} listed file(s) and ${Object.keys(everywhere).length} skipped in both trees, all on disk, ${guard.grewByRule ? "the list grew only by the rule's introducing change" : "the list does not grow"}.`);
-  return { ok, lines, members: packages, ...(suite.key === "packages" ? { packages } : {}), files: Object.assign({}, ...Object.values(packages)), proven, everywhere };
+  return { ok, lines, members: packages, ...(suite.key === "packages" ? { packages } : {}), ...(suite.key === "tests" ? { envs } : {}), files: Object.assign({}, ...Object.values(packages)), proven, everywhere };
 }
 
 /** The rows of `skippedInBothTrees` that lie in one member's folder. */
@@ -696,6 +770,8 @@ export function runsByExpectation(files, expected) {
 export const RUNNER_ERROR = "the test runner reported an error outside the files' results";
 /** The verdict on a run that was ended by a signal, could not start, or gave no exit status (rule 0). */
 export const DID_NOT_END = "the test run did not end by itself";
+/** The verdict on a run that exited 0 while a row of its report failed (rule 1). */
+export const EXITED_ZERO = "the test runner exited 0 although a file failed";
 /** The verdict on a run whose report holds a file it was not asked for (rule 1). */
 export const NOT_ASKED = "the run reported a file it was not asked for";
 
@@ -705,8 +781,8 @@ export const NOT_ASKED = "the run reported a file it was not asked for";
  * else `{ rule, message }`. Rule 0: a signal, a spawn error or no numeric exit
  * status. Rule 1: no readable report, a report row for a file outside `asked`
  * (repository-relative; null: any) or inside `excluded`, or `success`,
- * `numFailedTestSuites` or `numFailedTests` that its rows do not explain; no
- * file of the run is judged then. Rules 2 (`strict`) and 3: a non-zero exit
+ * `numFailedTestSuites` or `numFailedTests` that its rows do not explain, or an
+ * exit 0 while a row failed; no file of the run is judged then. Rules 2 (`strict`) and 3: a non-zero exit
  * with no failed file. The report's own failure rule is the one of
  * scripts/ci/vitest-tier-coverage.mjs (`success !== true` fails a run).
  */
@@ -725,6 +801,7 @@ export function runError({ status, signal = null, error = null, report }, { stri
   if (failed ? report.success !== false : report.success !== true || report.numFailedTestSuites > 0 || report.numFailedTests > 0) {
     return { rule: 1, message: `${RUNNER_ERROR}: the report says ${fields} while ${failed} of its ${report.testResults.length} file(s) failed (vitest exit ${status})` };
   }
+  if (status === 0 && failed) return { rule: 1, message: `${EXITED_ZERO}: ${failed} of its ${report.testResults.length} file(s) failed` };
   if (status !== 0 && !failed) {
     const why = strict ? "in a run whose files may only pass or be skipped, and no file failed" :"and no file of the run failed, so the exit is unexplained";
     return { rule: strict ? 2 : 3, message: `${RUNNER_ERROR}: vitest exited ${status} ${why} (read the vitest output above)` };
@@ -734,6 +811,7 @@ export function runError({ status, signal = null, error = null, report }, { stri
 
 /** The suite's script (in its folder's package.json) as argv after `pnpm exec`; a bare `vitest` becomes `vitest run`; refuses any other script. */
 export function testArgv(root, suite = suiteOf()) {
+  if (suite.argv) return [...suite.argv]; // a single test file: `vitest run <file>`, as its full-tree step runs it
   const pkg = join(suite.dir, "package.json");
   const script = JSON.parse(readFileSync(join(root, pkg), "utf8"))?.scripts?.[suite.script];
   const argv = typeof script === "string" ? script.trim().split(/\s+/) : [];
@@ -748,6 +826,9 @@ export function testArgv(root, suite = suiteOf()) {
 export function suiteArgv(root, suite = suiteOf()) {
   return [...testArgv(root, suite), ...(suite.args ?? [])];
 }
+
+/** The environment of one suite's passes: suiteEnv(), then the suite's own variables (a single test file's `env`). */
+export const passEnv = (suite, env = process.env) => ({ ...suiteEnv(env), ...(suite?.env ?? {}) });
 
 function vitest(cwd, argv, out, env = suiteEnv()) {
   const r = spawnSync("pnpm", ["exec", ...argv, "--reporter=default", "--reporter=json", `--outputFile.json=${out}`], { cwd, stdio: "inherit", env });
@@ -783,7 +864,7 @@ export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "r
   let ok = true;
   const lines = [];
   for (const member of Object.keys(check.members).sort()) {
-    const one = packageSuite(suite, member);
+    const one = packageSuite(suite, member, check.envs?.[member]);
     const r = runPasses({ root, suite: one, files: check.members[member], shard: null, proven: check.proven, everywhere: rowsOfMember(check.everywhere, one) });
     ok = ok && r.ok;
     lines.push(...r.lines);
@@ -807,16 +888,26 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
 
   const part = shard ? ` shard ${shard.index}/${shard.count}` : "";
   const shardArgs = shard ? [`--shard=${shard.index}/${shard.count}`] : [];
-  console.log(`${tag} pass 1${part}: \`${base.join(" ")}${shardArgs.length ? ` ${shardArgs[0]}` : ""}\` in ${suite.dir} without the ${both}`);
-  const first = vitest(cwd, [...base, ...shardArgs, ...local.flatMap((f) => ["--exclude", literalGlob(f)])], join(dir, "pass1.json"));
-  // Every file of pass 1 must pass: a strict run (rule 2).
-  const firstError = runError(first, { strict: true, root, excluded: [...listed, ...named] });
+  const env = passEnv(suite);
+  // A single test file that its own list names leaves nothing for pass 1: pass 2 runs it.
+  const passOne = !(suite.only && listed.length);
+  if (!passOne) lines.push(`${tag} pass 1: the file is listed; it runs in pass 2 only.`);
+  else console.log(`${tag} pass 1${part}: \`${base.join(" ")}${shardArgs.length ? ` ${shardArgs[0]}` : ""}\` in ${suite.dir} without the ${both}`);
+  const first = passOne ? vitest(cwd, [...base, ...shardArgs, ...local.flatMap((f) => ["--exclude", literalGlob(f)])], join(dir, "pass1.json"), env) : null;
+  // Every file of pass 1 must pass: a strict run (rule 2). A single test file's run may report only that file.
+  const firstError = passOne ? runError(first, { strict: true, root, ...(suite.only ? { asked: [suite.only] } : { excluded: [...listed, ...named] }) }) : null;
   if (firstError) {
     ok = false;
     lines.push(`${tag} FAIL — pass 1: ${firstError.message}.`);
   }
   // A run that breaks rule 1 is not judged file by file.
-  const firstStatuses = firstError && firstError.rule <= 1 ? null : fileStatuses(first.report, root);
+  const firstStatuses = !passOne || (firstError && firstError.rule <= 1) ? null : fileStatuses(first.report, root);
+  // A single test file that its run does not report did not run, so it did not pass.
+  const notRun = Boolean(firstStatuses && suite.only && !firstStatuses.has(suite.only));
+  if (notRun) {
+    ok = false;
+    lines.push(`${tag} FAIL — pass 1: the file ${suite.only} is not in the run's report (not run).`);
+  }
   if (firstStatuses && judgeFirstPass(firstStatuses).length) {
     ok = false;
     const statuses = firstStatuses;
@@ -832,13 +923,14 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
     if (skipped.length) {
       lines.push(
         `${tag} FAIL — pass 1: ${skipped.length} file(s) ran no test with only the required extensions present (every test skipped): they prove nothing here.`,
-        `${tag} RECORD each of them in ${list}, one of two ways:`,
+        // The root integration files list takes no `skippedInBothTrees`: one way only.
+        `${tag} RECORD each of them in ${list}, ${suite.only ? "the one way this list takes" : "one of two ways"}:`,
         `${tag}   A file that needs an optional extension goes in \`files\` with the issue that moves its proof into the extension, and in \`fullySkipped\`.`,
-        `${tag}   A file that never runs in this job, with or without the extensions (an env flag or live service the job does not set, a manual proof, a describe.skip), goes in \`skippedInBothTrees\` with the reason, not an issue.`,
+        ...(suite.only ? [] : [`${tag}   A file that never runs in this job, with or without the extensions (an env flag or live service the job does not set, a manual proof, a describe.skip), goes in \`skippedInBothTrees\` with the reason, not an issue.`]),
         ...snippet(skipped),
       );
     }
-  } else if (!firstError) {
+  } else if (passOne && !firstError && !notRun) {
     lines.push(`${tag} pass 1${part} OK — ${firstStatuses.size} test file(s) ran and pass with only the required extensions, ${both} excluded.`);
   }
 
@@ -853,7 +945,8 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
     let runsOk = true;
     for (const [i, run] of runs.entries()) {
       const kind = run.strict ? "the files that must be fully skipped" : "the files that must still fail";
-      const second = vitest(cwd, [...base, ...run.files.map((f) => suitePath(suite, f))], join(dir, `pass2-${i + 1}.json`));
+      // A single test file's command already names its one file.
+      const second = vitest(cwd, [...base, ...(suite.only ? [] : run.files.map((f) => suitePath(suite, f)))], join(dir, `pass2-${i + 1}.json`), env);
       const error = runError(second, { strict: run.strict, root, asked: run.files });
       if (error) {
         runsOk = false;
@@ -932,15 +1025,19 @@ export function fullTreeEnv(env = process.env) {
  * fails each of its files with status "run error"; otherwise each file's
  * fullTreeStatus must be the one RECORDS requires.
  * Covers the plain suites and the members of the packages group (the root
- * integration list takes neither field). Returns `{ rows, failures }`; a
+ * integration list takes neither field; the root integration files list takes
+ * `fullySkipped`, whose full-tree column is not proven here: see the header). Returns `{ rows, failures }`; a
  * failure is `{ suite, file, record, status, message }`.
  */
+/** The suites whose lists the full-tree proof covers: every suite but the root integration ones, whose files need a database. */
+export const FULL_TREE_SUITES = Object.freeze(Object.keys(SUITES).filter((name) => !["scripts", "tests"].includes(SUITES[name].key)));
+
 export function proveSkippedInFullTree({ root = REPO_ROOT, env = process.env } = {}) {
   const rows = [];
   const failures = [];
-  for (const name of Object.keys(SUITES)) {
+  for (const name of FULL_TREE_SUITES) {
     const suite = suiteOf(name);
-    if (suite.key === "scripts" || !existsSync(join(root, suite.list))) continue;
+    if (!existsSync(join(root, suite.list))) continue;
     const text = readFileSync(join(root, suite.list), "utf8");
     const members = suite.group ? parseGroupList(text, suite.key) : { [suite.dir]: parseList(text) };
     const proven = parseFullySkipped(text, Object.values(members).flatMap((f) => Object.keys(f)));
