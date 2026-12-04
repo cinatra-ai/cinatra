@@ -74,6 +74,26 @@
 // ARGUMENTS provably narrow nothing. Anything else is refused, which costs a
 // loud "this suite has no runner" that a human fixes — never a silent green.
 //
+// THE COMMAND FORMS THIS CHECKER IS CLAIMED TO READ (cinatra#5528, measured on
+// the workflows of main on 2026-12-04). A test run in a workflow step takes one
+// of these forms:
+//   - `pnpm <script>` at the repository root, or after `cd <package>`;
+//   - `pnpm --filter <package> <script>` and `pnpm --filter <package> run
+//     <script>` with `--reporter=…` / `--outputFile.json=…`;
+//   - `pnpm exec vitest run [files]` at the root, after `cd <package>` or
+//     under a step `working-directory: <package>`;
+//   - `pnpm -C <package> exec vitest run <files>`;
+//   - `pnpm --filter <package> exec vitest run`;
+//   - `npx vitest run <files>`;
+//   - `timeout --signal=… --kill-after=… <n> pnpm <script>`;
+//   - `node --test <files>`;
+// with these vitest options: `--no-coverage`, `--config <path>`, `--exclude
+// <glob>`, `--reporter=…`, `--outputFile <path>`, `--outputFile.json=…`,
+// `--no-file-parallelism`. Any other form (another launcher or launcher
+// option, a selector after `run`, a root folder spelled `.`, a quoted path
+// with `[ ]` or `( )`, a vitest option not listed here) is NEXT STAGE: what the
+// checker answers for it is not claimed.
+//
 // Residuals it does NOT model, named rather than hidden. None is used by any
 // workflow in this repo today, and all but the last degrade toward NOT
 // CREDITED — a false RED a human fixes, never a false green:
@@ -1076,14 +1096,17 @@ export function pinnedTestsInBlock(body, fold = "literal", baseCwd = "", pkgDirs
       // so the runner is its own later segment. Continue to token scan anyway
       // in case a runner shares this segment without `&&`.
     }
-    // `pnpm --filter <pkg> exec …` / `pnpm -F <pkg> …` runs in that package's
-    // dir, and the test path is relative to it. This is a per-COMMAND flag (not a
-    // persistent `cd`), so scope it to THIS segment only — a later unfiltered
-    // runner in the same block must not inherit it. Unknown name (glob/path)
-    // leaves the cwd → suffix fallback.
-    let segCwd = cwd;
-    const filterMatch = seg.match(/(?:--filter|-F)(?:=|\s+)(@?[A-Za-z0-9._/-]+)/);
-    if (filterMatch && pkgDirs.has(filterMatch[1])) segCwd = pkgDirs.get(filterMatch[1]);
+    // `pnpm --filter <pkg> exec …` / `pnpm -F <pkg> …` / `pnpm -C <dir> exec …`
+    // runs in that package's dir, and the test path is relative to it. This is a
+    // per-COMMAND flag (not a persistent `cd`), so scope it to THIS segment only
+    // — a later unscoped runner in the same block must not inherit it. The
+    // folder is read by segmentTargetDir, the same reading direction 3 uses
+    // (cinatra#5528: a `-C <dir>` pin was resolved root-wide before, so a stale
+    // pin could be satisfied by a same-named file in another package). A
+    // selector it cannot place (an unknown filter name, two selectors, an
+    // expansion) leaves the cwd → suffix fallback, as before.
+    const target = segmentTargetDir(seg, cwd, pkgDirs);
+    const segCwd = target === null ? cwd : target;
     const invocation = runnerArgv(seg);
     if (!invocation) continue;
     // Scan the runner's OWN argv, token by token — never the raw segment. Text
