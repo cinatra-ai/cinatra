@@ -85,7 +85,7 @@ export type BootedAppPoint = (typeof BOOTED_APP_POINTS)[number];
 // ---------------------------------------------------------------------------
 // BEGIN EXPECTED-FAILURES
 export const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
-  "connector.capability-provider-offered": "cinatra#TBD-PROVIDER",
+  "connector.capability-provider-offered": "cinatra#5546",
 };
 // END EXPECTED-FAILURES
 
