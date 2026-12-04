@@ -45,7 +45,7 @@ const GATE_PATH = path.join(REPO_ROOT, "scripts", "ci", "core-extension-border-g
 type Gate = {
   PRODUCT_ROOTS: string[];
   walkProductFiles: (dir: string, acc?: string[], repoRoot?: string | null) => string[];
-  maskComments: (text: string, file?: string) => string;
+  maskComments: (text: string) => string;
 };
 const gate = (await import(pathToFileURL(GATE_PATH).href)) as unknown as Gate;
 
@@ -147,7 +147,7 @@ export function scanProductFor(root: string, packs: PublishPack[]): Hit[] {
   const hits: Hit[] = [];
   for (const productRoot of gate.PRODUCT_ROOTS) {
     for (const file of gate.walkProductFiles(path.join(root, productRoot), [], root)) {
-      const text = gate.maskComments(readFileSync(file, "utf8"), file);
+      const text = gate.maskComments(readFileSync(file, "utf8"));
       const lines = text.split("\n");
       for (const n of names) {
         lines.forEach((l, i) => {
