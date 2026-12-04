@@ -4691,7 +4691,7 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       singleFamilyKinds?: Map<string, string[]>;
       coreToolRegistrations?: { primitiveName: string; file: string; road: string; line: number }[];
       vendorShortNames?: Map<string, Vendor> | null;
-    }) => { findings: Finding[]; violations: Finding[] };
+    }) => { findings: Finding[]; violations: Finding[]; stale: string[] };
   };
   const vgate = gate as unknown as VendorGate;
   // The rule is called with the pinned packages it is given; by default the four made-up ones below.
