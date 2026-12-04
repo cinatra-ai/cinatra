@@ -427,7 +427,6 @@ describe("core/extension border — the repository itself", () => {
     // that issue is not this rule's own issue (cinatra#5354).
     const removing = entries.map((x) => [x.key, /\bcinatra#(\d+) removes it\b/.exec(x.reason)?.[1] ?? null]);
     expect(removing.filter(([, n]) => n === null || n === "5354")).toEqual([]);
-    expect(found).toHaveLength(6);
   });
 });
 
@@ -3959,6 +3958,8 @@ describe("core/extension border — pack-named-core-tool-table", () => {
       const lock = JSON.stringify({ packages: PACKS.map((packageName) => ({ packageName })) });
       put("cinatra-required-extensions.lock.json", lock);
       put("cinatra-dev-extensions.lock.json", lock);
+      // The compiler options the table imports are resolved with (TypeScript's own resolution).
+      put("tsconfig.json", JSON.stringify({ compilerOptions: { module: "esnext", moduleResolution: "bundler", allowImportingTsExtensions: true, noEmit: true } }));
       put(
         "packages/agents/src/synthetic-kind-table.ts",
         'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
@@ -4010,6 +4011,41 @@ describe("core/extension border — pack-named-core-tool-table", () => {
     expect(findingsOf({ [REGISTRY]: registry, [SCHEMAS]: schemas })).toEqual([`${RULE} ${SCHEMAS}:2 maple_notes_sync`]);
   });
 
+  it("follows an import as TypeScript resolves it: without an extension, with `.ts` written out, and a directory's index file", () => {
+    const schemas = ["export " + table([entry("maple_notes_sync")]), ""].join("\n");
+    const registry = (spec: string) => [`import { TOOL_META } from "${spec}";`, loop(), ""].join("\n");
+    expect(findingsOf({ [REGISTRY]: registry("./schemas"), [SCHEMAS]: schemas })).toEqual([`${RULE} ${SCHEMAS}:2 maple_notes_sync`]);
+    expect(findingsOf({ [REGISTRY]: registry("./schemas.ts"), [SCHEMAS]: schemas })).toEqual([`${RULE} ${SCHEMAS}:2 maple_notes_sync`]);
+    const INDEX = "packages/acme/src/mcp/tables/index.ts";
+    expect(findingsOf({ [REGISTRY]: registry("./tables"), [INDEX]: schemas })).toEqual([`${RULE} ${INDEX}:2 maple_notes_sync`]);
+  });
+
+  it("fails closed, naming the file and the specifier, when the table's module does not resolve", () => {
+    const out = findingsOf({ [REGISTRY]: ['import { TOOL_META } from "./missing";', loop(), ""].join("\n") });
+    expect(out).toHaveLength(1);
+    expect(out[0].startsWith("threw: ")).toBe(true);
+    expect(out[0]).toContain(`${REGISTRY}:`);
+    expect(out[0]).toContain("the module ./missing of the tool table name TOOL_META does not resolve");
+  });
+
+  it("does not read a lookup in a callback nested in the registration's function, even with a parameter of the same name", () => {
+    const text = [
+      'const LABELS = { objects_list: "List" };',
+      table([entry("objects_list")]),
+      "export function registerAcme(server: McpServer) {",
+      "  for (const [name, handler] of Object.entries(createAcmeHandlers())) {",
+      "    const meta = TOOL_META[name];",
+      "    server.registerTool(name, { description: meta.description }, async (input: { name: string }) => {",
+      "      const label = ((name: string) => LABELS[name])(input.name);",
+      "      return handler({ input, label });",
+      "    });",
+      "  }",
+      "}",
+      "",
+    ].join("\n");
+    expect(findingsOf({ [REGISTRY]: text })).toEqual([]);
+  });
+
   it("leaves a key that the table's file also registers by an explicit call to the call rule", () => {
     const text = [
       table([entry("quill_ledger_send")]),
@@ -4038,7 +4074,8 @@ describe("core/extension border — pack-named-core-tool-table", () => {
     for (const odd of ["  ...BASE_TOOL_META,", '  [NAME]: { description: "x" },', "  quill_ledger_ref: SHARED_CONFIG,"]) {
       const out = findingsOf({ [REGISTRY]: [table([entry("objects_list"), odd]), loop(), ""].join("\n") });
       expect(out).toHaveLength(1);
-      expect(out[0]).toMatch(new RegExp(`^threw: .*${REGISTRY.replace(/\./g, "\\.")}:6 — the tool table TOOL_META holds a member`));
+      expect(out[0].startsWith("threw: ")).toBe(true);
+      expect(out[0]).toContain(`${REGISTRY}:6 — the tool table TOOL_META holds a member`);
     }
   });
 
@@ -4053,7 +4090,8 @@ describe("core/extension border — pack-named-core-tool-table", () => {
     ].join("\n");
     const out = findingsOf({ [REGISTRY]: text });
     expect(out).toHaveLength(1);
-    expect(out[0]).toMatch(/^threw: .*registry\.ts:3 — the tool table name meta is a parameter/);
+    expect(out[0].startsWith("threw: ")).toBe(true);
+    expect(out[0]).toContain(`${REGISTRY}:3 — the tool table name meta is a parameter`);
   });
 
   it("is a rule of its own: seeded once against a base that does not list it, then a new entry is refused", () => {

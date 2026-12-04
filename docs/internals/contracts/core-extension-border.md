@@ -608,12 +608,16 @@ rule reads the tables.
 
 What the check reads. Every core product file (the files the check reads under `src/` and
 `packages/`) that holds the text `registerTool` is parsed with the TypeScript parser. A registration
-loop is a `server.registerTool(...)` call of the shape `pack-named-core-tool` reads whose first
-argument is not a literal. In the innermost loop or function around that call, every element access
-`T[<key>]` whose object is an identifier and whose index is the call's first argument (the same text,
-through `as`, `satisfies` and `!`) is a table lookup. `T` is followed to its declaration in the file:
-a `const` of the file, or a named import from a relative module, followed to the top-level `const` of
-that name in the module. Through parentheses, `as`, `satisfies`, `<T>` and `!`, an identifier is
+is a `server.registerTool(...)` call of the shape `pack-named-core-tool` reads whose first argument
+is an identifier. Its function is the nearest function-like node around the call (or the file). In
+that same function, outside every function nested in it, each element access `T[x]` whose object is
+an identifier and whose index is an identifier with the name of the call's argument (through `as`,
+`satisfies` and `!`) is a table lookup; a callback inside the loop, even one with a parameter of that
+name, is not read. `T` is followed to its declaration in the file: a `const` of the file, or a named
+import, followed to the top-level `const` of that name in the module that TypeScript's own module
+resolution (`ts.resolveModuleName`, with the compiler options of the repository's `tsconfig.json`)
+resolves the specifier to: with or without an extension, `.ts` written out, an index file or a path
+alias. Through parentheses, `as`, `satisfies`, `<T>` and `!`, an identifier is
 followed again; an object literal whose members are all spreads of identifiers is a merge, and each
 spread is followed; any other non-empty object literal is a tool table. The empty object and every
 other value (a call, such as a handler map that a function builds) is no table. An object that no
@@ -629,18 +633,19 @@ Fails closed: a member of a tool table that is not a property with a literal key
 literal value (a spread, a computed key, a shorthand property, a method or an accessor, a numeric key,
 a value held in a variable) stops the check with the file, the line and the member. A table lookup
 whose identifier is not a `const` the check can follow (a parameter, a `let` or `var`, a destructured
-name, a default or namespace import, an import from a package, a module that is not in the tree, a
-name with no declaration) also stops the check, with the file and the line.
+name, a default or namespace import, an import that TypeScript does not resolve to a file of the
+repository, such as a package or a missing module, a name with no declaration) also stops the check,
+with the file, the line and the specifier.
 
 The rule landed with six entries: the four email tools of `packages/agents/src/mcp/schemas.ts`
 (`email_test_delivery_run_send`, `email_test_delivery_parse_action`,
 `email_outreach_initial_drafts_update`, `email_outreach_recipients_update`; cinatra#4513 removes
 them, as it removes their passthrough admissions) and the two blog tools of
 `src/lib/blog/mcp/registry.ts` (`blog_post_update`, `blog_wordpress_content_convert`; cinatra#4522
-removes them with the rest of `src/lib/blog`). The 13 registration loops of core read 14 tables in
-13 files, with 158 keys; no other key starts with a package's words. (The other seven files with a
-`TOOL_META` object register each tool by an explicit call with the name written in it, which
-`pack-named-core-tool` reads.)
+removes them with the rest of `src/lib/blog`). When the rule landed, 12 registration loops of core
+looked up 13 tables in 12 files, with 154 keys; no other key started with a package's words.
+(The other seven files with a `TOOL_META` object register each tool by an explicit call with the name
+written in it, which `pack-named-core-tool` reads.)
 
 Stated limits.
 
@@ -648,6 +653,13 @@ Stated limits.
   key; it is not read as a name.
 - A loop that iterates a table itself (`Object.entries(TOOL_META)`) without a lookup `T[name]` is not
   read; none stands on main.
+- A registration whose name is not an identifier, or a lookup whose index is not one, is not read.
+  One stands on main: `packages/dashboards/src/mcp-cubes/registry.ts` registers `def.name` from the
+  drizzle-cube definitions and looks the description up as `CUBE_TOOL_META[def.name]`.
+- A block-level redeclaration of the name inside the same function is not told apart from the
+  registration's own name.
+- A receiver whose name does not end in `server` (`mcp.registerTool(name, ...)`) is not read, as in
+  `pack-named-core-tool`.
 - A tool registered through a helper call (a function that takes the name and calls
   `server.registerTool` itself, outside a loop or function that looks the name up) is not read.
 - A pack-named core tool name that core writes outside a registration (in a comparison, a lookup or
