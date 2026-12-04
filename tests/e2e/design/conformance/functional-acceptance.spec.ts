@@ -379,7 +379,10 @@ for (const pm of manifests) {
         pm.manifest.contentHash,
         `PIN INTEGRITY: manifests/${pm.pin.file} embeds contentHash ${pm.manifest.contentHash} but conformance-pins.json pins ${pm.pin.specContentHash} — the pin no longer names the spec bytes this manifest was generated from`,
       ).toBe(pm.pin.specContentHash);
-      expect(pm.manifest.schemaVersion, "unsupported manifest schemaVersion").toBe("1.0.0");
+      // Two shapes (design#277, cinatra#4728): 1.0.0 without pack reads as retro; 1.1.0 names its pack.
+      expect(["1.0.0", "1.1.0"], "unsupported manifest schemaVersion").toContain(pm.manifest.schemaVersion);
+      expect(pm.manifest.pack === undefined ? "1.0.0" : "1.1.0", "pack field and schemaVersion disagree").toBe(pm.manifest.schemaVersion);
+      expect(() => manifestPack(pm.manifest), "the manifest names no known pack").not.toThrow();
     });
 
     test("published manifest matches the spec pin (upstream drift)", async ({ request }) => {
