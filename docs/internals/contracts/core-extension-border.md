@@ -598,48 +598,67 @@ Next stage.
 
 ### `pack-named-core-tool-table` (cinatra#5354)
 
-Most core tools are registered from a table: the registry module loops over an object literal whose
-keys are the tool names and whose values hold each tool's description and input schema, and calls
-`server.registerTool` with a variable name. `pack-named-core-tool` reads only a call with the name
-written in it, so it does not see these. This rule reads the tables.
+Most core tools are registered from a table. The registry module loops over a handler map, looks
+each handler name up in a `TOOL_META` object literal whose keys are the tool names and whose values
+hold each tool's description and input schema, and calls `server.registerTool` with the variable
+name (for example `src/lib/blog/mcp/registry.ts` and `packages/agents/src/mcp/registry.ts`, whose
+loop reads `AGENTS_TOOL_META` and `AGENT_BUILDER_TOOL_META` from `schemas.ts`).
+`pack-named-core-tool` reads only a call with the name written in it, so it does not see these. This
+rule reads the tables.
 
-What the check reads. The same candidates as `pack-named-core-tool` (the authz inventory's `mcp` rows
-of core files) and the same name rule (the name starts with two or more leading words of a package
-the locks pin now). A row with no registration call of its name counts when the name is a key of a
-tool table of the row's file. A tool table is read with the TypeScript parser: the object literal that
-initializes a `const` declared at the top level of the file (exported or not, through parentheses,
-`as`, `satisfies` and `<T>`), when at least one of its members is a property whose value is a tool
-configuration (an object literal with a `description` or an `inputSchema` member). Its keys are its
-top-level property names (an identifier, a string literal or a template without a substitution);
-nested keys are not tool names. The tables of every file with an `mcp` row are read, whether or not
-the file has a pack-named row. A name that also has a registration call is reported by
-`pack-named-core-tool` only. One finding per tool name and file; the detail is the tool name.
+What the check reads. Every core product file (the files the check reads under `src/` and
+`packages/`) that holds the text `registerTool` is parsed with the TypeScript parser. A registration
+loop is a `server.registerTool(...)` call of the shape `pack-named-core-tool` reads whose first
+argument is not a literal. In the innermost loop or function around that call, every element access
+`T[<key>]` whose object is an identifier and whose index is the call's first argument (the same text,
+through `as`, `satisfies` and `!`) is a table lookup. `T` is followed to its declaration in the file:
+a `const` of the file, or a named import from a relative module, followed to the top-level `const` of
+that name in the module. Through parentheses, `as`, `satisfies`, `<T>` and `!`, an identifier is
+followed again; an object literal whose members are all spreads of identifiers is a merge, and each
+spread is followed; any other non-empty object literal is a tool table. The empty object and every
+other value (a call, such as a handler map that a function builds) is no table. An object that no
+registration loop looks up is not read, whatever it holds. The keys of a tool table are its top-level
+property names, in any quote style: an identifier, a string literal with single or double quotes, or a
+template without a substitution; nested keys are not tool names. The name rule is that of
+`pack-named-core-tool` (the key starts with two or more leading words of a package the locks pin now),
+applied to the keys directly; the authz inventory is not read. A key that the table's own file also
+registers by an explicit `server.registerTool("<key>", ...)` call is reported by
+`pack-named-core-tool` only. One finding per key and file, at the key's line; the detail is the key.
 
 Fails closed: a member of a tool table that is not a property with a literal key and an object
 literal value (a spread, a computed key, a shorthand property, a method or an accessor, a numeric key,
-a value held in a variable) stops the check with the file, the line and the member.
+a value held in a variable) stops the check with the file, the line and the member. A table lookup
+whose identifier is not a `const` the check can follow (a parameter, a `let` or `var`, a destructured
+name, a default or namespace import, an import from a package, a module that is not in the tree, a
+name with no declaration) also stops the check, with the file and the line.
 
 The rule landed with six entries: the four email tools of `packages/agents/src/mcp/schemas.ts`
 (`email_test_delivery_run_send`, `email_test_delivery_parse_action`,
 `email_outreach_initial_drafts_update`, `email_outreach_recipients_update`; cinatra#4513 removes
 them, as it removes their passthrough admissions) and the two blog tools of
 `src/lib/blog/mcp/registry.ts` (`blog_post_update`, `blog_wordpress_content_convert`; cinatra#4522
-removes them with the rest of `src/lib/blog`). Of the 186 table keys in the 20 files that hold a tool
-table (of 25 files with an `mcp` row), no other key starts with a package's words.
+removes them with the rest of `src/lib/blog`). The 13 registration loops of core read 14 tables in
+13 files, with 158 keys; no other key starts with a package's words. (The other seven files with a
+`TOOL_META` object register each tool by an explicit call with the name written in it, which
+`pack-named-core-tool` reads.)
 
 Stated limits.
 
-- A table in a file with no `mcp` row of the inventory is not read; the inventory decides the
-  registration files.
+- A key written with a computed spelling (`["quill_ledger_send"]`) stops the check as a computed
+  key; it is not read as a name.
+- A loop that iterates a table itself (`Object.entries(TOOL_META)`) without a lookup `T[name]` is not
+  read; none stands on main.
 - A tool registered through a helper call (a function that takes the name and calls
-  `server.registerTool` itself), a table built at run time (a spread of another table, a loop, an
-  `Object.fromEntries`) and a table declared inside a function are not read; a table member of such a
-  form stops the check.
+  `server.registerTool` itself, outside a loop or function that looks the name up) is not read.
 - A pack-named core tool name that core writes outside a registration (in a comparison, a lookup or
   an argument) is not read by this rule, nor by the tool-name test, which reads only the names the
   extensions register. One stands on main: the comparison with `"blog_post_update"` in
   `src/lib/dashboards/portlet-actions.ts`.
 - The limits of `pack-named-core-tool` on the name rule hold here too.
+
+Next stage.
+
+- The `register_ctx` registrations, and table-backed registrations outside the roads named above.
 
 ### `vendor-short-name-in-core-name` (cinatra#5357, stage 1)
 

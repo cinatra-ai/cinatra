@@ -57,8 +57,9 @@ road reads. It is not in the branch protection list. The job of
      uses, read from the pinned manifests), `pack-named-core-tool` (a tool that
      core registers by a `server.registerTool("<name>", ...)` call under a name
      that starts with two or more words of a pinned package name),
-     `pack-named-core-tool-table` (the same name rule for a key of a core tool
-     table) and `pack-flow-shape-in-core` (a string in core that equals a shape
+     `pack-named-core-tool-table` (the same name rule for a key, in any quote
+     style, of a table that a core registration loop looks its tool names up
+     in) and `pack-flow-shape-in-core` (a string in core that equals a shape
      value, `_shape` or `result_shape` of a passthrough step, that only the flow
      files of one extension family name). Its tests run in the job "Canonical
      extension invariants".

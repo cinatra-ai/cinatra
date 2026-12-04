@@ -414,7 +414,8 @@ describe("core/extension border — the repository itself", () => {
 
   // cinatra#5354: the scan above is the real run, so it holds the findings of
   // `pack-named-core-tool-table`; they are exactly the recorded entries, each
-  // naming the issue that removes it (another issue than cinatra#5354 itself).
+  // naming the issue that removes it in the form `cinatra#<n> removes it`
+  // (another issue than cinatra#5354 itself).
   it("pack-named-core-tool-table: every finding is recorded with its removing issue, and nothing else is", () => {
     const RULE = "pack-named-core-tool-table";
     const found = result.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
@@ -422,7 +423,11 @@ describe("core/extension border — the repository itself", () => {
     const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
     expect(doc.rules).toContain(RULE);
     expect(entries.map((x) => x.key).sort()).toEqual(found);
-    expect(entries.filter((x) => !/cinatra#(?!5354\b)\d+/.test(x.reason)).map((x) => x.key)).toEqual([]);
+    // Each reason names its removing issue in the ledger's own form, `cinatra#<n> removes it`, and
+    // that issue is not this rule's own issue (cinatra#5354).
+    const removing = entries.map((x) => [x.key, /\bcinatra#(\d+) removes it\b/.exec(x.reason)?.[1] ?? null]);
+    expect(removing.filter(([, n]) => n === null || n === "5354")).toEqual([]);
+    expect(found).toHaveLength(6);
   });
 });
 
@@ -3921,15 +3926,29 @@ describe("core/extension border — pack-short-name-set-in-core", () => {
 // without the rule a case fails by assertion.
 // cinatra#5354: a pack-named tool that core registers as a key of a tool table. Every case runs the
 // whole check (scanRepository) on a made-up tree with made-up packages under the scope `example-org`.
+// The tables are found from the tree's own registration loop, never from inventory rows: the only rows
+// passed are those of explicit `server.registerTool("<name>", ...)` calls, as the inventory has them.
 describe("core/extension border — pack-named-core-tool-table", () => {
   const RULE = "pack-named-core-tool-table";
   const PACKS = ["@example-org/quill-ledger-agent", "@example-org/maple-notes-agent"];
-  const FILE = "packages/acme/src/mcp/schemas.ts";
-  const row = (primitiveName: string, file = FILE) => ({ primitiveName, file, road: "mcp", line: 1 });
-  const entry = (name: string) => `  "${name}": {\n    description: "A tool.",\n    inputSchema: z.object({}),\n  },`;
-  const table = (entries: string[], name = "ACME_TOOL_META") => [`export const ${name}: Record<string, ToolMeta> = {`, ...entries, "};", ""].join("\n");
-  /** The rule's findings on a made-up tree (as `file:line detail`, with the call rule's findings), or the error. */
-  const findingsOf = (text: string, rows: ReturnType<typeof row>[]): string[] => {
+  const REGISTRY = "packages/acme/src/mcp/registry.ts";
+  const SCHEMAS = "packages/acme/src/mcp/schemas.ts";
+  const entry = (key: string) => `  ${key}: {\n    description: "A tool.",\n    inputSchema: z.object({}),\n  },`;
+  const table = (entries: string[], name = "TOOL_META") => [`const ${name}: Record<string, ToolMeta> = {`, ...entries, "};"].join("\n");
+  /** The product's registration loop: each handler name is looked up in `meta` and registered. */
+  const loop = (meta = "TOOL_META") =>
+    [
+      "export function registerAcme(server: McpServer) {",
+      "  const handlers = createAcmeHandlers();",
+      "  for (const [name, handler] of Object.entries(handlers)) {",
+      `    const meta = ${meta}[name] ?? { description: name };`,
+      "    server.registerTool(name, { title: name, description: meta.description }, handler);",
+      "  }",
+      "}",
+    ].join("\n");
+  type Row = { primitiveName: string; file: string; road: string; line: number };
+  /** The rule's findings on a made-up tree (as `rule file:line detail`, with the call rule's findings), or the error. */
+  const findingsOf = (files: Record<string, string>, rows: Row[] = []): string[] => {
     const root = mkdtempSync(path.join(tmpdir(), "border-tool-tables-"));
     const put = (f: string, t: string) => {
       mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
@@ -3944,13 +3963,14 @@ describe("core/extension border — pack-named-core-tool-table", () => {
         "packages/agents/src/synthetic-kind-table.ts",
         'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
       );
-      put(FILE, text);
+      for (const [f, t] of Object.entries(files)) put(f, t);
       const baselinePath = path.join(root, "ledger.json");
       writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
       const run = gate.scanRepository as unknown as (o: Record<string, unknown>) => { findings: Finding[] };
       return run({ repoRoot: root, baselinePath, ports: false, declaredTypeIds: new Map(), singleFamilyKinds: new Map(), coreToolRegistrations: rows })
         .findings.filter((f) => f.rule === RULE || f.rule === "pack-named-core-tool")
-        .map((f) => `${f.rule} ${f.file}:${f.line} ${f.detail}`);
+        .map((f) => `${f.rule} ${f.file}:${f.line} ${f.detail}`)
+        .sort();
     } catch (e) {
       return [`threw: ${(e as Error).message}`];
     } finally {
@@ -3962,51 +3982,87 @@ describe("core/extension border — pack-named-core-tool-table", () => {
     expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
   });
 
-  it("finds a table key that carries a made-up pack's name, at the key's line; a general key passes", () => {
-    const text = table([entry("objects_list"), entry("quill_ledger_invoice_send")]);
-    expect(findingsOf(text, [row("objects_list"), row("quill_ledger_invoice_send")])).toEqual([`${RULE} ${FILE}:6 quill_ledger_invoice_send`]);
-  });
-
-  it("reads a table that is not exported, through `satisfies`, and leaves a name with a registration call to the call rule", () => {
+  it("finds a single-quoted, a double-quoted and an unquoted pack-named key of the table the loop registers from; a general key passes", () => {
     const text = [
-      "const META = {",
-      entry("maple_notes_sync"),
-      "} satisfies Record<string, ToolMeta>;",
-      'export function reg(server: { registerTool(n: string, o: object): void }) { server.registerTool("quill_ledger_send", {}); }',
-      table([entry("quill_ledger_send")], "MORE_TOOL_META"),
+      table([entry("objects_list"), entry("'quill_ledger_single'"), entry('"quill_ledger_double"'), entry("maple_notes_bare")]),
+      loop(),
+      "",
     ].join("\n");
-    expect(findingsOf(text, [row("maple_notes_sync"), row("quill_ledger_send")])).toEqual([
-      `${RULE} ${FILE}:2 maple_notes_sync`,
-      `pack-named-core-tool ${FILE}:7 quill_ledger_send`,
-    ]);
+    expect(findingsOf({ [REGISTRY]: text })).toEqual([
+      `${RULE} ${REGISTRY}:6 quill_ledger_single`,
+      `${RULE} ${REGISTRY}:10 quill_ledger_double`,
+      `${RULE} ${REGISTRY}:14 maple_notes_bare`,
+    ].sort());
   });
 
-  it("does not read a key without an inventory row, a nested key, or an object that is not a tool table", () => {
+  it("follows the loop's table through a local merge to the tables imported from a relative module, and reports at the table's file", () => {
+    const schemas = ["export " + table([entry("maple_notes_sync")], "A_TOOL_META"), "export " + table([entry("objects_get")], "B_TOOL_META"), ""].join("\n");
+    const registry = [
+      'import { A_TOOL_META, B_TOOL_META as RENAMED } from "./schemas";',
+      "export function registerAcme(server: McpServer) {",
+      "  const all = { ...A_TOOL_META, ...RENAMED };",
+      "  for (const [name, handler] of Object.entries(createAcmeHandlers())) {",
+      "    server.registerTool(name, { description: (all[name as keyof typeof all] ?? {}).description }, handler);",
+      "  }",
+      "}",
+      "",
+    ].join("\n");
+    expect(findingsOf({ [REGISTRY]: registry, [SCHEMAS]: schemas })).toEqual([`${RULE} ${SCHEMAS}:2 maple_notes_sync`]);
+  });
+
+  it("leaves a key that the table's file also registers by an explicit call to the call rule", () => {
     const text = [
-      table([entry("quill_ledger_found")]),
-      'export const LABELS = { quill_ledger_label: { title: "x" } };',
-      'export const NESTED_TOOL_META = { objects_get: { description: "x", examples: { quill_ledger_nested: {} } } };',
-      table([entry("quill_ledger_unrowed")], "OTHER_TOOL_META"),
+      table([entry("quill_ledger_send")]),
+      loop(),
+      'export function more(server: McpServer) { server.registerTool("quill_ledger_send", {}, async () => ({})); }',
+      "",
     ].join("\n");
-    const rows = [row("quill_ledger_found"), row("quill_ledger_label"), row("quill_ledger_nested"), row("quill_ledger_unwritten")];
-    expect(findingsOf(text, rows)).toEqual([`${RULE} ${FILE}:2 quill_ledger_found`]);
+    const rows = [{ primitiveName: "quill_ledger_send", file: REGISTRY, road: "mcp", line: 14 }];
+    expect(findingsOf({ [REGISTRY]: text }, rows)).toEqual([`pack-named-core-tool ${REGISTRY}:14 quill_ledger_send`]);
   });
 
-  it("fails closed, naming the file and the member, on a spread, a computed key or a value that is not an object literal in a tool table", () => {
-    for (const odd of ["  ...BASE_TOOL_META,", "  [NAME]: { description: \"x\" },", "  quill_ledger_ref: SHARED_CONFIG,"]) {
-      const out = findingsOf(table([entry("objects_list"), odd]), [row("objects_list")]);
+  it("does not read an object the product does not register from, whatever it holds, and does not fail on it", () => {
+    const text = [
+      'export const CARD = { heading: "Tools", card: { description: "Shows the tools." } };',
+      table([entry("quill_ledger_unregistered")], "SPARE_TOOL_META"),
+      table([entry("objects_list")]),
+      loop(),
+      'export function ping(server: McpServer) { server.registerTool("objects_ping", {}, async () => ({})); }',
+      "",
+    ].join("\n");
+    const rows = [{ primitiveName: "objects_ping", file: REGISTRY, road: "mcp", line: 20 }];
+    expect(findingsOf({ [REGISTRY]: text }, rows)).toEqual([]);
+  });
+
+  it("fails closed, naming the file, the line and the member, on a spread, a computed key or a value that is not an object literal in a registered table", () => {
+    for (const odd of ["  ...BASE_TOOL_META,", '  [NAME]: { description: "x" },', "  quill_ledger_ref: SHARED_CONFIG,"]) {
+      const out = findingsOf({ [REGISTRY]: [table([entry("objects_list"), odd]), loop(), ""].join("\n") });
       expect(out).toHaveLength(1);
-      expect(out[0]).toMatch(new RegExp(`^threw: .*${FILE.replace(/\./g, "\\.")}:6 — the tool table ACME_TOOL_META holds a member`));
+      expect(out[0]).toMatch(new RegExp(`^threw: .*${REGISTRY.replace(/\./g, "\\.")}:6 — the tool table TOOL_META holds a member`));
     }
   });
 
+  it("fails closed when the loop's table name is not a const it can read", () => {
+    const text = [
+      "export function registerAcme(server: McpServer, meta: Record<string, ToolMeta>) {",
+      "  for (const [name, handler] of Object.entries(createAcmeHandlers())) {",
+      "    server.registerTool(name, { description: meta[name].description }, handler);",
+      "  }",
+      "}",
+      "",
+    ].join("\n");
+    const out = findingsOf({ [REGISTRY]: text });
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatch(/^threw: .*registry\.ts:3 — the tool table name meta is a parameter/);
+  });
+
   it("is a rule of its own: seeded once against a base that does not list it, then a new entry is refused", () => {
-    const e = (key: string) => ({ rule: RULE, key: `${FILE}::${key}`, reason: "a standing crossing recorded in a fixture ledger" });
+    const e = (key: string) => ({ rule: RULE, key: `${SCHEMAS}::${key}`, reason: "a standing crossing recorded in a fixture ledger" });
     const all = [...gate.KNOWN_RULES];
     const without = all.filter((r) => r !== RULE);
     expect(all).toContain(RULE);
     expect(gate.baselineGrowth({ rules: without, entries: [] }, { rules: all, entries: [e("quill_ledger_a")] })).toEqual([]);
-    expect(gate.baselineGrowth({ rules: all, entries: [] }, { rules: all, entries: [e("quill_ledger_a")] })).toEqual([`new entry: ${RULE}::${FILE}::quill_ledger_a`]);
+    expect(gate.baselineGrowth({ rules: all, entries: [] }, { rules: all, entries: [e("quill_ledger_a")] })).toEqual([`new entry: ${RULE}::${SCHEMAS}::quill_ledger_a`]);
   });
 });
 
