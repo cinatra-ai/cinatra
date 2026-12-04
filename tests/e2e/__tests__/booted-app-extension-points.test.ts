@@ -31,6 +31,10 @@ import {
   EXPECTED_FAILURE_REASONS,
   EXPECTED_FAILURES,
 } from "../extensions-upload/booted-app-points";
+import {
+  judgeListedPoint,
+  listedPointMarkerName,
+} from "../extensions-upload/booted-app-point-verdict";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const LIST_REL = "tests/e2e/extensions-upload/booted-app-points.ts";
@@ -162,6 +166,34 @@ describe("the booted application's extension points stand on a list that only sh
     expect(pointCallFaults('if (await point(\n  "a.one",\n  f,\n)) { g(); }', pts)).toEqual([]);
     // A declaration named point is no call.
     expect(pointCallFaults('async function point(id, run) {}\npoint("a.one", f);', pts)).toEqual([]);
+  });
+
+  it("a listed point that passed once fails every later attempt of the run", () => {
+    const base = { id: "a.one", issue: "cinatra#1", reason: /^the page draws: none/ };
+    // Passed now: the attempt fails, and asks for the marker.
+    expect(judgeListedPoint({ ...base, markerExists: false, outcome: { threw: false } })).toEqual({
+      fail: "a.one now PASSES: remove it from EXPECTED_FAILURES (cinatra#1)",
+      writeMarker: true,
+    });
+    // An earlier attempt passed: a later attempt still fails, whatever it saw.
+    const earlier = {
+      fail: "a.one PASSED in an earlier attempt of this run: remove it from EXPECTED_FAILURES (cinatra#1)",
+      writeMarker: false,
+    };
+    expect(judgeListedPoint({ ...base, markerExists: true, outcome: null })).toEqual(earlier);
+    expect(
+      judgeListedPoint({ ...base, markerExists: true, outcome: { threw: true, message: "the page draws: none" } }),
+    ).toEqual(earlier);
+    // No marker, fails as listed: the point did not hold, and the attempt goes on.
+    expect(
+      judgeListedPoint({ ...base, markerExists: false, outcome: { threw: true, message: "the page draws: none" } }),
+    ).toEqual({ held: false });
+    // Fails for another reason: the attempt fails, no marker.
+    const other = judgeListedPoint({ ...base, markerExists: false, outcome: { threw: true, message: "timeout" } });
+    expect(other).toMatchObject({ writeMarker: false });
+    expect("fail" in other && other.fail).toMatch(/^a\.one fails, but not for its stated reason .*: timeout$/);
+    // The marker's name comes from the point id.
+    expect(listedPointMarkerName("artifact.object-type-listed")).toBe("artifact.object-type-listed.passed");
   });
 
   it("an entry for a point the base has is growth; an entry for a new point is its seed", () => {

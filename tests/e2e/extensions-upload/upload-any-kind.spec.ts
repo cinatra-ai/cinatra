@@ -37,12 +37,19 @@
  */
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { deflateRawSync } from "node:zlib";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
 
 import {
   EXPECTED_FAILURE_REASONS,
   EXPECTED_FAILURES,
   type BootedAppPoint,
 } from "./booted-app-points";
+import {
+  judgeListedPoint,
+  listedPointMarkerName,
+  type ListedPointInput,
+} from "./booted-app-point-verdict";
 
 const SHOT_DIR = process.env.E2E_UPLOAD_SHOT_DIR ?? null;
 
@@ -57,6 +64,13 @@ const SHOT_DIR = process.env.E2E_UPLOAD_SHOT_DIR ?? null;
  * when a listed point failed as stated. What depends on a point lives inside it
  * or behind its result: a caller runs nothing that needs the asserted state
  * when the answer is false, and still runs what does not need it.
+ *
+ * A listed point that passed in any attempt of a run fails every later attempt
+ * of that run, so a retry can never hide that it passed: the pass is kept as a
+ * marker file in the project's output folder, which Playwright clears once at
+ * the start of a run and every attempt shares. The decision is
+ * `judgeListedPoint` (./booted-app-point-verdict.ts); an unlisted point touches
+ * no file.
  */
 async function point(id: BootedAppPoint, run: () => Promise<void>): Promise<boolean> {
   const issue = EXPECTED_FAILURES[id];
@@ -64,18 +78,28 @@ async function point(id: BootedAppPoint, run: () => Promise<void>): Promise<bool
     await test.step(`${id} — passes`, run);
     return true;
   }
+  const reason = EXPECTED_FAILURE_REASONS[id]!;
+  const markerDir = path.join(test.info().project.outputDir, "booted-app-points-passed");
+  const marker = path.join(markerDir, listedPointMarkerName(id));
   await test.step(`${id} — fails as listed (${issue}); remove it from the list once it passes`, async () => {
-    let failure: unknown = null;
-    try {
-      await run();
-    } catch (error) {
-      failure = error ?? new Error("thrown without a value");
+    const markerExists = existsSync(marker);
+    let outcome: ListedPointInput["outcome"] = null;
+    if (!markerExists) {
+      try {
+        await run();
+        outcome = { threw: false };
+      } catch (error) {
+        outcome = { threw: true, message: String((error as Error)?.message ?? error) };
+      }
     }
-    expect(failure, `${id} now PASSES: remove it from EXPECTED_FAILURES (${issue})`).not.toBeNull();
-    expect(
-      String((failure as Error)?.message ?? failure),
-      `${id} fails, but not for its stated reason`,
-    ).toMatch(EXPECTED_FAILURE_REASONS[id]!);
+    const verdict = judgeListedPoint({ id, issue, reason, markerExists, outcome });
+    if ("fail" in verdict) {
+      if (verdict.writeMarker) {
+        mkdirSync(markerDir, { recursive: true });
+        writeFileSync(marker, `${id} passed in attempt ${test.info().retry} of this run\n`);
+      }
+      throw new Error(verdict.fail);
+    }
   });
   return false;
 }
