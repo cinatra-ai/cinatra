@@ -181,7 +181,7 @@ const RUNNER_LAUNCHERS = new Set([
 const LAUNCHER_VALUE_FLAGS = new Set(["--filter", "-F", "-C", "--dir", "--workspace-root", "--kill-after"]);
 // Vitest flags whose value is a SEPARATE following token. Anything else that is
 // not a flag is a positional operand — i.e. a filter that narrows the run.
-export const VITEST_VALUE_FLAGS = new Set([
+const VITEST_VALUE_FLAGS = new Set([
   "config", "c", "project", "reporter", "outputFile", "exclude", "environment", "shard",
   "pool", "maxWorkers", "minWorkers", "testTimeout", "hookTimeout", "root", "dir", "mode", "testNamePattern", "t",
 ]);
@@ -1050,21 +1050,18 @@ export function workspacePackageDirs(repoRoot = REPO_ROOT) {
   return map;
 }
 
-// Shell line continuations (`\` at end of line) join with the next line in
-// BOTH fold types — e.g. `node --test \` then test files on following lines.
-// A folded (`>-`) block ADDITIONALLY turns every newline into a space, so the
-// whole `vitest run a b c` is one command. A literal (`|`) block otherwise
-// keeps newlines as real command separators.
-export function joinContinuedLines(body, fold = "literal") {
-  const normalized = body.replace(/\\[ \t]*\n/g, " ");
-  return fold === "folded" ? normalized.replace(/\n+/g, " ") : normalized;
-}
-
 // Given one run-block body, return the pinned test tokens with the cwd each was
 // invoked under (relative to repo root; "" === repo root).
 export function pinnedTestsInBlock(body, fold = "literal", baseCwd = "", pkgDirs = new Map()) {
   const out = [];
-  const segments = splitShellSegments(joinContinuedLines(body, fold));
+  // Shell line continuations (`\` at end of line) join with the next line in
+  // BOTH fold types — e.g. `node --test \` then test files on following lines.
+  // A folded (`>-`) block ADDITIONALLY turns every newline into a space, so the
+  // whole `vitest run a b c` is one command. A literal (`|`) block otherwise
+  // keeps newlines as real command separators.
+  let normalized = body.replace(/\\[ \t]*\n/g, " ");
+  if (fold === "folded") normalized = normalized.replace(/\n+/g, " ");
+  const segments = splitShellSegments(normalized);
   let cwd = baseCwd; // step-level working-directory: is the starting cwd
   for (const rawSeg of segments) {
     const seg = rawSeg.trim();
@@ -2050,7 +2047,9 @@ export function* enforcingRunnerSegments(workflowDir = WORKFLOW_DIR) {
       // on Linux.
       if (!linuxRunner && (shell === "" || shell === undefined)) continue;
       if (!isErrexitBashShell(shell)) continue;
-      yield* enforcingSegmentsInBlock(joinContinuedLines(body, fold), baseCwdUnknown ? null : baseCwd, file);
+      let normalized = body.replace(/\\[ \t]*\n/g, " ");
+      if (fold === "folded") normalized = normalized.replace(/\n+/g, " ");
+      yield* enforcingSegmentsInBlock(normalized, baseCwdUnknown ? null : baseCwd, file);
     }
   }
 }
