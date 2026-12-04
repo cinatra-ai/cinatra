@@ -57,8 +57,11 @@ const SHOT_DIR = process.env.E2E_UPLOAD_SHOT_DIR ?? null;
  * ONE EXTENSION POINT, ASSERTED. An unlisted point must pass. A point on the
  * expected-failure list must fail, and for the reason the list states: a listed
  * point that passes fails the walk ("remove it from the list"), and so does one
- * that fails for another reason. The in-process border proof words and decides
- * it the same way (src/lib/__tests__/made-up-extension-border-proof.test.ts).
+ * that fails for another reason. The stated reason is an exact text: the
+ * failure message must EQUAL it, with its `{name}` placeholders filled from
+ * `values`, the facts the cell passes. The in-process border proof words the
+ * rule the same way (src/lib/__tests__/made-up-extension-border-proof.test.ts),
+ * with its own patterns.
  *
  * It answers whether the point HELD: true when an unlisted point passed, false
  * when a listed point failed as stated. What depends on a point lives inside it
@@ -72,7 +75,12 @@ const SHOT_DIR = process.env.E2E_UPLOAD_SHOT_DIR ?? null;
  * `judgeListedPoint` (./booted-app-point-verdict.ts); an unlisted point touches
  * no file.
  */
-async function point(id: BootedAppPoint, run: () => Promise<void>): Promise<boolean> {
+async function point(
+  id: BootedAppPoint,
+  run: () => Promise<void>,
+  // The facts the cell knows, for the `{name}` placeholders of a stated reason.
+  values: Readonly<Record<string, string>> = {},
+): Promise<boolean> {
   const issue = EXPECTED_FAILURES[id];
   if (issue === undefined) {
     await test.step(`${id} — passes`, run);
@@ -92,7 +100,7 @@ async function point(id: BootedAppPoint, run: () => Promise<void>): Promise<bool
         outcome = { threw: true, message: String((error as Error)?.message ?? error) };
       }
     }
-    const verdict = judgeListedPoint({ id, issue, reason, markerExists, outcome });
+    const verdict = judgeListedPoint({ id, issue, reason, values, markerExists, outcome });
     if ("fail" in verdict) {
       if (verdict.writeMarker) {
         mkdirSync(markerDir, { recursive: true });
@@ -403,6 +411,60 @@ function undeclaredConnectorZip(): Buffer {
       }),
     },
     { name: "dist/server.js", content: "export function register() {}" },
+  ]);
+}
+
+// THE CONNECTOR THAT ASKS FOR A HOST PORT. The same conforming schema-config
+// connector as the install cell's, under its own name, which requests the
+// `capabilities` host port in its manifest the way a real connector does (the
+// Resend connector's `cinatra.requestedHostPorts`), and whose `register(ctx)`
+// touches that port: it READS `ctx.capabilities.registerProvider` and checks
+// that it is a function. It never calls it. An ungranted port refuses any
+// property read (src/lib/extension-host-context.ts, `unavailablePort`); a
+// granted one answers with its function, and reading it changes nothing.
+//
+// It registers NOTHING on purpose: a made-up email provider that stayed
+// registered would be eligible for the instance's platform mail, so a fixture
+// that registers one needs a cell that removes it again. Installed, this one
+// leaves the application as the install cell's connector does: one more
+// made-up connector, and no provider.
+function hostPortConnectorName(tag: string): string {
+  return `@${VENDOR}/upload-walk-${tag}-port-connector`;
+}
+
+function hostPortConnectorZip(tag: string): Buffer {
+  const server = [
+    "export function register(ctx) {",
+    "  const registerProvider = ctx.capabilities.registerProvider;",
+    '  if (typeof registerProvider !== "function") {',
+    '    throw new Error("the capabilities port has no registerProvider");',
+    "  }",
+    "}",
+  ].join("\n");
+  return storedZip([
+    {
+      name: "package.json",
+      content: JSON.stringify({
+        name: hostPortConnectorName(tag),
+        version: "1.0.0",
+        cinatra: {
+          kind: "connector",
+          serverEntry: "dist/server.js",
+          requestedHostPorts: ["capabilities"],
+          uiSurface: "schema-config",
+          configSchema: {
+            title: "Upload walk port connector",
+            description: "Supplied by the upload walk.",
+            fields: [{ kind: "text", key: "endpoint", label: "Endpoint" }],
+          },
+        },
+      }),
+    },
+    { name: "dist/server.js", content: server },
+    {
+      name: "cinatra/config.json",
+      content: JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } }),
+    },
   ]);
 }
 
@@ -750,6 +812,83 @@ for (const palette of PALETTES) {
       await shot(page, `cell4-connector-refused-${palette}`);
     });
 
+    // -----------------------------------------------------------------------
+    // A CONNECTOR THAT ASKS FOR A HOST PORT INSTALLS (cinatra#5057; the gap is
+    // cinatra#5546). Real connectors request host ports and use them in
+    // `register(ctx)`; the made-up one requests `capabilities` and reads it.
+    // The point holds when the screen hands the admin to the connector's own
+    // setup surface, as the install cell above, with no error toast; a refusal
+    // on the toast surface is the point's failure, in the screen's own words.
+    //
+    // Its own cell, because a refusal leaves an error toast the install cell
+    // asserts is absent. Every wait is bounded here (the suite's own
+    // navigation and action limits are unset): the page load 10, the heading
+    // 5, the file 5, the resolved kind 10, the picker 5, the install click 5,
+    // the one wait for either ending 45, then EITHER the toast's text 5 (a
+    // refusal) OR this connector's heading 5 (an install; its address is read
+    // at once): at worst 90 seconds, inside the suite's 120-second test cap
+    // (tests/e2e/config/extensions-upload.config.ts). The shot is taken only
+    // when E2E_UPLOAD_SHOT_DIR is set. Nothing here restricts the run tag:
+    // the package name and the stated reason take whatever tag the run uses.
+    // -----------------------------------------------------------------------
+    test(`CELL4 ${palette}: a made-up connector that asks for a host port installs`, async ({
+      page,
+    }) => {
+      // Its own tag per palette: a re-install over another cell's row is a
+      // different question.
+      const tag = `${RUN_TAG}p${palette.charAt(0)}`;
+      await page.goto("/configuration/extensions/upload", { timeout: 10_000 });
+      await applyPalette(page, palette);
+      await expect(page.getByRole("heading", { name: "Upload Extension" })).toBeVisible({
+        timeout: 5_000,
+      });
+      await page.locator('input[type="file"]').setInputFiles(
+        { name: "port-connector.zip", mimeType: "application/zip", buffer: hostPortConnectorZip(tag) },
+        { timeout: 5_000 },
+      );
+      await expect(page.getByTestId("upload-resolved-kind")).toHaveText("Connector", {
+        timeout: 10_000,
+      });
+      await expect(page.getByTestId("extension-install-panel-picker")).toBeVisible({
+        timeout: 5_000,
+      });
+      await page.getByTestId("extension-install-panel-submit").click({ timeout: 5_000 });
+
+      const name = hostPortConnectorName(tag);
+      const slug = name.split("/")[1] as string;
+      const setupPath = `/connectors/${VENDOR}/${slug}/setup`;
+      await point(
+        "connector.host-port-install",
+        async () => {
+          // ONE wait for either ending the screen draws.
+          const refusal = page.locator('[data-sonner-toast][data-type="error"]').first();
+          const setupSurface = page.locator('[data-conformance-id="connector-setup"]');
+          await expect(refusal.or(setupSurface).first()).toBeVisible({ timeout: 45_000 });
+          if ((await refusal.count()) > 0) {
+            const text = (
+              await refusal.locator("[data-title]").first().innerText({ timeout: 5_000 })
+            )
+              .replace(/\s+/g, " ")
+              .trim();
+            throw new Error(`the upload screen refused the install: ${text}`);
+          }
+          // THIS connector's own setup page, as the install cell above reads
+          // it: its setup address and its heading, not any setup surface.
+          const pathname = new URL(page.url()).pathname;
+          expect([setupPath, `${setupPath}/`], "the setup address").toContain(pathname);
+          await expect(page.getByRole("heading", { name: slug })).toBeVisible({ timeout: 5_000 });
+          // No error toast stands beside it (read once, no further wait).
+          expect(
+            await page.locator('[data-sonner-toast][data-type="error"]').count(),
+            "error toasts beside the setup surface",
+          ).toBe(0);
+        },
+        // The fact the stated reason names: this upload's package name.
+        { package: name },
+      );
+      // The shot does not depend on the point, so it runs whatever it answered.
+      await shot(page, `cell4-host-port-connector-${palette}`);
+    });
   });
 }
 

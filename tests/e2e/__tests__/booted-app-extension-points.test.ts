@@ -30,8 +30,10 @@ import {
   BOOTED_APP_POINTS,
   EXPECTED_FAILURE_REASONS,
   EXPECTED_FAILURES,
+  REASON_PLACEHOLDERS,
 } from "../extensions-upload/booted-app-points";
 import {
+  fillStatedReason,
   judgeListedPoint,
   listedPointMarkerName,
 } from "../extensions-upload/booted-app-point-verdict";
@@ -122,10 +124,86 @@ describe("the booted application's extension points stand on a list that only sh
     for (const [id, issue] of Object.entries(EXPECTED_FAILURES)) {
       expect(BOOTED_APP_POINTS as readonly string[], `listed point ${id}`).toContain(id);
       expect(isIssueReference(issue), `the issue of ${id} is a real issue reference: ${JSON.stringify(issue)}`).toBe(true);
-      expect(EXPECTED_FAILURE_REASONS[id], `the stated reason of ${id}`).toBeInstanceOf(RegExp);
+      expect(typeof EXPECTED_FAILURE_REASONS[id], `the stated reason of ${id} is a text`).toBe("string");
     }
     expect(Object.keys(EXPECTED_FAILURE_REASONS).sort()).toEqual(Object.keys(EXPECTED_FAILURES).sort());
   });
+
+  it("every stated reason is a non-empty exact text naming only declared placeholders", () => {
+    for (const [id, reason] of Object.entries(EXPECTED_FAILURE_REASONS)) {
+      expect(typeof reason, `the stated reason of ${id} is a text, not a pattern`).toBe("string");
+      expect(reason.trim().length, `the stated reason of ${id} is not empty`).toBeGreaterThan(0);
+      for (const [, name] of reason.matchAll(/\{([^{}]*)\}/g)) {
+        expect(REASON_PLACEHOLDERS as readonly string[], `{${name}} in the reason of ${id}`).toContain(name);
+      }
+    }
+  });
+
+  it("a stated reason is filled from the cell's values; a named value the cell did not give is reported", () => {
+    expect(fillStatedReason("of {package} at {package}", { package: "p-1" })).toEqual({
+      ok: true,
+      text: "of p-1 at p-1",
+    });
+    // A value the text does not name is fine.
+    expect(fillStatedReason("plain", { package: "p" })).toEqual({ ok: true, text: "plain" });
+    expect(fillStatedReason("of {package}", {})).toEqual({ ok: false, missing: "package" });
+  });
+
+  it("the host-port point's reason is the clean refusal, word for word", () => {
+    const reason = EXPECTED_FAILURE_REASONS["connector.host-port-install"]!;
+    for (const pkg of [
+      "@quorvane/upload-walk-mj3k9x2apl-port-connector",
+      // A run tag with a hyphen (E2E_UPLOAD_RUN_TAG may carry one).
+      "@quorvane/upload-walk-ci-run-7pl-port-connector",
+    ]) {
+      expectCleanRefusalEqualsOnly(reason, pkg);
+    }
+  });
+
+  function expectCleanRefusalEqualsOnly(reason: string, pkg: string): void {
+    const filled = fillStatedReason(reason, { package: pkg });
+    if (!filled.ok) throw new Error(`the reason names {${filled.missing}}`);
+    const text = filled.text;
+    // The message as the product composes it, piece by piece.
+    // src/lib/extension-host-context.ts:1516-1519 — an ungranted port's refusal.
+    const portRefusal = (port: string, prop: string) =>
+      `[ExtensionHostContext] ${pkg}: host port "${port}".${prop} accessed but NOT GRANTED — ` +
+      `add "${port}" to the extension manifest's cinatra.requestedHostPorts (least-privilege).`;
+    // src/lib/extension-install-pipeline.ts:925-938 — a fresh install the probe refused.
+    const pipeline = (gateReason: string, bytesNote: string) =>
+      `install of ${pkg}@1.0.0 could not activate ` +
+      `(${gateReason}): nothing was committed. No install-op journal, grant or ` +
+      `provenance was written, ${bytesNote}, and the implementation bundled in the ` +
+      `image stays in service.`;
+    // packages/extensions/src/index.ts:1959-1962 — the placeholder row rolled back.
+    const dispatcher = (reasonText: string) =>
+      `install of ${pkg} did not finalize the real-integrity pipeline ` +
+      `(${reasonText}) — the package is not anchorable; the placeholder ` +
+      `install row was rolled back so a re-install re-runs the pipeline.`;
+    // src/lib/extension-runtime-activate.ts:299 (probe) and :1315 (supplied road);
+    // the spec's own prefix for a refusal read off the toast.
+    const shown = (port: string, prop: string, bytesNote: string) =>
+      `the upload screen refused the install: ${dispatcher(
+        `supplied-install-failed:${pipeline(`register-threw:${portRefusal(port, prop)}`, bytesNote)}`,
+      )}`;
+    const removed = "the failed digest was GC'd";
+    const leftOnDisk = "the materialized bytes are still on disk and need clearing";
+
+    expect(shown("capabilities", "registerProvider", removed)).toBe(text);
+    // A refusal that left the bytes on disk is not the listed one.
+    expect(shown("capabilities", "registerProvider", leftOnDisk)).not.toBe(text);
+    // Another port, or another property of the port, is not it either.
+    expect(shown("settings", "registerProvider", removed)).not.toBe(text);
+    expect(shown("capabilities", "resolveProviders", removed)).not.toBe(text);
+    // Nor the dispatcher's other ending (no placeholder row rolled back), nor more text after it.
+    expect(
+      shown("capabilities", "registerProvider", removed).replace(
+        "the package is not anchorable; the placeholder install row was rolled back so a re-install re-runs the pipeline.",
+        "the new digest is not anchorable; the previous install (if any) was left intact.",
+      ),
+    ).not.toBe(text);
+    expect(`${shown("capabilities", "registerProvider", removed)} More.`).not.toBe(text);
+  }
 
   it("an issue is a real issue reference, never a placeholder", () => {
     expect(isIssueReference("cinatra#123")).toBe(true);
@@ -166,10 +244,12 @@ describe("the booted application's extension points stand on a list that only sh
     expect(pointCallFaults('if (await point(\n  "a.one",\n  f,\n)) { g(); }', pts)).toEqual([]);
     // A declaration named point is no call.
     expect(pointCallFaults('async function point(id, run) {}\npoint("a.one", f);', pts)).toEqual([]);
+    // The three-argument form (the facts for a stated reason) counts once.
+    expect(pointCallFaults('await point(\n  "a.one",\n  async () => {},\n  { package: name },\n);', pts)).toEqual([]);
   });
 
   it("a listed point that passed once fails every later attempt of the run", () => {
-    const base = { id: "a.one", issue: "cinatra#1", reason: /^the page draws: none/ };
+    const base = { id: "a.one", issue: "cinatra#1", reason: "the page draws: none", values: {} };
     // Passed now: the attempt fails, and asks for the marker.
     expect(judgeListedPoint({ ...base, markerExists: false, outcome: { threw: false } })).toEqual({
       fail: "a.one now PASSES: remove it from EXPECTED_FAILURES (cinatra#1)",
@@ -191,7 +271,34 @@ describe("the booted application's extension points stand on a list that only sh
     // Fails for another reason: the attempt fails, no marker.
     const other = judgeListedPoint({ ...base, markerExists: false, outcome: { threw: true, message: "timeout" } });
     expect(other).toMatchObject({ writeMarker: false });
-    expect("fail" in other && other.fail).toMatch(/^a\.one fails, but not for its stated reason .*: timeout$/);
+    expect("fail" in other && other.fail).toBe(
+      'a.one fails, but not for its stated reason "the page draws: none": timeout',
+    );
+    // Equality, not a substring: the stated text with more after it is another reason.
+    expect(
+      judgeListedPoint({
+        ...base,
+        markerExists: false,
+        outcome: { threw: true, message: "the page draws: none, and bytes were left" },
+      }),
+    ).toMatchObject({ writeMarker: false });
+    // Placeholders are filled from the cell's values before the comparison.
+    const named = { ...base, reason: "refused: {package}", values: { package: "@q/a-b-connector" } };
+    expect(
+      judgeListedPoint({ ...named, markerExists: false, outcome: { threw: true, message: "refused: @q/a-b-connector" } }),
+    ).toEqual({ held: false });
+    // A placeholder the cell gave no value for fails by name.
+    expect(
+      judgeListedPoint({
+        ...named,
+        values: {},
+        markerExists: false,
+        outcome: { threw: true, message: "refused: @q/a-b-connector" },
+      }),
+    ).toEqual({
+      fail: "a.one: the stated reason names {package} but the cell gave no package",
+      writeMarker: false,
+    });
     // The marker's name comes from the point id.
     expect(listedPointMarkerName("artifact.object-type-listed")).toBe("artifact.object-type-listed.passed");
   });

@@ -20,6 +20,13 @@
 //                                        which offers the made-up pack
 //   connector.setup-surface-rendered     the made-up schema-config connector's own
 //                                        setup surface is drawn at its setup address
+//   connector.host-port-install          a made-up connector that requests the
+//                                        `capabilities` host port, and whose
+//                                        `register(ctx)` reads that port, installs
+//                                        through the upload screen: its setup surface
+//                                        is drawn and no error toast stands. Expected
+//                                        failure, cinatra#5546: the port of an uploaded
+//                                        package is not granted, so the install is refused
 //
 // Not points: the skills catalog and the installed-extensions list, where the
 // walk lands after an install, show that the package installed; they are not a
@@ -30,6 +37,10 @@
 // `<repo>#<number>`), and in `EXPECTED_FAILURE_REASONS` with the failure it must
 // show. A listed point must fail for that reason (a point that starts to work,
 // or fails for another reason, fails the walk); an unlisted point must pass.
+// Each stated reason is an EXACT TEXT, not a pattern: the failure message must
+// EQUAL it, with its `{name}` placeholders (from `REASON_PLACEHOLDERS` below)
+// filled by the values the cell passes to `point`. A failure that says more or
+// other, such as a refusal that also left bytes on disk, is not the listed one.
 // This is the in-process border proof's rule
 // (src/lib/__tests__/made-up-extension-border-proof.test.ts) in the same list
 // form, read by the reader of scripts/audit/lib/expected-failure-list.mjs.
@@ -44,13 +55,12 @@
 //   - the package's own renderer as a point: waits for cinatra#5533, because an
 //     uploaded package cannot ship a loadable renderer today (two reasons, both
 //     on that issue).
-//   - a capability provider chosen by a core consumer: the one picker on the
-//     booted application is the email routing form (/connectors/email,
-//     `ProviderSelect`); its options come from the `email-send` providers that
-//     `register(ctx)` registers, never from the manifest, so the made-up
-//     connector would need a provider in its server entry and the walk would
-//     need to read that the upload road activated it. The generic choice of
-//     the other capabilities (`setCapabilityProviderChoice`) has no screen.
+//   - a capability provider chosen by a core consumer: after cinatra#5546, with
+//     a fixture that registers a provider and a cell that removes it again (a
+//     first form was built and taken out: its cleanup kept failing review). The
+//     one picker on the booted application is the email routing form
+//     (/connectors/email); the generic choice of the other capabilities
+//     (`setCapabilityProviderChoice`) has no screen.
 //   - a step kind resolved: the walk's made-up flow has a start and an end node
 //     only, no step kind the compiler steps, and no screen lists a flow's steps
 //     before a run; the run's steps are walked in made-up-agent-run.spec.ts,
@@ -68,6 +78,7 @@ export const BOOTED_APP_POINTS = [
   "artifact.object-type-listed",
   "artifact.object-filed-under-type",
   "connector.setup-surface-rendered",
+  "connector.host-port-install",
 ] as const;
 // END POINTS
 
@@ -76,14 +87,34 @@ export type BootedAppPoint = (typeof BOOTED_APP_POINTS)[number];
 // ---------------------------------------------------------------------------
 // THE ONE EXPECTED-FAILURE LIST. One line per point: "<point id>": "<issue>".
 // The block between the two marker lines is read again at the base branch by the
-// shrink guard — keep one entry per line. Empty today: every point passes.
+// shrink guard — keep one entry per line.
 // ---------------------------------------------------------------------------
 // BEGIN EXPECTED-FAILURES
-export const EXPECTED_FAILURES: Readonly<Record<string, string>> = {};
+export const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
+  "connector.host-port-install": "cinatra#5546",
+};
 // END EXPECTED-FAILURES
 
-// The failure each listed point must show today (its stated reason). Another
-// failure is a harness fault, not the listed one, and fails the walk. Every
-// pattern matches values the PRODUCT drew on the page, carried in the point's
-// own message.
-export const EXPECTED_FAILURE_REASONS: Readonly<Record<string, RegExp>> = {};
+// The placeholders a stated reason may name: the facts a cell passes to `point`.
+//   {package}   the made-up package's name, as the cell supplied it
+export const REASON_PLACEHOLDERS = ["package"] as const;
+
+// The failure each listed point must show today (its stated reason), as the
+// exact text the PRODUCT draws on the page, carried in the point's own message.
+// Another failure is not the listed one and fails the walk.
+export const EXPECTED_FAILURE_REASONS: Readonly<Record<string, string>> = {
+  // The upload road's pre-finalize probe runs `register(ctx)` with the ports the
+  // install will have; an uploaded package is unsigned, so its requested
+  // `capabilities` port is not granted, the probe's read of `registerProvider`
+  // on it throws, and the screen refuses the install in those words. The whole
+  // message, as composed by the port (src/lib/extension-host-context.ts:1516-1519),
+  // the probe (src/lib/extension-runtime-activate.ts:299), the install pipeline
+  // (src/lib/extension-install-pipeline.ts:935-938, the clean variant: the
+  // failed digest was removed), the supplied road
+  // (src/lib/extension-runtime-activate.ts:1315) and the dispatcher, which
+  // rolled the placeholder row back (packages/extensions/src/index.ts:1959-1962).
+  // A refusal that left bytes on disk or a row behind words its end otherwise
+  // and is not equal. The version is the fixture's own, 1.0.0.
+  "connector.host-port-install":
+    "the upload screen refused the install: install of {package} did not finalize the real-integrity pipeline (supplied-install-failed:install of {package}@1.0.0 could not activate (register-threw:[ExtensionHostContext] {package}: host port \"capabilities\".registerProvider accessed but NOT GRANTED — add \"capabilities\" to the extension manifest's cinatra.requestedHostPorts (least-privilege).): nothing was committed. No install-op journal, grant or provenance was written, the failed digest was GC'd, and the implementation bundled in the image stays in service.) — the package is not anchorable; the placeholder install row was rolled back so a re-install re-runs the pipeline.",
+};
