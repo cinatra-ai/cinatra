@@ -5188,17 +5188,6 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       expect(got).toEqual([VENDOR_PAGE_FINDING]);
     });
 
-    // Stated limit: an import through a workspace package's `exports` map is not read; only a
-    // relative or tsconfig-aliased specifier is.
-    it("stated limit: a page importing a package subpath that only the package's `exports` map resolves is no finding", () => {
-      const got = pageFindings({
-        "packages/made/package.json": JSON.stringify({ name: "@made/pkg", exports: { "./sub": "./src/zorblax-bridge.ts" } }),
-        "packages/made/src/zorblax-bridge.ts": "export const z = 1;\n",
-        "src/app/pkg/page.tsx": 'import { z } from "@made/pkg/sub";\nexport default function P() { return z; }\n',
-      });
-      expect(got).toEqual([VENDOR_PAGE_FINDING]);
-    });
-
     it("is a rule of its own, and on the real tree every finding is recorded with its removing issue, and nothing else is", () => {
       expect(gate.KNOWN_RULES.has(PAGE_RULE)).toBe(true);
       const r = vgate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
@@ -5297,6 +5286,59 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
 
       it("an import in `require` mode that selects a neutral `require` target is no finding; the `import` mode import of the vendor-named target is one", () => {
         expect(bothRules(condPkg("./src/zorblax-bridge.ts", "./src/plain.ts"))).toEqual([STAGE_ONE, COND("esm"), CONTROL]);
+      });
+
+      // The file TypeScript picks is judged by its path, whatever its kind: a declaration file (also
+      // through a `types` condition), a JSON file, a target of a `./*` pattern. A stylesheet, which
+      // TypeScript reads as no module, is not read and does not stop the check.
+      const declPkg = (exportsMap: Record<string, unknown>, page: string) => ({
+        "packages/decl/package.json": JSON.stringify({ name: "@example-org/decl", exports: exportsMap }),
+        "packages/decl/src/plain.d.ts": "export type T = number;\n",
+        "packages/decl/src/zorblax-types.d.ts": "export type T = number;\n",
+        "packages/decl/src/plain-typed.js": "export const t = 1;\n",
+        "packages/decl/src/zorblax-data.json": "{}\n",
+        "packages/decl/src/zorblax-bridge.ts": "export const z = 1;\n",
+        "packages/decl/src/tokens.css": ".a { color: red; }\n",
+        "src/app/decl/page.tsx": `${page}\nexport default function P() { return null; }\n`,
+      });
+      const DECL = (target: string) => `${EXPORTS_RULE} src/app/decl/page.tsx imports packages/decl/src/${target}`;
+
+      it("a type import of a neutral declaration file through the exports map is no finding and does not stop the check", () => {
+        expect(bothRules(declPkg({ "./types": "./src/plain.d.ts" }, 'import type { T } from "@example-org/decl/types";\nexport type U = T;'))).toEqual([STAGE_ONE, CONTROL]);
+      });
+
+      it("a type import of a vendor-named declaration file through the exports map is a finding", () => {
+        expect(bothRules(declPkg({ "./types": "./src/zorblax-types.d.ts" }, 'import type { T } from "@example-org/decl/types";\nexport type U = T;'))).toEqual([
+          STAGE_ONE,
+          DECL("zorblax-types.d.ts (file zorblax-types.d carries zorblax)"),
+          CONTROL,
+        ]);
+      });
+
+      it("a `types` condition is the file TypeScript picks: a vendor-named declaration file there is a finding", () => {
+        const map = { "./typed": { types: "./src/zorblax-types.d.ts", import: "./src/plain-typed.js" } };
+        expect(bothRules(declPkg(map, 'import { t } from "@example-org/decl/typed";\nexport const u = t;'))).toEqual([
+          STAGE_ONE,
+          DECL("zorblax-types.d.ts (file zorblax-types.d carries zorblax)"),
+          CONTROL,
+        ]);
+      });
+
+      it("a JSON export and a `./*` pattern export are judged by the file they reach", () => {
+        const map = { "./zdata.json": "./src/zorblax-data.json", "./w/*": "./src/*.ts" };
+        const page = 'import d from "@example-org/decl/zdata.json";\nimport { z } from "@example-org/decl/w/zorblax-bridge";\nexport const u = [d, z];';
+        // The product's tsconfig.json sets `resolveJsonModule`, so this tree does too.
+        const json = { "tsconfig.json": JSON.stringify({ compilerOptions: { module: "esnext", moduleResolution: "bundler", resolveJsonModule: true, paths: { "@/*": ["./src/*"] } } }) };
+        expect(bothRules({ ...declPkg(map, page), ...json })).toEqual([
+          STAGE_ONE,
+          DECL("zorblax-bridge.ts (file zorblax-bridge carries zorblax)"),
+          DECL("zorblax-data.json (file zorblax-data carries zorblax)"),
+          CONTROL,
+        ]);
+      });
+
+      it("stated limit: a stylesheet export, which TypeScript reads as no module, is not read and does not stop the check", () => {
+        expect(bothRules(declPkg({ "./tokens.css": "./src/tokens.css" }, 'import "@example-org/decl/tokens.css";'))).toEqual([STAGE_ONE, CONTROL]);
       });
 
       it("is a rule of its own, and on the real tree every finding is recorded with its removing issue, and nothing else is", () => {

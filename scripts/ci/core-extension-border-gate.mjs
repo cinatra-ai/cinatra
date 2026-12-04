@@ -3636,10 +3636,12 @@ function workspaceResolutionHost(realRoot, workspaceDirs) {
  *  module resolution does not honour `exports` (only `bundler`, `node16` and `nodenext` do). The
  *  file is TypeScript's own resolution (ts.resolveModuleName) with the compiler options of the
  *  product's tsconfig.json, as for the tool tables, over workspaceResolutionHost, in the import's own
- *  resolution mode (moduleSpecifiersOf's `modeUnder`). FAIL CLOSED: a
- *  specifier the reading applies to that TypeScript resolves to no file, to a declaration file, or to
- *  a file outside the repository's own files (outside the root, or under node_modules) stops the
- *  check, naming file, line and specifier. */
+ *  resolution mode (moduleSpecifiersOf's `modeUnder`). A declaration file is judged by its path like
+ *  any other file, as the stage 1 rule judges a type-only import by its path. Not read: a specifier
+ *  that ends in a file extension TypeScript reads as no module (`.css`, `.svg`) and that TypeScript
+ *  resolves to nothing. FAIL CLOSED: any other specifier the reading applies to that TypeScript
+ *  resolves to no file, or to a file outside the repository's own files (outside the root, or under
+ *  node_modules), stops the check, naming file, line and specifier. */
 function workspaceExportFile(ctx, file, line, specifier, workspaceDirs, modeUnder = () => undefined) {
   const segs = specifier.split("/");
   const dir = workspaceDirs.get(specifier.startsWith("@") ? segs.slice(0, 2).join("/") : segs[0]);
@@ -3658,8 +3660,14 @@ function workspaceExportFile(ctx, file, line, specifier, workspaceDirs, modeUnde
   // chosen as TypeScript chooses it for this import.
   const mode = modeUnder(ctx.compilerOptions);
   const r = ts.resolveModuleName(specifier, join(ctx.realRoot, file), ctx.compilerOptions, ctx.host, undefined, undefined, mode).resolvedModule;
-  if (!r) fail("TypeScript resolves it to no file");
-  if (/\.d\.[cm]?ts$/.test(r.resolvedFileName)) fail(`TypeScript resolves it to a declaration file (${r.resolvedFileName})`);
+  if (!r) {
+    // A specifier that names a file of a kind TypeScript reads as no module (a stylesheet, an image)
+    // resolves to nothing by TypeScript's rules; it is not read (a stated limit), it does not stop.
+    const ext = posix.extname(specifier.slice(specifier.lastIndexOf("/") + 1));
+    const read = ts.getSupportedExtensionsWithJsonIfResolveJsonModule(ctx.compilerOptions, ts.getSupportedExtensions(ctx.compilerOptions)).flat();
+    if (ext && !read.some((x) => specifier.endsWith(x))) return null;
+    fail("TypeScript resolves it to no file");
+  }
   const rel = relative(ctx.realRoot, ctx.host.realpath(r.resolvedFileName)).split(sep).join("/");
   if (rel === ".." || rel.startsWith("../") || posix.isAbsolute(rel) || rel.split("/").includes("node_modules")) {
     fail(`TypeScript resolves it to ${rel}, which is not one of the repository's own files`);

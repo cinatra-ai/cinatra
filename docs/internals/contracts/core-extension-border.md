@@ -904,10 +904,12 @@ What the check reads:
   condition is the one TypeScript chooses for that import. TypeScript reads a package through `node_modules`, so the check serves
   `node_modules/<name>` of each workspace package from that package's directory, as the workspace
   install links it; the result does not depend on an install. No `exports` reader of the check's own
-  is used. A specifier this applies to that TypeScript resolves to no file (a subpath the map does
-  not export), to a declaration file, or to a file outside the repository's own files (outside the root
-  or under `node_modules`) stops the check with a message that names the page, the line and the
-  specifier.
+  is used. The file TypeScript picks is judged by its path, a declaration file (`.d.ts`, `.d.mts`,
+  `.d.cts`, also through a `types` condition) and a JSON file included, whatever the import form: the
+  rule is about the module a page reaches by path, as stage 1 judges a type-only import. A specifier
+  this applies to that TypeScript resolves to no file (a subpath the map does not export) or to a
+  file outside the repository's own files (outside the root or under `node_modules`) stops the check
+  with a message that names the page, the line and the specifier.
 - Any other specifier is not read: a bare package name or a package subpath of an npm dependency.
 - A finding: the resolved module file, or a folder on its path, is a name
   `vendor-short-name-in-core-name` reports. Each specifier takes exactly one road: a relative or
@@ -934,6 +936,11 @@ Stated limits:
   substitution) is not read.
 - A specifier with a trailing slash (a folder import such as `@/lib/x/`) is not completed to the
   folder's index file the way the walk compares names, so it is not read.
+- A specifier that ends in a file extension TypeScript reads as no module (a stylesheet such as
+  `@cinatra-ai/design/tokens.css`, an image) resolves to nothing by TypeScript's rules and is not
+  read; it does not stop the check. An extensionless subpath whose `exports` target is such a file
+  stops the check (none exists among the workspace packages' exports today). A page is never inside
+  a workspace package, so a package's import of its own name (self-reference) does not occur here.
 - A bare specifier of a workspace package that declares no `exports` map, and no alias maps, is
   not read (none among the route entry files today). Under a `moduleResolution` that does not honour
   `exports` (`node10`, `classic`), TypeScript reads no `exports` map, and stage 2 reads nothing.
