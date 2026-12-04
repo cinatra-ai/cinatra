@@ -845,7 +845,7 @@ Next stage:
 - an extension checked out at a custom path (`path` in its `cinatra.devExtensions` entry): today
   only `extensions/<scope without @>/<name>` is read.
 
-### `core-page-imports-vendor-named-module` (cinatra#5361, stage 1)
+### `core-page-imports-vendor-named-module` (cinatra#5361, stage 1) and `core-page-imports-vendor-named-package-export` (stage 2)
 
 A core page reaches a vendor also when it imports a core module that is named after one. This rule
 finds a route entry file of the app router that imports such a module. It derives no vendor and
@@ -890,18 +890,38 @@ What the check reads:
   4. the path as a folder with `index.<ext>`, each code extension in the order above.
   A path none of these completes is compared as written. None of the specifiers of core's route
   entry files ends in a JS extension today.
-- Any other specifier is not read: a bare package name or a package subpath that no `tsconfig.json`
-  path alias matches derives nothing. A workspace package whose root or subpath a `tsconfig.json`
-  alias maps (for example `@cinatra-ai/sdk-ui` -> `./packages/sdk-ui/src/index.ts`) is read through
-  that alias, as above.
+- A workspace package whose root or subpath a `tsconfig.json` alias maps (for example
+  `@cinatra-ai/sdk-ui` -> `./packages/sdk-ui/src/index.ts`) is read through that alias, as above.
+- An import through a workspace package's `exports` map (stage 2, rule
+  `core-page-imports-vendor-named-package-export`): a bare specifier that no alias matches, whose
+  package name (`@scope/name`, before any subpath) is a package under `packages/` (by its
+  `package.json` name) and whose `package.json` declares an `exports` map. It is resolved by
+  TypeScript's own module resolution (`ts.resolveModuleName`) with the compiler options of the root
+  `tsconfig.json` (`moduleResolution: bundler`, which honours `exports`), as the tool-table rule
+  resolves its imports. TypeScript reads a package through `node_modules`, so the check serves
+  `node_modules/<name>` of each workspace package from that package's directory, as the workspace
+  install links it; the result does not depend on an install. No `exports` reader of the check's own
+  is used. A specifier this applies to that TypeScript resolves to no file (a subpath the map does
+  not export), to a declaration file, or to a file outside the repository's own files (outside the root
+  or under `node_modules`) stops the check with a message that names the page, the line and the
+  specifier.
+- Any other specifier is not read: a bare package name or a package subpath of an npm dependency.
 - A finding: the resolved module file, or a folder on its path, is a name
-  `vendor-short-name-in-core-name` reports. A folder that the page itself stands in is the page's
+  `vendor-short-name-in-core-name` reports. Each specifier takes exactly one road: a relative or
+  aliased one gives a finding of `core-page-imports-vendor-named-module`, one resolved through an
+  `exports` map a finding of `core-page-imports-vendor-named-package-export`, so one import is
+  reported once. Stage 2 is a rule of its own because a rule on main only shrinks: a later stage of
+  the same property is seeded once with what it finds.
+- A folder that the page itself stands in is the page's
   own name and is left to that rule. Each import gives one finding, keyed
   `<page>::imports <module file> (<the vendor-name rule's detail>)`; a second import of the same
   module in the same page carries `(occurrence 2)`.
 
-The rule had 10 findings when it was seeded: 5 API routes and 5 imports of 3 pages. Each one stands
-in the ledger with the issue that removes it.
+The rule had 10 findings when it was seeded: 5 API routes and 5 imports of 3 pages. Stage 2 had one
+when it was seeded: `src/app/configuration/skills/page.tsx` imports `@cinatra-ai/sdk-ui/nango`,
+which the UI package's `exports` map points at `packages/sdk-ui/src/nango.ts`. Of the bare
+specifiers of the route entry files that name a workspace package and that no alias maps, all 20
+reach an `exports` map and resolve. Each finding stands in the ledger with the issue that removes it.
 
 Stated limits:
 
@@ -911,8 +931,11 @@ Stated limits:
   substitution) is not read.
 - A specifier with a trailing slash (a folder import such as `@/lib/x/`) is not completed to the
   folder's index file the way the walk compares names, so it is not read.
-- An import through a workspace package's `exports` map is not read. Only relative and
-  `tsconfig.json`-aliased specifiers are resolved; no `exports` map is consulted.
+- A bare specifier of a workspace package that declares no `exports` map, and no alias maps, is
+  not read (none among the route entry files today). Under a `moduleResolution` that does not honour
+  `exports` (`node10`, `classic`), TypeScript reads no `exports` map, and stage 2 reads nothing.
+- A package under `extensions/` is not a workspace package of `packages/`, so an import of it is not
+  read here.
 - A bare specifier of a package outside `packages/` (an npm dependency) is not read.
 - A CommonJS `require()` call is not read (route entry files are ES modules; count of `require(`
   calls in the 253 route entry files today: 0). A call of a function named `require` is a call of
@@ -936,11 +959,9 @@ Next stage:
 - an extensionless type import that resolves only to a declaration file (`.d.ts`, `.d.mts`);
 - types named in JSDoc comments of JavaScript route files, once a public compiler function reaches
   every tag's type expression;
-- imports through a workspace package's `exports` map. One real case stands today:
-  `src/app/configuration/skills/page.tsx` imports `@cinatra-ai/sdk-ui/nango`, which the UI
-  package's `exports` map points at its connection module `packages/sdk-ui/src/nango.ts`. The
-  repository's `scripts/route-graph.mjs` already resolves `exports` maps, standard wildcard patterns
-  included (`pkgJsonSubpathEntry`, about line 272); that stage reuses it.
+- named from the review of pull request 5583: a helper that is not a route entry file and imports a
+  vendor-named module (`src/app/configuration/llm/apis-page.tsx`, about line 7), and a server action
+  that is not a route entry file and does the same (`src/app/setup/model/actions.ts`, about line 32).
 
 ### `vendor-short-name-in-core-table` and `vendor-short-name-in-core-job` (cinatra#5357, stage 2)
 

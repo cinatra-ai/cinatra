@@ -5210,6 +5210,87 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
       expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
     }, 120_000);
+
+    // cinatra#5361, stage 2 (rule `core-page-imports-vendor-named-package-export`): an import that
+    // reaches a made-up workspace package's `exports` map, resolved by TypeScript with the tree's own
+    // compiler options (`moduleResolution: bundler`). The trees hold no node_modules: the check serves
+    // the workspace links itself, so the result does not depend on an install. Each tree holds a
+    // control page that reaches a vendor-named package file through the map, so a check without this
+    // reading fails by assertion.
+    describe("core-page-imports-vendor-named-package-export", () => {
+      const EXPORTS_RULE = "core-page-imports-vendor-named-package-export";
+      const BUNDLER = {
+        "tsconfig.json": JSON.stringify({ compilerOptions: { module: "esnext", moduleResolution: "bundler", paths: { "@/*": ["./src/*"] } } }),
+      };
+      const PKG = {
+        "packages/made/package.json": JSON.stringify({ name: "@made/pkg", exports: { "./zorblax": "./src/zorblax-bridge.ts", "./plain": "./src/plain.ts" } }),
+        "packages/made/src/zorblax-bridge.ts": "export const z = 1;\n",
+        "packages/made/src/plain.ts": "export const p = 1;\n",
+        "src/app/pkg/page.tsx": 'import { z } from "@made/pkg/zorblax";\nexport default function P() { return z; }\n',
+      };
+      const STAGE_ONE = `${PAGE_RULE} ${VENDOR_PAGE_FINDING}`;
+      const CONTROL = `${EXPORTS_RULE} src/app/pkg/page.tsx imports packages/made/src/zorblax-bridge.ts (file zorblax-bridge carries zorblax)`;
+      // The findings of both page rules as `rule file detail`, sorted, or the message the check fails with.
+      const bothRules = (files: Record<string, string>): string[] => {
+        try {
+          return withTree(
+            { ...BUNDLER, ...VENDOR_PAGE, ...PKG, ...files },
+            (root) => {
+              const baselinePath = path.join(root, "ledger.json");
+              writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+              const r = vgate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map(), vendorShortNames: derive(root) });
+              return r.violations
+                .filter((f) => f.rule === PAGE_RULE || f.rule === EXPORTS_RULE)
+                .map((f) => `${f.rule} ${f.file} ${f.detail}`)
+                .sort();
+            },
+          );
+        } catch (err) {
+          return [`threw: ${(err as Error).message}`];
+        }
+      };
+
+      it("reports a page that imports a vendor-named package file through the package's exports map under the stage 2 rule", () => {
+        expect(bothRules({})).toEqual([STAGE_ONE, CONTROL]);
+      });
+
+      it("reports the same file imported by a relative path under the stage 1 rule only, so an import is reported once", () => {
+        const got = bothRules({
+          "src/app/direct/page.tsx": 'import { z } from "../../../packages/made/src/zorblax-bridge";\nexport default function P() { return z; }\n',
+        });
+        expect(got).toEqual([
+          STAGE_ONE,
+          `${PAGE_RULE} src/app/direct/page.tsx imports packages/made/src/zorblax-bridge.ts (file zorblax-bridge carries zorblax)`,
+          CONTROL,
+        ]);
+      });
+
+      it("an exports subpath that resolves to a neutral file is no finding", () => {
+        const got = bothRules({
+          "src/app/neutral/page.tsx": 'import { p } from "@made/pkg/plain";\nexport default function P() { return p; }\n',
+        });
+        expect(got).toEqual([STAGE_ONE, CONTROL]);
+      });
+
+      it("stops the check on a subpath the exports map does not export, naming the page, the line and the specifier", () => {
+        const got = bothRules({
+          "src/app/missing/page.tsx": 'import { m } from "@made/pkg/missing";\nexport default function P() { return m; }\n',
+        });
+        expect(got).toEqual([expect.stringContaining('threw: [core-extension-border] src/app/missing/page.tsx:1 imports "@made/pkg/missing"')]);
+      });
+
+      it("is a rule of its own, and on the real tree every finding is recorded with its removing issue, and nothing else is", () => {
+        expect(gate.KNOWN_RULES.has(EXPORTS_RULE)).toBe(true);
+        const r = vgate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+        const found = r.findings.filter((f) => f.rule === EXPORTS_RULE).map((f) => `${f.file}::${f.detail}`).sort();
+        const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+        expect(doc.rules).toContain(EXPORTS_RULE);
+        const recorded = doc.entries.filter((x: { rule: string }) => x.rule === EXPORTS_RULE);
+        expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
+        expect(found).not.toEqual([]);
+        expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
+      }, 120_000);
+    });
   });
 });
 
