@@ -97,7 +97,9 @@
 // of __tests__/required-only-root-suite.test.mjs that the root unit job
 // ("Perpetual core invariants", `pnpm test:root`) runs on every pull request.
 // Per suite folder it does one vitest run of those rows, with the suite's own
-// command in its own folder, without the signal, in that job's environment
+// command in its own folder, in that job's environment without the signal and
+// without the variables vitest sets on its own workers; the worker cap
+// (VITEST_MAX_WORKERS) is kept
 // (no database, no registry, no live service, no browser flag; a suite whose
 // config needs CINATRA_TEST_DB_URL gets the root suite's placeholder, see
 // fullTreeEnv). Under the signal that test skips itself; pass 2 proves the
@@ -780,14 +782,28 @@ export const UNJUDGED =
 const FULL_TREE_WRONG = { "skippedInBothTrees:ran": RUNS_WITH_EXTENSIONS, "fullySkipped:skipped": SKIPPED_WITH_EXTENSIONS };
 
 /**
+ * The variables vitest 4.1 SETS on its own workers (read in vitest's dist):
+ * VITEST and VITEST_MODE in the worker env of resolveOptions (cli-api chunk;
+ * prepareVitest also sets VITEST on the main process), VITEST_POOL_ID and
+ * VITEST_WORKER_ID in the worker's "start" handler (init chunk), VITEST_VM_POOL
+ * in the vm pool's setup (vm chunk). They name the running worker, so a nested
+ * run must not inherit them. The VITEST_* variables vitest only READS as
+ * configuration (VITEST_MAX_WORKERS, the worker cap of
+ * scripts/audit/vitest-worker-cap.mjs, among them) are not in this list.
+ */
+export const VITEST_WORKER_VARS = Object.freeze(["VITEST", "VITEST_MODE", "VITEST_POOL_ID", "VITEST_WORKER_ID", "VITEST_VM_POOL"]);
+
+/**
  * The environment of the full-tree proof: the caller's without the signal and
- * without vitest's own variables (the nested run is a run of its own). A suite
+ * without the variables vitest sets on its own workers (VITEST_WORKER_VARS; the
+ * nested run is a run of its own); every other variable, the worker cap
+ * included, passes through. A suite
  * whose config needs CINATRA_TEST_DB_URL (the agents integration config throws
  * without it) gets the caller's SUPABASE_DB_URL, which in the root unit job is
  * the root suite's placeholder: no database, as the job has none.
  */
 export function fullTreeEnv(env = process.env) {
-  const out = Object.fromEntries(Object.entries(env).filter(([k]) => k !== REQUIRED_ONLY_VAR && !k.startsWith("VITEST")));
+  const out = Object.fromEntries(Object.entries(env).filter(([k]) => k !== REQUIRED_ONLY_VAR && !VITEST_WORKER_VARS.includes(k)));
   if (!out.CINATRA_TEST_DB_URL && out.SUPABASE_DB_URL) out.CINATRA_TEST_DB_URL = out.SUPABASE_DB_URL;
   return out;
 }

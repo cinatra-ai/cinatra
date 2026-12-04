@@ -932,6 +932,32 @@ describe("the required-only signal (cinatra#5323)", () => {
   });
 });
 
+// The full-tree proof's environment (cinatra#5058): the running job's without
+// the signal and without what vitest sets on its own workers; the worker cap of
+// scripts/audit/vitest-worker-cap.mjs passes through to the nested runs.
+describe("the environment of the full-tree proof", () => {
+  let REQUIRED_ONLY_VAR, fullTreeEnv, CAP_NAME, CAP_VALUE;
+  const ready = async () => {
+    await load();
+    ({ REQUIRED_ONLY_VAR, fullTreeEnv } = await import("../required-only-root-suite.mjs"));
+    ({ ENV_NAME: CAP_NAME, EXPECTED_VALUE: CAP_VALUE } = await import("../../audit/vitest-worker-cap.mjs"));
+    expect(typeof fullTreeEnv).toBe("function");
+    expect(CAP_NAME).toBe("VITEST_MAX_WORKERS");
+  };
+
+  it("keeps the worker cap and PATH and drops the signal and a worker's identity", async () => {
+    await ready();
+    const env = fullTreeEnv({ PATH: "/x", [REQUIRED_ONLY_VAR]: "1", VITEST_WORKER_ID: "2", [CAP_NAME]: CAP_VALUE });
+    expect(env).toEqual({ PATH: "/x", [CAP_NAME]: CAP_VALUE });
+  });
+
+  it("keeps every variable the worker-cap gate names as carrying the cap", async () => {
+    await ready();
+    // vitest-worker-cap.mjs exports the one cap name (ENV_NAME) and its CI value (EXPECTED_VALUE).
+    for (const name of [CAP_NAME]) expect(fullTreeEnv({ [name]: CAP_VALUE }), name).toEqual({ [name]: CAP_VALUE });
+  });
+});
+
 describe("--shard", () => {
   it("takes <i>/<n> with 1 <= i <= n", async () => {
     await load();
