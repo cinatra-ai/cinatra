@@ -20,6 +20,13 @@
 //                                        which offers the made-up pack
 //   connector.setup-surface-rendered     the made-up schema-config connector's own
 //                                        setup surface is drawn at its setup address
+//   connector.host-port-install          a made-up connector that requests the
+//                                        `capabilities` host port, and whose
+//                                        `register(ctx)` reads that port, installs
+//                                        through the upload screen: its setup surface
+//                                        is drawn and no error toast stands. Expected
+//                                        failure, cinatra#5546: the port of an uploaded
+//                                        package is not granted, so the install is refused
 //
 // Not points: the skills catalog and the installed-extensions list, where the
 // walk lands after an install, show that the package installed; they are not a
@@ -44,13 +51,12 @@
 //   - the package's own renderer as a point: waits for cinatra#5533, because an
 //     uploaded package cannot ship a loadable renderer today (two reasons, both
 //     on that issue).
-//   - a capability provider chosen by a core consumer: the one picker on the
-//     booted application is the email routing form (/connectors/email,
-//     `ProviderSelect`); its options come from the `email-send` providers that
-//     `register(ctx)` registers, never from the manifest, so the made-up
-//     connector would need a provider in its server entry and the walk would
-//     need to read that the upload road activated it. The generic choice of
-//     the other capabilities (`setCapabilityProviderChoice`) has no screen.
+//   - a capability provider chosen by a core consumer: after cinatra#5546, with
+//     a fixture that registers a provider and a cell that removes it again (a
+//     first form was built and taken out: its cleanup kept failing review). The
+//     one picker on the booted application is the email routing form
+//     (/connectors/email); the generic choice of the other capabilities
+//     (`setCapabilityProviderChoice`) has no screen.
 //   - a step kind resolved: the walk's made-up flow has a start and an end node
 //     only, no step kind the compiler steps, and no screen lists a flow's steps
 //     before a run; the run's steps are walked in made-up-agent-run.spec.ts,
@@ -68,6 +74,7 @@ export const BOOTED_APP_POINTS = [
   "artifact.object-type-listed",
   "artifact.object-filed-under-type",
   "connector.setup-surface-rendered",
+  "connector.host-port-install",
 ] as const;
 // END POINTS
 
@@ -76,14 +83,23 @@ export type BootedAppPoint = (typeof BOOTED_APP_POINTS)[number];
 // ---------------------------------------------------------------------------
 // THE ONE EXPECTED-FAILURE LIST. One line per point: "<point id>": "<issue>".
 // The block between the two marker lines is read again at the base branch by the
-// shrink guard — keep one entry per line. Empty today: every point passes.
+// shrink guard — keep one entry per line.
 // ---------------------------------------------------------------------------
 // BEGIN EXPECTED-FAILURES
-export const EXPECTED_FAILURES: Readonly<Record<string, string>> = {};
+export const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
+  "connector.host-port-install": "cinatra#5546",
+};
 // END EXPECTED-FAILURES
 
 // The failure each listed point must show today (its stated reason). Another
 // failure is a harness fault, not the listed one, and fails the walk. Every
 // pattern matches values the PRODUCT drew on the page, carried in the point's
 // own message.
-export const EXPECTED_FAILURE_REASONS: Readonly<Record<string, RegExp>> = {};
+export const EXPECTED_FAILURE_REASONS: Readonly<Record<string, RegExp>> = {
+  // The upload road's pre-finalize probe runs `register(ctx)` with the ports the
+  // install will have; an uploaded package is unsigned, so its requested
+  // `capabilities` port is not granted, the probe's read of `registerProvider`
+  // on it throws, and the screen refuses the install in those words.
+  "connector.host-port-install":
+    /^the upload screen refused the install: .*host port "capabilities"\.registerProvider accessed but NOT GRANTED/,
+};

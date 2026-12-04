@@ -406,6 +406,60 @@ function undeclaredConnectorZip(): Buffer {
   ]);
 }
 
+// THE CONNECTOR THAT ASKS FOR A HOST PORT. The same conforming schema-config
+// connector as the install cell's, under its own name, which requests the
+// `capabilities` host port in its manifest the way a real connector does (the
+// Resend connector's `cinatra.requestedHostPorts`), and whose `register(ctx)`
+// touches that port: it READS `ctx.capabilities.registerProvider` and checks
+// that it is a function. It never calls it. An ungranted port refuses any
+// property read (src/lib/extension-host-context.ts, `unavailablePort`); a
+// granted one answers with its function, and reading it changes nothing.
+//
+// It registers NOTHING on purpose: a made-up email provider that stayed
+// registered would be eligible for the instance's platform mail, so a fixture
+// that registers one needs a cell that removes it again. Installed, this one
+// leaves the application as the install cell's connector does: one more
+// made-up connector, and no provider.
+function hostPortConnectorName(tag: string): string {
+  return `@${VENDOR}/upload-walk-${tag}-port-connector`;
+}
+
+function hostPortConnectorZip(tag: string): Buffer {
+  const server = [
+    "export function register(ctx) {",
+    "  const registerProvider = ctx.capabilities.registerProvider;",
+    '  if (typeof registerProvider !== "function") {',
+    '    throw new Error("the capabilities port has no registerProvider");',
+    "  }",
+    "}",
+  ].join("\n");
+  return storedZip([
+    {
+      name: "package.json",
+      content: JSON.stringify({
+        name: hostPortConnectorName(tag),
+        version: "1.0.0",
+        cinatra: {
+          kind: "connector",
+          serverEntry: "dist/server.js",
+          requestedHostPorts: ["capabilities"],
+          uiSurface: "schema-config",
+          configSchema: {
+            title: "Upload walk port connector",
+            description: "Supplied by the upload walk.",
+            fields: [{ kind: "text", key: "endpoint", label: "Endpoint" }],
+          },
+        },
+      }),
+    },
+    { name: "dist/server.js", content: server },
+    {
+      name: "cinatra/config.json",
+      content: JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } }),
+    },
+  ]);
+}
+
 const RETIRED_ZIP = storedZip([
   {
     name: "package.json",
@@ -750,6 +804,68 @@ for (const palette of PALETTES) {
       await shot(page, `cell4-connector-refused-${palette}`);
     });
 
+    // -----------------------------------------------------------------------
+    // A CONNECTOR THAT ASKS FOR A HOST PORT INSTALLS (cinatra#5057; the gap is
+    // cinatra#5546). Real connectors request host ports and use them in
+    // `register(ctx)`; the made-up one requests `capabilities` and reads it.
+    // The point holds when the screen hands the admin to the connector's own
+    // setup surface, as the install cell above, with no error toast; a refusal
+    // on the toast surface is the point's failure, in the screen's own words.
+    //
+    // Its own cell, because a refusal leaves an error toast the install cell
+    // asserts is absent. Every wait is bounded here (the suite's own
+    // navigation and action limits are unset): the page load 10, the heading
+    // 5, the file 5, the resolved kind 10, the picker 5, the install click 5,
+    // the one wait for either ending 45, the toast's text 5: at worst 90
+    // seconds, inside the suite's 120-second test cap
+    // (tests/e2e/config/extensions-upload.config.ts). The shot is taken only
+    // when E2E_UPLOAD_SHOT_DIR is set.
+    // -----------------------------------------------------------------------
+    test(`CELL4 ${palette}: a made-up connector that asks for a host port installs`, async ({
+      page,
+    }) => {
+      // Its own tag per palette: a re-install over another cell's row is a
+      // different question.
+      const tag = `${RUN_TAG}p${palette.charAt(0)}`;
+      await page.goto("/configuration/extensions/upload", { timeout: 10_000 });
+      await applyPalette(page, palette);
+      await expect(page.getByRole("heading", { name: "Upload Extension" })).toBeVisible({
+        timeout: 5_000,
+      });
+      await page.locator('input[type="file"]').setInputFiles(
+        { name: "port-connector.zip", mimeType: "application/zip", buffer: hostPortConnectorZip(tag) },
+        { timeout: 5_000 },
+      );
+      await expect(page.getByTestId("upload-resolved-kind")).toHaveText("Connector", {
+        timeout: 10_000,
+      });
+      await expect(page.getByTestId("extension-install-panel-picker")).toBeVisible({
+        timeout: 5_000,
+      });
+      await page.getByTestId("extension-install-panel-submit").click({ timeout: 5_000 });
+
+      await point("connector.host-port-install", async () => {
+        // ONE wait for either ending the screen draws.
+        const refusal = page.locator('[data-sonner-toast][data-type="error"]').first();
+        const setupSurface = page.locator('[data-conformance-id="connector-setup"]');
+        await expect(refusal.or(setupSurface).first()).toBeVisible({ timeout: 45_000 });
+        if ((await refusal.count()) > 0) {
+          const text = (await refusal.locator("[data-title]").first().innerText({ timeout: 5_000 }))
+            .replace(/\s+/g, " ")
+            .trim();
+          throw new Error(`the upload screen refused the install: ${text}`);
+        }
+        // The setup surface is what the wait found; no error toast stands beside
+        // it. Both are read once, with no further wait.
+        expect(await setupSurface.count(), "the connector's setup surface").toBeGreaterThan(0);
+        expect(
+          await page.locator('[data-sonner-toast][data-type="error"]').count(),
+          "error toasts beside the setup surface",
+        ).toBe(0);
+      });
+      // The shot does not depend on the point, so it runs whatever it answered.
+      await shot(page, `cell4-host-port-connector-${palette}`);
+    });
   });
 }
 
