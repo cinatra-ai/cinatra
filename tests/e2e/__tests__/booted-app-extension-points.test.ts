@@ -60,7 +60,7 @@ export function parseBootedAppPointIds(text: string): string[] {
  * booted-app list's own policy; the in-process border proof keeps its own.
  */
 export function isIssueReference(issue: string): boolean {
-  return /^[a-z0-9-]+#\d+$/.test(issue);
+  return /^[a-z0-9-]+#[1-9]\d*$/.test(issue);
 }
 
 /**
@@ -126,7 +126,7 @@ describe("the booted application's extension points stand on a list that only sh
   it("an issue is a real issue reference, never a placeholder", () => {
     expect(isIssueReference("cinatra#123")).toBe(true);
     expect(isIssueReference("cinatra-ui#5533")).toBe(true);
-    for (const bad of ["cinatra#123-TBD", "NEEDS-ISSUE: x", "", "#123", "Cinatra#123", "cinatra#", "cinatra #123"]) {
+    for (const bad of ["cinatra#123-TBD", "NEEDS-ISSUE: x", "", "#123", "Cinatra#123", "cinatra#", "cinatra #123", "cinatra#0", "cinatra#007"]) {
       expect(isIssueReference(bad), JSON.stringify(bad)).toBe(false);
     }
   });
