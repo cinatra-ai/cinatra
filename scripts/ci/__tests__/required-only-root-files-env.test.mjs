@@ -87,6 +87,29 @@ describe("the member env against its full-tree step (cinatra#5528)", () => {
     }
   });
 
+  it("credits no step that pins the member and also excludes it, and names that step", () => {
+    const r = compare(workflow({ run: `pnpm exec vitest run ${A} --exclude ${A}` }), { [A]: {} });
+    expect(r.unplaced).toHaveLength(1);
+    expect(r.unplaced[0]).toMatch(/^src\/a\.integration\.test\.ts: not placed: w\.yml > full > the file: .*--exclude/);
+  });
+
+  it("finds the required-only step among its block's commands, after another command or a comment line", () => {
+    const full = `on: [pull_request]\njobs:\n  full:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pnpm exec vitest run ${A}\n`;
+    for (const before of ["echo the files suite", "# the files suite"]) {
+      const r = compare(`${full}  ro:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          ${before}\n          ${RO_STEP}\n`, { [A]: {} });
+      expect(r.unplaced, before).toEqual([]);
+    }
+  });
+
+  it("collects a lowercase and an underscore-leading extra, and the record holds them", () => {
+    const r = compare(workflow({ roJob: "    env:\n      lower_x: a\n      _X: b\n" }), { [A]: {} });
+    expect([...r.extras.keys()].sort()).toEqual(["_X", "lower_x"]);
+    const R = "a reason of more than twenty characters";
+    const text = JSON.stringify({ envBeyondFullTree: { lower_x: R, _X: R } });
+    expect(() => lib.parseBeyondFullTree(text), "the record holds both names").not.toThrow();
+    expect(lib.judgeExtras(r.extras, lib.parseBeyondFullTree(text))).toEqual({ unrecorded: [], stale: [] });
+  });
+
   it("fails closed on an env that is not a mapping, and on no required-only step", () => {
     expect(compare(workflow({ fullJob: "    env: ${{ fromJSON(vars.X) }}\n" }), { [A]: {} }).unplaced).toEqual(["w.yml > full: the job `env` is not a mapping"]);
     expect(compare(`on: [pull_request]\njobs:\n  full:\n    runs-on: x\n    steps:\n      - run: pnpm exec vitest run ${A}\n`, { [A]: {} }).unplaced).toEqual([

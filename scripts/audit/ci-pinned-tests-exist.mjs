@@ -1070,6 +1070,14 @@ export function workspacePackageDirs(repoRoot = REPO_ROOT) {
   return map;
 }
 
+// One run block as the shell reads it: a line continuation (`\` at the end of
+// a line) joins the next line in both block kinds, and a folded (`>`) block
+// also turns every newline into a space. The one reading of every direction.
+export function normalizeRunBody(body, fold = "literal") {
+  const joined = body.replace(/\\[ \t]*\n/g, " ");
+  return fold === "folded" ? joined.replace(/\n+/g, " ") : joined;
+}
+
 // Given one run-block body, return the pinned test tokens with the cwd each was
 // invoked under (relative to repo root; "" === repo root).
 export function pinnedTestsInBlock(body, fold = "literal", baseCwd = "", pkgDirs = new Map()) {
@@ -1079,8 +1087,7 @@ export function pinnedTestsInBlock(body, fold = "literal", baseCwd = "", pkgDirs
   // A folded (`>-`) block ADDITIONALLY turns every newline into a space, so the
   // whole `vitest run a b c` is one command. A literal (`|`) block otherwise
   // keeps newlines as real command separators.
-  let normalized = body.replace(/\\[ \t]*\n/g, " ");
-  if (fold === "folded") normalized = normalized.replace(/\n+/g, " ");
+  const normalized = normalizeRunBody(body, fold);
   const segments = splitShellSegments(normalized);
   let cwd = baseCwd; // step-level working-directory: is the starting cwd
   for (const rawSeg of segments) {
@@ -1571,8 +1578,7 @@ export function findRootSuiteInvocations(workflowDir = WORKFLOW_DIR) {
   for (const file of files) {
     const yamlText = readFileSync(join(workflowDir, file), "utf8");
     for (const { body, fold, baseCwd } of extractRunBlocks(yamlText)) {
-      let normalized = body.replace(/\\[ \t]*\n/g, " ");
-      if (fold === "folded") normalized = normalized.replace(/\n+/g, " ");
+      const normalized = normalizeRunBody(body, fold);
       // The ROOT suite must be launched from the REPO ROOT. `pnpm test:root`
       // run under `working-directory: packages/objects` — or after a `cd` into
       // a package — is that package's script, not the wholesale root run, so
@@ -2070,8 +2076,7 @@ export function* enforcingRunnerSegments(workflowDir = WORKFLOW_DIR) {
       // on Linux.
       if (!linuxRunner && (shell === "" || shell === undefined)) continue;
       if (!isErrexitBashShell(shell)) continue;
-      let normalized = body.replace(/\\[ \t]*\n/g, " ");
-      if (fold === "folded") normalized = normalized.replace(/\n+/g, " ");
+      const normalized = normalizeRunBody(body, fold);
       yield* enforcingSegmentsInBlock(normalized, baseCwdUnknown ? null : baseCwd, file);
     }
   }
