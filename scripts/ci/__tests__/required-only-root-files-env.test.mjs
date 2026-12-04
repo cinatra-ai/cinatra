@@ -13,6 +13,7 @@
 // What is read and its limits: scripts/ci/lib/integration-file-envs.mjs (its
 // header).
 
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -20,11 +21,9 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { compareFloorWithBase, newKeys, readFileAtBase } from "../../audit/lib/floor-base-guard.mjs";
 import { BASE_VAR, parseEnvs, parseGroupList, SUITES } from "../required-only-root-suite.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const HELPER_REL = "scripts/ci/lib/integration-file-envs.mjs";
 const lib = await import("../lib/integration-file-envs.mjs").catch(() => ({}));
 
 const A = "src/a.integration.test.ts";
@@ -73,10 +72,19 @@ describe("the member env against its full-tree step (cinatra#5528)", () => {
 
   it("fails closed on a member no step runs in the read forms, or run under a working-directory", () => {
     expect(compare(workflow({ run: `cd src && pnpm exec vitest run ${A}` }), { [A]: {} }).unplaced).toEqual([
-      `${A}: no step runs it as \`pnpm exec vitest run\` or \`npx vitest run\` in the root`,
+      `${A}: no step runs it, by the pinned-tests checker's readers`,
     ]);
     expect(compare(workflow({ fullStep: "        working-directory: packages/p\n" }), { [A]: {} }).unplaced).toHaveLength(1);
     expect(compare(workflow({ run: `npx vitest run ./${A}` }), { [A]: {} }).unplaced).toEqual([]);
+  });
+
+  it("reads the command through the checker's readers: an excluded file is not run, a quoted path and `working-directory: ./` are", () => {
+    const yml = (run, fullStep = "") => workflow({ run, fullStep: `${fullStep}        env:\n          S: '1'\n` });
+    const excluded = compare(yml(`pnpm exec vitest run --exclude ${A}`), { [A]: { S: "1" } });
+    expect(excluded.unplaced).toEqual([`${A}: no step runs it, by the pinned-tests checker's readers`]);
+    for (const r of [compare(yml(`pnpm exec vitest run "${A}"`), { [A]: { S: "1" } }), compare(yml(`pnpm exec vitest run ${A}`, "        working-directory: ./\n"), { [A]: { S: "1" } })]) {
+      expect([r.unplaced, r.differences]).toEqual([[], []]);
+    }
   });
 
   it("fails closed on an env that is not a mapping, and on no required-only step", () => {
@@ -95,33 +103,63 @@ describe("the member env against its full-tree step (cinatra#5528)", () => {
   });
 });
 
+/** A made-up repository whose main commit holds the list (and the helper when `helper`), then a head list. */
+function repo({ helper, baseRecord, headRecord }) {
+  const root = mkdtempSync(join(tmpdir(), "ro-env-base-"));
+  const git = (...args) => execFileSync("git", ["-C", root, ...args], { stdio: "pipe" });
+  git("init", "-q", "-b", "main");
+  git("config", "user.email", "t@example.org");
+  git("config", "user.name", "t");
+  mkdirSync(join(root, "scripts/ci/lib"), { recursive: true });
+  const list = (rec) => JSON.stringify({ tests: {}, env: {}, ...(rec ? { envBeyondFullTree: rec } : {}) });
+  writeFileSync(join(root, "list.json"), list(baseRecord));
+  if (helper) writeFileSync(join(root, "scripts/ci/lib/integration-file-envs.mjs"), "// helper\n");
+  git("add", "-A");
+  git("commit", "-q", "-m", "base");
+  return { root, headText: list(headRecord) };
+}
+
+describe("the record of extras against the base (cinatra#5528)", () => {
+  const R = "a reason of more than twenty characters";
+  const guard = (r, env) => {
+    expect(typeof lib.recordGuard, "recordGuard is exported").toBe("function");
+    return lib.recordGuard({ repoRoot: r.root, listRel: "list.json", headText: r.headText, envVar: BASE_VAR, env });
+  };
+
+  it("fails closed when a named base or a pull request's base cannot be read", () => {
+    const r = repo({ helper: true, baseRecord: {}, headRecord: { X: R } });
+    expect(guard(r, { [BASE_VAR]: "no-such-ref" }).ok).toBe(false);
+    expect(guard(r, { GITHUB_EVENT_NAME: "pull_request" }).ok).toBe(false);
+    expect(guard(r, { [BASE_VAR]: "no-such-ref" }).lines.join("\n")).toMatch(/Failing closed/);
+  });
+
+  it("does not compare on a run with no pull request and no base named", () => {
+    expect(guard(repo({ helper: true, baseRecord: {}, headRecord: { X: R } }), {}).ok).toBe(true);
+  });
+
+  it("fails a record that grew against a base holding the helper, and passes the introducing change and a shrink", () => {
+    expect(guard(repo({ helper: true, baseRecord: { Y: R }, headRecord: { X: R, Y: R } }), { [BASE_VAR]: "main" }).ok).toBe(false);
+    expect(guard(repo({ helper: false, headRecord: { X: R } }), { [BASE_VAR]: "main" }).ok).toBe(true);
+    expect(guard(repo({ helper: true, baseRecord: { X: R, Y: R }, headRecord: { Y: R } }), { [BASE_VAR]: "main" }).ok).toBe(true);
+  });
+});
+
 describe("the real workflows against the list root-integration-files (cinatra#5528)", () => {
   const suite = SUITES["root-integration-files"];
   const text = readFileSync(join(REPO_ROOT, suite.list), "utf8");
   const envs = parseEnvs(text, Object.keys(parseGroupList(text, suite.key)));
 
   it("every member gets what its full-tree step sets; every extra is recorded; nothing is stale or unplaced", () => {
-    expect(typeof lib.compareFileEnvs, "compareFileEnvs is exported").toBe("function");
-    const r = lib.compareFileEnvs({ workflowDir: join(REPO_ROOT, ".github", "workflows"), envs });
+    expect(typeof lib.compareRepoFileEnvs, "compareRepoFileEnvs is exported").toBe("function");
+    const r = lib.compareRepoFileEnvs({ repoRoot: REPO_ROOT, envs });
     expect(r.unplaced).toEqual([]);
     expect(r.differences).toEqual([]);
     expect(lib.judgeExtras(r.extras, lib.parseBeyondFullTree(text))).toEqual({ unrecorded: [], stale: [] });
   });
 
   it("the record of extras does not grow against the base", () => {
-    expect(typeof lib.parseBeyondFullTree, "parseBeyondFullTree is exported").toBe("function");
-    const result = compareFloorWithBase({
-      gate: "required-only-root-files-env",
-      envVar: BASE_VAR,
-      floorPath: suite.list,
-      headFloor: Object.keys(lib.parseBeyondFullTree(text)),
-      parse: (t) => Object.keys(lib.parseBeyondFullTree(t)),
-      grown: newKeys,
-      repoRoot: REPO_ROOT,
-      env: process.env,
-    });
-    // The introducing change: a base without the comparison's helper.
-    const introducing = result.ref && !readFileAtBase(REPO_ROOT, result.ref, HELPER_REL).ok;
-    expect(Boolean(introducing) || result.ok, result.lines.join("\n")).toBe(true);
+    expect(typeof lib.recordGuard, "recordGuard is exported").toBe("function");
+    const result = lib.recordGuard({ repoRoot: REPO_ROOT, listRel: suite.list, headText: text, envVar: BASE_VAR, env: process.env });
+    expect(result.ok, result.lines.join("\n")).toBe(true);
   });
 });
