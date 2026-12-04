@@ -153,8 +153,10 @@
 // `next*Packages` item, and a fragment's `summary`. In the key an array index is `[]` and a repeat at
 // the same place is an occurrence, so an inserted line moves no key. Stated limits: the frozen
 // migrations/manifest.json, a subfolder or non-JSON file of manifest.d, numbers, booleans, a leaf joined
-// to other characters, type ids, and comment places are not read. Next stage: YAML, package.json's
-// pack lists, names no lock pins.
+// to other characters, and comment places are not read. As in every leaf rule, a type id's package part
+// is a leaf (`@scope/<leaf>:x`, split at `:`) and is reported; the type id readings themselves
+// (`pack-type-id-in-core`: declared ids and namespaces) do not run on these files. Next stage: YAML,
+// package.json's pack lists, names no lock pins.
 //
 // TOOL-NAME SETS (cinatra#5364, rule `pack-named-tool-name-set`): a set named
 // `*TOOL_NAMES`/`*ToolNames` whose value is `new Set([...])` or an array literal is read by the parser. The same word

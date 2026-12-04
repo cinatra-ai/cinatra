@@ -5540,6 +5540,51 @@ describe("core/extension border — pack-slug-in-core-manifest-json", () => {
     expect(got).toEqual([`${FRAGMENT} ${QUILL} at /tables/[]`]);
   });
 
+  // The manifest rule judges a value as the config JSON rule (`pack-slug-in-core-config-json`) does: a
+  // type id's package part, a URL, a path and a version range are reported by both; a leaf joined to
+  // other characters, a number and a boolean by neither.
+  it("judges each kind of value as the config JSON rule does, a whole type id included", () => {
+    const values: unknown[] = [
+      `${SCOPED}:invoice`,
+      SCOPED,
+      "https://example.invalid/quill-ledger-connector/run",
+      "./extensions/example-org/quill-ledger-connector/src/index.ts",
+      `${SCOPED}@^1.0.0`,
+      "quill-ledger-connector_rows",
+      "core-lib",
+      7,
+      true,
+    ];
+    const both = (value: unknown) => {
+      const doc = JSON.stringify({ tsconfigPaths: [{ alias: value, target: "./src/x.ts" }] });
+      const root = mkdtempSync(path.join(tmpdir(), "border-manifest-parity-"));
+      const put = (f: string, text: string) => {
+        mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+        writeFileSync(path.join(root, f), text);
+      };
+      try {
+        spawnSync("git", ["init", "-q"], { cwd: root });
+        const lock = JSON.stringify({ packages: [{ packageName: SCOPED }] });
+        put("cinatra-required-extensions.lock.json", lock);
+        put("cinatra-dev-extensions.lock.json", lock);
+        put(
+          "packages/agents/src/synthetic-kind-table.ts",
+          'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+        );
+        put(MANIFEST, doc);
+        put("config/made-up.json", doc);
+        const baselinePath = path.join(root, "ledger.json");
+        writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
+        const count = (rule: string) => r.violations.filter((f) => f.rule === rule).length;
+        return [count(RULE), count("pack-slug-in-core-config-json")];
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    };
+    expect(values.map(both)).toEqual([[1, 1], [1, 1], [1, 1], [1, 1], [1, 1], [0, 0], [0, 0], [0, 0], [0, 0]]);
+  });
+
   describe("the ledger of this rule", () => {
     const KEY = `${MANIFEST}::${QUILL} at /tsconfigPaths/[]/alias`;
     const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {

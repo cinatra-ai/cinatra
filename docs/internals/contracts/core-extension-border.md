@@ -229,8 +229,10 @@ transpile list name cinatra#5318, every other entry cinatra#5367 (the extension 
 from the extension manifests). The fragments hold no finding today. Stated limits: the frozen legacy
 ledger `migrations/manifest.json` (the schema-migration gate refuses new entries in it), a
 subdirectory or a non-JSON file of `migrations/manifest.d/` (the ledger reader refuses them), a
-number or a boolean, a leaf joined to other characters (`quill_rows`), a type id, and a pack named
-inside a comment place are not read; an object key `[]` and an array index have the same key form.
+number or a boolean, a leaf joined to other characters (`quill_rows`), and a pack named inside a
+comment place are not read; an object key `[]` and an array index have the same key form. As in every
+leaf rule, the package part of a type id (`@scope/<leaf>:x`, split at `:`) is a leaf and is reported;
+the declared type id and namespace readings of `pack-type-id-in-core` do not run on these files.
 The gates workflow starts the check on a pull request through its path filter, which names
 `config/**/*.json` and `migrations/core/**` but not `migrations/manifest.d/`; a new fragment always
 comes with its module under `migrations/core/` (the schema-migration gate refuses it otherwise, and
