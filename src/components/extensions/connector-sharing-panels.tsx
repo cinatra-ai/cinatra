@@ -60,9 +60,9 @@
 // no All connections link" — no new primitive and no variant flag.
 // ---------------------------------------------------------------------------
 
-import { ConnectionsStatusCard } from "./connection-status-card";
-import { ConnectionsList, ConnectionRow } from "./connections-list";
-import { PermissionsPanel, type PermissionsPanelProps } from "./permissions-panel";
+import { ConnectionsStatusCard } from "@cinatra-ai/sdk-ui/connection-status-card";
+import { ConnectionsList, ConnectionRow } from "@cinatra-ai/sdk-ui/connections-list";
+import { PermissionsPanel, type PermissionsPanelProps } from "@cinatra-ai/sdk-ui/permissions-panel";
 
 /** The drawing's own words beneath the tab's heading (§II, Sharing tab). */
 export const CONNECTOR_SHARING_INTRO =

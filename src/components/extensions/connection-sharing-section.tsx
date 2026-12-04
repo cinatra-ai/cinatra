@@ -115,7 +115,7 @@ import {
   ConnectorSharingPanels,
   CONNECTOR_SHARING_INTRO,
   type ConnectorSharingPanelView,
-} from "@cinatra-ai/sdk-ui/connector-sharing-panels";
+} from "@/components/extensions/connector-sharing-panels";
 
 type ConnectionSharingSectionProps = {
   /** The connector package whose OWN connections the actor manages here. */

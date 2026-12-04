@@ -452,7 +452,7 @@ const { ConnectionSharingSection } = await import(
   "@/components/extensions/connection-sharing-section"
 );
 const { ConnectorSharingPanels } = await import(
-  "@cinatra-ai/sdk-ui/connector-sharing-panels"
+  "@/components/extensions/connector-sharing-panels"
 );
 type ConnectorSharingPanelsProps = Parameters<typeof ConnectorSharingPanels>[0];
 const { getExtensionKindHooks } = await import("@cinatra-ai/extensions/permissions-kind-hooks");

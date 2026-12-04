@@ -1,30 +1,22 @@
 // @vitest-environment jsdom
 //
-// ConnectorSharingPanels — the SDK's ONE Sharing-tab component (cinatra#3385).
+// ConnectorSharingPanels — the ONE Sharing-tab component (cinatra#3385).
 //
 // cinatra#3374 drew the Sharing tab on the connector setup pages the app
-// GENERATES from a declared form. A connector that ships its own React setup
-// page draws its header and its tabs itself, so the app has no seam to inject
-// a tab into: the tab therefore ships from THIS package, and both pages draw
-// the same one — the app's generated page and a pack's own page alike. One
-// implementation, never two copies.
+// GENERATES from a declared form. Only the application draws the Sharing tab
+// (cinatra#5336): the component lives in the application, and the SDK no
+// longer exports it. One implementation, never two copies.
 //
-// This is the package's own rendering test of the anatomy the ratified drawing
-// pins for the tab (§II, the Sharing tab): the roll-up card above the list it
-// counts, on a many-connections page (the maintainer's ruling of 2026-09-26,
-// cinatra#3454) and only where there is more than one connection to roll up; one
-// panel per owned connection (its identity row — name and mono
+// This is the component's own rendering test of the anatomy the ratified
+// drawing pins for the tab (§II, the Sharing tab): the roll-up card above the
+// list it counts, on a many-connections page (the maintainer's ruling of
+// 2026-09-26, cinatra#3454) and only where there is more than one connection
+// to roll up; one panel per owned connection (its identity row — name and mono
 // line, no status badge and no per-row action — over the access picker and
-// ownership card THIS package draws from data and callbacks), the locked and
-// recommended marks where the connector constrains the scope, and the declared
-// loading treatment.
-//
-// The panels below are driven the way a connector PACK drives them: data and
-// callbacks only, with no host component handed in. That is the whole point of
-// cinatra#3385: a pack can draw the controls, because this package draws them.
-// Plus the export wiring (its own dedicated subpath, off the root and
-// /marketplace barrels) and the one addition a pack makes, as the README states
-// it.
+// ownership card the SDK's permissions panel draws from data and callbacks),
+// the locked and recommended marks where the connector constrains the scope,
+// and the declared loading treatment. The panels are driven with data and
+// callbacks only, with no component handed in.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -49,33 +41,16 @@ import {
 import type {
   PermissionsPanelProps,
   PermissionsPanelResult,
-} from "../permissions-panel";
+} from "@cinatra-ai/sdk-ui/permissions-panel";
 
-const PKG_DIR = join(__dirname, "..", "..");
-const pkg = JSON.parse(readFileSync(join(PKG_DIR, "package.json"), "utf8")) as {
-  exports: Record<string, string>;
-};
-const readmeSrc = readFileSync(join(PKG_DIR, "README.md"), "utf8");
-const indexSrc = readFileSync(join(PKG_DIR, "src", "index.ts"), "utf8");
-const marketplaceSrc = readFileSync(join(PKG_DIR, "src", "marketplace.ts"), "utf8");
 const componentSrc = readFileSync(
-  join(PKG_DIR, "src", "connector-sharing-panels.tsx"),
+  join(__dirname, "..", "connector-sharing-panels.tsx"),
   "utf8",
 );
 
-/**
- * The three surfaces this component emits — the ids the functional-acceptance
- * drivers grade, declared by the ratified drawing's own conformance manifest.
- */
 /** The ceiling sentence a constraining connector states, as the drawing gives it. */
 const CEILING_LINE =
   'Locked by this connector: access is limited to your organization (only:"organization").';
-
-const SHARING_SURFACES = [
-  "connector-sharing",
-  "connector-sharing-rollup",
-  "connector-sharing-locked",
-];
 
 let container: HTMLDivElement;
 let root: Root;
@@ -93,8 +68,8 @@ afterEach(() => {
 const OK: PermissionsPanelResult = { ok: true };
 
 /**
- * Exactly what a connector pack states: the stored grant, the scopes the actor
- * holds, the owner, and four bindings. No host component, and no node the pack
+ * Exactly what a caller states: the stored grant, the scopes the actor
+ * holds, the owner, and four bindings. No host component, and no node the caller
  * would have to build for itself.
  */
 function permissions(i: number, extra: Partial<PermissionsPanelProps> = {}): PermissionsPanelProps {
@@ -235,7 +210,7 @@ describe("ConnectorSharingPanels — the roll-up card", () => {
     // `React.ReactNode` the caller built, which a pack cannot build.
     expect(componentSrc).not.toContain("permissions: React.ReactNode");
     expect(componentSrc).toContain("<PermissionsPanel {...panel.permissions} />");
-    // Nothing in this package reaches the app.
+    // The component reaches no other application module.
     expect(componentSrc).not.toContain('from "@/');
   });
 
@@ -339,31 +314,5 @@ describe("ConnectorSharingPanels — one panel per owned connection", () => {
     expect(CONNECTOR_SHARING_INTRO).toContain(
       "Shared use always acts through your connected account and is audited.",
     );
-  });
-});
-
-describe("ConnectorSharingPanels — the one addition a pack makes", () => {
-  it("ships from its own dedicated subpath", async () => {
-    expect(pkg.exports["./connector-sharing-panels"]).toBe(
-      "./src/connector-sharing-panels.tsx",
-    );
-    const mod = await import("@cinatra-ai/sdk-ui/connector-sharing-panels");
-    expect(typeof mod.ConnectorSharingPanels).toBe("function");
-  });
-
-  it("stays OFF the root and /marketplace barrels (the route-graph ratchet)", () => {
-    expect(indexSrc).not.toContain("connector-sharing-panels");
-    expect(marketplaceSrc).not.toContain("connector-sharing-panels");
-  });
-
-  it("is documented with its import, its props and the surfaces the drivers grade", () => {
-    expect(readmeSrc).toContain(
-      'import { ConnectorSharingPanels } from "@cinatra-ai/sdk-ui/connector-sharing-panels";',
-    );
-    for (const surface of SHARING_SURFACES) expect(readmeSrc).toContain(surface);
-    // The pack-side declaration, by name: a pack that draws its own setup page
-    // is the one that leaves `cinatra.uiSurface` off `schema-config`.
-    expect(readmeSrc).toContain("cinatra.uiSurface");
-    expect(readmeSrc).toContain("scopeConstraint");
   });
 });

@@ -46,7 +46,7 @@ import type { AvailableScopes } from "@cinatra-ai/sdk-ui/access/scope";
 import {
   ConnectorSharingPanels,
   type ConnectorSharingPanelView,
-} from "@cinatra-ai/sdk-ui/connector-sharing-panels";
+} from "@/components/extensions/connector-sharing-panels";
 
 import {
   CONNECTOR_SHARING_ACCESS_HELPER,
