@@ -577,7 +577,7 @@ describe("a file skipped everywhere (cinatra#5058)", () => {
     expect(judgeSkippedEverywhere(["src/s.test.ts", "src/p.test.ts", "src/f.test.ts", "src/x.test.ts"], s)).toEqual({ runs: ["src/f.test.ts", "src/p.test.ts"], notRun: ["src/x.test.ts"] });
   });
 
-  it("is accepted against a base without the rule, counted apart from `files`; after the rule it only shrinks", async () => {
+  it("may grow at any time, against a base with or without the rule, and is counted apart from `files`; `files` still only shrinks", async () => {
     await ready();
     const root = repo(["src/a.test.ts"]);
     write(root, SCRIPT_REL, `// reads ${LIST_REL}, before the rule\n`);
@@ -586,26 +586,26 @@ describe("a file skipped everywhere (cinatra#5058)", () => {
     write(root, LIST_REL, doc(["src/a.test.ts"], { "src/b.test.ts": "needs WAYFLOW_HEALTH_URL" }));
     const first = runCheck({ root, env: ENV });
     expect(first.ok, first.lines.join("\n")).toBe(true);
-    expect(first.lines.join("\n")).toMatch(/`skippedEverywhere`[\s\S]*\+ src\/b\.test\.ts/);
     expect(first.lines.join("\n")).toMatch(/1 listed file\(s\) and 1 skipped everywhere/);
     expect(Object.keys(first.files)).toEqual(["src/a.test.ts"]);
+    expect(first.everywhere).toEqual({ "src/b.test.ts": "needs WAYFLOW_HEALTH_URL" });
     // A named file that is not on disk fails.
     write(root, LIST_REL, doc(["src/a.test.ts"], { "src/gone.test.ts": "manual" }));
     expect(runCheck({ root, env: ENV }).ok).toBe(false);
+    // Against a base that HAS the rule, a new row is accepted too (pass 2 proves it on every run).
     write(root, SCRIPT_REL, `// reads ${LIST_REL}; ${SKIP_RULE}\n`);
     write(root, LIST_REL, doc(["src/a.test.ts"], {}));
     git(root, "add", "-A");
     git(root, "commit", "-q", "-m", "base 17");
     write(root, LIST_REL, doc(["src/a.test.ts"], { "src/b.test.ts": "needs WAYFLOW_HEALTH_URL" }));
     const later = runCheck({ root, env: ENV });
-    expect(later.ok).toBe(false);
-    expect(later.lines.join("\n")).toMatch(/`skippedEverywhere` GREW[\s\S]*\+ src\/b\.test\.ts/);
-    write(root, LIST_REL, doc(["src/a.test.ts"], { "src/b.test.ts": "needs WAYFLOW_HEALTH_URL" }));
-    git(root, "add", "-A");
-    git(root, "commit", "-q", "-m", "base 18");
-    write(root, LIST_REL, doc(["src/a.test.ts"], {}));
-    const shrank = runCheck({ root, env: ENV });
-    expect(shrank.ok, shrank.lines.join("\n")).toBe(true);
+    expect(later.ok, later.lines.join("\n")).toBe(true);
+    expect(later.lines.join("\n")).toMatch(/the list does not grow/);
+    // `files` keeps its rule: a row added against that base fails.
+    write(root, LIST_REL, doc(["src/a.test.ts", "src/b.test.ts"], {}));
+    const grew = runCheck({ root, env: ENV });
+    expect(grew.ok).toBe(false);
+    expect(grew.lines.join("\n")).toMatch(/GREW[\s\S]*\+ src\/b\.test\.ts/);
   });
 
   describe("both passes, with a stand-in for vitest", () => {

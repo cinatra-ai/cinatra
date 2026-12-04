@@ -75,7 +75,16 @@
 // Such a file leaves pass 1 and runs in pass 2 with the listed files; there it
 // must still be fully skipped, else the run fails ("it runs now": remove it).
 // It is not counted with `files` (so not against the root list's ceiling).
-// A group list does not take the field yet (next stage).
+//   The two fields differ on purpose. `files` records a border debt: a proof
+// that belongs in an extension, which must only shrink. `skippedEverywhere`
+// records a fact about where a test runs, and pass 2 proves it on every run;
+// so it is not compared with the base and may grow at any time (a new
+// env-gated or manual test file is fine work). Each row still needs a reason
+// phrase (not empty, not an issue), its file on disk and in the suite's
+// folder, and the file not also in `files`.
+//   A group list does not take the field yet (next stage): the tiers of the
+// root integration list all run at the repository root, so a row would need
+// to name its tier, a mechanism this script does not have.
 //   The change that brings in this rule may add to the lists the files it
 // names, and only those, with proof. A list may carry `fullySkipped`: listed
 // files that this rule reports as fully skipped. Against a base whose copy of
@@ -86,10 +95,8 @@
 // at head); any other new row fails as growth, and a member that left still
 // fails. Pass 2 then proves the claim: a listed file named in `fullySkipped`
 // that pass 2 does not report as fully skipped (a failing or passing file)
-// fails the run. Against such a base, a row new in `skippedEverywhere` is
-// accepted the same way (pass 2 proves it). From the next change on every list,
-// `skippedEverywhere` included, only shrinks again (a member that joins may
-// still bring its files, as before).
+// fails the run. From the next change on every list's `files` only shrinks
+// again (a member that joins may still bring its files, as before).
 //
 // SHARDS. `--run --shard <i>/<n>` runs pass 1 as vitest's own `--shard=<i>/<n>`:
 // every shard has the same command, config and list, so each test file of the
@@ -347,37 +354,10 @@ export const packagesGrowth = (base, head) => groupGrowth(base, head, "package")
  * The list compared with its copy on the base. A base without the list, whose
  * copy of this script is absent or does not name the list, is the introducing
  * change; a base whose script names the list but lacks it fails closed.
+ * Only `files` (with `fullySkipped`) is compared: `skippedEverywhere` is not
+ * (see A FILE SKIPPED EVERYWHERE).
  */
-export function checkBase({ root, env, files, suite = suiteOf(), proven = new Set(), everywhere = {} }) {
-  const r = checkFilesBase({ root, env, files, suite, proven });
-  const named = Object.keys(everywhere);
-  if (!r.ok || !r.ref || !named.length) return r;
-  const listAtBase = readFileAtBase(root, r.ref, suite.list);
-  let before = {};
-  try {
-    if (listAtBase.ok) before = parseSkippedEverywhere(listAtBase.text);
-  } catch {
-    before = {};
-  }
-  const added = named.filter((f) => !Object.hasOwn(before, f)).sort();
-  if (!added.length) return r;
-  const scriptAtBase = readFileAtBase(root, r.ref, SCRIPT_REL);
-  if (scriptAtBase.ok && !scriptAtBase.text.includes(SKIP_RULE)) {
-    return {
-      ...r,
-      grewByRule: true,
-      lines: [...r.lines, `${suite.tag} the base "${r.ref}" counts a fully skipped file as passing: this change brings in the rule, and names in \`skippedEverywhere\` the files skipped in the full tree as well (pass 2 proves each one is still fully skipped):`, ...added.map((f) => `  + ${f}`)],
-    };
-  }
-  return {
-    ...r,
-    ok: false,
-    lines: [...r.lines, `${suite.tag} FAIL — \`skippedEverywhere\` GREW against the base "${r.ref}"; it only shrinks:`, ...added.map((f) => `  + ${f}`)],
-  };
-}
-
-/** checkBase for the list's `files` (and `fullySkipped`). */
-function checkFilesBase({ root, env, files, suite, proven }) {
+export function checkBase({ root, env, files, suite = suiteOf(), proven = new Set() }) {
   const result = compareFloorWithBase({
     gate: `required-only-${suite.name}-suite`,
     envVar: BASE_VAR,
@@ -418,7 +398,6 @@ function checkFilesBase({ root, env, files, suite, proven }) {
         return {
           ok: true,
           grewByRule: true,
-          ref: result.ref,
           lines: [`${suite.tag} the base "${result.ref}" counts a fully skipped file as passing: this change brings in the rule that it did not pass, and every row new against the base is named in the list's \`fullySkipped\` (pass 2 proves each one):`, ...rows.map((f) => `  + ${f}`)],
         };
       }
@@ -492,7 +471,7 @@ export function runCheck({ root = REPO_ROOT, env = process.env, suite: name = "r
   } catch (e) {
     return { ok: false, lines: [`${tag} FAIL — the list ${list} is not readable (${e.message}).`] };
   }
-  const guard = checkBase({ root, env, files, suite, proven, everywhere });
+  const guard = checkBase({ root, env, files, suite, proven });
   const lines = [...guard.lines];
   const all = [...Object.keys(files), ...Object.keys(everywhere)];
   const outside = all.filter((f) => suitePath(suite, f) === null).sort();
@@ -640,7 +619,9 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
     if (skipped.length) {
       lines.push(
         `${tag} FAIL — pass 1: ${skipped.length} file(s) ran no test with only the required extensions present (every test skipped): they prove nothing here.`,
-        `${tag} RECORD them in ${list}. Skipped only because an optional extension is absent: in \`files\` with the issue that moves the proof into the extension, and in \`fullySkipped\`. Skipped in the full tree as well (an env flag or live service no unit job sets, a manual proof, a describe.skip): in \`skippedEverywhere\` with the reason, not an issue:`,
+        `${tag} RECORD each of them in ${list}, one of two ways:`,
+        `${tag}   A file that needs an optional extension goes in \`files\` with the issue that moves its proof into the extension, and in \`fullySkipped\`.`,
+        `${tag}   A file that never runs in this job, with or without the extensions (an env flag or live service the job does not set, a manual proof, a describe.skip), goes in \`skippedEverywhere\` with the reason, not an issue.`,
         ...snippet(skipped),
       );
     }
