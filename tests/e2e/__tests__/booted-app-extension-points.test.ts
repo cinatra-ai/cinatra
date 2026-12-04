@@ -157,6 +157,9 @@ describe("the booted application's extension points stand on a list that only sh
     expect(pointCallFaults('point("a.one", f); point("b.two", f);', pts)).toEqual([
       'point "b.two" is not in the points block',
     ]);
+    // An awaited call whose answer is assigned, or tested, counts once.
+    expect(pointCallFaults('const ok = await point("a.one", f);\nif (!ok) return;', pts)).toEqual([]);
+    expect(pointCallFaults('if (await point(\n  "a.one",\n  f,\n)) { g(); }', pts)).toEqual([]);
     // A declaration named point is no call.
     expect(pointCallFaults('async function point(id, run) {}\npoint("a.one", f);', pts)).toEqual([]);
   });

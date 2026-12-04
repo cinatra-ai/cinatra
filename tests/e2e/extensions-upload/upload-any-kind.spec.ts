@@ -52,12 +52,17 @@ const SHOT_DIR = process.env.E2E_UPLOAD_SHOT_DIR ?? null;
  * point that passes fails the walk ("remove it from the list"), and so does one
  * that fails for another reason. The in-process border proof words and decides
  * it the same way (src/lib/__tests__/made-up-extension-border-proof.test.ts).
+ *
+ * It answers whether the point HELD: true when an unlisted point passed, false
+ * when a listed point failed as stated. What depends on a point lives inside it
+ * or behind its result: a caller runs nothing that needs the asserted state
+ * when the answer is false, and still runs what does not need it.
  */
-async function point(id: BootedAppPoint, run: () => Promise<void>): Promise<void> {
+async function point(id: BootedAppPoint, run: () => Promise<void>): Promise<boolean> {
   const issue = EXPECTED_FAILURES[id];
   if (issue === undefined) {
     await test.step(`${id} — passes`, run);
-    return;
+    return true;
   }
   await test.step(`${id} — fails as listed (${issue}); remove it from the list once it passes`, async () => {
     let failure: unknown = null;
@@ -72,6 +77,7 @@ async function point(id: BootedAppPoint, run: () => Promise<void>): Promise<void
       `${id} fails, but not for its stated reason`,
     ).toMatch(EXPECTED_FAILURE_REASONS[id]!);
   });
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -663,6 +669,8 @@ for (const palette of PALETTES) {
           timeout: 30_000,
         });
       });
+      // What follows does not depend on the setup surface being drawn (a
+      // refusal on the way, and the shot), so it runs whatever the point answered.
       // Nothing was refused on the way: no toast carries a refusal.
       await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
       await shot(page, `cell4-connector-${palette}`);
@@ -1123,10 +1131,13 @@ for (const palette of PALETTES) {
       // The DECLARED type is on offer — not the built-in floor alone.
       const declaredType = `${packageName("artifact", DEEP_TAG)}:note`;
       const row = page.getByTestId("artifacts-picker-type").filter({ hasText: declaredType });
-      await point("artifact.object-type-listed", async () => {
+      const offered = await point("artifact.object-type-listed", async () => {
         await expect(row).toHaveCount(1, { timeout: 60_000 });
       });
       await shot(page, `cell4-artifact-type-offered-${palette}`);
+      // Everything below chooses that one offered row and reads the object filed
+      // under it, so it runs only when the point held.
+      if (!offered) return;
       await row.scrollIntoViewIfNeeded();
       await row.click();
       await page.getByTestId("artifacts-picker-confirm").click();
