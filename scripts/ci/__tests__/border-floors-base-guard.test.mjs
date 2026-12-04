@@ -292,6 +292,17 @@ describe("gates-pnpm — the border floors are compared with the base branch", (
     expect(unmatched).toEqual([]);
     // The root-only YAML pattern does not match YAML in a subfolder the gate does not read.
     expect(matchers.some((re) => re.test("scripts/fixtures/made-up.yml"))).toBe(false);
+    // The reverse direction for YAML: every tracked file the two YAML filter lines match is a file the
+    // YAML rule reads, pnpm-lock.yaml excepted.
+    const yamlMatchers = ["*.{yml,yaml}", "docker/**/*.{yml,yaml}"].map((p) => {
+      expect(patterns, p).toContain(p);
+      return globToRegExp(p);
+    });
+    const tracked = spawnSync("git", ["ls-files"], { cwd: REPO_ROOT, encoding: "utf8" }).stdout.split("\n").filter(Boolean);
+    const filtered = tracked.filter((f) => f !== "pnpm-lock.yaml" && yamlMatchers.some((re) => re.test(f)));
+    expect(filtered.length).toBeGreaterThan(0);
+    const { yamlFiles = () => [] } = borderGate;
+    expect(filtered.filter((f) => !yamlFiles(REPO_ROOT).includes(f))).toEqual([]);
   });
 
   it("adds no job to the workflow", () => {

@@ -1560,15 +1560,16 @@ workflow does not name `migrations/manifest.d/`; a new fragment always comes
 with its module under `migrations/core/`, which the filter names.
 
 **YAML (cinatra#5360, stage 3).** The rule `pack-slug-in-core-yaml` runs the
-leaf reading over the YAML files at the repository root (the compose files and
-`pnpm-workspace.yaml`; not `pnpm-lock.yaml`, which pnpm writes) and under
-`docker/`, parsed by the `yaml` package with aliases expanded. A `#` comment is
-not part of the parsed data. Keys are those of stage 2. It landed with no
-entry. `package.json` needs no new reading: stage 5 reads all of it except the
-three declared lists the lock tests hold equal to the locks. Stated limits:
-YAML under `.github/`, `scripts/` and tests folders is not read. The pull
-request filter of the gates workflow names the files read (`*.{yml,yaml}` at
-the root, `docker/**/*.{yml,yaml}`).
+leaf reading over every `*.yml` and `*.yaml` file at the repository root
+except `pnpm-lock.yaml` (pnpm writes it), and every such file under `docker/`
+(only `node_modules` is not walked), read on the `yaml` package's node tree.
+An alias is never expanded: a name in an anchored node has one place, the
+anchor's, and a merge key `<<` adds none. A `#` comment is no node. Keys are
+those of stage 2. It landed with no entry. `package.json` needs no new reading:
+stage 5 reads all of it except the three declared lists the lock tests hold
+equal to the locks. The pull request filter lines `*.{yml,yaml}` and
+`docker/**/*.{yml,yaml}` match the same file set. Stated limits: YAML under
+`.github/` and `scripts/` and symbolic links are not read.
 
 ### The record road for registers
 

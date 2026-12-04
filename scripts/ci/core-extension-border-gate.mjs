@@ -158,21 +158,22 @@
 // (`pack-type-id-in-core`: declared ids and namespaces) do not run on these files. Next stage: names
 // no lock pins.
 //
-// YAML (cinatra#5360, stage 3, rule `pack-slug-in-core-yaml`): the leaf reading over core's own YAML
-// files that are direct children of the root (the compose files, pnpm-workspace.yaml and a new one by
-// default; not pnpm-lock.yaml, which pnpm writes from package.json and pnpm-workspace.yaml) and the YAML
-// files under docker/ at any depth (SKIP_DIRS holds). Every document is parsed by the `yaml` package
-// (a root devDependency the gates job installs) and converted to plain data, aliases expanded; the key is
-// stage 2's (`[]` for an array index, repeats as occurrences). A `#` comment is no part of the parsed
-// data and is never read; a file that does not parse is a finding. No finding today. package.json needs
-// no new reading: stage 5 reads it all except the three declared lists the lock tests hold equal to the
-// locks (`cinatra.extensions` and `cinatra.systemExtensions` to the required lock; every key of
-// `cinatra.devExtensions` pinned in one of the two locks, the dev lock pinning nothing else). Stated limits: YAML under .github/ (CI, not the build, the boot or the deployment),
-// scripts/ and tests are not read, nor numbers, booleans, a leaf joined to other characters, or a short
-// name without a kind suffix (cinatra#5356). The gates workflow's pull request filter names the files
-// read (`*.{yml,yaml}`, root only, and `docker/**/*.{yml,yaml}`); readFilesOutsideProductRoots is the
-// list its test holds against the filter. Next stage: names no lock pins, and YAML under .github/,
-// scripts/ and tests folders.
+// YAML (cinatra#5360, stage 3, rule `pack-slug-in-core-yaml`): the leaf reading over every regular file
+// named `*.yml` or `*.yaml` directly at the repository root except pnpm-lock.yaml (pnpm writes it from
+// package.json and pnpm-workspace.yaml), and every such file anywhere under docker/ (only a node_modules
+// folder is not walked); no file name is left out. That is the set the gates workflow's filter lines
+// `*.{yml,yaml}` (root only) and `docker/**/*.{yml,yaml}` match; readFilesOutsideProductRoots is the list
+// its test holds against the filter. Every document is parsed by the `yaml` package (a root
+// devDependency the gates job installs) and read on its node tree: each string scalar and scalar map key
+// where it is written. An alias is a reference to the node read at its anchor, so it is never expanded
+// and a name in an anchored node has one place, the anchor's; a merge key `<<` adds no place. The key is
+// stage 2's (`[]` for an array index, repeats as occurrences). A `#` comment is no node and is never
+// read; a file the parser reports an error for is a finding. No finding today. package.json needs no
+// new reading: stage 5 reads it all except the three declared lists the lock tests hold equal to the
+// locks. Stated limits: YAML outside the root and docker/ (.github/, scripts/, tests folders elsewhere)
+// is not read, nor a symbolic link, numbers, booleans, a leaf joined to other characters or built from
+// pieces, or a short name without a kind suffix (cinatra#5356). Next stage: names no lock pins, and YAML
+// under .github/ and scripts/.
 //
 // TOOL-NAME SETS (cinatra#5364, rule `pack-named-tool-name-set`): a set named
 // `*TOOL_NAMES`/`*ToolNames` whose value is `new Set([...])` or an array literal is read by the parser. The same word
@@ -250,7 +251,7 @@ import { appDirWalk, appEntryReading } from "../audit/lib/app-entry-file.mjs";
 import { CLAIMED_OBJECT_TYPE_ID_RE } from "../extensions/artifact-objecttypes-claims.mjs";
 import { jsonLeafOccurrences, jsonPointer, KIND_SUFFIX_RE, leafParts, packLeafNames, PATH_PART_SEPARATORS } from "./lib/pack-leaf-reading.mjs";
 import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
-import { parseAllDocuments } from "yaml";
+import { isAlias, isMap, isScalar, isSeq, parseAllDocuments } from "yaml";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = join(__dirname, "..", "..");
@@ -2530,37 +2531,34 @@ export function manifestCommentPointers(file, doc) {
 export function scanManifestJson({ file, text, packs }) {
   const { doc, unread } = parseProductJson(file, text);
   if (unread !== null) return scanPackLeafJson({ file, text, packs, rule: MANIFEST_JSON_RULE });
+  const leaves = packLeafNames(packs);
   return stableKeyLeafFindings({
     rule: MANIFEST_JSON_RULE,
     file,
-    docs: [doc],
-    packs,
-    skip: new Set(manifestCommentPointers(file, doc)),
+    leaves,
+    occurrences: jsonLeafOccurrences(doc, leaves, { skip: new Set(manifestCommentPointers(file, doc)) }),
     where: "in a hand-written manifest; an extension's entries are derived from its own manifest, never written in core",
   });
 }
 
-/** The leaf findings of parsed documents with the stable key of cinatra#5360, stage 2: the place is
- *  the JSON Pointer of the token with every array index written `[]`, and a repeat of the same leaf
- *  at the same place is numbered `(occurrence n)` in document order (documents in file order). */
-function stableKeyLeafFindings({ rule, file, docs, packs, skip = new Set(), where }) {
-  const leaves = packLeafNames(packs);
+/** The leaf findings of leaf occurrences (`{ leaf, path, isKey }`, in document order) with the stable
+ *  key of cinatra#5360, stage 2: the place is the JSON Pointer of the token with every array index
+ *  written `[]`, and a repeat of the same leaf at the same place is numbered `(occurrence n)`. */
+function stableKeyLeafFindings({ rule, file, leaves, occurrences, where }) {
   const out = [];
   const counts = new Map();
-  for (const doc of docs) {
-    for (const { leaf, path, isKey } of jsonLeafOccurrences(doc, leaves, { skip })) {
-      const owners = leaves.get(leaf);
-      const place = jsonPointer(path.map((p) => (typeof p === "number" ? "[]" : p))) || "/";
-      out.push(
-        finding(
-          rule,
-          file,
-          1,
-          occurrenceDetail(counts, rule, `${leaf} (${owners.join(", ")}) at ${place}${isKey ? " (key)" : ""}`),
-          `core names the pack ${owners.join(", ")} by its unscoped name ${where}`,
-        ),
-      );
-    }
+  for (const { leaf, path, isKey } of occurrences) {
+    const owners = leaves.get(leaf);
+    const place = jsonPointer(path.map((p) => (typeof p === "number" ? "[]" : p))) || "/";
+    out.push(
+      finding(
+        rule,
+        file,
+        1,
+        occurrenceDetail(counts, rule, `${leaf} (${owners.join(", ")}) at ${place}${isKey ? " (key)" : ""}`),
+        `core names the pack ${owners.join(", ")} by its unscoped name ${where}`,
+      ),
+    );
   }
   return out;
 }
@@ -2573,34 +2571,33 @@ export const YAML_RULE = "pack-slug-in-core-yaml";
 /** The root directory whose YAML files the images and the compose stacks load. */
 export const YAML_DIR = "docker";
 
-/** Root YAML files this rule does not read, by EXACT name (no pattern, so no other file shelters here). */
-export const ROOT_YAML_EXCLUDED_FILES = new Map([
-  [
-    "pnpm-lock.yaml",
-    "written by pnpm from package.json and pnpm-workspace.yaml (`pnpm install --frozen-lockfile` fails on drift); its extension names follow the root dependencies, which stage 5 reads in package.json",
-  ],
-]);
+/** The one root YAML file this rule does not read: written by pnpm from package.json and
+ *  pnpm-workspace.yaml (`pnpm install --frozen-lockfile` fails on drift); its extension names follow the
+ *  root dependencies, which stage 5 reads in package.json. */
+export const YAML_EXCLUDED_ROOT_FILE = "pnpm-lock.yaml";
 
-/** A YAML file of core's own by its name: `.yml` or `.yaml`, not a test, spec, fixture or tooling name
- *  (isTestOrToolingName), not a fixture module name. */
-export function isProductYamlFile(name) {
-  if (!/\.ya?ml$/.test(name)) return false;
-  if (isTestOrToolingName(name)) return false;
-  return !/^(?:fixtures|conformance-fixtures|testing)\.ya?ml$/.test(name);
-}
+const YAML_NAME_RE = /\.ya?ml$/;
 
-/** The YAML files this rule reads, repo-relative and sorted: the YAML files that are direct children of
- *  the repository root (the directory listing at run time, minus ROOT_YAML_EXCLUDED_FILES, so a new one
- *  is read by default) and the YAML files under docker/ at any depth (walkProductFiles, so SKIP_DIRS
- *  holds). */
+/** The YAML files this rule reads, repo-relative and sorted: every regular file named `*.yml` or
+ *  `*.yaml` directly at the repository root except pnpm-lock.yaml, and every such file anywhere under
+ *  docker/. No file name and no folder under docker/ is left out, except a `node_modules` folder (an
+ *  install, never core's file); the set is the one the workflow's filter lines `*.{yml,yaml}` and
+ *  `docker/**\/*.{yml,yaml}` match. A symbolic link is not followed. */
 export function yamlFiles(repoRoot) {
-  const root = readdirSync(repoRoot, { withFileTypes: true })
-    .filter((e) => e.isFile() && isProductYamlFile(e.name) && !ROOT_YAML_EXCLUDED_FILES.has(e.name))
+  const out = readdirSync(repoRoot, { withFileTypes: true })
+    .filter((e) => e.isFile() && YAML_NAME_RE.test(e.name) && e.name !== YAML_EXCLUDED_ROOT_FILE)
     .map((e) => e.name);
-  const docker = walkProductFiles(join(repoRoot, YAML_DIR), [], repoRoot, isProductYamlFile).map((abs) =>
-    relative(repoRoot, abs).split(sep).join("/"),
-  );
-  return [...root, ...docker].sort();
+  const walk = (dir) => {
+    if (!existsSync(join(repoRoot, dir))) return;
+    for (const e of readdirSync(join(repoRoot, dir), { withFileTypes: true })) {
+      const rel = `${dir}/${e.name}`;
+      if (e.isDirectory()) {
+        if (e.name !== "node_modules") walk(rel);
+      } else if (e.isFile() && YAML_NAME_RE.test(e.name)) out.push(rel);
+    }
+  };
+  walk(YAML_DIR);
+  return out.sort();
 }
 
 /** Every file the reading rules read outside PRODUCT_ROOTS, repo-relative and sorted: the root and
@@ -2617,34 +2614,56 @@ export function readFilesOutsideProductRoots(repoRoot) {
   ].sort();
 }
 
+/** The leaf occurrences of one parsed YAML node, read where each scalar is written (the node tree of
+ *  the `yaml` package's document): every string scalar value and every scalar map key, split and judged
+ *  as the JSON reading judges a string (leafParts). An alias is a reference to a node read at its
+ *  anchor, so it is neither expanded nor read again; a merge key `<<` takes no place of its own (its
+ *  value is an alias, or a map read under `/<<`). Numbers, booleans and null are not read. */
+function yamlLeafOccurrences(node, leaves, path = [], out = []) {
+  if (!node || isAlias(node)) return out;
+  if (isScalar(node)) {
+    if (typeof node.value === "string") for (const leaf of leafParts(node.value, leaves)) out.push({ leaf, path, isKey: false });
+  } else if (isMap(node)) {
+    for (const pair of node.items) {
+      const key = pair.key;
+      const name = isScalar(key) ? String(key.value) : "?";
+      if (isScalar(key) && typeof key.value === "string") {
+        for (const leaf of leafParts(key.value, leaves)) out.push({ leaf, path: [...path, name], isKey: true });
+      } else if (!isScalar(key)) {
+        yamlLeafOccurrences(key, leaves, [...path, "?"], out);
+      }
+      yamlLeafOccurrences(pair.value, leaves, [...path, name], out);
+    }
+  } else if (isSeq(node)) {
+    node.items.forEach((item, i) => yamlLeafOccurrences(item, leaves, [...path, i], out));
+  }
+  return out;
+}
+
 /** The findings of one YAML file: every document of the file (parseAllDocuments of the `yaml` package,
- *  YAML 1.2 core schema) converted to plain data (`toJS`, aliases expanded), then the leaf reading with
- *  the stable key. A comment (`#` to the end of the line) is no part of the parsed data, so it is never
- *  read. A file with a parse error, or with more alias expansions than the parser's default limit, is a
- *  finding ("form not read yet"), never skipped. */
+ *  YAML 1.2 core schema), read on its node tree (yamlLeafOccurrences), with the stable key. A comment
+ *  (`#` to the end of the line) is no node, so it is never read. A file the parser reports an error for
+ *  is a finding ("form not read yet"), never skipped. */
 export function scanYamlFile({ file, text, packs }) {
-  let docs;
-  try {
-    const parsed = parseAllDocuments(text);
-    const broken = parsed.flatMap((d) => d.errors ?? [])[0];
-    if (broken) throw broken;
-    docs = parsed.map((d) => d.toJS());
-  } catch (e) {
+  const docs = parseAllDocuments(text);
+  const broken = (Array.isArray(docs) ? docs : [docs]).flatMap((d) => d.errors ?? [])[0];
+  if (broken) {
     return [
       finding(
         YAML_RULE,
         file,
         1,
-        `form not read yet (the file does not parse as YAML: ${compact(String(e?.message ?? e))})`,
+        `form not read yet (the file does not parse as YAML: ${compact(String(broken.message ?? broken))})`,
         "the leaf rule cannot read this YAML file; it fails closed rather than skipping the file",
       ),
     ];
   }
+  const leaves = packLeafNames(packs);
   return stableKeyLeafFindings({
     rule: YAML_RULE,
     file,
-    docs,
-    packs,
+    leaves,
+    occurrences: docs.flatMap((d) => yamlLeafOccurrences(d.contents, leaves)),
     where: "in a YAML file of the build, the boot or the deployment; behaviour follows a declaration, never a pack's name",
   });
 }

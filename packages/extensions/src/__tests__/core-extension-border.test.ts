@@ -5709,22 +5709,43 @@ describe("core/extension border — pack-slug-in-core-yaml", () => {
     expect(got[0]).toMatch(/^docker\/made-up\/broken\.yaml form not read yet \(the file does not parse as YAML: /);
   });
 
-  it("reads an alias at every place it expands to", () => {
-    const got = findingsOf({ "docker/made-up/anchors.yml": `base: &b\n  pkg: "${SCOPED}"\none: *b\n` });
-    expect(got).toEqual([`docker/made-up/anchors.yml ${QUILL} at /base/pkg`, `docker/made-up/anchors.yml ${QUILL} at /one/pkg`]);
+  it("reads an anchored node once, where it is written: an alias and a merge key add no place", () => {
+    const text = `base: &b\n  pkg: "${SCOPED}"\none: *b\nmerged:\n  <<: *b\n  own: x\n`;
+    expect(findingsOf({ "docker/made-up/anchors.yml": text })).toEqual([`docker/made-up/anchors.yml ${QUILL} at /base/pkg`]);
   });
 
-  it("does not read YAML outside the stated set: pnpm-lock.yaml, workflows, scripts, a tests folder, a test name", () => {
+  it("never expands an alias: a neutral anchor referenced thousands of times is no finding and no failure, and is read fast", () => {
+    const refs = (n: number) => Array.from({ length: n }, (_, i) => `  s${i}: *x\n`).join("");
+    const neutral = `shared: &x\n  image: busybox\nservices:\n${refs(5000)}`;
+    const pinned = `shared: &x\n  image: "${SCOPED}"\nservices:\n${refs(5000)}`;
+    const started = Date.now();
+    const scanYaml = (gate as unknown as { scanYamlFile: (input: { file: string; text: string; packs: Set<string> }) => unknown[] }).scanYamlFile;
+    const got = scanYaml({ file: "docker-compose.yml", text: neutral, packs: new Set([SCOPED]) });
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(got).toEqual([]);
+    expect(findingsOf({ [COMPOSE]: pinned })).toEqual([`${COMPOSE} ${QUILL} at /shared/image`]);
+  });
+
+  it("reads every root and docker/ YAML file whatever its name or folder, and nothing else: not pnpm-lock.yaml, workflows, scripts, node_modules", () => {
     const pinned = `pkg: "${SCOPED}"\n`;
     const got = findingsOf({
       "pnpm-lock.yaml": `importers:\n  .:\n    dependencies:\n      '${SCOPED}':\n        version: link:x\n`,
       ".github/workflows/made-up.yml": pinned,
       "scripts/made-up.yml": pinned,
+      "docker/made-up/node_modules/x/config.yml": pinned,
+      "docker-compose.test.yml": pinned,
       "docker/made-up/tests/fixture.yml": pinned,
+      "docker/build/config.yaml": pinned,
       "docker/made-up/config.test.yml": pinned,
-      "docker/made-up/config.yml": pinned,
     });
-    expect(got).toEqual([`docker/made-up/config.yml ${QUILL} at /pkg`]);
+    expect(got).toEqual(
+      [
+        `docker-compose.test.yml ${QUILL} at /pkg`,
+        `docker/build/config.yaml ${QUILL} at /pkg`,
+        `docker/made-up/config.test.yml ${QUILL} at /pkg`,
+        `docker/made-up/tests/fixture.yml ${QUILL} at /pkg`,
+      ].sort(),
+    );
   });
 
   // The YAML rule judges a value as the config JSON rule (`pack-slug-in-core-config-json`) does.
