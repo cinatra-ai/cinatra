@@ -55,12 +55,14 @@
 //   - the package's own renderer as a point: waits for cinatra#5533, because an
 //     uploaded package cannot ship a loadable renderer today (two reasons, both
 //     on that issue).
-//   - a capability provider chosen by a core consumer: after cinatra#5546, with
-//     a fixture that registers a provider and a cell that removes it again (a
-//     first form was built and taken out: its cleanup kept failing review). The
-//     one picker on the booted application is the email routing form
-//     (/connectors/email); the generic choice of the other capabilities
-//     (`setCapabilityProviderChoice`) has no screen.
+//   - a capability provider chosen by a core consumer: not on the upload road.
+//     An uploaded connector is unsigned and gets no host port, and this stays
+//     (owner decision on cinatra#5546, which remains open as the later option);
+//     a connector that offers a provider comes signed. The signed road is proven
+//     in process (made-up-extension-border-proof.test.ts,
+//     `connector.email-provider-routed` and the `family.*` points); here the
+//     upload of a connector that asks for a port stays the listed failure
+//     `connector.host-port-install`.
 //   - a step kind resolved: the walk's made-up flow has a start and an end node
 //     only, no step kind the compiler steps, and no screen lists a flow's steps
 //     before a run; the run's steps are walked in made-up-agent-run.spec.ts,

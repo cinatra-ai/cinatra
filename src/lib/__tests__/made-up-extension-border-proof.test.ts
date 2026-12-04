@@ -44,6 +44,10 @@
 //                                   endings the generic class, and the mid-run class by its manifest
 //                                   (`midRunHitl: true`); a made-up `:list-picker` id is classed a list step
 //   family.llm-provider-surface / crm-provider / pm-provider / email-send   pass
+//   connector.email-provider-routed the made-up connector's `email-send` provider is chosen by core's
+//                                   email routing (src/lib/email-system.ts): the provider list of the
+//                                   routing page (/connectors/email) offers it, the routing assignment
+//                                   names it, and platform mail (`sendPlatformEmail`) is sent through it
 //   family.blog-system / social-media-system / email-system / crm-list-reader   pass (cinatra#4850): with two
 //                                   providers and no choice the product returns
 //                                   none; the choice (`setCapabilityProviderChoice`)
@@ -798,6 +802,7 @@ import { getLlmProviderSurface, getLlmProviderAdapterSurface } from "@/lib/llm-p
 // adapter through).
 import { resolveProviderAdapter } from "../../../packages/llm/src/registry";
 import { findEmailSendProvider } from "@/lib/email-send-providers";
+import { listEmailProvidersWithStatus, sendPlatformEmail, setEmailPurposeProvider } from "@/lib/email-system";
 import { resolveBlogSystem } from "@/lib/blog-system-provider";
 import { resolveSocialMediaSystem } from "@/lib/social-media-system-provider";
 import { resolveEmailSystemFacade } from "@/lib/email-transport-provider";
@@ -940,8 +945,12 @@ export function register(ctx) {
   });
   ctx.capabilities.registerProvider(${JSON.stringify(EMAIL_SEND_CAPABILITY)}, {
     impl: {
-      definition: { connectorId: ${JSON.stringify(PROVIDER_ID)}, name: "Vellith mail" }, marker: "made-up",
-      send: async () => ({}), findReply: async () => null, getStatus: async () => ({}),
+      definition: { connectorId: ${JSON.stringify(PROVIDER_ID)}, name: "Vellith mail", supportsSystemEmail: true }, marker: "made-up",
+      send: async (message) => {
+        (globalThis.__vellithEvents.mail ??= []).push(message);
+        return { providerId: ${JSON.stringify(PROVIDER_ID)}, providerMessageId: ${JSON.stringify(`${SLUG}-message`)}, sentAt: "1970-01-01T00:00:00.000Z" };
+      },
+      findReply: async () => null, getStatus: async () => ({ status: "connected" }),
     },
   });
   ctx.capabilities.registerProvider(${JSON.stringify(BLOG_SYSTEM_CAPABILITY)}, {
@@ -1349,7 +1358,7 @@ function setEnv(name: string, value: string | undefined) {
 }
 
 declare global {
-  var __vellithEvents: { adapterRefused?: string; jobs?: Array<{ payload: unknown; actor: unknown }> } | undefined;
+  var __vellithEvents: { adapterRefused?: string; jobs?: Array<{ payload: unknown; actor: unknown }>; mail?: unknown[] } | undefined;
   var __madeUpPacked: Map<string, { bytes: Buffer; integrity: string; signature: string }> | undefined;
 }
 
@@ -2026,6 +2035,42 @@ const POINTS: Record<string, () => Promise<void>> = {
   },
   "family.email-send": async () => {
     expectEachResolvesToItself((id) => findEmailSendProvider(id), (p) => p.definition.connectorId, "email send");
+  },
+  // A core consumer chooses the made-up email provider and sends through it.
+  // The routing page (/connectors/email) offers the providers
+  // `listEmailProvidersWithStatus` returns, and its action stores an operator's
+  // choice through `setEmailPurposeProvider`; platform mail (password reset,
+  // email verification) goes out through `sendPlatformEmail`, which reads that
+  // choice and calls the chosen provider's `send`. The made-up provider must be
+  // offered as connected and able to send platform mail, and once chosen it
+  // must receive the message. The choice decides: a provider id nobody
+  // registered routes nowhere. The point clears the choice it made.
+  // red-first-pin: connector.email-provider-routed — passes
+  "connector.email-provider-routed": async () => {
+    const offered = (await listEmailProvidersWithStatus()).find((p) => p.connectorId === PROVIDER_ID);
+    expect(
+      offered ? `${offered.name}: ${offered.status}, platform mail ${offered.supportsSystemEmail}` : "not offered",
+      "the routing page offers the made-up provider",
+    ).toBe("Vellith mail: connected, platform mail true");
+    const message = { to: `someone@${SLUG}.invalid`, subject: `${SLUG} subject`, text: `${SLUG} text` };
+    const mail: unknown[] = [];
+    globalThis.__vellithEvents!.mail = mail;
+    try {
+      setEmailPurposeProvider("platform", PROVIDER_ID);
+      const receipt = await sendPlatformEmail(message);
+      expect(receipt.providerId, "the receipt is the made-up provider's").toBe(PROVIDER_ID);
+      expect(mail, "the made-up provider received the platform mail").toEqual([
+        { to: [message.to], subject: message.subject, textBody: message.text },
+      ]);
+      setEmailPurposeProvider("platform", `unknown-${SLUG}`);
+      await expect(sendPlatformEmail(message), "a choice nobody registered routes nowhere").rejects.toThrow(
+        /assigned to platform mail/,
+      );
+      expect(mail, "the made-up provider got no second mail").toHaveLength(1);
+    } finally {
+      setEmailPurposeProvider("platform", null);
+      globalThis.__vellithEvents!.mail = [];
+    }
   },
   // The singleton families (cinatra#4850, the owner's rule): with the incumbent
   // and the made-up provider registered and no choice, the product returns none
