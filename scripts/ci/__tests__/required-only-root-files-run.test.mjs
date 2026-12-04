@@ -21,10 +21,16 @@
 // inspection-only mode (`--listTags`, `--clearCache`, `--mergeReports`, in the
 // checker's TERMINAL_FLAGS) names no file as run.
 //
+// The step's final folder is the checker's (segmentTargetDir: a `-C`,
+// `--filter` or `--workspace-root`/`-w` selector beats the carried folder), and
+// a pin is resolved by the checker's vitestPinHits. The list's member grammar
+// is the checker's pin grammar (scripts/audit/lib/test-path-grammar.mjs).
+//
 // Limits, stated: a pin that the checker's pin reading does not take (a folder
-// or glob operand, an UNQUOTED `[id]` path, which the shell globs, a path with
-// a space, a file with another extension than .test.{ts,tsx,mjs,mts,js}) is not
-// read; a file pinned beside a `--config` is judged against the root include
+// or glob operand, an UNQUOTED `[id]` path (the shell globs it; Bash passes it
+// literally when it matches nothing, and it may run then), a path with a `+`
+// or a space, a file with another extension than .test.{ts,tsx,mjs,mts,js}) is
+// not read; a file pinned beside a `--config` is judged against the root include
 // all the same; a step the checker does not count as enforcing (a manual-only
 // workflow, continue-on-error, shell control constructs) is not read. An
 // expression as working-directory is NOT fail-closed for a single file: the
@@ -32,8 +38,9 @@
 // (direction 1) ignores the unknown folder too. A workflow- or job-level
 // `defaults.run.working-directory` is not modelled: a step under it reads as
 // run at the root, so a package-local file can be misread as a root file. That
-// the list's `env` equals the variables the full-tree step sets is not compared
-// (next stage, cinatra#5528).
+// the list's `env` equals the variables the full-tree step sets is not compared,
+// and a root package script whose body pins a single test file is not read
+// (both next stage, cinatra#5528).
 
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -42,6 +49,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
+import { pinnedTestsInBlock } from "../../audit/ci-pinned-tests-exist.mjs";
 import * as lib from "../lib/integration-tier-runs.mjs";
 import { parseGroupList, SUITES } from "../required-only-root-suite.mjs";
 
@@ -127,6 +135,50 @@ describe("the single root test files a workflow runs (cinatra#5528)", () => {
     const group = "src/app/(g)/__tests__/q.integration.test.ts";
     expect(() => parseGroupList(JSON.stringify({ tests: { [route]: {}, [group]: {} } }), "tests")).not.toThrow();
     expect(() => parseGroupList(JSON.stringify({ tests: { "src/../x.test.ts": {} } }), "tests")).toThrow();
+  });
+
+  it("takes the step's final folder from the checker: a root selector in a package step runs a root file (second review of #5585)", () => {
+    const A = "src/a.integration.test.ts";
+    const inPackage = "        working-directory: packages/p\n";
+    expect([...ran(step(`pnpm --workspace-root exec vitest run ${A}`, inPackage)).keys()]).toEqual([A]);
+    expect([...ran(step(`pnpm -w exec vitest run ${A}`, inPackage)).keys()]).toEqual([A]);
+  });
+
+  it("does not report a package-local file run with -C <package> as a root file", () => {
+    expect(typeof lib.rootFilesWorkflowsRun).toBe("function");
+    expect([...ran(step("pnpm -C packages/p exec vitest run src/c.integration.test.ts")).keys()]).toEqual([]);
+  });
+
+  it("reads an @slot path as a pin and accepts it as a list member (second review of #5585)", () => {
+    const slot = "src/app/@modal/__tests__/x.integration.test.ts";
+    expect(pinnedTestsInBlock(`pnpm exec vitest run ${slot}`).map((p) => p.token)).toEqual([slot]);
+    expect(() => parseGroupList(JSON.stringify({ tests: { [slot]: {} } }), "tests")).not.toThrow();
+  });
+
+  it("every path spelling the checker reads as a pin can be listed; the list refuses what is not a relative file path (second review of #5585)", () => {
+    const listable = (p) => {
+      try {
+        parseGroupList(JSON.stringify({ tests: { [p]: {} } }), "tests");
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    for (const p of [
+      "src/app/x/[id]/__tests__/r.integration.test.ts",
+      "src/app/(group)/__tests__/q.integration.test.ts",
+      "src/app/@modal/__tests__/m.integration.test.ts",
+      "src/app/[...slug]/s.test.tsx",
+      ".storybook/__tests__/d.test.ts",
+      "scripts/x/__tests__/e.test.mjs",
+      "src/a_b-c.d/f.test.mts",
+    ]) {
+      expect(pinnedTestsInBlock(`pnpm exec vitest run '${p}'`).map((x) => x.token), `the checker reads ${p}`).toEqual([p]);
+      expect(listable(p), `the list takes ${p}`).toBe(true);
+    }
+    for (const p of ["/src/x.test.ts", "src/../x.test.ts", "-x.test.ts", "./src/x.test.ts", "src//x.test.ts", "src/x\u0001.test.ts", "src/a b.test.ts"]) {
+      expect(listable(p), `the list refuses ${JSON.stringify(p)}`).toBe(false);
+    }
   });
 
   it("a vitest command in an inspection-only mode runs no file (review of #5585)", () => {

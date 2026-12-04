@@ -157,6 +157,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join, posix } from "node:path";
 import { compareFloorWithBase, newKeys, reportFloorGuard } from "./lib/floor-base-guard.mjs";
+import { BARE_TEST_PATH_RE, QUOTED_TEST_PATH_RE } from "./lib/test-path-grammar.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = join(__dirname, "..", "..");
@@ -1118,12 +1119,10 @@ export function pinnedTestsInBlock(body, fold = "literal", baseCwd = "", pkgDirs
     for (let k = 0; k < invocation.argv.length; k++) {
       const raw = invocation.argv[k];
       const token = raw.replace(/^["']|["']$/g, "");
-      // A QUOTED word reaches the runner literally, so it may carry `[`/`]`
-      // (a Next.js dynamic route, `[id]`) and `(`/`)` (a route group). Unquoted,
-      // `[id]` is a shell glob and `(` is shell syntax: not read (a limit).
+      // The token grammar is the shared one (lib/test-path-grammar.mjs): a
+      // QUOTED word may carry `[ ] ( )`, an unquoted one may not (a limit).
       const quoted = /^(["']).+\1$/.test(raw);
-      const shape = quoted ? /^[\w@./()[\]-]+\.test\.(?:tsx|ts|mjs|mts|js)$/ : /^[\w@./-]+\.test\.(?:tsx|ts|mjs|mts|js)$/;
-      if (!shape.test(token)) continue;
+      if (!(quoted ? QUOTED_TEST_PATH_RE : BARE_TEST_PATH_RE).test(token)) continue;
       if (token.includes("*")) continue; // glob filter, not a file
       const prev = k > 0 ? invocation.argv[k - 1].replace(/^["']|["']$/g, "") : "";
       if (SKIP_AFTER_FLAGS.has(prev)) continue; // space form: `--exclude x.test.ts`
@@ -1154,6 +1153,24 @@ export function trackedTestPaths(repoRoot = REPO_ROOT) {
     }
   }
   return paths;
+}
+
+// The tracked test paths a VITEST pin selects in folder `cwd` (`""` is the
+// repository root). With a known cwd (a `cd <dir>`, `working-directory:`, or a
+// resolved `--filter` scope) vitest still filters by path SUBSTRING, but only
+// over tests discovered UNDER that dir — so a tracked path counts when it is
+// BOTH inside `cwd/` AND a suffix of the token; the `startsWith(cwd + "/")`
+// guard excludes a same-suffix file in a sibling package. At the root (or a
+// working-directory:/--filter this walk cannot resolve) an exact path OR a
+// path-suffix match counts — the pin token being a suffix of a real test path
+// means it will run. One leading `./` is dropped first.
+export function vitestPinHits(token, cwd, tracked) {
+  const norm = token.replace(/^\.\//, "");
+  if (cwd) {
+    const resolved = posix.join(cwd, norm);
+    return tracked.filter((p) => p === resolved || (p.startsWith(cwd + "/") && p.endsWith("/" + norm)));
+  }
+  return tracked.filter((p) => p === norm || p.endsWith("/" + norm));
 }
 
 // Scan all (or given) workflow files and resolve EVERY pinned runner token to
@@ -1194,16 +1211,8 @@ export function resolveWorkflowPins(repoRoot = REPO_ROOT, workflowDir = WORKFLOW
           continue;
         }
         if (cwd) {
-          // cwd is statically known (a `cd <dir>`, `working-directory:`, or
-          // resolved `--filter` scope). vitest still filters by path SUBSTRING,
-          // but only over tests discovered UNDER that dir — so accept a tracked
-          // path that is BOTH inside `cwd/` AND a suffix of the token. The
-          // `startsWith(cwd + "/")` guard excludes a same-suffix file in a
-          // sibling package (the false-green that would otherwise slip through).
           const resolved = posix.join(cwd, norm);
-          const hits = tracked.filter(
-            (p) => p === resolved || (p.startsWith(cwd + "/") && p.endsWith("/" + norm)),
-          );
+          const hits = vitestPinHits(token, cwd, tracked);
           if (hits.length > 0) {
             for (const h of hits) resolvedPaths.add(h);
             continue;
@@ -1214,11 +1223,7 @@ export function resolveWorkflowPins(repoRoot = REPO_ROOT, workflowDir = WORKFLOW
           }
           missing.push({ file, token, cwd, resolved });
         } else {
-          // No statically-known cwd (root-relative, or a working-directory:/
-          // pnpm --filter invocation we can't resolve): accept an exact path OR
-          // a path-suffix match — vitest filters by path substring, so the pin
-          // token being a suffix of a real test path means it will run.
-          const hits = tracked.filter((p) => p === norm || p.endsWith("/" + norm));
+          const hits = vitestPinHits(token, cwd, tracked);
           if (hits.length > 0) {
             for (const h of hits) resolvedPaths.add(h);
             continue;

@@ -452,7 +452,7 @@ describe("the root integration test files run one by one (cinatra#5528)", () => 
     const one = packageSuite(g, RF_A, { SUPABASE_SCHEMA: "own" });
     expect(one).toMatchObject({ list: RF_LIST, dir: ".", only: RF_A, env: { SUPABASE_SCHEMA: "own" } });
     expect(suiteArgv("/no/such/root", one)).toEqual(["vitest", "run", RF_A]);
-    for (const bad of ["tests/a.test.ts", "src/a.ts", "src/../a.test.ts", "src/./a.test.ts", "/src/a.test.ts"]) {
+    for (const bad of ["src/a.ts", "src/../a.test.ts", "src/./a.test.ts", "/src/a.test.ts"]) {
       expect(() => parseGroupList(JSON.stringify({ tests: { [bad]: {} } }), "tests"), bad).toThrow(/src\/<path>\.test/);
     }
   });

@@ -8,10 +8,13 @@
 // are read with the same checker's functions, composed and not copied: its
 // enforcing-segment walk (enforcingRunnerSegments: triggers, `if: false`,
 // continue-on-error, shell, errexit, folder), its package-selector reading
-// (segmentTargetDir), its pin reading (pinnedTestsInBlock), its root-path rule
-// for a pin (an exact tracked path, or a tracked path the pin is a suffix of,
-// as resolveWorkflowPins applies it to a pin at the root) and its reading of the
-// root vitest include (parseRootVitestTestGlobs, ridesRootVitestRun).
+// (segmentTargetDir, which gives a segment's final folder from the carried
+// folder and the `-C`/`--filter`/`-w` selectors), its pin reading
+// (pinnedTestsInBlock), its pin resolution (vitestPinHits, as
+// resolveWorkflowPins applies it) and its reading of the root vitest include
+// (parseRootVitestTestGlobs, ridesRootVitestRun). The reader decides nothing
+// itself except its scope: vitest pins (the runner the checker names), since
+// the suite runs files with vitest.
 
 import {
   enforcingRunnerSegments,
@@ -20,6 +23,7 @@ import {
   ridesRootVitestRun,
   segmentTargetDir,
   trackedTestPaths,
+  vitestPinHits,
   workspacePackageDirs,
 } from "../../audit/ci-pinned-tests-exist.mjs";
 
@@ -58,9 +62,9 @@ export const notYetRunGrowth = (base, head) => Object.keys(head).filter((k) => !
 /**
  * The root test files that a workflow step runs one by one and that the root
  * unit suite does not discover: `Map<file, workflow files>`. A file counts when
- * an enforcing segment of a workflow (the checker's definition) runs `vitest
- * run` at the repository root (no `cd`, working-directory or package selector
- * moves it) and pins it, and the root vitest include does not take it (those
+ * an enforcing segment of a workflow (the checker's definition) whose final
+ * folder (segmentTargetDir) is the repository root runs `vitest run` and pins
+ * it, and the root vitest include does not take it (those
  * ride `pnpm test:root`, which the required-only suite `root` runs). A pin is
  * resolved as the checker resolves a pin at the root: the tracked test path it
  * equals, or every tracked test path it is a suffix of.
@@ -72,11 +76,11 @@ export function rootFilesWorkflowsRun(repoRoot, workflowDir, opts = {}) {
   const globs = opts.globs ?? parseRootVitestTestGlobs(repoRoot);
   const out = new Map();
   for (const { file, seg, cwd } of segments) {
-    if (cwd !== "" || segmentTargetDir(seg, cwd, pkgDirs) !== "") continue;
-    for (const pin of pinnedTestsInBlock(seg, "literal", "", pkgDirs)) {
-      if (pin.runner !== "vitest" || pin.cwd !== "") continue;
-      const norm = pin.token.replace(/^\.\//, "");
-      for (const hit of tracked.filter((p) => p === norm || p.endsWith("/" + norm))) {
+    const target = segmentTargetDir(seg, cwd, pkgDirs);
+    if (target !== "") continue;
+    for (const pin of pinnedTestsInBlock(seg, "literal", target, pkgDirs)) {
+      if (pin.runner !== "vitest") continue;
+      for (const hit of vitestPinHits(pin.token, pin.cwd, tracked)) {
         if (ridesRootVitestRun(hit, globs)) continue;
         out.set(hit, [...new Set([...(out.get(hit) ?? []), file])].sort());
       }
