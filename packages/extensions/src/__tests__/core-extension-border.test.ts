@@ -5096,7 +5096,7 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       ["an import() type", 'export type M = typeof import("@/lib/zorblax-sync");\nexport default function P() { return null; }\n'],
       ["a type-only import", 'import type { a } from "@/lib/zorblax-sync";\nexport default function P(): typeof a | null { return null; }\n'],
       [
-        "a type-only import with a resolution-mode attribute",
+        "a type-only import with a resolution-mode attribute (the attribute does not change an aliased path; the mode is tested with an exports map below)",
         'import type { a } from "@/lib/zorblax-sync" with { "resolution-mode": "import" };\nexport default function P(): typeof a | null { return null; }\n',
       ],
       ["an export * as … from", 'export * as z from "@/lib/zorblax-sync";\nexport default function P() { return null; }\n'],
@@ -5277,6 +5277,26 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
           "src/app/missing/page.tsx": 'import { m } from "@made/pkg/missing";\nexport default function P() { return m; }\n',
         });
         expect(got).toEqual([expect.stringContaining('threw: [core-extension-border] src/app/missing/page.tsx:1 imports "@made/pkg/missing"')]);
+      });
+
+      // Each import is resolved in its own resolution mode, so a map with different `import` and
+      // `require` targets is read as TypeScript reads it for that import, in both directions.
+      const condPkg = (importTarget: string, requireTarget: string) => ({
+        "packages/cond/package.json": JSON.stringify({ name: "@example-org/cond", exports: { "./c": { import: importTarget, require: requireTarget } } }),
+        "packages/cond/src/zorblax-bridge.ts": "export const z = 1;\n",
+        "packages/cond/src/plain.ts": "export const z = 1;\n",
+        "src/app/esm/page.tsx": 'import { z } from "@example-org/cond/c";\nexport default function P() { return z; }\n',
+        "src/app/cjs/page.tsx": 'import type { z } from "@example-org/cond/c" with { "resolution-mode": "require" };\nexport default function P(): typeof z | null { return null; }\n',
+        "src/app/cjs-eq/page.tsx": 'import z = require("@example-org/cond/c");\nexport default function P() { return z.z; }\n',
+      });
+      const COND = (page: string) => `${EXPORTS_RULE} src/app/${page}/page.tsx imports packages/cond/src/zorblax-bridge.ts (file zorblax-bridge carries zorblax)`;
+
+      it("an import in `require` mode that selects a vendor-named `require` target is a finding; the `import` mode import of the neutral target is none", () => {
+        expect(bothRules(condPkg("./src/plain.ts", "./src/zorblax-bridge.ts"))).toEqual([STAGE_ONE, COND("cjs-eq"), COND("cjs"), CONTROL]);
+      });
+
+      it("an import in `require` mode that selects a neutral `require` target is no finding; the `import` mode import of the vendor-named target is one", () => {
+        expect(bothRules(condPkg("./src/zorblax-bridge.ts", "./src/plain.ts"))).toEqual([STAGE_ONE, COND("esm"), CONTROL]);
       });
 
       it("is a rule of its own, and on the real tree every finding is recorded with its removing issue, and nothing else is", () => {

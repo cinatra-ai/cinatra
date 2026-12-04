@@ -3550,9 +3550,12 @@ export function routeEntryFiles(repoRoot) {
  *  `import("…")` type node. A call of a function named `require` is not read: it is a call of an
  *  identifier, which a local binding can shadow, not module syntax. Only the file's syntax is
  *  visited: a type named inside a JSDoc comment is not read. A file the parser cannot read fails
- *  closed. */
+ *  closed. Each entry also carries `modeUnder(compilerOptions)`: the resolution mode of that import
+ *  as TypeScript derives it (ts.getModeForUsageLocation): an explicit `resolution-mode` attribute,
+ *  else the mode of the import's form (`require` for `import x = require()`, `import` for the rest). */
 export function moduleSpecifiersOf({ file, text }) {
-  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file));
+  // Parent links are set: the mode of an import is read from the node that holds its specifier.
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file));
   const broken = (sf.parseDiagnostics ?? [])[0];
   if (broken) {
     throw new Error(
@@ -3563,7 +3566,11 @@ export function moduleSpecifiersOf({ file, text }) {
   const out = [];
   const add = (lit) => {
     if (lit && (ts.isStringLiteral(lit) || ts.isNoSubstitutionTemplateLiteral(lit))) {
-      out.push({ specifier: lit.text, line: sf.getLineAndCharacterOfPosition(lit.getStart(sf)).line + 1 });
+      out.push({
+        specifier: lit.text,
+        line: sf.getLineAndCharacterOfPosition(lit.getStart(sf)).line + 1,
+        modeUnder: (compilerOptions) => ts.getModeForUsageLocation(sf, lit, compilerOptions),
+      });
     }
   };
   const visit = (n) => {
@@ -3628,11 +3635,12 @@ function workspaceResolutionHost(realRoot, workspaceDirs) {
  *  workspace package (`workspaceDirs`), the package declares no `exports` map, or the product's
  *  module resolution does not honour `exports` (only `bundler`, `node16` and `nodenext` do). The
  *  file is TypeScript's own resolution (ts.resolveModuleName) with the compiler options of the
- *  product's tsconfig.json, as for the tool tables, over workspaceResolutionHost. FAIL CLOSED: a
+ *  product's tsconfig.json, as for the tool tables, over workspaceResolutionHost, in the import's own
+ *  resolution mode (moduleSpecifiersOf's `modeUnder`). FAIL CLOSED: a
  *  specifier the reading applies to that TypeScript resolves to no file, to a declaration file, or to
  *  a file outside the repository's own files (outside the root, or under node_modules) stops the
  *  check, naming file, line and specifier. */
-function workspaceExportFile(ctx, file, line, specifier, workspaceDirs) {
+function workspaceExportFile(ctx, file, line, specifier, workspaceDirs, modeUnder = () => undefined) {
   const segs = specifier.split("/");
   const dir = workspaceDirs.get(specifier.startsWith("@") ? segs.slice(0, 2).join("/") : segs[0]);
   if (dir === undefined || !hasExportsMap(ctx, dir)) return null;
@@ -3646,7 +3654,10 @@ function workspaceExportFile(ctx, file, line, specifier, workspaceDirs) {
         `the ${PAGE_EXPORTS_IMPORT_RULE} rule fails closed rather than skipping the import`,
     );
   };
-  const r = ts.resolveModuleName(specifier, join(ctx.realRoot, file), ctx.compilerOptions, ctx.host).resolvedModule;
+  // In the import's own resolution mode, so the `exports` map's `import` or `require` condition is
+  // chosen as TypeScript chooses it for this import.
+  const mode = modeUnder(ctx.compilerOptions);
+  const r = ts.resolveModuleName(specifier, join(ctx.realRoot, file), ctx.compilerOptions, ctx.host, undefined, undefined, mode).resolvedModule;
   if (!r) fail("TypeScript resolves it to no file");
   if (/\.d\.[cm]?ts$/.test(r.resolvedFileName)) fail(`TypeScript resolves it to a declaration file (${r.resolvedFileName})`);
   const rel = relative(ctx.realRoot, ctx.host.realpath(r.resolvedFileName)).split(sep).join("/");
@@ -3674,11 +3685,11 @@ export function pageVendorImportFindings({ repoRoot, vendorFindings, aliases = [
   for (const file of routeEntryFiles(repoRoot)) {
     const own = posix.dirname(file);
     const counts = new Map();
-    for (const { specifier, line } of moduleSpecifiersOf({ file, text: readFileSync(join(repoRoot, file), "utf8") })) {
+    for (const { specifier, line, modeUnder } of moduleSpecifiersOf({ file, text: readFileSync(join(repoRoot, file), "utf8") })) {
       // A relative or tsconfig-aliased specifier: a path no file completes is compared as written.
       // Else an import through a workspace package's `exports` map; any other specifier is not read.
       const path = specifierPath(specifier, file, aliases);
-      const imported = path !== null ? (modules.tryFile(path) ?? path) : workspaceExportFile(ctx, file, line, specifier, workspaceDirs);
+      const imported = path !== null ? (modules.tryFile(path) ?? path) : workspaceExportFile(ctx, file, line, specifier, workspaceDirs, modeUnder);
       if (imported === null) continue;
       const rule = path !== null ? PAGE_IMPORT_RULE : PAGE_EXPORTS_IMPORT_RULE;
       let named = reported.has(imported) ? imported : null;

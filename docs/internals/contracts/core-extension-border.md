@@ -898,7 +898,10 @@ What the check reads:
   `package.json` name) and whose `package.json` declares an `exports` map. It is resolved by
   TypeScript's own module resolution (`ts.resolveModuleName`) with the compiler options of the root
   `tsconfig.json` (`moduleResolution: bundler`, which honours `exports`), as the tool-table rule
-  resolves its imports. TypeScript reads a package through `node_modules`, so the check serves
+  resolves its imports, in each import's own resolution mode as TypeScript derives it
+  (`ts.getModeForUsageLocation`: a `resolution-mode` attribute, else `require` for
+  `import x = require()` and `import` for the other forms), so the map's `import` or `require`
+  condition is the one TypeScript chooses for that import. TypeScript reads a package through `node_modules`, so the check serves
   `node_modules/<name>` of each workspace package from that package's directory, as the workspace
   install links it; the result does not depend on an install. No `exports` reader of the check's own
   is used. A specifier this applies to that TypeScript resolves to no file (a subpath the map does
@@ -962,6 +965,8 @@ Next stage:
 - named from the review of pull request 5583: a helper that is not a route entry file and imports a
   vendor-named module (`src/app/configuration/llm/apis-page.tsx`, about line 7), and a server action
   that is not a route entry file and does the same (`src/app/setup/model/actions.ts`, about line 32).
+- the tool-table rule (`pack-named-core-tool-table`) resolves its imports with `ts.resolveModuleName`
+  without the import's resolution mode; it should pass the mode as this rule does.
 
 ### `vendor-short-name-in-core-table` and `vendor-short-name-in-core-job` (cinatra#5357, stage 2)
 
