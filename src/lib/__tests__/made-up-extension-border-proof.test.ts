@@ -44,6 +44,11 @@
 //                                   endings the generic class, and the mid-run class by its manifest
 //                                   (`midRunHitl: true`); a made-up `:list-picker` id is classed a list step
 //   family.llm-provider-surface / crm-provider / pm-provider / email-send   pass
+//   connector.email-provider-routed the made-up connector's `email-send` provider, with a definition
+//                                   complete by the SDK contract (`EmailConnectorDefinition`), is in the
+//                                   provider rows the routing page (/connectors/email) draws, beside a
+//                                   second eligible provider, and platform mail (`sendPlatformEmail`,
+//                                   src/lib/email-system.ts) goes only to the provider the stored choice names
 //   family.blog-system / social-media-system / email-system / crm-list-reader   pass (cinatra#4850): with two
 //                                   providers and no choice the product returns
 //                                   none; the choice (`setCapabilityProviderChoice`)
@@ -798,6 +803,8 @@ import { getLlmProviderSurface, getLlmProviderAdapterSurface } from "@/lib/llm-p
 // adapter through).
 import { resolveProviderAdapter } from "../../../packages/llm/src/registry";
 import { findEmailSendProvider } from "@/lib/email-send-providers";
+import { listEmailProvidersWithStatus, sendPlatformEmail, setEmailPurposeProvider } from "@/lib/email-system";
+import type { EmailConnector, EmailConnectorDefinition } from "@cinatra-ai/sdk-extensions";
 import { resolveBlogSystem } from "@/lib/blog-system-provider";
 import { resolveSocialMediaSystem } from "@/lib/social-media-system-provider";
 import { resolveEmailSystemFacade } from "@/lib/email-transport-provider";
@@ -942,6 +949,28 @@ export function register(ctx) {
     impl: {
       definition: { connectorId: ${JSON.stringify(PROVIDER_ID)}, name: "Vellith mail" }, marker: "made-up",
       send: async () => ({}), findReply: async () => null, getStatus: async () => ({}),
+      // For the routing point (connector.email-provider-routed): a definition
+      // complete by the SDK contract, connected, able to send platform mail
+      // (modelled on a real instance-level transport), and recording what it is sent.
+      ...{
+        definition: ${JSON.stringify({
+          connectorId: PROVIDER_ID,
+          name: "Vellith mail",
+          slug: `connector-${SLUG}`,
+          description: "Send platform email through a made-up transport.",
+          settingsHref: `/connectors/${CONNECTOR.slice(1)}/setup`,
+          supportsOAuth: false,
+          supportsApiKey: true,
+          supportsCustomFrom: false,
+          supportsSystemEmail: true,
+          connectionScope: "instance",
+        })},
+        getStatus: async () => ({ status: "connected" }),
+        send: async (message) => {
+          globalThis.__vellithMail?.madeUp.push(message);
+          return { providerId: ${JSON.stringify(PROVIDER_ID)}, providerMessageId: ${JSON.stringify(`${SLUG}-message`)}, sentAt: "1970-01-01T00:00:00.000Z" };
+        },
+      },
     },
   });
   ctx.capabilities.registerProvider(${JSON.stringify(BLOG_SYSTEM_CAPABILITY)}, {
@@ -1351,6 +1380,7 @@ function setEnv(name: string, value: string | undefined) {
 declare global {
   var __vellithEvents: { adapterRefused?: string; jobs?: Array<{ payload: unknown; actor: unknown }> } | undefined;
   var __madeUpPacked: Map<string, { bytes: Buffer; integrity: string; signature: string }> | undefined;
+  var __vellithMail: { madeUp: unknown[]; incumbent: unknown[] } | undefined;
 }
 
 beforeAll(async () => {
@@ -2026,6 +2056,128 @@ const POINTS: Record<string, () => Promise<void>> = {
   },
   "family.email-send": async () => {
     expectEachResolvesToItself((id) => findEmailSendProvider(id), (p) => p.definition.connectorId, "email send");
+  },
+  // A core consumer offers the made-up email provider and routes mail to it by
+  // the stored choice. The routing page (/connectors/email) draws one row per
+  // provider from `listEmailProvidersWithStatus` (name, status, description,
+  // the settings link) and offers the connected providers able to send platform
+  // mail for the platform purpose; its action stores an operator's choice
+  // through `setEmailPurposeProvider`. Platform mail (password reset, email
+  // verification) goes out through `sendPlatformEmail`, which reads that choice
+  // and calls the chosen provider's `send`. For the length of the point the
+  // incumbent is made eligible too, with a definition as complete as the made-up
+  // one, so two providers are offered. The stored choice decides, in both
+  // directions; with two eligible providers and no choice the product sends
+  // through none and says so; a provider id nobody registered routes nowhere.
+  // The point does not draw the page: it reads the rows the page draws from.
+  // It puts the incumbent's own registration back and clears the choice and
+  // the record.
+  // red-first-pin: connector.email-provider-routed — passes
+  "connector.email-provider-routed": async () => {
+    // The definition fields the SDK contract requires. The `satisfies` clause
+    // makes the type check refuse this object if it misses a required field of
+    // `EmailConnectorDefinition` or names one the contract does not require.
+    const requiredFields = {
+      connectorId: true,
+      name: true,
+      slug: true,
+      description: true,
+      settingsHref: true,
+    } satisfies {
+      [K in keyof EmailConnectorDefinition as object extends Pick<EmailConnectorDefinition, K> ? never : K]-?: true;
+    };
+    const missingFields = (definition: unknown) =>
+      Object.keys(requiredFields).filter(
+        (field) => typeof (definition as Record<string, unknown> | null)?.[field] !== "string" || !(definition as Record<string, string>)[field],
+      );
+    const incumbentId = `first-${SLUG}`;
+    const incumbentDefinition: EmailConnectorDefinition = {
+      connectorId: incumbentId,
+      name: "First mail",
+      slug: `connector-first-${SLUG}`,
+      description: "Send platform email through the made-up incumbent transport.",
+      settingsHref: `/connectors/${INCUMBENT.slice(1)}/setup`,
+      supportsOAuth: false,
+      supportsApiKey: true,
+      supportsCustomFrom: false,
+      supportsSystemEmail: true,
+      connectionScope: "instance",
+    };
+    const original = resolveCapabilityProviders(EMAIL_SEND_CAPABILITY).find((p) => p.packageName === INCUMBENT);
+    expect(original, "the incumbent email provider is registered").toBeTruthy();
+    const record = { madeUp: [] as unknown[], incumbent: [] as unknown[] };
+    globalThis.__vellithMail = record;
+    try {
+      const incumbentImpl: EmailConnector = {
+        definition: incumbentDefinition,
+        send: async (message) => {
+          record.incumbent.push(message);
+          return { providerId: incumbentId, providerMessageId: `${incumbentId}-message`, sentAt: "1970-01-01T00:00:00.000Z" };
+        },
+        findReply: async () => null,
+        getStatus: async () => ({ status: "connected" }),
+      };
+      registerCapabilityProvider(EMAIL_SEND_CAPABILITY, { packageName: INCUMBENT, impl: incumbentImpl });
+
+      // Both definitions are complete by the contract (the made-up one is the
+      // one the signed connector's register(ctx) passed).
+      const madeUpDefinition = findEmailSendProvider(PROVIDER_ID)?.definition;
+      expect(missingFields(madeUpDefinition), "the made-up definition misses no required field").toEqual([]);
+      expect(missingFields(findEmailSendProvider(incumbentId)?.definition), "nor does the incumbent's").toEqual([]);
+
+      // The rows the routing page draws, as the data function returns them.
+      const rows = await listEmailProvidersWithStatus();
+      const rowOf = (definition: EmailConnectorDefinition | undefined) => ({
+        connectorId: definition?.connectorId,
+        name: definition?.name,
+        description: definition?.description,
+        settingsHref: definition?.settingsHref,
+        status: "connected",
+        detail: undefined,
+        accountEmail: undefined,
+        supportsSystemEmail: true,
+      });
+      expect(rows.find((r) => r.connectorId === PROVIDER_ID), "the routing page's row of the made-up provider").toEqual(
+        rowOf(madeUpDefinition),
+      );
+      expect(rows.find((r) => r.connectorId === incumbentId), "and of the incumbent, also eligible").toEqual(
+        rowOf(incumbentDefinition),
+      );
+
+      const message = { to: `someone@${SLUG}.invalid`, subject: `${SLUG} subject`, text: `${SLUG} text` };
+      const sent = { to: [message.to], subject: message.subject, textBody: message.text };
+      // The receipt's provider, or the product's own refusal as a value, so a
+      // refused send fails the assertion with the product's message.
+      const sendThroughRouting = () =>
+        sendPlatformEmail(message).then(
+          (receipt) => receipt.providerId,
+          (error: unknown) => `refused: ${error instanceof Error ? error.message : String(error)}`,
+        );
+
+      setEmailPurposeProvider("platform", PROVIDER_ID);
+      expect(await sendThroughRouting(), "chosen: the made-up provider's receipt").toBe(PROVIDER_ID);
+      expect(record.madeUp, "the made-up provider received the mail").toEqual([sent]);
+      expect(record.incumbent, "the incumbent received nothing").toEqual([]);
+
+      setEmailPurposeProvider("platform", incumbentId);
+      expect(await sendThroughRouting(), "chosen: the incumbent's receipt").toBe(incumbentId);
+      expect(record.incumbent, "the incumbent received the mail").toEqual([sent]);
+      expect(record.madeUp, "the made-up provider got no second mail").toEqual([sent]);
+
+      // No choice, two eligible providers: the product's purpose resolver
+      // (src/lib/email-system.ts `resolvePurposeConnectorId`) picks none.
+      setEmailPurposeProvider("platform", null);
+      await expect(sendPlatformEmail(message), "no choice: none is picked").rejects.toThrow(/assigned to platform mail/);
+      setEmailPurposeProvider("platform", `unknown-${SLUG}`);
+      await expect(sendPlatformEmail(message), "a choice nobody registered routes nowhere").rejects.toThrow(
+        /assigned to platform mail/,
+      );
+      expect([record.madeUp.length, record.incumbent.length], "neither got more mail").toEqual([1, 1]);
+    } finally {
+      if (original) registerCapabilityProvider(EMAIL_SEND_CAPABILITY, original);
+      setEmailPurposeProvider("platform", null);
+      globalThis.__vellithMail = undefined;
+    }
   },
   // The singleton families (cinatra#4850, the owner's rule): with the incumbent
   // and the made-up provider registered and no choice, the product returns none
