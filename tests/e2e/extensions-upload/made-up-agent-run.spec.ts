@@ -16,35 +16,41 @@
  *      agent's own card (see `agentCardStatus`).
  *   2. Start: the agent's Run link on `/agents` starts a run; the start input
  *      the flow file declares is asked for under the label the flow file
- *      gives it, and the run's stored input parameters hold the answer.
+ *      gives it, and the run's stored input parameters hold the answer. A run
+ *      resumed from its setup input waits on `pending_trigger`
+ *      (packages/agents/src/execution.ts, the setup-success hand-off); the run
+ *      page then draws the scheduling step ("When should this run?"), and the
+ *      walk chooses "Run right after setup" and presses that step's Continue,
+ *      as a person does.
  *   3. Schema step: the run pauses at its gate, a step that declares only a
  *      JSON schema (no renderer of its own), and the run page draws the
- *      schema's title, its help text and its property label.
- *   4. Gate: the answer is typed under that label and Continue is pressed; the
- *      run leaves the waiting state.
+ *      schema's title, its help text and its property label (the schema-field
+ *      fallback's form, packages/agents/src/schema-field-renderer.tsx).
+ *   4. Gate: the answer is typed under that label and the form's Continue is
+ *      pressed; the run leaves the waiting state of that gate.
  *   5. End: the run completes, and its stored step results
- *      (`agent_runs.step_results`, the end node's outputs) hold the start input
- *      and the gate answer.
+ *      (`agent_runs.step_results`, the end node's outputs in `output_data`)
+ *      hold the start input and the gate answer.
  *
- * STATED LIMITS:
- *   - The agent has no model step. The scripted test provider serves only an
- *     explicit development runtime, and this suite runs the production build,
- *     so no model is called and no tool is offered to a model. The connector is
- *     installed through the screen, and the agent does not call it.
- *   - The gate answer is read in the stored output as text that contains the
- *     typed answer; the exact wire shape of the resume message is not asserted.
+ * WHAT IT DOES NOT ASSERT:
+ *   - The made-up TOOL offered to the run and called (the third point of
+ *     cinatra#5380). The agent has no model step: the scripted test provider
+ *     offers no tools, and an uploaded connector cannot register a tool
+ *     (cinatra#5546, decided to stay so). That point belongs to the signed
+ *     road (cinatra#5560). The connector is installed through the screen, and
+ *     the agent does not call it.
+ *   - A stored OBJECT. The agent declares no output binding. For an uploaded,
+ *     unpublished agent the object of a bound output is not stored today
+ *     (cinatra#5559); what is stored is the end node's outputs with the run,
+ *     and that is what point 5 reads.
+ *   - The exact wire shape of the resume message: the stored output is read
+ *     as text that contains the typed answers.
  *   - One flow runtime container on one runner; restart, reload after a
  *     failed mount and a second scope are not covered.
  *
- * WHAT RUNS TODAY: the first test proves the screen half of point 1 and point
- * 2. The second proves the runtime half of point 1: after an agent is uploaded
- * through the screen, the flow runtime serves that agent's own card
- * (cinatra#5461: the upload road now asks the runtime to reload). The rest of the walk (points 3 to 5) is parked as `test.fixme` and
- * is not run, until it chooses a trigger for a run resumed from setup
- * (RUN_TRIGGER_NEED below).
- *
- * NEXT STAGE: a model step whose made-up tool is offered to the run and
- * called needs a provider that takes tools on the started application.
+ * WHAT RUNS: the first test proves the screen half of point 1 and point 2.
+ * The second proves the runtime half of point 1 (cinatra#5461). The third
+ * walks all five points on one run: install, start, trigger, gate, end.
  */
 import { test, expect, type Page } from "@playwright/test";
 import { Client } from "pg";
@@ -355,21 +361,32 @@ function appSchema(): string {
   return `"${raw.replaceAll('"', '""')}"`;
 }
 
-async function storedStepResults(runId: string): Promise<string> {
+/** The end node's outputs as the run stored them: `agent_runs.step_results`
+ *  is a JSON-array text column (packages/agents/src/schema.ts), and a flow
+ *  runtime run's terminal entry (`kind: "wayflow_response"`) carries the end
+ *  node's declared outputs under `output_data`
+ *  (packages/agents/src/execution.ts, the terminal stepResults payload).
+ *  Returned as JSON text; empty when the run stored none. */
+async function storedEndNodeOutputs(runId: string): Promise<string> {
   const c = new Client({
     connectionString: process.env.SUPABASE_DB_URL,
     connectionTimeoutMillis: 5_000,
   });
   await c.connect();
+  let raw: string | null = null;
   try {
     const r = await c.query<{ step_results: string | null }>(
       `SELECT step_results FROM ${appSchema()}.agent_runs WHERE id = $1`,
       [runId],
     );
-    return r.rows[0]?.step_results ?? "";
+    raw = r.rows[0]?.step_results ?? null;
   } finally {
     await c.end();
   }
+  if (!raw) return "";
+  const entries = JSON.parse(raw) as Array<{ kind?: unknown; output_data?: unknown }>;
+  const terminal = Array.isArray(entries) ? entries.find((e) => e?.kind === "wayflow_response") : undefined;
+  return terminal?.output_data === undefined ? "" : JSON.stringify(terminal.output_data);
 }
 
 /** Point 1 on the screen: the connector and the agent through the Upload
@@ -384,8 +401,13 @@ async function installThroughScreen(page: Page, slug: string): Promise<void> {
 }
 
 /** Point 2: the Run link on `/agents`, the start input under its declared
- *  label, and the run's stored input parameters. Returns the run id. */
-async function startWithItsInput(page: Page, slug: string, startAnswer: string): Promise<string> {
+ *  label, and the run's stored input parameters. Returns the run id and the
+ *  run page's path. */
+async function startWithItsInput(
+  page: Page,
+  slug: string,
+  startAnswer: string,
+): Promise<{ runId: string; runPath: string }> {
   await page.goto("/agents");
   await waitForHydration(page);
   const runLink = page.locator(`a[href="/agents/${VENDOR}/${slug}-agent/new"]`).first();
@@ -398,7 +420,8 @@ async function startWithItsInput(page: Page, slug: string, startAnswer: string):
     },
     { timeout: 120_000 },
   );
-  const runId = new URL(page.url()).pathname.split("/")[4]!;
+  const runPath = new URL(page.url()).pathname;
+  const runId = runPath.split("/")[4]!;
   await waitForHydration(page);
   await expect(page.getByText(START_LABEL).first()).toBeVisible({ timeout: 60_000 });
   const startField = page.locator(`[id="field-${START_INPUT}"]`).first();
@@ -406,14 +429,34 @@ async function startWithItsInput(page: Page, slug: string, startAnswer: string):
   await startField.fill(startAnswer);
   await page.getByRole("button", { name: /^(Continue|Submit)$/ }).first().click();
   await runUntil(page, runId, "its stored start input", (r) => r.inputParams?.[START_INPUT] === startAnswer);
-  return runId;
+  return { runId, runPath };
 }
 
-// WHAT THE PARKED RUN STILL NEEDS. A run resumed from its setup input enters
-// `pending_trigger` (packages/agents/src/execution.ts): the walk must choose a
-// trigger before it waits for the runtime gate, and it does not do that yet
-// (second review of cinatra#5454, on cinatra#5380).
-const RUN_TRIGGER_NEED = "a trigger chosen for the run resumed from setup";
+/** Point 2, its trigger: a run resumed from its setup input with no trigger
+ *  row waits on `pending_trigger` (packages/agents/src/execution.ts, the
+ *  setup-success hand-off). The run page draws the standard scheduling step
+ *  for it (`runDetailPanelKind` answers "trigger",
+ *  packages/agents/src/instance-screens.tsx), the SAME form the /trigger route
+ *  mounts (packages/agents/src/trigger-screen-client.tsx): a radio group
+ *  "When should this run?" whose first row is "Run right after setup", and one
+ *  Continue (a submit button). Continue on that row stores an immediate
+ *  trigger, which dispatches the run from `pending_trigger`
+ *  (packages/agents/src/trigger-service.ts, IMMEDIATE_DISPATCH_FROM_STATUSES).
+ *  The steps and texts are those of tests/e2e/agents-run/
+ *  trigger-step-after-approval.spec.ts. */
+async function runRightAfterSetup(page: Page, runId: string, runPath: string): Promise<void> {
+  await runUntil(page, runId, "its trigger step", (r) => r.status === "pending_trigger", 180_000);
+  await page.goto(runPath, { waitUntil: "domcontentloaded" });
+  await waitForHydration(page);
+  const schedule = page.getByRole("radiogroup", { name: "When should this run?" });
+  await expect(schedule).toBeVisible({ timeout: 60_000 });
+  const rightAfterSetup = schedule.getByRole("radio", { name: "Run right after setup" });
+  await rightAfterSetup.click();
+  await expect(rightAfterSetup).toHaveAttribute("aria-checked", "true");
+  const scheduleForm = page.locator("form").filter({ has: schedule }).filter({ visible: true });
+  await scheduleForm.getByRole("button", { name: "Continue", exact: true }).click();
+  await runUntil(page, runId, "leaving its trigger step", (r) => r.status !== "pending_trigger");
+}
 
 test("a made-up agent is installed through the screen and started with its declared start input", async ({ page }) => {
   test.setTimeout(300_000);
@@ -448,28 +491,62 @@ test("the flow runtime mounts an agent uploaded through the screen", async ({ pa
     .toBe(200);
 });
 
-// PARKED UNTIL THE WALK CHOOSES A TRIGGER: the runtime mounts the uploaded
-// agent (the test above), but a run resumed from setup enters
-// `pending_trigger`, and the body below waits for the runtime gate without
-// choosing one first. `test.fixme` does not run the body, and the report lists
-// the test as skipped, so none of it counts as proven.
-test.fixme(`a made-up agent is answered at its gate and run to its end (needs ${RUN_TRIGGER_NEED})`, async ({ page }) => {
-  test.setTimeout(420_000);
+// A warning toast on the screen (the host Toaster is sonner, which marks each
+// toast `data-sonner-toast` and its kind in `data-type`; src/lib/cinatra-toast.ts).
+const WARNING_TOAST = '[data-sonner-toast][data-type="warning"]';
+
+// THE WHOLE WALK ON ONE RUN: install, start, trigger, gate, end.
+test("a made-up agent is started, answered at its gate and run to its end", async ({ page }) => {
+  test.setTimeout(540_000);
   requireFlowRuntime();
   const slug = `tarnwick-${TAG}g`;
   const startAnswer = `tarnwick note ${TAG}g`;
   const gateAnswer = `tarnwick verdict ${TAG}g`;
 
-  // 1. INSTALL, AS THE RUNTIME SEES IT: the runtime serves the agent's card.
+  // 1. INSTALL, AS THE RUNTIME SEES IT: the runtime does not serve the agent's
+  // card before the upload and serves it after. The upload road reloads the
+  // runtime inside its install lock; when the runtime has not loaded the agent
+  // the install still succeeds and the upload screen shows a warning toast
+  // before it moves on (packages/agents/src/supplied-install-actions.ts,
+  // `withRuntimeReload`; packages/agents/src/import-form.tsx, `toast.warning`).
+  // The toast is transient, so any warning toast is watched from before the
+  // upload, and one stops the walk here with its own words.
+  let uploadWarning: string | null = null;
+  const warningToast = page.locator(WARNING_TOAST).first();
+  void warningToast
+    .waitFor({ state: "attached", timeout: 120_000 })
+    .then(async () => {
+      uploadWarning = (await warningToast.textContent().catch(() => null)) ?? "a warning toast";
+    })
+    .catch(() => undefined);
   await flowRuntimeHealth();
+  expect(await agentCardStatus(slug), "the made-up agent is not mounted before its upload").toBe(404);
   await installThroughScreen(page, slug);
-  await expect.poll(() => agentCardStatus(slug), { timeout: 60_000 }).toBe(200);
+  expect(uploadWarning, "the upload screen showed a warning").toBeNull();
+  // A warning that lands while the card is read is the value this poll shows.
+  await expect
+    .poll(async () => uploadWarning ?? (await agentCardStatus(slug)), {
+      timeout: 60_000,
+      message: "the flow runtime serves the made-up agent's own card after the upload, with no upload warning",
+    })
+    .toBe(200);
+  expect(uploadWarning, "the upload screen showed a warning").toBeNull();
 
-  // 2. START.
-  const runId = await startWithItsInput(page, slug, startAnswer);
+  // 2. START, then the trigger a person chooses for a run resumed from setup.
+  const { runId, runPath } = await startWithItsInput(page, slug, startAnswer);
+  await runRightAfterSetup(page, runId, runPath);
 
   // 3. SCHEMA STEP. The run pauses at the gate the flow runtime runs (not the
-  // setup gate), and the run page draws the gate's schema.
+  // setup gate, whose review task id starts with `setup-`), and the run page
+  // draws the gate's schema. The gate compiles to the schema-field fallback
+  // renderer with the declared schema (packages/agents/src/oas-compiler.ts,
+  // the InputMessageNode branch); the step-by-step panel draws a fallback gate
+  // that declares fields as a form (packages/agents/src/
+  // orchestrator-stepper-panel.tsx, cinatra#4244): the schema's title as its
+  // heading and its description under it, each property under its own title
+  // as the input's label, and the form's one Continue, held until the
+  // required value is typed (packages/agents/src/schema-field-renderer.tsx,
+  // `StructuredObjectField`).
   const atGate = await runUntil(
     page,
     runId,
@@ -477,17 +554,18 @@ test.fixme(`a made-up agent is answered at its gate and run to its end (needs ${
     (r) => r.status === "pending_approval" && !!r.hitlContext && !r.hitlContext.reviewTaskId.startsWith("setup-"),
     180_000,
   );
-  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.goto(runPath, { waitUntil: "domcontentloaded" });
   await waitForHydration(page);
   await expect(page.getByText(GATE_TITLE).first()).toBeVisible({ timeout: 60_000 });
   await expect(page.getByText(GATE_HELP).first()).toBeVisible();
   const gateField = page.getByLabel(GATE_LABEL).first();
   await expect(gateField).toBeVisible();
+  const gateForm = page.getByTestId(/^object-field-/).filter({ has: gateField });
 
-  // 4. GATE. The answer under the drawn label, then Continue; the run leaves
-  // the waiting state of that gate.
+  // 4. GATE. The answer under the drawn label, then the form's Continue; the
+  // run leaves the waiting state of that gate.
   await gateField.fill(gateAnswer);
-  await page.getByRole("button", { name: /^(Continue|Submit)$/ }).first().click();
+  await gateForm.getByRole("button", { name: "Continue", exact: true }).click();
   await runUntil(
     page,
     runId,
@@ -495,10 +573,13 @@ test.fixme(`a made-up agent is answered at its gate and run to its end (needs ${
     (r) => r.status !== "pending_approval" || r.hitlContext?.reviewTaskId !== atGate.hitlContext!.reviewTaskId,
   );
 
-  // 5. END. The run completes and its output is stored.
+  // 5. END. The run completes, and the end node's outputs are stored with the
+  // run. A single string field's answer is the gate's resume text verbatim
+  // (packages/agents/src/hitl-gate-submit.ts, `buildSchemaFieldGatePayload`),
+  // so the end node carries the typed verdict, not an approval marker.
   const done = await runUntil(page, runId, "completion", (r) => r.status === "completed", 180_000);
   expect(done.error).toBeNull();
-  const stored = await storedStepResults(runId);
-  expect(stored, "the run's stored output holds its start input").toContain(startAnswer);
-  expect(stored, "the run's stored output holds the gate answer").toContain(gateAnswer);
+  const stored = await storedEndNodeOutputs(runId);
+  expect(stored, "the run's stored end node outputs hold its start input").toContain(startAnswer);
+  expect(stored, "the run's stored end node outputs hold the gate answer").toContain(gateAnswer);
 });
