@@ -138,6 +138,11 @@
 // file holds a call `server.registerTool("<name>", ...)` with that name (serverRegisterToolCalls).
 // See the border document.
 //
+// FLOW SHAPE VALUES (cinatra#5354, rule `pack-flow-shape-in-core`): a whole string token of core
+// product code that equals a shape value (`data.input._shape`, `data.result_shape` of a passthrough
+// ApiNode) that only one extension family's flow files (`cinatra/oas.json`) name. The values are
+// derived from the pinned flows; see the border document.
+//
 // COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
 // preserved). A comment that names a pack to explain a gap states knowledge; it
 // does not encode it.
@@ -179,6 +184,7 @@ import { compareFloorWithBase, readFileAtBase, reportFloorGuard } from "../audit
 import { readArtifactClaimIds } from "../audit/extension-produces-deps-gate.mjs";
 import { CLAIMED_OBJECT_TYPE_ID_RE } from "../extensions/artifact-objecttypes-claims.mjs";
 import { jsonLeafOccurrences, jsonPointer, KIND_SUFFIX_RE, leafParts, packLeafNames, PATH_PART_SEPARATORS } from "./lib/pack-leaf-reading.mjs";
+import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = join(__dirname, "..", "..");
@@ -788,6 +794,30 @@ export const SINGLE_FAMILY_KIND_RULE = "single-family-step-kind-in-core";
  *  unrelated extensions use (no package reaches both) is shared, and a kind no extension uses is not
  *  read here. Returns Map<kind, sorted users> for the single-family kinds only. */
 export function singleFamilyStepKinds(manifests) {
+  const graph = familyGraph(manifests);
+  const users = new Map();
+  for (const [name, m] of manifests) {
+    const bindings = m?.cinatra?.fieldRenderers;
+    if (!Array.isArray(bindings)) continue;
+    for (const b of bindings) {
+      if (typeof b?.kind !== "string") continue;
+      const u = users.get(b.kind) ?? new Set();
+      u.add(name);
+      for (const x of [b.id, b.declaredBy]) {
+        const o = typeof x === "string" ? graph.ownerOf(x) : null;
+        if (o) u.add(o);
+      }
+      users.set(b.kind, u);
+    }
+  }
+  return singleFamilyUsers(users, graph);
+}
+
+/** The references between the pinned packages (`manifests`: Map<package name, parsed package.json>)
+ *  that singleFamilyStepKinds describes: `ownerOf` (the pinned package a string names, or null),
+ *  `references` and `dependents` (Map<package, Set<package>>). Shared by the single-family readings
+ *  (cinatra#5364, cinatra#5354). */
+export function familyGraph(manifests) {
   const names = new Set(manifests.keys());
   const ownerOf = (s) => {
     const t = String(s);
@@ -820,21 +850,15 @@ export function singleFamilyStepKinds(manifests) {
     references.set(name, refs);
     for (const r of refs) dependents.set(r, new Set([...(dependents.get(r) ?? []), name]));
   }
-  const users = new Map();
-  for (const [name, m] of manifests) {
-    const bindings = m?.cinatra?.fieldRenderers;
-    if (!Array.isArray(bindings)) continue;
-    for (const b of bindings) {
-      if (typeof b?.kind !== "string") continue;
-      const u = users.get(b.kind) ?? new Set();
-      u.add(name);
-      for (const x of [b.id, b.declaredBy]) {
-        const o = typeof x === "string" ? ownerOf(x) : null;
-        if (o) u.add(o);
-      }
-      users.set(b.kind, u);
-    }
-  }
+  return { ownerOf, references, dependents };
+}
+
+/** The keys of `users` (Map<key, Set<package>>) that one extension family uses, by the family test
+ *  of singleFamilyStepKinds over `graph` (familyGraph): the users and every package that reaches one
+ *  of them through references; one family when one member reaches every other member. Returns
+ *  Map<key, sorted users> for those keys only. */
+export function singleFamilyUsers(users, graph) {
+  const { references, dependents } = graph;
   const reach = (from) => {
     const seen = new Set([from]);
     const todo = [from];
@@ -867,6 +891,13 @@ export function singleFamilyStepKinds(manifests) {
  *  package the two locks name, read from `extensions/<scope without @>/<name>/package.json` as
  *  loadDeclaredTypeIds reads it. FAIL CLOSED: a locked package without a readable manifest throws. */
 export function loadSingleFamilyStepKinds(repoRoot) {
+  return singleFamilyStepKinds(readPinnedManifests(repoRoot, "the step kinds the extensions declare"));
+}
+
+/** The manifest of each package the two locks name (Map<package name, parsed package.json>), read
+ *  from `extensions/<scope without @>/<name>/package.json`. FAIL CLOSED: no locked package, or a
+ *  locked package without a readable manifest, throws; `what` names the reading in the message. */
+export function readPinnedManifests(repoRoot, what) {
   const names = new Set();
   for (const lock of ["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"]) {
     const p = join(repoRoot, lock);
@@ -886,12 +917,107 @@ export function loadSingleFamilyStepKinds(repoRoot) {
   }
   if (names.size === 0 || missing.length) {
     throw new Error(
-      `[core-extension-border] cannot read the step kinds the extensions declare (${names.size} locked packages, ` +
+      `[core-extension-border] cannot read ${what} (${names.size} locked packages, ` +
         `${missing.length} without a readable manifest under extensions/${missing.length ? `: ${missing.slice(0, 5).join(", ")}` : ""}) — ` +
         "clone the extension tree first (scripts/ci/sync-dev-extensions.mjs --pinned; CI: the clone-extensions action)",
     );
   }
-  return singleFamilyStepKinds(manifests);
+  return manifests;
+}
+
+/** `pack-flow-shape-in-core` (cinatra#5354): the rule id of the shape values that one extension
+ *  family's flows name and that core spells. */
+export const PACK_FLOW_SHAPE_RULE = "pack-flow-shape-in-core";
+
+/** An extension's flow file, relative to its package directory: the file the product loads an
+ *  agent's flow from (getAgentPackage, packages/extensions/src/utils.ts). */
+export const FLOW_FILE = "cinatra/oas.json";
+
+/** The two shape fields of a passthrough step's `data`, as paths below `data`. */
+const SHAPE_FIELDS = [
+  ["input", "_shape"],
+  ["result_shape"],
+];
+
+function shapeRuleFailure(what) {
+  return new Error(`[core-extension-border] ${what} — the ${PACK_FLOW_SHAPE_RULE} rule fails closed rather than read nothing`);
+}
+
+/** The shape values the flows of the pinned packages name (cinatra#5354), as Map<value, Set<package>>.
+ *  For each package of `manifests` (readPinnedManifests) the flow file
+ *  `extensions/<scope without @>/<name>/cinatra/oas.json` is read with `JSON.parse`, and its
+ *  passthrough steps by the step reader the pin-advance check shares (collectPassthroughSteps of
+ *  scripts/ci/lib/passthrough-steps.mjs: every `ApiNode`
+ *  whose URL path ends in `/api/agents/passthrough`, its `data` an object or a string that parses to
+ *  one). The values are `data.input._shape` and `data.result_shape`. FAIL CLOSED, with the file and
+ *  the node: a flow file that does not parse, a passthrough step whose `data` is text that is not a
+ *  JSON object, a shape field that is present but is not a non-empty string or holds a template
+ *  (`{{`), and a package of `cinatra.kind` `agent` without a flow file. A package of another kind
+ *  without a flow file names no shape. */
+export function flowShapeUsers(repoRoot, manifests) {
+  const users = new Map();
+  for (const [name, manifest] of manifests) {
+    const rel = `extensions/${name.replace(/^@/, "")}/${FLOW_FILE}`;
+    const abs = join(repoRoot, rel);
+    if (!existsSync(abs)) {
+      if (manifest?.cinatra?.kind === "agent") throw shapeRuleFailure(`the agent ${name} has no flow file ${rel}`);
+      continue;
+    }
+    let flow;
+    try {
+      flow = JSON.parse(readFileSync(abs, "utf8"));
+    } catch (e) {
+      throw shapeRuleFailure(`the flow file ${rel} does not parse (${e.message})`);
+    }
+    for (const step of collectPassthroughSteps(flow)) {
+      if (step.unreadable) throw shapeRuleFailure(`${rel}: node "${step.nodeId}" cannot be read (${step.unreadable})`);
+      if (!step.data) continue;
+      for (const path of SHAPE_FIELDS) {
+        let holder = step.data;
+        for (const key of path.slice(0, -1)) holder = holder && typeof holder === "object" && !Array.isArray(holder) ? holder[key] : undefined;
+        if (!holder || typeof holder !== "object" || Array.isArray(holder)) continue;
+        if (!Object.prototype.hasOwnProperty.call(holder, path.at(-1))) continue;
+        const value = holder[path.at(-1)];
+        const field = `data.${path.join(".")}`;
+        if (typeof value !== "string" || value === "" || value.includes("{{")) {
+          throw shapeRuleFailure(`${rel}: node "${step.nodeId}" has ${field} ${JSON.stringify(value)}, not a plain string value`);
+        }
+        users.set(value, new Set([...(users.get(value) ?? []), name]));
+      }
+    }
+  }
+  return users;
+}
+
+/** The shape values one extension family's flows name (cinatra#5354), as Map<value, sorted users>:
+ *  flowShapeUsers, kept by the family test (singleFamilyUsers over familyGraph). */
+export function loadSingleFamilyShapes(repoRoot) {
+  const manifests = readPinnedManifests(repoRoot, "the flows of the pinned extensions");
+  return singleFamilyUsers(flowShapeUsers(repoRoot, manifests), familyGraph(manifests));
+}
+
+/** `pack-flow-shape-in-core` in one core file: every whole string token (exactStringLiterals) whose
+ *  value equals a shape value of `shapes` (loadSingleFamilyShapes). The detail is the value; a repeat
+ *  in the same file carries its ordinal; the users are named in the message only. */
+export function scanFlowShapeLiterals({ file, text, shapes }) {
+  if (shapes.size === 0 || ![...shapes.keys()].some((v) => text.includes(v))) return [];
+  const out = [];
+  const counts = new Map();
+  for (const { value, line } of exactStringLiterals({ file, text })) {
+    const users = shapes.get(value);
+    if (!users) continue;
+    const f = finding(
+      PACK_FLOW_SHAPE_RULE,
+      file,
+      line,
+      occurrenceDetail(counts, PACK_FLOW_SHAPE_RULE, value),
+      `core spells a shape value that only one extension family's flows name (${users.join(", ")}); ` +
+        "the family shapes its own data, and the host keeps generic roads",
+    );
+    f.packages = users;
+    out.push(f);
+  }
+  return out;
 }
 
 /** A step-screen kind table is recognised by its NAME, as the passthrough rule
@@ -2814,6 +2940,8 @@ export const KNOWN_RULES = new Set([
   "vendor-short-name-in-core-name",
   // cinatra#5356, stage 2: one vendor short name compared with an identity value.
   "vendor-short-name-decision-in-core",
+  // cinatra#5354: shape values that one extension family's flows name.
+  "pack-flow-shape-in-core",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -3028,6 +3156,7 @@ export function scanRepository({
   singleFamilyKinds = null,
   coreToolRegistrations = null,
   vendorShortNames = null,
+  flowShapeRule = null,
 } = {}) {
   // `coreToolRegistrations` is passed only for a fixture tree without an authz inventory; the real run never sets it.
   const baseline = readBaseline(baselinePath);
@@ -3040,6 +3169,10 @@ export function scanRepository({
   // `singleFamilyKinds` likewise (cinatra#5364); the real run reads the manifests.
   const families = singleFamilyKinds ?? loadSingleFamilyStepKinds(repoRoot);
   const aliases = productPathAliases(repoRoot);
+  // cinatra#5354, `pack-flow-shape-in-core`: the shape values one extension family's flows name. It
+  // runs where the vendor rule runs (the real run, and a fixture tree that passes neither `ports:
+  // false` nor `declaredTypeIds`); a fixture tree of this rule passes `flowShapeRule: true`.
+  const shapes = (flowShapeRule ?? (ports && !declaredTypeIds)) ? loadSingleFamilyShapes(repoRoot) : new Map();
   const findings = [];
   let kindTables = 0;
   // cinatra#5357 and cinatra#5356: the derived vendor set, read where the vendor rule runs (see below).
@@ -3056,6 +3189,7 @@ export function scanRepository({
       findings.push(...scanPackShortNameSets({ file, text, packs, declaredNames }));
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
       if (vendors) findings.push(...scanVendorIdentityDecisions({ file, text, vendors }));
+      findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
       const kinds = scanStepScreenKindTables({ file, text, packs, singleFamilyKinds: families });
       findings.push(...kinds.findings);
       kindTables += kinds.tables;
