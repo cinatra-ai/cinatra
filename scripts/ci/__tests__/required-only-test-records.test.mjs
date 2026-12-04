@@ -198,6 +198,8 @@ describe("a stale record, a nested run that does not agree, and the base guard (
       'const failed = { status: "failed", fullName: process.env.ASKED, failureMessages: ["Error: expected any number of assertion, but got none\\n    at x"] };',
       'const testResults = [{ name: path.join(process.cwd(), "src/helper.test.mjs"), status: "failed", message: "", assertionResults: [failed, { status: "passed", fullName: "another", failureMessages: [] }] }];',
       "fs.writeFileSync(out, JSON.stringify({ success: false, numFailedTestSuites: 1, numFailedTests: 1, testResults }));",
+      // It stands in for the run-errors reporter too: no unhandled error.
+      'fs.writeFileSync(process.env.CINATRA_REQUIRED_ONLY_RUN_ERRORS, JSON.stringify({ unhandledErrors: 0, messages: [] }));',
       "process.exit(1);",
     ].join("\n");
     write(other, "bin/pnpm", `${fake}\n`);
@@ -236,6 +238,34 @@ describe("a stale record, a nested run that does not agree, and the base guard (
       expect(() => parseTestRecords(JSON.stringify({ countsNothingAnywhere: { "src/a.test.mjs": { t: "a reason" } } }), { suiteName })).toThrow(/unit suites only/);
     }
   });
+});
+
+describe("a runner-level error in a run that expects failing tests (cinatra#5525)", () => {
+  // A diagnostic hook that runs only when a test fails and leaves a rejected promise unhandled.
+  const HOOK = 'onTestFailed(() => { Promise.reject(new Error("diagnostic hook")); });';
+  const EARLY_HOOKED = EARLY.replace('import { describe, expect, it } from "vitest";', 'import { describe, expect, it, onTestFailed } from "vitest";').replace("    if (!present()) return;", `    ${HOOK}\n    if (!present()) return;`);
+  const HELPER_HOOKED = HELPER.replace('import { it } from "vitest";', 'import { it, onTestFailed } from "vitest";').replace('() => check(1 + 1 === 2, "the sum"));', `() => { ${HOOK} check(1 + 1 === 2, "the sum"); });`);
+
+  it("pass 3: a recorded early return whose failure hook leaves an unhandled rejection is a run error, not green; without the hook the run is accepted", async () => {
+    const { runSuite, UNHANDLED } = await load();
+    const list = { returnsEarlyHere: { "src/early.test.mjs": { [EARLY_NAME]: "cinatra#4853" } } };
+    const r = runSuite({ root: await suiteRepo({ "src/early.test.mjs": EARLY_HOOKED }, list), env: {} });
+    expect(r.ok, text(r)).toBe(false);
+    expect(text(r)).toMatch(/pass 1 OK/);
+    expect(text(r)).toContain(`pass 3: ${UNHANDLED}`);
+    const clean = runSuite({ root: await suiteRepo({ "src/early.test.mjs": EARLY }, list), env: {} });
+    expect(clean.ok, text(clean)).toBe(true);
+  }, RUN);
+
+  it("the test proof: a recorded test whose expected no-assertion failure comes with an unhandled rejection is a run error; without the hook it is confirmed", async () => {
+    const { proveTestRecordsInFullTree, UNHANDLED } = await load();
+    const list = { countsNothingAnywhere: { "src/helper.test.mjs": { [HELPER_NAME]: "asserts through its own throwing helper" } } };
+    const proof = proveTestRecordsInFullTree({ root: withExtension(await suiteRepo({ "src/helper.test.mjs": HELPER_HOOKED }, list)), env: process.env });
+    expect(proof.failures).toEqual([expect.objectContaining({ test: HELPER_NAME, status: "run error" })]);
+    expect(proof.failures[0].message).toContain(UNHANDLED);
+    const clean = proveTestRecordsInFullTree({ root: withExtension(await suiteRepo({ "src/helper.test.mjs": HELPER }, list)), env: process.env });
+    expect(clean.failures).toEqual([]);
+  }, RUN);
 });
 
 // The committed records. In the full tree each is proven by name; in the

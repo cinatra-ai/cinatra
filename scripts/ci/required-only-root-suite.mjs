@@ -143,7 +143,14 @@
 //      `numFailedTestSuites` / `numFailedTests` are 0 when no row failed (a
 //      row failed: `testResults[].status` "failed" or a test "failed"; its
 //      error is `testResults[].message`). Vitest 4's JSON reporter writes no
-//      list of unhandled errors: one shows only as a non-zero exit. Otherwise
+//      list of unhandled errors, so every nested run also names this file as a
+//      reporter, which records the runner's unhandled errors (THE RUNNER'S OWN
+//      ERRORS, RunErrorsReporter): a run with one is "the test runner reported
+//      unhandled error(s) outside the tests", even when its rows explain a
+//      non-zero exit (a run that expects failing tests: pass 2, pass 3, the
+//      full-tree proofs); pass 3 and the test proof also require the record
+//      itself. A run without a record (a stand-in for vitest) is judged by its
+//      exit and rows, as before. Otherwise
 //      "the test runner reported an error outside the files' results", and no
 //      file of that run is judged. The exit agrees with the rows both ways: a
 //      run exits 0 exactly when no row failed, so a run that exits 0 although
@@ -417,7 +424,7 @@
 // Exit 0 ok, 1 failed, 2 error.
 
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -1165,6 +1172,8 @@ export function runsByExpectation(files, expected) {
 
 /** The verdict on a run whose report does not agree with its files. */
 export const RUNNER_ERROR = "the test runner reported an error outside the files' results";
+/** The verdict on a run whose runner reported unhandled errors outside the tests (THE RUNNER'S OWN ERRORS). */
+export const UNHANDLED = "the test runner reported unhandled error(s) outside the tests";
 /** The verdict on a run that was ended by a signal, could not start, or gave no exit status (rule 0). */
 export const DID_NOT_END = "the test run did not end by itself";
 /** The verdict on a run that exited 0 while a row of its report failed (rule 1). */
@@ -1183,11 +1192,14 @@ export const NOT_ASKED = "the run reported a file it was not asked for";
  * with no failed file. The report's own failure rule is the one of
  * scripts/ci/vitest-tier-coverage.mjs (`success !== true` fails a run).
  */
-export function runError({ status, signal = null, error = null, report }, { strict, root = REPO_ROOT, asked = null, excluded = [] }) {
+export function runError({ status, signal = null, error = null, report, unhandled = null, unhandledMessages = [], requireRecord = false }, { strict, root = REPO_ROOT, asked = null, excluded = [] }) {
   if (signal || error || typeof status !== "number") {
     return { rule: 0, message: `${DID_NOT_END}: ${signal ? `signal ${signal}` : error ? String(error.message ?? error) : `no exit status (${JSON.stringify(status)})`}` };
   }
   if (!report || !Array.isArray(report.testResults)) return { rule: 1, message: `${RUNNER_ERROR}: no readable JSON report (vitest exit ${status})` };
+  // THE RUNNER'S OWN ERRORS: an unhandled error is a run error, whatever the rows say.
+  if (unhandled > 0) return { rule: 1, message: `${UNHANDLED}: ${unhandled} (${unhandledMessages.slice(0, 3).join("; ")})` };
+  if (requireRecord && unhandled === null) return { rule: 1, message: `${RUNNER_ERROR}: the run wrote no record of its unhandled errors (the run-errors reporter did not run)` };
   const reported = [...reportRows(report, root).keys()];
   const allowed = asked ? new Set(asked) : null;
   const refused = new Set(excluded);
@@ -1227,16 +1239,54 @@ export function suiteArgv(root, suite = suiteOf()) {
 /** The environment of one suite's passes: suiteEnv() (with the readers report, when given), then the suite's own variables (a single test file's `env`). */
 export const passEnv = (suite, env = process.env, readers = undefined) => ({ ...suiteEnv(env, readers), ...(suite?.env ?? {}) });
 
-function vitest(cwd, argv, out, env = suiteEnv()) {
-  const r = spawnSync("pnpm", ["exec", ...argv, "--reporter=default", "--reporter=json", `--outputFile.json=${out}`], { cwd, stdio: "inherit", env });
+/** The file the run-errors reporter writes its record to (see THE RUNNER'S OWN ERRORS); set by vitest() per run. */
+export const RUN_ERRORS_VAR = "CINATRA_REQUIRED_ONLY_RUN_ERRORS";
+
+/**
+ * THE RUNNER'S OWN ERRORS. vitest 4.1.10's JSON reporter writes no unhandled
+ * error (JsonReporter.onTestRunEnd(testModules) takes none:
+ * dist/chunks/index.UpGiHP7g.js:3538), but the reporter API hands every
+ * reporter the run's unhandled errors as the second argument of
+ * onTestRunEnd(testModules, unhandledErrors, reason)
+ * (dist/chunks/reporters.d.DtoKVV2s.d.ts:1061). This module is also that
+ * reporter: every nested run names it (--reporter=<this file>), and it writes
+ * `{ unhandledErrors, messages }` to the file RUN_ERRORS_VAR names. A run with
+ * an unhandled error is a run error (runError, rule 1), whatever its rows say.
+ */
+export default class RunErrorsReporter {
+  onTestRunEnd(testModules, unhandledErrors = []) {
+    const out = process.env[RUN_ERRORS_VAR];
+    if (!out) return;
+    const errors = [...unhandledErrors];
+    writeFileSync(out, JSON.stringify({ unhandledErrors: errors.length, messages: errors.map((e) => String(e?.message ?? e).split("\n")[0]) }));
+  }
+}
+
+/**
+ * One nested vitest run: the default and JSON reporters and the run-errors
+ * reporter (THE RUNNER'S OWN ERRORS). `unhandled` is the number of the run's
+ * unhandled errors, null when no record was written; `requireRecord` makes a
+ * missing record a run error (runError).
+ */
+function vitest(cwd, argv, out, env = suiteEnv(), { requireRecord = false } = {}) {
+  const record = `${out}.run-errors.json`;
+  const r = spawnSync("pnpm", ["exec", ...argv, "--reporter=default", "--reporter=json", `--reporter=${fileURLToPath(import.meta.url)}`, `--outputFile.json=${out}`], { cwd, stdio: "inherit", env: { ...env, [RUN_ERRORS_VAR]: record } });
   let report = null;
   try {
     report = JSON.parse(readFileSync(out, "utf8"));
   } catch {
     // no report: vitest died before writing it
   }
+  let unhandled = null;
+  let unhandledMessages = [];
+  try {
+    const doc = JSON.parse(readFileSync(record, "utf8"));
+    if (Number.isInteger(doc?.unhandledErrors)) ({ unhandledErrors: unhandled, messages: unhandledMessages = [] } = doc);
+  } catch {
+    // no record: the run-errors reporter did not run (a stand-in for vitest, or a run that died)
+  }
   // What spawnSync really gave: an exit status, or the signal that ended the run, or the error that kept it from starting.
-  return { status: r.status, signal: r.signal ?? null, error: r.error ?? null, report };
+  return { status: r.status, signal: r.signal ?? null, error: r.error ?? null, report, unhandled, unhandledMessages, requireRecord };
 }
 
 const snippet = (files, issue = DEFAULT_ISSUE) => files.map((f) => `    ${JSON.stringify(f)}: ${JSON.stringify(issue)},`);
@@ -1451,7 +1501,7 @@ function thirdPass({ root, suite, cwd, argv, out, env, firstStatuses, tests, par
     return { ok: firstStatuses !== null, lines, ran: [] };
   }
   console.log(`${tag} pass 3${part}: the ${scope.length} file(s) of pass 1 that hold both words \`existsSync\` and \`extensions\`, with ${REQUIRE_ASSERTIONS}; every test that asserts nothing must be recorded by name`);
-  const third = vitest(cwd, [...argv, ...scope.map((f) => suitePath(suite, f)), REQUIRE_ASSERTIONS], out, env);
+  const third = vitest(cwd, [...argv, ...scope.map((f) => suitePath(suite, f)), REQUIRE_ASSERTIONS], out, env, { requireRecord: true });
   const ran = third.report ? [...reportRows(third.report, root).keys()] : [];
   const error = runError(third, { strict: false, root, asked: scope });
   if (error) lines.push(`${tag} FAIL — pass 3: ${error.message}.`);
@@ -1644,7 +1694,7 @@ export function proveTestRecordsInFullTree({ root = REPO_ROOT, env = process.env
       for (const [i, run] of runs.entries()) {
         const names = run.files; // runsByExpectation groups any keys; here the full test names
         const inRun = asked.filter((t) => names.includes(t.test));
-        const r = vitest(join(root, one.dir), [...suiteArgv(root, one), suitePath(one, file), REQUIRE_ASSERTIONS, "-t", exactNamePattern(names)], join(dir, `tests-${i + 1}.json`), fullTreeEnv(env));
+        const r = vitest(join(root, one.dir), [...suiteArgv(root, one), suitePath(one, file), REQUIRE_ASSERTIONS, "-t", exactNamePattern(names)], join(dir, `tests-${i + 1}.json`), fullTreeEnv(env), { requireRecord: true });
         let error = runError(r, { strict: run.strict, root, asked: [file] });
         const row = error ? null : reportRows(r.report, root).get(file);
         const all = Array.isArray(row?.assertionResults) ? row.assertionResults : [];
