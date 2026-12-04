@@ -22,7 +22,8 @@
     "single-package-declaration-reader",
     "skill-legacy-exception",
     "unbounded-port-member",
-    "vendor-short-name-in-core-name"
+    "vendor-short-name-in-core-name",
+    "vendor-short-name-decision-in-core"
   ],
   "entries": [
     {
@@ -1683,6 +1684,161 @@
       "rule": "unbounded-port-member",
       "key": "packages/sdk-extensions/src/host-context.ts::settings.set",
       "reason": "The settings port stores a value of a caller-chosen generic type under a free key string. It stood in the SDK when this rule landed. cinatra#5346 removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "packages/agents/src/agent-creation-review.ts::anthropic vs dispatch.provider (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "packages/agents/src/preflight-agent-creation.ts::anthropic vs provider (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "packages/agents/src/resolve-agent-creation-dispatch.ts::anthropic vs provider (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "packages/agents/src/run-author-agent.ts::anthropic vs dispatch.provider (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "packages/agents/src/run-start-creation-preflight.ts::anthropic vs probe.provider (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "packages/agents/src/store-template-versions.ts::anthropic vs row.executionProvider (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "packages/agents/src/store-template-versions.ts::openai vs row.executionProvider (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "packages/llm/src/tools/skill-delivery.ts::anthropic vs provider (switch case)",
+      "reason": "Skill delivery branches on one LLM provider by its short name. cinatra#5111 removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "packages/llm/src/tools/skill-delivery.ts::openai vs provider (switch case)",
+      "reason": "Skill delivery branches on one LLM provider by its short name. cinatra#5111 removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "src/app/campaigns/actions.ts::anthropic vs agentCreationProvider (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "src/app/campaigns/actions.ts::anthropic vs validAgentCreationProvider (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "src/app/campaigns/actions.ts::openai vs agentCreationProvider (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "src/app/configuration/llm/_default-llm-select.tsx::anthropic vs acInitialProvider (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "src/app/configuration/llm/_default-llm-select.tsx::anthropic vs acProvider (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "src/app/configuration/mcp/llm-access/test/route.ts::anthropic vs provider (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "src/app/plugins-registry.tsx::apollo vs slug (switch case)",
+      "reason": "The plugin settings registry branches on one connector by its short name to load its settings page. cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "src/app/plugins-registry.tsx::github vs slug (switch case)",
+      "reason": "The plugin settings registry branches on one connector by its short name to load its settings page. cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "src/app/setup/model/actions.ts::anthropic vs provider (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "src/app/setup/model/actions.ts::anthropic vs provider (comparison) (occurrence 2)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "src/app/setup/model/actions.ts::anthropic vs provider (comparison) (occurrence 3)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "src/app/setup/model/actions.ts::anthropic vs provider (comparison) (occurrence 4)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "src/app/setup/model/actions.ts::anthropic vs provider (comparison) (occurrence 5)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "src/app/setup/model/actions.ts::anthropic vs provider (comparison) (occurrence 6)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "src/lib/database-metadata.ts::nango vs connectorId (comparison)",
+      "reason": "Reading a connection's configuration makes a nango-specific exception when a secret cannot be decrypted and the secret key comes from the environment. cinatra#5480 removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "src/lib/dev-instance-provisioning/provision-provider-connection.ts::anthropic vs fence.commitment.provider (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "src/lib/dev-instance-provisioning/provision-provider-connection.ts::anthropic vs input.provider (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "src/lib/knowledge-graph-indexing.ts::anthropic vs provider (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "src/lib/register-host-connector-services.ts::linkedin vs input.connectorKey (comparison)",
+      "reason": "The host connector services branch on one connector key to shape its connect session. cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "src/lib/setup-readiness-saga.ts::anthropic vs provider (comparison)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "src/lib/setup-readiness-saga.ts::anthropic vs provider (comparison) (occurrence 2)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core",
+      "key": "src/lib/setup-readiness-saga.ts::anthropic vs provider (comparison) (occurrence 3)",
+      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
     },
     {
       "rule": "vendor-short-name-in-core-name",
