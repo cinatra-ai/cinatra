@@ -93,10 +93,34 @@
 //     load: UNJUDGED, a failure, never a pass.
 // A partly skipped file (one test ran) counts as run; stated limit.
 //
+// A RUN COUNTS ONLY WHEN IT AGREES WITH ITS FILES (runError). Every nested
+// vitest run of this script (pass 1, pass 2, the full-tree proof) is read file
+// by file only when the run itself is consistent with those files' results:
+//   1. Its JSON report exists and parses, and the report's run-level fields
+//      agree with its rows: `success` is true exactly when no row failed, and
+//      `numFailedTestSuites` / `numFailedTests` are 0 when no row failed (a
+//      row failed: `testResults[].status` "failed" or a test "failed"; its
+//      error is `testResults[].message`). Vitest 4's JSON reporter writes no
+//      list of unhandled errors: one shows only as a non-zero exit. Otherwise
+//      "the test runner reported an error outside the files' results", and no
+//      file of that run is judged.
+//   2. A run whose files may only pass or be skipped must exit 0 with
+//      `success` true; a non-zero exit with no failed file fails the run,
+//      whatever the rows say (a failed file there is a wrong status itself).
+//   3. A run that holds files expected to fail, or only required to have run,
+//      may exit non-zero, but only when at least one of its files failed;
+//      otherwise the exit is unexplained and the run fails.
+// So each folder's rows run apart by the status the record table requires of
+// them (runsByExpectation): pass 2 runs the `files`-only rows (failed) apart
+// from the skipped rows, and the full-tree proof runs the `skippedInBothTrees`
+// rows (skipped) apart from the `fullySkipped` rows (ran); an error of one run
+// cannot be passed off as the expected failure of another file.
+//
 // Who proves the full-tree column: proveSkippedInFullTree(), called by a test
 // of __tests__/required-only-root-suite.test.mjs that the root unit job
 // ("Perpetual core invariants", `pnpm test:root`) runs on every pull request.
-// Per suite folder it does one vitest run of those rows, with the suite's own
+// Per suite folder it runs those rows (the skipped ones apart from the ones
+// that must run, see A RUN COUNTS ONLY WHEN IT AGREES WITH ITS FILES), with the suite's own
 // command in its own folder, in that job's environment without the signal and
 // without the variables vitest sets on its own workers; the worker cap
 // (VITEST_MAX_WORKERS) is kept
@@ -635,6 +659,47 @@ export function judgeFirstPass(statuses) {
   return [...statuses].filter(([, s]) => s !== "passed").map(([f]) => f).sort();
 }
 
+/** The required statuses of a run that may only pass or be skipped (rule 2 of A RUN COUNTS ONLY WHEN IT AGREES WITH ITS FILES); any other (failed, ran) may fail (rule 3). */
+const ONLY_PASS_OR_SKIP = new Set(["passed", "skipped"]);
+
+/**
+ * The files of one folder as separate runs by the status the record table
+ * requires of each (`expected(file)`, a RECORDS cell): `[{ strict, files }]`,
+ * the run that may fail first, the run that may only pass or be skipped
+ * (`strict`) second; an empty run is left out.
+ */
+export function runsByExpectation(files, expected) {
+  const loose = files.filter((f) => !ONLY_PASS_OR_SKIP.has(expected(f))).sort();
+  const strict = files.filter((f) => ONLY_PASS_OR_SKIP.has(expected(f))).sort();
+  return [...(loose.length ? [{ strict: false, files: loose }] : []), ...(strict.length ? [{ strict: true, files: strict }] : [])];
+}
+
+/** The verdict on a run whose report does not agree with its files. */
+export const RUNNER_ERROR = "the test runner reported an error outside the files' results";
+
+/**
+ * A RUN COUNTS ONLY WHEN IT AGREES WITH ITS FILES (see the header): `null`
+ * when the run `{ status, report }` may be judged file by file, else
+ * `{ rule, message }`. Rule 1: no readable report, or `success`,
+ * `numFailedTestSuites` or `numFailedTests` that its rows do not explain; no
+ * file of the run is judged then. Rules 2 (`strict`) and 3: a non-zero exit
+ * with no failed file. The report's own failure rule is the one of
+ * scripts/ci/vitest-tier-coverage.mjs (`success !== true` fails a run).
+ */
+export function runError({ status, report }, { strict }) {
+  if (!report || !Array.isArray(report.testResults)) return { rule: 1, message: `${RUNNER_ERROR}: no readable JSON report (vitest exit ${status})` };
+  const failed = report.testResults.filter((r) => fileStatus(r) === "failed").length;
+  const fields = ["success", "numFailedTestSuites", "numFailedTests"].map((k) => `${k}=${JSON.stringify(report[k])}`).join(", ");
+  if (failed ? report.success !== false : report.success !== true || report.numFailedTestSuites > 0 || report.numFailedTests > 0) {
+    return { rule: 1, message: `${RUNNER_ERROR}: the report says ${fields} while ${failed} of its ${report.testResults.length} file(s) failed (vitest exit ${status})` };
+  }
+  if (status !== 0 && !failed) {
+    const why = strict ? "in a run whose files may only pass or be skipped, and no file failed" :"and no file of the run failed, so the exit is unexplained";
+    return { rule: strict ? 2 : 3, message: `${RUNNER_ERROR}: vitest exited ${status} ${why} (read the vitest output above)` };
+  }
+  return null;
+}
+
 /** The suite's script (in its folder's package.json) as argv after `pnpm exec`; a bare `vitest` becomes `vitest run`; refuses any other script. */
 export function testArgv(root, suite = suiteOf()) {
   const pkg = join(suite.dir, "package.json");
@@ -711,17 +776,22 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
   const shardArgs = shard ? [`--shard=${shard.index}/${shard.count}`] : [];
   console.log(`${tag} pass 1${part}: \`${base.join(" ")}${shardArgs.length ? ` ${shardArgs[0]}` : ""}\` in ${suite.dir} without the ${both}`);
   const first = vitest(cwd, [...base, ...shardArgs, ...local.flatMap((f) => ["--exclude", literalGlob(f)])], join(dir, "pass1.json"));
-  if (!first.report) {
+  // Every file of pass 1 must pass: a strict run (rule 2).
+  const firstError = runError(first, { strict: true });
+  if (firstError) {
     ok = false;
-    lines.push(`${tag} FAIL — pass 1 wrote no report (vitest exit ${first.status}).`);
-  } else if (first.status !== 0 || judgeFirstPass(fileStatuses(first.report, root)).length) {
+    lines.push(`${tag} FAIL — pass 1: ${firstError.message}.`);
+  }
+  // A run that breaks rule 1 is not judged file by file.
+  const firstStatuses = firstError?.rule === 1 ? null : fileStatuses(first.report, root);
+  if (firstStatuses && judgeFirstPass(firstStatuses).length) {
     ok = false;
-    const statuses = fileStatuses(first.report, root);
+    const statuses = firstStatuses;
     const failed = [...statuses].filter(([, st]) => st === "failed").map(([f]) => f).sort();
     const skipped = [...statuses].filter(([, st]) => st === "skipped").map(([f]) => f).sort();
-    if (first.status !== 0 || failed.length) {
+    if (failed.length) {
       lines.push(
-        `${tag} FAIL — pass 1 (vitest exit ${first.status}): ${failed.length} file(s) fail with only the required extensions present${failed.length ? "" : " (the report names none: read the vitest output above)"}.`,
+        `${tag} FAIL — pass 1 (vitest exit ${first.status}): ${failed.length} file(s) fail with only the required extensions present.`,
         `${tag} Fix them, or ADD them to ${list} with the issue that moves the proof into the extension:`,
         ...snippet(failed),
       );
@@ -735,37 +805,49 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
         ...snippet(skipped),
       );
     }
-  } else {
-    lines.push(`${tag} pass 1${part} OK — ${fileStatuses(first.report, root).size} test file(s) ran and pass with only the required extensions, ${both} excluded.`);
+  } else if (!firstError) {
+    lines.push(`${tag} pass 1${part} OK — ${firstStatuses.size} test file(s) ran and pass with only the required extensions, ${both} excluded.`);
   }
 
   if (shard && shard.index !== 1) {
     lines.push(`${tag} pass 2 (the ${both}, alone) runs in shard 1, not in${part}.`);
   } else if (listed.length || named.length) {
     console.log(`${tag} pass 2: the ${both}, alone; each listed file must still fail, each file skipped in both trees must still be fully skipped`);
-    const second = vitest(cwd, [...base, ...local], join(dir, "pass2.json"));
-    if (!second.report) {
-      ok = false;
-      lines.push(`${tag} FAIL — pass 2 wrote no report (vitest exit ${second.status}).`);
-    } else {
-      const statuses = fileStatuses(second.report, root);
-      const wrong = judgeRecords({ listed, proven, bothTrees: everywhere }, statuses);
-      // One block per message, in the order of the table.
-      const groups = new Map();
-      for (const w of wrong) {
-        const message = pass2Message(w.record, w.status);
-        if (!groups.has(message)) groups.set(message, []);
-        groups.get(message).push(w);
+    // The rows expected to fail run apart from the rows expected to be skipped (the record table's required-only column).
+    const expected = (f) => RECORDS[recordOf(f, { proven, bothTrees: everywhere })].requiredOnly;
+    const runs = runsByExpectation([...listed, ...named], expected);
+    const wrong = [];
+    let runsOk = true;
+    for (const [i, run] of runs.entries()) {
+      const kind = run.strict ? "the files that must be fully skipped" : "the files that must still fail";
+      const second = vitest(cwd, [...base, ...run.files.map((f) => suitePath(suite, f))], join(dir, `pass2-${i + 1}.json`));
+      const error = runError(second, { strict: run.strict });
+      if (error) {
+        runsOk = false;
+        lines.push(`${tag} FAIL — pass 2, ${kind} (${run.files.length}): ${error.message}.`);
       }
-      for (const [message, ws] of groups) {
-        ok = false;
-        lines.push(`${tag} FAIL — ${ws.length} ${message} ${list}:`, ...ws.map((w) => `  - ${w.file} (${w.status})`));
-      }
-      if (!wrong.length) {
-        const skippedListed = listed.filter((f) => proven.has(f)).length;
-        lines.push(`${tag} pass 2 OK — every listed file still fails without the optional extensions (${listed.length - skippedListed}), or is fully skipped as \`fullySkipped\` names it (${skippedListed}); every file skipped in both trees is still fully skipped (${named.length}).`);
-      }
+      if (error?.rule === 1) continue;
+      const inRun = new Set(run.files);
+      const bothTrees = Object.fromEntries(Object.entries(everywhere).filter(([f]) => inRun.has(f)));
+      wrong.push(...judgeRecords({ listed: listed.filter((f) => inRun.has(f)), proven, bothTrees }, fileStatuses(second.report, root)));
     }
+    wrong.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+    // One block per message, in the order of the table.
+    const groups = new Map();
+    for (const w of wrong) {
+      const message = pass2Message(w.record, w.status);
+      if (!groups.has(message)) groups.set(message, []);
+      groups.get(message).push(w);
+    }
+    for (const [message, ws] of groups) {
+      runsOk = false;
+      lines.push(`${tag} FAIL — ${ws.length} ${message} ${list}:`, ...ws.map((w) => `  - ${w.file} (${w.status})`));
+    }
+    if (runsOk) {
+      const skippedListed = listed.filter((f) => proven.has(f)).length;
+      lines.push(`${tag} pass 2 OK — every listed file still fails without the optional extensions (${listed.length - skippedListed}), or is fully skipped as \`fullySkipped\` names it (${skippedListed}); every file skipped in both trees is still fully skipped (${named.length}); in ${runs.length} run(s), each agreeing with its files.`);
+    }
+    ok = ok && runsOk;
   }
   return { ok, lines };
 }
@@ -810,9 +892,12 @@ export function fullTreeEnv(env = process.env) {
 
 /**
  * The full-tree column of the record table (see THE RECORD TABLE): for every
- * `skippedInBothTrees` and `fullySkipped` row, per suite folder ONE vitest run
- * of those files with the suite's own command in its own folder, without the
- * signal. Each file's fullTreeStatus must be the one RECORDS requires.
+ * `skippedInBothTrees` and `fullySkipped` row, per suite folder one vitest run
+ * of the `skippedInBothTrees` files and one of the `fullySkipped` files
+ * (runsByExpectation), each with the suite's own command in its own folder,
+ * without the signal. A run that does not agree with its files (runError)
+ * fails each of its files with status "run error"; otherwise each file's
+ * fullTreeStatus must be the one RECORDS requires.
  * Covers the plain suites and the members of the packages group (the root
  * integration list takes neither field). Returns `{ rows, failures }`; a
  * failure is `{ suite, file, record, status, message }`.
@@ -832,14 +917,29 @@ export function proveSkippedInFullTree({ root = REPO_ROOT, env = process.env } =
       const named = [...Object.keys(rowsOfMember(bothTrees, one)), ...Object.keys(members[member]).filter((f) => proven.has(f))].sort();
       if (!named.length) continue;
       const dir = mkdtempSync(join(tmpdir(), "required-only-full-"));
-      const r = vitest(join(root, one.dir), [...suiteArgv(root, one), ...named.map((f) => suitePath(one, f))], join(dir, "full.json"), fullTreeEnv(env));
-      const byFile = r.report ? reportRows(r.report, root) : new Map();
-      for (const file of named) {
-        rows.push(file);
-        const record = recordOf(file, { proven, bothTrees });
-        const status = byFile.has(file) ? fullTreeStatus(byFile.get(file)) : "unjudged";
-        if (status !== RECORDS[record].fullTree) failures.push({ suite: one.name, file, record, status, message: FULL_TREE_WRONG[`${record}:${status}`] ?? UNJUDGED });
+      const rowsFrom = rows.length;
+      const failuresFrom = failures.length;
+      // The rows that must be skipped run apart from the rows that must run (the record table's full-tree column).
+      const runs = runsByExpectation(named, (f) => RECORDS[recordOf(f, { proven, bothTrees })].fullTree);
+      for (const [i, run] of runs.entries()) {
+        const r = vitest(join(root, one.dir), [...suiteArgv(root, one), ...run.files.map((f) => suitePath(one, f))], join(dir, `full-${i + 1}.json`), fullTreeEnv(env));
+        const error = runError(r, { strict: run.strict });
+        // Rule 1: no file of the run is judged; rules 2 and 3: the run fails, each file of it with the run's verdict.
+        const byFile = error ? new Map() : reportRows(r.report, root);
+        for (const file of run.files) {
+          rows.push(file);
+          const record = recordOf(file, { proven, bothTrees });
+          if (error) {
+            failures.push({ suite: one.name, file, record, status: "run error", message: error.message });
+            continue;
+          }
+          const status = byFile.has(file) ? fullTreeStatus(byFile.get(file)) : "unjudged";
+          if (status !== RECORDS[record].fullTree) failures.push({ suite: one.name, file, record, status, message: FULL_TREE_WRONG[`${record}:${status}`] ?? UNJUDGED });
+        }
       }
+      // The member's rows and failures in file order, whichever run each came from.
+      rows.splice(rowsFrom, rows.length - rowsFrom, ...rows.slice(rowsFrom).sort());
+      failures.splice(failuresFrom, failures.length - failuresFrom, ...failures.slice(failuresFrom).sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0)));
     }
   }
   return { rows, failures };

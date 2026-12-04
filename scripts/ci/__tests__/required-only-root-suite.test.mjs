@@ -663,8 +663,12 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
     // pass 2 the files it names. "pass", "fail" or "skip" per file; "load"
     // fails with no test (the file did not load); "ext" passes when a made-up
     // extension folder `extensions/x` is present and is skipped when it is
-    // absent.
+    // absent. The report carries vitest's run-level fields (success,
+    // numFailedTestSuites, numFailedTests) and the exit follows the rows,
+    // unless RUN names a file of the run: then its `exit`, `success` and
+    // `numFailedTestSuites` replace those of that run, whatever its rows say.
     const STATUSES = "REQUIRED_ONLY_TEST_STATUSES";
+    const RUN = "REQUIRED_ONLY_TEST_RUN";
     const FAKE = [
       "#!/usr/bin/env node",
       'const fs = require("node:fs"), path = require("node:path");',
@@ -676,8 +680,13 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
       "const files = named.length ? named : Object.keys(statuses).filter((f) => !excluded.has(f));",
       'const map = { pass: ["passed", "passed"], fail: ["failed", "failed"], skip: ["passed", "skipped"], load: ["failed", null], ext: [process.cwd(), path.dirname(path.dirname(process.cwd()))].some((d) => fs.existsSync(path.join(d, "extensions", "x"))) ? ["passed", "passed"] : ["passed", "skipped"] };',
       "const testResults = files.map((f) => ({ name: path.join(process.cwd(), f), status: map[statuses[f]][0], assertionResults: map[statuses[f]][1] ? [{ status: map[statuses[f]][1] }] : [] }));",
-      "fs.writeFileSync(out, JSON.stringify({ testResults }));",
-      'process.exit(testResults.some((r) => r.status === "failed") ? 1 : 0);',
+      'const failedRows = testResults.filter((r) => r.status === "failed").length;',
+      'const failedTests = testResults.flatMap((r) => r.assertionResults).filter((t) => t.status === "failed").length;',
+      `const run = process.env.${RUN} ? JSON.parse(process.env.${RUN}) : null;`,
+      "const over = run && files.includes(run.when) ? run : {};",
+      "const report = { success: over.success ?? failedRows === 0, numFailedTestSuites: over.numFailedTestSuites ?? failedRows, numFailedTests: failedTests, testResults };",
+      "fs.writeFileSync(out, JSON.stringify(report));",
+      "process.exit(over.exit ?? (failedRows ? 1 : 0));",
     ].join("\n");
     let saved;
     afterEach(() => {
@@ -690,7 +699,7 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
     // `pkg`: the files live in that workspace package (its own `test` script)
     // and the list is the packages list; STATUSES keys are package-relative.
     const PKG_LIST = "scripts/ci/required-only-packages-suite.list.json";
-    const setup = (list, statuses, pkg = null) => {
+    const setup = (list, statuses, pkg = null, runOverride = null) => {
       const root = mkdtempSync(join(tmpdir(), "required-only-run-"));
       dirs.push(root);
       write(root, "package.json", JSON.stringify({ scripts: { "test:root": "vitest run" } }));
@@ -699,9 +708,11 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
       write(root, pkg ? PKG_LIST : LIST_REL, list);
       write(root, "bin/pnpm", `${FAKE}\n`);
       execFileSync("chmod", ["755", join(root, "bin/pnpm")]);
-      saved = { PATH: process.env.PATH, [STATUSES]: process.env[STATUSES] };
-      process.env.PATH = `${join(root, "bin")}:${process.env.PATH}`;
+      saved ??= { PATH: process.env.PATH, [STATUSES]: process.env[STATUSES], [RUN]: process.env[RUN] };
+      process.env.PATH = `${join(root, "bin")}:${saved.PATH}`;
       process.env[STATUSES] = JSON.stringify(statuses);
+      if (runOverride) process.env[RUN] = JSON.stringify(runOverride);
+      else delete process.env[RUN];
       return root;
     };
     const run = (list, statuses, shard = null) => runSuite({ root: setup(list, statuses), env: {}, suite: "root", shard });
@@ -853,6 +864,67 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
       const one = run(list, statuses, { index: 1, count: 2 });
       expect(one.lines.join("\n")).toMatch(/every file skipped in both trees is still fully skipped \(1\)/);
       expect(one.ok, one.lines.join("\n")).toBe(true);
+    });
+
+    // A run counts only when it agrees with its files (cinatra#5058, review two of 5543).
+    describe("a run counts only when it agrees with its files", () => {
+      const LIST = doc(["src/a.test.ts", "src/x.test.ts"], { "src/b.test.ts": "manual" }, { fullySkipped: ["src/x.test.ts"] });
+      const STATUSES_OF = { "src/a.test.ts": "fail", "src/b.test.ts": "skip", "src/x.test.ts": "ext", "src/c.test.ts": "pass" };
+      const pass2 = (over, statuses = STATUSES_OF) => runSuite({ root: setup(LIST, statuses, null, over), env: {}, suite: "root" });
+      const full = (over, statuses = STATUSES_OF) => {
+        const root = setup(LIST, statuses, null, over);
+        write(root, "extensions/x/package.json", "{}\n");
+        return proveSkippedInFullTree({ root, env: process.env });
+      };
+      const runFailure = (file, record, pattern) => ({ suite: "root", file, record, status: "run error", message: expect.stringMatching(pattern) });
+
+      it("a skip-only run whose vitest exits 1 with every row skipped fails, in pass 2 and in the full-tree proof", async () => {
+        await readyFull();
+        const r = pass2({ when: "src/b.test.ts", exit: 1 });
+        expect(r.ok, r.lines.join("\n")).toBe(false);
+        expect(r.lines.join("\n")).toMatch(/pass 2, the files that must be fully skipped \(2\): the test runner reported an error outside the files' results: vitest exited 1 in a run whose files may only pass or be skipped/);
+        expect(full({ when: "src/b.test.ts", exit: 1 })).toEqual({ rows: ["src/b.test.ts", "src/x.test.ts"], failures: [runFailure("src/b.test.ts", "skippedInBothTrees", /vitest exited 1 in a run whose files may only pass or be skipped/)] });
+      });
+
+      it("a skip-only run that exits 0 with `success: false` fails, in pass 2 and in the full-tree proof", async () => {
+        await readyFull();
+        const r = pass2({ when: "src/b.test.ts", success: false });
+        expect(r.ok, r.lines.join("\n")).toBe(false);
+        expect(r.lines.join("\n")).toMatch(/pass 2, the files that must be fully skipped \(2\): the test runner reported an error outside the files' results: the report says success=false/);
+        expect(full({ when: "src/b.test.ts", success: false })).toEqual({ rows: ["src/b.test.ts", "src/x.test.ts"], failures: [runFailure("src/b.test.ts", "skippedInBothTrees", /success=false/)] });
+      });
+
+      it("a failed suite that no row explains is a runner-level error: the run fails, in pass 2 and in the full-tree proof", async () => {
+        await readyFull();
+        const r = pass2({ when: "src/b.test.ts", numFailedTestSuites: 1 });
+        expect(r.ok, r.lines.join("\n")).toBe(false);
+        expect(r.lines.join("\n")).toMatch(/the test runner reported an error outside the files' results: the report says success=true, numFailedTestSuites=1, numFailedTests=0 while 0 of its 2 file\(s\) failed/);
+        expect(full({ when: "src/b.test.ts", numFailedTestSuites: 1 })).toEqual({ rows: ["src/b.test.ts", "src/x.test.ts"], failures: [runFailure("src/b.test.ts", "skippedInBothTrees", /numFailedTestSuites=1/)] });
+      });
+
+      it("pass 1 that exits 0 with `success: false` fails", async () => {
+        await readyFull();
+        const r = pass2({ when: "src/c.test.ts", success: false });
+        expect(r.ok, r.lines.join("\n")).toBe(false);
+        expect(r.lines.join("\n")).toMatch(/pass 1: the test runner reported an error outside the files' results: the report says success=false/);
+      });
+
+      it("a run of rows expected to fail that exits 1 with a failed row is accepted; the rows run apart from the skipped ones", async () => {
+        await readyFull();
+        const r = pass2(null);
+        expect(r.lines.join("\n")).toMatch(/pass 2 OK — [^\n]*in 2 run\(s\), each agreeing with its files/);
+        expect(r.ok, r.lines.join("\n")).toBe(true);
+        // In the full tree a `fullySkipped` row only has to run: a failing one is accepted with the run's exit 1.
+        expect(full(null, { ...STATUSES_OF, "src/x.test.ts": "fail" })).toEqual({ rows: ["src/b.test.ts", "src/x.test.ts"], failures: [] });
+      });
+
+      it("a run of rows expected to fail or to run that exits 1 with NO failed row fails: the exit is unexplained", async () => {
+        await readyFull();
+        const r = pass2({ when: "src/a.test.ts", exit: 1 }, { ...STATUSES_OF, "src/a.test.ts": "pass" });
+        expect(r.ok, r.lines.join("\n")).toBe(false);
+        expect(r.lines.join("\n")).toMatch(/pass 2, the files that must still fail \(1\): the test runner reported an error outside the files' results: vitest exited 1 and no file of the run failed, so the exit is unexplained/);
+        expect(full({ when: "src/x.test.ts", exit: 1 })).toEqual({ rows: ["src/b.test.ts", "src/x.test.ts"], failures: [runFailure("src/x.test.ts", "fullySkipped", /exit is unexplained/)] });
+      });
     });
   });
 });
