@@ -125,7 +125,8 @@
 // never listed in core; what is read, the stated limits and the next stage are in the contract
 // doc's section of the same name. Stage 2 (rules `vendor-short-name-in-core-table` and
 // `vendor-short-name-in-core-job`) reads, with the same vendor set and comparison, the table names
-// core declares through drizzle and the background job names and job ids of JOB_NAMES_FILE.
+// core declares through drizzle and the background job names and job ids of JOB_NAMES_FILE. Stage 3
+// (rule `vendor-short-name-in-core-export`) reads the names core's code files export.
 //
 // OUTSIDE THE ROOTS (cinatra#5360, stage 1, rule `pack-identity-outside-product-roots`): the
 // identity readings, unchanged, over the files outside src/ and packages/ that the build, the boot
@@ -146,7 +147,7 @@
 // (cinatra#5356).
 //
 // TOOL-NAME SETS (cinatra#5364, rule `pack-named-tool-name-set`): a set named
-// `*TOOL_NAMES`/`*ToolNames` whose value is `new Set([...])` is read by the parser. The same word
+// `*TOOL_NAMES`/`*ToolNames` whose value is `new Set([...])` or an array literal is read by the parser. The same word
 // rules decide; the contract doc's sections of `pack-named-core-tool` and `pack-named-passthrough` state the limits.
 //
 // REVERSED SLUGS AND HAND CATALOG READERS (cinatra#5364, rules `pack-slug-reversed-in-core` and
@@ -546,20 +547,25 @@ export const PACK_NAMED_TOOL_NAME_SET_RULE = "pack-named-tool-name-set";
 /** The names a variable declaration holds when it is a tool-name set (cinatra#5364), or null. Read
  *  from the syntax tree of the TypeScript parser: the declared name is an identifier that ends in
  *  `TOOL_NAMES` or `ToolNames` (core's OUTWARD_EFFECT_TOOL_NAMES and HIDDEN_TOOL_NAMES); its
- *  initializer, after unwrap (parentheses, `as`, `as const`, `satisfies`, `!`), is `new Set(...)`
- *  with or without type arguments, whose first argument, after unwrap, is an array literal (trailing
- *  commas and any layout are the parser's). Each element, after unwrap, that is a string literal, a
+ *  initializer, after unwrap (parentheses, `as`, `as const`, `satisfies`, `!`), is an array literal
+ *  (core's RUN_START_TOOL_NAMES, LIFECYCLE_SLOT_TOOL_NAMES, RESERVED_HOST_TOOL_NAMES), or
+ *  `new Set(...)` with or without type arguments whose first argument, after unwrap, is an array
+ *  literal (trailing commas and any layout are the parser's). Each element, after unwrap, that is a string literal, a
  *  template without a substitution or an identifier whose every binding in the file is a `const` of
  *  one such string (resolveComputedKey) is a name, as `{ name, node }`. Not read: a spread, a call, a
- *  template with a substitution, a plain array or `Object.freeze([...])` (no tool-name set in core
- *  takes those forms today), and a set built after the declaration (`.add`). */
+ *  template with a substitution, `Object.freeze([...])` (no tool-name list in core takes that form
+ *  today), and a set built after the declaration (`.add`). */
 function toolNameSetNames(sf, decl) {
   if (!ts.isIdentifier(decl.name)) return null;
   const declared = decl.name.text;
   if (!(declared.endsWith("TOOL_NAMES") || declared.endsWith("ToolNames"))) return null;
   const init = decl.initializer && unwrap(decl.initializer);
-  if (!init || !ts.isNewExpression(init) || !ts.isIdentifier(init.expression) || init.expression.text !== "Set") return null;
-  const arg = init.arguments?.[0] && unwrap(init.arguments[0]);
+  if (!init) return null;
+  let arg = null;
+  if (ts.isArrayLiteralExpression(init)) arg = init;
+  else if (ts.isNewExpression(init) && ts.isIdentifier(init.expression) && init.expression.text === "Set") {
+    arg = init.arguments?.[0] && unwrap(init.arguments[0]);
+  }
   if (!arg || !ts.isArrayLiteralExpression(arg)) return null;
   const out = [];
   for (const el of arg.elements) {
@@ -3778,11 +3784,9 @@ export function drizzleDeclaredTables({ file, text }) {
   return out;
 }
 
-/** The tables core declares through drizzle, as { kind: "table", name, file, line }, read from the
- *  code files under the roots of `vendor-short-name-in-core-name` (`src/` and `packages/<name>/src`),
- *  through the file walk of the literal rules (walkProductFiles) and their parser
- *  (parseLiteralRuleFile, in drizzleDeclaredTables). */
-export function coreDeclaredTables(repoRoot) {
+/** The code roots of the stage 2 and 3 readings: `src/` and every `packages/<name>/src` that is a
+ *  real directory (coreDefinedNames, which runs first, fails on a symlink there). */
+function vendorReadCodeRoots(repoRoot) {
   const roots = [join(repoRoot, "src")];
   const pkgRoot = join(repoRoot, "packages");
   if (isRealDirectory(pkgRoot)) {
@@ -3790,8 +3794,16 @@ export function coreDeclaredTables(repoRoot) {
       if (e.isDirectory() && isRealDirectory(join(pkgRoot, e.name, "src"))) roots.push(join(pkgRoot, e.name, "src"));
     }
   }
+  return roots;
+}
+
+/** The tables core declares through drizzle, as { kind: "table", name, file, line }, read from the
+ *  code files under the roots of `vendor-short-name-in-core-name` (`src/` and `packages/<name>/src`),
+ *  through the file walk of the literal rules (walkProductFiles) and their parser
+ *  (parseLiteralRuleFile, in drizzleDeclaredTables). */
+export function coreDeclaredTables(repoRoot) {
   const out = [];
-  for (const dir of roots) {
+  for (const dir of vendorReadCodeRoots(repoRoot)) {
     for (const abs of walkProductFiles(dir, [], repoRoot)) {
       const file = relative(repoRoot, abs).split(sep).join("/");
       for (const t of drizzleDeclaredTables({ file, text: readFileSync(abs, "utf8") })) out.push({ kind: "table", file, ...t });
@@ -3849,6 +3861,77 @@ export function coreDeclaredJobs(repoRoot) {
   return out;
 }
 
+// `vendor-short-name-in-core-export` (cinatra#5357, stage 3): core exports no name after one outside
+// vendor's extension. Same vendor set and comparison; see the section of the same name in the doc.
+export const VENDOR_EXPORT_RULE = "vendor-short-name-in-core-export";
+
+/** The names one core module exports, as { name, line }, once per name (the first place): the
+ *  names of its own exported declarations (`export function/const/let/var/class/type/interface/enum
+ *  X`; every name a destructuring `export const { a, b } = ...` binds), and the exported name of each
+ *  `export { X }` and `export { X as Y }` (Y), with or without `from "..."` (a re-export names the
+ *  thing again). Not read: `export default`, `export { X as default }`, `export *` and
+ *  `export * as ns`, `export =`, `export import`, and exported namespaces. A type export
+ *  (`export type X`, `export interface X`, `export type { X }`, `export { type X }`) is an exported
+ *  name and is read like a value export. The file is parsed by the check's literal-rule parser
+ *  (parseLiteralRuleFile): a declaration file and a fixture or test helper module export nothing
+ *  this reading reads. */
+export function exportedNamesOf({ file, text }) {
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const out = new Map();
+  const at = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  const add = (id) => {
+    if (id.text !== "default" && !out.has(id.text)) out.set(id.text, { name: id.text, line: at(id) });
+  };
+  const addBinding = (b) => {
+    if (ts.isIdentifier(b)) add(b);
+    else for (const el of b.elements) if (!ts.isOmittedExpression(el)) addBinding(el.name);
+  };
+  for (const st of sf.statements) {
+    if (ts.isExportDeclaration(st)) {
+      if (st.exportClause && ts.isNamedExports(st.exportClause)) for (const el of st.exportClause.elements) add(el.name);
+      continue;
+    }
+    const mods = ts.canHaveModifiers(st) ? (ts.getModifiers(st) ?? []) : [];
+    if (!mods.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) || mods.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)) continue;
+    if (ts.isVariableStatement(st)) {
+      for (const d of st.declarationList.declarations) addBinding(d.name);
+    } else if (
+      (ts.isFunctionDeclaration(st) ||
+        ts.isClassDeclaration(st) ||
+        ts.isInterfaceDeclaration(st) ||
+        ts.isTypeAliasDeclaration(st) ||
+        ts.isEnumDeclaration(st)) &&
+      st.name
+    ) {
+      add(st.name);
+    }
+  }
+  return [...out.values()];
+}
+
+/** The findings of `vendor-short-name-in-core-export`: one per name a core code file under
+ *  `src/` or `packages/<name>/src` exports (exportedNamesOf) that carries a vendor short name as
+ *  whole word parts, keyed `<path>::export <name> carries <short names>`. A file whose text, lower
+ *  cased and without `_`, holds no vendor short name (its word parts joined) cannot export such a
+ *  name and is not parsed. */
+export function vendorExportFindings({ repoRoot, vendors }) {
+  const shorts = [...vendors.keys()].sort();
+  const wants = shorts.map((s) => nameWordParts(s).join("")).filter(Boolean);
+  const declared = [];
+  if (!wants.length) return [];
+  for (const dir of vendorReadCodeRoots(repoRoot)) {
+    for (const abs of walkProductFiles(dir, [], repoRoot)) {
+      const text = readFileSync(abs, "utf8");
+      const flat = text.toLowerCase().replaceAll("_", "");
+      if (!wants.some((w) => flat.includes(w))) continue;
+      const file = relative(repoRoot, abs).split(sep).join("/");
+      for (const x of exportedNamesOf({ file, text })) declared.push({ kind: "export", file, ...x });
+    }
+  }
+  return vendorDeclaredNameFindings({ rule: VENDOR_EXPORT_RULE, declared, vendors });
+}
+
 /** The findings of a declared-name reading of stage 2 (`rule`): one per declared table or job that
  *  carries a vendor short name as whole word parts, keyed `<kind> <name> carries <short names>`. */
 export function vendorDeclaredNameFindings({ rule, declared, vendors }) {
@@ -3861,7 +3944,7 @@ export function vendorDeclaredNameFindings({ rule, declared, vendors }) {
     const by = carried.map((s) => `${vendors.get(s).packages.join(", ")} names ${vendors.get(s).host}`).join("; ");
     const detail = occurrenceDetail(counts, `${rule}::${d.file}`, `${d.kind} ${d.name} carries ${carried.join(", ")}`);
     out.push(
-      finding(rule, d.file, d.line, detail, `core declares a ${d.kind} after an outside vendor's extension (${by}); core never names an installed extension`),
+      finding(rule, d.file, d.line, detail, `core declares the ${d.kind} ${d.name} after an outside vendor's extension (${by}); core never names an installed extension`),
     );
   }
   return out;
@@ -3909,6 +3992,8 @@ export const KNOWN_RULES = new Set([
   // cinatra#5357, stage 2.
   "vendor-short-name-in-core-table",
   "vendor-short-name-in-core-job",
+  // cinatra#5357, stage 3.
+  "vendor-short-name-in-core-export",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -4254,6 +4339,8 @@ export function scanRepository({
     findings.push(
       ...vendorDeclaredNameFindings({ rule: VENDOR_TABLE_RULE, declared: coreDeclaredTables(repoRoot), vendors }),
       ...vendorDeclaredNameFindings({ rule: VENDOR_JOB_RULE, declared: coreDeclaredJobs(repoRoot), vendors }),
+      // cinatra#5357, stage 3: the names core exports.
+      ...vendorExportFindings({ repoRoot, vendors }),
     );
   }
   findings.push(...packShapedDomainFindings({ repoRoot, entries: baseline.entries }));

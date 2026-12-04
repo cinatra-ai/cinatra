@@ -548,12 +548,17 @@ rule (a run of two or more leading words of a package's name, anywhere at `_` bo
 reads a set whose name ends in `TOOL_NAMES` or `ToolNames` (core's `OUTWARD_EFFECT_TOOL_NAMES` and
 `HIDDEN_TOOL_NAMES`), and records its findings under its own rule id. The set is read with the
 TypeScript parser: a variable declaration with such a name whose value, through parentheses, `as`,
-`as const`, `satisfies` and `!`, is `new Set(...)` (type arguments allowed) of an array literal, in
-any layout and with trailing commas. Its names are the elements that are a string literal, a
+`as const`, `satisfies` and `!`, is an array literal or `new Set(...)` (type arguments allowed) of an
+array literal, in any layout and with trailing commas. Core's plain-array lists are read the same
+way: `RUN_START_TOOL_NAMES` in `packages/chat/src/run-start-tool-names.ts` and
+`src/lib/lifecycle/lifecycle-run-outbox.ts`, `LIFECYCLE_SLOT_TOOL_NAMES` in
+`packages/chat/src/assistant-parts.ts` and `RESERVED_HOST_TOOL_NAMES` in `src/lib/mcp-server.ts`;
+their names are core's own (`agent_run`, `agent_named_start`, `system_screen_lookup`), so they have no
+finding. Its names are the elements that are a string literal, a
 template without a substitution, or an identifier bound only to a `const` of one such string. Text
-in a string or a comment is never a declaration. Not read: spreads and other elements, a plain
-array or `Object.freeze([...])` under such a name (core has none today), and names added later with
-`.add`. Other `*NAMES` sets (host names, header names, folder names) are not tool-name sets and are
+in a string or a comment is never a declaration. Not read: spreads and other elements,
+`Object.freeze([...])` under such a name (core has none), and names added later with `.add` or
+`.push`. Other `*NAMES` sets (host names, header names, folder names) are not tool-name sets and are
 not read. A name in such a set is
 a finding also when nobody registers it; its entry says so.
 
@@ -835,7 +840,7 @@ Next stage:
 - a field in the extension manifest that names the outside system, so the self-hosted systems
   become readable too;
 - table names and background job names: read by the two rules of stage 2 below;
-- SDK exports;
+- exported names (SDK exports included): read by the rule of stage 3 below;
 - the same derived vendor set can serve the single-short-name reading of cinatra#5356;
 - an extension checked out at a custom path (`path` in its `cinatra.devExtensions` entry): today
   only `extensions/<scope without @>/<name>` is read.
@@ -1036,9 +1041,50 @@ Stated limits:
   loop job id `const` that is not exported, a number, and a key of the map (the key is an export
   member name, the next stage).
 
-Next stage: the names core exports (exported functions, constants, classes, types, interfaces and
-enums under the same roots); on main 390 exported identifiers carry a vendor short name, so they
-land in their own stage.
+Next stage: none for jobs; the exported names are read by stage 3 below.
+
+### `vendor-short-name-in-core-export` (cinatra#5357, stage 3)
+
+Core exports no name after an extension that talks to one outside vendor. Same vendor short names
+and same word-part comparison as the rules above.
+
+What the check reads: the code files under `src/` and `packages/<name>/src`, chosen by the file walk
+of the gate's literal rules (`walkProductFiles`) and parsed by their parser (`parseLiteralRuleFile`:
+no declaration file, no fixture or test helper module), the same as the table reading. These
+exported names are read at the top level of the module:
+
+- the name of each own exported declaration: `export function X`, `export const X`, `export let X`,
+  `export var X`, `export class X`, `export type X`, `export interface X`, `export enum X`, and
+  every name that a destructuring `export const { a, b } = ...` binds;
+- the exported name of each `export { X }` and `export { X as Y }` (the name `Y`, under which other
+  modules import it), with or without `from "..."`: a re-export names the thing again in a second
+  public place, so a barrel such as `packages/sdk-extensions/src/index.ts` has its own entries.
+
+A type export is an exported name: `export type X`, `export interface X`, `export type { X }` and
+`export { type X }` are read like value exports. (The job reading differs on purpose: it asks
+whether a constant is exported as a value, so a type-only export does not count there.)
+
+A name is read once per file (an overloaded function or a type and a value of the same name give
+one entry). Each finding is keyed `<path>::export <name> carries <short name>`, with no line
+number, so an edit that keeps the name keeps the key. A file whose text, lower-cased and without
+`_`, does not hold a vendor short name cannot export such a name and is not parsed.
+
+The recorded list holds one ordinary entry per exported name, written by `--write-baseline`. On
+main the rule had 390 findings in 84 files when it was seeded. A NEW vendor-named export fails,
+also in a file that already has entries, because its key is new; an export that is removed or
+renamed away from the vendor leaves a stale entry, which fails until `--write-baseline` shrinks
+the list.
+
+Stated limits:
+
+- A name built at run time is not read (`export const api = makeApi("...")` exports `api`; the
+  string is not read).
+- `export default`, `export { X as default }`, `export *` (which names nothing), `export * as ns`,
+  `export =`, `export import X = ...` and exported namespaces are not read.
+- A declaration nested in an exported namespace or a class member is not read; only the module's
+  own exported names are.
+
+Next stage: the `CREATE TABLE` statements in core's raw SQL (see the table rule above).
 
 ### Retired word rules (cinatra#5060)
 
