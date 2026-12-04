@@ -260,11 +260,34 @@ key that is not a string (`[key]`, a template with a substitution), comparisons 
 chain, two `if`s on the same value), a ternary (`p === "a" ? 1 : p === "b" ? 2 : 0`), a call argument
 (`list.includes("quill")`), a set built from spreads (`[...base, "quill"]` reads only its own
 members), and a short name joined to other text are not read. Two short names in one set are read
-also when both are everyday words.
+also when both are everyday words. Three more set forms are not read, because no place in core holds
+two short names in them today (a reading for them waits for a real place): a table built from
+conditional spreads (`[...(x ? ["quill"] : []), "brisk"]`, `{ ...(x ? { quill: 1 } : {}), brisk: 2 }`);
+an entry-tuple table (`new Map([["quill", a], ["brisk", b]])`, `Object.fromEntries([...])`); and a
+tuple type, the keys of an object type literal or interface, and enum members.
 
-Next stage: a table built from conditional spreads (`{ ...(x ? { quill: 1 } : {}), ...(y ? { brisk: 2 }
-: {}) }`); and a single short name in a decision position, once a property that the product declares
-separates a vendor name from an everyday word (a word list is not such a property).
+Stage 2 (rule `vendor-short-name-decision-in-core`) reads a SINGLE short name used as a decision key,
+where the short name is one of the derived vendor set of `vendor-short-name-in-core-name`
+(cinatra#5357: a pinned extension whose own code names an `http:`/`https:` host carrying its short
+name). It reads two positions: an equality comparison (`===`, `==`, `!==`, `!=`) of such a string
+with an identity value, and a `case` label of such a string in a `switch` over an identity value. An
+identity value is an identifier or a plain property chain whose last name ends with `provider`,
+`connectorId`, `connectorKey`, `slug`, `vendor` or `packageName` (case ignored). It landed with the
+comparisons core held on LLM providers, connector keys and plugin slugs, each recorded with its
+removing issue.
+
+Stated limits of stage 2: a short name outside the vendor set is not read (self-hosted systems such as
+WordPress and Drupal, Gmail behind `googleapis`), so `connectedApps.includes("gmail")` is not read; a
+comparison with any other operand (`selected`, `bound`, `stored`, `modal`, `providerRaw`, a call
+result, `event.source`) is not read, nor a call argument (`.includes`, `.has`, `.startsWith`), an
+optional chain or a ternary test; the same name used as an install source type (`source.type ===
+"github"`) or a host port name is outside the read positions on purpose. A one-name constant
+(`const AGENT_ID = "campaign-email-outreach"`) is not a decision position. The branches these limits
+leave unread, and the names outside the vendor set, belong to cinatra#5481 (a value that carries an
+extension's identity is declared as such).
+
+Next stage: the declared property of cinatra#5481 that marks a value as an extension identity, so the
+read positions follow the declaration instead of operand names.
 
 ### `unbounded-port-member` (cinatra#4872)
 
