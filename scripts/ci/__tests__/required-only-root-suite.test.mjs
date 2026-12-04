@@ -666,7 +666,9 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
     // absent. The report carries vitest's run-level fields (success,
     // numFailedTestSuites, numFailedTests) and the exit follows the rows,
     // unless RUN names a file of the run: then its `exit`, `success` and
-    // `numFailedTestSuites` replace those of that run, whatever its rows say.
+    // `numFailedTestSuites` replace those of that run, whatever its rows say;
+    // its `extra` adds a passing row for a file the run was not asked for, and
+    // its `kill` ends the stand-in by that signal after the report is written.
     const STATUSES = "REQUIRED_ONLY_TEST_STATUSES";
     const RUN = "REQUIRED_ONLY_TEST_RUN";
     const FAKE = [
@@ -684,8 +686,10 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
       'const failedTests = testResults.flatMap((r) => r.assertionResults).filter((t) => t.status === "failed").length;',
       `const run = process.env.${RUN} ? JSON.parse(process.env.${RUN}) : null;`,
       "const over = run && files.includes(run.when) ? run : {};",
+      'if (over.extra) testResults.push({ name: path.join(process.cwd(), over.extra), status: "passed", assertionResults: [{ status: "passed" }] });',
       "const report = { success: over.success ?? failedRows === 0, numFailedTestSuites: over.numFailedTestSuites ?? failedRows, numFailedTests: failedTests, testResults };",
       "fs.writeFileSync(out, JSON.stringify(report));",
+      "if (over.kill) process.kill(process.pid, over.kill);",
       "process.exit(over.exit ?? (failedRows ? 1 : 0));",
     ].join("\n");
     let saved;
@@ -924,6 +928,45 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
         expect(r.ok, r.lines.join("\n")).toBe(false);
         expect(r.lines.join("\n")).toMatch(/pass 2, the files that must still fail \(1\): the test runner reported an error outside the files' results: vitest exited 1 and no file of the run failed, so the exit is unexplained/);
         expect(full({ when: "src/x.test.ts", exit: 1 })).toEqual({ rows: ["src/b.test.ts", "src/x.test.ts"], failures: [runFailure("src/x.test.ts", "fullySkipped", /exit is unexplained/)] });
+      });
+
+      // Rule 0 and the file set (review three of 5543).
+      it("a `fullySkipped` full-tree run killed after it wrote a failed row is refused, not credited as run", async () => {
+        await readyFull();
+        const failures = full({ when: "src/x.test.ts", kill: "SIGKILL" }, { ...STATUSES_OF, "src/x.test.ts": "fail" }).failures;
+        expect(failures).toEqual([runFailure("src/x.test.ts", "fullySkipped", /^the test run did not end by itself: signal SIGKILL$/)]);
+      });
+
+      it("a skip-only pass-2 run killed by a signal is refused as a run that did not end by itself", async () => {
+        await readyFull();
+        const r = pass2({ when: "src/b.test.ts", kill: "SIGKILL" });
+        expect(r.ok, r.lines.join("\n")).toBe(false);
+        expect(r.lines.join("\n")).toMatch(/pass 2, the files that must be fully skipped \(2\): the test run did not end by itself: signal SIGKILL/);
+      });
+
+      it("a run that cannot be started (no `pnpm` on the run's PATH) is refused, for each of its files", async () => {
+        await readyFull();
+        const root = setup(LIST, STATUSES_OF);
+        write(root, "extensions/x/package.json", "{}\n");
+        expect(proveSkippedInFullTree({ root, env: { PATH: join(root, "no-such-bin") } }).failures).toEqual([
+          runFailure("src/b.test.ts", "skippedInBothTrees", /^the test run did not end by itself: .*ENOENT/),
+          runFailure("src/x.test.ts", "fullySkipped", /^the test run did not end by itself: .*ENOENT/),
+        ]);
+      });
+
+      it("a report row for a file the run was not asked for fails the run, in pass 2 and in the full-tree proof", async () => {
+        await readyFull();
+        const r = pass2({ when: "src/b.test.ts", extra: "src/c.test.ts" });
+        expect(r.ok, r.lines.join("\n")).toBe(false);
+        expect(r.lines.join("\n")).toMatch(/pass 2, the files that must be fully skipped \(2\): the run reported a file it was not asked for: src\/c\.test\.ts/);
+        expect(full({ when: "src/b.test.ts", extra: "src/c.test.ts" }).failures).toEqual([runFailure("src/b.test.ts", "skippedInBothTrees", /not asked for: src\/c\.test\.ts$/)]);
+      });
+
+      it("pass 1 whose report holds a file it excluded fails", async () => {
+        await readyFull();
+        const r = pass2({ when: "src/c.test.ts", extra: "src/a.test.ts" });
+        expect(r.ok, r.lines.join("\n")).toBe(false);
+        expect(r.lines.join("\n")).toMatch(/pass 1: the run reported a file it was not asked for: src\/a\.test\.ts/);
       });
     });
   });

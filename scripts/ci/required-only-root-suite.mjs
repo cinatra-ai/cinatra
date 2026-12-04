@@ -96,7 +96,21 @@
 // A RUN COUNTS ONLY WHEN IT AGREES WITH ITS FILES (runError). Every nested
 // vitest run of this script (pass 1, pass 2, the full-tree proof) is read file
 // by file only when the run itself is consistent with those files' results:
-//   1. Its JSON report exists and parses, and the report's run-level fields
+//   0. The run ended by itself: it started, it was not ended by a signal, and
+//      it gave an exit status. Otherwise "the test run did not end by itself"
+//      (the signal or the error that kept it from starting), and no file of
+//      that run is judged, whatever its report says. (The script sets no
+//      timeout on a run; one would end it by a signal, so rule 0 holds it too.)
+//   1. Its JSON report exists and parses, and holds only the files the run was
+//      asked for: in pass 2 and the full-tree proof only the files it names, in
+//      pass 1 none of the files it excludes. vitest takes a named path as a
+//      substring filter, so a file whose path holds a named one could come in;
+//      that fails the run as "the run reported a file it was not asked for". A
+//      report row's absolute `name` is made repository-relative the way
+//      reportRows does (against the real path of the repository root) and
+//      compared with the file as the list writes it. A named file the report
+//      does not hold is judged as before ("not run" in pass 2, "unjudged" in
+//      the full tree). And the report's run-level fields
 //      agree with its rows: `success` is true exactly when no row failed, and
 //      `numFailedTestSuites` / `numFailedTests` are 0 when no row failed (a
 //      row failed: `testResults[].status` "failed" or a test "failed"; its
@@ -676,18 +690,32 @@ export function runsByExpectation(files, expected) {
 
 /** The verdict on a run whose report does not agree with its files. */
 export const RUNNER_ERROR = "the test runner reported an error outside the files' results";
+/** The verdict on a run that was ended by a signal, could not start, or gave no exit status (rule 0). */
+export const DID_NOT_END = "the test run did not end by itself";
+/** The verdict on a run whose report holds a file it was not asked for (rule 1). */
+export const NOT_ASKED = "the run reported a file it was not asked for";
 
 /**
  * A RUN COUNTS ONLY WHEN IT AGREES WITH ITS FILES (see the header): `null`
- * when the run `{ status, report }` may be judged file by file, else
- * `{ rule, message }`. Rule 1: no readable report, or `success`,
+ * when the run `{ status, signal, error, report }` may be judged file by file,
+ * else `{ rule, message }`. Rule 0: a signal, a spawn error or no numeric exit
+ * status. Rule 1: no readable report, a report row for a file outside `asked`
+ * (repository-relative; null: any) or inside `excluded`, or `success`,
  * `numFailedTestSuites` or `numFailedTests` that its rows do not explain; no
  * file of the run is judged then. Rules 2 (`strict`) and 3: a non-zero exit
  * with no failed file. The report's own failure rule is the one of
  * scripts/ci/vitest-tier-coverage.mjs (`success !== true` fails a run).
  */
-export function runError({ status, report }, { strict }) {
+export function runError({ status, signal = null, error = null, report }, { strict, root = REPO_ROOT, asked = null, excluded = [] }) {
+  if (signal || error || typeof status !== "number") {
+    return { rule: 0, message: `${DID_NOT_END}: ${signal ? `signal ${signal}` : error ? String(error.message ?? error) : `no exit status (${JSON.stringify(status)})`}` };
+  }
   if (!report || !Array.isArray(report.testResults)) return { rule: 1, message: `${RUNNER_ERROR}: no readable JSON report (vitest exit ${status})` };
+  const reported = [...reportRows(report, root).keys()];
+  const allowed = asked ? new Set(asked) : null;
+  const refused = new Set(excluded);
+  const extra = reported.filter((f) => (allowed ? !allowed.has(f) : refused.has(f))).sort();
+  if (extra.length) return { rule: 1, message: `${NOT_ASKED}: ${extra.join(", ")}` };
   const failed = report.testResults.filter((r) => fileStatus(r) === "failed").length;
   const fields = ["success", "numFailedTestSuites", "numFailedTests"].map((k) => `${k}=${JSON.stringify(report[k])}`).join(", ");
   if (failed ? report.success !== false : report.success !== true || report.numFailedTestSuites > 0 || report.numFailedTests > 0) {
@@ -725,7 +753,8 @@ function vitest(cwd, argv, out, env = suiteEnv()) {
   } catch {
     // no report: vitest died before writing it
   }
-  return { status: r.status, report };
+  // What spawnSync really gave: an exit status, or the signal that ended the run, or the error that kept it from starting.
+  return { status: r.status, signal: r.signal ?? null, error: r.error ?? null, report };
 }
 
 const snippet = (files, issue = DEFAULT_ISSUE) => files.map((f) => `    ${JSON.stringify(f)}: ${JSON.stringify(issue)},`);
@@ -777,13 +806,13 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
   console.log(`${tag} pass 1${part}: \`${base.join(" ")}${shardArgs.length ? ` ${shardArgs[0]}` : ""}\` in ${suite.dir} without the ${both}`);
   const first = vitest(cwd, [...base, ...shardArgs, ...local.flatMap((f) => ["--exclude", literalGlob(f)])], join(dir, "pass1.json"));
   // Every file of pass 1 must pass: a strict run (rule 2).
-  const firstError = runError(first, { strict: true });
+  const firstError = runError(first, { strict: true, root, excluded: [...listed, ...named] });
   if (firstError) {
     ok = false;
     lines.push(`${tag} FAIL — pass 1: ${firstError.message}.`);
   }
   // A run that breaks rule 1 is not judged file by file.
-  const firstStatuses = firstError?.rule === 1 ? null : fileStatuses(first.report, root);
+  const firstStatuses = firstError && firstError.rule <= 1 ? null : fileStatuses(first.report, root);
   if (firstStatuses && judgeFirstPass(firstStatuses).length) {
     ok = false;
     const statuses = firstStatuses;
@@ -821,12 +850,12 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
     for (const [i, run] of runs.entries()) {
       const kind = run.strict ? "the files that must be fully skipped" : "the files that must still fail";
       const second = vitest(cwd, [...base, ...run.files.map((f) => suitePath(suite, f))], join(dir, `pass2-${i + 1}.json`));
-      const error = runError(second, { strict: run.strict });
+      const error = runError(second, { strict: run.strict, root, asked: run.files });
       if (error) {
         runsOk = false;
         lines.push(`${tag} FAIL — pass 2, ${kind} (${run.files.length}): ${error.message}.`);
       }
-      if (error?.rule === 1) continue;
+      if (error && error.rule <= 1) continue; // rules 0 and 1: no file of the run is judged
       const inRun = new Set(run.files);
       const bothTrees = Object.fromEntries(Object.entries(everywhere).filter(([f]) => inRun.has(f)));
       wrong.push(...judgeRecords({ listed: listed.filter((f) => inRun.has(f)), proven, bothTrees }, fileStatuses(second.report, root)));
@@ -923,7 +952,7 @@ export function proveSkippedInFullTree({ root = REPO_ROOT, env = process.env } =
       const runs = runsByExpectation(named, (f) => RECORDS[recordOf(f, { proven, bothTrees })].fullTree);
       for (const [i, run] of runs.entries()) {
         const r = vitest(join(root, one.dir), [...suiteArgv(root, one), ...run.files.map((f) => suitePath(one, f))], join(dir, `full-${i + 1}.json`), fullTreeEnv(env));
-        const error = runError(r, { strict: run.strict });
+        const error = runError(r, { strict: run.strict, root, asked: run.files });
         // Rule 1: no file of the run is judged; rules 2 and 3: the run fails, each file of it with the run's verdict.
         const byFile = error ? new Map() : reportRows(r.report, root);
         for (const file of run.files) {
