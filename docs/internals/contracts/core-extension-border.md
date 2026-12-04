@@ -188,9 +188,22 @@ read, by exact path: `config/build-config.manifest.json`, the hand-kept input of
 its comment and annotation fields may name packs; reading it is a next stage. It landed with one
 entry: the embedded skill that `config/skill-packaging-legacy-exceptions.json` names by its pack.
 
+Outside `src/` and `packages/` (cinatra#5360, stage 1), the rule `pack-identity-outside-product-roots`
+runs the same identity readings, unchanged, over the code files at the repository root, the code
+files under `migrations/core/` and, through the JSON leaf reading, the JSON files under `docker/` at
+any depth except in skipped folders such as `docker/wayflow/tests/`. Stated limit: a package name is
+read only when it is a pack of the two locks or of the recorded list (the readings' own universe):
+the name of an extension that is in neither lock is not read, for example a retired extension a
+cleanup migration names
+(`migrations/core/core__0051_dashboard-contribution-lineage-and-orphan-sweep.mjs`,
+the retired workflow package that `migrations/core/core__0051_dashboard-contribution-lineage-and-orphan-sweep.mjs` names). A reading of every scoped name of a lock's scope that is no
+workspace package would also report core's reserved identities that are no extension (the built-in
+assistant's `@cinatra-ai/cinatra-assistant` in two migrations), so it is not built.
+
 Not read in this stage (next stages, tracked in the issue): stylesheets, YAML,
 `config/build-config.manifest.json`, JSON in root directories other than `src/`, `packages/` and
-`config/` (`scripts/`, `migrations/`, `tests/`, `public/`, `.github/`, `docker/`),
+`config/` (`scripts/`, `migrations/`, `tests/`, `public/`, `.github/`; JSON under `docker/` is read by
+`pack-identity-outside-product-roots`, above),
 Markdown and other run-time text files; JSX element and attribute names; a leaf inside a sentence or joined to other characters (`"use <leaf> now"`,
 `"<leaf>-v2"`, `"<leaf>.json"`) or to a substitution (`` `${x}<leaf>` ``). Not part of this rule yet: the
 role-suffix stem (`blog-content` of `blog-content-skill`) and a tool or table name under a pack's
