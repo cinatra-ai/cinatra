@@ -1204,23 +1204,21 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
 // must run a test. In the required-only tree it skips itself
 // (pass 2 proves the other half there), so this file is never fully skipped.
 describe("the committed rows skipped in both trees, and those skipped only without the extensions", () => {
-  let parseSkippedInBothTrees, proveSkippedInFullTree, requiredOnlyTree, RECORDS;
+  let parseSkippedInBothTrees, proveSkippedInFullTree, requiredOnlyTree, RECORDS, FULL_TREE_SUITES;
   const ready = async () => {
     await load();
-    ({ parseSkippedInBothTrees, proveSkippedInFullTree, requiredOnlyTree, RECORDS } = await import("../required-only-root-suite.mjs"));
+    ({ parseSkippedInBothTrees, proveSkippedInFullTree, requiredOnlyTree, RECORDS, FULL_TREE_SUITES } = await import("../required-only-root-suite.mjs"));
     expect(typeof proveSkippedInFullTree).toBe("function");
     expect(RECORDS?.fullySkipped?.fullTree).toBe("ran");
+    // The suites the proof covers, from the script itself: not the root integration ones.
+    expect(FULL_TREE_SUITES).toEqual(["root", "agents", "packages", "agents-integration"]);
   };
-  // Every `fullySkipped` row of the plain lists and the packages list (the root integration list takes none).
+  // Every `fullySkipped` row of the lists the full-tree proof covers.
   const fullySkippedRows = () =>
-    Object.keys(SUITES)
-      .map((name) => suiteOf(name))
-      .filter((s) => s.key !== "scripts")
-      .flatMap((s) => JSON.parse(readFileSync(join(REPO_ROOT, s.list), "utf8")).fullySkipped ?? []);
+    FULL_TREE_SUITES.map((name) => suiteOf(name)).flatMap((s) => JSON.parse(readFileSync(join(REPO_ROOT, s.list), "utf8")).fullySkipped ?? []);
+  // Every `skippedInBothTrees` row of the lists the full-tree proof covers.
   const rowsOf = () =>
-    Object.keys(SUITES)
-      .map((name) => suiteOf(name))
-      .filter((s) => s.key !== "scripts")
+    FULL_TREE_SUITES.map((name) => suiteOf(name))
       .flatMap((s) => {
         const text = readFileSync(join(REPO_ROOT, s.list), "utf8");
         const listed = s.group ? Object.values(parseGroupList(text, s.key)).flatMap((f) => Object.keys(f)) : Object.keys(parseList(text));

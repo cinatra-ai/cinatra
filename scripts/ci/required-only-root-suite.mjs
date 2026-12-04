@@ -152,6 +152,9 @@
 // rows (skipped) apart from the `fullySkipped` rows (ran); an error of one run
 // cannot be passed off as the expected failure of another file.
 //
+// The full-tree proof covers the lists of the suites root, agents, packages and
+// agents-integration (FULL_TREE_SUITES); the rows of root-integration and
+// root-integration-files are not proven there.
 // Who proves the full-tree column: proveSkippedInFullTree(), called by a test
 // of __tests__/required-only-root-suite.test.mjs that the root unit job
 // ("Perpetual core invariants", `pnpm test:root`) runs on every pull request.
@@ -1026,12 +1029,15 @@ export function fullTreeEnv(env = process.env) {
  * `fullySkipped`, whose full-tree column is not proven here: see the header). Returns `{ rows, failures }`; a
  * failure is `{ suite, file, record, status, message }`.
  */
+/** The suites whose lists the full-tree proof covers: every suite but the root integration ones, whose files need a database. */
+export const FULL_TREE_SUITES = Object.freeze(Object.keys(SUITES).filter((name) => !["scripts", "tests"].includes(SUITES[name].key)));
+
 export function proveSkippedInFullTree({ root = REPO_ROOT, env = process.env } = {}) {
   const rows = [];
   const failures = [];
-  for (const name of Object.keys(SUITES)) {
+  for (const name of FULL_TREE_SUITES) {
     const suite = suiteOf(name);
-    if (suite.key === "scripts" || suite.key === "tests" || !existsSync(join(root, suite.list))) continue;
+    if (!existsSync(join(root, suite.list))) continue;
     const text = readFileSync(join(root, suite.list), "utf8");
     const members = suite.group ? parseGroupList(text, suite.key) : { [suite.dir]: parseList(text) };
     const proven = parseFullySkipped(text, Object.values(members).flatMap((f) => Object.keys(f)));
