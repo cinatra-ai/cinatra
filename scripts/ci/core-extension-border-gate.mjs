@@ -89,12 +89,12 @@
 // file of an excluded file's base name in another directory. Not read, by exact path:
 // config/build-config.manifest.json, the hand-kept input of scripts/config/generate-build-config.mjs:
 // its lists name packs for the generator (crossing (2)) and its comment and annotation fields may name
-// packs; reading it is a next stage. A config/ file that does not parse is a finding ("form not read
-// yet"). Stated limits: a symlinked file or directory, a `.jsonc` or `.json5` file, and deliberate
-// evasion (a leaf joined to other characters, a slug built from pieces, a pack named inside the excluded
-// file) are not read. Next stage: config/build-config.manifest.json (its non-generator, non-comment
-// positions), and JSON in the other root directories that hold tracked `.json` files today: scripts/
-// (145), migrations/ (86), tests/ (41), public/ (15), .github/ (7), docker/ (7).
+// packs; it is read by `pack-slug-in-core-manifest-json` (cinatra#5360, stage 2, below). A config/
+// file that does not parse is a finding ("form not read yet"). Stated limits: a symlinked file or
+// directory, a `.jsonc` or `.json5` file, and deliberate evasion (a leaf joined to other characters, a
+// slug built from pieces, a pack named inside the excluded file) are not read. Next stage: JSON in the
+// other root directories that hold tracked `.json` files today: scripts/ (145), migrations/ (86),
+// tests/ (41), public/ (15), .github/ (7), docker/ (7).
 //
 // SHORT NAME SETS (cinatra#5356, stage 1, rule `pack-short-name-set-in-core`): the short name of an
 // extension is its package leaf without the kind suffix (`quill` of `@scope/quill-connector`), derived
@@ -137,14 +137,26 @@
 // not read). A code file takes the text reading (table names, type ids, full package names), the
 // declared type id reading and the leaf reading; a JSON file takes the JSON leaf reading. A finding's
 // detail starts with the reading's own rule id. JSON under config/ is stage 6's. Stated limits: the
-// same as those readings'; JSON under migrations/ (manifest.d) and SQL files are not read; the
+// same as those readings'; JSON under migrations/ (manifest.d: stage 2 below) and SQL files are not read; the
 // migration reading reports the names of extensions the lock files pin (and the recorded list's); a
 // name no lock pins (a retired extension) is outside this stage, as such a reading would also report
 // core's reserved identities (the built-in assistant's package name). Next stage: a declared list of
 // core's reserved package identities, then the reading of names no lock pins; also
-// config/build-config.manifest.json (358 leaves today; its cure is generation from the manifests),
 // docker-compose*.yml and other YAML, package.json's pack lists, and short names without a kind suffix
 // (cinatra#5356).
+//
+// TWO HAND-WRITTEN MANIFESTS (cinatra#5360, stage 2, rule `pack-slug-in-core-manifest-json`): the JSON
+// leaf reading (stage 4's tokens and leaves) over config/build-config.manifest.json (the input of
+// scripts/config/generate-build-config.mjs; nothing generates it) and the `.json` files that are direct
+// children of migrations/manifest.d (the ledger fragments migrations/manifest-reader.mjs reads). Not
+// read, as comments no reader acts on: the manifest's top-level `//` and the `comment` member of a
+// `next*Packages` item, and a fragment's `summary`. In the key an array index is `[]` and a repeat at
+// the same place is an occurrence, so an inserted line moves no key. Stated limits: the frozen
+// migrations/manifest.json, a subfolder or non-JSON file of manifest.d, numbers, booleans, a leaf joined
+// to other characters, and comment places are not read. As in every leaf rule, a type id's package part
+// is a leaf (`@scope/<leaf>:x`, split at `:`) and is reported; the type id readings themselves
+// (`pack-type-id-in-core`: declared ids and namespaces) do not run on these files. Next stage: YAML,
+// package.json's pack lists, names no lock pins.
 //
 // TOOL-NAME SETS (cinatra#5364, rule `pack-named-tool-name-set`): a set named
 // `*TOOL_NAMES`/`*ToolNames` whose value is `new Set([...])` or an array literal is read by the parser. The same word
@@ -2380,7 +2392,7 @@ export const CONFIG_JSON_DIR = "config";
 export const CONFIG_JSON_EXCLUDED_FILES = new Map([
   [
     "config/build-config.manifest.json",
-    "the hand-kept input of scripts/config/generate-build-config.mjs: its lists name packs for the generator (crossing (2)) and its comment and annotation fields may name packs; reading it is a next stage",
+    "the hand-kept input of scripts/config/generate-build-config.mjs: read by its own rule, pack-slug-in-core-manifest-json (cinatra#5360, stage 2), so the entries of this rule stay shrink-only",
   ],
 ]);
 
@@ -2443,6 +2455,82 @@ export function scanOutsideRootsFile({ file, text, json, packs, workspacePackage
         ...scanPackLeafLiterals({ file, text, packs }),
       ];
   return found.map((f) => ({ ...f, rule: OUTSIDE_ROOTS_RULE, detail: `${f.rule}: ${f.detail}` }));
+}
+
+/** `pack-slug-in-core-manifest-json` (cinatra#5360, stage 2): the JSON leaf reading (scanPackLeafJson,
+ *  unchanged) over two hand-written manifests the product reads: the build config manifest (the input
+ *  of scripts/config/generate-build-config.mjs) and the migration ledger fragments (read by
+ *  migrations/manifest-reader.mjs). Its own rule id, so the base guard seeds it once and the entries of
+ *  the other JSON rules stay shrink-only. */
+export const MANIFEST_JSON_RULE = "pack-slug-in-core-manifest-json";
+
+/** The build config manifest, by exact path (stage 6 does not read it; this rule does). */
+export const BUILD_CONFIG_MANIFEST_FILE = "config/build-config.manifest.json";
+
+/** The directory of the migration ledger fragments (migrations/manifest-reader.mjs FRAGMENT_DIR). */
+export const MIGRATION_FRAGMENT_DIR = "migrations/manifest.d";
+
+/** The JSON files this rule reads, repo-relative and sorted: the build config manifest when it exists,
+ *  and every `.json` file that is a direct child of migrations/manifest.d (the ledger reader reads the
+ *  direct children and refuses any file there that is no fragment, so no name filter applies). */
+export function manifestJsonFiles(repoRoot) {
+  const files = existsSync(join(repoRoot, BUILD_CONFIG_MANIFEST_FILE)) ? [BUILD_CONFIG_MANIFEST_FILE] : [];
+  const dir = join(repoRoot, MIGRATION_FRAGMENT_DIR);
+  if (existsSync(dir)) {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (e.isFile() && e.name.endsWith(".json")) files.push(`${MIGRATION_FRAGMENT_DIR}/${e.name}`);
+    }
+  }
+  return files.sort();
+}
+
+/** The places of a manifest that are comments for people and that no reader acts on, as exact JSON
+ *  Pointers (not read, like a code comment): of the build config manifest the top-level `//` lines and
+ *  the `comment` member of an item of a `next*Packages` list (the generator writes it as a `//` line of
+ *  next.config.ts); of a ledger fragment its `summary`. Every other place is read. */
+export function manifestCommentPointers(file, doc) {
+  if (doc === null || typeof doc !== "object" || Array.isArray(doc)) return [];
+  if (file === BUILD_CONFIG_MANIFEST_FILE) {
+    const out = [jsonPointer(["//"])];
+    for (const [key, list] of Object.entries(doc)) {
+      if (!/^next.*Packages$/.test(key) || !Array.isArray(list)) continue;
+      list.forEach((item, i) => {
+        if (item !== null && typeof item === "object" && "comment" in item) out.push(jsonPointer([key, i, "comment"]));
+      });
+    }
+    return out;
+  }
+  return [jsonPointer(["summary"])];
+}
+
+/** The findings of one manifest: the JSON leaf reading of scanPackLeafJson (the same tokens, the same
+ *  leaves) under MANIFEST_JSON_RULE, minus the comment places. One difference, in the key only: an
+ *  array index of the place is written `[]` (the ledger refuses `*`) and a repeat of the same leaf at the same place is numbered
+ *  `(occurrence n)` in document order, as the code readings number repeats in one file. The build
+ *  config manifest's lists are long and ordered, so an index key would move for every line inserted
+ *  above it; a new entry that names a pack still adds an occurrence. A manifest that does not parse is
+ *  a finding ("form not read yet"), as in the other JSON rules. */
+export function scanManifestJson({ file, text, packs }) {
+  const { doc, unread } = parseProductJson(file, text);
+  if (unread !== null) return scanPackLeafJson({ file, text, packs, rule: MANIFEST_JSON_RULE });
+  const leaves = packLeafNames(packs);
+  const skip = new Set(manifestCommentPointers(file, doc));
+  const out = [];
+  const counts = new Map();
+  for (const { leaf, path, isKey } of jsonLeafOccurrences(doc, leaves, { skip })) {
+    const owners = leaves.get(leaf);
+    const place = jsonPointer(path.map((p) => (typeof p === "number" ? "[]" : p))) || "/";
+    out.push(
+      finding(
+        MANIFEST_JSON_RULE,
+        file,
+        1,
+        occurrenceDetail(counts, MANIFEST_JSON_RULE, `${leaf} (${owners.join(", ")}) at ${place}${isKey ? " (key)" : ""}`),
+        `core names the pack ${owners.join(", ")} by its unscoped name in a hand-written manifest; an extension's entries are derived from its own manifest, never written in core`,
+      ),
+    );
+  }
+  return out;
 }
 
 /** A TypeScript or JavaScript project config, which tsc reads with comments and trailing commas. */
@@ -3994,6 +4082,8 @@ export const KNOWN_RULES = new Set([
   "vendor-short-name-in-core-job",
   // cinatra#5357, stage 3.
   "vendor-short-name-in-core-export",
+  // cinatra#5360, stage 2: the build config manifest and the migration ledger fragments.
+  "pack-slug-in-core-manifest-json",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -4297,6 +4387,10 @@ export function scanRepository({
   for (const { file, json } of outsideRootsFiles(repoRoot)) {
     const text = readFileSync(join(repoRoot, file), "utf8");
     findings.push(...scanOutsideRootsFile({ file, text, json, packs, workspacePackages, declaredTypeIds: typeIds }));
+  }
+  // cinatra#5360, stage 2: the build config manifest and the migration ledger fragments.
+  for (const file of manifestJsonFiles(repoRoot)) {
+    findings.push(...scanManifestJson({ file, text: readFileSync(join(repoRoot, file), "utf8"), packs }));
   }
   keepRecordedKindDetails(findings, baseline.entries);
   // FAIL CLOSED (cinatra#4852): a tree whose product code holds no step-screen
