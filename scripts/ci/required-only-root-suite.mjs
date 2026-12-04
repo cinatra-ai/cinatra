@@ -208,7 +208,7 @@
 // scripts/ci/__tests__/required-only-tiers-not-yet-run.test.mjs takes them from scripts/audit/ci-pinned-tests-exist.mjs and fails on one that this run does not cover and scripts/ci/required-only-tiers-not-yet-run.list.json does not name (cinatra#5528).
 //
 // LIMITS, NEXT STAGE (not built). A test that reads whether an extension is on disk and returns early, or a suite that reads the required-only signal to drop cases, is not detected by this script (next stage, cinatra#5525).
-// Which integration tiers the workflows run is not read by this script; a tier added to a workflow without a list entry is not detected (next stage, cinatra#5528).
+// The single root integration test files that workflows run one by one do not run in the required-only tree yet (next stage, cinatra#5528); the tiers a workflow runs are compared with this run by the test named above.
 // The integration suite of packages/a2a is not run here yet (next stage,
 // cinatra#5528). Before it can join: (1) packages/a2a/vitest.integration.config.ts
 // (resolve, lines 18-26) cannot resolve the workspace packages that root src/
