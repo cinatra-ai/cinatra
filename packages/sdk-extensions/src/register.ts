@@ -43,8 +43,10 @@ import type { ExtensionHostContext } from "./host-context";
  * 2.7.0: added transport-named `SkillDeliveryMode` members — `hosted_shell`,
  *   `system_prompt_inline`, `provider_container`. The vendor-named members
  *   stay as deprecated legacy names until the next major (cinatra#5111,
- *   cinatra#5128). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.7.0" as const;
+ *   cinatra#5128).
+ * 2.7.1: `HostGoogleOAuthService.apiFetch` options name `signal` (typing
+ *   clarification only; the host already passed it on, cinatra#5169). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.7.1" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.
