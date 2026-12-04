@@ -37,6 +37,9 @@
 // `<repo>#<number>`), and in `EXPECTED_FAILURE_REASONS` with the failure it must
 // show. A listed point must fail for that reason (a point that starts to work,
 // or fails for another reason, fails the walk); an unlisted point must pass.
+// Each stated reason matches the WHOLE message (its pattern is anchored at both
+// ends, `^…$`; the guard checks that), so a failure that says more, such as a
+// refusal that also left bytes on disk, is not the listed one.
 // This is the in-process border proof's rule
 // (src/lib/__tests__/made-up-extension-border-proof.test.ts) in the same list
 // form, read by the reader of scripts/audit/lib/expected-failure-list.mjs.
@@ -99,7 +102,15 @@ export const EXPECTED_FAILURE_REASONS: Readonly<Record<string, RegExp>> = {
   // The upload road's pre-finalize probe runs `register(ctx)` with the ports the
   // install will have; an uploaded package is unsigned, so its requested
   // `capabilities` port is not granted, the probe's read of `registerProvider`
-  // on it throws, and the screen refuses the install in those words.
+  // on it throws, and the screen refuses the install in those words. The whole
+  // message, as composed by the port (src/lib/extension-host-context.ts:1516-1519),
+  // the probe (src/lib/extension-runtime-activate.ts:299), the install pipeline
+  // (src/lib/extension-install-pipeline.ts:935-938, the clean variant: the
+  // failed digest was removed), the supplied road
+  // (src/lib/extension-runtime-activate.ts:1315) and the dispatcher, which
+  // rolled the placeholder row back (packages/extensions/src/index.ts:1959-1962).
+  // A refusal that left bytes on disk or a row behind words its end otherwise
+  // and does not match.
   "connector.host-port-install":
-    /^the upload screen refused the install: .*host port "capabilities"\.registerProvider accessed but NOT GRANTED/,
+    /^the upload screen refused the install: install of (@quorvane\/upload-walk-[a-z0-9]+-port-connector) did not finalize the real-integrity pipeline \(supplied-install-failed:install of \1@1\.0\.0 could not activate \(register-threw:\[ExtensionHostContext\] \1: host port "capabilities"\.registerProvider accessed but NOT GRANTED — add "capabilities" to the extension manifest's cinatra\.requestedHostPorts \(least-privilege\)\.\): nothing was committed\. No install-op journal, grant or provenance was written, the failed digest was GC'd, and the implementation bundled in the image stays in service\.\) — the package is not anchorable; the placeholder install row was rolled back so a re-install re-runs the pipeline\.$/,
 };

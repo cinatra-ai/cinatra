@@ -127,6 +127,60 @@ describe("the booted application's extension points stand on a list that only sh
     expect(Object.keys(EXPECTED_FAILURE_REASONS).sort()).toEqual(Object.keys(EXPECTED_FAILURES).sort());
   });
 
+  it("every stated reason matches the whole message, anchored at both ends", () => {
+    for (const [id, reason] of Object.entries(EXPECTED_FAILURE_REASONS)) {
+      expect(reason.source.startsWith("^"), `the reason of ${id} starts with ^`).toBe(true);
+      expect(
+        reason.source.endsWith("$") && !reason.source.endsWith("\\$"),
+        `the reason of ${id} ends with $`,
+      ).toBe(true);
+    }
+  });
+
+  it("the host-port point's reason is the clean refusal, word for word", () => {
+    const reason = EXPECTED_FAILURE_REASONS["connector.host-port-install"]!;
+    const pkg = "@quorvane/upload-walk-mj3k9x2apl-port-connector";
+    // The message as the product composes it, piece by piece.
+    // src/lib/extension-host-context.ts:1516-1519 — an ungranted port's refusal.
+    const portRefusal = (port: string, prop: string) =>
+      `[ExtensionHostContext] ${pkg}: host port "${port}".${prop} accessed but NOT GRANTED — ` +
+      `add "${port}" to the extension manifest's cinatra.requestedHostPorts (least-privilege).`;
+    // src/lib/extension-install-pipeline.ts:925-938 — a fresh install the probe refused.
+    const pipeline = (gateReason: string, bytesNote: string) =>
+      `install of ${pkg}@1.0.0 could not activate ` +
+      `(${gateReason}): nothing was committed. No install-op journal, grant or ` +
+      `provenance was written, ${bytesNote}, and the implementation bundled in the ` +
+      `image stays in service.`;
+    // packages/extensions/src/index.ts:1959-1962 — the placeholder row rolled back.
+    const dispatcher = (reasonText: string) =>
+      `install of ${pkg} did not finalize the real-integrity pipeline ` +
+      `(${reasonText}) — the package is not anchorable; the placeholder ` +
+      `install row was rolled back so a re-install re-runs the pipeline.`;
+    // src/lib/extension-runtime-activate.ts:299 (probe) and :1315 (supplied road);
+    // the spec's own prefix for a refusal read off the toast.
+    const shown = (port: string, prop: string, bytesNote: string) =>
+      `the upload screen refused the install: ${dispatcher(
+        `supplied-install-failed:${pipeline(`register-threw:${portRefusal(port, prop)}`, bytesNote)}`,
+      )}`;
+    const removed = "the failed digest was GC'd";
+    const leftOnDisk = "the materialized bytes are still on disk and need clearing";
+
+    expect(shown("capabilities", "registerProvider", removed)).toMatch(reason);
+    // A refusal that left the bytes on disk is not the listed one.
+    expect(shown("capabilities", "registerProvider", leftOnDisk)).not.toMatch(reason);
+    // Another port, or another property of the port, is not it either.
+    expect(shown("settings", "registerProvider", removed)).not.toMatch(reason);
+    expect(shown("capabilities", "resolveProviders", removed)).not.toMatch(reason);
+    // Nor the dispatcher's other ending (no placeholder row rolled back), nor more text after it.
+    expect(
+      shown("capabilities", "registerProvider", removed).replace(
+        "the package is not anchorable; the placeholder install row was rolled back so a re-install re-runs the pipeline.",
+        "the new digest is not anchorable; the previous install (if any) was left intact.",
+      ),
+    ).not.toMatch(reason);
+    expect(`${shown("capabilities", "registerProvider", removed)} More.`).not.toMatch(reason);
+  });
+
   it("an issue is a real issue reference, never a placeholder", () => {
     expect(isIssueReference("cinatra#123")).toBe(true);
     expect(isIssueReference("cinatra-ui#5533")).toBe(true);
