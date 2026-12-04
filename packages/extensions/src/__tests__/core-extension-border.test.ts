@@ -5188,17 +5188,6 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       expect(got).toEqual([VENDOR_PAGE_FINDING]);
     });
 
-    // Stated limit: an import through a workspace package's `exports` map is not read; only a
-    // relative or tsconfig-aliased specifier is.
-    it("stated limit: a page importing a package subpath that only the package's `exports` map resolves is no finding", () => {
-      const got = pageFindings({
-        "packages/made/package.json": JSON.stringify({ name: "@made/pkg", exports: { "./sub": "./src/zorblax-bridge.ts" } }),
-        "packages/made/src/zorblax-bridge.ts": "export const z = 1;\n",
-        "src/app/pkg/page.tsx": 'import { z } from "@made/pkg/sub";\nexport default function P() { return z; }\n',
-      });
-      expect(got).toEqual([VENDOR_PAGE_FINDING]);
-    });
-
     it("is a rule of its own, and on the real tree every finding is recorded with its removing issue, and nothing else is", () => {
       expect(gate.KNOWN_RULES.has(PAGE_RULE)).toBe(true);
       const r = vgate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
@@ -5210,6 +5199,148 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
       expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
     }, 120_000);
+
+    // cinatra#5361, stage 2 (rule `core-page-imports-vendor-named-package-export`): a bare import of a
+    // made-up workspace package with an `exports` map. Every target of the matched export entry is
+    // read, under any condition. Each tree also holds a control page that reaches a vendor-named file
+    // through the map, so a check without this reading fails by assertion.
+    describe("core-page-imports-vendor-named-package-export", () => {
+      const EXPORTS_RULE = "core-page-imports-vendor-named-package-export";
+      const PKG_FILES = {
+        "packages/x/src/zorblax-bridge.ts": "export const z = 1;\n",
+        "packages/x/src/zorblax-types.d.ts": "export type T = number;\n",
+        "packages/x/src/zorblax-theme.css": ".a { color: red; }\n",
+        "packages/x/src/plain.ts": "export const p = 1;\n",
+        "packages/x/src/plain.d.ts": "export type T = number;\n",
+        "src/app/ctl/page.tsx": 'import "@example-org/x/ctl";\nexport default function P() { return null; }\n',
+      };
+      const STAGE_ONE = `${PAGE_RULE} ${VENDOR_PAGE_FINDING}`;
+      const CONTROL = `${EXPORTS_RULE} src/app/ctl/page.tsx imports packages/x/src/zorblax-bridge.ts (file zorblax-bridge carries zorblax)`;
+      const X = (target: string, name: string) => `${EXPORTS_RULE} src/app/x/page.tsx imports packages/x/src/${target} (file ${name} carries zorblax)`;
+      const BRIDGE = X("zorblax-bridge.ts", "zorblax-bridge");
+      // The findings of both page rules as `rule file detail`, sorted, or the message the check fails
+      // with. `exportsValue` is the package's `exports` (the control key is added to a subpath map);
+      // `pages` maps a page folder under src/app to the specifier it imports.
+      const run = (exportsValue: unknown, pages: Record<string, string>, extra: Record<string, string> = {}): string[] => {
+        const isMap = exportsValue !== null && typeof exportsValue === "object" && !Array.isArray(exportsValue) && Object.keys(exportsValue as object).some((k) => k.startsWith("."));
+        const value = isMap ? { "./ctl": "./src/zorblax-bridge.ts", ...(exportsValue as object) } : exportsValue;
+        const files: Record<string, string> = {
+          ...PKG_FILES,
+          ...extra,
+          "packages/x/package.json": JSON.stringify({ name: "@example-org/x", exports: value }),
+        };
+        // A sugar `exports` value exports only the root: the control page then imports a second package.
+        if (!isMap) {
+          files["packages/ctl/package.json"] = JSON.stringify({ name: "@example-org/ctl", exports: { ".": "./src/zorblax-bridge.ts" } });
+          files["packages/ctl/src/zorblax-bridge.ts"] = "export const z = 1;\n";
+          files["src/app/ctl/page.tsx"] = 'import "@example-org/ctl";\nexport default function P() { return null; }\n';
+        }
+        for (const [page, spec] of Object.entries(pages)) files[`src/app/${page}/page.tsx`] = `import "${spec}";\nexport default function P() { return null; }\n`;
+        try {
+          return withTree({ ...TSCONFIG, ...VENDOR_PAGE, ...files }, (root) => {
+            const baselinePath = path.join(root, "ledger.json");
+            writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+            const r = vgate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map(), vendorShortNames: derive(root) });
+            return r.violations
+              .filter((f) => f.rule === PAGE_RULE || f.rule === EXPORTS_RULE)
+              .map((f) => `${f.rule} ${f.file} ${f.detail}`)
+              .sort();
+          });
+        } catch (err) {
+          return [`threw: ${(err as Error).message}`];
+        }
+      };
+      const SUGAR_CONTROL = `${EXPORTS_RULE} src/app/ctl/page.tsx imports packages/ctl/src/zorblax-bridge.ts (file zorblax-bridge carries zorblax)`;
+
+      it("1. a plain string target that is vendor-named is a finding", () => {
+        expect(run({ "./a": "./src/zorblax-bridge.ts" }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
+      });
+
+      it("2. a neutral `types` declaration beside a vendor-named `import` target is a finding", () => {
+        expect(run({ "./a": { types: "./src/plain.d.ts", import: "./src/zorblax-bridge.ts" } }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
+      });
+
+      it("3. a vendor-named `types` declaration beside a neutral `import` target is a finding", () => {
+        expect(run({ "./a": { types: "./src/zorblax-types.d.ts", import: "./src/plain.ts" } }, { x: "@example-org/x/a" })).toEqual([
+          STAGE_ONE,
+          CONTROL,
+          X("zorblax-types.d.ts", "zorblax-types.d"),
+        ]);
+      });
+
+      it("4. a vendor-named target under nested conditions of any name is a finding", () => {
+        expect(run({ "./a": { node: { "made-up-condition": "./src/zorblax-bridge.ts" }, default: "./src/plain.ts" } }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
+      });
+
+      it("5. a vendor-named member of an array target is a finding", () => {
+        expect(run({ "./a": ["./src/plain.ts", "./src/zorblax-bridge.ts"] }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
+      });
+
+      it("6. a `./*` pattern key: the matched part replaces every `*` of the target", () => {
+        expect(run({ "./w/*": "./src/*.ts" }, { x: "@example-org/x/w/zorblax-bridge", neutral: "@example-org/x/w/plain" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
+      });
+
+      it("7. an exact key beats a pattern, and the pattern with the longest prefix beats a shorter one", () => {
+        const map = { "./w/a": "./src/plain.ts", "./w/*": "./src/plain.ts", "./*": "./src/zorblax-bridge.ts" };
+        expect(run(map, { x: "@example-org/x/q", exact: "@example-org/x/w/a", longer: "@example-org/x/w/b" })).toEqual([
+          STAGE_ONE,
+          CONTROL,
+          `${EXPORTS_RULE} src/app/x/page.tsx imports packages/x/src/zorblax-bridge.ts (file zorblax-bridge carries zorblax)`,
+        ]);
+      });
+
+      it("8. a `null` target is no target: an excluded subpath and a `null` condition branch are no finding and do not stop the check", () => {
+        expect(run({ "./a": null, "./b": { types: null, default: "./src/plain.ts" } }, { x: "@example-org/x/a", y: "@example-org/x/b" })).toEqual([STAGE_ONE, CONTROL]);
+      });
+
+      it("9. a subpath no key of the map matches stops the check, naming the page, the line and the specifier", () => {
+        expect(run({ "./a": "./src/plain.ts" }, { x: "@example-org/x/missing" })).toEqual([
+          expect.stringContaining('threw: [core-extension-border] src/app/x/page.tsx:1 imports "@example-org/x/missing" from the workspace package in packages/x, and no key of its exports map matches the subpath'),
+        ]);
+      });
+
+      it("9b. a target that is not a string, an array, an object or null stops the check", () => {
+        expect(run({ "./a": { default: 7 } }, { x: "@example-org/x/a" })).toEqual([
+          expect.stringContaining('threw: [core-extension-border] src/app/x/page.tsx:1 imports "@example-org/x/a" from the workspace package in packages/x, and a target is a number'),
+        ]);
+      });
+
+      it("10. an entry whose every target is neutral is no finding", () => {
+        expect(run({ "./a": { types: "./src/plain.d.ts", default: "./src/plain.ts" } }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL]);
+      });
+
+      it("11. an asset target (a stylesheet) is judged by its path like any other target", () => {
+        expect(run({ "./theme.css": "./src/zorblax-theme.css" }, { x: "@example-org/x/theme.css" })).toEqual([STAGE_ONE, CONTROL, X("zorblax-theme.css", "zorblax-theme")]);
+      });
+
+      it("12. the sugar forms are the entry of the package root: a string, an array, a conditions object; a subpath of them stops the check", () => {
+        expect(run("./src/zorblax-bridge.ts", { x: "@example-org/x" })).toEqual([STAGE_ONE, SUGAR_CONTROL, BRIDGE]);
+        expect(run(["./src/plain.ts", "./src/zorblax-bridge.ts"], { x: "@example-org/x" })).toEqual([STAGE_ONE, SUGAR_CONTROL, BRIDGE]);
+        expect(run({ import: "./src/zorblax-bridge.ts", default: "./src/plain.ts" }, { x: "@example-org/x" })).toEqual([STAGE_ONE, SUGAR_CONTROL, BRIDGE]);
+        expect(run({ ".": "./src/zorblax-bridge.ts" }, { x: "@example-org/x" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
+        expect(run("./src/plain.ts", { x: "@example-org/x/a" })).toEqual([
+          expect.stringContaining('threw: [core-extension-border] src/app/x/page.tsx:1 imports "@example-org/x/a" from the workspace package in packages/x, and its exports map exports only the package root'),
+        ]);
+      });
+
+      it("13. the same file imported by a relative path is a finding of the stage 1 rule only, so an import is reported once", () => {
+        expect(run({ "./a": "./src/zorblax-bridge.ts" }, { x: "@example-org/x/a" }, {
+          "src/app/direct/page.tsx": 'import "../../../packages/x/src/zorblax-bridge";\nexport default function P() { return null; }\n',
+        })).toEqual([STAGE_ONE, `${PAGE_RULE} src/app/direct/page.tsx imports packages/x/src/zorblax-bridge.ts (file zorblax-bridge carries zorblax)`, CONTROL, BRIDGE].sort());
+      });
+
+      it("14. is a rule of its own, and on the real tree every finding is recorded with its removing issue, and nothing else is", () => {
+        expect(gate.KNOWN_RULES.has(EXPORTS_RULE)).toBe(true);
+        const r = vgate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+        const found = r.findings.filter((f) => f.rule === EXPORTS_RULE).map((f) => `${f.file}::${f.detail}`).sort();
+        const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+        expect(doc.rules).toContain(EXPORTS_RULE);
+        const recorded = doc.entries.filter((x: { rule: string }) => x.rule === EXPORTS_RULE);
+        expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
+        expect(found).not.toEqual([]);
+        expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
+      }, 120_000);
+    });
   });
 });
 

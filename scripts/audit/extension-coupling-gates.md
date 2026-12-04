@@ -61,7 +61,13 @@ road reads. It is not in the branch protection list. The job of
      style, of a table that a core registration loop looks its tool names up
      in) and `pack-flow-shape-in-core` (a string in core that equals a shape
      value, `_shape` or `result_shape` of a passthrough step, that only the flow
-     files of one extension family name). Its tests run in the job "Canonical
+     files of one extension family name). For a core page (cinatra#5361),
+     `core-page-imports-vendor-named-module` reads a route entry file's
+     relative or aliased import of a vendor-named module, and
+     `core-page-imports-vendor-named-package-export` a bare import of a
+     workspace package: every target of the matched export entry, under any
+     condition; it is a rule of its own because a later stage of a rule on main
+     is seeded once. Its tests run in the job "Canonical
      extension invariants".
      List: `scripts/ci/core-extension-border-baseline.json`. Against the base, a
      new entry, a new recorded file or a raised count fails (a new rule is

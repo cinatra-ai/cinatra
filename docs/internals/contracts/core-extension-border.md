@@ -845,7 +845,7 @@ Next stage:
 - an extension checked out at a custom path (`path` in its `cinatra.devExtensions` entry): today
   only `extensions/<scope without @>/<name>` is read.
 
-### `core-page-imports-vendor-named-module` (cinatra#5361, stage 1)
+### `core-page-imports-vendor-named-module` (cinatra#5361, stage 1) and `core-page-imports-vendor-named-package-export` (stage 2)
 
 A core page reaches a vendor also when it imports a core module that is named after one. This rule
 finds a route entry file of the app router that imports such a module. It derives no vendor and
@@ -890,18 +890,42 @@ What the check reads:
   4. the path as a folder with `index.<ext>`, each code extension in the order above.
   A path none of these completes is compared as written. None of the specifiers of core's route
   entry files ends in a JS extension today.
-- Any other specifier is not read: a bare package name or a package subpath that no `tsconfig.json`
-  path alias matches derives nothing. A workspace package whose root or subpath a `tsconfig.json`
-  alias maps (for example `@cinatra-ai/sdk-ui` -> `./packages/sdk-ui/src/index.ts`) is read through
-  that alias, as above.
-- A finding: the resolved module file, or a folder on its path, is a name
-  `vendor-short-name-in-core-name` reports. A folder that the page itself stands in is the page's
-  own name and is left to that rule. Each import gives one finding, keyed
+- A workspace package whose root or subpath a `tsconfig.json` alias maps (for example
+  `@cinatra-ai/sdk-ui` -> `./packages/sdk-ui/src/index.ts`) is read through that alias, as above.
+- Stage 2, rule `core-page-imports-vendor-named-package-export`: a bare specifier that no alias
+  matches, whose package name (`@scope/name`, before any subpath) is a package under `packages/` (by
+  its `package.json` name) and whose `package.json` has an `exports` field. The check reads every
+  target of the matched export entry, under any condition. The entry is found by Node's documented
+  matching: the package root is `.`, a subpath is `./<rest>`; the sugar forms (`exports` as a
+  string, an array, or a conditions object without subpath keys) are the entry of `.`; else an exact
+  subpath key first, then the pattern key with one `*` whose prefix and suffix match (the longest
+  prefix first, then the longest key), with every `*` of each target replaced by the matched part.
+  Every target of that entry is taken: each condition branch whatever its name (`types`, `import`,
+  `require`, `default` or any other), nested conditions and array members included; a `null` target
+  is no target. Each target is a path inside the package, judged as written, whatever its kind (code,
+  declaration file, JSON, stylesheet). No resolver is asked which one target a tool picks: the page
+  reaches a vendor-named module under at least one condition. The check stops, with a message that
+  names the page, the line and the specifier, when the entry cannot be read: no key matches the
+  subpath (a subpath of a sugar form included), the map mixes subpath keys and condition keys, a
+  target is not a string, an array, an object or `null`, or a string target is not a `./` path inside
+  the package (a `.`, `..` or `node_modules` segment).
+- Any other specifier is not read: a bare package name or a package subpath of an npm dependency.
+- A finding: the module file, or a folder on its path, is a name `vendor-short-name-in-core-name`
+  reports. Each specifier takes exactly one road: a relative or aliased one gives findings of
+  `core-page-imports-vendor-named-module`, a bare workspace one read through an `exports` map
+  findings of `core-page-imports-vendor-named-package-export` (one per vendor-named target), so one
+  import is reported once. Stage 2 is a rule of its own because a rule on main only shrinks: a later
+  stage of the same property is seeded once with what it finds. A folder that the page itself stands
+  in is the page's own name and is left to that rule. Each import gives one finding, keyed
   `<page>::imports <module file> (<the vendor-name rule's detail>)`; a second import of the same
   module in the same page carries `(occurrence 2)`.
 
-The rule had 10 findings when it was seeded: 5 API routes and 5 imports of 3 pages. Each one stands
-in the ledger with the issue that removes it.
+The rule had 10 findings when it was seeded: 5 API routes and 5 imports of 3 pages. Stage 2 had one
+when it was seeded: `src/app/configuration/skills/page.tsx` imports `@cinatra-ai/sdk-ui/nango`,
+whose export entry is the single target `packages/sdk-ui/src/nango.ts`. Each finding stands in the
+ledger with the issue that removes it. The `exports` maps of the packages under `packages/` use
+exact keys with string targets and one conditions object (`types` and `default`); no pattern key,
+array, `null` or sugar form.
 
 Stated limits:
 
@@ -911,8 +935,13 @@ Stated limits:
   substitution) is not read.
 - A specifier with a trailing slash (a folder import such as `@/lib/x/`) is not completed to the
   folder's index file the way the walk compares names, so it is not read.
-- An import through a workspace package's `exports` map is not read. Only relative and
-  `tsconfig.json`-aliased specifiers are resolved; no `exports` map is consulted.
+- Stage 2 reads a target as written: a target that names no existing file is still compared by its
+  path, and a target is not completed with an extension. A folder key ending in `/` (removed from
+  Node) matches nothing and so stops the check. Node's checks of percent-encoded segments
+  (`%2e`) are not made.
+- A bare specifier of a workspace package without an `exports` field, and no alias, is not read.
+- A package under `extensions/` is not a workspace package of `packages/`, so an import of it is not
+  read here.
 - A bare specifier of a package outside `packages/` (an npm dependency) is not read.
 - A CommonJS `require()` call is not read (route entry files are ES modules; count of `require(`
   calls in the 253 route entry files today: 0). A call of a function named `require` is a call of
@@ -936,11 +965,12 @@ Next stage:
 - an extensionless type import that resolves only to a declaration file (`.d.ts`, `.d.mts`);
 - types named in JSDoc comments of JavaScript route files, once a public compiler function reaches
   every tag's type expression;
-- imports through a workspace package's `exports` map. One real case stands today:
-  `src/app/configuration/skills/page.tsx` imports `@cinatra-ai/sdk-ui/nango`, which the UI
-  package's `exports` map points at its connection module `packages/sdk-ui/src/nango.ts`. The
-  repository's `scripts/route-graph.mjs` already resolves `exports` maps, standard wildcard patterns
-  included (`pkgJsonSubpathEntry`, about line 272); that stage reuses it.
+- named from the review of pull request 5583: a helper that is not a route entry file and imports a
+  vendor-named module (`src/app/configuration/llm/apis-page.tsx`, about line 7), and a server action
+  that is not a route entry file and does the same (`src/app/setup/model/actions.ts`, about line 32);
+- the tool-table rule (`pack-named-core-tool-table`) asks `ts.resolveModuleName` for one file without
+  the import's resolution mode; the three reviews of pull request 5595 showed that asking a resolver
+  for one file can give the wrong file, so that rule's resolution is to be checked the same way.
 
 ### `vendor-short-name-in-core-table` and `vendor-short-name-in-core-job` (cinatra#5357, stage 2)
 
