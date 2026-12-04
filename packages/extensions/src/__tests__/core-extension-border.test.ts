@@ -5301,8 +5301,8 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
         expect(run({ "./a": { types: "./src/plain.d.ts", import: "./src/zorblax-bridge.ts", default: "./src/plain.ts" } }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
       });
 
-      it("22. condition names are not interpreted: a key \"4294967296\" with a neutral `default` is read, and is no finding", () => {
-        expect(run({ "./a": { "4294967296": "./src/plain.ts", default: "./src/plain.ts" } }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL]);
+      it("22. condition names are not interpreted: a vendor-named target under a key \"4294967296\" before a neutral `default` is a finding", () => {
+        expect(run({ "./a": { "4294967296": "./src/zorblax-bridge.ts", default: "./src/plain.ts" } }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
       });
 
       // Every other form is not judged: no finding.
@@ -5311,17 +5311,18 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
         ["an array target", { "./a": ["./src/zorblax-bridge.ts", "./src/plain.ts"] }, "@example-org/x/a"],
         ["an array whose first member is a conditions object", { "./a": [{ import: "./src/plain.ts" }, "./src/zorblax-bridge.ts"] }, "@example-org/x/a"],
         ["an array with an invalid member", { "./a": ["../outside.ts", "./src/zorblax-bridge.ts"] }, "@example-org/x/a"],
-        ["the review's array under `default`", { "./a": { default: ["../invalid.ts", { import: "./src/plain.ts" }] } }, "@example-org/x/a"],
+        ["the review's array under `default`", { "./a": { default: ["../invalid.ts", { import: "./src/zorblax-bridge.ts" }] } }, "@example-org/x/a"],
         ["a `null` target", { "./a": null }, "@example-org/x/a"],
         ["a `null` condition branch", { "./a": { types: null, default: "./src/zorblax-bridge.ts" } }, "@example-org/x/a"],
-        ["a value that is not a string", { "./a": { default: 7 } }, "@example-org/x/a"],
+        ["a value that is not a string", { "./a": { import: "./src/zorblax-bridge.ts", default: 7 } }, "@example-org/x/a"],
         ["a `./*` pattern key", { "./w/*": "./src/*.ts" }, "@example-org/x/w/zorblax-bridge"],
-        ["the review's pattern capture with a slash", { "./feature*": "./src/feature*.ts" }, "@example-org/x/feature/zorblax-bridge"],
+        // The file the capture reaches exists, so a reading of patterns would report it.
+        ["the review's pattern capture with a slash", { "./feature*": "./src/feature*.ts" }, "@example-org/x/feature/zorblax-bridge", { "packages/x/src/feature/zorblax-bridge.ts": "export const z = 1;\n" }],
         ["a folder key", { "./w/": "./src/" }, "@example-org/x/w/zorblax-bridge.ts"],
         ["a subpath no key matches", { "./a": "./src/zorblax-bridge.ts" }, "@example-org/x/missing"],
         ["a target that does not start with ./", { "./a": "src/zorblax-bridge.ts" }, "@example-org/x/a"],
-      ])("not judged: %s gives no finding", (_form, map, spec) => {
-        expect(run(map, { x: spec })).toEqual([STAGE_ONE, CONTROL]);
+      ])("not judged: %s gives no finding", (_form, map, spec, extra?: Record<string, string>) => {
+        expect(run(map, { x: spec }, extra ?? {})).toEqual([STAGE_ONE, CONTROL]);
       });
 
       it.each([
