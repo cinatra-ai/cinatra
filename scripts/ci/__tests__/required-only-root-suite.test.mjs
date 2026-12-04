@@ -517,6 +517,10 @@ describe("the root integration test files run one by one (cinatra#5528)", () => 
     expect(Object.keys(r.members)).toHaveLength(11);
     for (const m of Object.keys(r.members)) expect(r.envs[m].CINATRA_DB_INTEGRATION_TESTS, m).toBe("1");
     expect(Object.values(r.envs).filter((e) => e.SUPABASE_SCHEMA === "cinatra_exec_run_seam")).toHaveLength(1);
+    // The blog-pipeline test skips every case without the optional blog-post-artifact folder (review one of 5555).
+    const blog = "src/lib/__tests__/integration/blog-pipeline-install-record-heal.integration.test.ts";
+    expect(r.members[blog]).toEqual({ [blog]: "cinatra#4853" });
+    expect([...r.proven]).toEqual([blog]);
   });
 });
 
@@ -1056,6 +1060,17 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
         expect(extra.text).toMatch(/a\.integration\.test\.ts\] FAIL — pass 1: the run reported a file it was not asked for: src\/lib\/__tests__\/integration\/c\.test\.ts\./);
       });
 
+      it("a member's run whose file failed but which exits 0 is refused, listed (pass 2) or not (pass 1), and its file is not judged", async () => {
+        await readyRf();
+        const listed = rfRun({ [RF_A]: [RF_A], [RF_B]: [] }, { [RF_A]: "fail", [RF_B]: "pass" }, { over: { when: RF_A, exit: 0 } });
+        expect(listed.ok).toBe(false);
+        expect(listed.text).toMatch(/a\.integration\.test\.ts\] FAIL — pass 2, the files that must still fail \(1\): the test runner exited 0 although a file failed/);
+        const unlisted = rfRun({ [RF_A]: [], [RF_B]: [] }, { [RF_A]: "fail", [RF_B]: "pass" }, { over: { when: RF_A, exit: 0 } });
+        expect(unlisted.ok).toBe(false);
+        expect(unlisted.text).toMatch(/a\.integration\.test\.ts\] FAIL — pass 1: the test runner exited 0 although a file failed/);
+        expect(unlisted.text).not.toMatch(/fail with only the required extensions present/);
+      });
+
       it("the full-tree proof leaves this list alone: its `fullySkipped` rows are not proven there (stated limit)", async () => {
         await readyFull();
         expect(Object.keys(SUITES)).toContain("root-integration-files");
@@ -1100,6 +1115,20 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
         expect(r.ok, r.lines.join("\n")).toBe(false);
         expect(r.lines.join("\n")).toMatch(/the test runner reported an error outside the files' results: the report says success=true, numFailedTestSuites=1, numFailedTests=0 while 0 of its 2 file\(s\) failed/);
         expect(full({ when: "src/b.test.ts", numFailedTestSuites: 1 })).toEqual({ rows: ["src/b.test.ts", "src/x.test.ts"], failures: [runFailure("src/b.test.ts", "skippedInBothTrees", /numFailedTestSuites=1/)] });
+      });
+
+      // The exit agrees with the rows both ways (review one of 5555).
+      it("a run of rows expected to fail whose file failed but which exits 0 is refused, in pass 2 and in the full-tree proof", async () => {
+        await readyFull();
+        const { EXITED_ZERO } = await import("../required-only-root-suite.mjs");
+        expect(EXITED_ZERO).toBe("the test runner exited 0 although a file failed");
+        const r = pass2({ when: "src/a.test.ts", exit: 0 });
+        expect(r.ok, r.lines.join("\n")).toBe(false);
+        expect(r.lines.join("\n")).toMatch(/pass 2, the files that must still fail \(1\): the test runner exited 0 although a file failed: 1 of its 1 file\(s\) failed/);
+        expect(full({ when: "src/x.test.ts", exit: 0 }, { ...STATUSES_OF, "src/x.test.ts": "fail" })).toEqual({
+          rows: ["src/b.test.ts", "src/x.test.ts"],
+          failures: [runFailure("src/x.test.ts", "fullySkipped", /^the test runner exited 0 although a file failed: 1 of its 1 file\(s\) failed$/)],
+        });
       });
 
       it("pass 1 that exits 0 with `success: false` fails", async () => {

@@ -135,7 +135,11 @@
 //      error is `testResults[].message`). Vitest 4's JSON reporter writes no
 //      list of unhandled errors: one shows only as a non-zero exit. Otherwise
 //      "the test runner reported an error outside the files' results", and no
-//      file of that run is judged.
+//      file of that run is judged. The exit agrees with the rows both ways: a
+//      run exits 0 exactly when no row failed, so a run that exits 0 although
+//      a row failed fails as "the test runner exited 0 although a file failed",
+//      and no file of that run is judged (a non-zero exit with no failed row:
+//      rules 2 and 3).
 //   2. A run whose files may only pass or be skipped must exit 0 with
 //      `success` true; a non-zero exit with no failed file fails the run,
 //      whatever the rows say (a failed file there is a wrong status itself).
@@ -763,6 +767,8 @@ export function runsByExpectation(files, expected) {
 export const RUNNER_ERROR = "the test runner reported an error outside the files' results";
 /** The verdict on a run that was ended by a signal, could not start, or gave no exit status (rule 0). */
 export const DID_NOT_END = "the test run did not end by itself";
+/** The verdict on a run that exited 0 while a row of its report failed (rule 1). */
+export const EXITED_ZERO = "the test runner exited 0 although a file failed";
 /** The verdict on a run whose report holds a file it was not asked for (rule 1). */
 export const NOT_ASKED = "the run reported a file it was not asked for";
 
@@ -772,8 +778,8 @@ export const NOT_ASKED = "the run reported a file it was not asked for";
  * else `{ rule, message }`. Rule 0: a signal, a spawn error or no numeric exit
  * status. Rule 1: no readable report, a report row for a file outside `asked`
  * (repository-relative; null: any) or inside `excluded`, or `success`,
- * `numFailedTestSuites` or `numFailedTests` that its rows do not explain; no
- * file of the run is judged then. Rules 2 (`strict`) and 3: a non-zero exit
+ * `numFailedTestSuites` or `numFailedTests` that its rows do not explain, or an
+ * exit 0 while a row failed; no file of the run is judged then. Rules 2 (`strict`) and 3: a non-zero exit
  * with no failed file. The report's own failure rule is the one of
  * scripts/ci/vitest-tier-coverage.mjs (`success !== true` fails a run).
  */
@@ -792,6 +798,7 @@ export function runError({ status, signal = null, error = null, report }, { stri
   if (failed ? report.success !== false : report.success !== true || report.numFailedTestSuites > 0 || report.numFailedTests > 0) {
     return { rule: 1, message: `${RUNNER_ERROR}: the report says ${fields} while ${failed} of its ${report.testResults.length} file(s) failed (vitest exit ${status})` };
   }
+  if (status === 0 && failed) return { rule: 1, message: `${EXITED_ZERO}: ${failed} of its ${report.testResults.length} file(s) failed` };
   if (status !== 0 && !failed) {
     const why = strict ? "in a run whose files may only pass or be skipped, and no file failed" :"and no file of the run failed, so the exit is unexplained";
     return { rule: strict ? 2 : 3, message: `${RUNNER_ERROR}: vitest exited ${status} ${why} (read the vitest output above)` };
