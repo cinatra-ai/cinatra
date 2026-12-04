@@ -2,32 +2,38 @@
 // NOT IS RECORDED (cinatra#5528, Done-when lines 2 and 3).
 //
 // Proves: every workflow file under .github/workflows/ is parsed with the
-// `yaml` package, and only `jobs.<job>.steps[].run` strings are read as
-// commands (scripts/ci/lib/integration-tier-runs.mjs says how). Every root
-// integration tier (a root package.json script that runs `vitest run --config
-// vitest/integration/<x>.config.ts`) and every root integration test file that a
-// step runs is either run by the required-only suite `root-integration` (the
-// tiers its list names, read through scripts/ci/required-only-root-suite.mjs)
-// or stands on scripts/ci/required-only-tiers-not-yet-run.list.json with its
-// issue. That list only shrinks: an entry new against the base fails (the
-// shared guard scripts/audit/lib/floor-base-guard.mjs, base from
-// REQUIRED_ONLY_LIST_BASE, else the pull request's base branch), and an entry
-// that the required-only run covers, or that no workflow runs, fails as stale.
-// A vitest call from the root that cannot be read fails closed.
+// `yaml` package, and only `jobs.<job>.steps[].run` strings are taken; each is
+// read by the pinned-tests checker's reader (scripts/audit/ci-pinned-tests-exist.mjs;
+// scripts/ci/lib/integration-tier-runs.mjs names the functions). Every root
+// integration tier (a root package.json script that runs one
+// `vitest/integration/<x>.config.ts` wholesale) and every root integration
+// test file that a step runs is either run by the required-only suite
+// `root-integration` (the tiers its list names, read through
+// scripts/ci/required-only-root-suite.mjs) or stands on
+// scripts/ci/required-only-tiers-not-yet-run.list.json with its issue. That
+// list only shrinks: an entry new against the base fails (the shared guard
+// scripts/audit/lib/floor-base-guard.mjs, base from REQUIRED_ONLY_LIST_BASE,
+// else the pull request's base branch), and an entry that the required-only run
+// covers, or that no workflow runs, fails as stale. A test command from the root
+// that cannot be read fails closed.
 //
 // The required-only run covers no single root integration FILE today: the
 // files a step names on its own run there only in a next stage (cinatra#5528,
 // Done-when line 1), which adds them to the script's data and to
 // COVERED_FILES below.
 //
-// Stated limits (not proven): a wrapper program (a shell or node script) that
-// a step calls and that runs a tier inside is not read; none exists today, and
-// the one chain that exists (`test:lifecycle-c-w4` runs
-// `test:typed-promotion-real-writer`) is a package.json script, read as data.
-// A composite action under .github/actions/ is not read. A vitest call outside
-// the repository root (a package suite) is not judged. A folder named as a
-// vitest file argument is read as unit tests. A `pnpm <tier>` after a `cd`
-// into a package is still read as the root tier of that name.
+// Stated limits (not proven): what the checker's reader does not credit is not
+// seen (an `echo` of a command, a comment, a run behind `||` or after `set +e`,
+// inside `if … fi`, or in an `&&`-list that is not the block's last). A wrapper
+// program (a shell or node script) that runs a tier inside is not read; none
+// exists today. A composite action under .github/actions/ is not read. A vitest
+// call outside the repository root (a package suite) is not judged. A folder
+// named as a vitest operand is read as unit tests.
+//
+// Next stage (cinatra#5528): a tier name that is quoted, escaped or held in a
+// variable is not read (a variable or expression fails closed; a quoted name is
+// not seen); a root script that forwards a file operand to a tier
+// (`pnpm test:x src/a.test.ts`) fails closed and is not read as a narrowed run.
 
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -35,17 +41,16 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
+import { rootTierConfigs } from "../../audit/ci-pinned-tests-exist.mjs";
 import { compareFloorWithBase, readFileAtBase } from "../../audit/lib/floor-base-guard.mjs";
 import {
   judgeCoverage,
   notYetRunGrowth,
   parseNotYetRunList,
   rootIntegrationTiers,
-  shellCommands,
-  tierPattern,
-  vitestCallsInRun,
   workflowIntegrationRuns,
   workflowRuns,
+  workflowSegments,
 } from "../lib/integration-tier-runs.mjs";
 import { BASE_VAR, parseGroupList, SUITES } from "../required-only-root-suite.mjs";
 
@@ -64,28 +69,30 @@ const yamlModule = await import("yaml").catch((error) => ({
 }));
 const parse = (text) => yamlModule.parse(text);
 
-const tierInfo = (scripts) => rootIntegrationTiers(scripts);
-const runsOf = (yamlText, scripts) => workflowIntegrationRuns([{ file: "w.yml", doc: parse(yamlText) }], tierInfo(scripts));
-
+const CONFIGS = ["vitest/integration/1.config.ts", "vitest/integration/2.config.ts", "vitest/integration/3.config.ts", "vitest/integration/4.config.ts"];
 const SCRIPTS = {
   "test:root": "vitest run --config vitest.config.ts --no-coverage",
   "test:foo": "vitest run --config vitest/integration/1.config.ts --no-coverage",
   "test:foo-bar": "vitest run --config vitest/integration/2.config.ts",
   "test:chain": "vitest run --config vitest/integration/3.config.ts && pnpm test:foo",
+  "test:integration:all": "pnpm test:foo && pnpm test:foo-bar",
   "test:e2e:x": "playwright test",
 };
+/** A workflow of one job whose steps are the given `run` strings. */
+const wf = (...runs) => ({ jobs: { j: { steps: runs.map((run) => ({ run })) } } });
+const runsOf = (doc, scripts = SCRIPTS) => workflowIntegrationRuns({ segments: workflowSegments([{ file: "w.yml", doc: typeof doc === "string" ? parse(doc) : doc }]), scripts, configs: CONFIGS });
+const tierNames = (runs) => [...runs.tiers.keys()].sort();
 
 describe("the helper on small workflows (cinatra#5528)", () => {
-  it("derives the tiers from package.json scripts, with their configs and chains", () => {
-    const { tiers, aggregates } = tierInfo({ ...SCRIPTS, "test:all": "pnpm test:foo && pnpm test:foo-bar" });
+  it("derives the tiers from package.json scripts: a script that runs one tier config wholesale", () => {
+    const tiers = rootIntegrationTiers(SCRIPTS, CONFIGS);
     expect([...tiers.keys()].sort()).toEqual(["test:chain", "test:foo", "test:foo-bar"]);
-    expect(tiers.get("test:chain")).toEqual({ configs: ["vitest/integration/3.config.ts"], chains: ["test:foo"] });
-    expect(aggregates).toEqual(["test:all"]);
+    expect(tiers.get("test:chain")).toEqual(["vitest/integration/3.config.ts"]);
   });
 
-  it("finds a tier in a step's run string", () => {
-    const runs = runsOf("jobs:\n  j:\n    steps:\n      - run: pnpm test:foo\n      - run: |\n          set -e\n          pnpm run test:foo-bar\n", SCRIPTS);
-    expect([...runs.tiers.keys()].sort()).toEqual(["test:foo", "test:foo-bar"]);
+  it("finds a tier in a step's run string, with `pnpm` and `pnpm run`", () => {
+    const runs = runsOf(wf("pnpm test:foo", "set -e\npnpm run test:foo-bar\n"));
+    expect(tierNames(runs)).toEqual(["test:foo", "test:foo-bar"]);
     expect(runs.findings).toEqual([]);
   });
 
@@ -102,45 +109,58 @@ describe("the helper on small workflows (cinatra#5528)", () => {
       "          script: pnpm exec vitest run --config vitest/integration/1.config.ts",
       "        run: echo hello",
     ].join("\n");
-    const runs = runsOf(yaml, SCRIPTS);
+    const runs = runsOf(yaml);
     expect(runs.tiers.size).toBe(0);
     expect(runs.findings).toEqual([]);
     expect(workflowRuns(parse(yaml)).map((r) => r.run)).toEqual(["echo hello"]);
   });
 
-  it("does not let test:foo match test:foo-bar, test:foo:x or test:foo.y", () => {
-    const re = tierPattern(["test:foo"]);
-    expect([..."pnpm test:foo-bar".matchAll(re)]).toEqual([]);
-    expect([..."pnpm test:foo:x && pnpm test:foo.y".matchAll(re)]).toEqual([]);
-    expect([..."pnpm test:foo && pnpm run test:foo".matchAll(re)].map((m) => m[1])).toEqual(["test:foo", "test:foo"]);
-    const runs = runsOf("jobs:\n  j:\n    steps:\n      - run: pnpm test:foo-bar\n", SCRIPTS);
-    expect([...runs.tiers.keys()]).toEqual(["test:foo-bar"]);
+  it("does not count a commented-out command or an echo of one", () => {
+    const runs = runsOf(wf("# pnpm test:foo\necho ok # && pnpm test:foo", 'echo "pnpm test:foo-bar"'));
+    expect(runs.tiers.size).toBe(0);
+    // So a listed tier whose only mention is a comment is stale.
+    expect(judgeCoverage({ runs, coveredTiers: new Set(), coveredFiles: new Set(), listed: { tiers: { "test:foo": "cinatra#5528" }, files: {} } }).stale).toEqual([
+      "tier test:foo (no workflow runs it)",
+    ]);
+  });
+
+  it("does not let test:foo match test:foo-bar", () => {
+    expect(tierNames(runsOf(wf("pnpm test:foo-bar")))).toEqual(["test:foo-bar"]);
   });
 
   it("runs a tier's chained tier with it", () => {
-    const runs = runsOf("jobs:\n  j:\n    steps:\n      - run: pnpm test:chain\n", SCRIPTS);
-    expect([...runs.tiers.keys()].sort()).toEqual(["test:chain", "test:foo"]);
+    expect(tierNames(runsOf(wf("pnpm test:chain")))).toEqual(["test:chain", "test:foo"]);
+  });
+
+  it("reads an aggregate script only when a step invokes it", () => {
+    expect(tierNames(runsOf(wf("pnpm test:integration:all")))).toEqual(["test:foo", "test:foo-bar"]);
+    const unused = runsOf(wf("pnpm test:foo"));
+    expect(tierNames(unused)).toEqual(["test:foo"]);
+    expect(unused.findings).toEqual([]);
   });
 
   it("maps a direct vitest call with an integration config to its tier", () => {
-    const runs = runsOf("jobs:\n  j:\n    steps:\n      - run: pnpm exec vitest run --config vitest/integration/2.config.ts --no-coverage\n", SCRIPTS);
-    expect([...runs.tiers.keys()]).toEqual(["test:foo-bar"]);
+    const runs = runsOf(wf("pnpm exec vitest run --config vitest/integration/2.config.ts --no-coverage"));
+    expect(tierNames(runs)).toEqual(["test:foo-bar"]);
     expect(runs.findings).toEqual([]);
   });
 
   it("finds a direct vitest call with an integration config that no script has", () => {
-    const runs = runsOf("jobs:\n  j:\n    steps:\n      - run: pnpm exec vitest run --config=vitest/integration/9.config.ts\n", SCRIPTS);
-    expect(runs.findings).toEqual(["w.yml j step 0: vitest runs vitest/integration/9.config.ts, a tier with no package.json script"]);
+    const runs = runsOf(wf("pnpm exec vitest run --config=vitest/integration/4.config.ts"));
+    expect(runs.findings).toEqual(["w.yml j step 0: vitest runs vitest/integration/4.config.ts, a tier with no package.json script"]);
   });
 
   it("finds a root integration file named on its own, and reads unit calls as unit", () => {
-    const run = [
-      "pnpm exec vitest run src/lib/__tests__/integration/a.test.ts",
-      "pnpm exec vitest run src/lib/b.integration.test.ts --no-coverage",
-      "pnpm exec vitest run --config vitest.config.ts src/lib/c.test.ts --exclude '**/d.integration.test.ts'",
-      "npx vitest run scripts/__tests__/e.test.mjs",
-    ].join("\n");
-    expect(vitestCallsInRun(run)).toEqual({ files: ["src/lib/__tests__/integration/a.test.ts", "src/lib/b.integration.test.ts"], configs: [], unclassified: [] });
+    const runs = runsOf(
+      wf(
+        "pnpm exec vitest run src/lib/__tests__/integration/a.test.ts",
+        "pnpm exec vitest run src/lib/b.integration.test.ts --no-coverage",
+        "pnpm exec vitest run --config vitest.config.ts src/lib/c.test.ts --exclude '**/d.integration.test.ts'",
+        "npx vitest run scripts/__tests__/e.test.mjs",
+      ),
+    );
+    expect([...runs.files.keys()]).toEqual(["src/lib/__tests__/integration/a.test.ts", "src/lib/b.integration.test.ts"]);
+    expect(runs.findings).toEqual([]);
   });
 
   it("does not judge a vitest call outside the repository root", () => {
@@ -154,42 +174,41 @@ describe("the helper on small workflows (cinatra#5528)", () => {
       "      - run: pnpm -C packages/y exec vitest run tests/b.integration.test.ts",
       "      - run: pnpm --filter @x/z run test --outputFile.json=\"${{ github.workspace }}/r.json\"",
     ].join("\n");
-    const runs = runsOf(yaml, SCRIPTS);
+    const runs = runsOf(yaml);
     expect(runs.findings).toEqual([]);
     expect(runs.files.size).toBe(0);
   });
 
-  it("fails closed on a vitest call it cannot read", () => {
-    const yaml = [
-      "jobs:",
-      "  j:",
-      "    strategy:",
-      "      matrix:",
-      "        tier: [test:foo]",
-      "    steps:",
-      "      - run: pnpm ${{ matrix.tier }}",
-      "      - run: pnpm exec vitest run --config ${{ matrix.config }}",
-      "      - run: pnpm exec vitest run \"$FILE\"",
-      "      - run: pnpm exec vitest run --config vitest.other.config.ts",
-      "      - run: pnpm exec vitest run --config a.ts --config b.ts",
-    ].join("\n");
-    const runs = runsOf(yaml, SCRIPTS);
-    expect(runs.findings.map((f) => f.split(":")[0])).toEqual(["w.yml j step 0", "w.yml j step 1", "w.yml j step 2", "w.yml j step 3", "w.yml j step 4"]);
+  it("ignores a pnpm command with an expression that runs no test", () => {
+    const runs = runsOf(wf('pnpm exec tool --label "${{ matrix.label }}"', "pnpm install ${{ inputs.flags }}"));
+    expect(runs.findings).toEqual([]);
   });
 
-  it("splits commands at shell operators and joins continued lines, outside quotes", () => {
-    expect(shellCommands("a && b || c; d | e\nf \\\n  g # h\necho 'x && y'").map((c) => c.replace(/\s+/g, " "))).toEqual(["a", "b", "c", "d", "e", "f g", "echo 'x && y'"]);
+  it("fails closed on a test command it cannot read", () => {
+    const runs = runsOf(
+      wf(
+        "pnpm ${{ matrix.tier }}",
+        "pnpm exec vitest run --config ${{ matrix.config }}",
+        'pnpm exec vitest run "$FILE"',
+        "pnpm exec vitest run --config vitest.other.config.ts",
+        "pnpm exec vitest run --config a.ts --config b.ts",
+        "pnpm test:foo src/a.test.ts",
+        "pnpm exec vitest run --config vitest/integration/1.config.ts src/a.test.ts",
+      ),
+    );
+    expect(runs.findings.map((f) => f.split(":")[0])).toEqual([0, 1, 2, 3, 4, 5, 6].map((i) => `w.yml j step ${i}`));
+    expect(runs.tiers.size).toBe(0);
   });
 
   it("fails a workflow-run tier or file that is neither covered nor listed", () => {
-    const runs = runsOf("jobs:\n  j:\n    steps:\n      - run: pnpm test:foo && pnpm exec vitest run src/a.integration.test.ts\n", SCRIPTS);
+    const runs = runsOf(wf("pnpm test:foo", "pnpm exec vitest run src/a.integration.test.ts"));
     const listed = { tiers: {}, files: {} };
     expect(judgeCoverage({ runs, coveredTiers: new Set(), coveredFiles: new Set(), listed })).toEqual({ uncovered: ["tier test:foo", "file src/a.integration.test.ts"], stale: [] });
     expect(judgeCoverage({ runs, coveredTiers: new Set(["test:foo"]), coveredFiles: new Set(), listed: { tiers: {}, files: { "src/a.integration.test.ts": "cinatra#5528" } } })).toEqual({ uncovered: [], stale: [] });
   });
 
   it("fails a listed tier that is covered, or that no workflow runs, as stale", () => {
-    const runs = runsOf("jobs:\n  j:\n    steps:\n      - run: pnpm test:foo\n", SCRIPTS);
+    const runs = runsOf(wf("pnpm test:foo"));
     const listed = { tiers: { "test:foo": "cinatra#5528", "test:foo-bar": "cinatra#5528" }, files: {} };
     expect(judgeCoverage({ runs, coveredTiers: new Set(["test:foo"]), coveredFiles: new Set(), listed }).stale).toEqual([
       "tier test:foo (the required-only run covers it)",
@@ -211,19 +230,21 @@ describe("the real workflows against the required-only run (cinatra#5528)", () =
     .filter((f) => /\.ya?ml$/.test(f))
     .sort()
     .map((file) => ({ file, doc: parse(readFileSync(join(wfDir, file), "utf8")) }));
-  const info = tierInfo(JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")).scripts);
-  const runs = workflowIntegrationRuns(docs, info);
+  const scripts = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")).scripts;
+  const configs = rootTierConfigs(REPO_ROOT);
+  const tiers = rootIntegrationTiers(scripts, configs);
+  const runs = workflowIntegrationRuns({ segments: workflowSegments(docs), scripts, configs });
   const suite = SUITES["root-integration"];
   const coveredTiers = new Set(Object.keys(parseGroupList(readFileSync(join(REPO_ROOT, suite.list), "utf8"), suite.key)));
   const listed = parseNotYetRunList(readFileSync(join(REPO_ROOT, LIST_REL), "utf8"));
 
   it("reads every workflow and finds the root integration tiers in package.json", () => {
     expect(docs.length).toBeGreaterThan(0);
-    expect(info.tiers.size).toBeGreaterThan(0);
+    expect(tiers.size).toBeGreaterThan(0);
     expect(runs.tiers.size).toBeGreaterThan(0);
   });
 
-  it("finds no vitest call it cannot read", () => {
+  it("finds no test command it cannot read", () => {
     expect(runs.findings).toEqual([]);
   });
 
@@ -232,7 +253,7 @@ describe("the real workflows against the required-only run (cinatra#5528)", () =
   });
 
   it("names only files that exist and tiers that are tiers", () => {
-    for (const t of Object.keys(listed.tiers)) expect(info.tiers.has(t), t).toBe(true);
+    for (const t of Object.keys(listed.tiers)) expect(tiers.has(t), t).toBe(true);
     for (const f of Object.keys(listed.files)) expect(() => readFileSync(join(REPO_ROOT, f)), f).not.toThrow();
   });
 
