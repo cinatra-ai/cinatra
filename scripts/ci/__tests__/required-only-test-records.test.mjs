@@ -268,6 +268,40 @@ describe("a runner-level error in a run that expects failing tests (cinatra#5525
   }, RUN);
 });
 
+describe("a run that enforces assertions never stops early, and every pass-1 test is seen again (cinatra#5525)", () => {
+  // A suite whose config stops at the first failure.
+  const BAIL = "export default { test: { bail: 1 } };\n";
+  const HEAD = ['import { existsSync } from "node:fs";', 'import { expect, it } from "vitest";', `const present = () => existsSync(new URL("../${EXT}", import.meta.url));`];
+  // A recorded test that asserts nothing in both trees, then a later test that returns early without the extension.
+  const TWO = [...HEAD, 'it("a recorded helper check", () => { if (1 + 1 !== 2) throw new Error("the sum"); });', 'it("a later early return", () => { if (!present()) return; expect(present()).toBe(true); });', ""].join("\n");
+
+  it("with `bail: 1` in the suite's config, a recorded no-assertion test does not hide a later unrecorded early return", async () => {
+    const { runSuite } = await load();
+    const list = { countsNothingAnywhere: { "src/two.test.mjs": { "a recorded helper check": "asserts through its own throwing check" } } };
+    const r = runSuite({ root: await suiteRepo({ "src/two.test.mjs": TWO, "vitest.config.mjs": BAIL }, list), env: {} });
+    expect(r.ok, text(r)).toBe(false);
+    expect(text(r)).toContain('"src/two.test.mjs": { "a later early return":');
+  }, RUN);
+
+  it("with `bail: 1`, several legitimate records are all seen; none is reported stale", async () => {
+    const { runSuite } = await load();
+    const list = { countsNothingAnywhere: { "src/two.test.mjs": { "a recorded helper check": "asserts through its own throwing check" } }, returnsEarlyHere: { "src/two.test.mjs": { "a later early return": "cinatra#4853" } } };
+    const r = runSuite({ root: await suiteRepo({ "src/two.test.mjs": TWO, "vitest.config.mjs": BAIL }, list), env: {} });
+    expect(r.ok, text(r)).toBe(true);
+    expect(text(r)).toMatch(/pass 3 OK — 1 test file\(s\) ran with --expect\.requireAssertions; 2 test\(s\) asserted nothing/);
+  }, RUN);
+
+  it("a test that passed in pass 1 and does not run to an end in pass 3 is a run error that names it", async () => {
+    const { runSuite, unseenTests } = await load();
+    expect(typeof unseenTests).toBe("function");
+    // Skipped only when the run enforces assertions (the worker's resolved config), so pass 1 runs it and pass 3 does not.
+    const body = [...HEAD, "const enforcing = Boolean(globalThis.__vitest_worker__?.config?.expect?.requireAssertions);", 'it.skipIf(enforcing)("skipped only when assertions are enforced", () => expect(present()).toBe(false));', 'it("asserts", () => expect(1).toBe(1));', ""].join("\n");
+    const r = runSuite({ root: await suiteRepo({ "src/gone.test.mjs": body }), env: {} });
+    expect(r.ok, text(r)).toBe(false);
+    expect(text(r)).toMatch(/pass 3: [^\n]*1 test\(s\) that passed in pass 1 did not run to an end here[\s\S]*! src\/gone\.test\.mjs > "skipped only when assertions are enforced"/);
+  }, RUN);
+});
+
 // The committed records. In the full tree each is proven by name; in the
 // required-only tree this test skips itself (pass 3 proves the other half).
 describe("the committed test records (cinatra#5525)", () => {
