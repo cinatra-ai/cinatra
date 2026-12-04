@@ -630,12 +630,6 @@ async function installAtScope(
 
   const isSkill = candidate.kind === "skill";
 
-  // Set once the dispatcher has installed an AGENT package, and once a
-  // compensation has removed it again; read by the one runtime reload below
-  // (cinatra#5461).
-  let agentBytesInstalled = false;
-  let agentRolledBack = false;
-
   const installUnderLock = async (): Promise<SuppliedInstallResult> => {
     // Snapshot BEFORE the install (under the lock): a re-upload over an existing
     // live row must never be uninstalled by the compensation below.
@@ -684,7 +678,6 @@ async function installAtScope(
       // replace the one sentence the operator has to act on.
       throw installErr;
     }
-    agentBytesInstalled = candidate.kind === "agent";
 
     // THE AGENT KIND'S TEMPLATE, WHICH NOTHING ON THIS ROAD REGISTERED
     // (cinatra#3534). The dispatcher installs the PACKAGE; for an agent pack it
@@ -774,18 +767,17 @@ async function installAtScope(
             error: `${refusal} A version of it was already installed, so nothing was uninstalled — check it on the installed-extensions list before retrying.`,
           };
         }
-        const { rolledBack, filesLeft } = await rollbackFreshInstallAndFiles(candidate.kind, {
+        const rolledBack = await rollbackFreshSuppliedInstall({
           identity,
           packageName: candidate.packageName,
           version: candidate.version,
           workspaceAnchored: isWorkspaceRowAnchor(scope.rowOwnership),
         });
-        agentRolledBack = rolledBack;
         return {
           ok: false,
           error: rolledBack
             ? `${refusal} The install was rolled back, so nothing was left installed.`
-            : `${refusal} The install could not be rolled back — this needs recovery.${filesLeft ? AGENT_FILES_LEFT : ""} Check the installed-extensions list before retrying.`,
+            : `${refusal} The install could not be rolled back — this needs recovery. Check the installed-extensions list before retrying.`,
         };
       }
     }
@@ -833,18 +825,17 @@ async function installAtScope(
           stage: "access-partial",
         };
       }
-      const { rolledBack, filesLeft } = await rollbackFreshInstallAndFiles(candidate.kind, {
+      const rolledBack = await rollbackFreshSuppliedInstall({
         identity,
         packageName: candidate.packageName,
         version: candidate.version,
         workspaceAnchored: isWorkspaceRowAnchor(scope.rowOwnership),
       });
-      agentRolledBack = rolledBack;
       return {
         ok: false,
         error: rolledBack
           ? "The access scope could not be saved, so the install was rolled back. Nothing was left installed at a broader scope than you chose."
-          : `The access scope could not be saved and the install could not be rolled back — this needs recovery.${filesLeft ? AGENT_FILES_LEFT : ""} Check the installed-extensions list before retrying.`,
+          : "The access scope could not be saved and the install could not be rolled back — this needs recovery. Check the installed-extensions list before retrying.",
         stage: rolledBack ? "access" : "access-partial",
       };
     }
@@ -907,12 +898,12 @@ async function installAtScope(
     // dispatcher writes the agent's files into the flow runtime's mount, but the
     // agent handler installs a supplied package root-only and leaves the reload
     // to the batch saga, which this road does not run. So the reload is asked
-    // for here, once, on every exit that leaves this upload's agent bytes
-    // installed: the success, the refusals over a row that was live before
-    // (nothing is rolled back for them) and a compensation that could not roll
-    // a fresh install back. A fresh install that was rolled back left nothing
-    // and does not reload. Agent kind only, as the batch saga reloads only when
-    // an agent was installed.
+    // for here, once, for an agent install that FULLY succeeded (the package is
+    // installed and its access is written), a fresh install or an update alike.
+    // Agent kind only, as the batch saga reloads only when an agent was
+    // installed. Every partial outcome (a refused template registration, a
+    // failed access write, a rollback) is unchanged here and asks for no
+    // reload; loading in those outcomes is tracked in a follow-up issue.
     //
     // INSIDE THE LOCK, ON PURPOSE. The reload makes the runtime rescan EVERY
     // agent folder in its mount, not only this one. `withInstallLock` takes the
@@ -924,7 +915,7 @@ async function installAtScope(
     // is held for the reload, up to the reload client's timeout
     // (wayflow-reload-client.ts: `DEFAULT_TIMEOUT_MS = 10_000`), and, when the
     // report names nothing for this agent, for the card read after it.
-    if (agentBytesInstalled && !agentRolledBack) {
+    if (result.ok && candidate.kind === "agent") {
       return withRuntimeReload(result, candidate.packageName);
     }
     return result;
@@ -937,11 +928,10 @@ async function installAtScope(
  * report names nothing for it, with the agent's own card (see
  * `notServedReason`). The verdict never depends on this install's row: a
  * re-anchored install has a new row for an agent the runtime already serves.
- * Best-effort, as
- * on the batch saga and `agent_source_publish`: a reload that is not delivered,
- * that throws, or that reports this agent as not mounted never fails the
- * install. The server log gets the reason; a successful result also carries it
- * as a warning, and a refusal's answer is left as it was.
+ * Best-effort, as on the batch saga and `agent_source_publish`: a reload that
+ * is not delivered, that throws, or that reports this agent as not mounted
+ * never fails the install. The server log gets the reason and the result
+ * carries it as a warning. Called only for a fully successful install.
  */
 async function withRuntimeReload(
   result: SuppliedInstallResult,
@@ -1038,48 +1028,6 @@ async function notServedReason(
  */
 function withoutServerPaths(message: string): string {
   return message.replace(/(?:\/[\w.@+-]+){2,}\/?/g, "a path on the server");
-}
-
-/** Said when a rollback left the agent's files in the runtime's folder. */
-const AGENT_FILES_LEFT =
-  " The agent's files are still in the flow runtime's folder, so the runtime can load it.";
-
-/**
- * A rollback that leaves nothing runnable behind. For an agent, the canonical
- * row going inactive is not enough: the agent uninstall removes the agent's
- * folder in the runtime mount best-effort and swallows a failure
- * (extension-handler.ts, the uninstall's disk cleanup), and a folder left there
- * is mounted by the next reload. So the folder is checked with the purge
- * saga's own presence check (`extensionDirPresent`, the `<vendor>/<slug>`
- * folder under the mount, the same path the materializer writes), removed once
- * more if it is still there (`rmDirForRolledBackInstall`), and checked again.
- * The FOLDER, not its published marker, decides: any file left is something
- * this install wrote and did not undo. A folder that is still there means the
- * install was NOT rolled back.
- */
-async function rollbackFreshInstallAndFiles(
-  kind: SuppliedPackageKind,
-  input: Parameters<typeof rollbackFreshSuppliedInstall>[0],
-): Promise<{ rolledBack: boolean; filesLeft: boolean }> {
-  const rowRolledBack = await rollbackFreshSuppliedInstall(input);
-  // A row that is still live is already "not rolled back"; its files stay with it.
-  if (kind !== "agent" || !rowRolledBack) return { rolledBack: rowRolledBack, filesLeft: false };
-  const { extensionDirPresent, rmDirForRolledBackInstall } = await import(
-    "./extension-handler-rollback"
-  );
-  if (extensionDirPresent(input.packageName)) {
-    try {
-      await rmDirForRolledBackInstall(input.packageName);
-    } catch (rmErr) {
-      // eslint-disable-next-line no-console
-      console.error(
-        "[supplied-install-actions] the agent's folder could not be removed after a rollback:",
-        rmErr instanceof Error ? rmErr.message : rmErr,
-      );
-    }
-  }
-  const filesLeft = extensionDirPresent(input.packageName);
-  return { rolledBack: rowRolledBack && !filesLeft, filesLeft };
 }
 
 async function rollbackFreshSuppliedInstall(input: {

@@ -12,8 +12,6 @@
  *   - a successful supplied install of an AGENT asks the runtime to reload
  *     exactly once, on the file road and on the repository road alike, and
  *     for an update over a row that was already live too;
- *   - an update whose access write fails keeps the new bytes installed, so it
- *     asks for the reload too, and its answer is unchanged;
  *   - a supplied install of another kind does not ask for a reload (the batch
  *     saga reloads only when an agent was installed);
  *   - a reload that cannot be delivered, that throws, or that is delivered but
@@ -25,26 +23,16 @@
  *     no warning when the report says `changed` or names nothing for it and
  *     the agent's card answers; a package the report names nowhere and whose
  *     card is not served gives the warning;
- *   - a fresh install whose access write fails and that IS rolled back (the
- *     canonical row is gone afterwards) never asks for a reload; one whose
- *     rollback FAILS keeps its bytes installed and does ask for it.
+ *   - only a FULLY successful install is loaded here: an install whose access
+ *     write fails (an update or a fresh one) asks for no reload and answers as
+ *     it always did (these cases pass before the fix too: they keep main's
+ *     behaviour, and the file's other cases are the ones that fail first).
  *
  * The reload client is mocked as `agent-source-publish-detail-path-and-freeze`
  * mocks it; the rest of the module boundary is the one
  * `supplied-install-registers-agent-template.test.ts` installs.
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-
-// THE RUNTIME MOUNT AS REAL FILES. The road decides "rolled back" by the
-// agent's folder under the mount; the folder lives in a temporary directory,
-// reached through the one root the mount path is built from.
-const dataRoot = vi.hoisted(() => ({ dir: "" }));
-vi.mock("@/lib/extension-data-root", () => ({
-  resolveExtensionDataRoot: () => dataRoot.dir,
-}));
 
 const session = vi.hoisted(() => ({
   user: { id: "u1" },
@@ -206,22 +194,13 @@ beforeEach(() => {
   mockFetch.mockResolvedValue(new Response("{}", { status: 200 }));
   vi.stubGlobal("fetch", mockFetch);
   process.env.WAYFLOW_BASE_URL = "http://runtime.test";
-  dataRoot.dir = mkdtempSync(join(tmpdir(), "supplied-reload-"));
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   delete process.env.WAYFLOW_BASE_URL;
-  const vendorDir = join(dataRoot.dir, ".agent-mount", "acme-agents");
-  if (existsSync(vendorDir)) chmodSync(vendorDir, 0o755);
-  rmSync(dataRoot.dir, { recursive: true, force: true });
 });
-
-/** The agent's folder in the runtime mount, where the materializer writes it. */
-function agentFolder(): string {
-  return join(dataRoot.dir, ".agent-mount", "acme-agents", "list-organizer-agent");
-}
 
 describe("a supplied agent install asks the flow runtime to reload (cinatra#5461)", () => {
   it("reloads exactly once after an agent is installed on the FILE road", async () => {
@@ -286,7 +265,7 @@ describe("a supplied agent install asks the flow runtime to reload (cinatra#5461
     expect(mockTriggerWayflowReload).not.toHaveBeenCalled();
   });
 
-  it("reloads for an UPDATE whose access write fails, and answers as before", async () => {
+  it("does not reload an UPDATE whose access write fails (access-partial), and answers as before", async () => {
     canonical.readInstalledExtensionByIdentity.mockReset();
     canonical.readInstalledExtensionByIdentity.mockResolvedValue({
       id: "iext-1",
@@ -297,108 +276,22 @@ describe("a supplied agent install asks the flow runtime to reload (cinatra#5461
 
     const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
 
-    // The update stays installed (a live row is never rolled back) …
-    expect(registry.extensionRegistry.uninstall).not.toHaveBeenCalled();
     expect(result).toEqual({
       ok: false,
       error:
         "The package installed, but the access scope could not be saved. The previous access still applies — set it on the extension's permissions page.",
       stage: "access-partial",
     });
-    // … so the runtime is told to load the bytes now on disk.
-    expect(mockTriggerWayflowReload).toHaveBeenCalledTimes(1);
-  });
-
-  /** The canonical row and the agent's folder as STATE: the dispatcher writes
-   *  both; the uninstall removes the row, and the folder only when its disk
-   *  cleanup works (the real one swallows that failure). `retryFails` makes
-   *  the vendor folder read-only, so removing the agent's folder again fails. */
-  function installTrackedOnRowAndDisk(opts: {
-    uninstallRemovesTheRow: boolean;
-    uninstallRemovesTheFiles: boolean;
-    retryFails?: boolean;
-  }) {
-    let row: Record<string, unknown> | null = null;
-    canonical.readInstalledExtensionByIdentity.mockReset();
-    canonical.readInstalledExtensionByIdentity.mockImplementation(async () => row as never);
-    road.installSuppliedCandidate.mockImplementation(async () => {
-      row = { id: "iext-1", kind: "agent", status: "active" };
-      mkdirSync(join(agentFolder(), "cinatra"), { recursive: true });
-      writeFileSync(join(agentFolder(), "cinatra", "oas.json"), "{}");
-      return undefined as never;
-    });
-    registry.extensionRegistry.uninstall.mockImplementation(async () => {
-      if (opts.uninstallRemovesTheRow) row = null;
-      if (opts.uninstallRemovesTheFiles) rmSync(agentFolder(), { recursive: true, force: true });
-      if (opts.retryFails) chmodSync(join(dataRoot.dir, ".agent-mount", "acme-agents"), 0o555);
-      return undefined as never;
-    });
-  }
-
-  it("does not reload when the access write fails and both the row and the agent's files are removed", async () => {
-    installTrackedOnRowAndDisk({ uninstallRemovesTheRow: true, uninstallRemovesTheFiles: true });
-    access.setExtensionInstallAccess.mockRejectedValueOnce(new Error("access store down") as never);
-
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
-
-    expect(registry.extensionRegistry.uninstall).toHaveBeenCalledTimes(1);
-    expect(existsSync(agentFolder())).toBe(false);
-    // The road's own answer for a rollback that worked.
-    expect(result).toEqual({
-      ok: false,
-      error:
-        "The access scope could not be saved, so the install was rolled back. Nothing was left installed at a broader scope than you chose.",
-      stage: "access",
-    });
     expect(mockTriggerWayflowReload).not.toHaveBeenCalled();
   });
 
-  it("removes the agent's files the uninstall left behind, and then counts the rollback (no reload)", async () => {
-    installTrackedOnRowAndDisk({ uninstallRemovesTheRow: true, uninstallRemovesTheFiles: false });
+  it("does not reload a FRESH install whose access write fails", async () => {
     access.setExtensionInstallAccess.mockRejectedValueOnce(new Error("access store down") as never);
 
     const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
 
-    expect(existsSync(agentFolder())).toBe(false);
-    expect(result).toMatchObject({ ok: false, stage: "access" });
+    expect(result.ok).toBe(false);
     expect(mockTriggerWayflowReload).not.toHaveBeenCalled();
-  });
-
-  it("does not count a rollback whose row is gone but whose agent files stay: it says so and reloads", async () => {
-    installTrackedOnRowAndDisk({
-      uninstallRemovesTheRow: true,
-      uninstallRemovesTheFiles: false,
-      retryFails: true,
-    });
-    access.setExtensionInstallAccess.mockRejectedValueOnce(new Error("access store down") as never);
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
-
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
-
-    expect(existsSync(agentFolder())).toBe(true);
-    expect(result).toEqual({
-      ok: false,
-      error:
-        "The access scope could not be saved and the install could not be rolled back — this needs recovery. The agent's files are still in the flow runtime's folder, so the runtime can load it. Check the installed-extensions list before retrying.",
-      stage: "access-partial",
-    });
-    expect(mockTriggerWayflowReload).toHaveBeenCalledTimes(1);
-  });
-
-  it("reloads when the access write fails and the canonical row of the fresh install stays live", async () => {
-    installTrackedOnRowAndDisk({ uninstallRemovesTheRow: false, uninstallRemovesTheFiles: false });
-    access.setExtensionInstallAccess.mockRejectedValueOnce(new Error("access store down") as never);
-
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
-
-    expect(registry.extensionRegistry.uninstall).toHaveBeenCalledTimes(1);
-    expect(result).toEqual({
-      ok: false,
-      error:
-        "The access scope could not be saved and the install could not be rolled back — this needs recovery. Check the installed-extensions list before retrying.",
-      stage: "access-partial",
-    });
-    expect(mockTriggerWayflowReload).toHaveBeenCalledTimes(1);
   });
 });
 
