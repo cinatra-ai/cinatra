@@ -648,7 +648,18 @@ for (const palette of PALETTES) {
                 `a[href="/agents/${packageName(kind).slice(1)}/new"]`,
               )
             : page.getByText(packageName(kind));
-        await expect(installed.first()).toBeVisible({ timeout: 30_000 });
+        if (kind === "agent") {
+          // `/agents` is the run picker: the made-up agent is offered where a
+          // user starts an agent, by the start address its card links to.
+          await point("agent.offered-to-start", async () => {
+            await expect(installed.first()).toBeVisible({ timeout: 30_000 });
+          });
+        } else {
+          // The skills catalog and the installed-extensions list are the
+          // install's landing, not an extension point (see CELL4 below).
+          await expect(installed.first()).toBeVisible({ timeout: 30_000 });
+        }
+        // The shot does not depend on the card, so it runs whatever the point answered.
         await shot(page, `cell4-${kind}-${palette}`);
       });
     }
@@ -1012,32 +1023,39 @@ for (const palette of PALETTES) {
       // OTHER package and a row of some other skill of the same package; the
       // fixture supplies exactly one skill in a package named for this run, so
       // on this instance one row can satisfy them.
-      await chooser.fill(skillName);
-      // The list this chooser opened, named by the chooser itself: the input
-      // publishes its popup's id as `aria-controls`, so the option below is
-      // read out of THAT list rather than out of whatever listbox the page
-      // happens to hold.
-      const listId = await pollAttribute(chooser, "aria-controls");
-      const list = page.locator(`[id="${listId.replaceAll('"', '\\"')}"]`);
-      await expect(list).toBeVisible({ timeout: 60_000 });
-      const offered = list.getByRole("option").filter({ hasText: skillName });
-      await expect(offered).toHaveCount(1, { timeout: 60_000 });
-      await expect(offered.first()).toBeVisible();
-      await expect(offered.first()).toContainText(packageName("skill", tag));
-      await shot(page, `cell4-skill-offered-${palette}`);
+      //
+      // Choosing the offered row depends on the offer, so it lives inside the
+      // point; the negative reading below reads the scope sections of this
+      // page and other scopes, not the offer, so it runs whatever the point
+      // answered.
+      await point("skill.offered-on-card", async () => {
+        await chooser.fill(skillName);
+        // The list this chooser opened, named by the chooser itself: the input
+        // publishes its popup's id as `aria-controls`, so the option below is
+        // read out of THAT list rather than out of whatever listbox the page
+        // happens to hold.
+        const listId = await pollAttribute(chooser, "aria-controls");
+        const list = page.locator(`[id="${listId.replaceAll('"', '\\"')}"]`);
+        await expect(list).toBeVisible({ timeout: 60_000 });
+        const offered = list.getByRole("option").filter({ hasText: skillName });
+        await expect(offered).toHaveCount(1, { timeout: 60_000 });
+        await expect(offered.first()).toBeVisible();
+        await expect(offered.first()).toContainText(packageName("skill", tag));
+        await shot(page, `cell4-skill-offered-${palette}`);
 
-      // …and the card TAKES it: choosing the offered row leaves the skill on
-      // the card as a chosen row of its own, saved and active. An offer the
-      // card cannot accept would stop here.
-      await offered.first().click();
-      const chosen = section.locator(
-        '[data-slot="scope-skills-row"]:not([data-status="saving"])',
-      );
-      await expect(chosen).toHaveCount(1, { timeout: 60_000 });
-      await expect(chosen).toHaveAttribute("data-status", "ok");
-      await expect(chosen).toContainText(skillName);
-      await expect(section.locator('[data-slot="scope-skills-error"]')).toHaveCount(0);
-      await shot(page, `cell4-skill-chosen-${palette}`);
+        // …and the card TAKES it: choosing the offered row leaves the skill on
+        // the card as a chosen row of its own, saved and active. An offer the
+        // card cannot accept would stop here.
+        await offered.first().click();
+        const chosen = section.locator(
+          '[data-slot="scope-skills-row"]:not([data-status="saving"])',
+        );
+        await expect(chosen).toHaveCount(1, { timeout: 60_000 });
+        await expect(chosen).toHaveAttribute("data-status", "ok");
+        await expect(chosen).toContainText(skillName);
+        await expect(section.locator('[data-slot="scope-skills-error"]')).toHaveCount(0);
+        await shot(page, `cell4-skill-chosen-${palette}`);
+      });
 
       // ---------------------------------------------------------------------
       // THE NEGATIVE READING.
@@ -1169,16 +1187,19 @@ for (const palette of PALETTES) {
       // …and the object is FILED under it: the area's own type filter now
       // carries the pack, and the row reads as that type rather than as Text.
       const label = packLabel(DEEP_TAG);
-      await expect(page.getByText(`upload-walk-${DEEP_TAG}.txt`).first()).toBeVisible({
-        timeout: 60_000,
+      await point("artifact.object-filed-under-type", async () => {
+        await expect(page.getByText(`upload-walk-${DEEP_TAG}.txt`).first()).toBeVisible({
+          timeout: 60_000,
+        });
+        await page.getByTestId("artifacts-facet").click();
+        const option = page.getByRole("option").filter({ hasText: label });
+        await expect(option.first()).toBeVisible({ timeout: 30_000 });
+        await option.first().click();
+        await expect(page.getByText(`upload-walk-${DEEP_TAG}.txt`).first()).toBeVisible({
+          timeout: 30_000,
+        });
       });
-      await page.getByTestId("artifacts-facet").click();
-      const option = page.getByRole("option").filter({ hasText: label });
-      await expect(option.first()).toBeVisible({ timeout: 30_000 });
-      await option.first().click();
-      await expect(page.getByText(`upload-walk-${DEEP_TAG}.txt`).first()).toBeVisible({
-        timeout: 30_000,
-      });
+      // The shot does not depend on the filter, so it runs whatever the point answered.
       await shot(page, `cell4-artifact-filed-${palette}`);
     });
   });

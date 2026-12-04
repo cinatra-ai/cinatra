@@ -7,10 +7,23 @@
 // surface. Each such assertion runs through the spec's `point(id, ...)` helper
 // under one of the ids below:
 //
+//   agent.offered-to-start               the run picker (/agents) carries the made-up
+//                                        agent's card, linked at its start address
+//   skill.offered-on-card                an agent card's skills chooser (the workspace
+//                                        settings page, Skills tab) offers the made-up
+//                                        skill by its name and package, and the card
+//                                        takes it as a saved row
 //   artifact.object-type-listed          the artifacts area's type picker offers the
 //                                        made-up artifact's declared object type
+//   artifact.object-filed-under-type     an object filed under that type is found
+//                                        through the artifacts area's type filter,
+//                                        which offers the made-up pack
 //   connector.setup-surface-rendered     the made-up schema-config connector's own
 //                                        setup surface is drawn at its setup address
+//
+// Not points: the skills catalog and the installed-extensions list, where the
+// walk lands after an install, show that the package installed; they are not a
+// place where core uses the package's contribution.
 //
 // A point that does not work for the made-up package stands in
 // `EXPECTED_FAILURES` with the issue that opens it (a real issue reference,
@@ -27,9 +40,21 @@
 // the shared floor base guard (scripts/audit/lib/floor-base-guard.mjs). An entry
 // for a point the base copy does not have is that new point's seed, not growth.
 //
-// NEXT STAGE: the package's own renderer as a point: waits for cinatra#5533,
-// because an uploaded package cannot ship a loadable renderer today (two
-// reasons, both on that issue).
+// NEXT STAGE:
+//   - the package's own renderer as a point: waits for cinatra#5533, because an
+//     uploaded package cannot ship a loadable renderer today (two reasons, both
+//     on that issue).
+//   - a capability provider chosen by a core consumer: the one picker on the
+//     booted application is the email routing form (/connectors/email,
+//     `ProviderSelect`); its options come from the `email-send` providers that
+//     `register(ctx)` registers, never from the manifest, so the made-up
+//     connector would need a provider in its server entry and the walk would
+//     need to read that the upload road activated it. The generic choice of
+//     the other capabilities (`setCapabilityProviderChoice`) has no screen.
+//   - a step kind resolved: the walk's made-up flow has a start and an end node
+//     only, no step kind the compiler steps, and no screen lists a flow's steps
+//     before a run; the run's steps are walked in made-up-agent-run.spec.ts,
+//     parked behind cinatra#5461.
 //
 // This file holds data only: the Playwright spec and the vitest guard both
 // import it, and it imports nothing.
@@ -38,7 +63,10 @@
 // block again at the base branch to tell a new point's seed from growth.
 // BEGIN POINTS
 export const BOOTED_APP_POINTS = [
+  "agent.offered-to-start",
+  "skill.offered-on-card",
   "artifact.object-type-listed",
+  "artifact.object-filed-under-type",
   "connector.setup-surface-rendered",
 ] as const;
 // END POINTS
