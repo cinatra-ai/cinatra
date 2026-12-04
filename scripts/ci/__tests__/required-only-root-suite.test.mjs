@@ -673,6 +673,8 @@ describe("a fully skipped file did not pass (cinatra#5058)", () => {
       files: { requiredOnly: "failed", fullTree: null },
       fullySkipped: { requiredOnly: "skipped", fullTree: "ran" },
       skippedInBothTrees: { requiredOnly: "skipped", fullTree: "skipped" },
+      returnsEarlyHere: { requiredOnly: "asserts nothing", fullTree: "passed" },
+      countsNothingAnywhere: { requiredOnly: "asserts nothing", fullTree: "asserts nothing" },
     });
     expect(fullTreeStatus(row("src/a.test.ts", "passed", ["passed", "skipped"]))).toBe("ran");
     expect(fullTreeStatus(row("src/a.test.ts", "failed", ["failed"]))).toBe("ran");

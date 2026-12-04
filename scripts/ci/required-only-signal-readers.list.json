@@ -5,6 +5,7 @@
     "scripts/audit/__tests__/core-extension-instance-coupling-ban.test.mjs": "cinatra#5323"
   },
   "machinery": {
-    "scripts/ci/__tests__/required-only-root-suite.test.mjs": "its full-tree proof of skippedInBothTrees skips itself in the required-only run"
+    "scripts/ci/__tests__/required-only-root-suite.test.mjs": "its full-tree proof of skippedInBothTrees skips itself in the required-only run",
+    "scripts/ci/__tests__/required-only-test-records.test.mjs": "its full-tree proof of the test records skips itself in the required-only run"
   }
 }
