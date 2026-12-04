@@ -95,8 +95,13 @@ const unpinnedManifestFiles = readdirSync(path.join(CONF_DIR, "manifests"))
   .sort();
 for (const file of unpinnedManifestFiles) {
   const manifest = JSON.parse(readFileSync(path.join(CONF_DIR, "manifests", file), "utf8"));
-  if (manifest.schemaVersion !== "1.0.0") {
-    errors.push(`manifests/${file} declares unsupported schemaVersion ${manifest.schemaVersion}`);
+  // Two shapes exist (design#277, cinatra#4728): a 1.0.0 manifest without
+  // `pack` reads as the retro pack; a 1.1.0 manifest names its pack.
+  const shapeOk =
+    (manifest.schemaVersion === "1.0.0" && manifest.pack === undefined) ||
+    (manifest.schemaVersion === "1.1.0" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(String(manifest.pack)));
+  if (!shapeOk) {
+    errors.push(`manifests/${file} declares unsupported schemaVersion ${manifest.schemaVersion} (pack: ${manifest.pack ?? "none"})`);
     continue;
   }
   for (const surface of manifest.surfaces) {
