@@ -45,6 +45,8 @@ import {
 } from "@cinatra-ai/extensions/supplied-install-access";
 import type { SuppliedPackageKind } from "@cinatra-ai/extension-types";
 import { adminFacingSuppliedInstallRefusal } from "./supplied-install-refusal-copy";
+import type { ReloadResult } from "./wayflow-reload-client";
+import { runtimeMountFailureReason } from "./runtime-mount-verdict";
 
 // ---------------------------------------------------------------------------
 // Result shapes. Deliberately serializable and message-only: a thrown message is
@@ -628,7 +630,13 @@ async function installAtScope(
 
   const isSkill = candidate.kind === "skill";
 
-  return withInstallLock(candidate.packageName, async (): Promise<SuppliedInstallResult> => {
+  // Set once the dispatcher has installed an AGENT package, and once a
+  // compensation has removed it again; read by the one runtime reload below
+  // (cinatra#5461).
+  let agentBytesInstalled = false;
+  let agentRolledBack = false;
+
+  const installUnderLock = async (): Promise<SuppliedInstallResult> => {
     // Snapshot BEFORE the install (under the lock): a re-upload over an existing
     // live row must never be uninstalled by the compensation below.
     const preRow = await readInstalledExtensionByIdentity(identity as never);
@@ -676,6 +684,7 @@ async function installAtScope(
       // replace the one sentence the operator has to act on.
       throw installErr;
     }
+    agentBytesInstalled = candidate.kind === "agent";
 
     // THE AGENT KIND'S TEMPLATE, WHICH NOTHING ON THIS ROAD REGISTERED
     // (cinatra#3534). The dispatcher installs the PACKAGE; for an agent pack it
@@ -771,6 +780,7 @@ async function installAtScope(
           version: candidate.version,
           workspaceAnchored: isWorkspaceRowAnchor(scope.rowOwnership),
         });
+        agentRolledBack = rolledBack;
         return {
           ok: false,
           error: rolledBack
@@ -829,6 +839,7 @@ async function installAtScope(
         version: candidate.version,
         workspaceAnchored: isWorkspaceRowAnchor(scope.rowOwnership),
       });
+      agentRolledBack = rolledBack;
       return {
         ok: false,
         error: rolledBack
@@ -888,7 +899,118 @@ async function installAtScope(
       ...(uploadConsent ? { uploadConsent } : {}),
       ...(warnings.length > 0 ? { warnings } : {}),
     };
+  };
+
+  return withInstallLock(candidate.packageName, async (): Promise<SuppliedInstallResult> => {
+    const result = await installUnderLock();
+    // THE RUNTIME RELOAD THIS ROAD NEVER ASKED FOR (cinatra#5461). The
+    // dispatcher writes the agent's files into the flow runtime's mount, but the
+    // agent handler installs a supplied package root-only and leaves the reload
+    // to the batch saga, which this road does not run. So the reload is asked
+    // for here, once, on every exit that leaves this upload's agent bytes
+    // installed: the success, the refusals over a row that was live before
+    // (nothing is rolled back for them) and a compensation that could not roll
+    // a fresh install back. A fresh install that was rolled back left nothing
+    // and does not reload. Agent kind only, as the batch saga reloads only when
+    // an agent was installed.
+    //
+    // INSIDE THE LOCK, ON PURPOSE. The reload makes the runtime rescan EVERY
+    // agent folder in its mount, not only this one. `withInstallLock` takes the
+    // global extension-lifecycle lock first (materialize-agent-package.ts,
+    // `withGlobalExtensionLifecycleLock`), which serializes every install,
+    // update and uninstall across all packages; while it is held, no other
+    // upload can have written bytes it may still roll back. Released first, the
+    // rescan could mount another upload's uncommitted agent. The cost: the lock
+    // is held for the reload, up to the reload client's timeout
+    // (wayflow-reload-client.ts: `DEFAULT_TIMEOUT_MS = 10_000`), and, when the
+    // report names nothing for this agent, for the card read after it.
+    if (agentBytesInstalled && !agentRolledBack) {
+      return withRuntimeReload(result, candidate.packageName);
+    }
+    return result;
   });
+}
+
+/**
+ * Ask the flow runtime to reload and read its report for THIS agent, with the
+ * agent import road's own verdict (`runtimeMountFailureReason`), and, where the
+ * report names nothing for it, with the agent's own card (see
+ * `notServedReason`). The verdict never depends on this install's row: a
+ * re-anchored install has a new row for an agent the runtime already serves.
+ * Best-effort, as
+ * on the batch saga and `agent_source_publish`: a reload that is not delivered,
+ * that throws, or that reports this agent as not mounted never fails the
+ * install. The server log gets the reason; a successful result also carries it
+ * as a warning, and a refusal's answer is left as it was.
+ */
+async function withRuntimeReload(
+  result: SuppliedInstallResult,
+  packageName: string,
+): Promise<SuppliedInstallResult> {
+  let reload: ReloadResult;
+  try {
+    const { triggerWayflowReload } = await import("./wayflow-reload-client");
+    reload = await triggerWayflowReload();
+  } catch (reloadErr) {
+    reload = {
+      ok: false,
+      reason: "network",
+      detail: reloadErr instanceof Error ? reloadErr.message : String(reloadErr),
+    };
+  }
+  // `wasReinstall: true` turns off only the shared verdict's rule that a fresh
+  // mount must be named in `added`, which this road cannot decide from its row;
+  // the card read below takes that question instead.
+  const unmounted =
+    runtimeMountFailureReason(reload, packageName, true) ??
+    (await notServedReason(reload, packageName));
+  if (!unmounted) return result;
+  // eslint-disable-next-line no-console
+  console.warn(
+    "[supplied-install-actions] %s is installed, but the flow runtime has not loaded it: %s",
+    packageName,
+    unmounted,
+  );
+  if (!result.ok) return result;
+  return {
+    ...result,
+    warnings: [
+      ...(result.warnings ?? []),
+      `The agent is installed, but the flow runtime has not loaded it (${withoutServerPaths(unmounted)}), so it may not run until the runtime reloads or restarts.`,
+    ],
+  };
+}
+
+/**
+ * Why the runtime is not serving THIS agent when its reload report names
+ * nothing for it, or null when it is. Read only after the shared verdict found
+ * no failure in the report.
+ */
+async function notServedReason(
+  reload: ReloadResult,
+  packageName: string,
+): Promise<string | null> {
+  if (!reload.ok) return null;
+  const label = packageName.startsWith("@") ? packageName.slice(1) : packageName;
+  // Named as mounted by this reload: newly (`added`) or with new bytes
+  // (`changed`). `failed` and `removed` were judged by the shared verdict.
+  if (reload.report.added.includes(label) || reload.report.changed.includes(label)) {
+    return null;
+  }
+  // NO DELTA FOR IT. Either the runtime already serves these exact bytes (an
+  // unchanged mount is in no list), or the loader skipped the folder without a
+  // word: a folder whose published marker is not valid and that was never
+  // mounted is a silent skip (docker/wayflow/agent_loader.py, the reload
+  // discovery). The report carries only a count of mounted agents, not their
+  // labels, so the agent's own card answers instead: the runtime routes it only
+  // for a mounted agent. This is the chat preflight's own read.
+  const { preflightWayflowAgent } = await import("./wayflow-preflight");
+  const probe = await preflightWayflowAgent(packageName);
+  if (probe.code === "OK") return null;
+  if (probe.code === "WAYFLOW_AGENT_NOT_REGISTERED") {
+    return `the runtime does not serve ${label} after the reload`;
+  }
+  return `the runtime's card for ${label} could not be read: ${probe.reason}`;
 }
 
 /**
