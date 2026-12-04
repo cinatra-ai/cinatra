@@ -30,7 +30,14 @@
 // `--reporter` and `--project` that looks like a test file is read as a pin
 // (it can only demand a listing, never hide a run); `node --test` pins and a
 // file pinned by a root package script are not read; a step under a workflow-
-// or job-level `defaults.run.working-directory` reads as run in the root.
+// or job-level `defaults.run.working-directory` reads as run in the root; a
+// literal absolute folder is read as a package folder (the package map holds
+// the root as ""), so an absolute alias of the checkout could hide a root run;
+// a run behind `||`, inside a subshell `( … )` or another shell control
+// construct is not read (no workflow uses one around a test run today).
+// Each command of an `&&` chain is placed by the folder at its own position
+// (the checker's walker); a `cd` after the first command of a chain makes the
+// folder unknown for the commands after it, which are then unplaced.
 // Next stage (cinatra#5528): the root integration tier
 // vitest/integration/3028.config.ts in the required-only run (a workflow
 // change), and the list's `env` compared with the full-tree step.
@@ -104,6 +111,27 @@ describe("the single root test files a workflow runs, in the forms the checker r
       const r = read(s);
       expect(r.unplaced.length, s).toBe(1);
       expect(r.unplaced[0], s).toMatch(/^w\.yml: .*vitest run/);
+    }
+  });
+
+  it("places a run by the folder at its own position in a command chain (review of #5602)", () => {
+    const A = "src/a.integration.test.ts";
+    const r = read(step(`pnpm exec vitest run ${A} && cd packages/p && pnpm test`));
+    expect([files(r), r.unplaced]).toEqual([[A], []]);
+    const multi = read(`      - run: |\n          pnpm exec vitest run ${A}\n          cd packages/p\n          pnpm test\n`);
+    expect([files(multi), multi.unplaced]).toEqual([[A], []]);
+  });
+
+  it("a cd before the runner still places it in the package, and a folder that cannot be known stays unplaced", () => {
+    expect(typeof lib.rootFilesWorkflowsRun).toBe("function");
+    const pkg = read(step("cd packages/p && pnpm exec vitest run src/c.integration.test.ts && cd ../.. && pnpm test"));
+    expect([files(pkg), pkg.unplaced]).toEqual([[], []]);
+    for (const s of [
+      step("cd $DIR && pnpm exec vitest run src/a.integration.test.ts"),
+      step("cd packages/p && pnpm test && cd ../.. && pnpm exec vitest run src/a.integration.test.ts"),
+    ]) {
+      const r = read(s);
+      expect([files(r), r.unplaced.length], s).toEqual([[], 1]);
     }
   });
 

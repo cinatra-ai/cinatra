@@ -2122,8 +2122,14 @@ export function* enforcingSegmentsInBlock(script, baseCwd = "", file = "") {
       list.terminator === "&" ||
       cmds.some((c) => c.op === "||" || hasTopLevelBackground(c.text));
     prevTerminator = list.terminator;
+    // The folder each command of the list starts in (cinatra#5528): a `cd`
+    // moves the folder for the commands AFTER it, never for those before it
+    // (`vitest run a.test.ts && cd packages/p && pnpm test` runs vitest in the
+    // root). A `cd` segment itself is given the folder it moves to, as before.
+    const cwdAt = [];
     for (const [j, { text }] of cmds.entries()) {
       const cdMatch = stripEnvPrefix(text).match(/^cd\s+(\S+)/);
+      cwdAt[j] = cwd;
       if (!cdMatch) continue;
       // A `cd` behind ANY operator may not have run: `test -d x && cd ../a2a`
       // leaves the shell where it was when the test fails. Only the FIRST
@@ -2131,6 +2137,7 @@ export function* enforcingSegmentsInBlock(script, baseCwd = "", file = "") {
       // unknowable rather than moved.
       if (unreliable || j > 0 || hasUnquotedExpansion(cdMatch[1])) {
         cwd = null;
+        cwdAt[j] = null;
         continue;
       }
       const dir = cdMatch[1];
@@ -2138,18 +2145,19 @@ export function* enforcingSegmentsInBlock(script, baseCwd = "", file = "") {
       else if (cwd === null) cwd = null;
       else if (dir === "..") cwd = posix.dirname(cwd || ".") === "." ? "" : posix.dirname(cwd);
       else cwd = cwd ? posix.join(cwd, dir) : dir;
+      cwdAt[j] = cwd;
     }
     if (!errexit || unreliable) continue;
     const isSimple = cmds.length === 1;
     if (!isSimple && i !== lastIdx) continue;
-    for (const { text } of cmds) {
+    for (const [j, { text }] of cmds.entries()) {
       const seg = text.trim();
       if (!seg) continue;
       // A redirection hides operands from the argv classifier; a background `&`
       // detaches the command so its exit status never becomes the step's
       // (`bash -e -c 'false & wait'` exits 0, measured).
       if (hasTopLevelRedirect(seg) || hasTopLevelBackground(seg)) continue;
-      yield { file, seg, cwd };
+      yield { file, seg, cwd: cwdAt[j] };
     }
   }
 }

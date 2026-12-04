@@ -2954,3 +2954,17 @@ describe("a pin under `pnpm -C <package>` resolves in that package (cinatra#5528
     expect([...resolveEnforcedPins(root, workflowDir, tracked, new Map()).resolved]).toEqual(["packages/q/src/live.test.ts"]);
   });
 });
+
+// cinatra#5528: a `cd` in an `&&` chain moves the folder for the commands after
+// it only; each command is judged in the folder it starts in.
+describe("each command of a chain gets the folder at its own position (cinatra#5528)", () => {
+  it("a run before a later `cd` is in the root, the commands after it as before", () => {
+    expect([...enforcingSegmentsInBlock("pnpm test:root && cd packages/p && pnpm test")].map((s) => s.cwd)).toEqual(["", null, null]);
+    expect([...enforcingSegmentsInBlock("cd packages/p && pnpm test && cd ../.. && pnpm test:root")].map((s) => s.cwd)).toEqual([
+      "packages/p",
+      "packages/p",
+      null,
+      null,
+    ]);
+  });
+});
