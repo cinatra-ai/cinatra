@@ -122,18 +122,28 @@ describe("a suite that reads the required-only signal (cinatra#5525)", () => {
     expect(() => parseReadersList(JSON.stringify({ signalReaders: listed, textExceptions: ["src/c.test.mjs"] }))).toThrow(/stands in `signalReaders` or `machinery`/);
   });
 
-  it("no tracked test file holds a name of REQUIRED_ONLY_NAMES, except the files of `signalReaders` and `machinery`", async () => {
-    const { REPO_ROOT, REQUIRED_ONLY_NAMES, parseReadersList } = await mod();
+  it("a listed file that the root configuration excludes is named: listed, but no required-only suite runs it", async () => {
+    const { listedReadersNotRun, REQUIRED_ONLY_NAMES } = await mod();
+    expect(typeof listedReadersNotRun).toBe("function");
+    const root = await suiteRepo({ "src/named.test.mjs": READER }, { "src/named.test.mjs": "cinatra#5323", "src/node/direct.test.mjs": "cinatra#5323" }, { "src/missing.test.mjs": "its proof skips itself" });
+    write(root, "vitest.config.mjs", 'export default { test: { include: ["src/**/*.test.mjs"], exclude: ["src/node/**"] } };\n');
+    // A node:test file the configuration excludes, which reads the signal directly.
+    write(root, "src/node/direct.test.mjs", `import { test } from "node:test";\ntest("drops its example-org case", { skip: process.env.${REQUIRED_ONLY_NAMES[0]} === "1" }, () => {});\n`);
+    expect(listedReadersNotRun(root)).toEqual(["src/missing.test.mjs", "src/node/direct.test.mjs"]);
+  }, RUN);
+
+  it("no tracked test file holds a name of REQUIRED_ONLY_NAMES, except the files of `signalReaders` and `machinery`, each a file the root suite runs", async () => {
+    const { REPO_ROOT, REQUIRED_ONLY_NAMES, parseReadersList, listedReadersNotRun } = await mod();
     expect(Array.isArray(REQUIRED_ONLY_NAMES) && REQUIRED_ONLY_NAMES.length).toBe(2);
     expect(existsSync(join(REPO_ROOT, READERS_LIST)), READERS_LIST).toBe(true);
     const { readers, machinery } = parseReadersList(readFileSync(join(REPO_ROOT, READERS_LIST), "utf8"));
     const proven = [...Object.keys(readers), ...Object.keys(machinery)];
-    for (const f of proven) expect(existsSync(join(REPO_ROOT, f)), f).toBe(true);
+    expect(listedReadersNotRun(REPO_ROOT), "listed, but no required-only suite runs it").toEqual([]);
     const words = new RegExp(`\\b(?:${REQUIRED_ONLY_NAMES.join("|")})\\b`);
     const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: REPO_ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\0");
     const tests = tracked.filter((f) => /(?:^|\/)__tests__\/|\.(?:test|spec)\.[cm]?[jt]sx?$/.test(f) && /\.[cm]?[jt]sx?$/.test(f));
     expect(tests.length).toBeGreaterThan(1000);
     const hits = tests.filter((f) => !proven.includes(f) && existsSync(join(REPO_ROOT, f)) && words.test(readFileSync(join(REPO_ROOT, f), "utf8")));
     expect(hits).toEqual([]);
-  });
+  }, RUN);
 });

@@ -233,12 +233,16 @@
 // cinatra#5525). What it reads: the TEXT of each test file pass 1 ran. A file
 // whose text holds the word `existsSync` and the word `extensions` (each as a
 // whole word, anywhere in the file: a plain text test, no names are followed)
-// is a subject file, unless a line of it imports Node's assert module
-// (ASSERT_IMPORT: a line that begins with `import ... from`, `import`, or a
-// `const`/`let`/`var` that calls `require(` or `import(`, with "node:assert",
-// "node:assert/strict", "assert" or "assert/strict"; a plain text rule):
-// --expect.requireAssertions counts only `expect` assertions, so such a file
-// would be called assertionless when it is not. What it does: pass 3 (unit suites only, see the group
+// is a subject file, unless it imports Node's assert module (importsAssert:
+// the file is read with the TypeScript parser, loaded on first use; an import
+// declaration that is not type-only, an `import x = require(...)`, a
+// `require(...)` call or an `import(...)` call whose specifier is a string
+// literal or a template without substitutions equal to one of ASSERT_MODULES;
+// an import written over several lines counts, text in a string, template,
+// comment or regular expression does not; when `typescript` cannot be loaded,
+// pass 3 fails the run with that reason): --expect.requireAssertions counts
+// only `expect` assertions, so such a file would be called assertionless when
+// it is not. What it does: pass 3 (unit suites only, see the group
 // lists above) runs the subject files of pass 1 and, in shard 1, the
 // `noAssertions` rows once more, with the suite's own command plus
 // `--expect.requireAssertions` (vitest fails a test that ran no `expect`
@@ -274,8 +278,9 @@
 // these words is not seen. A subject file that asserts through node:assert is
 // not judged by pass 3 (today 2 tracked root-suite files, both node:test
 // files: scripts/audit/__tests__/agent-extension-code-gate.test.mjs and
-// route-graph-ratchet.test.mjs); a file that imports the assert module under
-// another spelling, or asserts through another library, is still a subject.
+// route-graph-ratchet.test.mjs); a file that loads the assert module through a
+// specifier built at run time, or asserts through another library, is still a
+// subject.
 //
 // SHARDS. `--run --shard <i>/<n>` runs pass 1 as vitest's own `--shard=<i>/<n>`:
 // every shard has the same command, config and list, so each test file of the
@@ -315,23 +320,30 @@
 // scripts/ci/__tests__/required-only-signal-readers.test.mjs checks that as
 // TEXT: no tracked test file holds a name of REQUIRED_ONLY_NAMES (the
 // variable's name and the constant's) as a whole word, except the files in
-// `signalReaders` and `machinery`; the list takes no other exception.
+// `signalReaders` and `machinery`; the list takes no other exception. The same
+// test requires each listed file to be one the ROOT suite runs, by the root
+// suite's own file list (listedReadersNotRun: `vitest list --filesOnly` with
+// the root suite's command, the file set vitest itself globs from the root
+// configuration's include and exclude); a listed file it does not run fails as
+// "listed, but no required-only suite runs it".
 //   So the loop is closed: a test file may spell the signal's name only when it
-// stands in `signalReaders` or `machinery`, and each of those must be recorded
-// as a reader in every required-only run that runs it or the run fails as
-// stale. A file that reads the signal without requiredOnlyTree() therefore
-// cannot hide behind a list entry: the text check names it, and listing it
-// makes the run demand a recorded read it never makes.
+// stands in `signalReaders` or `machinery`, each of those is a file the root
+// suite runs, and the root required-only run fails one that ran without a
+// recorded read as stale (each shard judges the files its own passes ran, and
+// every file of the suite runs in exactly one shard). A file that reads the
+// signal without requiredOnlyTree() therefore cannot hide behind a list entry:
+// the text check names it, and listing it makes the run demand a recorded read
+// it never makes, or fails because no required-only suite runs it.
 //   Stated limits: a name built from pieces (`"CINATRA_" + x`) or read through
-// another module than this script's is not seen by the text check; a reader
-// in a file that no required-only run runs is not recorded; a non-test module
-// that calls requiredOnlyTree() is recorded as the test file that runs it.
+// another module than this script's is not seen by the text check; a non-test
+// module that calls requiredOnlyTree() is recorded as the test file that runs
+// it.
 //
 // WHICH ROOT INTEGRATION TIERS THE WORKFLOWS RUN is not read by this script:
 // scripts/ci/__tests__/required-only-tiers-not-yet-run.test.mjs takes them from scripts/audit/ci-pinned-tests-exist.mjs and fails on one that this run does not cover and scripts/ci/required-only-tiers-not-yet-run.list.json does not name (cinatra#5528).
 //
 // LIMITS, NEXT STAGE (not built).
-// A non-test helper module or a vitest config or setup file that reads the signal is not covered by the text check, and a pass 3 subject that asserts through node:assert is not judged for an early return (next stage, cinatra#5525).
+// A non-test helper module or a vitest config or setup file that reads the signal is not covered by the text check, a pass 3 subject that asserts through node:assert is not judged for an early return, and the readers list takes only files of the root suite: a reader in another suite (agents, packages; none today) is refused until the check reads that suite's file list (next stage, cinatra#5525).
 // The single root integration test files that workflows run one by one do not run in the required-only tree yet (next stage, cinatra#5528); the tiers a workflow runs are compared with this run by the test named above.
 // The integration suite of packages/a2a is not run here yet (next stage,
 // cinatra#5528). Before it can join: (1) packages/a2a/vitest.integration.config.ts
@@ -381,6 +393,7 @@
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createRequire } from "node:module";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { compareFloorWithBase, newKeys, readFileAtBase } from "../audit/lib/floor-base-guard.mjs";
@@ -588,10 +601,49 @@ export const REQUIRE_ASSERTIONS = "--expect.requireAssertions";
 /** The suites pass 3 runs for (unit suites: the root unit job can prove their full-tree column). */
 export const PASS3_SUITES = new Set(["root", "agents", "packages"]);
 
-/** A line that imports Node's assert module (node:assert, node:assert/strict, assert, assert/strict); see A TEST THAT ASSERTS NOTHING. */
-export const ASSERT_IMPORT = /^[ \t]*(?:import\b[^\n]*?\bfrom[ \t]*|import[ \t]*|(?:const|let|var)\b[^\n]*?\b(?:require|import)[ \t]*\([ \t]*)["'](?:node:)?assert(?:\/strict)?["']/m;
-/** A subject file of pass 3: its text holds the word `existsSync` and the word `extensions`, and no line imports an assert module. */
-export const subjectText = (text) => /\bexistsSync\b/.test(text) && /\bextensions\b/.test(text) && !ASSERT_IMPORT.test(text);
+/** The words of a pass 3 subject: its text holds the word `existsSync` and the word `extensions` (a plain text test). */
+export const subjectText = (text) => /\bexistsSync\b/.test(text) && /\bextensions\b/.test(text);
+
+/** The specifiers of Node's assert module. */
+export const ASSERT_MODULES = Object.freeze(["node:assert", "node:assert/strict", "assert", "assert/strict"]);
+let tsParser = null;
+/** The TypeScript parser (a root devDependency), loaded on first use; a plain error when it cannot be loaded. */
+function typescript() {
+  if (tsParser) return tsParser;
+  try {
+    tsParser = createRequire(import.meta.url)("typescript");
+  } catch (e) {
+    throw new Error(`the package \`typescript\` (a root devDependency) could not be loaded to read the test files' assert imports: ${String(e?.message ?? e).split("\n")[0]}`);
+  }
+  return tsParser;
+}
+
+/**
+ * Whether a test file imports Node's assert module, read with the TypeScript
+ * parser: an import declaration that is not type-only, an `import x =
+ * require(...)`, a `require(...)` call or an `import(...)` call whose
+ * specifier is a string literal or a template without substitutions in
+ * ASSERT_MODULES. Throws when `typescript` cannot be loaded.
+ */
+export function importsAssert(rel, text) {
+  const ts = typescript();
+  const kind = /\.tsx$/.test(rel) ? ts.ScriptKind.TSX : /\.[cm]?ts$/.test(rel) ? ts.ScriptKind.TS : /\.jsx$/.test(rel) ? ts.ScriptKind.JSX : ts.ScriptKind.JS;
+  const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, false, kind);
+  const named = (n) => Boolean(n) && (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) && ASSERT_MODULES.includes(n.text);
+  let hit = false;
+  const visit = (node) => {
+    if (hit) return;
+    if (ts.isImportDeclaration(node) && !node.importClause?.isTypeOnly && named(node.moduleSpecifier)) hit = true;
+    else if (ts.isImportEqualsDeclaration(node) && !node.isTypeOnly && ts.isExternalModuleReference(node.moduleReference) && named(node.moduleReference.expression)) hit = true;
+    else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require")) && named(node.arguments[0])) hit = true;
+    else ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return hit;
+}
+
+/** A subject file of pass 3: it holds the two words (subjectText) and does not import an assert module (importsAssert). */
+export const isSubject = (rel, text) => subjectText(text) && !importsAssert(rel, text);
 
 /**
  * A list's `noAssertions`: a flat set of files of `files` (in a group list, of
@@ -1181,17 +1233,30 @@ function runPasses({ root, suite, files, shard, proven = new Set(), named: allNo
   // (cell "asserts nothing": each must fail with it). Both may exit non-zero,
   // and only when a file of the run failed (rule 3).
   if (PASS3_SUITES.has(suite.name.split(" ")[0])) {
+    // A file that cannot be read is no subject; a parser that cannot be loaded fails the run.
     const holdsWords = (f) => {
+      let text;
       try {
-        return subjectText(readFileSync(join(root, f), "utf8"));
+        text = readFileSync(join(root, f), "utf8");
       } catch {
         return false;
       }
+      return isSubject(f, text);
     };
-    // A pass 1 that is not judged file by file (rules 0 and 1) gives no subjects.
-    const subjects = firstStatuses ? [...firstStatuses.keys()].filter((f) => !Object.hasOwn(everywhere, f) && holdsWords(f)).sort() : [];
-    const proving = shard && shard.index !== 1 ? [] : [...noAssertions].sort();
-    const notSubject = proving.filter((f) => !holdsWords(f));
+    let subjects = [];
+    let proving = [];
+    let notSubject = [];
+    try {
+      // A pass 1 that is not judged file by file (rules 0 and 1) gives no subjects.
+      subjects = firstStatuses ? [...firstStatuses.keys()].filter((f) => !Object.hasOwn(everywhere, f) && holdsWords(f)).sort() : [];
+      proving = shard && shard.index !== 1 ? [] : [...noAssertions].sort();
+      notSubject = proving.filter((f) => !holdsWords(f));
+    } catch (e) {
+      ok = false;
+      lines.push(`${tag} FAIL — pass 3 cannot choose its files: ${e.message}`);
+      subjects = [];
+      proving = [];
+    }
     if (notSubject.length) {
       ok = false;
       lines.push(`${tag} FAIL — ${notSubject.length} file(s) named in the list's \`noAssertions\` do not hold both words \`existsSync\` and \`extensions\` or import an assert module, so they are no subject files and pass 3 does not run them; REMOVE them from \`noAssertions\` in ${list}:`, ...notSubject.map((f) => `  - ${f}`));
@@ -1480,11 +1545,24 @@ export async function derive({ root = REPO_ROOT, files } = {}) {
   return { note: NOTE, files: sorted };
 }
 
-function suiteFiles(root, suite) {
+/**
+ * The files of `signalReaders` and `machinery` that the root suite does not
+ * run, by the root suite's own file list (suiteFiles: `vitest list
+ * --filesOnly` with its command): "listed, but no required-only suite runs it".
+ */
+export function listedReadersNotRun(root = REPO_ROOT) {
+  const { readers, machinery } = parseReadersList(readFileSync(join(root, READERS_LIST_REL), "utf8"));
+  const runs = new Set(suiteFiles(root, suiteOf("root")));
+  return [...Object.keys(readers), ...Object.keys(machinery)].filter((f) => !runs.has(f)).sort();
+}
+
+/** The suite's test files (repository-relative), as vitest lists them with the suite's own command. */
+export function suiteFiles(root, suite) {
   const out = join(mkdtempSync(join(tmpdir(), "required-only-")), "files.json");
   const r = spawnSync("pnpm", ["exec", ...suiteArgv(root, suite), "--filesOnly", `--json=${out}`].map((a) => (a === "run" ? "list" : a)), { cwd: join(root, suite.dir), stdio: "ignore" });
   if (r.status !== 0) throw new Error(`vitest list exited ${r.status}`);
-  return JSON.parse(readFileSync(out, "utf8")).map((x) => relative(root, x.file).split(sep).join("/"));
+  const real = realpathSync(root); // vitest writes real paths (a temporary folder may sit behind a link)
+  return JSON.parse(readFileSync(out, "utf8")).map((x) => relative(x.file.startsWith(real + sep) ? real : root, x.file).split(sep).join("/"));
 }
 
 async function main() {

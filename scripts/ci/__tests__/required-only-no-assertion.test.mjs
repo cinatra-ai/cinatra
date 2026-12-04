@@ -147,33 +147,51 @@ describe("a test that asserts nothing in the required-only tree (cinatra#5525)",
     expect(text(gone)).toMatch(/pass 3: 1 file\(s\) have a test that RAN and asserted nothing[\s\S]*"src\/assert\.test\.mjs": "cinatra#4853"/);
   }, RUN);
 
-  it("ASSERT_IMPORT reads a line that imports the assert module, in each spelling, and nothing else", async () => {
-    const { ASSERT_IMPORT, subjectText } = await mod();
-    expect(ASSERT_IMPORT).toBeInstanceOf(RegExp);
+  it("an assert import is read by the parser: a multiline import counts; one inside a template fixture or a block comment does not", async () => {
+    const { runSuite } = await mod();
+    const multi = NODE_ASSERT.replace('import assert from "node:assert/strict";', 'import {\n  strict as assert,\n} from "node:assert";');
+    const fixture = `${NODE_ASSERT_GONE}const SOURCE = \`\nimport assert from "node:assert/strict";\n\`;\nvoid SOURCE;\n`;
+    const comment = `/*\nimport assert from "node:assert";\n*/\n${NODE_ASSERT_GONE}`;
+    const listed = { files: { "src/early.test.mjs": "cinatra#4853" }, noAssertions: ["src/early.test.mjs"] };
+    const r = runSuite({ root: await suiteRepo({ ...listed, extra: { "src/multi.test.mjs": multi, "src/fixture.test.mjs": fixture, "src/comment.test.mjs": comment } }), env: {} });
+    expect(r.ok, text(r)).toBe(false);
+    expect(text(r)).toMatch(/pass 1 OK/);
+    expect(text(r)).toMatch(/pass 3: 2 file\(s\) have a test that RAN and asserted nothing[\s\S]*"src\/comment\.test\.mjs": "cinatra#4853"[\s\S]*"src\/fixture\.test\.mjs": "cinatra#4853"/);
+    expect(text(r)).not.toMatch(/"src\/multi\.test\.mjs"/);
+  }, RUN);
+
+  it("importsAssert reads each way a file loads the assert module, and nothing else; the two words stay a plain text test", async () => {
+    const { importsAssert, isSubject, subjectText, ASSERT_MODULES } = await mod();
+    expect(ASSERT_MODULES).toEqual(["node:assert", "node:assert/strict", "assert", "assert/strict"]);
     const words = 'existsSync(join("extensions", x));\n';
-    for (const line of [
+    for (const code of [
       'import assert from "node:assert";',
       "import assert from 'node:assert/strict';",
-      'import { strict as assert } from "assert";',
+      'import {\n  strict as assert,\n} from "node:assert";',
       'import * as assert from "assert/strict";',
       'import "node:assert";',
-      '  const assert = require("node:assert");',
-      'const { ok } = require("assert/strict");',
-      'const assert = await import("node:assert/strict");',
+      'const assert = require("node:assert/strict");',
+      'const assert = await import("assert");',
+      "const assert = await import(`node:assert`);",
     ]) {
-      expect(ASSERT_IMPORT.test(`${words}${line}\n`), line).toBe(true);
-      expect(subjectText(`${words}${line}\n`), line).toBe(false);
+      expect(importsAssert("src/a.test.mjs", `${words}${code}\n`), code).toBe(true);
+      expect(isSubject("src/a.test.mjs", `${words}${code}\n`), code).toBe(false);
     }
-    for (const line of [
+    expect(importsAssert("src/a.test.ts", 'import assert = require("node:assert");\n')).toBe(true);
+    expect(importsAssert("src/a.test.ts", 'import type { AssertionError } from "node:assert";\n')).toBe(false);
+    for (const code of [
       'import { expect } from "vitest";',
       'import assertions from "node:assertions";',
-      'const SOURCE = `import { test } from "node:test";\\nimport assert from "node:assert/strict";`;',
-      '// import assert from "node:assert";',
+      'const SOURCE = `\nimport assert from "node:assert/strict";\n`;',
+      '/*\nimport assert from "node:assert";\n*/',
+      '// const assert = require("node:assert");',
       'expect(text).toMatch(/from "node:assert"/);',
+      'const name = "assert"; const assert = await import(`node:${name}`);',
     ]) {
-      expect(ASSERT_IMPORT.test(`${words}${line}\n`), line).toBe(false);
-      expect(subjectText(`${words}${line}\n`), line).toBe(true);
+      expect(importsAssert("src/a.test.mjs", `${words}${code}\n`), code).toBe(false);
+      expect(isSubject("src/a.test.mjs", `${words}${code}\n`), code).toBe(true);
     }
+    expect(subjectText('import assert from "node:assert";\nexistsSync("extensions")')).toBe(true);
   });
 
   it("the three records stay apart: `noAssertions` holds only files of `files`, never one in `fullySkipped`", async () => {
