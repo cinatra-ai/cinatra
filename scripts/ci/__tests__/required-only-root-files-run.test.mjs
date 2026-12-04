@@ -1,0 +1,102 @@
+// A ROOT TEST FILE THAT A WORKFLOW RUNS ON ITS OWN AND THE REQUIRED-ONLY RUN
+// DOES NOT FAILS (cinatra#5528, Done-when line 2, single files).
+//
+// Proves: every root test file that a workflow step runs one by one (`vitest
+// run <file>` at the repository root) and that the root unit include does not
+// take is a member of the required-only suite `root-integration-files` (its
+// list scripts/ci/required-only-root-integration-files.list.json, read through
+// scripts/ci/required-only-root-suite.mjs). A file joins that suite by a list
+// change; a file that cannot pass there stands under its member with its issue,
+// so there is no second list.
+//
+// What a workflow runs is not read here: rootFilesWorkflowsRun of
+// scripts/ci/lib/integration-tier-runs.mjs composes the pinned-tests checker's
+// own functions (scripts/audit/ci-pinned-tests-exist.mjs): its enforcing-step
+// walk, its package-selector and pin readings, its root rule for a pin and its
+// reading of the root vitest include.
+//
+// Limits, stated: a pin that the checker's pin reading does not take (a folder
+// or glob operand, a file with another extension than .test.{ts,tsx,mjs,mts,js})
+// is not read; a file pinned beside a `--config` is judged against the root
+// include all the same; a step the checker does not count as enforcing (a
+// manual-only workflow, continue-on-error, an expression as working-directory,
+// shell control constructs) is not read. That the list's `env` equals the
+// variables the full-tree step sets is not compared (next stage, cinatra#5528).
+
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { describe, expect, it } from "vitest";
+
+import * as lib from "../lib/integration-tier-runs.mjs";
+import { parseGroupList, SUITES } from "../required-only-root-suite.mjs";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+
+const GLOBS = { include: ["src/**/*.test.ts"], exclude: ["**/*.integration.test.ts"] };
+const TRACKED = [
+  "src/a.integration.test.ts",
+  "src/deep/b.integration.test.ts",
+  "src/unit.test.ts",
+  "packages/p/src/c.integration.test.ts",
+];
+const PKG_DIRS = new Map([["@x/p", "packages/p"]]);
+
+/** The files the reader finds in one fixture workflow. */
+function ran(steps, trigger = "on: [pull_request, push]\n") {
+  expect(typeof lib.rootFilesWorkflowsRun, "rootFilesWorkflowsRun is exported").toBe("function");
+  const root = mkdtempSync(join(tmpdir(), "ro-files-"));
+  const workflowDir = join(root, ".github", "workflows");
+  mkdirSync(workflowDir, { recursive: true });
+  writeFileSync(join(workflowDir, "w.yml"), `${trigger}jobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n${steps}`);
+  return lib.rootFilesWorkflowsRun(root, workflowDir, { tracked: TRACKED, pkgDirs: PKG_DIRS, globs: GLOBS });
+}
+const step = (run, extra = "") => `      - run: ${run}\n${extra}`;
+
+describe("the single root test files a workflow runs (cinatra#5528)", () => {
+  it("finds a root file a step pins outside the root include, with its workflow", () => {
+    expect([...ran(step("pnpm exec vitest run src/a.integration.test.ts")).entries()]).toEqual([["src/a.integration.test.ts", ["w.yml"]]]);
+  });
+
+  it("resolves a pin as the checker does at the root: an exact path, or a path it is a suffix of", () => {
+    expect([...ran(step("pnpm exec vitest run b.integration.test.ts")).keys()]).toEqual(["src/deep/b.integration.test.ts"]);
+    expect([...ran(step("pnpm exec vitest run ./src/a.integration.test.ts")).keys()]).toEqual(["src/a.integration.test.ts"]);
+  });
+
+  it("leaves out a file the root include takes, a run inside a package, and a step that cannot turn a check red", () => {
+    const steps = [
+      step("pnpm exec vitest run src/unit.test.ts"),
+      step("cd packages/p && pnpm exec vitest run src/c.integration.test.ts"),
+      step("pnpm -C packages/p exec vitest run src/c.integration.test.ts"),
+      step("pnpm exec vitest run src/c.integration.test.ts", "        working-directory: packages/p\n"),
+      step("pnpm exec vitest run src/a.integration.test.ts", "        continue-on-error: true\n"),
+      step("node --test src/deep/b.integration.test.ts"),
+    ].join("");
+    expect([...ran(steps).keys()]).toEqual([]);
+    expect([...ran(step("pnpm exec vitest run src/a.integration.test.ts"), "on: workflow_dispatch\n").keys()]).toEqual([]);
+    expect([...ran(steps + step("pnpm exec vitest run src/a.integration.test.ts")).keys()]).toEqual(["src/a.integration.test.ts"]);
+  });
+
+  it("names a file a workflow runs and no required-only suite runs, and passes a member", () => {
+    expect(typeof lib.filesNotRun, "filesNotRun is exported").toBe("function");
+    const files = new Map([
+      ["src/a.integration.test.ts", ["w.yml"]],
+      ["src/deep/b.integration.test.ts", ["v.yml", "w.yml"]],
+    ]);
+    expect(lib.filesNotRun({ ran: files, members: ["src/a.integration.test.ts"] })).toEqual(["src/deep/b.integration.test.ts (v.yml, w.yml)"]);
+    expect(lib.filesNotRun({ ran: files, members: [...files.keys()] })).toEqual([]);
+  });
+});
+
+describe("the real workflows against the required-only suite root-integration-files (cinatra#5528)", () => {
+  it("every root test file a workflow runs on its own, outside the root include, is a member of the suite", () => {
+    expect(typeof lib.rootFilesWorkflowsRun, "rootFilesWorkflowsRun is exported").toBe("function");
+    const files = lib.rootFilesWorkflowsRun(REPO_ROOT, join(REPO_ROOT, ".github", "workflows"));
+    const suite = SUITES["root-integration-files"];
+    const members = Object.keys(parseGroupList(readFileSync(join(REPO_ROOT, suite.list), "utf8"), suite.key));
+    expect(files.size, "the reader finds files that workflows run").toBeGreaterThan(0);
+    expect(lib.filesNotRun({ ran: files, members })).toEqual([]);
+  });
+});

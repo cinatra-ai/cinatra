@@ -18,14 +18,23 @@
 // the root package.json scripts, the vitest/integration configs). The list is
 // keyed by tier config, as the checker's answer is.
 //
-// Next stage (cinatra#5528): the root integration test files that a step runs
-// on its own (`pnpm exec vitest run <file>`, the eleven of the job
-// extension-lifecycle-db-tests) are not read; they need a classification the
-// checker does not give as one answer. Forms of the checker's tier rule that do
-// not credit a run (each a tier the checker's own direction 4 then reports as
-// ungated): `pnpm -w <tier>`, a step whose working-directory is an expression,
-// a tier script with forwarded arguments (`pnpm <tier> --no-coverage`), and a
-// direct `vitest run --config ./vitest/integration/<x>` with a `./` prefix.
+// The root test files that a step runs on its own (`pnpm exec vitest run
+// <file>`) are compared with the suite root-integration-files by
+// scripts/ci/__tests__/required-only-root-files-run.test.mjs.
+//
+// A config named with a leading `./` (`--config ./vitest/integration/<x>`, in
+// a step or in a tier script) is credited by the checker (sameConfigPath).
+// Limits, stated: three forms of the checker's tier rule do not credit a run,
+// and none is used by a workflow today: `pnpm -w <tier>` (npm reads `-w` as
+// `--workspace <name>`, so the checker refuses it for every package manager),
+// a step whose working-directory is an expression (the folder cannot be known),
+// and a tier script with forwarded arguments (`pnpm <tier> --no-coverage`,
+// refused on purpose by the checker's own case "refuses a forwarded argument on
+// the script call"). Each fails closed: the checker's direction 4 reports the
+// tier as ungated and the pinned-tests gate fails, unless the tier stands on
+// its exception ledger (scripts/audit/root-tier-runner-exceptions.json, which
+// only shrinks); a tier on that ledger that a workflow starts to run in one of
+// these forms is not seen here.
 
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";

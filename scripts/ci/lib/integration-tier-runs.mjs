@@ -3,6 +3,25 @@
 // Reads no workflow and no command: which tiers a workflow runs is the answer of
 // the pinned-tests checker (scripts/audit/ci-pinned-tests-exist.mjs, direction
 // 4, auditRootIntegrationTiers), passed in as `enforced`.
+//
+// The single root test files a workflow runs on its own (rootFilesWorkflowsRun)
+// are read with the same checker's functions, composed and not copied: its
+// enforcing-segment walk (enforcingRunnerSegments: triggers, `if: false`,
+// continue-on-error, shell, errexit, folder), its package-selector reading
+// (segmentTargetDir), its pin reading (pinnedTestsInBlock), its root-path rule
+// for a pin (an exact tracked path, or a tracked path the pin is a suffix of,
+// as resolveWorkflowPins applies it to a pin at the root) and its reading of the
+// root vitest include (parseRootVitestTestGlobs, ridesRootVitestRun).
+
+import {
+  enforcingRunnerSegments,
+  parseRootVitestTestGlobs,
+  pinnedTestsInBlock,
+  ridesRootVitestRun,
+  segmentTargetDir,
+  trackedTestPaths,
+  workspacePackageDirs,
+} from "../../audit/ci-pinned-tests-exist.mjs";
 
 /**
  * The verdict: `{ uncovered, stale }`. `enforced` is the checker's
@@ -35,3 +54,43 @@ export function parseNotYetRunList(text) {
 
 /** Growth of the recorded list against its base copy: every tier the base does not name. */
 export const notYetRunGrowth = (base, head) => Object.keys(head).filter((k) => !Object.hasOwn(base, k)).sort();
+
+/**
+ * The root test files that a workflow step runs one by one and that the root
+ * unit suite does not discover: `Map<file, workflow files>`. A file counts when
+ * an enforcing segment of a workflow (the checker's definition) runs `vitest
+ * run` at the repository root (no `cd`, working-directory or package selector
+ * moves it) and pins it, and the root vitest include does not take it (those
+ * ride `pnpm test:root`, which the required-only suite `root` runs). A pin is
+ * resolved as the checker resolves a pin at the root: the tracked test path it
+ * equals, or every tracked test path it is a suffix of.
+ */
+export function rootFilesWorkflowsRun(repoRoot, workflowDir, opts = {}) {
+  const segments = opts.segments ?? [...enforcingRunnerSegments(workflowDir)];
+  const tracked = opts.tracked ?? trackedTestPaths(repoRoot);
+  const pkgDirs = opts.pkgDirs ?? workspacePackageDirs(repoRoot);
+  const globs = opts.globs ?? parseRootVitestTestGlobs(repoRoot);
+  const out = new Map();
+  for (const { file, seg, cwd } of segments) {
+    if (cwd !== "" || segmentTargetDir(seg, cwd, pkgDirs) !== "") continue;
+    for (const pin of pinnedTestsInBlock(seg, "literal", "", pkgDirs)) {
+      if (pin.runner !== "vitest" || pin.cwd !== "") continue;
+      const norm = pin.token.replace(/^\.\//, "");
+      for (const hit of tracked.filter((p) => p === norm || p.endsWith("/" + norm))) {
+        if (ridesRootVitestRun(hit, globs)) continue;
+        out.set(hit, [...new Set([...(out.get(hit) ?? []), file])].sort());
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * The files of `ran` (rootFilesWorkflowsRun's map) that no required-only suite
+ * runs, each with the workflows that run it: `members` are the files the suite
+ * root-integration-files runs (its list's `tests`).
+ */
+export function filesNotRun({ ran, members }) {
+  const has = new Set(members);
+  return [...ran.keys()].filter((f) => !has.has(f)).sort().map((f) => `${f} (${ran.get(f).join(", ")})`);
+}

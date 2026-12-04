@@ -2930,3 +2930,28 @@ describe("ci-pinned-tests-exist — exception files compared with the base", () 
     expect(res.stderr).toMatch(/cannot be compared with the base: the base "origin\/no-such-base-3832" did not resolve/);
   });
 });
+
+// cinatra#5528: a config named with a leading `./` loads the same file as the
+// plain spelling, and direction 4 refused it.
+describe("direction 4 — a config with a leading ./", () => {
+  it("reads a config named with one leading ./ as the same config, and nothing wider", () => {
+    expect(argvNamesConfig(["--config", "./a.ts"], "a.ts")).toBe(true);
+    expect(argvNamesConfig(["-c=./a.ts"], "a.ts")).toBe(true);
+    expect(wholesaleVitestArgv(["--config", "./vitest.config.ts"], "vitest.config.ts")).toBe(true);
+    expect(argvNamesConfig(["--config", "../a.ts"], "a.ts")).toBe(false);
+    expect(argvNamesConfig(["--config", "./b.ts"], "a.ts")).toBe(false);
+    expect(wholesaleVitestArgv(["--config", "./b.ts"], "vitest.config.ts")).toBe(false);
+  });
+
+  it("credits a direct run and a tier script whose --config starts with ./", () => {
+    expect(enforced(STEP("pnpm exec vitest run --config ./vitest/integration/1.config.ts"))).toBe(true);
+    expect(enforced(STEP("pnpm test:x"), { body: "vitest run --config ./vitest/integration/1.config.ts --no-coverage" })).toBe(true);
+    expect(enforced(STEP("pnpm exec vitest run --config ./vitest/integration/1.config.ts src/a.test.ts"))).toBe(false);
+    expect(enforced(STEP("pnpm exec vitest run --config ./vitest/integration/2.config.ts"))).toBe(false);
+  });
+
+  it("credits a package's own wholesale suite whose --config starts with ./ (direction 3, same comparison)", () => {
+    expect(wholesaleVitestArgv(["--config=./vitest.config.ts", "--no-coverage"], "vitest.config.ts")).toBe(true);
+    expect(wholesaleVitestArgv(["--config=./vitest.config.ts", "src/a.test.ts"], "vitest.config.ts")).toBe(false);
+  });
+});

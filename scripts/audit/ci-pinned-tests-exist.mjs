@@ -464,6 +464,17 @@ export function invokesRootSuite(seg, script = ROOT_SUITE_SCRIPT) {
   return false;
 }
 
+// Do two config paths, both relative to the same directory, name the same file?
+// One leading `./` is the only spelling difference read (cinatra#5528):
+// `--config ./vitest/integration/x.config.ts` and `--config
+// vitest/integration/x.config.ts` load the same config. Any other difference
+// (`../`, a doubled slash, an absolute path) still compares unequal, which
+// credits nothing: a false RED, never a false green.
+export function sameConfigPath(a, b) {
+  const strip = (p) => (typeof p === "string" && p.startsWith("./") ? p.slice(2) : p);
+  return strip(a) === strip(b);
+}
+
 // Is a vitest argv a WHOLESALE run of `expectedConfig` — every file the config
 // discovers, none filtered away? Shared by the root-suite check (direction 2)
 // and the package-suite check (direction 3) so the two can never disagree about
@@ -491,7 +502,7 @@ export function wholesaleVitestArgv(argv, expectedConfig) {
     if (VITEST_CONFIG_FLAGS.has(name)) {
       if (expectedConfig === null) return false; // redirected to another config
       const value = inlineValue ?? (argv[i + 1] ?? "").replace(/^["']|["']$/g, "");
-      if (value !== expectedConfig) return false;
+      if (!sameConfigPath(value, expectedConfig)) return false;
     }
     if (inlineValue === null && isWholesaleSafeValueFlagName(name)) {
       // The value is a SEPARATE token, so it must be checked too: the loop
@@ -2612,7 +2623,7 @@ export function argvNamesConfig(argv, config) {
     const eq = t.match(/^-{1,2}([\w.-]+)=(.*)$/);
     const name = eq ? eq[1] : t.replace(/^-+/, "");
     if (!VITEST_CONFIG_FLAGS.has(name)) continue;
-    if (unquoteWord(eq ? eq[2] : (argv[i + 1] ?? "")) === config) return true;
+    if (sameConfigPath(unquoteWord(eq ? eq[2] : (argv[i + 1] ?? "")), config)) return true;
   }
   return false;
 }
