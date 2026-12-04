@@ -57,8 +57,11 @@ const SHOT_DIR = process.env.E2E_UPLOAD_SHOT_DIR ?? null;
  * ONE EXTENSION POINT, ASSERTED. An unlisted point must pass. A point on the
  * expected-failure list must fail, and for the reason the list states: a listed
  * point that passes fails the walk ("remove it from the list"), and so does one
- * that fails for another reason. The in-process border proof words and decides
- * it the same way (src/lib/__tests__/made-up-extension-border-proof.test.ts).
+ * that fails for another reason. The stated reason is an exact text: the
+ * failure message must EQUAL it, with its `{name}` placeholders filled from
+ * `values`, the facts the cell passes. The in-process border proof words the
+ * rule the same way (src/lib/__tests__/made-up-extension-border-proof.test.ts),
+ * with its own patterns.
  *
  * It answers whether the point HELD: true when an unlisted point passed, false
  * when a listed point failed as stated. What depends on a point lives inside it
@@ -72,7 +75,12 @@ const SHOT_DIR = process.env.E2E_UPLOAD_SHOT_DIR ?? null;
  * `judgeListedPoint` (./booted-app-point-verdict.ts); an unlisted point touches
  * no file.
  */
-async function point(id: BootedAppPoint, run: () => Promise<void>): Promise<boolean> {
+async function point(
+  id: BootedAppPoint,
+  run: () => Promise<void>,
+  // The facts the cell knows, for the `{name}` placeholders of a stated reason.
+  values: Readonly<Record<string, string>> = {},
+): Promise<boolean> {
   const issue = EXPECTED_FAILURES[id];
   if (issue === undefined) {
     await test.step(`${id} — passes`, run);
@@ -92,7 +100,7 @@ async function point(id: BootedAppPoint, run: () => Promise<void>): Promise<bool
         outcome = { threw: true, message: String((error as Error)?.message ?? error) };
       }
     }
-    const verdict = judgeListedPoint({ id, issue, reason, markerExists, outcome });
+    const verdict = judgeListedPoint({ id, issue, reason, values, markerExists, outcome });
     if ("fail" in verdict) {
       if (verdict.writeMarker) {
         mkdirSync(markerDir, { recursive: true });
@@ -816,10 +824,12 @@ for (const palette of PALETTES) {
     // asserts is absent. Every wait is bounded here (the suite's own
     // navigation and action limits are unset): the page load 10, the heading
     // 5, the file 5, the resolved kind 10, the picker 5, the install click 5,
-    // the one wait for either ending 45, the toast's text 5: at worst 90
-    // seconds, inside the suite's 120-second test cap
+    // the one wait for either ending 45, then EITHER the toast's text 5 (a
+    // refusal) OR this connector's heading 5 (an install; its address is read
+    // at once): at worst 90 seconds, inside the suite's 120-second test cap
     // (tests/e2e/config/extensions-upload.config.ts). The shot is taken only
-    // when E2E_UPLOAD_SHOT_DIR is set.
+    // when E2E_UPLOAD_SHOT_DIR is set. Nothing here restricts the run tag:
+    // the package name and the stated reason take whatever tag the run uses.
     // -----------------------------------------------------------------------
     test(`CELL4 ${palette}: a made-up connector that asks for a host port installs`, async ({
       page,
@@ -844,25 +854,38 @@ for (const palette of PALETTES) {
       });
       await page.getByTestId("extension-install-panel-submit").click({ timeout: 5_000 });
 
-      await point("connector.host-port-install", async () => {
-        // ONE wait for either ending the screen draws.
-        const refusal = page.locator('[data-sonner-toast][data-type="error"]').first();
-        const setupSurface = page.locator('[data-conformance-id="connector-setup"]');
-        await expect(refusal.or(setupSurface).first()).toBeVisible({ timeout: 45_000 });
-        if ((await refusal.count()) > 0) {
-          const text = (await refusal.locator("[data-title]").first().innerText({ timeout: 5_000 }))
-            .replace(/\s+/g, " ")
-            .trim();
-          throw new Error(`the upload screen refused the install: ${text}`);
-        }
-        // The setup surface is what the wait found; no error toast stands beside
-        // it. Both are read once, with no further wait.
-        expect(await setupSurface.count(), "the connector's setup surface").toBeGreaterThan(0);
-        expect(
-          await page.locator('[data-sonner-toast][data-type="error"]').count(),
-          "error toasts beside the setup surface",
-        ).toBe(0);
-      });
+      const name = hostPortConnectorName(tag);
+      const slug = name.split("/")[1] as string;
+      const setupPath = `/connectors/${VENDOR}/${slug}/setup`;
+      await point(
+        "connector.host-port-install",
+        async () => {
+          // ONE wait for either ending the screen draws.
+          const refusal = page.locator('[data-sonner-toast][data-type="error"]').first();
+          const setupSurface = page.locator('[data-conformance-id="connector-setup"]');
+          await expect(refusal.or(setupSurface).first()).toBeVisible({ timeout: 45_000 });
+          if ((await refusal.count()) > 0) {
+            const text = (
+              await refusal.locator("[data-title]").first().innerText({ timeout: 5_000 })
+            )
+              .replace(/\s+/g, " ")
+              .trim();
+            throw new Error(`the upload screen refused the install: ${text}`);
+          }
+          // THIS connector's own setup page, as the install cell above reads
+          // it: its setup address and its heading, not any setup surface.
+          const pathname = new URL(page.url()).pathname;
+          expect([setupPath, `${setupPath}/`], "the setup address").toContain(pathname);
+          await expect(page.getByRole("heading", { name: slug })).toBeVisible({ timeout: 5_000 });
+          // No error toast stands beside it (read once, no further wait).
+          expect(
+            await page.locator('[data-sonner-toast][data-type="error"]').count(),
+            "error toasts beside the setup surface",
+          ).toBe(0);
+        },
+        // The fact the stated reason names: this upload's package name.
+        { package: name },
+      );
       // The shot does not depend on the point, so it runs whatever it answered.
       await shot(page, `cell4-host-port-connector-${palette}`);
     });
