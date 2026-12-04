@@ -2,6 +2,7 @@
   "note": "SHRINK-ONLY ledger of the core/extension border crossings that stood in this tree the day scripts/ci/core-extension-border-gate.mjs landed. Every entry names ONE file and ONE detail, and states in one line why it stands today; there is no wildcard and no shape match. A crossing outside this ledger fails CI immediately. A `pack-shaped-core-domain` entry additionally records the line count of every product file it holds: a NEW file inside it, or a recorded file above its recorded count, is a failure, because the ledger may shrink and never grow. Regenerate with `node scripts/ci/core-extension-border-gate.mjs --write-baseline`, which carries every stated reason forward and refuses to leave a new entry unexplained. See docs/internals/contracts/core-extension-border.md. `rules` lists the rules this ledger ratchets: a rule absent from it on the base branch is seeded in the pull request that adds it, and a listed rule never gains an entry.",
   "schemaVersion": 1,
   "rules": [
+    "core-page-imports-vendor-named-module",
     "materialized-extension-file",
     "pack-named-core-tool",
     "pack-named-passthrough",
@@ -23,13 +24,133 @@
     "single-package-declaration-reader",
     "skill-legacy-exception",
     "unbounded-port-member",
+    "vendor-short-name-in-core-job",
     "vendor-short-name-in-core-name",
     "vendor-short-name-decision-in-core",
     "pack-flow-shape-in-core",
     "pack-named-core-tool-table",
-    "pack-identity-outside-product-roots"
+    "pack-identity-outside-product-roots",
+    "pack-named-tool-name-set",
+    "pack-slug-reversed-in-core",
+    "hand-catalog-reader-in-core",
+    "vendor-short-name-in-core-table"
   ],
   "entries": [
+    {
+      "rule": "core-page-imports-vendor-named-module",
+      "key": "src/app/api/app/setup-status/route.ts::imports src/lib/openai-connection-store.ts (file openai-connection-store carries openai)",
+      "reason": "A standing core route that imports a module core names after one vendor: the provider key store of one vendor. cinatra#5114 removes it."
+    },
+    {
+      "rule": "core-page-imports-vendor-named-module",
+      "key": "src/app/api/nango/connect/session/route.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "A standing core route that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+    },
+    {
+      "rule": "core-page-imports-vendor-named-module",
+      "key": "src/app/api/nango/connections/save/route.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "A standing core route that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+    },
+    {
+      "rule": "core-page-imports-vendor-named-module",
+      "key": "src/app/api/nango/webhook/route.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "A standing core route that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+    },
+    {
+      "rule": "core-page-imports-vendor-named-module",
+      "key": "src/app/api/openai/connection-status/route.ts::imports src/lib/openai-connection-store.ts (file openai-connection-store carries openai)",
+      "reason": "A standing core route that imports a module core names after one vendor: the provider key store of one vendor. cinatra#5114 removes it."
+    },
+    {
+      "rule": "core-page-imports-vendor-named-module",
+      "key": "src/app/configuration/skills/page.tsx::imports src/app/configuration/skills/save-skills-github-pat-form.tsx (file save-skills-github-pat-form carries github)",
+      "reason": "A standing core page that imports a module core names after one vendor: the skills source of one vendor. cinatra#5069 removes it."
+    },
+    {
+      "rule": "core-page-imports-vendor-named-module",
+      "key": "src/app/configuration/skills/page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "A standing core page that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+    },
+    {
+      "rule": "core-page-imports-vendor-named-module",
+      "key": "src/app/setup/model/page.tsx::imports src/app/setup/model/anthropic-provider-step.tsx (file anthropic-provider-step carries anthropic)",
+      "reason": "A standing core page that imports a module core names after one vendor: a core component named after one vendor connector. cinatra#4519 removes it."
+    },
+    {
+      "rule": "core-page-imports-vendor-named-module",
+      "key": "src/app/setup/model/page.tsx::imports src/app/setup/model/openai-provider-step.tsx (file openai-provider-step carries openai)",
+      "reason": "A standing core page that imports a module core names after one vendor: a core component named after one vendor connector. cinatra#4519 removes it."
+    },
+    {
+      "rule": "core-page-imports-vendor-named-module",
+      "key": "src/app/setup/secrets/page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)",
+      "reason": "A standing core page that imports a module core names after one vendor: the gateway of one vendor in core on the setup secrets page. cinatra#5500 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "packages/extensions/src/connector-handler.ts::reads the hand catalog",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/configuration-needs.server.ts::reads the hand catalog",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/connection-identity-seam.ts::reads the hand catalog",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/connection-use-gate.ts::reads the hand catalog",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/connector-client-providers.ts::reads the hand catalog",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/connector-instance-write-authority.ts::reads the hand catalog",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/connector-policy.ts::reads the hand catalog",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/connector-readiness.server.ts::reads the hand catalog",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/connector-setup-pages.ts::reads the hand catalog",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/connectors-registry.server.ts::reads the hand catalog",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/dev-auto-setup.ts::reads the hand catalog",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/installed-connectors.server.ts::reads the hand catalog",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
+    {
+      "rule": "hand-catalog-reader-in-core",
+      "key": "src/lib/register-google-oauth-provider.ts::reads the hand catalog",
+      "reason": "This core module reads the hand catalog of connectors instead of the registry or the manifests. When the catalog goes, its readers go. cinatra#5317 removes it."
+    },
     {
       "rule": "pack-flow-shape-in-core",
       "key": "src/app/api/agents/passthrough/route.ts::email_outreach_context_setup",
@@ -684,6 +805,56 @@
       "rule": "pack-named-passthrough",
       "key": "src/app/api/agents/passthrough/route.ts::email_test_delivery_run_send (occurrence 2)",
       "reason": "The same standing test-delivery primitive is listed a second time in the route's run-scoped frame set, which is what binds its scope to the verified run. Both listings are recorded so a third cannot ride either. cinatra#4513 removes it."
+    },
+    {
+      "rule": "pack-named-tool-name-set",
+      "key": "src/lib/assistant-runtime/runtime.ts::email_outreach_async_operation_status",
+      "reason": "The assistant hides this campaign tool name of the email outreach family from its tool list. Nobody registers this name. cinatra#5102 removes it."
+    },
+    {
+      "rule": "pack-named-tool-name-set",
+      "key": "src/lib/assistant-runtime/runtime.ts::email_outreach_campaign_async_operation_status",
+      "reason": "The assistant hides this campaign tool name of the email outreach family from its tool list. No road registers it; only an in-process transport of the stage actions answers it. cinatra#5102 removes it."
+    },
+    {
+      "rule": "pack-named-tool-name-set",
+      "key": "src/lib/assistant-runtime/runtime.ts::email_outreach_campaign_get_workflow_state",
+      "reason": "The assistant hides this campaign tool name of the email outreach family from its tool list. Nobody registers this name. cinatra#5102 removes it."
+    },
+    {
+      "rule": "pack-named-tool-name-set",
+      "key": "src/lib/authz/mcp-boundary.ts::email_outreach_send_initial_cancel",
+      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Nobody registers this name. cinatra#4515 removes it."
+    },
+    {
+      "rule": "pack-named-tool-name-set",
+      "key": "src/lib/authz/mcp-boundary.ts::email_outreach_send_initial_start",
+      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Nobody registers this name; the email delivery agent's manifest still names it as consumed. cinatra#4515 removes it."
+    },
+    {
+      "rule": "pack-named-tool-name-set",
+      "key": "src/lib/authz/mcp-boundary.ts::email_outreach_send_test_start",
+      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Nobody registers this name. cinatra#4515 removes it."
+    },
+    {
+      "rule": "pack-named-tool-name-set",
+      "key": "src/lib/authz/mcp-boundary.ts::email_outreach_system_jobs_initial_send_run",
+      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Nobody registers this name. cinatra#4515 removes it."
+    },
+    {
+      "rule": "pack-named-tool-name-set",
+      "key": "src/lib/authz/mcp-boundary.ts::email_outreach_system_process_due_follow_ups",
+      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Nobody registers this name. cinatra#4515 removes it."
+    },
+    {
+      "rule": "pack-named-tool-name-set",
+      "key": "src/lib/authz/mcp-boundary.ts::email_test_delivery_run_send",
+      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Core registers it in the agents tool table. cinatra#4515 removes it."
+    },
+    {
+      "rule": "pack-named-tool-name-set",
+      "key": "src/lib/authz/mcp-boundary.ts::social_media_publish",
+      "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. The social media connector registers it. cinatra#4515 removes it."
     },
     {
       "rule": "pack-shaped-core-domain",
@@ -2075,6 +2246,76 @@
       "reason": "A root dependency edge (workspace:*) on an artifact pack: one of the two resolution roads scripts/extensions/generate-extension-manifest.mjs accepts for the generated renderer import of crossing (2) (the other is a tsconfig path alias). It stood in core when this rule landed. cinatra#5318 removes it."
     },
     {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agent-ui-protocol/src/schema-enricher.ts::connector-gmail (@cinatra-ai/gmail-connector)",
+      "reason": "The schema enricher recognizes a legacy data-contract id that carries the gmail connector's former reversed package name. cinatra#4523 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-apify (@cinatra-ai/apify-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-apollo (@cinatra-ai/apollo-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-gemini (@cinatra-ai/gemini-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-github (@cinatra-ai/github-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-gmail (@cinatra-ai/gmail-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-google-appointment-schedules (@cinatra-ai/google-appointment-schedules-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-google-calendar (@cinatra-ai/google-calendar-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-linkedin (@cinatra-ai/linkedin-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-mcp-client (@cinatra-ai/mcp-client-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-media-feeds (@cinatra-ai/media-feeds-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-nango (@cinatra-ai/nango-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-openai (@cinatra-ai/openai-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "pack-slug-reversed-in-core",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::connector-youtube (@cinatra-ai/youtube-connector)",
+      "reason": "The reserved workspace slug list also holds the reversed slug of this connector package to prevent slug collisions, beside its unscoped name. cinatra#4519 removes it."
+    },
+    {
       "rule": "pack-step-kind-in-core",
       "key": "packages/agents/src/register-default-renderers.ts::blog-idea-selection (@cinatra-ai/blog-connector, @cinatra-ai/blog-idea-artifact, @cinatra-ai/blog-idea-authoring-skill, @cinatra-ai/blog-idea-generator-agent, @cinatra-ai/blog-idea-matcher-skill)",
       "reason": "A step-screen kind named after one pack's step that stood in the core kind table when this rule landed. cinatra#3470 removes it: the agent declares its screen with a generic kind and the key leaves the table."
@@ -2455,6 +2696,26 @@
       "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
     },
     {
+      "rule": "vendor-short-name-in-core-job",
+      "key": "src/lib/background-jobs-names.ts::job anthropic-skill-upload-reconcile carries anthropic",
+      "reason": "A standing core job name that carries the short name of an extension calling an outside vendor host: the skill upload reconcile of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-job",
+      "key": "src/lib/background-jobs-names.ts::job anthropic-skill-upload-reconcile-sweep carries anthropic",
+      "reason": "A standing core job name that carries the short name of an extension calling an outside vendor host: the skill upload reconcile of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-job",
+      "key": "src/lib/background-jobs-names.ts::job blog-post-linkedin-draft-publish carries linkedin",
+      "reason": "A standing core job name that carries the short name of an extension calling an outside vendor host: the LinkedIn draft publish of the host-side blog domain (src/lib/blog). cinatra#4522 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-job",
+      "key": "src/lib/background-jobs-names.ts::job id anthropic-skill-upload-reconcile-sweep-loop carries anthropic",
+      "reason": "A standing core job id that carries the short name of an extension calling an outside vendor host: the skill upload reconcile of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
       "rule": "vendor-short-name-in-core-name",
       "key": "packages/llm/src/tools/anthropic-custom-skills-client.ts::file anthropic-custom-skills-client carries anthropic",
       "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
@@ -2638,6 +2899,16 @@
       "rule": "vendor-short-name-in-core-name",
       "key": "src/lib/register-anthropic-skill-reconcile-runtime.ts::file register-anthropic-skill-reconcile-runtime carries anthropic",
       "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-table",
+      "key": "src/lib/anthropic-skill-sync-store.ts::table anthropic_skill_lease carries anthropic",
+      "reason": "A standing core table that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-table",
+      "key": "src/lib/anthropic-skill-sync-store.ts::table anthropic_skill_sync carries anthropic",
+      "reason": "A standing core table that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
     }
   ]
 }

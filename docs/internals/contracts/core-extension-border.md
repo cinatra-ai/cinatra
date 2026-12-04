@@ -207,6 +207,30 @@ reading of every such name would fail fine work. Next stage: a declared list of 
 package identities (data, not a word list in the check), then the reading of names no lock pins in
 `migrations/core/`, and after it in `src/` and `packages/`.
 
+Reversed connector slugs (cinatra#5364, rule `pack-slug-reversed-in-core`). In the stage 1 positions
+(a string literal, a template without a substitution, JSX text), split by the same separators, a part
+that equals `connector-<stem>` for a pinned connector `<stem>-connector` is a finding, recorded under
+its own rule id. Only the connector kind is read: the reversed forms of the other kinds are ordinary
+words of core today (`agent-planner`, `artifact-contract`). A reversed slug in a template span, a
+regular expression or JSON is not read.
+
+Core readers of the hand catalog (cinatra#5364, rule `hand-catalog-reader-in-core`). A core module
+under `src/` or `packages/*/src`, outside `packages/connectors-catalog` itself, that imports that
+package is a finding, one per file at its first read, with the package of the specifier resolved as
+the declaration reader rule resolves it. A read is an import or export declaration, an `import x =
+require("…")` or a dynamic `import()` of a string literal or a template without a substitution that
+holds at least one value read, decided by the same function as the declaration reader's
+(`moduleValueReads`): a specifier without its own `type`, a default import, a namespace import or
+`export *`, a side-effect import `import "…"` (the catalog module is loaded and runs), an
+`import x = require("…")` and a dynamic `import()`. Not reads: `import type`, `export type`,
+`import type x = require("…")`, and braces whose every specifier is `type` (`import { type X }`).
+Its key is `<file>::reads the hand catalog`, which depends on the file alone: adding, removing or
+reordering imports of the catalog in a file that still reads it does not change the entry; the
+specifiers are named, sorted, in the message. Stated limits: a file that reads the catalog only
+through another core module's re-export is found at the re-exporting file, not at the consumer; a
+call of `require()` and a computed `import()` are not read; a namespace import used only in type
+positions counts as a read.
+
 Not read in this stage (next stages, tracked in the issue): stylesheets, YAML,
 `config/build-config.manifest.json`, JSON in root directories other than `src/`, `packages/` and
 `config/` (`scripts/`, `migrations/`, `tests/`, `public/`, `.github/`; JSON under `docker/` is read by
@@ -518,6 +542,21 @@ A finding of this rule is reported even when `pack-named-passthrough` reports an
 same name in the same file: the two rules read different places (a registration call here, an
 admission set there), and each records its own.
 
+Tool-name sets (cinatra#5364, rule `pack-named-tool-name-set`). `pack-named-passthrough` reads the
+sets `const <NAME>TOOLS = new Set([...])` (also `...Tools`). The same reading, with the same word
+rule (a run of two or more leading words of a package's name, anywhere at `_` borders), now also
+reads a set whose name ends in `TOOL_NAMES` or `ToolNames` (core's `OUTWARD_EFFECT_TOOL_NAMES` and
+`HIDDEN_TOOL_NAMES`), and records its findings under its own rule id. The set is read with the
+TypeScript parser: a variable declaration with such a name whose value, through parentheses, `as`,
+`as const`, `satisfies` and `!`, is `new Set(...)` (type arguments allowed) of an array literal, in
+any layout and with trailing commas. Its names are the elements that are a string literal, a
+template without a substitution, or an identifier bound only to a `const` of one such string. Text
+in a string or a comment is never a declaration. Not read: spreads and other elements, a plain
+array or `Object.freeze([...])` under such a name (core has none today), and names added later with
+`.add`. Other `*NAMES` sets (host names, header names, folder names) are not tool-name sets and are
+not read. A name in such a set is
+a finding also when nobody registers it; its entry says so.
+
 Stated limits.
 
 - The builder's `mcp` road reads only `.ts` and `.tsx` files and skips test files and test folders,
@@ -540,6 +579,8 @@ Stated limits.
   package.
 - Shape values (one of the two that core accepts today has no package run) and the three
   `@cinatra-ai/campaigns:*` type ids are not read.
+- A set of tool names under another name, or in another form than `new Set([...])` (an array, a
+  record, a `switch`), is not read.
 
 Next stage.
 
@@ -609,7 +650,8 @@ Stated limits.
 
 Next stage.
 
-- The keys of the tool tables in `packages/agents/src/mcp/schemas.ts`, for the tool-name list.
+- The keys of the tool tables in `packages/agents/src/mcp/schemas.ts`: read by
+  `pack-named-core-tool-table` (below).
 - A shape value that core writes as an unquoted object key (`{ email_outreach_context_setup: f }`) or
   as a member name (`shapers.email_outreach_context_setup`): these are identifiers, not string tokens,
   and are not read yet.
@@ -792,13 +834,211 @@ Next stage:
   vendor derivation;
 - a field in the extension manifest that names the outside system, so the self-hosted systems
   become readable too;
-- table names (drizzle's `pgTable` and SQL `CREATE TABLE`), including the tables defined under
-  `migrations/core/`;
-- background job names;
+- table names and background job names: read by the two rules of stage 2 below;
 - SDK exports;
 - the same derived vendor set can serve the single-short-name reading of cinatra#5356;
 - an extension checked out at a custom path (`path` in its `cinatra.devExtensions` entry): today
   only `extensions/<scope without @>/<name>` is read.
+
+### `core-page-imports-vendor-named-module` (cinatra#5361, stage 1)
+
+A core page reaches a vendor also when it imports a core module that is named after one. This rule
+finds a route entry file of the app router that imports such a module. It derives no vendor and
+lists no name: it follows the findings of `vendor-short-name-in-core-name` in the same scan, recorded
+or not, and that rule alone decides whether a module is named after a vendor.
+
+What the check reads:
+
+- The subject files: the served route entry files under `src/app`, as the repository's shared route
+  reader `scripts/audit/lib/app-entry-file.mjs` (cinatra#5363) defines them; this rule has no list
+  of its own. A file is one when `appEntryReading` reads it (today: `page`, `route`, `layout`,
+  `template`, `loading`, `error`, `global-error`, `not-found` and `default`, with the framework's
+  served extensions `.ts`, `.tsx`, `.js` and `.jsx`, outside a test double folder). A folder is
+  walked unless `appDirWalk` skips it, given whether this gate's own walk prunes it: so a page under
+  a folder named `dist`, `tests` or `design-fixtures` is read, and `node_modules`, `.next` and the
+  test double folders are not. A `page.mts` or `route.mjs` is a helper, not an entry file. Other
+  files next to the entry files (client components, server actions) are not read in this stage. The
+  shared reader decides by path only, so its decisions come first, and a symlink fails the check
+  only when it is itself a route entry file or points at a folder the walk would enter; any other
+  symlink is left alone.
+- The import forms: module syntax only, read with the TypeScript parser over the file's syntax
+  (not its comments), each a keyword form that no name in the file can shadow: an import
+  declaration `import … from "…"` (with or without import attributes) and a side-effect
+  `import "…"`; an export declaration `export … from "…"` and `export * as … from "…"`; an
+  import-equals declaration `import x = require("…")` (exported or not); a dynamic `import(…)`
+  whose first argument is a string or a template without a substitution; and an `import("…")` type
+  node in TypeScript syntax. Type-only imports are read too: a type import still names the module.
+  A `.js`,
+  `.mjs` or `.cjs` file is parsed as JSX, as Next.js reads it. A file the parser cannot read fails
+  the check with a message that names the file.
+- The resolution: a relative specifier is joined to the page's folder; a specifier that a path alias
+  of the root `tsconfig.json` matches (`@/*` -> `./src/*` and the others) goes through the alias's
+  first target, as the check's other import reading (`single-package-declaration-reader`) resolves
+  it. The path is completed to a file by the application's own module reading
+  (`Modules.tryFile` in `scripts/audit/connector-artifact-road-gate.mjs`, reused, not copied), in
+  this order, the first file that exists:
+  1. the path as written, when it ends in a code extension (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`,
+     `.jsx`, `.mjs`, `.cjs`);
+  2. the path with each of those extensions appended, in that order;
+  3. a JS extension replaced by its TypeScript counterpart: `.js` -> `.ts`, `.mjs` -> `.mts`,
+     `.cjs` -> `.cts`, `.jsx` -> `.tsx`; then `.js` -> `.tsx`;
+  4. the path as a folder with `index.<ext>`, each code extension in the order above.
+  A path none of these completes is compared as written. None of the specifiers of core's route
+  entry files ends in a JS extension today.
+- Any other specifier is not read: a bare package name or a package subpath that no `tsconfig.json`
+  path alias matches derives nothing. A workspace package whose root or subpath a `tsconfig.json`
+  alias maps (for example `@cinatra-ai/sdk-ui` -> `./packages/sdk-ui/src/index.ts`) is read through
+  that alias, as above.
+- A finding: the resolved module file, or a folder on its path, is a name
+  `vendor-short-name-in-core-name` reports. A folder that the page itself stands in is the page's
+  own name and is left to that rule. Each import gives one finding, keyed
+  `<page>::imports <module file> (<the vendor-name rule's detail>)`; a second import of the same
+  module in the same page carries `(occurrence 2)`.
+
+The rule had 10 findings when it was seeded: 5 API routes and 5 imports of 3 pages. Each one stands
+in the ledger with the issue that removes it.
+
+Stated limits:
+
+- One hop only: a page that imports an extension-neutral module which re-exports from, or imports, a
+  vendor-named one is not read.
+- A specifier built at run time (a dynamic `import()` with a variable or a template with a
+  substitution) is not read.
+- A specifier with a trailing slash (a folder import such as `@/lib/x/`) is not completed to the
+  folder's index file the way the walk compares names, so it is not read.
+- An import through a workspace package's `exports` map is not read. Only relative and
+  `tsconfig.json`-aliased specifiers are resolved; no `exports` map is consulted.
+- A bare specifier of a package outside `packages/` (an npm dependency) is not read.
+- A CommonJS `require()` call is not read (route entry files are ES modules; count of `require(`
+  calls in the 253 route entry files today: 0). A call of a function named `require` is a call of
+  an identifier that a local binding can shadow, not module syntax, and this check does no scope
+  resolution.
+- `import()` type nodes in TypeScript syntax are read; a type named only inside a JSDoc comment of a
+  JavaScript file (`@type`, `@param`, `@typedef` and the other tags) is not read. TypeScript's
+  public API reaches the type expressions of some tags (`getJSDocCommentsAndTags`: `@type`,
+  `@param`, `@returns`, `@satisfies`) but not of `@typedef`, `@callback`, `@template` or `@import`,
+  and comment text is never matched by a pattern. No JavaScript route entry file exists under
+  `src/app` today (0 of the 253 route entry files is a `.js` or `.jsx` file).
+- A page that imports a module whose name carries no vendor name is never a finding.
+
+Next stage:
+
+- the files under `src/app` that are not route entry files (client components, server actions and
+  helpers next to a page) and import a vendor-named module, for example
+  `src/app/configuration/llm/apis-page.tsx`, `src/app/setup/model/actions.ts` and
+  `src/app/campaigns/actions.ts`;
+- re-export and import chains past the first hop;
+- an extensionless type import that resolves only to a declaration file (`.d.ts`, `.d.mts`);
+- types named in JSDoc comments of JavaScript route files, once a public compiler function reaches
+  every tag's type expression;
+- imports through a workspace package's `exports` map. One real case stands today:
+  `src/app/configuration/skills/page.tsx` imports `@cinatra-ai/sdk-ui/nango`, which the UI
+  package's `exports` map points at its connection module `packages/sdk-ui/src/nango.ts`. The
+  repository's `scripts/route-graph.mjs` already resolves `exports` maps, standard wildcard patterns
+  included (`pkgJsonSubpathEntry`, about line 272); that stage reuses it.
+
+### `vendor-short-name-in-core-table` and `vendor-short-name-in-core-job` (cinatra#5357, stage 2)
+
+Core declares no table and no background job after an extension that talks to one outside vendor.
+Both rules use the vendor short names of `vendor-short-name-in-core-name` (derived from the pinned
+extensions, never listed in core) and its word-part comparison: one splitter for the declared name
+and the short name, so `anthropic_skill_sync`, `AnthropicSkillSync` and `anthropic-skill-sync` all
+carry `anthropic`. Each finding is keyed `<path>::<kind> <name> carries <short name>`; a second
+declaration of the same name in one file gets ` (occurrence 2)`.
+
+#### `vendor-short-name-in-core-table`
+
+What the check reads: the code files under `src/` and `packages/<name>/src`, chosen by the file walk
+of the gate's literal rules (`walkProductFiles`: no test, spec, story or test runner file, no
+`SKIP_DIRS` folder, no generated map folder, no design fixture folder) and parsed by their parser
+(`parseLiteralRuleFile`: no declaration file, no fixture or test helper module such as
+`fixtures.ts`, `conformance-fixtures.ts` or `testing.ts`; a file the parser cannot read fails).
+No scope is resolved. The reading collects, once per file, every value name the file declares
+anywhere (imports other than `import type`, parameters, `var`, `let` and `const` names, catch
+variables, and the names of functions, classes, enums and namespaces; a property, method, enum
+member or label name is no binding). Erased syntax is decided by the parser's generic predicates,
+not by a list of kinds: a node with the `Ambient` flag (everything in a `declare` context, members
+of `declare namespace` and `declare global` included) and a type node (`ts.isTypeNode`; the
+expression of an `extends` clause is entered, its type arguments are not) are not entered;
+parameters count only for a function-like node (`ts.isFunctionLike`) that has a body, so no
+overload, abstract member or accessor, call, construct, method, index or accessor signature, and no
+function or constructor type declares a name; an import counts only without the parser's
+`isTypeOnly` flag. So `type F = (pgTable: unknown) => void` and `abstract set v(pgTable: unknown)`
+declare no `pgTable`. When in doubt a name is not counted: a missed value binding can only make a
+same-named local look like the import (a wrong finding that fails visibly), while a counted erased
+name would leave the file unread (a wrong pass). A table
+declaration is a call, at any depth, with a plain string first argument, whose callee is:
+
+- a name whose ONLY declaration in the file is the import of the binding `pgTable` from
+  `drizzle-orm/pg-core` (the only module core imports `pgTable` and `pgSchema` from), under any
+  local name (`pgTable("user", {...})`, and `t("user", {...})` after `import { pgTable as t }`);
+- `<s>.table`, where EVERY declaration of `<s>` in the file is a `const` whose initializer is a call
+  of a name whose only declaration is the import of `pgSchema` (`const schema =
+  pgSchema(schemaName)` inside the table factory of `src/lib/drizzle-store.ts`, then
+  `schema.table("metadata", {...})`), or where `<s>` is such a call itself
+  (`pgSchema("x").table("name", {...})`).
+
+On main the reading reads all 118 drizzle table declarations; two carry a vendor short name.
+
+Stated limits:
+
+- A file that declares the local name of `pgTable` or `pgSchema`, or a `.table` receiver, a second
+  time anywhere (a parameter, a local, a `var` in a namespace or static block) is not read for that
+  name at all; every drizzle table declaration on main is still read.
+- Redundant parentheses around the callee or the receiver (`(pgTable)("x", {})`,
+  `(schema).table("x", {})`) are not read.
+
+- A schema object that reaches a call through a parameter, an import from another module or an
+  object property is not followed; on main every `.table` receiver is a `const` of the same file.
+- A table name built at run time or passed through a variable (`pgTable(NAME, ...)`) is not read.
+- A table declared in raw SQL is not read: the `CREATE TABLE` statements in template literals of
+  core's schema modules (`src/lib/drizzle-store.ts`, `src/lib/*-schema.ts`) and of
+  `migrations/core/*.mjs`. They write the schema name as a substitution, and SQL text is not parsed
+  by a platform parser here. On main two vendor-named tables exist only there: `nango_connection`
+  (`src/lib/drizzle-store.ts`) and `anthropic_skill_reconcile_outbox`
+  (`src/lib/skill-lifecycle-schema.ts`).
+- A namespace import of drizzle (`import * as pg from "drizzle-orm/pg-core"`) is not read; main has
+  none.
+
+Next stage: the `CREATE TABLE` statements in core's raw SQL, once a parser for them is in the gate.
+
+#### `vendor-short-name-in-core-job`
+
+What the check reads: the module `src/lib/background-jobs-names.ts`, where core declares its
+background job names: the map whose values type the name parameter of `enqueueBackgroundJob`
+(`BackgroundJobName`), so the type checker refuses a job name this map does not declare, and the loop
+job ids the boot seed uses. Parsed by the parser of the gate's literal rules (`parseLiteralRuleFile`),
+it reads exactly two things in that module and nothing else:
+
+- the plain string values of the properties of the object literal that initializes the module-level
+  `const` named `BACKGROUND_JOB_NAMES` (kind `job`);
+- the plain string initializer of every module-level `const` whose name ends in `_LOOP_JOB_ID` and
+  that the module exports as a value, by an inline `export` or by an `export { ... }` list of the
+  module itself; in `export { X as Y }` the constant X counts, whatever name it is exported under; a
+  type-only list `export type { X }` and a type-only specifier `export { type X }` export no value
+  and do not count, and neither does a `declare const` (kind `job id`, for example
+  `ANTHROPIC_SKILL_UPLOAD_RECONCILE_SWEEP_LOOP_JOB_ID`).
+
+Wrappers such as `as const` are read through. A symlink at the module path, and a module without a
+module-level `const` named `BACKGROUND_JOB_NAMES`, fail the check. On main the reading reads 34 job
+names and 16 job ids; four carry a vendor short name.
+
+Stated limits:
+
+- A job name or job id passed through a variable or built at run time (`` `agent-builder-${id}` ``,
+  the per-call job ids of the enqueue sites) is not read.
+- A job name declared in another module is not read; the type of `enqueueBackgroundJob` keeps core's
+  job names in this one module, and the jobs an extension registers belong to the extension.
+- A tree without the module has no job names to read (a fixture tree of another rule). On main the
+  module is also required by `scripts/audit/perpetual-system-loops-gate.mjs`, and this rule's
+  real-tree test requires its findings, so a move of the module does not pass in silence.
+- Any other declaration of the module is not read: another exported string or object, a `let`, a
+  loop job id `const` that is not exported, a number, and a key of the map (the key is an export
+  member name, the next stage).
+
+Next stage: the names core exports (exported functions, constants, classes, types, interfaces and
+enums under the same roots); on main 390 exported identifiers carry a vendor short name, so they
+land in their own stage.
 
 ### Retired word rules (cinatra#5060)
 

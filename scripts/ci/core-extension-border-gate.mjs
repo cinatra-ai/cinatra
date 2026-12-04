@@ -123,7 +123,9 @@
 // route name that core defines and that carries the short name of a pinned extension whose own code
 // names an outside host carrying that short name. The vendor set is derived from the extensions,
 // never listed in core; what is read, the stated limits and the next stage are in the contract
-// doc's section of the same name.
+// doc's section of the same name. Stage 2 (rules `vendor-short-name-in-core-table` and
+// `vendor-short-name-in-core-job`) reads, with the same vendor set and comparison, the table names
+// core declares through drizzle and the background job names and job ids of JOB_NAMES_FILE.
 //
 // OUTSIDE THE ROOTS (cinatra#5360, stage 1, rule `pack-identity-outside-product-roots`): the
 // identity readings, unchanged, over the files outside src/ and packages/ that the build, the boot
@@ -142,6 +144,15 @@
 // config/build-config.manifest.json (358 leaves today; its cure is generation from the manifests),
 // docker-compose*.yml and other YAML, package.json's pack lists, and short names without a kind suffix
 // (cinatra#5356).
+//
+// TOOL-NAME SETS (cinatra#5364, rule `pack-named-tool-name-set`): a set named
+// `*TOOL_NAMES`/`*ToolNames` whose value is `new Set([...])` is read by the parser. The same word
+// rules decide; the contract doc's sections of `pack-named-core-tool` and `pack-named-passthrough` state the limits.
+//
+// REVERSED SLUGS AND HAND CATALOG READERS (cinatra#5364, rules `pack-slug-reversed-in-core` and
+// `hand-catalog-reader-in-core`): a pinned connector's reversed slug `connector-<stem>` in the stage 1
+// positions of `pack-slug-in-core`, and a core module that imports the hand catalog of connectors
+// (packages/connectors-catalog), one entry per file keyed by the file alone. The contract doc's sections state what is read and the limits.
 //
 // RETIRED WORD RULES (cinatra#5060): the five `registry-word-in-core*` rules matched host job
 // names, capability ids, capability id arguments and capability constants against a list of border
@@ -205,6 +216,8 @@ import { spawnSync } from "node:child_process";
 import ts from "typescript";
 import { compareFloorWithBase, readFileAtBase, reportFloorGuard } from "../audit/lib/floor-base-guard.mjs";
 import { readArtifactClaimIds } from "../audit/extension-produces-deps-gate.mjs";
+import { Modules } from "../audit/connector-artifact-road-gate.mjs";
+import { appDirWalk, appEntryReading } from "../audit/lib/app-entry-file.mjs";
 import { CLAIMED_OBJECT_TYPE_ID_RE } from "../extensions/artifact-objecttypes-claims.mjs";
 import { jsonLeafOccurrences, jsonPointer, KIND_SUFFIX_RE, leafParts, packLeafNames, PATH_PART_SEPARATORS } from "./lib/pack-leaf-reading.mjs";
 import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
@@ -527,13 +540,77 @@ export function admissionCrossesBorder(tool, tokens) {
 const TOOL_SET_RE =
   /(?:const|let|var)\s+([A-Za-z0-9_]*(?:TOOLS|Tools))\s*(?::[^=]*?)?=\s*new Set\s*(?:<[^>]*>)?\s*\(\s*\[([\s\S]*?)\]\s*\)/g;
 
-/** A passthrough admission named after one pack. Every admission is by name and
- *  by scope; the name may not be a pack's. */
-export function scanScopedToolAdmissions({ file, text, packs }) {
-  if (!/(?:TOOLS|Tools)\s*(?::[^=]*?)?=\s*new Set/.test(text)) return [];
-  const masked = maskComments(text, file);
+/** `pack-named-tool-name-set` (cinatra#5364): the rule id of a tool-name set's findings. */
+export const PACK_NAMED_TOOL_NAME_SET_RULE = "pack-named-tool-name-set";
+
+/** The names a variable declaration holds when it is a tool-name set (cinatra#5364), or null. Read
+ *  from the syntax tree of the TypeScript parser: the declared name is an identifier that ends in
+ *  `TOOL_NAMES` or `ToolNames` (core's OUTWARD_EFFECT_TOOL_NAMES and HIDDEN_TOOL_NAMES); its
+ *  initializer, after unwrap (parentheses, `as`, `as const`, `satisfies`, `!`), is `new Set(...)`
+ *  with or without type arguments, whose first argument, after unwrap, is an array literal (trailing
+ *  commas and any layout are the parser's). Each element, after unwrap, that is a string literal, a
+ *  template without a substitution or an identifier whose every binding in the file is a `const` of
+ *  one such string (resolveComputedKey) is a name, as `{ name, node }`. Not read: a spread, a call, a
+ *  template with a substitution, a plain array or `Object.freeze([...])` (no tool-name set in core
+ *  takes those forms today), and a set built after the declaration (`.add`). */
+function toolNameSetNames(sf, decl) {
+  if (!ts.isIdentifier(decl.name)) return null;
+  const declared = decl.name.text;
+  if (!(declared.endsWith("TOOL_NAMES") || declared.endsWith("ToolNames"))) return null;
+  const init = decl.initializer && unwrap(decl.initializer);
+  if (!init || !ts.isNewExpression(init) || !ts.isIdentifier(init.expression) || init.expression.text !== "Set") return null;
+  const arg = init.arguments?.[0] && unwrap(init.arguments[0]);
+  if (!arg || !ts.isArrayLiteralExpression(arg)) return null;
+  const out = [];
+  for (const el of arg.elements) {
+    if (ts.isSpreadElement(el) || ts.isOmittedExpression(el)) continue;
+    const name = resolveComputedKey(sf, el);
+    if (name !== null) out.push({ name, node: el });
+  }
+  return out;
+}
+
+/** The members of core's tool-name sets that carry one pack's name (cinatra#5364): every name
+ *  toolNameSetNames reads, decided by the passthrough word rule (admissionCrossesBorder), under the
+ *  rule id PACK_NAMED_TOOL_NAME_SET_RULE (the base guard never lets a rule it already ratchets gain
+ *  an entry). Text in a string or a comment is never a declaration. The files of the leaf rule are
+ *  read; a declaration file and a fixture or test helper module are not. */
+export function scanToolNameSets({ file, text, packs }) {
+  if (DECLARATION_FILE_RE.test(file) || FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return [];
+  // Only a cheap skip of files that cannot hold such a name; the parser decides.
+  if (!text.includes("TOOL_NAMES") && !text.includes("ToolNames")) return [];
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file));
   const tokens = packNameTokens(packs);
   const out = [];
+  const counts = new Map();
+  walk(sf, (n) => {
+    if (!ts.isVariableDeclaration(n)) return;
+    for (const { name, node } of toolNameSetNames(sf, n) ?? []) {
+      const token = admissionCrossesBorder(name, tokens);
+      if (!token) continue;
+      out.push(
+        finding(
+          PACK_NAMED_TOOL_NAME_SET_RULE,
+          file,
+          sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+          occurrenceDetail(counts, PACK_NAMED_TOOL_NAME_SET_RULE, name),
+          `core holds a tool name of one pack's domain in a tool-name set (${token}); a family's tool names are that family's, declared by it and reached through the generic roads`,
+        ),
+      );
+    }
+  });
+  return out;
+}
+
+/** A passthrough admission named after one pack. Every admission is by name and
+ *  by scope; the name may not be a pack's. A member of a tool-name set is read
+ *  by scanToolNameSets and reported first, under PACK_NAMED_TOOL_NAME_SET_RULE. */
+export function scanScopedToolAdmissions({ file, text, packs }) {
+  const nameSets = scanToolNameSets({ file, text, packs });
+  if (!/(?:TOOLS|Tools)\s*(?::[^=]*?)?=\s*new Set/.test(text)) return nameSets;
+  const masked = maskComments(text, file);
+  const tokens = packNameTokens(packs);
+  const out = [...nameSets];
   const counts = new Map();
   // An admission spelled through a same-file constant is the same admission.
   // `const BLOG_TOOL = "blog_x"; new Set([...GENERIC, BLOG_TOOL])` admits the
@@ -1266,10 +1343,12 @@ export function scanFlowShapeLiterals({ file, text, shapes }) {
  *  with the table afterwards is left to tsc through the table's shape. */
 const KIND_TABLE_NAME_RE = /^[A-Za-z0-9_$]*(?:KIND_TABLE|KindTable)$/;
 
+// A `.js`, `.mjs` or `.cjs` file is parsed as JSX (cinatra#5361): Next.js reads JSX in JavaScript
+// files. The compiler already parses a `ScriptKind.JS` file in its JSX variant; naming the kind
+// states that here and keeps it if the compiler's default changes.
 function scriptKindOf(file) {
   if (/\.tsx$/.test(file)) return ts.ScriptKind.TSX;
-  if (/\.jsx$/.test(file)) return ts.ScriptKind.JSX;
-  if (/\.[mc]?js$/.test(file)) return ts.ScriptKind.JS;
+  if (/\.[mc]?jsx?$/.test(file)) return ts.ScriptKind.JSX;
   return ts.ScriptKind.TS;
 }
 
@@ -1807,15 +1886,50 @@ export function scanDeclaredTypeIds({ file, text, declaredTypeIds, packs, worksp
   return out;
 }
 
+/** `pack-slug-reversed-in-core` (cinatra#5364): the rule id of a connector's reversed slug. */
+export const PACK_SLUG_REVERSED_RULE = "pack-slug-reversed-in-core";
+
+/** The reversed slug of every pinned connector (cinatra#5364): `connector-<stem>` for a leaf
+ *  `<stem>-connector` (packLeafNames), mapped to the package(s) that carry it. Only the connector
+ *  kind: the reversed forms of the other kinds (`agent-planner`, `artifact-contract`) are ordinary
+ *  words of core today. */
+export function reversedConnectorLeaves(packs) {
+  const out = new Map();
+  for (const [leaf, owners] of packLeafNames(packs)) {
+    if (!leaf.endsWith("-connector")) continue;
+    const reversed = `connector-${leaf.slice(0, -"-connector".length)}`;
+    out.set(reversed, [...new Set([...(out.get(reversed) ?? []), ...owners])].sort());
+  }
+  return out;
+}
+
 export function scanPackLeafLiterals({ file, text, packs }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const leaves = packLeafNames(packs);
+  const reversed = reversedConnectorLeaves(packs);
   const out = [];
   const counts = new Map();
   walk(sf, (n) => {
     let found = [];
     let rule = "pack-slug-in-core";
+    // cinatra#5364: the reversed connector slug, read in the stage 1 positions only (a string
+    // literal, a template without a substitution, JSX text), split by the same separators.
+    const plain = ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n) ? n.text : ts.isJsxText(n) ? n.text.trim() : null;
+    if (plain !== null) {
+      for (const slug of leafParts(plain, reversed)) {
+        const owners = reversed.get(slug);
+        out.push(
+          finding(
+            PACK_SLUG_REVERSED_RULE,
+            file,
+            sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1,
+            occurrenceDetail(counts, PACK_SLUG_REVERSED_RULE, `${slug} (${owners.join(", ")})`),
+            `core names the connector ${owners.join(", ")} by its reversed slug; behaviour follows a declaration, never a pack's name`,
+          ),
+        );
+      }
+    }
     if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) found = leafParts(n.text, leaves);
     else if (ts.isJsxText(n)) found = leafParts(n.text.trim(), leaves);
     else if (isTemplateSpanLiteral(n)) {
@@ -2444,13 +2558,27 @@ export function ownerOfPath(path) {
  *  `aliases` is a list of `{ pattern, target }` with repo-relative targets; a `*` in the pattern is
  *  carried into the target. */
 export function specifierOwner(specifier, file, { workspaceDirs = new Map(), aliases = [] } = {}) {
+  const path = specifierPath(specifier, file, aliases);
+  if (path !== null) return ownerOfPath(path);
+  const segs = specifier.split("/");
+  const name = specifier.startsWith("@") ? segs.slice(0, 2).join("/") : segs[0];
+  if (workspaceDirs.has(name)) return workspaceDirs.get(name);
+  return `npm:${name}`;
+}
+
+/** The repo-relative path an import specifier names (cinatra#4873, cinatra#5361), or null for a
+ *  bare specifier that no path alias matches: a relative specifier is joined to the importing
+ *  file's folder; an aliased one is resolved through the alias's first target, an exact pattern
+ *  before the wildcard pattern with the longest prefix, as the compiler matches them. The path is
+ *  not completed with a file extension or an index file. */
+export function specifierPath(specifier, file, aliases = []) {
   if (specifier.startsWith("./") || specifier.startsWith("../") || specifier === "." || specifier === "..") {
-    return ownerOfPath(posix.join(posix.dirname(file), specifier));
+    return posix.join(posix.dirname(file), specifier);
   }
   // As the compiler matches `paths`: an exact pattern first, else the wildcard pattern with the
   // longest prefix before its `*`.
   const exact = aliases.find((a) => !a.pattern.includes("*") && a.pattern === specifier);
-  if (exact) return ownerOfPath(exact.target);
+  if (exact) return exact.target;
   let best = null;
   for (const a of aliases) {
     const star = a.pattern.indexOf("*");
@@ -2465,12 +2593,9 @@ export function specifierOwner(specifier, file, { workspaceDirs = new Map(), ali
     // takes its place.
     const middle = specifier.slice(best.head.length, specifier.length - best.tail.length);
     const at = best.target.indexOf("*");
-    return ownerOfPath(at < 0 ? best.target : best.target.slice(0, at) + middle + best.target.slice(at + 1));
+    return at < 0 ? best.target : best.target.slice(0, at) + middle + best.target.slice(at + 1);
   }
-  const segs = specifier.split("/");
-  const name = specifier.startsWith("@") ? segs.slice(0, 2).join("/") : segs[0];
-  if (workspaceDirs.has(name)) return workspaceDirs.get(name);
-  return `npm:${name}`;
+  return null;
 }
 
 /** The path aliases of the product's tsconfig.json (`compilerOptions.paths`), each with its FIRST
@@ -2483,6 +2608,56 @@ export function productPathAliases(repoRoot) {
   return Object.entries(options.paths ?? {})
     .filter(([, targets]) => Array.isArray(targets) && targets.length > 0)
     .map(([pattern, targets]) => ({ pattern, target: relative(repoRoot, join(base, targets[0])).split(sep).join("/") }));
+}
+
+/** The module a statement or call reads, and its value reads (cinatra#4873, cinatra#5364): the one
+ *  place that decides whether an import or export is type-only. Returns null when `node` names no
+ *  module by a string (a template without a substitution for `import()`), else `{ specifier, reads }`
+ *  where `reads` lists the VALUE reads as `{ kind, name, node }`; an empty list means type-only.
+ *  - `import type { … }`, `import type X`, `export type { … } from`, `import type X = require(…)`:
+ *    no value read.
+ *  - `import { a, type B }` / `export { a, type B } from`: each specifier without its own `type`
+ *    is a value read (`kind` "named", `name` the imported or exported name); `{ type B }` alone is
+ *    none, and so are empty braces.
+ *  - a default import `import X from`: a value read ("default").
+ *  - a namespace import `import * as ns from`, `export * from`, `export * as ns from`: a value read
+ *    ("namespace"); whether the namespace is later used only in type positions is not read.
+ *  - a side-effect import `import "…"`: a value read ("side-effect"): the module is loaded and runs.
+ *  - `import x = require("…")`: a value read ("require").
+ *  - a dynamic `import("…")`: a value read ("dynamic"). */
+export function moduleValueReads(node) {
+  const named = (elements) =>
+    elements.filter((el) => !el.isTypeOnly).map((el) => ({ kind: "named", name: (el.propertyName ?? el.name).text, node: el }));
+  if (ts.isImportDeclaration(node)) {
+    if (!ts.isStringLiteral(node.moduleSpecifier)) return null;
+    const specifier = node.moduleSpecifier.text;
+    const clause = node.importClause;
+    if (!clause) return { specifier, reads: [{ kind: "side-effect", name: null, node }] };
+    if (clause.isTypeOnly) return { specifier, reads: [] };
+    const reads = [];
+    if (clause.name) reads.push({ kind: "default", name: "default", node: clause.name });
+    if (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings)) reads.push({ kind: "namespace", name: null, node: clause.namedBindings });
+    else if (clause.namedBindings) reads.push(...named(clause.namedBindings.elements));
+    return { specifier, reads };
+  }
+  if (ts.isExportDeclaration(node)) {
+    if (!node.moduleSpecifier || !ts.isStringLiteral(node.moduleSpecifier)) return null;
+    const specifier = node.moduleSpecifier.text;
+    if (node.isTypeOnly) return { specifier, reads: [] };
+    if (!node.exportClause || ts.isNamespaceExport(node.exportClause)) return { specifier, reads: [{ kind: "namespace", name: null, node }] };
+    return { specifier, reads: named(node.exportClause.elements) };
+  }
+  if (ts.isImportEqualsDeclaration(node)) {
+    const ref = node.moduleReference;
+    if (!ts.isExternalModuleReference(ref) || !ts.isStringLiteral(ref.expression)) return null;
+    return { specifier: ref.expression.text, reads: node.isTypeOnly ? [] : [{ kind: "require", name: null, node }] };
+  }
+  if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+    const arg = node.arguments[0];
+    if (!arg || !(ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg))) return null;
+    return { specifier: arg.text, reads: [{ kind: "dynamic", name: null, node }] };
+  }
+  return null;
 }
 
 /** `single-package-declaration-reader` (cinatra#4873, stage 1): a module of core VALUE-imports a
@@ -2511,14 +2686,14 @@ export function scanSinglePackageDeclarationReaders({ file, text, workspaceDirs 
   const out = [];
   const counts = new Map();
   for (const stmt of sf.statements) {
-    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
-    const clause = stmt.importClause;
-    if (!clause || clause.isTypeOnly || !clause.namedBindings || !ts.isNamedImports(clause.namedBindings)) continue;
-    const owner = specifierOwner(stmt.moduleSpecifier.text, file, { workspaceDirs, aliases });
+    if (!ts.isImportDeclaration(stmt)) continue;
+    // The value reads of one import, decided by moduleValueReads; this rule reads the named ones.
+    const read = moduleValueReads(stmt);
+    const values = (read?.reads ?? []).filter((r) => r.kind === "named");
+    if (values.length === 0) continue;
+    const owner = specifierOwner(read.specifier, file, { workspaceDirs, aliases });
     if (owner === own) continue;
-    for (const el of clause.namedBindings.elements) {
-      if (el.isTypeOnly) continue;
-      const imported = (el.propertyName ?? el.name).text;
+    for (const { name: imported, node: el } of values) {
       if (!PRIMITIVE_METADATA_NAME_RE.test(imported)) continue;
       out.push(
         finding(
@@ -2532,6 +2707,58 @@ export function scanSinglePackageDeclarationReaders({ file, text, workspaceDirs 
     }
   }
   return out;
+}
+
+/** `hand-catalog-reader-in-core` (cinatra#5364): the rule id of a core module that reads the hand
+ *  catalog of connectors. */
+export const HAND_CATALOG_READER_RULE = "hand-catalog-reader-in-core";
+
+/** The hand catalog of connectors (cinatra#5317 removes it): a core workspace package, named by its
+ *  folder, whose descriptors list connectors by hand. */
+export const HAND_CATALOG_DIR = "packages/connectors-catalog";
+
+/** The fixed detail of a catalog reader finding: the finding is one per file, so its key is
+ *  `<file>::reads the hand catalog` and depends on the file alone; the specifiers it imports are named
+ *  in the message, sorted, never in the key. */
+export const HAND_CATALOG_READER_DETAIL = "reads the hand catalog";
+
+/** A core module that reads the hand catalog (cinatra#5364): one finding per file, at its first
+ *  read. Read with the TypeScript parser: an import or export declaration, an `import x =
+ *  require(…)` or a dynamic `import()` with at least one VALUE read, as moduleValueReads decides
+ *  (the same function the declaration reader uses): `import { type X }` alone, `import type` and
+ *  `export type` are not reads; a default, namespace, side-effect or `require` import, a dynamic
+ *  import and any specifier without its own `type` are. The package of the specifier
+ *  (`specifierOwner`, as the declaration reader rule reads it) must be HAND_CATALOG_DIR. The
+ *  catalog's own files, declaration files and fixture or test helper modules are not read. A file
+ *  that reads the catalog only through another core module's re-export is found at the
+ *  re-exporting file. The detail is HAND_CATALOG_READER_DETAIL; the message names every specifier. */
+export function scanHandCatalogReaders({ file, text, workspaceDirs = new Map(), aliases = [] }) {
+  if (DECLARATION_FILE_RE.test(file) || FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return [];
+  if (ownerOfPath(file) === HAND_CATALOG_DIR) return [];
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file));
+  let first = null;
+  const specifiers = new Set();
+  const visit = (n) => {
+    // One function decides what is a value read (moduleValueReads), as for the declaration reader.
+    const read = moduleValueReads(n);
+    if (read && read.reads.length > 0 && specifierOwner(read.specifier, file, { workspaceDirs, aliases }) === HAND_CATALOG_DIR) {
+      specifiers.add(read.specifier);
+      const at = n.getStart(sf);
+      if (!first || at < first.at) first = { at };
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  if (!first) return [];
+  return [
+    finding(
+      HAND_CATALOG_READER_RULE,
+      file,
+      sf.getLineAndCharacterOfPosition(first.at).line + 1,
+      HAND_CATALOG_READER_DETAIL,
+      `core reads the hand catalog of connectors (${[...specifiers].sort().join(", ")}); a host reader takes connectors from the registry or the manifests it iterates`,
+    ),
+  ];
 }
 
 const KIND_KEY_RE = /^(.*?)::(.+?) \((@[^()]+)\)(?: \(occurrence (\d+)\))?$/;
@@ -3258,7 +3485,391 @@ export function vendorShortNameFindings({ names, vendors }) {
   return out;
 }
 
+// ---------------------------------------------------------------------------------------------
+// `core-page-imports-vendor-named-module` (cinatra#5361, stage 1): a route entry file of the app
+// router imports a core module whose path `vendor-short-name-in-core-name` reports. See the section
+// of the same name in docs/internals/contracts/core-extension-border.md.
+// ---------------------------------------------------------------------------------------------
+export const PAGE_IMPORT_RULE = "core-page-imports-vendor-named-module";
+
+/** The served route entry files under `src/app`, repo-relative and sorted, as the repository's shared
+ *  route reader defines them (scripts/audit/lib/app-entry-file.mjs, cinatra#5363): a file is one when
+ *  `appEntryReading` reads it, and a folder is walked unless `appDirWalk` skips it, given whether this
+ *  gate's own walk prunes it (SKIP_DIRS, GENERATED_PATHS, FIXTURE_PATHS). So a page under a folder
+ *  named `dist` or `tests` is read, a test double folder is not. The shared reader decides by path
+ *  only and says nothing about symlinks, so its decisions are applied first: a symlink fails closed
+ *  only when it is itself a route entry file by `appEntryReading`, or points at a folder that
+ *  `appDirWalk` would walk. Any other symlink (a helper, one in a skipped or test double folder) is
+ *  not a subject of this rule and is left alone. */
+export function routeEntryFiles(repoRoot) {
+  const out = [];
+  const walkDir = (abs, rel) => {
+    for (const e of readdirSync(abs, { withFileTypes: true })) {
+      const r = `${rel}/${e.name}`;
+      const pruned = SKIP_DIRS.has(e.name) || GENERATED_PATHS.has(r) || FIXTURE_PATHS.has(r);
+      if (e.isSymbolicLink()) {
+        let pointsAtFolder = false;
+        try {
+          pointsAtFolder = statSync(join(abs, e.name)).isDirectory();
+        } catch {
+          // a dangling symlink points at nothing
+        }
+        if (appEntryReading(r) === "read" || (pointsAtFolder && appDirWalk(r, pruned) !== "skip")) {
+          throw vendorReadFailure(`${r} is a symlink; a symlink is never followed`);
+        }
+      } else if (e.isDirectory()) {
+        if (appDirWalk(r, pruned) !== "skip") walkDir(join(abs, e.name), r);
+      } else if (e.isFile() && appEntryReading(r) === "read") {
+        out.push(r);
+      }
+    }
+  };
+  walkDir(join(repoRoot, "src", "app"), "src/app");
+  return out.sort();
+}
+
+/** The module specifiers a file names in module syntax, as { specifier, line }: static
+ *  `import … from` (type-only and side-effect imports included), `export … from` (type-only
+ *  included), the import-equals declaration `import x = require("…")`, a dynamic `import(…)` (a
+ *  keyword) whose first argument is a string literal or a template without a substitution, and an
+ *  `import("…")` type node. A call of a function named `require` is not read: it is a call of an
+ *  identifier, which a local binding can shadow, not module syntax. Only the file's syntax is
+ *  visited: a type named inside a JSDoc comment is not read. A file the parser cannot read fails
+ *  closed. */
+export function moduleSpecifiersOf({ file, text }) {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file));
+  const broken = (sf.parseDiagnostics ?? [])[0];
+  if (broken) {
+    throw new Error(
+      `[core-extension-border] ${file} does not parse (${compact(ts.flattenDiagnosticMessageText(broken.messageText, " "))}) — ` +
+        `the ${PAGE_IMPORT_RULE} rule fails closed rather than skipping the file`,
+    );
+  }
+  const out = [];
+  const add = (lit) => {
+    if (lit && (ts.isStringLiteral(lit) || ts.isNoSubstitutionTemplateLiteral(lit))) {
+      out.push({ specifier: lit.text, line: sf.getLineAndCharacterOfPosition(lit.getStart(sf)).line + 1 });
+    }
+  };
+  const visit = (n) => {
+    if (ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) add(n.moduleSpecifier);
+    else if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference)) add(n.moduleReference.expression);
+    else if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword) add(n.arguments[0]);
+    else if (ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument)) add(n.argument.literal);
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/** The findings of `core-page-imports-vendor-named-module`: a route entry file (routeEntryFiles)
+ *  names, in an import form of moduleSpecifiersOf, a module whose file, or a folder on that file's
+ *  path, is a name `vendorFindings` reports. Only a relative or tsconfig-aliased specifier is read:
+ *  it is resolved through the product's tsconfig paths (specifierPath) and completed to a file by the
+ *  application's path completion (`Modules.tryFile`). Any other specifier, an import through a
+ *  workspace package's `exports` map among them, is not read. A folder the page itself stands in is
+ *  the page's own name and is left to `vendor-short-name-in-core-name`. One hop: what the imported
+ *  module imports in turn is not read. */
+export function pageVendorImportFindings({ repoRoot, vendorFindings, aliases = [] }) {
+  const reported = new Map(vendorFindings.map((f) => [f.file, f.detail]));
+  const modules = new Modules(repoRoot);
+  const out = [];
+  for (const file of routeEntryFiles(repoRoot)) {
+    const own = posix.dirname(file);
+    const counts = new Map();
+    for (const { specifier, line } of moduleSpecifiersOf({ file, text: readFileSync(join(repoRoot, file), "utf8") })) {
+      // A relative or tsconfig-aliased specifier only; a path no file completes is compared as written.
+      const path = specifierPath(specifier, file, aliases);
+      if (path === null) continue;
+      const imported = modules.tryFile(path) ?? path;
+      let named = reported.has(imported) ? imported : null;
+      for (let d = posix.dirname(imported); !named && d !== "." && d !== "/" && d !== ""; d = posix.dirname(d)) {
+        if (reported.has(d) && own !== d && !own.startsWith(`${d}/`)) named = d;
+      }
+      if (!named) continue;
+      out.push(
+        finding(
+          PAGE_IMPORT_RULE,
+          file,
+          line,
+          occurrenceDetail(counts, PAGE_IMPORT_RULE, `imports ${imported} (${reported.get(named)})`),
+          "a core page imports a module core names after an outside vendor's extension; core never names an installed extension",
+        ),
+      );
+    }
+  }
+  return out;
+}
+
+// `vendor-short-name-in-core-table` and `vendor-short-name-in-core-job` (cinatra#5357, stage 2):
+// core declares no table and no background job after one outside vendor's extension. Same vendor
+// set and same word-part comparison as `vendor-short-name-in-core-name`. See the sections of the
+// same names in docs/internals/contracts/core-extension-border.md.
+export const VENDOR_TABLE_RULE = "vendor-short-name-in-core-table";
+export const VENDOR_JOB_RULE = "vendor-short-name-in-core-job";
+/** The module that declares core's background job names: the map whose values type the name
+ *  parameter of `enqueueBackgroundJob` (`BackgroundJobName`), and the loop job ids. */
+export const JOB_NAMES_FILE = "src/lib/background-jobs-names.ts";
+const DRIZZLE_PG_MODULE = "drizzle-orm/pg-core";
+
+/** The value of a plain string literal or a template without a substitution, after unwrap; else null. */
+function plainStringValue(node) {
+  const n = unwrap(node);
+  return n && (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) ? n.text : null;
+}
+
+/** The module-level `const` declarations of a source file with an identifier name (top-level
+ *  `const` and `export const` statements, not `declare const`, which declares no value of the
+ *  module), as { decl, exported } (`exported`: the statement carries an inline `export`). */
+function moduleLevelConsts(sf) {
+  const out = [];
+  for (const st of sf.statements) {
+    if (!ts.isVariableStatement(st) || !(st.declarationList.flags & ts.NodeFlags.Const)) continue;
+    const mods = ts.getModifiers(st) ?? [];
+    if (mods.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)) continue;
+    const exported = mods.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+    for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name)) out.push({ decl: d, exported });
+  }
+  return out;
+}
+
+/** The identifiers a binding name declares (an identifier, or every identifier of a destructuring
+ *  pattern), as [identifier, declaring node] pairs; the declaring node of a pattern member is its
+ *  BindingElement. */
+function boundIdentifiers(name, decl, out = []) {
+  if (ts.isIdentifier(name)) out.push([name, decl]);
+  else for (const el of name.elements) if (!ts.isOmittedExpression(el)) boundIdentifiers(el.name, el, out);
+  return out;
+}
+
+/** Every value name a file declares, at any depth, with each of its declarations, as
+ *  Map<name, Array<{ kind, ... }>>: imports (`import` of a named binding: kind `import` with the
+ *  module and the imported name; a default or namespace import, `import x = ...`), parameters,
+ *  `var`, `let` and `const` names (a plain `const x = <init>`: kind `const` with its initializer;
+ *  every other one, destructuring names included, kind `other`), catch variables, and the names of
+ *  functions, classes, enums and namespaces. No scope is resolved. Not counted: a property, method,
+ *  enum member or label name (none is a binding), and a type alias, interface or type parameter name
+ *  (none is collected). Erased syntax is decided only by the parser's generic predicates and flags,
+ *  never by a list of kinds:
+ *  - a node with the `Ambient` node flag is not entered: everything the parser reads in a `declare`
+ *    context (a `declare` declaration, every member of a `declare namespace`, `declare global` or
+ *    `declare module` block);
+ *  - a type node (`ts.isTypeNode`) is not entered, except the expression of a heritage clause
+ *    (`extends B<T>`, the one type node that holds a value expression), whose type arguments are type
+ *    nodes again;
+ *  - parameters are value bindings only of a function-like node (`ts.isFunctionLike`) that has a body;
+ *    a function-like node without a body (an overload, an abstract member or accessor, a call,
+ *    construct, method or index signature, an accessor signature) is not entered at all;
+ *  - an import clause or specifier is read only when the parser's own `isTypeOnly` flag is unset.
+ *  The kinds of named value declarations (function, class, enum, namespace) stay a list: the API has
+ *  no predicate for "declares a value name in its enclosing scope" (`ts.isDeclarationStatement` also
+ *  holds type aliases, interfaces and exports, and leaves out function and class expressions).
+ *  Direction of errors: an erased name wrongly counted as a value makes the file unread for that
+ *  name, a silent wrong pass; a value binding wrongly not counted makes a same-named local look like
+ *  the import, a wrong finding that fails loudly. When in doubt the code does not count a name, so
+ *  that any error is a visible failure a reviewer sees in CI, never a crossing that passes in silence. */
+export function valueDeclarationsOf(sf) {
+  const names = new Map();
+  const add = (name, entry) => {
+    if (!names.has(name)) names.set(name, []);
+    names.get(name).push(entry);
+  };
+  const addBinding = (name, entry) => {
+    for (const [id] of boundIdentifiers(name, null)) add(id.text, ts.isIdentifier(name) ? entry : { kind: "other" });
+  };
+  const visit = (n) => {
+    if (n.flags & ts.NodeFlags.Ambient) return;
+    if (ts.isTypeNode(n) && !ts.isExpressionWithTypeArguments(n)) return;
+    if (ts.isFunctionLike(n)) {
+      if (n.body === undefined) return;
+      for (const p of n.parameters) addBinding(p.name, { kind: "other" });
+    }
+    if (ts.isImportDeclaration(n)) {
+      const c = n.importClause;
+      if (c && !c.isTypeOnly) {
+        const from = ts.isStringLiteral(n.moduleSpecifier) ? n.moduleSpecifier.text : null;
+        if (c.name) add(c.name.text, { kind: "other" });
+        const nb = c.namedBindings;
+        if (nb && ts.isNamespaceImport(nb)) add(nb.name.text, { kind: "other" });
+        if (nb && ts.isNamedImports(nb)) {
+          for (const el of nb.elements) if (!el.isTypeOnly) add(el.name.text, { kind: "import", from, imported: (el.propertyName ?? el.name).text });
+        }
+      }
+      return;
+    }
+    if (ts.isImportEqualsDeclaration(n)) {
+      if (!n.isTypeOnly) add(n.name.text, { kind: "other" });
+      return;
+    }
+    if (ts.isVariableDeclarationList(n)) {
+      const isConst = Boolean(n.flags & ts.NodeFlags.Const);
+      for (const d of n.declarations) addBinding(d.name, isConst && d.initializer ? { kind: "const", init: d.initializer } : { kind: "other" });
+    } else if (ts.isCatchClause(n) && n.variableDeclaration) {
+      addBinding(n.variableDeclaration.name, { kind: "other" });
+    } else if (
+      (ts.isFunctionDeclaration(n) ||
+        ts.isFunctionExpression(n) ||
+        ts.isClassDeclaration(n) ||
+        ts.isClassExpression(n) ||
+        ts.isEnumDeclaration(n) ||
+        ts.isModuleDeclaration(n)) &&
+      n.name &&
+      ts.isIdentifier(n.name)
+    ) {
+      add(n.name.text, { kind: "other" });
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return names;
+}
+
+/** The value names a code file declares (valueDeclarationsOf), sorted: for the test of the table
+ *  reading's declaration count. */
+export function valueDeclarationNames({ file, text }) {
+  const sf = parseLiteralRuleFile(file, text);
+  return sf ? [...valueDeclarationsOf(sf).keys()].sort() : [];
+}
+
+/** The tables one core file declares through drizzle, as { name, line }. The file is parsed by the
+ *  check's literal-rule parser (parseLiteralRuleFile: a declaration file and a fixture or test helper
+ *  module are not read; a file the parser cannot read fails). No scope is resolved: a local name
+ *  counts only when the whole file declares it once (valueDeclarationsOf). A table declaration is a
+ *  call, at any depth, with a plain string first argument, whose callee is (a) a name whose only
+ *  declaration in the file is the import of the binding `pgTable` from `drizzle-orm/pg-core`, or
+ *  (b) `<s>.table` where every declaration of `<s>` in the file is a `const` initialized by a call of
+ *  a name whose only declaration is the import of `pgSchema` from there, or where `<s>` is such a
+ *  call itself (`pgSchema("x").table(...)`). A file that declares one of these names a second time,
+ *  anywhere, is not read for that name. */
+export function drizzleDeclaredTables({ file, text }) {
+  if (!text.includes(DRIZZLE_PG_MODULE)) return [];
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const decls = valueDeclarationsOf(sf);
+  const onlyImportOf = (binding) =>
+    new Set(
+      [...decls]
+        .filter(([, ds]) => ds.length === 1 && ds[0].kind === "import" && ds[0].from === DRIZZLE_PG_MODULE && ds[0].imported === binding)
+        .map(([name]) => name),
+    );
+  const tableFns = onlyImportOf("pgTable");
+  const schemaFns = onlyImportOf("pgSchema");
+  if (!tableFns.size && !schemaFns.size) return [];
+  const isSchemaCall = (node) => {
+    const e = node ? unwrap(node) : null;
+    return Boolean(e && ts.isCallExpression(e) && ts.isIdentifier(e.expression) && schemaFns.has(e.expression.text));
+  };
+  const schemaVars = new Set([...decls].filter(([, ds]) => ds.every((d) => d.kind === "const" && isSchemaCall(d.init))).map(([name]) => name));
+  const out = [];
+  const visit = (n) => {
+    if (ts.isCallExpression(n) && n.arguments.length) {
+      const callee = n.expression;
+      const declares =
+        (ts.isIdentifier(callee) && tableFns.has(callee.text)) ||
+        (ts.isPropertyAccessExpression(callee) &&
+          callee.name.text === "table" &&
+          ((ts.isIdentifier(callee.expression) && schemaVars.has(callee.expression.text)) || isSchemaCall(callee.expression)));
+      const name = declares ? plainStringValue(n.arguments[0]) : null;
+      if (name !== null) out.push({ name, line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1 });
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/** The tables core declares through drizzle, as { kind: "table", name, file, line }, read from the
+ *  code files under the roots of `vendor-short-name-in-core-name` (`src/` and `packages/<name>/src`),
+ *  through the file walk of the literal rules (walkProductFiles) and their parser
+ *  (parseLiteralRuleFile, in drizzleDeclaredTables). */
+export function coreDeclaredTables(repoRoot) {
+  const roots = [join(repoRoot, "src")];
+  const pkgRoot = join(repoRoot, "packages");
+  if (isRealDirectory(pkgRoot)) {
+    for (const e of readdirSync(pkgRoot, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (e.isDirectory() && isRealDirectory(join(pkgRoot, e.name, "src"))) roots.push(join(pkgRoot, e.name, "src"));
+    }
+  }
+  const out = [];
+  for (const dir of roots) {
+    for (const abs of walkProductFiles(dir, [], repoRoot)) {
+      const file = relative(repoRoot, abs).split(sep).join("/");
+      for (const t of drizzleDeclaredTables({ file, text: readFileSync(abs, "utf8") })) out.push({ kind: "table", file, ...t });
+    }
+  }
+  return out;
+}
+
+/** The `const` that holds core's background job names in JOB_NAMES_FILE, and the name suffix of its
+ *  loop job id constants. */
+export const JOB_NAMES_CONST = "BACKGROUND_JOB_NAMES";
+const LOOP_JOB_ID_SUFFIX = "_LOOP_JOB_ID";
+
+/** The background job names and job ids core declares, as { kind, name, file, line }, read from
+ *  JOB_NAMES_FILE and nothing else in it: (i) the plain string values of the properties of the object
+ *  literal that initializes the module-level `const` named BACKGROUND_JOB_NAMES (kind `job`); (ii) the
+ *  plain string initializer of every module-level `const` whose name ends in `_LOOP_JOB_ID` and that
+ *  the module exports, by an inline `export` or by an `export { ... }` list of the module itself
+ *  (`export { X as Y }` exports X under any name; a type-only list `export type { X }` or specifier
+ *  `export { type X }` exports no value and does not count) (kind `job id`). The module is parsed by
+ *  the check's literal-rule parser (parseLiteralRuleFile). A tree without the module has no job
+ *  names to read; a module without the `const` BACKGROUND_JOB_NAMES fails the check. */
+export function coreDeclaredJobs(repoRoot) {
+  const abs = join(repoRoot, JOB_NAMES_FILE);
+  if (!existsSync(abs)) return [];
+  if (lstatSync(abs).isSymbolicLink()) throw vendorReadFailure(`${JOB_NAMES_FILE} is a symlink; a symlink is never followed`);
+  const sf = parseLiteralRuleFile(JOB_NAMES_FILE, readFileSync(abs, "utf8"));
+  if (!sf) throw vendorReadFailure(`${JOB_NAMES_FILE} is not a file the literal rules read`);
+  const out = [];
+  const at = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  // The local names the module exports as values through its own `export { ... }` lists (no `from`).
+  const listed = new Set();
+  for (const st of sf.statements) {
+    if (!ts.isExportDeclaration(st) || st.isTypeOnly || st.moduleSpecifier || !st.exportClause || !ts.isNamedExports(st.exportClause)) continue;
+    for (const el of st.exportClause.elements) if (!el.isTypeOnly) listed.add((el.propertyName ?? el.name).text);
+  }
+  let namesConst = false;
+  for (const { decl: d, exported } of moduleLevelConsts(sf)) {
+    const name = d.name.text;
+    const init = d.initializer ? unwrap(d.initializer) : null;
+    if (name === JOB_NAMES_CONST) {
+      namesConst = true;
+      if (!init || !ts.isObjectLiteralExpression(init)) continue;
+      for (const p of init.properties) {
+        const value = ts.isPropertyAssignment(p) ? plainStringValue(p.initializer) : null;
+        if (value !== null) out.push({ kind: "job", name: value, file: JOB_NAMES_FILE, line: at(p) });
+      }
+      continue;
+    }
+    if (!name.endsWith(LOOP_JOB_ID_SUFFIX)) continue;
+    const id = init ? plainStringValue(init) : null;
+    if ((exported || listed.has(name)) && id !== null) out.push({ kind: "job id", name: id, file: JOB_NAMES_FILE, line: at(d) });
+  }
+  if (!namesConst) throw vendorReadFailure(`${JOB_NAMES_FILE} declares no module-level const ${JOB_NAMES_CONST}`);
+  return out;
+}
+
+/** The findings of a declared-name reading of stage 2 (`rule`): one per declared table or job that
+ *  carries a vendor short name as whole word parts, keyed `<kind> <name> carries <short names>`. */
+export function vendorDeclaredNameFindings({ rule, declared, vendors }) {
+  const out = [];
+  const counts = new Map();
+  const shorts = [...vendors.keys()].sort();
+  for (const d of declared) {
+    const carried = shorts.filter((s) => carriesShortName(nameWordParts(d.name), s));
+    if (!carried.length) continue;
+    const by = carried.map((s) => `${vendors.get(s).packages.join(", ")} names ${vendors.get(s).host}`).join("; ");
+    const detail = occurrenceDetail(counts, `${rule}::${d.file}`, `${d.kind} ${d.name} carries ${carried.join(", ")}`);
+    out.push(
+      finding(rule, d.file, d.line, detail, `core declares a ${d.kind} after an outside vendor's extension (${by}); core never names an installed extension`),
+    );
+  }
+  return out;
+}
+
 export const KNOWN_RULES = new Set([
+  // cinatra#5361, stage 1.
+  "core-page-imports-vendor-named-module",
   "pack-table-literal",
   "pack-type-id-in-core",
   "pack-package-name-branch",
@@ -3290,6 +3901,14 @@ export const KNOWN_RULES = new Set([
   // cinatra#5354: the keys of core's tool tables.
   "pack-named-core-tool-table",
   "pack-identity-outside-product-roots",
+  // cinatra#5364: tool-name sets of one pack's domain.
+  "pack-named-tool-name-set",
+  // cinatra#5364: reversed connector slugs and core readers of the hand catalog.
+  "pack-slug-reversed-in-core",
+  "hand-catalog-reader-in-core",
+  // cinatra#5357, stage 2.
+  "vendor-short-name-in-core-table",
+  "vendor-short-name-in-core-job",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -3544,6 +4163,7 @@ export function scanRepository({
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
       if (vendors) findings.push(...scanVendorIdentityDecisions({ file, text, vendors }));
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
+      findings.push(...scanHandCatalogReaders({ file, text, workspaceDirs, aliases }));
       const kinds = scanStepScreenKindTables({ file, text, packs, singleFamilyKinds: families });
       findings.push(...kinds.findings);
       kindTables += kinds.tables;
@@ -3625,7 +4245,16 @@ export function scanRepository({
   // The real run passes none of the three and derives the vendors from the pinned packages of the
   // universe read above and the extension tree.
   if (vendors) {
-    findings.push(...vendorShortNameFindings({ names: coreDefinedNames(repoRoot), vendors }));
+    const names = coreDefinedNames(repoRoot);
+    const vendorFindings = vendorShortNameFindings({ names, vendors });
+    findings.push(...vendorFindings);
+    // cinatra#5361, stage 1: a route entry file that imports a module the line above reports.
+    findings.push(...pageVendorImportFindings({ repoRoot, vendorFindings, aliases }));
+    // cinatra#5357, stage 2: the tables and background jobs core declares, with the same vendors.
+    findings.push(
+      ...vendorDeclaredNameFindings({ rule: VENDOR_TABLE_RULE, declared: coreDeclaredTables(repoRoot), vendors }),
+      ...vendorDeclaredNameFindings({ rule: VENDOR_JOB_RULE, declared: coreDeclaredJobs(repoRoot), vendors }),
+    );
   }
   findings.push(...packShapedDomainFindings({ repoRoot, entries: baseline.entries }));
 
@@ -3775,7 +4404,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   try {
     main();
   } catch (e) {
-    console.error(e);
+    // A fail-closed refusal of the gate (its message starts with the gate's tag) is printed as its
+    // message, naming the file; anything else keeps its stack.
+    console.error(e instanceof Error && e.message.startsWith("[core-extension-border]") ? e.message : e);
     process.exit(1);
   }
 }

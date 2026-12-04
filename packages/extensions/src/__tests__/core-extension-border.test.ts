@@ -4352,6 +4352,81 @@ describe("core/extension border — pack-named-core-tool", () => {
     expect(entries.map((x) => x.key).sort()).toEqual(found);
     expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5354")).map((x) => x.key)).toEqual([]);
   }, 60_000);
+
+  it("the real tree: every finding of the tool-name set rule is recorded with the issue that removes it, and nothing else is", () => {
+    const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+    const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    for (const rule of ["pack-named-tool-name-set"]) {
+      const found = r.findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
+      const entries = doc.entries.filter((x: { rule: string }) => x.rule === rule) as { key: string; reason: string }[];
+      expect(doc.rules).toContain(rule);
+      expect(found.length).toBeGreaterThan(0);
+      expect(entries.map((x) => x.key).sort()).toEqual(found);
+      expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5364")).map((x) => x.key)).toEqual([]);
+    }
+  }, 60_000);
+});
+
+// cinatra#5364: a set named `*TOOL_NAMES` or `*ToolNames` is read as the passthrough sets are, by the
+// same word rule, under its own rule id. Other `*NAMES` sets (host names, header names, folder names)
+// are not tool-name sets and are not read.
+describe("core/extension border — pack-named-tool-name-set", () => {
+  const PACKS_HERE = new Set(["@example-org/quill-ledger-agent", "@example-org/quill-notes-connector"]);
+  const FILE = "src/lib/acme/boundary.ts";
+  const read = (text: string) =>
+    gate.scanScopedToolAdmissions({ file: FILE, text, packs: PACKS_HERE }).map((f) => `${f.rule} ${f.line} ${f.detail}`);
+
+  it("reads a `*TOOL_NAMES` or `*ToolNames` set by the passthrough word rule, under its own rule id", () => {
+    const text = [
+      'const HIDDEN_TOOL_NAMES = new Set(["quill_ledger_send", "objects_get"]);',
+      "export const OUTWARD_EFFECT_TOOL_NAMES: ReadonlySet<string> = new Set([",
+      '  "quill_notes_publish",',
+      "]);",
+      'const extraToolNames = new Set<string>(["quill_ledger_x", "quill_ledger_send"]);',
+      'const ALLOWED_TOOLS = new Set(["quill_ledger_send"]);',
+    ].join("\n");
+    expect(read(text)).toEqual([
+      "pack-named-tool-name-set 1 quill_ledger_send",
+      "pack-named-tool-name-set 3 quill_notes_publish",
+      "pack-named-tool-name-set 5 quill_ledger_x",
+      "pack-named-tool-name-set 5 quill_ledger_send (occurrence 2)",
+      "pack-named-passthrough 6 quill_ledger_send",
+    ]);
+  });
+
+  it("reads a tool-name set by syntax: trailing commas, type arguments, wrappers and a same-file constant", () => {
+    const text = [
+      'const QUILL_TOOL = "quill_ledger_const";',
+      'const A_TOOL_NAMES = new Set(["quill_ledger_send",],);',
+      'const B_TOOL_NAMES = (new Set<string>([`quill_ledger_tpl`, QUILL_TOOL]) as ReadonlySet<string>);',
+      'const C_TOOL_NAMES = new Set(["quill_notes_publish"] as const) satisfies ReadonlySet<string>;',
+    ].join("\n");
+    expect(read(text)).toEqual([
+      "pack-named-tool-name-set 2 quill_ledger_send",
+      "pack-named-tool-name-set 3 quill_ledger_tpl",
+      "pack-named-tool-name-set 3 quill_ledger_const",
+      "pack-named-tool-name-set 4 quill_notes_publish",
+    ]);
+  });
+
+  it("does not read declaration text inside a string or a comment as a tool-name set", () => {
+    const text = [
+      'export const HELP = \'const X_TOOL_NAMES = new Set(["quill_ledger_send"])\';',
+      'export const DOC = `const Y_TOOL_NAMES = new Set(["quill_ledger_send"])`;',
+      '// const Z_TOOL_NAMES = new Set(["quill_ledger_send"]);',
+    ].join("\n");
+    expect(read(text)).toEqual([]);
+  });
+
+  it("does not read a set whose name does not end in TOOL_NAMES or ToolNames", () => {
+    const text = [
+      'const BLOCKED_HOSTNAMES = new Set(["quill_ledger_host"]);',
+      'const SKIP_DIR_NAMES = new Set(["quill_ledger_dir"]);',
+      'const TOOL_NAMES_SEEN = new Set(["quill_ledger_prefix"]);',
+      'const registeredNames = new Set(["quill_ledger_registered"]);',
+    ].join("\n");
+    expect(read(text)).toEqual([]);
+  });
 });
 
 // cinatra#5354, `pack-flow-shape-in-core`: a string literal in core that equals a shape value that
@@ -4923,6 +4998,205 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       expect(derive(REPO_ROOT, vgate.loadPackUniverse?.(REPO_ROOT).pinnedPacks ?? []).size).toBeGreaterThan(0);
     }, 120_000);
   });
+
+  // cinatra#5361, stage 1: a route entry file under src/app that imports a core module whose own
+  // path the rule above reports. The made-up tree maps `@/*` to `./src/*` as the product does.
+  describe("core-page-imports-vendor-named-module", () => {
+    const PAGE_RULE = "core-page-imports-vendor-named-module";
+    const TSCONFIG = { "tsconfig.json": JSON.stringify({ compilerOptions: { paths: { "@/*": ["./src/*"] } } }) };
+    // A made-up vendor-named module and one page that imports it: each fixture below carries it, so
+    // a fixture without the rule reports nothing and fails by assertion.
+    const VENDOR_PAGE = {
+      "src/lib/zorblax-sync.ts": "export const a = 1;\n",
+      "src/app/dash/page.tsx": 'import { a } from "@/lib/zorblax-sync";\nexport default function P() { return a; }\n',
+    };
+    const VENDOR_PAGE_FINDING = "src/app/dash/page.tsx imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)";
+    const pageFindings = (files: Record<string, string>, links: Record<string, string> = {}): string[] =>
+      withTree(
+        { ...TSCONFIG, ...VENDOR_PAGE, ...files },
+        (root) => {
+          const baselinePath = path.join(root, "ledger.json");
+          writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+          const r = vgate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map(), vendorShortNames: derive(root) });
+          return r.violations.filter((f) => f.rule === PAGE_RULE).map((f) => `${f.file} ${f.detail}`).sort();
+        },
+        links,
+      );
+    // The findings, or the message the check fails with, so a failure is asserted on, not thrown.
+    const pageFindingsOrFailure = (files: Record<string, string>, links: Record<string, string> = {}): string[] => {
+      try {
+        return pageFindings(files, links);
+      } catch (err) {
+        return [`threw: ${(err as Error).message}`];
+      }
+    };
+
+    // Symlinks are judged only among the shared route reader's subjects: a symlinked helper, or a
+    // symlinked test double folder, is not a route entry file and is left alone.
+    it("leaves a symlinked helper under a `tests` folder and a symlinked test double folder alone: no failure, no finding", () => {
+      const got = pageFindingsOrFailure(
+        { "src/lib/plain-utils.ts": "export const b = 1;\n" },
+        { "src/app/x/tests/helper.ts": "src/lib/plain-utils.ts", "src/app/x/__tests__": "src/lib" },
+      );
+      expect(got).toEqual([VENDOR_PAGE_FINDING]);
+    });
+
+    it("still fails closed on a symlinked route entry file in a folder it walks", () => {
+      const got = pageFindingsOrFailure({ "src/lib/plain-utils.ts": "export const b = 1;\n" }, { "src/app/x/dist/page.tsx": "src/lib/plain-utils.ts" });
+      expect(got).toEqual(["threw: [core-extension-border] src/app/x/dist/page.tsx is a symlink; a symlink is never followed — the vendor-short-name-in-core-name rule fails closed rather than read nothing"]);
+    });
+
+    // A call of a function named `require` is not module syntax: a local binding can shadow it.
+    it("reads no call of a function named `require`: a route that calls its own `require` parameter with a vendor-named path is no finding", () => {
+      const got = pageFindings({
+        "src/app/req/route.ts":
+          'export function GET(require: (id: string) => string) { return new Response(require("@/lib/zorblax-sync")); }\n',
+      });
+      expect(got).toEqual([VENDOR_PAGE_FINDING]);
+    });
+
+    it("finds route entry files that import a made-up vendor-named core module or a file in a vendor-named folder, and no other file", () => {
+      const got = pageFindings({
+        "src/lib/zorblax/client.ts": "export type T = number;\n",
+        "src/app/dash/layout.tsx": 'export { a } from "../../lib/zorblax-sync";\n',
+        "src/app/dash/loading.tsx": 'export default async function L() { return (await import("@/lib/zorblax-sync")).a; }\n',
+        "src/app/api/dash/route.ts": 'import type { T } from "@/lib/zorblax/client";\nexport const GET = (): T => 1;\n',
+        "src/app/dash/panel.tsx": 'import { a } from "@/lib/zorblax-sync";\nexport const Panel = () => a;\n',
+      });
+      expect(got).toEqual([
+        "src/app/api/dash/route.ts imports src/lib/zorblax/client.ts (folder zorblax carries zorblax)",
+        "src/app/dash/layout.tsx imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)",
+        "src/app/dash/loading.tsx imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)",
+        VENDOR_PAGE_FINDING,
+      ]);
+    });
+
+    // One test per import form the rule reads, each in a page of its own.
+    const FORM_FINDING = "src/app/form/page.tsx imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)";
+    it.each([
+      ["a static import", 'import { a } from "@/lib/zorblax-sync";\nexport default function P() { return a; }\n'],
+      ["a side-effect import", 'import "@/lib/zorblax-sync";\nexport default function P() { return null; }\n'],
+      ["an export … from", 'export { a } from "@/lib/zorblax-sync";\nexport default function P() { return null; }\n'],
+      ["an import … = require()", 'import z = require("@/lib/zorblax-sync");\nexport default function P() { return z.a; }\n'],
+      ["a dynamic import()", 'export default async function P() { return (await import("@/lib/zorblax-sync")).a; }\n'],
+      ["an import() type", 'export type M = typeof import("@/lib/zorblax-sync");\nexport default function P() { return null; }\n'],
+      ["a type-only import", 'import type { a } from "@/lib/zorblax-sync";\nexport default function P(): typeof a | null { return null; }\n'],
+      [
+        "a type-only import with a resolution-mode attribute",
+        'import type { a } from "@/lib/zorblax-sync" with { "resolution-mode": "import" };\nexport default function P(): typeof a | null { return null; }\n',
+      ],
+      ["an export * as … from", 'export * as z from "@/lib/zorblax-sync";\nexport default function P() { return null; }\n'],
+      ["an exported import … = require()", 'export import z = require("@/lib/zorblax-sync");\nexport default function P() { return z.a; }\n'],
+      ["a dynamic import() of a template without a substitution", "export default async function P() { return (await import(`@/lib/zorblax-sync`)).a; }\n"],
+    ])("reads %s", (_form, text) => {
+      expect(pageFindings({ "src/app/form/page.tsx": text })).toEqual([VENDOR_PAGE_FINDING, FORM_FINDING]);
+    });
+
+    it("stated limit: a type named only inside a JSDoc comment of a JavaScript route file is not read", () => {
+      const got = pageFindings({
+        "src/app/jsdoc/page.js":
+          '// @ts-check\n/** @type {import("@/lib/zorblax-sync").T} */\nconst t = null;\nexport default function P() { return <div>{String(t)}</div>; }\n',
+      });
+      expect(got).toEqual([VENDOR_PAGE_FINDING]);
+    });
+
+    it("resolves a `.js` specifier to the TypeScript source it names (`.ts`, then `.tsx`), as the application's module reading does", () => {
+      const got = pageFindings({
+        "src/lib/zorblax-view.tsx": "export const V = () => null;\n",
+        "src/app/js/page.tsx": 'import { a } from "@/lib/zorblax-sync.js";\nimport { V } from "../../lib/zorblax-view.js";\nexport default function P() { return a ? V() : null; }\n',
+      });
+      expect(got).toEqual([
+        VENDOR_PAGE_FINDING,
+        "src/app/js/page.tsx imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)",
+        "src/app/js/page.tsx imports src/lib/zorblax-view.tsx (file zorblax-view carries zorblax)",
+      ]);
+    });
+
+    it("reads a `page.js` that holds JSX: its own import of a vendor-named module is a finding, a second one without a crossing is none", () => {
+      const read = () => {
+        try {
+          return pageFindings({
+            "src/lib/plain-utils.ts": "export const b = 1;\n",
+            "src/app/jsx/page.js": 'import { a } from "@/lib/zorblax-sync";\nexport default function P() { return <div className="x">{a}</div>; }\n',
+            "src/app/jsx-plain/page.js": 'import { b } from "@/lib/plain-utils";\nexport default function P() { return <div className="x">{b}</div>; }\n',
+          });
+        } catch (err) {
+          return [`threw: ${(err as Error).message}`];
+        }
+      };
+      expect(read()).toEqual([VENDOR_PAGE_FINDING, "src/app/jsx/page.js imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)"]);
+    });
+
+    // The route entry files are the shared route reader's (scripts/audit/lib/app-entry-file.mjs):
+    // a page under a folder this gate's walk skips (`dist`, `tests`) is served and read; a test
+    // double folder is not; `page.mts` is no entry file, because the framework serves only ts, tsx,
+    // js and jsx.
+    it("reads a route entry file under a folder named `dist` or `tests`, and not one in a test double folder", () => {
+      const got = pageFindings({
+        "src/app/x/dist/page.tsx": 'import { a } from "@/lib/zorblax-sync";\nexport default function P() { return a; }\n',
+        "src/app/x/tests/route.ts": 'import { a } from "@/lib/zorblax-sync";\nexport const GET = () => a;\n',
+        "src/app/x/__mocks__/page.tsx": 'import { a } from "@/lib/zorblax-sync";\nexport default function P() { return a; }\n',
+      });
+      expect(got).toEqual([
+        VENDOR_PAGE_FINDING,
+        "src/app/x/dist/page.tsx imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)",
+        "src/app/x/tests/route.ts imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)",
+      ]);
+    });
+
+    it("a `page.mts` or `route.mjs` is a helper, not a route entry file, so its import of a vendor-named module is no finding", () => {
+      const got = pageFindings({
+        "src/app/x/dist/page.tsx": 'import { a } from "@/lib/zorblax-sync";\nexport default function P() { return a; }\n',
+        "src/app/helper/page.mts": 'import { a } from "@/lib/zorblax-sync";\nexport const h = a;\n',
+        "src/app/helper/route.mjs": 'import { a } from "@/lib/zorblax-sync";\nexport const h = a;\n',
+      });
+      expect(got).toEqual([VENDOR_PAGE_FINDING, "src/app/x/dist/page.tsx imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)"]);
+    });
+
+    it("a page that imports a core module whose name carries no vendor name is no finding", () => {
+      const got = pageFindings({
+        "src/lib/plain-utils.ts": "export const b = 1;\n",
+        "src/lib/lantern-utils.ts": "export const c = 1;\n",
+        "src/app/neutral/page.tsx": 'import { b } from "@/lib/plain-utils";\nimport { c } from "@/lib/lantern-utils";\nexport default function P() { return b + c; }\n',
+        // A page inside a vendor-named route folder that imports its own neighbour: the folder is
+        // the page's own name, which the vendor-name rule reports.
+        "src/app/zorblax/panel.tsx": "export const Panel = () => null;\n",
+        "src/app/zorblax/page.tsx": 'import { Panel } from "./panel";\nexport default Panel;\n',
+      });
+      expect(got).toEqual([VENDOR_PAGE_FINDING]);
+    });
+
+    it("scope: one hop only, so a page that imports a neutral module re-exporting a vendor-named one is not read", () => {
+      const got = pageFindings({
+        "src/lib/neutral-index.ts": 'export * from "./zorblax-sync";\n',
+        "src/app/hop/page.tsx": 'import { a } from "@/lib/neutral-index";\nexport default function P() { return a; }\n',
+      });
+      expect(got).toEqual([VENDOR_PAGE_FINDING]);
+    });
+
+    // Stated limit: an import through a workspace package's `exports` map is not read; only a
+    // relative or tsconfig-aliased specifier is.
+    it("stated limit: a page importing a package subpath that only the package's `exports` map resolves is no finding", () => {
+      const got = pageFindings({
+        "packages/made/package.json": JSON.stringify({ name: "@made/pkg", exports: { "./sub": "./src/zorblax-bridge.ts" } }),
+        "packages/made/src/zorblax-bridge.ts": "export const z = 1;\n",
+        "src/app/pkg/page.tsx": 'import { z } from "@made/pkg/sub";\nexport default function P() { return z; }\n',
+      });
+      expect(got).toEqual([VENDOR_PAGE_FINDING]);
+    });
+
+    it("is a rule of its own, and on the real tree every finding is recorded with its removing issue, and nothing else is", () => {
+      expect(gate.KNOWN_RULES.has(PAGE_RULE)).toBe(true);
+      const r = vgate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === PAGE_RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      expect(found).toContain("src/app/setup/secrets/page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)");
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      expect(doc.rules).toContain(PAGE_RULE);
+      const recorded = doc.entries.filter((x: { rule: string }) => x.rule === PAGE_RULE);
+      expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
+      expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
+    }, 120_000);
+  });
 });
 
 // cinatra#5356, stage 2: one short name of the derived vendor set (vendor-short-name-in-core-name,
@@ -5135,5 +5409,593 @@ describe("core/extension border — pack-identity-outside-product-roots", () => 
       expect(found.length).toBeGreaterThan(0);
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
     }, 60_000);
+  });
+});
+
+// cinatra#5364: a pinned connector's reversed slug `connector-<stem>` (rule `pack-slug-reversed-in-core`)
+// and a core module that imports the hand catalog of connectors (rule `hand-catalog-reader-in-core`).
+describe("core/extension border — reversed connector slugs and hand catalog readers", () => {
+  type Reader = (input: { file: string; text: string; workspaceDirs?: Map<string, string>; aliases?: unknown[] }) => Finding[];
+  const more = gate as unknown as {
+    scanHandCatalogReaders?: Reader;
+    scanPackLeafLiterals: (input: { file: string; text: string; packs: Set<string> }) => Finding[];
+  };
+  const PACKS_HERE = new Set(["@example-org/quill-connector", "@example-org/brisk-agent", "@example-org/paper-artifact"]);
+  const REVERSED = "pack-slug-reversed-in-core";
+  const READER = "hand-catalog-reader-in-core";
+  const reversed = (text: string, file = "src/lib/x.ts") =>
+    more
+      .scanPackLeafLiterals({ file, text, packs: PACKS_HERE })
+      .filter((f) => f.rule === REVERSED)
+      .map((f) => `${f.line} ${f.detail}`);
+
+  it("reads a connector's reversed slug as a whole part of a string, a template without a substitution and JSX text", () => {
+    const text = [
+      "export const A = [",
+      '  "connector-quill",',
+      '  "/setup/connector-quill?x=1",',
+      "  `connector-quill`,",
+      "];",
+    ].join("\n");
+    expect(reversed(text)).toEqual([
+      "2 connector-quill (@example-org/quill-connector)",
+      "3 connector-quill (@example-org/quill-connector) (occurrence 2)",
+      "4 connector-quill (@example-org/quill-connector) (occurrence 3)",
+    ]);
+    expect(reversed("export const C = () => <p>connector-quill</p>;\n", "src/lib/x.tsx")).toEqual(["1 connector-quill (@example-org/quill-connector)"]);
+  });
+
+  it("does not read the reversed form of another kind, a longer word, a comment or a template with a substitution", () => {
+    const text = [
+      'export const B = ["agent-brisk", "artifact-paper", "connector-quills", "my-connector-quill", "quill-connector-x"];',
+      "// connector-quill",
+      "export const T = `connector-quill/${id}`;",
+    ].join("\n");
+    expect(reversed(text)).toEqual([]);
+  });
+
+  const DIRS = new Map([["@cinatra-ai/connectors-catalog", "packages/connectors-catalog"]]);
+  const CATALOG_DETAIL = "reads the hand catalog";
+  const readers = (file: string, text: string): string[] => {
+    if (!more.scanHandCatalogReaders) return ["not a function"];
+    return more.scanHandCatalogReaders({ file, text, workspaceDirs: DIRS, aliases: [] }).map((f) => `${f.rule} ${f.file}:${f.line} ${f.detail}`);
+  };
+
+  it("reads one finding per core file at its first value import, re-export or dynamic import of the catalog package", () => {
+    expect(
+      readers(
+        "src/lib/a.ts",
+        [
+          'import type { Descriptor } from "@cinatra-ai/connectors-catalog";',
+          'import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";',
+          'export const later = () => import("@cinatra-ai/connectors-catalog");',
+        ].join("\n"),
+      ),
+    ).toEqual([`${READER} src/lib/a.ts:2 ${CATALOG_DETAIL}`]);
+    expect(readers("src/lib/c.ts", 'export { listConnectorDescriptors } from "@cinatra-ai/connectors-catalog";\n')).toEqual([
+      `${READER} src/lib/c.ts:1 ${CATALOG_DETAIL}`,
+    ]);
+    expect(readers("src/lib/d.ts", "export const load = () => import(`@cinatra-ai/connectors-catalog/descriptors.mjs`);\n")).toEqual([
+      `${READER} src/lib/d.ts:1 ${CATALOG_DETAIL}`,
+    ]);
+    expect(readers("packages/foo/src/x.ts", 'import "../../connectors-catalog/src/descriptors.mjs";\n')).toEqual([
+      `${READER} packages/foo/src/x.ts:1 ${CATALOG_DETAIL}`,
+    ]);
+  });
+
+  it("does not read a type-only import, a comment, a string, a computed import, another package or the catalog's own files", () => {
+    const text = [
+      'import type { Descriptor } from "@cinatra-ai/connectors-catalog";',
+      'export type { Descriptor as D } from "@cinatra-ai/connectors-catalog";',
+      '// import { x } from "@cinatra-ai/connectors-catalog";',
+      'export const NAME = "@cinatra-ai/connectors-catalog";',
+      "export const load = () => import(NAME);",
+      'import { y } from "@cinatra-ai/connectors";',
+    ].join("\n");
+    expect(readers("src/lib/b.ts", text)).toEqual([]);
+    expect(readers("packages/connectors-catalog/src/index.ts", 'export * from "./descriptors.mjs";\n')).toEqual([]);
+  });
+
+  it("reads an import or re-export only when one of its specifiers is a value: inline `type` specifiers are not reads", () => {
+    const C = '"@cinatra-ai/connectors-catalog"';
+    expect(readers("src/lib/t1.ts", `import { type Descriptor } from ${C};\n`)).toEqual([]);
+    expect(readers("src/lib/t2.ts", `export { type Descriptor } from ${C};\n`)).toEqual([]);
+    expect(readers("src/lib/t3.ts", `import { type Descriptor as D, type Other } from ${C};\n`)).toEqual([]);
+    expect(readers("src/lib/t4.ts", `import type Descriptor = require(${C});\n`)).toEqual([]);
+    expect(readers("src/lib/t5.ts", `import {} from ${C};\n`)).toEqual([]);
+    expect(readers("src/lib/v1.ts", `import { type Descriptor, listConnectorDescriptors } from ${C};\n`)).toEqual([`${READER} src/lib/v1.ts:1 ${CATALOG_DETAIL}`]);
+    expect(readers("src/lib/v2.ts", `export { type Descriptor, listConnectorDescriptors } from ${C};\n`)).toEqual([`${READER} src/lib/v2.ts:1 ${CATALOG_DETAIL}`]);
+  });
+
+  it("reads a default, namespace, side-effect, require and dynamic import of the catalog, and `export *`", () => {
+    const C = '"@cinatra-ai/connectors-catalog"';
+    const one = (file: string) => [`${READER} ${file}:1 ${CATALOG_DETAIL}`];
+    expect(readers("src/lib/f1.ts", `import catalog from ${C};\n`)).toEqual(one("src/lib/f1.ts"));
+    expect(readers("src/lib/f2.ts", `import * as catalog from ${C};\n`)).toEqual(one("src/lib/f2.ts"));
+    expect(readers("src/lib/f3.ts", `import ${C};\n`)).toEqual(one("src/lib/f3.ts"));
+    expect(readers("src/lib/f4.ts", `import catalog = require(${C});\n`)).toEqual(one("src/lib/f4.ts"));
+    expect(readers("src/lib/f5.ts", `export const load = () => import(${C});\n`)).toEqual(one("src/lib/f5.ts"));
+    expect(readers("src/lib/f6.ts", `export * from ${C};\n`)).toEqual(one("src/lib/f6.ts"));
+    expect(readers("src/lib/f7.ts", `export * as catalog from ${C};\n`)).toEqual(one("src/lib/f7.ts"));
+  });
+
+  it("keys a file that imports the catalog root and a subpath by the file alone, in either import order", () => {
+    const keysOf = (text: string) =>
+      !more.scanHandCatalogReaders
+        ? ["not a function"]
+        : more.scanHandCatalogReaders({ file: "src/lib/both.ts", text, workspaceDirs: DIRS, aliases: [] }).map((f) => gate.keyOf(f));
+    const root = 'import { listConnectorDescriptors } from "@cinatra-ai/connectors-catalog";';
+    const sub = 'import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";';
+    const rootFirst = keysOf([root, sub].join("\n"));
+    const subFirst = keysOf([sub, root].join("\n"));
+    expect(rootFirst).toHaveLength(1);
+    expect(subFirst).toEqual(rootFirst);
+    expect(keysOf(root)).toEqual(rootFirst);
+    expect(rootFirst).toEqual([`${READER}::src/lib/both.ts::${CATALOG_DETAIL}`]);
+  });
+
+  it("the real tree: every finding of both rules is recorded with the issue that removes it, and nothing else is", () => {
+    const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+    const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    for (const rule of [REVERSED, READER]) {
+      const found = r.findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
+      const entries = doc.entries.filter((x: { rule: string }) => x.rule === rule) as { key: string; reason: string }[];
+      expect(doc.rules).toContain(rule);
+      expect(found.length).toBeGreaterThan(0);
+      expect(entries.map((x) => x.key).sort()).toEqual(found);
+      expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5364")).map((x) => x.key)).toEqual([]);
+    }
+  }, 60_000);
+});
+
+// cinatra#5357, stage 2: the tables and background jobs core declares, read with the vendor set of
+// `vendor-short-name-in-core-name`.
+describe("core/extension border — vendor-short-name-in-core-table and vendor-short-name-in-core-job", () => {
+  const TABLE_RULE = "vendor-short-name-in-core-table";
+  const JOB_RULE = "vendor-short-name-in-core-job";
+  type Vendor = { packages: string[]; host: string };
+  type StageTwoGate = {
+    deriveVendorShortNames?: (repoRoot: string, pinnedPacks: Iterable<string>) => Map<string, Vendor>;
+    scanRepository: (input: {
+      repoRoot: string;
+      baselinePath?: string;
+      ports?: boolean;
+      declaredTypeIds?: Map<string, string[]>;
+      singleFamilyKinds?: Map<string, string[]>;
+      coreToolRegistrations?: { primitiveName: string; file: string; road: string; line: number }[];
+      vendorShortNames?: Map<string, Vendor> | null;
+    }) => { findings: Finding[]; violations: Finding[] };
+  };
+  const sgate = gate as unknown as StageTwoGate;
+  // One made-up vendor (its code calls a host carrying its short name) and one artifact named after
+  // an everyday word that names no host.
+  const PACKAGES = ["@example-org/zorblax-connector", "@example-org/lantern-artifact"];
+  const EXTENSIONS: Record<string, string> = {
+    "extensions/example-org/zorblax-connector/src/client.ts": 'export const call = (p: string) => fetch("https://api.zorblax.dev/x/" + p);\n',
+    "extensions/example-org/lantern-artifact/src/index.ts": 'export const kind = "lantern";\n',
+  };
+  const withTree = <T,>(files: Record<string, string>, read: (root: string) => T): T => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-vendor-declared-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const lock = JSON.stringify({ packages: PACKAGES.map((packageName) => ({ packageName })) });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      put("src/app/page.tsx", "export default function P() { return null; }\n");
+      put(
+        "packages/agents/src/synthetic-kind-table.ts",
+        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+      );
+      for (const [f, text] of Object.entries({ ...EXTENSIONS, ...files })) put(f, text);
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      return read(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  // The findings of the two rules in a fixture tree, as `rule file detail`, sorted.
+  const declaredFindings = (files: Record<string, string>): string[] =>
+    withTree(files, (root) => {
+      const vendors = sgate.deriveVendorShortNames?.(root, PACKAGES) ?? new Map<string, Vendor>();
+      const r = sgate.scanRepository({
+        repoRoot: root,
+        baselinePath: path.join(root, "ledger.json"),
+        ports: false,
+        coreToolRegistrations: [],
+        declaredTypeIds: new Map(),
+        singleFamilyKinds: new Map(),
+        vendorShortNames: vendors,
+      });
+      return r.violations
+        .filter((f) => f.rule === TABLE_RULE || f.rule === JOB_RULE)
+        .map((f) => `${f.rule} ${f.file} ${f.detail}`)
+        .sort();
+    });
+
+  it("a table declared through drizzle after the made-up vendor is a finding, in every declaration form", () => {
+    const got = declaredFindings({
+      "src/lib/sync-store.ts": [
+        'import { pgSchema, pgTable as table } from "drizzle-orm/pg-core";',
+        'const s = pgSchema("cinatra");',
+        'export const a = s.table("zorblax_sync", {});',
+        'export const b = table("ZorblaxLease", {});',
+        'export const c = pgSchema("cinatra").table("zorblax-cache", {});',
+        'export const d = s.table("sync_runs", {});',
+        "",
+      ].join("\n"),
+      "packages/chat/src/store.ts": 'import { pgTable } from "drizzle-orm/pg-core";\nexport const t = pgTable("zorblax_tokens", {});\n',
+    });
+    expect(got).toEqual([
+      `${TABLE_RULE} packages/chat/src/store.ts table zorblax_tokens carries zorblax`,
+      `${TABLE_RULE} src/lib/sync-store.ts table ZorblaxLease carries zorblax`,
+      `${TABLE_RULE} src/lib/sync-store.ts table zorblax-cache carries zorblax`,
+      `${TABLE_RULE} src/lib/sync-store.ts table zorblax_sync carries zorblax`,
+    ]);
+  });
+
+  it("a background job name or job id declared after the made-up vendor is a finding", () => {
+    const got = declaredFindings({
+      "src/lib/background-jobs-names.ts": [
+        "export const BACKGROUND_JOB_NAMES = {",
+        '  ZORBLAX_SYNC: "zorblax-sync",',
+        '  REGISTRY_POLL: "registry-poll",',
+        "} as const;",
+        'export const ZORBLAX_SYNC_LOOP_JOB_ID = "zorblax-sync-loop";',
+        'export const REGISTRY_POLL_LOOP_JOB_ID = "registry-poll-loop";',
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([
+      `${JOB_RULE} src/lib/background-jobs-names.ts job id zorblax-sync-loop carries zorblax`,
+      `${JOB_RULE} src/lib/background-jobs-names.ts job zorblax-sync carries zorblax`,
+    ]);
+  });
+
+  it("a neutral name, an everyday-word extension, a partial word and the stated limits give no finding", () => {
+    const got = declaredFindings({
+      "src/lib/neutral-store.ts": [
+        'import { pgSchema, pgTable } from "drizzle-orm/pg-core";',
+        'const s = pgSchema("cinatra");',
+        'export const a = s.table("lantern_items", {});',
+        'export const b = pgTable("zorblaxes", {});',
+        'const NAME = "zorblax_runtime";',
+        "export const c = pgTable(NAME, {});",
+        "",
+      ].join("\n"),
+      // Not drizzle's pgTable, and not a pgSchema value: not a table declaration.
+      "src/lib/other-store.ts": 'function pgTable(n: string) { return n; }\nconst other = { table: pgTable };\nexport const a = pgTable("zorblax_x");\nexport const b = other.table("zorblax_y");\n',
+      "src/lib/background-jobs-names.ts": 'export const BACKGROUND_JOB_NAMES = { LANTERN_SWEEP: "lantern-sweep" } as const;\nconst LOCAL_JOB = "zorblax-local";\nexport const USE = LOCAL_JOB;\n',
+      // Job names outside the job names module, and a package's files outside its src/, are not read.
+      "src/lib/other-jobs.ts": 'export const JOBS = { RUN: "zorblax-run" } as const;\n',
+      "packages/chat/scripts/seed.ts": 'import { pgTable } from "drizzle-orm/pg-core";\nexport const t = pgTable("zorblax_seed", {});\n',
+    });
+    expect(got).toEqual([]);
+  });
+
+  // The review of a853b01bd (cinatra#5357): each reader reads exactly its stated declarations.
+  it("tables: a name counts only when the file declares it once, as the drizzle import; a parameter or local of the same name drops it", () => {
+    const got = declaredFindings({
+      // The reviewer's collision: the file imports pgTable, a nested function has a parameter of the same name.
+      "src/lib/collision.ts": [
+        'import { pgTable } from "drizzle-orm/pg-core";',
+        "export function build(pgTable: (n: string) => string) {",
+        '  return pgTable("zorblax_runtime");',
+        "}",
+        "export function local() {",
+        "  const pgTable = (n: string) => n;",
+        '  return pgTable("zorblax_local");',
+        "}",
+        "",
+      ].join("\n"),
+      // An aliased import and a module-level schema const: declarations.
+      "src/lib/aliased.ts": [
+        'import { pgSchema as ps, pgTable as t } from "drizzle-orm/pg-core";',
+        'const app = ps("cinatra");',
+        'export const a = t("zorblax_alias", {});',
+        'export const b = app.table("zorblax_schema", {});',
+        "",
+      ].join("\n"),
+      // A same-named function that is not imported from drizzle, at module level.
+      "src/lib/not-drizzle.ts": [
+        'import { pgSchema } from "drizzle-orm/pg-core";',
+        "const pgTable = (n: string, o: object) => ({ n, o });",
+        'export const a = pgTable("zorblax_fake", {});',
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([
+      `${TABLE_RULE} src/lib/aliased.ts table zorblax_alias carries zorblax`,
+      `${TABLE_RULE} src/lib/aliased.ts table zorblax_schema carries zorblax`,
+    ]);
+  });
+
+  it("tables: a table declared inside a function is read at any depth when its names are drizzle's", () => {
+    const got = declaredFindings({
+      // The form of the main store: a factory with a local schema const.
+      "src/lib/store-factory.ts": [
+        'import { pgSchema, text } from "drizzle-orm/pg-core";',
+        "export function createTables(schemaName: string) {",
+        "  const schema = pgSchema(schemaName);",
+        '  return { sync: schema.table("zorblax_factory", { id: text("id") }), runs: schema.table("sync_runs", {}) };',
+        "}",
+        "",
+      ].join("\n"),
+      // An aliased import used inside a function, and a direct pgSchema call inside one.
+      "src/lib/alias-inside.ts": [
+        'import { pgSchema as ps, pgTable as t } from "drizzle-orm/pg-core";',
+        "export function build() {",
+        '  const a = t("zorblax_inner", {});',
+        '  return [a, ps("x").table("zorblax_direct", {})];',
+        "}",
+        "",
+      ].join("\n"),
+      // Shadowing: a local const and a local schema-like object of the same names inside a function.
+      "src/lib/shadowed.ts": [
+        'import { pgSchema, pgTable } from "drizzle-orm/pg-core";',
+        "export function inner() {",
+        "  const pgTable = (n: string, o: object) => ({ n, o });",
+        '  const schema = { table: (n: string, o: object) => ({ n, o }) };',
+        '  return [pgTable("zorblax_shadow", {}), schema.table("zorblax_object", {})];',
+        "}",
+        'export const outer = pgSchema("x");',
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([
+      `${TABLE_RULE} src/lib/alias-inside.ts table zorblax_direct carries zorblax`,
+      `${TABLE_RULE} src/lib/alias-inside.ts table zorblax_inner carries zorblax`,
+      `${TABLE_RULE} src/lib/store-factory.ts table zorblax_factory carries zorblax`,
+    ]);
+  });
+
+  // The second review of the cure (cinatra#5357): fixture modules, a second declaration in any
+  // block, and type-only export lists.
+  it("tables: a fixture module is not read, and a second declaration of the name in a namespace or static block drops it", () => {
+    const got = declaredFindings({
+      "src/lib/fixtures.ts": 'import { pgTable } from "drizzle-orm/pg-core";\nexport const t = pgTable("zorblax_fixture", {});\n',
+      "src/lib/in-namespace.ts": [
+        'import { pgTable as table } from "drizzle-orm/pg-core";',
+        "const localFactory = (n: string) => n;",
+        "export namespace Local {",
+        "  var table = localFactory;",
+        '  export const r = table("zorblax_records");',
+        "}",
+        "",
+      ].join("\n"),
+      "src/lib/in-static-block.ts": [
+        'import { pgTable as table } from "drizzle-orm/pg-core";',
+        "const localFactory = (n: string) => n;",
+        "export class Holder {",
+        "  static r: string;",
+        "  static {",
+        "    var table = localFactory;",
+        '    Holder.r = table("zorblax_static");',
+        "  }",
+        "}",
+        "",
+      ].join("\n"),
+      "src/lib/factory.ts": [
+        'import { pgSchema } from "drizzle-orm/pg-core";',
+        "export function createTables(schemaName: string) {",
+        "  const schema = pgSchema(schemaName);",
+        '  return { a: schema.table("zorblax_factory", {}) };',
+        "}",
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([`${TABLE_RULE} src/lib/factory.ts table zorblax_factory carries zorblax`]);
+  });
+
+  // Review of pull request 5522: names inside type syntax are no value declarations.
+  it("tables: the value names a file declares, one row per form; type syntax is not entered", () => {
+    const g = gate as unknown as { valueDeclarationNames?: (i: { file: string; text: string }) => string[] };
+    const rows: [string, string, string[]][] = [
+      ["function type parameter", "type F = (pgTable: unknown) => void;", []],
+      ["interface method parameter", "interface I { m(pgTable: string): void }", []],
+      ["overload signature (no) and implementation (yes)", "function f(pgTable: string): void;\nfunction f(other: unknown) { return other; }", ["f", "other"]],
+      ["declare function", "declare function f(pgTable: string): void;", []],
+      ["abstract method without body", "abstract class A { abstract m(pgTable: string): void }", ["A"]],
+      ["type predicate: the parameter is a value", "function isT(pgTable: unknown): pgTable is string { return true; }", ["isT", "pgTable"]],
+      ["arrow function parameter", "const g = (pgTable: number) => pgTable;", ["g", "pgTable"]],
+      ["destructured parameter", "function h({ pgTable }: { pgTable: number }) { return pgTable; }", ["h", "pgTable"]],
+      ["catch variable", "try { x(); } catch (pgTable) { y(); }", ["pgTable"]],
+      ["class property and method names are no bindings", "class C { pgTable = 1; m() { return 1; } pgSchema() { return 2; } }", ["C"]],
+      ["enum member is no binding; the enum's own name is", "enum E { pgTable }", ["E"]],
+      ["label", "pgTable: for (;;) { break pgTable; }", []],
+      ["namespace", "namespace pgTable { export const a = 1; }", ["a", "pgTable"]],
+      ["type parameter and index signature", "function k<pgTable>(v: pgTable) { return v; }\ntype M = { [pgTable: string]: number };", ["k", "v"]],
+      [
+        "declare const, import type and a type-marked specifier",
+        'declare const pgTable: number;\nimport type { pgSchema } from "drizzle-orm/pg-core";\nimport { type pgView } from "drizzle-orm/pg-core";',
+        [],
+      ],
+      // Review two of pull request 5522: the parser's generic predicates decide every signature form.
+      ["abstract get accessor", "abstract class A { abstract get pgTable(): number }", ["A"]],
+      ["abstract set accessor", "abstract class A { abstract set v(pgTable: number) }", ["A"]],
+      ["set accessor with a body: the parameter is a value", "class B { set v(pgTable: number) { this.x = pgTable; } x = 0 }", ["B", "pgTable"]],
+      ["interface accessor signatures", "interface I { get v(): number; set v(pgTable: number) }", []],
+      ["call and construct signatures in an interface", "interface I { (pgTable: string): void; new (pgSchema: string): I }", []],
+      ["call and construct signatures in a type literal", "type T = { (pgTable: string): void; new (pgSchema: string): T };", []],
+      ["function type and constructor type", "type F = (pgTable: string) => void;\ntype C = new (pgSchema: string) => object;", []],
+      ["a variable inside declare namespace", "declare namespace N { const pgTable: number; }", []],
+      ["a variable inside declare global", "declare global { var pgTable: number; }\nexport {};", []],
+      ["object literal method with a body: the parameter is a value", "const o = { m(pgTable: number) { return pgTable; } };", ["o", "pgTable"]],
+    ];
+    const got = rows.map(([label, text]) => [label, g.valueDeclarationNames?.({ file: "src/lib/x.ts", text }) ?? "not a function"]);
+    expect(got).toEqual(rows.map(([label, , want]) => [label, want]));
+  });
+
+  it("tables: a parameter inside a type does not hide the drizzle import (the reviewer's case)", () => {
+    const got = declaredFindings({
+      "src/lib/typed.ts": [
+        'import { pgTable } from "drizzle-orm/pg-core";',
+        "type F = (pgTable: unknown) => void;",
+        "export const use: F = () => undefined;",
+        'export const rows = pgTable("zorblax_rows", {});',
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([`${TABLE_RULE} src/lib/typed.ts table zorblax_rows carries zorblax`]);
+  });
+
+  it("tables: an abstract setter's parameter does not hide the drizzle import (review two's case)", () => {
+    const got = declaredFindings({
+      "src/lib/abstract-setter.ts": [
+        'import { pgTable } from "drizzle-orm/pg-core";',
+        "export abstract class Holder {",
+        "  abstract set rows(pgTable: unknown);",
+        "}",
+        'export const rows = pgTable("zorblax_abstract", {});',
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([`${TABLE_RULE} src/lib/abstract-setter.ts table zorblax_abstract carries zorblax`]);
+  });
+
+  it("jobs: a type-only export list exports no loop job id; a value export list does", () => {
+    const got = declaredFindings({
+      "src/lib/background-jobs-names.ts": [
+        'export const BACKGROUND_JOB_NAMES = { REGISTRY_POLL: "registry-poll" } as const;',
+        'const ZORBLAX_A_LOOP_JOB_ID = "zorblax-a-loop";',
+        "type ZORBLAX_A_LOOP_JOB_ID = typeof ZORBLAX_A_LOOP_JOB_ID;",
+        "export type { ZORBLAX_A_LOOP_JOB_ID };",
+        'const ZORBLAX_B_LOOP_JOB_ID = "zorblax-b-loop";',
+        "type ZORBLAX_B_LOOP_JOB_ID = typeof ZORBLAX_B_LOOP_JOB_ID;",
+        "export { type ZORBLAX_B_LOOP_JOB_ID };",
+        'const ZORBLAX_C_LOOP_JOB_ID = "zorblax-c-loop";',
+        "export { ZORBLAX_C_LOOP_JOB_ID };",
+        'export declare const ZORBLAX_D_LOOP_JOB_ID = "zorblax-d-loop";',
+        "export const USE = ZORBLAX_A_LOOP_JOB_ID + ZORBLAX_B_LOOP_JOB_ID;",
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([`${JOB_RULE} src/lib/background-jobs-names.ts job id zorblax-c-loop carries zorblax`]);
+  });
+
+  it("jobs: an exported loop job id is read also through an export list; nothing else in the module is read", () => {
+    const got = declaredFindings({
+      "src/lib/background-jobs-names.ts": [
+        'export const BACKGROUND_JOB_NAMES = { REGISTRY_POLL: "registry-poll" } as const;',
+        'const ZORBLAX_SYNC_LOOP_JOB_ID = "zorblax-sync-loop";',
+        'const ZORBLAX_GC_LOOP_JOB_ID = "zorblax-gc-loop";',
+        "export { ZORBLAX_SYNC_LOOP_JOB_ID, ZORBLAX_GC_LOOP_JOB_ID as GC_LOOP };",
+        'const ZORBLAX_UNEXPORTED_LOOP_JOB_ID = "zorblax-unexported-loop";',
+        'export const ZORBLAX_LABEL = "zorblax-label";',
+        'export const ZORBLAX_META = { title: "zorblax-meta" } as const;',
+        'export let ZORBLAX_LET_LOOP_JOB_ID = "zorblax-let-loop";',
+        "export const USE = ZORBLAX_UNEXPORTED_LOOP_JOB_ID + ZORBLAX_LET_LOOP_JOB_ID;",
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([
+      `${JOB_RULE} src/lib/background-jobs-names.ts job id zorblax-gc-loop carries zorblax`,
+      `${JOB_RULE} src/lib/background-jobs-names.ts job id zorblax-sync-loop carries zorblax`,
+    ]);
+  });
+
+  // The production path: the whole check run as the CLI runs it, with every other rule (see the
+  // same test of vendor-short-name-in-core-name).
+  it("runs in the whole check: a core table and a core job named after a pinned vendor extension are violations of the real run", () => {
+    const manifests = Object.fromEntries(
+      PACKAGES.map((n) => [
+        `extensions/${n.slice(1)}/package.json`,
+        JSON.stringify(n.endsWith("-artifact") ? { name: n, cinatra: { artifact: { objectTypes: [{ type: `${n}:note` }] } } } : { name: n }),
+      ]),
+    );
+    const got = withTree(
+      {
+        ...manifests,
+        "src/lib/sync-store.ts": 'import { pgTable } from "drizzle-orm/pg-core";\nexport const t = pgTable("zorblax_sync", {});\n',
+        "src/lib/background-jobs-names.ts": 'export const BACKGROUND_JOB_NAMES = { ZORBLAX_SYNC: "zorblax-sync" } as const;\n',
+        "src/lib/tools.ts": 'export function reg(server: { registerTool(n: string, o: object, f: () => null): void }) {\n  server.registerTool("list_notes", {}, () => null);\n}\n',
+        "src/lib/authz/__generated__/inventory.json": JSON.stringify({ primitives: [{ primitiveName: "list_notes", file: "src/lib/tools.ts", road: "mcp", line: 2 }] }),
+        "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true, lib: ["esnext"], module: "esnext", moduleResolution: "bundler", types: [] } }),
+        "packages/sdk-extensions/src/register.ts":
+          "export interface ExtensionServerContext {\n  readonly logger: { info(message: string): void };\n}\nexport interface ExtensionServerEntry {\n  register(ctx: ExtensionServerContext): void | Promise<void>;\n}\n",
+      },
+      (root) => sgate.scanRepository({ repoRoot: root, baselinePath: path.join(root, "ledger.json") }).violations.map((f) => `${f.rule} ${f.file} ${f.detail}`).sort(),
+    );
+    expect(got).toEqual([
+      `${JOB_RULE} src/lib/background-jobs-names.ts job zorblax-sync carries zorblax`,
+      `${TABLE_RULE} src/lib/sync-store.ts table zorblax_sync carries zorblax`,
+    ]);
+  });
+
+  describe("the ledger of these rules", () => {
+    const e = (rule: string, key: string) => ({ rule, key, reason: "a standing name recorded in a fixture ledger" });
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("each is a rule of its own: seeded once against a base that does not list it, then shrink-only", () => {
+      for (const [rule, key, other] of [
+        [TABLE_RULE, "src/lib/sync-store.ts::table zorblax_sync carries zorblax", "src/lib/sync-store.ts::table zorblax_lease carries zorblax"],
+        [JOB_RULE, "src/lib/background-jobs-names.ts::job zorblax-sync carries zorblax", "src/lib/background-jobs-names.ts::job zorblax-gc carries zorblax"],
+      ]) {
+        expect({ rule, known: gate.KNOWN_RULES.has(rule) }).toEqual({ rule, known: true });
+        const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== rule);
+        expect(growth(withoutRule, [], [e(rule, key)]).ok).toBe(true);
+        expect(growth([...gate.KNOWN_RULES], [e(rule, key)], [e(rule, key), e(rule, other)]).growth).toEqual([`new entry: ${rule}::${other}`]);
+      }
+    });
+
+    it("the real tree: every finding of each rule is recorded with its removing issue, and nothing else is", () => {
+      const r = sgate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      for (const rule of [TABLE_RULE, JOB_RULE]) {
+        expect({ rule, known: gate.KNOWN_RULES.has(rule), listed: doc.rules.includes(rule) }).toEqual({ rule, known: true, listed: true });
+        const found = r.findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
+        const recorded = doc.entries.filter((x: { rule: string }) => x.rule === rule);
+        expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
+        expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
+      }
+    }, 120_000);
+
+    // The list only shrinks: once the last crossing of a rule is gone, the rule stands with no entry.
+    it("a tree without any such name passes with no entry", () => {
+      const got = withTree(
+        {
+          "src/lib/store.ts": 'import { pgTable } from "drizzle-orm/pg-core";\nexport const t = pgTable("sync_runs", {});\n',
+          "src/lib/background-jobs-names.ts": 'export const BACKGROUND_JOB_NAMES = { REGISTRY_POLL: "registry-poll" } as const;\nexport const REGISTRY_POLL_LOOP_JOB_ID = "registry-poll-loop";\n',
+        },
+        (root) => {
+          const baselinePath = path.join(root, "ledger.json");
+          const r = sgate.scanRepository({
+            repoRoot: root,
+            baselinePath,
+            ports: false,
+            coreToolRegistrations: [],
+            declaredTypeIds: new Map(),
+            singleFamilyKinds: new Map(),
+            vendorShortNames: sgate.deriveVendorShortNames?.(root, PACKAGES) ?? new Map<string, Vendor>(),
+          });
+          const doc = JSON.parse(readFileSync(baselinePath, "utf8"));
+          return [TABLE_RULE, JOB_RULE].map((rule) => ({
+            rule,
+            found: r.findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort(),
+            recorded: doc.entries.filter((x: { rule: string }) => x.rule === rule).map((x: { key: string }) => x.key).sort(),
+            violations: r.violations.filter((f) => f.rule === rule).length,
+            stale: (r as unknown as { stale: string[] }).stale.filter((k) => k.startsWith(`${rule}::`)),
+          }));
+        },
+      );
+      expect(got).toEqual([
+        { rule: TABLE_RULE, found: [], recorded: [], violations: 0, stale: [] },
+        { rule: JOB_RULE, found: [], recorded: [], violations: 0, stale: [] },
+      ]);
+    });
   });
 });
