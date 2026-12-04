@@ -51,10 +51,18 @@ road reads. It is not in the branch protection list. The job of
      scope, taken from the two lock files); an object type id, or a namespace of
      one, that a pinned manifest claims; and a name in a core step-screen kind
      table or in a core `…TOOLS` set that carries a word run of a pinned
-     package name. It also has the rule `pack-flow-shape-in-core` (cinatra#5354):
-     a string in core that equals a shape value, `_shape` or `result_shape` of a
-     passthrough step, that only the flow files of one extension family name.
-     Its tests run in the job "Canonical extension invariants".
+     package name. For names and values that core holds for one extension family
+     (cinatra#5354), it has four more rules: `single-family-step-kind-in-core`
+     (a kind of a core step-screen kind table that only one extension family
+     uses, read from the pinned manifests), `pack-named-core-tool` (a tool that
+     core registers by a `server.registerTool("<name>", ...)` call under a name
+     that starts with two or more words of a pinned package name),
+     `pack-named-core-tool-table` (the same name rule for a key, in any quote
+     style, of a table that a core registration loop looks its tool names up
+     in) and `pack-flow-shape-in-core` (a string in core that equals a shape
+     value, `_shape` or `result_shape` of a passthrough step, that only the flow
+     files of one extension family name). Its tests run in the job "Canonical
+     extension invariants".
      List: `scripts/ci/core-extension-border-baseline.json`. Against the base, a
      new entry, a new recorded file or a raised count fails (a new rule is
      seeded once).

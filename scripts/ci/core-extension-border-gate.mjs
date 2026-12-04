@@ -143,6 +143,11 @@
 // ApiNode) that only one extension family's flow files (`cinatra/oas.json`) name. The values are
 // derived from the pinned flows; see the border document.
 //
+// CORE'S TOOL TABLES (cinatra#5354, rule `pack-named-core-tool-table`): the same pack-name rule on
+// every key of a tool table that core's own registration loops read (registeredToolTables: a table
+// looked up as `T[name]` beside a `server.registerTool(name, ...)` call), read from the table with the
+// TypeScript parser, not from the authz inventory. See the border document.
+//
 // COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
 // preserved). A comment that names a pack to explain a gap states knowledge; it
 // does not encode it.
@@ -661,6 +666,249 @@ export function serverRegisterToolCalls({ file, text }) {
     ts.forEachChild(node, visit);
   };
   visit(sf);
+  return out;
+}
+
+/** `pack-named-core-tool-table` (cinatra#5354): the rule id of a pack-named tool that core registers
+ *  as a key of a tool table. Its own rule id, because the base guard never lets a rule it already
+ *  ratchets gain an entry: `pack-named-core-tool` stays shrink-only, and this reading is seeded once. */
+export const PACK_NAMED_CORE_TOOL_TABLE_RULE = "pack-named-core-tool-table";
+
+function unwrapExpression(node) {
+  let n = node;
+  while (
+    n &&
+    (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isTypeAssertionExpression(n) || ts.isNonNullExpression(n))
+  ) {
+    n = n.expression;
+  }
+  return n;
+}
+
+function toolTableError(where, what) {
+  return new Error(`[core-extension-border] ${where} — ${what}; the ${PACK_NAMED_CORE_TOOL_TABLE_RULE} rule cannot read it — the gate fails closed`);
+}
+
+/** Whether a binding name (an identifier or a destructuring pattern) binds `name`. */
+function bindsName(node, name) {
+  if (!node) return false;
+  if (ts.isIdentifier(node)) return node.text === name;
+  if (ts.isObjectBindingPattern(node) || ts.isArrayBindingPattern(node)) {
+    return node.elements.some((el) => ts.isBindingElement(el) && bindsName(el.name, name));
+  }
+  return false;
+}
+
+/** The declaration an identifier refers to, by the lexical scopes of its file: `{ kind: "const", decl }`
+ *  for a `const` with a plain identifier name; `{ kind: "import", spec, imported }` for a named import;
+ *  `{ kind: "other", what }` for any other binding (a parameter, a `let` or `var`, a destructured
+ *  name, a default or namespace import, a function or a class); null when the file declares none. */
+function declarationOf(id) {
+  const name = id.text;
+  let n = id.parent;
+  while (n) {
+    if (ts.isFunctionLike(n) && n.parameters?.some((p) => bindsName(p.name, name))) return { kind: "other", what: "a parameter" };
+    if ((ts.isForOfStatement(n) || ts.isForInStatement(n) || ts.isForStatement(n)) && n.initializer && ts.isVariableDeclarationList(n.initializer)) {
+      if (n.initializer.declarations.some((d) => bindsName(d.name, name))) return { kind: "other", what: "a loop variable" };
+    }
+    const statements = ts.isSourceFile(n) || ts.isBlock(n) || ts.isModuleBlock(n) || ts.isCaseClause(n) || ts.isDefaultClause(n) ? n.statements : null;
+    for (const st of statements ?? []) {
+      if (ts.isVariableStatement(st)) {
+        for (const d of st.declarationList.declarations) {
+          if (ts.isIdentifier(d.name) && d.name.text === name) {
+            return st.declarationList.flags & ts.NodeFlags.Const ? { kind: "const", decl: d } : { kind: "other", what: "a let or var" };
+          }
+          if (bindsName(d.name, name)) return { kind: "other", what: "a destructured name" };
+        }
+      } else if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st) || ts.isEnumDeclaration(st)) && st.name?.text === name) {
+        return { kind: "other", what: "a function, class or enum" };
+      } else if (ts.isImportDeclaration(st) && st.importClause && ts.isStringLiteral(st.moduleSpecifier)) {
+        const c = st.importClause;
+        if (c.name?.text === name) return { kind: "other", what: "a default import" };
+        const b = c.namedBindings;
+        if (b && ts.isNamespaceImport(b) && b.name.text === name) return { kind: "other", what: "a namespace import" };
+        if (b && ts.isNamedImports(b)) {
+          const el = b.elements.find((e) => e.name.text === name);
+          if (el) return { kind: "import", spec: st.moduleSpecifier.text, imported: (el.propertyName ?? el.name).text };
+        }
+      }
+    }
+    n = n.parent;
+  }
+  return null;
+}
+
+/** The repo-relative file a module specifier of `file` names, resolved by TypeScript's own module
+ *  resolution (ts.resolveModuleName) with the compiler options of the product's tsconfig.json, read
+ *  once per run (ctx.compilerOptions). Null when TypeScript resolves nothing, resolves a package
+ *  (an external library) or a declaration file, or a file outside the repository. */
+function resolveToolTableModule(ctx, file, spec) {
+  ctx.compilerOptions ??= productCompilerOptions(ctx.repoRoot);
+  ctx.realRoot ??= realpathSync(ctx.repoRoot);
+  const r = ts.resolveModuleName(spec, join(ctx.realRoot, file), ctx.compilerOptions, ts.sys).resolvedModule;
+  if (!r || r.isExternalLibraryImport || r.resolvedFileName.endsWith(".d.ts")) return null;
+  const rel = relative(ctx.realRoot, realpathSync(r.resolvedFileName)).split(sep).join("/");
+  if (rel.startsWith("../") || rel === ".." || posix.isAbsolute(rel)) return null;
+  const text = ctx.readText(rel);
+  return text === null || text === undefined ? null : { file: rel, text };
+}
+
+/** The tool tables a value names (cinatra#5354), read through the TypeScript parser. Through
+ *  parentheses, `as`, `satisfies`, `<T>` and `!`: an identifier is followed to its declaration
+ *  (declarationOf; a named import is followed to the top-level `const` of that name in the module
+ *  TypeScript resolves, resolveToolTableModule); an object literal whose members are all spreads of
+ *  identifiers is a merge, and each spread is followed; any other non-empty object literal is a tool
+ *  table; the empty object and every other value (a call, for example a handler map a function builds)
+ *  is no table and is not read. FAIL CLOSED: an identifier that is no `const` of the file (a parameter,
+ *  a `let`, a destructured name, a default or namespace import, an import that does not resolve to a
+ *  file of the repository, or a name that cannot be found) throws. */
+function toolTablesOfValue(ctx, node, sf, file) {
+  const v = unwrapExpression(node);
+  if (!v) return [];
+  const lineOf = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  if (ts.isIdentifier(v)) {
+    const seenKey = `${file}:${v.getStart(sf)}`;
+    if (ctx.seen.has(seenKey)) return [];
+    ctx.seen.add(seenKey);
+    const where = `${file}:${lineOf(v)}`;
+    const d = declarationOf(v);
+    if (!d) throw toolTableError(where, `the tool table name ${v.text} has no declaration in the file`);
+    if (d.kind === "other") throw toolTableError(where, `the tool table name ${v.text} is ${d.what}, not a const`);
+    if (d.kind === "const") return d.decl.initializer ? toolTablesOfValue(ctx, d.decl.initializer, sf, file).map((t) => ({ ...t, name: t.name ?? v.text })) : [];
+    const mod = resolveToolTableModule(ctx, file, d.spec);
+    if (!mod) throw toolTableError(where, `the module ${d.spec} of the tool table name ${v.text} does not resolve to a file of the repository`);
+    const msf = ctx.parse(mod.file, mod.text);
+    for (const st of msf.statements) {
+      if (!ts.isVariableStatement(st) || !(st.declarationList.flags & ts.NodeFlags.Const)) continue;
+      for (const decl of st.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && decl.name.text === d.imported && decl.initializer) {
+          return toolTablesOfValue(ctx, decl.initializer, msf, mod.file).map((t) => ({ ...t, name: t.name ?? d.imported }));
+        }
+      }
+    }
+    throw toolTableError(where, `${mod.file} has no top-level const ${d.imported} (the tool table name ${v.text})`);
+  }
+  if (ts.isObjectLiteralExpression(v)) {
+    if (v.properties.length === 0) return [];
+    if (v.properties.every((p) => ts.isSpreadAssignment(p) && ts.isIdentifier(unwrapExpression(p.expression)))) {
+      return v.properties.flatMap((p) => toolTablesOfValue(ctx, p.expression, sf, file));
+    }
+    return [{ file, sf, name: null, object: v }];
+  }
+  return [];
+}
+
+/** The tool tables core registers from (cinatra#5354), read from the product's own registration
+ *  loops with the TypeScript parser. A REGISTRATION is a `server.registerTool(...)` call of the shape
+ *  the call rule reads (isServerRegisterTool) whose first argument is an identifier: the name comes
+ *  from a loop. Its function is the nearest function-like node around the call (or the file). Each
+ *  element access `T[x]` in that same function, outside any function nested in it, whose object is an
+ *  identifier and whose index is an identifier with the call argument's name (through `as`,
+ *  `satisfies` and `!`) is a table lookup; T is followed to the tables it names (toolTablesOfValue). A
+ *  block-level redeclaration of the name inside the same function is not told apart (a stated limit).
+ *  Today every such loop iterates a handler map and looks each name up in a
+ *  `TOOL_META` table: `const meta = TOOL_META[name] ?? ...; server.registerTool(name, ...)`. Every
+ *  member of a table read this way must be a property whose key is an identifier, a string literal (any
+ *  quote) or a template without a substitution, and whose value is an object literal. FAIL CLOSED: any
+ *  other member (a spread, a computed key, a shorthand property, a method or an accessor, a numeric
+ *  key, a value that is not an object literal) throws, naming the file, the line and the member.
+ *  `files` is a Map of repo-relative core file to its text (the files that hold `registerTool`);
+ *  `readText(file)` gives any other repo-relative file, or null. Returns the tables, each with its keys
+ *  as Map<key, line> (the first key counts). */
+export function registeredToolTables({ files, readText, repoRoot }) {
+  const parsed = new Map();
+  const parse = (file, text) => {
+    if (!parsed.has(file)) parsed.set(file, ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindOf(file)));
+    return parsed.get(file);
+  };
+  const ctx = { readText, repoRoot, parse, seen: new Set(), compilerOptions: null, realRoot: null };
+  const tables = new Map();
+  for (const [file, text] of files) {
+    const sf = parse(file, text);
+    const visit = (node) => {
+      if (ts.isCallExpression(node) && isServerRegisterTool(node)) {
+        const arg = unwrapExpression(node.arguments[0]);
+        if (arg && ts.isIdentifier(arg)) {
+          // The registration's own function: the nearest function-like node around the call (or the
+          // file). Its lookups are read without entering a nested function, so a callback with a
+          // parameter of the same name is never read.
+          let fn = node.parent;
+          while (fn && !ts.isSourceFile(fn) && !ts.isFunctionLike(fn)) fn = fn.parent;
+          const look = (n) => {
+            if (ts.isElementAccessExpression(n)) {
+              const index = unwrapExpression(n.argumentExpression);
+              if (index && ts.isIdentifier(index) && index.text === arg.text && ts.isIdentifier(unwrapExpression(n.expression))) {
+                for (const t of toolTablesOfValue(ctx, n.expression, sf, file)) {
+                  const id = `${t.file}:${t.object.getStart(t.sf)}`;
+                  if (!tables.has(id)) tables.set(id, t);
+                }
+              }
+            }
+            ts.forEachChild(n, (c) => {
+              if (!ts.isFunctionLike(c)) look(c);
+            });
+          };
+          if (fn) {
+            ts.forEachChild(fn, (c) => {
+              if (!ts.isFunctionLike(c)) look(c);
+            });
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  const out = [];
+  for (const t of tables.values()) {
+    const keys = new Map();
+    const lineAt = (node) => t.sf.getLineAndCharacterOfPosition(node.getStart(t.sf)).line + 1;
+    for (const p of t.object.properties) {
+      const key =
+        ts.isPropertyAssignment(p) && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name) || ts.isNoSubstitutionTemplateLiteral(p.name))
+          ? p.name.text
+          : null;
+      if (key === null || !ts.isObjectLiteralExpression(unwrapExpression(p.initializer))) {
+        throw toolTableError(
+          `${t.file}:${lineAt(p)}`,
+          `the tool table ${t.name ?? "(unnamed)"} holds a member (${compact(p.getText(t.sf))}) that is not a property with a literal key and an object literal value`,
+        );
+      }
+      if (!keys.has(key)) keys.set(key, lineAt(p.name));
+    }
+    out.push({ file: t.file, name: t.name, keys, text: t.sf.text });
+  }
+  return out;
+}
+
+/** `pack-named-core-tool-table` (cinatra#5354): a key of a tool table core registers from
+ *  (registeredToolTables) that STARTS with two or more leading words of one pinned package's name
+ *  (packNameTokens) is a finding at the key's line, one per name and file; the detail is the key. A
+ *  key that the table's own file also registers by an explicit `server.registerTool("<key>", ...)`
+ *  call is the call rule's (`pack-named-core-tool`) and is not reported here. */
+export function scanCoreToolTables({ files, packs, readText, repoRoot }) {
+  const tokens = packNameTokens(packs);
+  const out = [];
+  const seen = new Set();
+  for (const t of registeredToolTables({ files, readText, repoRoot })) {
+    let calls = null;
+    for (const [key, line] of t.keys) {
+      const token = packTokenStartingName(key, tokens);
+      if (!token) continue;
+      calls ??= serverRegisterToolCalls({ file: t.file, text: t.text });
+      if (calls.has(key) || seen.has(`${t.file}::${key}`)) continue;
+      seen.add(`${t.file}::${key}`);
+      out.push(
+        finding(
+          PACK_NAMED_CORE_TOOL_TABLE_RULE,
+          t.file,
+          line,
+          key,
+          `core registers a tool under one pack's name (${token}) as a key of its tool table; the tools of one extension family are that family's, declared by it and reached through the generic roads`,
+        ),
+      );
+    }
+  }
   return out;
 }
 
@@ -2997,6 +3245,8 @@ export const KNOWN_RULES = new Set([
   "pack-skill-name-set-in-core",
   // cinatra#5354: shape values that one extension family's flows name.
   "pack-flow-shape-in-core",
+  // cinatra#5354: the keys of core's tool tables.
+  "pack-named-core-tool-table",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -3232,6 +3482,9 @@ export function scanRepository({
   const shapes = (flowShapeRule ?? (ports && !declaredTypeIds)) ? loadSingleFamilyShapes(repoRoot) : new Map();
   const findings = [];
   let kindTables = 0;
+  // cinatra#5354, `pack-named-core-tool-table`: the core files that hold `registerTool`, whose
+  // registration loops name the tool tables.
+  const toolRegistrationFiles = new Map();
   // cinatra#5357 and cinatra#5356: the derived vendor set, read where the vendor rule runs (see below).
   const vendors = vendorShortNames || (ports && !declaredTypeIds) ? (vendorShortNames ?? deriveVendorShortNames(repoRoot, pinnedPacks)) : null;
 
@@ -3239,6 +3492,7 @@ export function scanRepository({
     for (const abs of walkProductFiles(join(repoRoot, root), [], repoRoot)) {
       const file = relative(repoRoot, abs).split(sep).join("/");
       const text = readFileSync(abs, "utf8");
+      if (text.includes("registerTool")) toolRegistrationFiles.set(file, text);
       findings.push(...scanTextForCrossings({ file, text, packs, workspacePackages }));
       findings.push(...scanDeclaredTypeIds({ file, text, declaredTypeIds: typeIds, packs, workspacePackages }));
       findings.push(...scanScopedToolAdmissions({ file, text, packs }));
@@ -3290,6 +3544,7 @@ export function scanRepository({
   findings.push(
     ...scanCoreToolRegistrations({ rows: coreToolRegistrations ?? readCoreToolRegistrations(repoRoot), packs: pinnedPacks, readText }),
   );
+  findings.push(...scanCoreToolTables({ files: toolRegistrationFiles, packs: pinnedPacks, readText, repoRoot }));
   keepRecordedKindDetails(findings, baseline.entries);
   // FAIL CLOSED (cinatra#4852): a tree whose product code holds no step-screen
   // kind table would turn the rule off in silence, so it is refused.
