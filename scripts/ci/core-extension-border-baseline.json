@@ -24,6 +24,7 @@
     "single-package-declaration-reader",
     "skill-legacy-exception",
     "unbounded-port-member",
+    "vendor-short-name-in-core-job",
     "vendor-short-name-in-core-name",
     "vendor-short-name-decision-in-core",
     "pack-flow-shape-in-core",
@@ -31,7 +32,8 @@
     "pack-identity-outside-product-roots",
     "pack-named-tool-name-set",
     "pack-slug-reversed-in-core",
-    "hand-catalog-reader-in-core"
+    "hand-catalog-reader-in-core",
+    "vendor-short-name-in-core-table"
   ],
   "entries": [
     {
@@ -2694,6 +2696,26 @@
       "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
     },
     {
+      "rule": "vendor-short-name-in-core-job",
+      "key": "src/lib/background-jobs-names.ts::job anthropic-skill-upload-reconcile carries anthropic",
+      "reason": "A standing core job name that carries the short name of an extension calling an outside vendor host: the skill upload reconcile of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-job",
+      "key": "src/lib/background-jobs-names.ts::job anthropic-skill-upload-reconcile-sweep carries anthropic",
+      "reason": "A standing core job name that carries the short name of an extension calling an outside vendor host: the skill upload reconcile of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-job",
+      "key": "src/lib/background-jobs-names.ts::job blog-post-linkedin-draft-publish carries linkedin",
+      "reason": "A standing core job name that carries the short name of an extension calling an outside vendor host: the LinkedIn draft publish of the host-side blog domain (src/lib/blog). cinatra#4522 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-job",
+      "key": "src/lib/background-jobs-names.ts::job id anthropic-skill-upload-reconcile-sweep-loop carries anthropic",
+      "reason": "A standing core job id that carries the short name of an extension calling an outside vendor host: the skill upload reconcile of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
       "rule": "vendor-short-name-in-core-name",
       "key": "packages/llm/src/tools/anthropic-custom-skills-client.ts::file anthropic-custom-skills-client carries anthropic",
       "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
@@ -2877,6 +2899,16 @@
       "rule": "vendor-short-name-in-core-name",
       "key": "src/lib/register-anthropic-skill-reconcile-runtime.ts::file register-anthropic-skill-reconcile-runtime carries anthropic",
       "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-table",
+      "key": "src/lib/anthropic-skill-sync-store.ts::table anthropic_skill_lease carries anthropic",
+      "reason": "A standing core table that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-short-name-in-core-table",
+      "key": "src/lib/anthropic-skill-sync-store.ts::table anthropic_skill_sync carries anthropic",
+      "reason": "A standing core table that carries the short name of an extension calling an outside vendor host: the skill sync of one LLM vendor. cinatra#5117 removes it."
     }
   ]
 }

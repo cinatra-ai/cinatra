@@ -5547,3 +5547,455 @@ describe("core/extension border — reversed connector slugs and hand catalog re
     }
   }, 60_000);
 });
+
+// cinatra#5357, stage 2: the tables and background jobs core declares, read with the vendor set of
+// `vendor-short-name-in-core-name`.
+describe("core/extension border — vendor-short-name-in-core-table and vendor-short-name-in-core-job", () => {
+  const TABLE_RULE = "vendor-short-name-in-core-table";
+  const JOB_RULE = "vendor-short-name-in-core-job";
+  type Vendor = { packages: string[]; host: string };
+  type StageTwoGate = {
+    deriveVendorShortNames?: (repoRoot: string, pinnedPacks: Iterable<string>) => Map<string, Vendor>;
+    scanRepository: (input: {
+      repoRoot: string;
+      baselinePath?: string;
+      ports?: boolean;
+      declaredTypeIds?: Map<string, string[]>;
+      singleFamilyKinds?: Map<string, string[]>;
+      coreToolRegistrations?: { primitiveName: string; file: string; road: string; line: number }[];
+      vendorShortNames?: Map<string, Vendor> | null;
+    }) => { findings: Finding[]; violations: Finding[] };
+  };
+  const sgate = gate as unknown as StageTwoGate;
+  // One made-up vendor (its code calls a host carrying its short name) and one artifact named after
+  // an everyday word that names no host.
+  const PACKAGES = ["@example-org/zorblax-connector", "@example-org/lantern-artifact"];
+  const EXTENSIONS: Record<string, string> = {
+    "extensions/example-org/zorblax-connector/src/client.ts": 'export const call = (p: string) => fetch("https://api.zorblax.dev/x/" + p);\n',
+    "extensions/example-org/lantern-artifact/src/index.ts": 'export const kind = "lantern";\n',
+  };
+  const withTree = <T,>(files: Record<string, string>, read: (root: string) => T): T => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-vendor-declared-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const lock = JSON.stringify({ packages: PACKAGES.map((packageName) => ({ packageName })) });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      put("src/app/page.tsx", "export default function P() { return null; }\n");
+      put(
+        "packages/agents/src/synthetic-kind-table.ts",
+        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+      );
+      for (const [f, text] of Object.entries({ ...EXTENSIONS, ...files })) put(f, text);
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      return read(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  // The findings of the two rules in a fixture tree, as `rule file detail`, sorted.
+  const declaredFindings = (files: Record<string, string>): string[] =>
+    withTree(files, (root) => {
+      const vendors = sgate.deriveVendorShortNames?.(root, PACKAGES) ?? new Map<string, Vendor>();
+      const r = sgate.scanRepository({
+        repoRoot: root,
+        baselinePath: path.join(root, "ledger.json"),
+        ports: false,
+        coreToolRegistrations: [],
+        declaredTypeIds: new Map(),
+        singleFamilyKinds: new Map(),
+        vendorShortNames: vendors,
+      });
+      return r.violations
+        .filter((f) => f.rule === TABLE_RULE || f.rule === JOB_RULE)
+        .map((f) => `${f.rule} ${f.file} ${f.detail}`)
+        .sort();
+    });
+
+  it("a table declared through drizzle after the made-up vendor is a finding, in every declaration form", () => {
+    const got = declaredFindings({
+      "src/lib/sync-store.ts": [
+        'import { pgSchema, pgTable as table } from "drizzle-orm/pg-core";',
+        'const s = pgSchema("cinatra");',
+        'export const a = s.table("zorblax_sync", {});',
+        'export const b = table("ZorblaxLease", {});',
+        'export const c = pgSchema("cinatra").table("zorblax-cache", {});',
+        'export const d = s.table("sync_runs", {});',
+        "",
+      ].join("\n"),
+      "packages/chat/src/store.ts": 'import { pgTable } from "drizzle-orm/pg-core";\nexport const t = pgTable("zorblax_tokens", {});\n',
+    });
+    expect(got).toEqual([
+      `${TABLE_RULE} packages/chat/src/store.ts table zorblax_tokens carries zorblax`,
+      `${TABLE_RULE} src/lib/sync-store.ts table ZorblaxLease carries zorblax`,
+      `${TABLE_RULE} src/lib/sync-store.ts table zorblax-cache carries zorblax`,
+      `${TABLE_RULE} src/lib/sync-store.ts table zorblax_sync carries zorblax`,
+    ]);
+  });
+
+  it("a background job name or job id declared after the made-up vendor is a finding", () => {
+    const got = declaredFindings({
+      "src/lib/background-jobs-names.ts": [
+        "export const BACKGROUND_JOB_NAMES = {",
+        '  ZORBLAX_SYNC: "zorblax-sync",',
+        '  REGISTRY_POLL: "registry-poll",',
+        "} as const;",
+        'export const ZORBLAX_SYNC_LOOP_JOB_ID = "zorblax-sync-loop";',
+        'export const REGISTRY_POLL_LOOP_JOB_ID = "registry-poll-loop";',
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([
+      `${JOB_RULE} src/lib/background-jobs-names.ts job id zorblax-sync-loop carries zorblax`,
+      `${JOB_RULE} src/lib/background-jobs-names.ts job zorblax-sync carries zorblax`,
+    ]);
+  });
+
+  it("a neutral name, an everyday-word extension, a partial word and the stated limits give no finding", () => {
+    const got = declaredFindings({
+      "src/lib/neutral-store.ts": [
+        'import { pgSchema, pgTable } from "drizzle-orm/pg-core";',
+        'const s = pgSchema("cinatra");',
+        'export const a = s.table("lantern_items", {});',
+        'export const b = pgTable("zorblaxes", {});',
+        'const NAME = "zorblax_runtime";',
+        "export const c = pgTable(NAME, {});",
+        "",
+      ].join("\n"),
+      // Not drizzle's pgTable, and not a pgSchema value: not a table declaration.
+      "src/lib/other-store.ts": 'function pgTable(n: string) { return n; }\nconst other = { table: pgTable };\nexport const a = pgTable("zorblax_x");\nexport const b = other.table("zorblax_y");\n',
+      "src/lib/background-jobs-names.ts": 'export const BACKGROUND_JOB_NAMES = { LANTERN_SWEEP: "lantern-sweep" } as const;\nconst LOCAL_JOB = "zorblax-local";\nexport const USE = LOCAL_JOB;\n',
+      // Job names outside the job names module, and a package's files outside its src/, are not read.
+      "src/lib/other-jobs.ts": 'export const JOBS = { RUN: "zorblax-run" } as const;\n',
+      "packages/chat/scripts/seed.ts": 'import { pgTable } from "drizzle-orm/pg-core";\nexport const t = pgTable("zorblax_seed", {});\n',
+    });
+    expect(got).toEqual([]);
+  });
+
+  // The review of a853b01bd (cinatra#5357): each reader reads exactly its stated declarations.
+  it("tables: a name counts only when the file declares it once, as the drizzle import; a parameter or local of the same name drops it", () => {
+    const got = declaredFindings({
+      // The reviewer's collision: the file imports pgTable, a nested function has a parameter of the same name.
+      "src/lib/collision.ts": [
+        'import { pgTable } from "drizzle-orm/pg-core";',
+        "export function build(pgTable: (n: string) => string) {",
+        '  return pgTable("zorblax_runtime");',
+        "}",
+        "export function local() {",
+        "  const pgTable = (n: string) => n;",
+        '  return pgTable("zorblax_local");',
+        "}",
+        "",
+      ].join("\n"),
+      // An aliased import and a module-level schema const: declarations.
+      "src/lib/aliased.ts": [
+        'import { pgSchema as ps, pgTable as t } from "drizzle-orm/pg-core";',
+        'const app = ps("cinatra");',
+        'export const a = t("zorblax_alias", {});',
+        'export const b = app.table("zorblax_schema", {});',
+        "",
+      ].join("\n"),
+      // A same-named function that is not imported from drizzle, at module level.
+      "src/lib/not-drizzle.ts": [
+        'import { pgSchema } from "drizzle-orm/pg-core";',
+        "const pgTable = (n: string, o: object) => ({ n, o });",
+        'export const a = pgTable("zorblax_fake", {});',
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([
+      `${TABLE_RULE} src/lib/aliased.ts table zorblax_alias carries zorblax`,
+      `${TABLE_RULE} src/lib/aliased.ts table zorblax_schema carries zorblax`,
+    ]);
+  });
+
+  it("tables: a table declared inside a function is read at any depth when its names are drizzle's", () => {
+    const got = declaredFindings({
+      // The form of the main store: a factory with a local schema const.
+      "src/lib/store-factory.ts": [
+        'import { pgSchema, text } from "drizzle-orm/pg-core";',
+        "export function createTables(schemaName: string) {",
+        "  const schema = pgSchema(schemaName);",
+        '  return { sync: schema.table("zorblax_factory", { id: text("id") }), runs: schema.table("sync_runs", {}) };',
+        "}",
+        "",
+      ].join("\n"),
+      // An aliased import used inside a function, and a direct pgSchema call inside one.
+      "src/lib/alias-inside.ts": [
+        'import { pgSchema as ps, pgTable as t } from "drizzle-orm/pg-core";',
+        "export function build() {",
+        '  const a = t("zorblax_inner", {});',
+        '  return [a, ps("x").table("zorblax_direct", {})];',
+        "}",
+        "",
+      ].join("\n"),
+      // Shadowing: a local const and a local schema-like object of the same names inside a function.
+      "src/lib/shadowed.ts": [
+        'import { pgSchema, pgTable } from "drizzle-orm/pg-core";',
+        "export function inner() {",
+        "  const pgTable = (n: string, o: object) => ({ n, o });",
+        '  const schema = { table: (n: string, o: object) => ({ n, o }) };',
+        '  return [pgTable("zorblax_shadow", {}), schema.table("zorblax_object", {})];',
+        "}",
+        'export const outer = pgSchema("x");',
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([
+      `${TABLE_RULE} src/lib/alias-inside.ts table zorblax_direct carries zorblax`,
+      `${TABLE_RULE} src/lib/alias-inside.ts table zorblax_inner carries zorblax`,
+      `${TABLE_RULE} src/lib/store-factory.ts table zorblax_factory carries zorblax`,
+    ]);
+  });
+
+  // The second review of the cure (cinatra#5357): fixture modules, a second declaration in any
+  // block, and type-only export lists.
+  it("tables: a fixture module is not read, and a second declaration of the name in a namespace or static block drops it", () => {
+    const got = declaredFindings({
+      "src/lib/fixtures.ts": 'import { pgTable } from "drizzle-orm/pg-core";\nexport const t = pgTable("zorblax_fixture", {});\n',
+      "src/lib/in-namespace.ts": [
+        'import { pgTable as table } from "drizzle-orm/pg-core";',
+        "const localFactory = (n: string) => n;",
+        "export namespace Local {",
+        "  var table = localFactory;",
+        '  export const r = table("zorblax_records");',
+        "}",
+        "",
+      ].join("\n"),
+      "src/lib/in-static-block.ts": [
+        'import { pgTable as table } from "drizzle-orm/pg-core";',
+        "const localFactory = (n: string) => n;",
+        "export class Holder {",
+        "  static r: string;",
+        "  static {",
+        "    var table = localFactory;",
+        '    Holder.r = table("zorblax_static");',
+        "  }",
+        "}",
+        "",
+      ].join("\n"),
+      "src/lib/factory.ts": [
+        'import { pgSchema } from "drizzle-orm/pg-core";',
+        "export function createTables(schemaName: string) {",
+        "  const schema = pgSchema(schemaName);",
+        '  return { a: schema.table("zorblax_factory", {}) };',
+        "}",
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([`${TABLE_RULE} src/lib/factory.ts table zorblax_factory carries zorblax`]);
+  });
+
+  // Review of pull request 5522: names inside type syntax are no value declarations.
+  it("tables: the value names a file declares, one row per form; type syntax is not entered", () => {
+    const g = gate as unknown as { valueDeclarationNames?: (i: { file: string; text: string }) => string[] };
+    const rows: [string, string, string[]][] = [
+      ["function type parameter", "type F = (pgTable: unknown) => void;", []],
+      ["interface method parameter", "interface I { m(pgTable: string): void }", []],
+      ["overload signature (no) and implementation (yes)", "function f(pgTable: string): void;\nfunction f(other: unknown) { return other; }", ["f", "other"]],
+      ["declare function", "declare function f(pgTable: string): void;", []],
+      ["abstract method without body", "abstract class A { abstract m(pgTable: string): void }", ["A"]],
+      ["type predicate: the parameter is a value", "function isT(pgTable: unknown): pgTable is string { return true; }", ["isT", "pgTable"]],
+      ["arrow function parameter", "const g = (pgTable: number) => pgTable;", ["g", "pgTable"]],
+      ["destructured parameter", "function h({ pgTable }: { pgTable: number }) { return pgTable; }", ["h", "pgTable"]],
+      ["catch variable", "try { x(); } catch (pgTable) { y(); }", ["pgTable"]],
+      ["class property and method names are no bindings", "class C { pgTable = 1; m() { return 1; } pgSchema() { return 2; } }", ["C"]],
+      ["enum member is no binding; the enum's own name is", "enum E { pgTable }", ["E"]],
+      ["label", "pgTable: for (;;) { break pgTable; }", []],
+      ["namespace", "namespace pgTable { export const a = 1; }", ["a", "pgTable"]],
+      ["type parameter and index signature", "function k<pgTable>(v: pgTable) { return v; }\ntype M = { [pgTable: string]: number };", ["k", "v"]],
+      [
+        "declare const, import type and a type-marked specifier",
+        'declare const pgTable: number;\nimport type { pgSchema } from "drizzle-orm/pg-core";\nimport { type pgView } from "drizzle-orm/pg-core";',
+        [],
+      ],
+      // Review two of pull request 5522: the parser's generic predicates decide every signature form.
+      ["abstract get accessor", "abstract class A { abstract get pgTable(): number }", ["A"]],
+      ["abstract set accessor", "abstract class A { abstract set v(pgTable: number) }", ["A"]],
+      ["set accessor with a body: the parameter is a value", "class B { set v(pgTable: number) { this.x = pgTable; } x = 0 }", ["B", "pgTable"]],
+      ["interface accessor signatures", "interface I { get v(): number; set v(pgTable: number) }", []],
+      ["call and construct signatures in an interface", "interface I { (pgTable: string): void; new (pgSchema: string): I }", []],
+      ["call and construct signatures in a type literal", "type T = { (pgTable: string): void; new (pgSchema: string): T };", []],
+      ["function type and constructor type", "type F = (pgTable: string) => void;\ntype C = new (pgSchema: string) => object;", []],
+      ["a variable inside declare namespace", "declare namespace N { const pgTable: number; }", []],
+      ["a variable inside declare global", "declare global { var pgTable: number; }\nexport {};", []],
+      ["object literal method with a body: the parameter is a value", "const o = { m(pgTable: number) { return pgTable; } };", ["o", "pgTable"]],
+    ];
+    const got = rows.map(([label, text]) => [label, g.valueDeclarationNames?.({ file: "src/lib/x.ts", text }) ?? "not a function"]);
+    expect(got).toEqual(rows.map(([label, , want]) => [label, want]));
+  });
+
+  it("tables: a parameter inside a type does not hide the drizzle import (the reviewer's case)", () => {
+    const got = declaredFindings({
+      "src/lib/typed.ts": [
+        'import { pgTable } from "drizzle-orm/pg-core";',
+        "type F = (pgTable: unknown) => void;",
+        "export const use: F = () => undefined;",
+        'export const rows = pgTable("zorblax_rows", {});',
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([`${TABLE_RULE} src/lib/typed.ts table zorblax_rows carries zorblax`]);
+  });
+
+  it("tables: an abstract setter's parameter does not hide the drizzle import (review two's case)", () => {
+    const got = declaredFindings({
+      "src/lib/abstract-setter.ts": [
+        'import { pgTable } from "drizzle-orm/pg-core";',
+        "export abstract class Holder {",
+        "  abstract set rows(pgTable: unknown);",
+        "}",
+        'export const rows = pgTable("zorblax_abstract", {});',
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([`${TABLE_RULE} src/lib/abstract-setter.ts table zorblax_abstract carries zorblax`]);
+  });
+
+  it("jobs: a type-only export list exports no loop job id; a value export list does", () => {
+    const got = declaredFindings({
+      "src/lib/background-jobs-names.ts": [
+        'export const BACKGROUND_JOB_NAMES = { REGISTRY_POLL: "registry-poll" } as const;',
+        'const ZORBLAX_A_LOOP_JOB_ID = "zorblax-a-loop";',
+        "type ZORBLAX_A_LOOP_JOB_ID = typeof ZORBLAX_A_LOOP_JOB_ID;",
+        "export type { ZORBLAX_A_LOOP_JOB_ID };",
+        'const ZORBLAX_B_LOOP_JOB_ID = "zorblax-b-loop";',
+        "type ZORBLAX_B_LOOP_JOB_ID = typeof ZORBLAX_B_LOOP_JOB_ID;",
+        "export { type ZORBLAX_B_LOOP_JOB_ID };",
+        'const ZORBLAX_C_LOOP_JOB_ID = "zorblax-c-loop";',
+        "export { ZORBLAX_C_LOOP_JOB_ID };",
+        'export declare const ZORBLAX_D_LOOP_JOB_ID = "zorblax-d-loop";',
+        "export const USE = ZORBLAX_A_LOOP_JOB_ID + ZORBLAX_B_LOOP_JOB_ID;",
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([`${JOB_RULE} src/lib/background-jobs-names.ts job id zorblax-c-loop carries zorblax`]);
+  });
+
+  it("jobs: an exported loop job id is read also through an export list; nothing else in the module is read", () => {
+    const got = declaredFindings({
+      "src/lib/background-jobs-names.ts": [
+        'export const BACKGROUND_JOB_NAMES = { REGISTRY_POLL: "registry-poll" } as const;',
+        'const ZORBLAX_SYNC_LOOP_JOB_ID = "zorblax-sync-loop";',
+        'const ZORBLAX_GC_LOOP_JOB_ID = "zorblax-gc-loop";',
+        "export { ZORBLAX_SYNC_LOOP_JOB_ID, ZORBLAX_GC_LOOP_JOB_ID as GC_LOOP };",
+        'const ZORBLAX_UNEXPORTED_LOOP_JOB_ID = "zorblax-unexported-loop";',
+        'export const ZORBLAX_LABEL = "zorblax-label";',
+        'export const ZORBLAX_META = { title: "zorblax-meta" } as const;',
+        'export let ZORBLAX_LET_LOOP_JOB_ID = "zorblax-let-loop";',
+        "export const USE = ZORBLAX_UNEXPORTED_LOOP_JOB_ID + ZORBLAX_LET_LOOP_JOB_ID;",
+        "",
+      ].join("\n"),
+    });
+    expect(got).toEqual([
+      `${JOB_RULE} src/lib/background-jobs-names.ts job id zorblax-gc-loop carries zorblax`,
+      `${JOB_RULE} src/lib/background-jobs-names.ts job id zorblax-sync-loop carries zorblax`,
+    ]);
+  });
+
+  // The production path: the whole check run as the CLI runs it, with every other rule (see the
+  // same test of vendor-short-name-in-core-name).
+  it("runs in the whole check: a core table and a core job named after a pinned vendor extension are violations of the real run", () => {
+    const manifests = Object.fromEntries(
+      PACKAGES.map((n) => [
+        `extensions/${n.slice(1)}/package.json`,
+        JSON.stringify(n.endsWith("-artifact") ? { name: n, cinatra: { artifact: { objectTypes: [{ type: `${n}:note` }] } } } : { name: n }),
+      ]),
+    );
+    const got = withTree(
+      {
+        ...manifests,
+        "src/lib/sync-store.ts": 'import { pgTable } from "drizzle-orm/pg-core";\nexport const t = pgTable("zorblax_sync", {});\n',
+        "src/lib/background-jobs-names.ts": 'export const BACKGROUND_JOB_NAMES = { ZORBLAX_SYNC: "zorblax-sync" } as const;\n',
+        "src/lib/tools.ts": 'export function reg(server: { registerTool(n: string, o: object, f: () => null): void }) {\n  server.registerTool("list_notes", {}, () => null);\n}\n',
+        "src/lib/authz/__generated__/inventory.json": JSON.stringify({ primitives: [{ primitiveName: "list_notes", file: "src/lib/tools.ts", road: "mcp", line: 2 }] }),
+        "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true, lib: ["esnext"], module: "esnext", moduleResolution: "bundler", types: [] } }),
+        "packages/sdk-extensions/src/register.ts":
+          "export interface ExtensionServerContext {\n  readonly logger: { info(message: string): void };\n}\nexport interface ExtensionServerEntry {\n  register(ctx: ExtensionServerContext): void | Promise<void>;\n}\n",
+      },
+      (root) => sgate.scanRepository({ repoRoot: root, baselinePath: path.join(root, "ledger.json") }).violations.map((f) => `${f.rule} ${f.file} ${f.detail}`).sort(),
+    );
+    expect(got).toEqual([
+      `${JOB_RULE} src/lib/background-jobs-names.ts job zorblax-sync carries zorblax`,
+      `${TABLE_RULE} src/lib/sync-store.ts table zorblax_sync carries zorblax`,
+    ]);
+  });
+
+  describe("the ledger of these rules", () => {
+    const e = (rule: string, key: string) => ({ rule, key, reason: "a standing name recorded in a fixture ledger" });
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("each is a rule of its own: seeded once against a base that does not list it, then shrink-only", () => {
+      for (const [rule, key, other] of [
+        [TABLE_RULE, "src/lib/sync-store.ts::table zorblax_sync carries zorblax", "src/lib/sync-store.ts::table zorblax_lease carries zorblax"],
+        [JOB_RULE, "src/lib/background-jobs-names.ts::job zorblax-sync carries zorblax", "src/lib/background-jobs-names.ts::job zorblax-gc carries zorblax"],
+      ]) {
+        expect({ rule, known: gate.KNOWN_RULES.has(rule) }).toEqual({ rule, known: true });
+        const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== rule);
+        expect(growth(withoutRule, [], [e(rule, key)]).ok).toBe(true);
+        expect(growth([...gate.KNOWN_RULES], [e(rule, key)], [e(rule, key), e(rule, other)]).growth).toEqual([`new entry: ${rule}::${other}`]);
+      }
+    });
+
+    it("the real tree: every finding of each rule is recorded with its removing issue, and nothing else is", () => {
+      const r = sgate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      for (const rule of [TABLE_RULE, JOB_RULE]) {
+        expect({ rule, known: gate.KNOWN_RULES.has(rule), listed: doc.rules.includes(rule) }).toEqual({ rule, known: true, listed: true });
+        const found = r.findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
+        const recorded = doc.entries.filter((x: { rule: string }) => x.rule === rule);
+        expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
+        expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
+      }
+    }, 120_000);
+
+    // The list only shrinks: once the last crossing of a rule is gone, the rule stands with no entry.
+    it("a tree without any such name passes with no entry", () => {
+      const got = withTree(
+        {
+          "src/lib/store.ts": 'import { pgTable } from "drizzle-orm/pg-core";\nexport const t = pgTable("sync_runs", {});\n',
+          "src/lib/background-jobs-names.ts": 'export const BACKGROUND_JOB_NAMES = { REGISTRY_POLL: "registry-poll" } as const;\nexport const REGISTRY_POLL_LOOP_JOB_ID = "registry-poll-loop";\n',
+        },
+        (root) => {
+          const baselinePath = path.join(root, "ledger.json");
+          const r = sgate.scanRepository({
+            repoRoot: root,
+            baselinePath,
+            ports: false,
+            coreToolRegistrations: [],
+            declaredTypeIds: new Map(),
+            singleFamilyKinds: new Map(),
+            vendorShortNames: sgate.deriveVendorShortNames?.(root, PACKAGES) ?? new Map<string, Vendor>(),
+          });
+          const doc = JSON.parse(readFileSync(baselinePath, "utf8"));
+          return [TABLE_RULE, JOB_RULE].map((rule) => ({
+            rule,
+            found: r.findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort(),
+            recorded: doc.entries.filter((x: { rule: string }) => x.rule === rule).map((x: { key: string }) => x.key).sort(),
+            violations: r.violations.filter((f) => f.rule === rule).length,
+            stale: (r as unknown as { stale: string[] }).stale.filter((k) => k.startsWith(`${rule}::`)),
+          }));
+        },
+      );
+      expect(got).toEqual([
+        { rule: TABLE_RULE, found: [], recorded: [], violations: 0, stale: [] },
+        { rule: JOB_RULE, found: [], recorded: [], violations: 0, stale: [] },
+      ]);
+    });
+  });
+});
