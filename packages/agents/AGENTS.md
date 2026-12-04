@@ -10,10 +10,11 @@ Three exports gate WayFlow runtime sync after publish/install:
 - `materializeAgentPackageToDisk(input)` — atomically writes the extracted tarball's runtime files (`cinatra/oas.json`, `skills/`, `package.json`, `README.md`) to `<agentInstallDir>/<vendor>/<slug>/`. Path-traversal hardened: strict `@vendor/slug` regex + `resolve().startsWith(agentsRoot)` containment. Symlinks in the extracted tree are rejected via an `lstat` walk before `fs.cp`. Returns `{ materialized: true, targetDir, priorDirBackup, wasReinstall }` or `{ materialized: false, reason }`.
 - `withInstallLock(packageName, fn)` — per-package re-entrant async lock. Tracked via `node:async_hooks` AsyncLocalStorage. Callers in different files (e.g. `extension-handler.ts`) can hold an outer lock spanning install + skill-registration + compensation; nested `withInstallLock` calls from `install-from-package.ts` detect the held key and run inline without re-acquiring.
 
-`triggerWayflowReload` is fanned out across four ordered sites — install/publish at the top, then uninstall, then preflight auto-recovery at the bottom of the request lifecycle. **`installAgentFromPackage` itself does NOT reload** (avoids N reloads for an N-dep tree).
+`triggerWayflowReload` is fanned out across five ordered sites — install/publish at the top, then uninstall, then preflight auto-recovery at the bottom of the request lifecycle. **`installAgentFromPackage` itself does NOT reload** (avoids N reloads for an N-dep tree).
 
 - `installAgentPackageWithDependencies` — once at the end of the full dep tree install.
 - `agent_source_publish` MCP handler — once after publish + DB sync + origin freeze. Gated on install success.
+- `installAtScope` (Upload Extension road, `supplied-install-actions.ts`) — once after an agent install that fully succeeded, inside the install lock; a reload that does not mount the agent is a warning on the result.
 - `extension-handler.ts::uninstall` — once after DB delete + disk-dir removal. Reaches both `extensions_uninstall` and `extensions_force_delete`.
 - `preflightWayflowAgent` — auto-recovery: on 404 it triggers a reload + re-probes once before surfacing the error.
 
