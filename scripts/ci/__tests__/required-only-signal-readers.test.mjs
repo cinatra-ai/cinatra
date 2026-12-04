@@ -30,6 +30,8 @@ async function suiteRepo(tests, signalReaders, machinery = undefined) {
   const root = mkdtempSync(join(tmpdir(), "required-only-readers-"));
   dirs.push(root);
   write(root, "package.json", JSON.stringify({ name: "example-org-core", private: true, type: "module", scripts: { "test:root": "vitest run" } }));
+  // The repository's own setting (pnpm-workspace.yaml): pnpm 11 runs no implicit install before the nested `pnpm exec`.
+  write(root, "pnpm-workspace.yaml", "verifyDepsBeforeRun: false\n");
   symlinkSync(join(REPO_ROOT, "node_modules"), join(root, "node_modules"));
   write(root, LIST_REL, JSON.stringify({ note: "test", files: {} }));
   write(root, READERS_LIST, JSON.stringify({ note: "test", signalReaders, ...(machinery ? { machinery } : {}), textExceptions: [] }));

@@ -47,6 +47,8 @@ async function suiteRepo({ files = {}, noAssertions, fullySkipped, early = EARLY
   const root = mkdtempSync(join(tmpdir(), "required-only-none-"));
   dirs.push(root);
   write(root, "package.json", JSON.stringify({ name: "example-org-core", private: true, type: "module", scripts: { "test:root": "vitest run" } }));
+  // The repository's own setting (pnpm-workspace.yaml): pnpm 11 runs no implicit install before the nested `pnpm exec`.
+  write(root, "pnpm-workspace.yaml", "verifyDepsBeforeRun: false\n");
   write(root, ".gitignore", "node_modules\n");
   symlinkSync(join(REPO_ROOT, "node_modules"), join(root, "node_modules"));
   write(root, "src/early.test.mjs", early);
