@@ -1,6 +1,4 @@
 {
   "note": "Root integration tier configs that a workflow runs in the full tree (the answer of scripts/audit/ci-pinned-tests-exist.mjs, direction 4) and that the required-only suite root-integration (scripts/ci/required-only-root-suite.mjs) does not run yet, each with the issue that brings it there. Read by scripts/ci/__tests__/required-only-tiers-not-yet-run.test.mjs. Shrink-only: no entry is added against the base, and an entry that the required-only run covers, or that no workflow runs, must leave the list.",
-  "tiers": {
-    "vitest/integration/3028.config.ts": "cinatra#5528"
-  }
+  "tiers": {}
 }
