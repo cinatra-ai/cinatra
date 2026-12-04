@@ -1423,8 +1423,10 @@ describe("the workflow jobs", () => {
         ...ownPrune,
         "node scripts/apply-public-schema.mjs",
         "node --import tsx scripts/ci/apply-store-schema.mjs",
+        "|", // the disposable registry (its own test below)
         "node scripts/ci/required-only-root-suite.mjs --check --suite agents-integration",
         "node scripts/ci/required-only-root-suite.mjs --run --suite agents-integration",
+        "|", // the registry's cleanup
       ]);
       for (const line of [...prune.slice(1), "node scripts/apply-public-schema.mjs", "node --import tsx scripts/ci/apply-store-schema.mjs"]) {
         expect([...runs(build), ...runs(gated())], line).toContain(line);
@@ -1444,6 +1446,28 @@ describe("the workflow jobs", () => {
     it("merge-readiness lists it under the name the workflow produces", () => {
       const contexts = JSON.parse(readFileSync(new URL("../../../.github/merge-readiness.json", import.meta.url), "utf8")).expected.map((e) => e.context);
       expect(contexts).toContain(nameOf(INT));
+    });
+
+    // cinatra#5528: the registry preflight file runs here, so this job starts
+    // the gated job's disposable registry with the same two steps, letter for
+    // letter, and makes a skip of that file fatal the same way.
+    it("starts and stops the disposable registry with the gated job's own steps, and requires it", () => {
+      const step = (block, name) => {
+        const lines = block.split("\n");
+        const at = lines.findIndex((l) => l.startsWith(`      - name: ${name}`));
+        if (at < 0) return null;
+        // The step ends at the next step or comment of the job, or where the job ends.
+        const end = lines.findIndex((l, i) => i > at && /^(?: {0,5}\S| {6}[-#])/.test(l));
+        return lines.slice(at, end < 0 ? undefined : end).join("\n").trimEnd();
+      };
+      for (const name of ["Start a disposable Verdaccio", "Stop the disposable Verdaccio"]) {
+        expect(step(job(INT), name), name).not.toBeNull();
+        expect(step(job(INT), name), name).toBe(step(gated(), name));
+      }
+      expect(step(job(INT), "Stop the disposable Verdaccio")).toContain("if: ${{ always() }}");
+      const required = (b) => b.match(/^ {6}CINATRA_TEST_VERDACCIO_REQUIRED: (.+)$/m)?.[1];
+      expect(required(job(INT))).toBe('"1"');
+      expect(required(job(INT))).toBe(required(gated()));
     });
 
     // The root integration tiers (cinatra#5058): their own job, with the same
