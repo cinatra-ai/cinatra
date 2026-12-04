@@ -533,10 +533,13 @@ What the check reads.
   `cinatra/oas.json` beside it (the file the product loads an agent's flow from). The flow file of any
   pinned package that has one is read, whatever its kind; an agent must have one (below). The flow is
   read with `JSON.parse`; its passthrough
-  steps are read by the step reader the pin-advance check shares (`collectPassthroughSteps` in
-  `scripts/ci/lib/passthrough-steps.mjs`: every `ApiNode` whose URL path ends in
-  `/api/agents/passthrough`, its `data` an object or a string that parses to one, as the product
-  reads it). The shape values are the string values of `data.input._shape` and `data.result_shape`.
+  steps are read by the check's own step reader (`collectPassthroughSteps` in
+  `scripts/ci/lib/passthrough-steps.mjs`): the nodes the product's own traversal reaches
+  (`walkFlowComponents` of `packages/agents/src/validate-oas-runtime-invariants.ts`, mirrored:
+  `$referenced_components`, a node's `subflow`, a ParallelFlowNode's `subflows`); a node's payload
+  (`data`, `metadata`, `inputs`, `outputs`) is not entered. Of these, every `ApiNode` whose URL path
+  ends in `/api/agents/passthrough` is a step, its `data` an object or a string that parses to one,
+  as the product reads it. The shape values are the string values of `data.input._shape` and `data.result_shape`.
 - The users of a value are the packages whose flows name it. The family test is the one of
   `single-family-step-kind-in-core` (the users and every package that reaches one through its
   manifest's references; one family when one member reaches every other). Only values of one family

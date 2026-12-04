@@ -946,10 +946,10 @@ function shapeRuleFailure(what) {
 /** The shape values the flows of the pinned packages name (cinatra#5354), as Map<value, Set<package>>.
  *  For each package of `manifests` (readPinnedManifests) the flow file
  *  `extensions/<scope without @>/<name>/cinatra/oas.json` is read with `JSON.parse`, and its
- *  passthrough steps by the step reader the pin-advance check shares (collectPassthroughSteps of
- *  scripts/ci/lib/passthrough-steps.mjs: every `ApiNode`
- *  whose URL path ends in `/api/agents/passthrough`, its `data` an object or a string that parses to
- *  one). The values are `data.input._shape` and `data.result_shape`. FAIL CLOSED, with the file and
+ *  passthrough steps by the check's own step reader (collectPassthroughSteps of
+ *  scripts/ci/lib/passthrough-steps.mjs: every `ApiNode` among the components the product's own
+ *  traversal reaches, walkFlowComponents mirrored, a node's payload never entered, whose URL path
+ *  ends in `/api/agents/passthrough`, its `data` an object or a string that parses to one). The values are `data.input._shape` and `data.result_shape`. FAIL CLOSED, with the file and
  *  the node: a flow file that does not parse, a passthrough step whose `data` is text that is not a
  *  JSON object, a shape field that is present but is not a non-empty string or holds a template
  *  (`{{`), and a package of `cinatra.kind` `agent` without a flow file. A package of another kind

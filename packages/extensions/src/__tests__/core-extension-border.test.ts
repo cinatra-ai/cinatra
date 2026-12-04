@@ -363,7 +363,10 @@ describe("core/extension border — the repository itself", () => {
     const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
     expect(doc.rules).toContain(RULE);
     expect(entries.map((x) => x.key).sort()).toEqual(found);
-    expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason)).map((x) => x.key)).toEqual([]);
+    // Each reason names its removing issue in the ledger's own form, `cinatra#<n> removes it`, and
+    // that issue is not this rule's own issue (cinatra#5354).
+    const removing = entries.map((x) => [x.key, /\bcinatra#(\d+) removes it\b/.exec(x.reason)?.[1] ?? null]);
+    expect(removing.filter(([, n]) => n === null || n === "5354")).toEqual([]);
   });
 });
 
@@ -4103,6 +4106,68 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
       const out = findingsOf({ [QUILL]: { steps: [step] }, [MAPLE]: {} }, compare);
       expect(out).toHaveLength(1);
       expect(out[0]).toMatch(/^threw: .*quill-agent\/cinatra\/oas\.json: node "step_0" has data\.(input\._shape|result_shape) .*not a plain string value/);
+    }
+  });
+
+  // The review's case: a step's payload may hold any object, also one that looks like a step.
+  const lookalike = {
+    component_type: "ApiNode",
+    id: "inner",
+    url: "{{CINATRA_BASE_URL}}/api/agents/passthrough",
+    data: { tool: "objects_save", input: { _shape: "ledger_rows" }, result_shape: { not: "a string" } },
+  };
+  const passthrough = (id: string, data: Record<string, unknown>) => ({
+    component_type: "ApiNode",
+    id,
+    url: "{{CINATRA_BASE_URL}}/api/agents/passthrough",
+    data,
+  });
+  /** A flow whose root holds a FlowNode with a subflow, and that subflow one passthrough step. */
+  const nestedFlow = (data: Record<string, unknown>) =>
+    JSON.stringify({
+      component_type: "Flow",
+      $referenced_components: {
+        outer: { component_type: "FlowNode", id: "outer", subflow: { component_type: "Flow", $referenced_components: { inner_step: passthrough("inner_step", data) } } },
+      },
+    });
+
+  it("does not enter a step's payload: an object in `data.input.rawData` that looks like a step is no step", () => {
+    const flow = JSON.stringify({
+      component_type: "Flow",
+      $referenced_components: { save: passthrough("save", { tool: "objects_save", input: { rawData: { nested: lookalike } }, result_shape: "row_summary" }) },
+    });
+    expect(findingsOf({ [QUILL]: { flow }, [MAPLE]: {} }, compare)).toEqual([`${CORE}:3 row_summary`]);
+  });
+
+  it("reads a step in a nested subflow", () => {
+    const flow = nestedFlow({ tool: "objects_save", input: { _shape: "ledger_rows" } });
+    expect(findingsOf({ [QUILL]: { flow }, [MAPLE]: {} }, compare)).toEqual([`${CORE}:2 ledger_rows`]);
+  });
+
+  it("reaches the same components as the product's own traversal (forEachRunStep, which walkFlowComponents serves)", async () => {
+    const lib = (await import(pathToFileURL(path.join(REPO_ROOT, "scripts", "ci", "lib", "passthrough-steps.mjs")).href)) as {
+      flowComponents: (flow: unknown) => Record<string, unknown>[];
+    };
+    const product = (await import(path.join(REPO_ROOT, "packages", "agents", "src", "validate-oas-runtime-invariants.ts"))) as {
+      forEachRunStep: (doc: unknown, visit: (s: { node: Record<string, unknown> }) => void) => void;
+    };
+    const flows = [
+      JSON.parse(flowOf([{ input: { _shape: "ledger_rows", rawData: { nested: lookalike } } }, { result_shape: "row_summary" }])),
+      JSON.parse(nestedFlow({ tool: "objects_save", input: { rawData: [lookalike] } })),
+      {
+        component_type: "Flow",
+        $referenced_components: {
+          par: { component_type: "ParallelFlowNode", id: "par", subflows: [{ component_type: "Flow", $referenced_components: { a: passthrough("a", {}) } }], metadata: { x: lookalike } },
+        },
+      },
+    ];
+    for (const flow of flows) {
+      const mine = lib.flowComponents(flow);
+      const theirs: Record<string, unknown>[] = [];
+      product.forEachRunStep(flow, ({ node }) => theirs.push(node));
+      expect(mine).toEqual(theirs);
+      expect(mine.every((n) => mine.indexOf(n) === theirs.indexOf(n))).toBe(true);
+      expect(mine).not.toContain(lookalike);
     }
   });
 

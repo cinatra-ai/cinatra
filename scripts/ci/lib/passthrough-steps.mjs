@@ -1,8 +1,6 @@
-// The passthrough steps of a flow (cinatra#5354): which ApiNode calls the passthrough route and
-// how its `data` is read. Shared by the pin-advance host-tool check
-// (scripts/ci/pin-advance-host-tools.mjs) and the core/extension border check
-// (scripts/ci/core-extension-border-gate.mjs), so the border check reads flows without loading
-// the pin-advance check's route counter.
+// The passthrough steps of a flow, as the core/extension border check reads them (cinatra#5354):
+// which components of a flow are steps, which of them call the passthrough route, and how a step's
+// `data` is read. The border check's own reader; the pin-advance host-tool check keeps its own.
 
 const PASSTHROUGH_PATH = "/api/agents/passthrough";
 
@@ -52,31 +50,49 @@ export function readStepData(data) {
   return { data: null, text: false };
 }
 
+/** isPlainObject of packages/agents/src/validate-oas-runtime-invariants.ts. */
+function isPlainObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
+}
+
 /**
- * Every passthrough ApiNode of a flow with its `data` as the product reads it
- * (readStepData): `{ nodeId, data }`; `{ nodeId, data: null, unreadable }` when
- * `data` is text that is not a JSON object; `{ nodeId, data: null }` when there
- * is no `data` object or text. The same nodes as
- * collectPassthroughHostTools, without its deduplication. The border check reads
- * the shape values of the flows with it (cinatra#5354).
+ * Every flow component of a flow document (an object with a string `component_type`), nested
+ * subflows included, in the product's order. A mirror of walkFlowComponents in
+ * packages/agents/src/validate-oas-runtime-invariants.ts (the walk under forEachRunStep, the one
+ * traversal of the steps the run reads): it follows only the component links (`$referenced_components`,
+ * a node's `subflow`, a ParallelFlowNode's `subflows`), never a node's payload (`data`, `metadata`,
+ * `inputs`, `outputs`), so an object that merely looks like a step inside a payload is not one. A
+ * script cannot import that TypeScript function; the border test compares the two on the same flows.
+ */
+export function flowComponents(document) {
+  const out = [];
+  const go = (node) => {
+    if (!isPlainObject(node)) return;
+    if (typeof node.component_type === "string") out.push(node);
+    const refs = node.$referenced_components;
+    if (isPlainObject(refs)) for (const v of Object.values(refs)) go(v);
+    if (isPlainObject(node.subflow)) go(node.subflow);
+    if (node.component_type === "ParallelFlowNode" && Array.isArray(node.subflows)) for (const f of node.subflows) go(f);
+  };
+  go(document);
+  return out;
+}
+
+/**
+ * Every passthrough ApiNode among a flow's components (flowComponents) with its `data` as the
+ * product reads it (readStepData): `{ nodeId, data }`; `{ nodeId, data: null, unreadable }` when
+ * `data` is text that is not a JSON object; `{ nodeId, data: null }` when there is no `data` object
+ * or text. The border check reads the shape values of the flows with it (cinatra#5354).
  */
 export function collectPassthroughSteps(flow) {
   const steps = [];
-  const walk = (value) => {
-    if (Array.isArray(value)) {
-      for (const v of value) walk(v);
-      return;
-    }
-    if (!value || typeof value !== "object") return;
-    if (value.component_type === "ApiNode" && isPassthroughUrl(value.url)) {
-      const nodeId = typeof value.id === "string" && value.id ? value.id : String(value.name ?? "(no id)");
-      const reading = readStepData(value.data);
-      if (reading.data) steps.push({ nodeId, data: reading.data });
-      else if (reading.text) steps.push({ nodeId, data: null, unreadable: "data is text that is not a JSON object" });
-      else steps.push({ nodeId, data: null });
-    }
-    for (const v of Object.values(value)) walk(v);
-  };
-  walk(flow);
+  for (const node of flowComponents(flow)) {
+    if (node.component_type !== "ApiNode" || !isPassthroughUrl(node.url)) continue;
+    const nodeId = typeof node.id === "string" && node.id ? node.id : String(node.name ?? "(no id)");
+    const reading = readStepData(node.data);
+    if (reading.data) steps.push({ nodeId, data: reading.data });
+    else if (reading.text) steps.push({ nodeId, data: null, unreadable: "data is text that is not a JSON object" });
+    else steps.push({ nodeId, data: null });
+  }
   return steps;
 }

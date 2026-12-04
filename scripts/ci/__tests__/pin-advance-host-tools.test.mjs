@@ -463,10 +463,8 @@ describe("the per-pack route reading (cinatra#3664)", () => {
     // A copy of the check and the counter over a tree whose tsconfig.json is not JSON.
     const tree = realpathSync(mkdtempSync(path.join(os.tmpdir(), "pin-advance-3664-")));
     try {
-      mkdirSync(path.join(tree, "scripts", "ci", "lib"), { recursive: true });
+      mkdirSync(path.join(tree, "scripts", "ci"), { recursive: true });
       copyFileSync(path.join(REPO_ROOT, "scripts/route-graph.mjs"), path.join(tree, "scripts/route-graph.mjs"));
-      // The check's flow step reader (cinatra#5354) is a module of its own beside it.
-      copyFileSync(path.join(REPO_ROOT, "scripts/ci/lib/passthrough-steps.mjs"), path.join(tree, "scripts/ci/lib/passthrough-steps.mjs"));
       copyFileSync(SCRIPT, path.join(tree, "scripts/ci/pin-advance-host-tools.mjs"));
       writeFileSync(path.join(tree, "tsconfig.json"), "{ not json");
       const result = spawnSync(process.execPath, [path.join(tree, "scripts/ci/pin-advance-host-tools.mjs"), "--flow"], {
