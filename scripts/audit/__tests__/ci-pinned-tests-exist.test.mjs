@@ -2933,7 +2933,7 @@ describe("ci-pinned-tests-exist — exception files compared with the base", () 
 
 // cinatra#5528: a config named with a leading `./` loads the same file as the
 // plain spelling, and direction 4 refused it.
-describe("direction 4 — a config with a leading ./", () => {
+describe("cinatra#5528 — spellings of a folder, a config and a pin the checker reads", () => {
   it("reads a config named with one leading ./ as the same config, and nothing wider", () => {
     expect(argvNamesConfig(["--config", "./a.ts"], "a.ts")).toBe(true);
     expect(argvNamesConfig(["-c=./a.ts"], "a.ts")).toBe(true);
@@ -2948,6 +2948,29 @@ describe("direction 4 — a config with a leading ./", () => {
     expect(enforced(STEP("pnpm test:x"), { body: "vitest run --config ./vitest/integration/1.config.ts --no-coverage" })).toBe(true);
     expect(enforced(STEP("pnpm exec vitest run --config ./vitest/integration/1.config.ts src/a.test.ts"))).toBe(false);
     expect(enforced(STEP("pnpm exec vitest run --config ./vitest/integration/2.config.ts"))).toBe(false);
+  });
+
+  it("reads `.`, `./` and a trailing slash as the repository root, in a step folder, `pnpm -C` and `cd` (review of #5585)", () => {
+    expect(enforced("jobs:\n  j:\n    steps:\n      - run: pnpm test:x\n        working-directory: .\n")).toBe(true);
+    expect(enforced("jobs:\n  j:\n    steps:\n      - run: pnpm test:x\n        working-directory: ./\n")).toBe(true);
+    expect(segmentTargetDir("pnpm -C . exec vitest run a.test.ts", "packages/x", new Map())).toBe("");
+    expect(segmentTargetDir("pnpm -C ./packages/x/ exec vitest run", "", new Map())).toBe("packages/x");
+    expect([...enforcingSegmentsInBlock("cd .\npnpm test:x")].map((s) => s.cwd)).toEqual(["", ""]);
+    expect(enforced("jobs:\n  j:\n    steps:\n      - run: pnpm test:x\n        working-directory: ./packages/x\n")).toBe(false);
+  });
+
+  it("reads a quoted pin with [ ] or ( ) literally, and not an unquoted one, which the shell globs (review of #5585)", () => {
+    const tokens = (body) => pinnedTestsInBlock(body).map((p) => p.token);
+    expect(tokens(`pnpm exec vitest run "src/app/[id]/a.test.ts"`)).toEqual(["src/app/[id]/a.test.ts"]);
+    expect(tokens(`pnpm exec vitest run 'src/app/(g)/b.test.ts'`)).toEqual(["src/app/(g)/b.test.ts"]);
+    expect(tokens("pnpm exec vitest run src/app/[id]/a.test.ts")).toEqual([]);
+  });
+
+  it("an inspection-only vitest mode runs no test: --listTags, --clearCache, --mergeReports (review of #5585)", () => {
+    expect(hasTerminalFlag(["--listTags"])).toBe(true);
+    expect(hasTerminalFlag(["--mergeReports=.reports"])).toBe(true);
+    expect(runnerArgv("pnpm exec vitest run --clearCache a.test.ts")).toBe(null);
+    expect(pinnedTestsInBlock("pnpm exec vitest run --listTags a.test.ts")).toEqual([]);
   });
 
   it("credits a package's own wholesale suite whose --config starts with ./ (direction 3, same comparison)", () => {

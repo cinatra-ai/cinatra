@@ -431,7 +431,7 @@ export function parseFullySkipped(text, listedFiles) {
 const GROUP_KINDS = {
   packages: { re: /^packages\/[a-z0-9][a-z0-9._-]*$/, form: "a workspace package folder of the form packages/<name>", noun: "package" },
   scripts: { re: /^test:[a-z0-9][a-z0-9:-]*$/, form: "a root package script of the form test:<name>", noun: "tier" },
-  tests: { re: /^src\/(?:(?!\.{1,2}\/)[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.test\.[cm]?[jt]sx?$/, form: "a root test file of the form src/<path>.test.<ext>", noun: "file" },
+  tests: { re: /^src\/(?:(?!\.{1,2}\/)[A-Za-z0-9._()[\]-]+\/)*[A-Za-z0-9._()[\]-]+\.test\.[cm]?[jt]sx?$/, form: "a root test file of the form src/<path>.test.<ext> (a route folder may carry [ ] and ( ))", noun: "file" },
 };
 
 const ENV_NAME_RE = /^[A-Z][A-Z0-9_]*$/;

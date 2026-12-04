@@ -15,13 +15,25 @@
 // walk, its package-selector and pin readings, its root rule for a pin and its
 // reading of the root vitest include.
 //
+// The root is read in every spelling the checker normalises (`""`, `.`, `./`,
+// a trailing `/`, `pnpm -C .`, `cd .`: normalizeRelDir); a quoted path may
+// carry `[ ]` and `( )` (Next.js route folders); a vitest command in an
+// inspection-only mode (`--listTags`, `--clearCache`, `--mergeReports`, in the
+// checker's TERMINAL_FLAGS) names no file as run.
+//
 // Limits, stated: a pin that the checker's pin reading does not take (a folder
-// or glob operand, a file with another extension than .test.{ts,tsx,mjs,mts,js})
-// is not read; a file pinned beside a `--config` is judged against the root
-// include all the same; a step the checker does not count as enforcing (a
-// manual-only workflow, continue-on-error, an expression as working-directory,
-// shell control constructs) is not read. That the list's `env` equals the
-// variables the full-tree step sets is not compared (next stage, cinatra#5528).
+// or glob operand, an UNQUOTED `[id]` path, which the shell globs, a path with
+// a space, a file with another extension than .test.{ts,tsx,mjs,mts,js}) is not
+// read; a file pinned beside a `--config` is judged against the root include
+// all the same; a step the checker does not count as enforcing (a manual-only
+// workflow, continue-on-error, shell control constructs) is not read. An
+// expression as working-directory is NOT fail-closed for a single file: the
+// folder is unknown, so the step is not read, and the checker's existence scan
+// (direction 1) ignores the unknown folder too. A workflow- or job-level
+// `defaults.run.working-directory` is not modelled: a step under it reads as
+// run at the root, so a package-local file can be misread as a root file. That
+// the list's `env` equals the variables the full-tree step sets is not compared
+// (next stage, cinatra#5528).
 
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -77,6 +89,55 @@ describe("the single root test files a workflow runs (cinatra#5528)", () => {
     expect([...ran(steps).keys()]).toEqual([]);
     expect([...ran(step("pnpm exec vitest run src/a.integration.test.ts"), "on: workflow_dispatch\n").keys()]).toEqual([]);
     expect([...ran(steps + step("pnpm exec vitest run src/a.integration.test.ts")).keys()]).toEqual(["src/a.integration.test.ts"]);
+  });
+
+  it("reads every spelling of the repository root as the root (review of #5585)", () => {
+    const A = "src/a.integration.test.ts";
+    for (const s of [
+      step(`pnpm exec vitest run ${A}`, "        working-directory: .\n"),
+      step(`pnpm exec vitest run ${A}`, "        working-directory: ./\n"),
+      step(`pnpm -C . exec vitest run ${A}`),
+      step(`pnpm -C ./ exec vitest run ${A}`),
+      step(`cd . && pnpm exec vitest run ${A}`),
+    ]) {
+      expect([...ran(s).keys()], s).toEqual([A]);
+    }
+    expect([...ran(step(`pnpm exec vitest run ${A}`, "        working-directory: ./packages/p/\n")).keys()]).toEqual([]);
+  });
+
+  it("reads a quoted route path with [ ] or ( ), and not an unquoted [id], which the shell globs (review of #5585)", () => {
+    const route = "src/app/x/[id]/__tests__/r.integration.test.ts";
+    const group = "src/app/(g)/__tests__/q.integration.test.ts";
+    expect(typeof lib.rootFilesWorkflowsRun).toBe("function");
+    const root = mkdtempSync(join(tmpdir(), "ro-files-"));
+    const workflowDir = join(root, ".github", "workflows");
+    mkdirSync(workflowDir, { recursive: true });
+    const run = (r) => `      - run: ${r}\n`;
+    writeFileSync(
+      join(workflowDir, "w.yml"),
+      `on: [pull_request]\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n${run(`pnpm exec vitest run '${route}'`)}${run(`pnpm exec vitest run '${group}'`)}${run("pnpm exec vitest run src/app/y/[id]/__tests__/s.integration.test.ts")}`,
+    );
+    const tracked = [route, group, "src/app/y/[id]/__tests__/s.integration.test.ts"];
+    const found = lib.rootFilesWorkflowsRun(root, workflowDir, { tracked, pkgDirs: PKG_DIRS, globs: GLOBS });
+    expect([...found.keys()].sort()).toEqual([group, route].sort());
+  });
+
+  it("a route path can be a member of the suite root-integration-files (review of #5585)", () => {
+    const route = "src/app/x/[id]/__tests__/r.integration.test.ts";
+    const group = "src/app/(g)/__tests__/q.integration.test.ts";
+    expect(() => parseGroupList(JSON.stringify({ tests: { [route]: {}, [group]: {} } }), "tests")).not.toThrow();
+    expect(() => parseGroupList(JSON.stringify({ tests: { "src/../x.test.ts": {} } }), "tests")).toThrow();
+  });
+
+  it("a vitest command in an inspection-only mode runs no file (review of #5585)", () => {
+    const A = "src/a.integration.test.ts";
+    for (const s of [
+      step(`pnpm exec vitest run --listTags ${A}`),
+      step(`pnpm exec vitest run --clearCache ${A}`),
+      step(`pnpm exec vitest run --mergeReports=.vitest-reports ${A}`),
+    ]) {
+      expect([...ran(s).keys()], s).toEqual([]);
+    }
   });
 
   it("names a file a workflow runs and no required-only suite runs, and passes a member", () => {

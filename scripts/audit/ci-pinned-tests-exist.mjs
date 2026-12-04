@@ -224,8 +224,13 @@ const NODE_NARROWING_FLAGS = new Set([
 // anything: `pnpm --help run test:root`, `vitest run --help <file>`,
 // `node --test --help <file>`. Each exits successfully, so a credited runner
 // behind one is coverage that provably never executes.
+// Vitest's inspection-only modes belong here too (cinatra#5528): `--clearCache`
+// clears the cache and exits, `--mergeReports` merges blob reports from earlier
+// runs and `--listTags` prints the tags; none of them runs a test file, so a
+// file named beside one is not run.
 export const TERMINAL_FLAGS = new Set([
   "--help", "-h", "--version", "-v", "-V", "--dry-run", "--list", "--print-config",
+  "--clearCache", "--mergeReports", "--listTags",
 ]);
 export function hasTerminalFlag(tokens) {
   return tokens.some((t) => TERMINAL_FLAGS.has(t.replace(/^["']|["']$/g, "").split("=")[0]));
@@ -462,6 +467,16 @@ export function invokesRootSuite(seg, script = ROOT_SUITE_SCRIPT) {
     return false;
   }
   return false;
+}
+
+// A relative folder as this file compares folders (cinatra#5528): every leading
+// `./` and trailing `/` dropped, and the repository root spelled `""` however a
+// step writes it (`.`, `./`, `.//`). Nothing else is rewritten (`..`, inner
+// segments), so a folder this does not recognise still compares as itself.
+export function normalizeRelDir(dir) {
+  let d = String(dir).replace(/\/+$/, "");
+  while (d.startsWith("./")) d = d.slice(2).replace(/^\/+/, "");
+  return d === "." ? "" : d;
 }
 
 // Do two config paths, both relative to the same directory, name the same file?
@@ -891,7 +906,7 @@ function stepWorkingDirectory(lines, runIdx, keyIndent) {
     // An expansion (`${{ env.WD }}`) names a directory this walk cannot know.
     // `unknown` is distinct from "" and disables every cwd-based judgement.
     if (hasUnquotedExpansion(raw) || raw === "") return { dir: "", unknown: true };
-    return { dir: raw.replace(/^["']|["']$/g, "").replace(/^\.\//, "").replace(/\/$/, ""), unknown: false };
+    return { dir: normalizeRelDir(raw.replace(/^["']|["']$/g, "")), unknown: false };
   }
   return { dir: "", unknown: false };
 }
@@ -1103,7 +1118,12 @@ export function pinnedTestsInBlock(body, fold = "literal", baseCwd = "", pkgDirs
     for (let k = 0; k < invocation.argv.length; k++) {
       const raw = invocation.argv[k];
       const token = raw.replace(/^["']|["']$/g, "");
-      if (!/^[\w@./-]+\.test\.(?:tsx|ts|mjs|mts|js)$/.test(token)) continue;
+      // A QUOTED word reaches the runner literally, so it may carry `[`/`]`
+      // (a Next.js dynamic route, `[id]`) and `(`/`)` (a route group). Unquoted,
+      // `[id]` is a shell glob and `(` is shell syntax: not read (a limit).
+      const quoted = /^(["']).+\1$/.test(raw);
+      const shape = quoted ? /^[\w@./()[\]-]+\.test\.(?:tsx|ts|mjs|mts|js)$/ : /^[\w@./-]+\.test\.(?:tsx|ts|mjs|mts|js)$/;
+      if (!shape.test(token)) continue;
       if (token.includes("*")) continue; // glob filter, not a file
       const prev = k > 0 ? invocation.argv[k - 1].replace(/^["']|["']$/g, "") : "";
       if (SKIP_AFTER_FLAGS.has(prev)) continue; // space form: `--exclude x.test.ts`
@@ -1936,7 +1956,7 @@ export function segmentTargetDir(seg, cwd, pkgDirs) {
     }
     if (PM_DIR_FLAGS.has(name)) {
       if (hasUnquotedExpansion(rawValue)) return null;
-      selected.push(value.replace(/^\.\//, "").replace(/\/$/, ""));
+      selected.push(normalizeRelDir(value));
       continue;
     }
     if (PM_ROOT_FLAGS.has(name)) selected.push("");
@@ -2125,7 +2145,7 @@ export function* enforcingSegmentsInBlock(script, baseCwd = "", file = "") {
       if (dir === "../.." || dir === "../../" || dir.startsWith("/")) cwd = "";
       else if (cwd === null) cwd = null;
       else if (dir === "..") cwd = posix.dirname(cwd || ".") === "." ? "" : posix.dirname(cwd);
-      else cwd = cwd ? posix.join(cwd, dir) : dir;
+      else cwd = normalizeRelDir(cwd ? posix.join(cwd, dir) : dir);
     }
     if (!errexit || unreliable) continue;
     const isSimple = cmds.length === 1;
