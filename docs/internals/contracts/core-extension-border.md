@@ -894,28 +894,20 @@ What the check reads:
   `@cinatra-ai/sdk-ui` -> `./packages/sdk-ui/src/index.ts`) is read through that alias, as above.
 - Stage 2, rule `core-page-imports-vendor-named-package-export`: a bare specifier that no alias
   matches, whose package name (`@scope/name`, before any subpath) is a package under `packages/` (by
-  its `package.json` name) and whose `package.json` has an `exports` field. The check reads every
-  target of the matched export entry that some set of conditions can reach, in Node's order. The entry is found by Node's documented
-  matching: the package root is `.`, a subpath is `./<rest>`; the sugar forms (`exports` as a
-  string, an array, or a conditions object without subpath keys) are the entry of `.`; else an exact
-  subpath key first, then the pattern key with one `*` whose prefix and suffix match (the longest
-  prefix first, then the longest key), with every `*` of each target replaced by the matched part.
-  The targets are walked as Node's `PACKAGE_TARGET_RESOLVE` walks them, with every condition other
-  than `default` free to be active or not (which conditions a tool sets is not read): in a conditions
-  object, the keys in their order, a key reached while every earlier key can let the walk go on (a
-  key other than `default` can be inactive; `default` always matches and lets the walk go on only
-  when its value can come back with no match), so a key after `default` is not reached; nested
-  objects by the same rule; in an array, the members in order, a member reached while every earlier
-  member can be an invalid target (Node skips it) or come back with no match, so a valid string ends
-  the walk; `null` is no target and, in an array, ends the walk as the documentation words it
-  ("Return resolved"). Each target is a path inside the package, judged as written, whatever its kind (code,
-  declaration file, JSON, stylesheet). No resolver is asked which one target a tool picks: the page
-  reaches a vendor-named module under at least one condition. The check stops, with a message that
-  names the page, the line and the specifier, when the entry cannot be read or Node can throw on it: a subpath ending in `/`, no key matches the
-  subpath (a subpath of a sugar form included), the map mixes subpath keys and condition keys, a
-  conditions object has an array index key, the matched part of a pattern holds an invalid segment,
-  or a reachable target outside an array is not a string, an object, an array or `null`, or is a
-  string that is not a `./` path inside the package (an empty, `.`, `..` or `node_modules` segment).
+  its `package.json` name) and whose `package.json` has an `exports` field. The check reads only
+  the two export forms the workspace packages use today, under an EXACT subpath key of an `exports`
+  object (the package root is the key `.`, a subpath is `./<rest>`):
+  1. a string target: that file;
+  2. a one-level conditions object whose values are all strings: every value up to and including
+     the first `default` (a key after `default` is never reached). The condition names are not
+     interpreted.
+  A target starting with `./` is a path inside the package, judged as written, whatever its kind
+  (code, declaration file, JSON, stylesheet). No resolver is asked which target a tool picks: the page
+  reaches a vendor-named module under at least one condition. Every other form is not read (see "Not
+  read (next stage)" below): such an import is no finding and does not stop the check; the check
+  prints one line `not read (next stage): <page>:<line> imports "<specifier>" through <form> ...`,
+  which changes neither the exit code nor the ledger. The gate had no notice of this kind before;
+  it is printed by the command only.
 - Any other specifier is not read: a bare package name or a package subpath of an npm dependency.
 - A finding: the module file, or a folder on its path, is a name `vendor-short-name-in-core-name`
   reports. Each specifier takes exactly one road: a relative or aliased one gives findings of
@@ -942,13 +934,8 @@ Stated limits:
   substitution) is not read.
 - A specifier with a trailing slash (a folder import such as `@/lib/x/`) is not completed to the
   folder's index file the way the walk compares names, so it is not read.
-- Stage 2 judges two keys of the same condition name on one path independently, which can only add a
-  target. Node's own code goes on past a `null` member of an array where its documentation returns
-  it; the check follows the documentation, so a target after a `null` member is not read.
 - Stage 2 reads a target as written: a target that names no existing file is still compared by its
-  path, and a target is not completed with an extension. A folder key ending in `/` (removed from
-  Node) matches nothing and so stops the check. Node's checks of percent-encoded segments
-  (`%2e`) are not made.
+  path, and a target is not completed with an extension.
 - A bare specifier of a workspace package without an `exports` field, and no alias, is not read.
 - A package under `extensions/` is not a workspace package of `packages/`, so an import of it is not
   read here.
@@ -975,6 +962,15 @@ Next stage:
 - an extensionless type import that resolves only to a declaration file (`.d.ts`, `.d.mts`);
 - types named in JSDoc comments of JavaScript route files, once a public compiler function reaches
   every tag's type expression;
+- the export forms stage 2 does not read, each printed as "not read (next stage)" when a page
+  imports through it: an `exports` value that is not an object of subpath keys (the root sugar: a
+  string, an array, a conditions object), a pattern key (`*`), a folder key, a subpath that matches no
+  exact key, an array target, a nested conditions object, a `null` target or branch, a value that is
+  not a string, and a target that does not start with `./`. No workspace package uses one of them
+  today; when one does, the rule is extended with that form, and until then such an import is not
+  judged. Two pull requests (5595, 5609) and five reviews tried to read Node's general algorithm (by
+  TypeScript's resolver, by hand, and checked against the library `resolve-pkg-maps`), and each failed
+  on another edge, so the next form is added only when a package uses it;
 - named from the review of pull request 5583: a helper that is not a route entry file and imports a
   vendor-named module (`src/app/configuration/llm/apis-page.tsx`, about line 7), and a server action
   that is not a route entry file and does the same (`src/app/setup/model/actions.ts`, about line 32);

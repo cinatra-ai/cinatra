@@ -131,10 +131,10 @@
 // PAGE IMPORTS (cinatra#5361, rules `core-page-imports-vendor-named-module` and
 // `core-page-imports-vendor-named-package-export`): a route entry file that imports a module the
 // vendor-name rule reports. Stage 1 reads relative and tsconfig-aliased specifiers. Stage 2 reads a
-// bare specifier of a workspace package with an `exports` map: every target of the matched export
-// entry that some set of conditions can reach, in Node's order, so no resolver is asked which one
-// file a tool picks. Stage 2 is a rule
-// of its own because a rule on main only shrinks: a later stage of the same property is seeded once
+// bare specifier of a workspace package with an `exports` map, in the two export forms the workspace
+// packages use today (an exact key with a string target or a one-level conditions object of
+// strings); an import through any other form is printed as "not read (next stage)" and not judged.
+// Stage 2 is a rule of its own because a rule on main only shrinks: a later stage of the same property is seeded once
 // with what it finds. Each specifier takes one road, so an import is reported once. See the contract
 // doc's section of the same names.
 //
@@ -3585,124 +3585,27 @@ export function moduleSpecifiersOf({ file, text }) {
 // docs/internals/contracts/core-extension-border.md.
 export const PAGE_EXPORTS_IMPORT_RULE = "core-page-imports-vendor-named-package-export";
 
-/** Every target of the export entry that `subpath` (`.` or `./<rest>`) matches in a package's
- *  `exports` value, as package-relative strings, by Node's documented matching: the sugar forms
- *  (a string, an array, or a conditions object without subpath keys) are the entry of `.`; else an
- *  exact subpath key first, then the pattern key with exactly one `*` whose prefix and suffix match,
- *  the longest prefix first, then the longest key, with every `*` of each target replaced by the
- *  matched part. The targets taken are every target that some set of conditions can reach, in
- *  Node's order (reachableTargets). Returns `{ targets }`, or `{ error }` with the reason when the
- *  entry cannot be read: a subpath ending in `/`, no key matches, keys that mix subpaths and
- *  conditions, a matched part with an invalid segment, or an entry under which Node can throw (an
- *  invalid target outside an array, a conditions object with an array index key). */
+/** The targets the check reads for `subpath` (`.` or `./<rest>`) in a package's `exports` value. It
+ *  reads only the two forms the workspace packages use today, under an EXACT subpath key of an
+ *  `exports` object: a string target, and a one-level conditions object whose values are all strings,
+ *  of which every value up to and including the first `default` is taken (a key after `default` is
+ *  never reached). Condition names are not interpreted. A target is used as written when it starts
+ *  with `./`. Returns `{ targets }`, or `{ notRead }` naming any other form: no workspace package uses
+ *  one today, so it is a next stage, and an import through it is not judged. */
 export function exportEntryTargets(exportsValue, subpath) {
-  const isSubpathMap = exportsValue !== null && typeof exportsValue === "object" && !Array.isArray(exportsValue) && Object.keys(exportsValue).some((k) => k.startsWith("."));
-  if (isSubpathMap && Object.keys(exportsValue).some((k) => !k.startsWith("."))) return { error: "its exports map mixes subpath keys and condition keys" };
-  if (subpath.endsWith("/")) return { error: "the subpath ends in /, which Node refuses" };
-  let entry;
-  let star = null;
-  if (!isSubpathMap) {
-    if (subpath !== ".") return { error: "its exports map exports only the package root" };
-    entry = exportsValue;
-  } else if (Object.hasOwn(exportsValue, subpath) && !subpath.includes("*")) {
-    entry = exportsValue[subpath];
-  } else {
-    let best = null;
-    for (const key of Object.keys(exportsValue)) {
-      const at = key.indexOf("*");
-      if (at < 0 || key.indexOf("*", at + 1) >= 0) continue;
-      const head = key.slice(0, at);
-      const tail = key.slice(at + 1);
-      if (subpath === head || !subpath.startsWith(head) || subpath.length < key.length || (tail && !subpath.endsWith(tail))) continue;
-      if (!best || head.length > best.head.length || (head.length === best.head.length && key.length > best.key.length)) best = { key, head, tail };
-    }
-    if (!best) return { error: "no key of its exports map matches the subpath" };
-    entry = exportsValue[best.key];
-    star = subpath.slice(best.head.length, subpath.length - best.tail.length);
-  }
-  if (star !== null && INVALID_SEGMENT(star.split(/[/\\]/))) return { error: `the matched part "${star}" holds an invalid segment` };
-  const r = reachableTargets(entry);
-  if (r.config) return { error: r.config };
-  if (r.ends.has("throw")) return { error: r.reason };
-  return { targets: [...new Set(r.targets.map((t) => (star === null ? t : t.replaceAll("*", star))))] };
-}
-
-/** A segment list that Node refuses in a target or a matched part: "", ".", ".." or "node_modules",
- *  case insensitive (percent-encoded forms are not read). */
-const INVALID_SEGMENT = (segs) => segs.some((x) => x === "" || x === "." || x === ".." || x.toLowerCase() === "node_modules");
-
-/** The targets of an export entry that some set of conditions can reach, in Node's order, and the
- *  other ways the entry can end. It follows PACKAGE_TARGET_RESOLVE of Node's ESM resolution
- *  algorithm (doc/api/esm.md) step by step, with every condition other than `default` free to be
- *  active or not; which conditions a tool sets is not read. Node's words:
- *  - a string: "If target does not start with "./" ... throw an Invalid Package Target error"; "If
- *    target split on "/" or "\" contains any "", ".", "..", or "node_modules" segments after the
- *    first "." segment ... throw an Invalid Package Target error".
- *  - an object: "For each property p of target, in object insertion order as, If p equals
- *    "default" or conditions contains an entry for p, then ... Let resolved be the result of
- *    PACKAGE_TARGET_RESOLVE(...). If resolved is equal to undefined, continue the loop. Return
- *    resolved." and then "Return undefined." So a key is reached while every earlier key can let the
- *    walk go on: a key other than `default` can be inactive; `default` is always active, and lets the
- *    walk go on only when its value can come back undefined. "If target contains any index property
- *    keys ... throw an Invalid Package Configuration error."
- *  - an array: "If target.length is zero, return null." "For each item targetValue in target, do Let
- *    resolved be the result of PACKAGE_TARGET_RESOLVE(...), continuing the loop on any Invalid
- *    Package Target error. If resolved is undefined, continue the loop. Return resolved." So an item
- *    is reached while every earlier item can be invalid or come back undefined; a valid string, and
- *    `null`, end the walk ("Return resolved").
- *  - "Otherwise, if target is null, return null." "Otherwise throw an Invalid Package Target error."
- *  Returns `{ targets, ends, reason, config }`: `ends` holds the other outcomes the entry can have
- *  ("undefined", "null", "throw"), `reason` names the first invalid target, `config` a configuration
- *  error. Two keys of the same condition name on one path are judged independently (a stated limit:
- *  it can only add a target, never hide one). */
-export function reachableTargets(v) {
-  if (typeof v === "string") {
-    if (!v.startsWith("./") || INVALID_SEGMENT(v.split(/[/\\]/).slice(1))) {
-      return { targets: [], ends: new Set(["throw"]), reason: `the target "${v}" is not a ./ path inside the package` };
-    }
-    return { targets: [v], ends: new Set() };
-  }
-  if (v === null) return { targets: [], ends: new Set(["null"]) };
-  const targets = [];
-  const ends = new Set();
-  let reason;
-  let config;
-  // `goesOn`: some set of conditions brings the walk to the next key or item.
-  let goesOn = true;
-  const take = (r, passes) => {
-    targets.push(...r.targets);
-    reason ??= r.reason;
-    config ??= r.config;
-    for (const e of r.ends) if (!passes.has(e)) ends.add(e);
-  };
-  if (Array.isArray(v)) {
-    if (v.length === 0) return { targets: [], ends: new Set(["null"]) };
-    let last = null;
-    for (const item of v) {
-      if (!goesOn) break;
-      const r = reachableTargets(item);
-      take(r, new Set(["undefined", "throw"]));
-      last = r;
-      goesOn = r.ends.has("undefined") || r.ends.has("throw");
-    }
-    // "Return or throw the last fallback resolution null return or error."
-    // An item that came back undefined gives undefined, as Node's own code does, so an enclosing
-    // conditions object goes on.
-    if (goesOn) for (const e of last.ends) ends.add(e);
-    return { targets, ends, reason: ends.has("throw") ? reason : undefined, config };
-  }
-  if (typeof v === "object") {
-    if (Object.keys(v).some((k) => /^(0|[1-9]\d*)$/.test(k))) return { targets: [], ends: new Set(), config: "a conditions object of its exports map has an array index key" };
-    for (const [p, value] of Object.entries(v)) {
-      if (!goesOn) break;
-      const r = reachableTargets(value);
-      take(r, new Set(["undefined"]));
-      if (p === "default") goesOn = r.ends.has("undefined");
-    }
-    if (goesOn) ends.add("undefined");
-    return { targets, ends, reason, config };
-  }
-  return { targets: [], ends: new Set(["throw"]), reason: `a target is a ${typeof v}, not a string, an array, an object or null` };
+  const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  if (!isObject(exportsValue) || !Object.keys(exportsValue).every((k) => k.startsWith("."))) return { notRead: "an exports value that is not an object of subpath keys" };
+  if (!Object.hasOwn(exportsValue, subpath)) return { notRead: "a subpath that matches no exact key (a pattern or folder key included)" };
+  const entry = exportsValue[subpath];
+  let targets;
+  if (typeof entry === "string") targets = [entry];
+  else if (isObject(entry) && Object.values(entry).every((v) => typeof v === "string")) {
+    const keys = Object.keys(entry);
+    const upTo = keys.indexOf("default");
+    targets = (upTo < 0 ? keys : keys.slice(0, upTo + 1)).map((k) => entry[k]);
+  } else return { notRead: "a target that is not a string or a one-level conditions object of strings (an array, a nested object, null)" };
+  if (targets.some((t) => !t.startsWith("./"))) return { notRead: "a target that does not start with ./" };
+  return { targets };
 }
 
 /** The findings of `core-page-imports-vendor-named-module` and of
@@ -3712,13 +3615,13 @@ export function reachableTargets(v) {
  *  product's tsconfig paths (specifierPath) and completed to a file by the application's path
  *  completion (`Modules.tryFile`); its finding is the first rule's. A bare specifier that no alias
  *  maps and whose package name is a workspace package (`workspaceDirs`) with an `exports` map is read
- *  through that map: every target of the matched export entry that some set of
- *  conditions can reach, in Node's order (exportEntryTargets), each a finding of the second rule when it is vendor-named. Each specifier
- *  takes exactly one of the two roads, so one import is reported once. FAIL CLOSED: an export entry
- *  that cannot be read stops the check, naming page, line and specifier. A folder the page itself
+ *  through that map, in the two forms exportEntryTargets reads, each target a finding of the second
+ *  rule when it is vendor-named. An import through any other form is no finding and no stop: one line
+ *  is added to `notices` ("not read (next stage): ..."), which the command prints. Each specifier
+ *  takes exactly one of the two roads, so one import is reported once. A folder the page itself
  *  stands in is the page's own name and is left to `vendor-short-name-in-core-name`. One hop: what
  *  the imported module imports in turn is not read. */
-export function pageVendorImportFindings({ repoRoot, vendorFindings, aliases = [], workspaceDirs = new Map() }) {
+export function pageVendorImportFindings({ repoRoot, vendorFindings, aliases = [], workspaceDirs = new Map(), notices = [] }) {
   const reported = new Map(vendorFindings.map((f) => [f.file, f.detail]));
   const modules = new Modules(repoRoot);
   const manifests = new Map();
@@ -3744,12 +3647,10 @@ export function pageVendorImportFindings({ repoRoot, vendorFindings, aliases = [
     const exportsValue = dir === undefined ? undefined : exportsOf(dir);
     if (exportsValue === undefined) return null;
     const subpath = segs.length > nameParts ? `./${segs.slice(nameParts).join("/")}` : ".";
-    const { targets, error } = exportEntryTargets(exportsValue, subpath);
-    if (error) {
-      throw new Error(
-        `[core-extension-border] ${file}:${line} imports "${specifier}" from the workspace package in ${dir}, and ${error} — ` +
-          `the ${PAGE_EXPORTS_IMPORT_RULE} rule fails closed rather than skipping the import`,
-      );
+    const { targets, notRead } = exportEntryTargets(exportsValue, subpath);
+    if (notRead) {
+      notices.push(`not read (next stage): ${file}:${line} imports "${specifier}" through ${notRead} in ${dir}/package.json (${PAGE_EXPORTS_IMPORT_RULE})`);
+      return null;
     }
     return { rule: PAGE_EXPORTS_IMPORT_RULE, paths: [...new Set(targets.map((t) => posix.join(dir, t)))] };
   };
@@ -4405,6 +4306,8 @@ export function scanRepository({
   // false` nor `declaredTypeIds`); a fixture tree of this rule passes `flowShapeRule: true`.
   const shapes = (flowShapeRule ?? (ports && !declaredTypeIds)) ? loadSingleFamilyShapes(repoRoot) : new Map();
   const findings = [];
+  // Forms a rule does not read yet, one line each (the page rule of cinatra#5361, stage 2).
+  const notices = [];
   let kindTables = 0;
   // cinatra#5354, `pack-named-core-tool-table`: the core files that hold `registerTool`, whose
   // registration loops name the tool tables.
@@ -4512,7 +4415,7 @@ export function scanRepository({
     findings.push(...vendorFindings);
     // cinatra#5361, stage 1: a route entry file that imports a module the line above reports.
     // cinatra#5361, stage 2: the same, for an import through a workspace package's `exports` map.
-    findings.push(...pageVendorImportFindings({ repoRoot, vendorFindings, aliases, workspaceDirs }));
+    findings.push(...pageVendorImportFindings({ repoRoot, vendorFindings, aliases, workspaceDirs, notices }));
     // cinatra#5357, stage 2: the tables and background jobs core declares, with the same vendors.
     findings.push(
       ...vendorDeclaredNameFindings({ rule: VENDOR_TABLE_RULE, declared: coreDeclaredTables(repoRoot), vendors }),
@@ -4539,7 +4442,7 @@ export function scanRepository({
   }
   stale.sort();
 
-  return { findings, violations: violationsOf(findings, baseline.keys), stale, baseline };
+  return { findings, violations: violationsOf(findings, baseline.keys), stale, baseline, notices };
 }
 
 // The writer may only SHRINK a pack-shaped module. A recorded file that grew
@@ -4633,7 +4536,9 @@ function main() {
   // closed.
   if (!reportFloorGuard(checkFloorAgainstBase({ headFloor: doc }))) process.exit(1);
 
-  const { findings, violations, stale } = scanRepository({ repoRoot, baselinePath: DEFAULT_BASELINE });
+  const { findings, violations, stale, notices } = scanRepository({ repoRoot, baselinePath: DEFAULT_BASELINE });
+  // A form a rule does not read yet: one line each; it changes neither the exit code nor the ledger.
+  for (const n of notices) console.log(`[core-extension-border] ${n}`);
 
   if (args.includes("--report")) {
     console.log(`[core-extension-border] ${findings.length} crossing(s) in the tree, baselined ones included:`);

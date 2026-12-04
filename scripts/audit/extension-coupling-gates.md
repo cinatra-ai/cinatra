@@ -65,8 +65,9 @@ road reads. It is not in the branch protection list. The job of
      `core-page-imports-vendor-named-module` reads a route entry file's
      relative or aliased import of a vendor-named module, and
      `core-page-imports-vendor-named-package-export` a bare import of a
-     workspace package: every target of the matched export entry that some
-     set of conditions can reach, in Node's order; it is a rule of its own because a later stage of a rule on main
+     workspace package through the two export forms the packages use (an
+     exact key with a string target or a one-level conditions object of
+     strings), and prints any other form as "not read (next stage)"; it is a rule of its own because a later stage of a rule on main
      is seeded once. Its tests run in the job "Canonical
      extension invariants".
      List: `scripts/ci/core-extension-border-baseline.json`. Against the base, a

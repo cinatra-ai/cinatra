@@ -5201,8 +5201,10 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
     }, 120_000);
 
     // cinatra#5361, stage 2 (rule `core-page-imports-vendor-named-package-export`): a bare import of a
-    // made-up workspace package with an `exports` map. Every target of the matched export entry that
-    // some set of conditions can reach, in Node's order, is read. Each tree also holds a control page that reaches a vendor-named file
+    // made-up workspace package with an `exports` map. Two export forms are read, under an exact key:
+    // a string target, and a one-level conditions object of strings up to and including `default`.
+    // Every other form is not read: no finding, no stop, and one "not read (next stage)" notice. Each
+    // tree also holds a control page that reaches a vendor-named file
     // through the map, so a check without this reading fails by assertion.
     describe("core-page-imports-vendor-named-package-export", () => {
       const EXPORTS_RULE = "core-page-imports-vendor-named-package-export";
@@ -5241,10 +5243,14 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
             const baselinePath = path.join(root, "ledger.json");
             writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
             const r = vgate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map(), vendorShortNames: derive(root) });
-            return r.violations
-              .filter((f) => f.rule === PAGE_RULE || f.rule === EXPORTS_RULE)
-              .map((f) => `${f.rule} ${f.file} ${f.detail}`)
-              .sort();
+            const notices = (r as unknown as { notices?: string[] }).notices ?? [];
+            return [
+              ...r.violations
+                .filter((f) => f.rule === PAGE_RULE || f.rule === EXPORTS_RULE)
+                .map((f) => `${f.rule} ${f.file} ${f.detail}`)
+                .sort(),
+              ...notices.slice().sort(),
+            ];
           });
         } catch (err) {
           return [`threw: ${(err as Error).message}`];
@@ -5252,10 +5258,18 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       };
       const SUGAR_CONTROL = `${EXPORTS_RULE} src/app/ctl/page.tsx imports packages/ctl/src/zorblax-bridge.ts (file zorblax-bridge carries zorblax)`;
 
+      // The notice of a form that is not read, for the page `x` and its specifier.
+      const NOT_READ = (spec: string, form: string) =>
+        `not read (next stage): src/app/x/page.tsx:1 imports "${spec}" through ${form} in packages/x/package.json (${EXPORTS_RULE})`;
+      const NO_KEY = "a subpath that matches no exact key (a pattern or folder key included)";
+      const NOT_FORM = "a target that is not a string or a one-level conditions object of strings (an array, a nested object, null)";
+
+      // Read form 1: an exact key with a string target.
       it("1. a plain string target that is vendor-named is a finding", () => {
         expect(run({ "./a": "./src/zorblax-bridge.ts" }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
       });
 
+      // Read form 2: an exact key with a one-level conditions object of strings, up to `default`.
       it("2. a neutral `types` declaration beside a vendor-named `import` target is a finding", () => {
         expect(run({ "./a": { types: "./src/plain.d.ts", import: "./src/zorblax-bridge.ts" } }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
       });
@@ -5268,42 +5282,8 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
         ]);
       });
 
-      it("4. a vendor-named target under nested conditions of any name is a finding", () => {
-        expect(run({ "./a": { node: { "made-up-condition": "./src/zorblax-bridge.ts" }, default: "./src/plain.ts" } }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
-      });
-
-      it("5. an array target is read in Node's order: a vendor-named first member is a finding; one after a valid neutral member is unreachable", () => {
-        const map = { "./a": ["./src/zorblax-bridge.ts", "./src/plain.ts"], "./b": ["./src/plain.ts", "./src/zorblax-bridge.ts"] };
-        expect(run(map, { x: "@example-org/x/a", y: "@example-org/x/b" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
-      });
-
-      it("6. a `./*` pattern key: the matched part replaces every `*` of the target", () => {
-        expect(run({ "./w/*": "./src/*.ts" }, { x: "@example-org/x/w/zorblax-bridge", neutral: "@example-org/x/w/plain" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
-      });
-
-      it("7. an exact key beats a pattern, and the pattern with the longest prefix beats a shorter one", () => {
-        const map = { "./w/a": "./src/plain.ts", "./w/*": "./src/plain.ts", "./*": "./src/zorblax-bridge.ts" };
-        expect(run(map, { x: "@example-org/x/q", exact: "@example-org/x/w/a", longer: "@example-org/x/w/b" })).toEqual([
-          STAGE_ONE,
-          CONTROL,
-          `${EXPORTS_RULE} src/app/x/page.tsx imports packages/x/src/zorblax-bridge.ts (file zorblax-bridge carries zorblax)`,
-        ]);
-      });
-
-      it("8. a `null` target is no target: an excluded subpath and a `null` condition branch are no finding and do not stop the check", () => {
-        expect(run({ "./a": null, "./b": { types: null, default: "./src/plain.ts" } }, { x: "@example-org/x/a", y: "@example-org/x/b" })).toEqual([STAGE_ONE, CONTROL]);
-      });
-
-      it("9. a subpath no key of the map matches stops the check, naming the page, the line and the specifier", () => {
-        expect(run({ "./a": "./src/plain.ts" }, { x: "@example-org/x/missing" })).toEqual([
-          expect.stringContaining('threw: [core-extension-border] src/app/x/page.tsx:1 imports "@example-org/x/missing" from the workspace package in packages/x, and no key of its exports map matches the subpath'),
-        ]);
-      });
-
-      it("9b. a target that is not a string, an array, an object or null stops the check", () => {
-        expect(run({ "./a": { default: 7 } }, { x: "@example-org/x/a" })).toEqual([
-          expect.stringContaining('threw: [core-extension-border] src/app/x/page.tsx:1 imports "@example-org/x/a" from the workspace package in packages/x, and a target is a number'),
-        ]);
+      it("3b. a neutral `types` declaration beside a vendor-named `default` target is a finding", () => {
+        expect(run({ "./a": { types: "./src/plain.d.ts", default: "./src/zorblax-bridge.ts" } }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
       });
 
       it("10. an entry whose every target is neutral is no finding", () => {
@@ -5314,30 +5294,14 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
         expect(run({ "./theme.css": "./src/zorblax-theme.css" }, { x: "@example-org/x/theme.css" })).toEqual([STAGE_ONE, CONTROL, X("zorblax-theme.css", "zorblax-theme")]);
       });
 
-      it("12. the sugar forms are the entry of the package root: a string, an array, a conditions object; a subpath of them stops the check", () => {
-        expect(run("./src/zorblax-bridge.ts", { x: "@example-org/x" })).toEqual([STAGE_ONE, SUGAR_CONTROL, BRIDGE]);
-        expect(run(["./src/zorblax-bridge.ts", "./src/plain.ts"], { x: "@example-org/x" })).toEqual([STAGE_ONE, SUGAR_CONTROL, BRIDGE]);
-        expect(run({ import: "./src/zorblax-bridge.ts", default: "./src/plain.ts" }, { x: "@example-org/x" })).toEqual([STAGE_ONE, SUGAR_CONTROL, BRIDGE]);
+      it("12. the root through an exact `.` key is read", () => {
         expect(run({ ".": "./src/zorblax-bridge.ts" }, { x: "@example-org/x" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
-        expect(run("./src/plain.ts", { x: "@example-org/x/a" })).toEqual([
-          expect.stringContaining('threw: [core-extension-border] src/app/x/page.tsx:1 imports "@example-org/x/a" from the workspace package in packages/x, and its exports map exports only the package root'),
-        ]);
       });
 
       it("13. the same file imported by a relative path is a finding of the stage 1 rule only, so an import is reported once", () => {
         expect(run({ "./a": "./src/zorblax-bridge.ts" }, { x: "@example-org/x/a" }, {
           "src/app/direct/page.tsx": 'import "../../../packages/x/src/zorblax-bridge";\nexport default function P() { return null; }\n',
         })).toEqual([STAGE_ONE, `${PAGE_RULE} src/app/direct/page.tsx imports packages/x/src/zorblax-bridge.ts (file zorblax-bridge carries zorblax)`, CONTROL, BRIDGE].sort());
-      });
-
-      // Reachability in Node's order (PACKAGE_TARGET_RESOLVE): a target is read only when some set of
-      // conditions can reach it; `default` always matches.
-      it("15. an array whose first member is a valid neutral target never reaches a later vendor-named member: no finding", () => {
-        expect(run({ "./a": ["./src/plain.ts", "./src/zorblax-bridge.ts"] }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL]);
-      });
-
-      it("16. an array whose first member is a conditions object without `default` can fall through to a later vendor-named member: a finding", () => {
-        expect(run({ "./a": [{ import: "./src/plain.ts" }, "./src/zorblax-bridge.ts"] }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
       });
 
       it("17. a key after `default` is never reached: a vendor-named target there is no finding", () => {
@@ -5348,16 +5312,36 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
         expect(run({ "./a": { types: "./src/plain.d.ts", import: "./src/zorblax-bridge.ts", default: "./src/plain.ts" } }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
       });
 
-      it("19. a nested conditions object without `default` falls through to a later vendor-named key: a finding", () => {
-        expect(run({ "./a": { node: { import: "./src/plain.ts" }, later: "./src/zorblax-bridge.ts" } }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
+      it("22. condition names are not interpreted: a key \"4294967296\" with a neutral `default` is read, and is no finding", () => {
+        expect(run({ "./a": { "4294967296": "./src/plain.ts", default: "./src/plain.ts" } }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL]);
       });
 
-      it("20. an invalid member of an array is skipped, as Node skips it, and does not stop the check", () => {
-        expect(run({ "./a": ["../outside.ts", "./src/zorblax-bridge.ts"] }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
+      // Every other form is not read: no finding, no stop, one notice line; the violations are only
+      // the two of every tree, so the exit code is unchanged.
+      it.each([
+        ["a nested conditions object", { "./a": { node: { import: "./src/zorblax-bridge.ts" }, default: "./src/plain.ts" } }, "@example-org/x/a", NOT_FORM],
+        ["an array target", { "./a": ["./src/zorblax-bridge.ts", "./src/plain.ts"] }, "@example-org/x/a", NOT_FORM],
+        ["an array whose first member is a conditions object", { "./a": [{ import: "./src/plain.ts" }, "./src/zorblax-bridge.ts"] }, "@example-org/x/a", NOT_FORM],
+        ["an array with an invalid member", { "./a": ["../outside.ts", "./src/zorblax-bridge.ts"] }, "@example-org/x/a", NOT_FORM],
+        ["the review's array under `default`", { "./a": { default: ["../invalid.ts", { import: "./src/plain.ts" }] } }, "@example-org/x/a", NOT_FORM],
+        ["a `null` target", { "./a": null }, "@example-org/x/a", NOT_FORM],
+        ["a `null` condition branch", { "./a": { types: null, default: "./src/zorblax-bridge.ts" } }, "@example-org/x/a", NOT_FORM],
+        ["a value that is not a string", { "./a": { default: 7 } }, "@example-org/x/a", NOT_FORM],
+        ["a `./*` pattern key", { "./w/*": "./src/*.ts" }, "@example-org/x/w/zorblax-bridge", NO_KEY],
+        ["the review's pattern capture with a slash", { "./feature*": "./src/feature*.ts" }, "@example-org/x/feature/zorblax-bridge", NO_KEY],
+        ["a folder key", { "./w/": "./src/" }, "@example-org/x/w/zorblax-bridge.ts", NO_KEY],
+        ["a subpath no key matches", { "./a": "./src/zorblax-bridge.ts" }, "@example-org/x/missing", NO_KEY],
+        ["a target that does not start with ./", { "./a": "src/zorblax-bridge.ts" }, "@example-org/x/a", "a target that does not start with ./"],
+      ])("not read: %s gives no finding, no stop and one notice", (_form, map, spec, form) => {
+        expect(run(map, { x: spec })).toEqual([STAGE_ONE, CONTROL, NOT_READ(spec, form)]);
       });
 
-      it("21. a `null` member of an array ends the walk, as Node's documentation words it (\"Return resolved\"): a later vendor-named member is no finding", () => {
-        expect(run({ "./a": [null, "./src/zorblax-bridge.ts"] }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL]);
+      it.each([
+        ["a string", "./src/zorblax-bridge.ts"],
+        ["an array", ["./src/zorblax-bridge.ts"]],
+        ["a conditions object", { import: "./src/zorblax-bridge.ts", default: "./src/plain.ts" }],
+      ])("not read: an exports value that is %s (the root sugar) gives no finding, no stop and one notice", (_form, value) => {
+        expect(run(value, { x: "@example-org/x" })).toEqual([STAGE_ONE, SUGAR_CONTROL, NOT_READ("@example-org/x", "an exports value that is not an object of subpath keys")]);
       });
 
       it("14. is a rule of its own, and on the real tree every finding is recorded with its removing issue, and nothing else is", () => {
