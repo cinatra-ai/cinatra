@@ -125,6 +125,24 @@
 // never listed in core; what is read, the stated limits and the next stage are in the contract
 // doc's section of the same name.
 //
+// OUTSIDE THE ROOTS (cinatra#5360, stage 1, rule `pack-identity-outside-product-roots`): the
+// identity readings, unchanged, over the files outside src/ and packages/ that the build, the boot
+// and the migration runner load: the code files (SOURCE_EXTENSIONS) that are direct children of the
+// root (rootCodeFiles: next.config.ts, vitest.config.ts and every other one, a new one by default;
+// declaration, test and spec files are not read), the code files under migrations/core/ at any
+// depth, and the JSON files under docker/ at any depth (SKIP_DIRS holds, so docker/wayflow/tests is
+// not read). A code file takes the text reading (table names, type ids, full package names), the
+// declared type id reading and the leaf reading; a JSON file takes the JSON leaf reading. A finding's
+// detail starts with the reading's own rule id. JSON under config/ is stage 6's. Stated limits: the
+// same as those readings'; JSON under migrations/ (manifest.d) and SQL files are not read; the
+// migration reading reports the names of extensions the lock files pin (and the recorded list's); a
+// name no lock pins (a retired extension) is outside this stage, as such a reading would also report
+// core's reserved identities (the built-in assistant's package name). Next stage: a declared list of
+// core's reserved package identities, then the reading of names no lock pins; also
+// config/build-config.manifest.json (358 leaves today; its cure is generation from the manifests),
+// docker-compose*.yml and other YAML, package.json's pack lists, and short names without a kind suffix
+// (cinatra#5356).
+//
 // RETIRED WORD RULES (cinatra#5060): the five `registry-word-in-core*` rules matched host job
 // names, capability ids, capability id arguments and capability constants against a list of border
 // words. An extension may have any name, so a list of words cannot be the border; the rules and their
@@ -150,7 +168,7 @@
 //
 // COMMENTS ARE NOT CODE. Every scan runs over comment-MASKED text (line numbers
 // preserved). A comment that names a pack to explain a gap states knowledge; it
-// does not encode it.
+// does not encode it. The comments are found by the TypeScript parser (maskComments).
 //
 // THE BASELINE (scripts/ci/core-extension-border-baseline.json) is SHRINK-ONLY. It
 // records the crossings that stood on main the day this gate landed, each with
@@ -295,89 +313,61 @@ export function walkProductFiles(dir, acc = [], repoRoot = null, accept = isProd
   return acc;
 }
 
-/** Replace every comment with spaces, keeping newlines (so line numbers are
- *  unchanged) and never mistaking a `//` inside a string literal for one. */
-export function maskComments(text) {
-  let out = "";
-  let i = 0;
-  const n = text.length;
-  // A `/` opens a REGEX literal (not a comment) when the last significant
-  // character is one that cannot end an expression. Without this state a regex
-  // holding `/` or `*` reads as a comment and the masker would swallow the rest
-  // of the file, DROPPING real crossings — the gate must never lose text.
-  const opensRegex = () => {
-    for (let k = out.length - 1; k >= 0; k -= 1) {
-      const ch = out[k];
-      if (ch === " " || ch === "\n" || ch === "\t" || ch === "\r") continue;
-      return "(,=:[!&|?{};+-*%^~<>".includes(ch);
-    }
-    return true;
-  };
-  while (i < n) {
-    const c = text[i];
-    const next = text[i + 1];
-    if (c === "/" && next !== "/" && next !== "*" && opensRegex()) {
-      out += c;
-      i += 1;
-      let inClass = false;
-      while (i < n && text[i] !== "\n") {
-        if (text[i] === "\\") {
-          out += text[i] + (text[i + 1] ?? "");
-          i += 2;
-          continue;
-        }
-        if (text[i] === "[") inClass = true;
-        else if (text[i] === "]") inClass = false;
-        out += text[i];
-        i += 1;
-        if (!inClass && text[i - 1] === "/") break;
-      }
-      continue;
-    }
-    if (c === "/" && next === "/") {
-      while (i < n && text[i] !== "\n") {
-        out += " ";
-        i += 1;
-      }
-      continue;
-    }
-    if (c === "/" && next === "*") {
-      out += "  ";
-      i += 2;
-      while (i < n && !(text[i] === "*" && text[i + 1] === "/")) {
-        out += text[i] === "\n" ? "\n" : " ";
-        i += 1;
-      }
-      out += i < n ? "  " : "";
-      i += 2;
-      continue;
-    }
-    if (c === '"' || c === "'" || c === "`") {
-      const quote = c;
-      out += c;
-      i += 1;
-      while (i < n) {
-        if (text[i] === "\\") {
-          out += text[i] + (text[i + 1] ?? "");
-          i += 2;
-          continue;
-        }
-        out += text[i];
-        if (text[i] === quote) {
-          i += 1;
-          break;
-        }
-        if (text[i] === "\n" && quote !== "`") {
-          i += 1;
-          break;
-        }
-        i += 1;
-      }
-      continue;
-    }
-    out += c;
-    i += 1;
+/** The comment ranges of `text` as the TypeScript parser reads the file (cinatra#5360): the file is
+ *  parsed with the script kind of its extension (scriptKindOf: JSX for .tsx and .jsx), and for every
+ *  token of the syntax tree (Node.getChildren, which the parser builds with its own template and
+ *  regular expression re-scanning) the trivia before it is read at `token.pos`:
+ *  `ts.getTrailingCommentRanges` gives its comments up to the first line break (those that close the
+ *  line of the token before), `ts.getLeadingCommentRanges` the comments after it. The end-of-file
+ *  token gives the comments after the last token. So a comment
+ *  inside a template's `${ }`, between JSX attributes or after a regular expression that holds `//` is
+ *  found, and a `//` inside a string, a template or a regular expression is not a comment. JsxText is
+ *  no trivia (`<p>// x</p>` is text), so its position is not read; the comment nodes of JSDoc are
+ *  not walked (they lie inside a comment). The parser is error-tolerant: a file with parse
+ *  diagnostics still gives its tree and its comments, and those are masked; no other path is taken. */
+let lastParsed = { file: null, text: null, sf: null };
+
+/** One parse of a file (no parent pointers) for the comment reading and the literal rules; the last
+ *  file's tree is kept, so the readings of one file share one parse. */
+function parseSource(file, text) {
+  if (lastParsed.file !== file || lastParsed.text !== text) {
+    lastParsed = { file, text, sf: ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file)) };
   }
+  return lastParsed.sf;
+}
+
+function commentRanges(text, file) {
+  const sf = parseSource(file, text);
+  const ranges = new Map();
+  const visit = (node) => {
+    if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode) return;
+    const children = node.getChildren(sf);
+    if (children.length === 0) {
+      if (node.kind === ts.SyntaxKind.JsxText) return;
+      for (const r of ts.getTrailingCommentRanges(text, node.pos) ?? []) ranges.set(r.pos, r.end);
+      for (const r of ts.getLeadingCommentRanges(text, node.pos) ?? []) ranges.set(r.pos, r.end);
+      return;
+    }
+    for (const child of children) visit(child);
+  };
+  visit(sf);
+  return ranges;
+}
+
+let lastMasked = { text: null, file: null, out: null };
+
+/** Replace every comment with spaces, keeping newlines (so line numbers and offsets are unchanged).
+ *  The comments are found by the TypeScript parser (commentRanges), never by a hand-made reader.
+ *  `file` names the file only for its extension (the script kind); without it the text is read as
+ *  TypeScript. */
+export function maskComments(text, file = "file.ts") {
+  if (lastMasked.text === text && lastMasked.file === file) return lastMasked.out;
+  const chars = text.split("");
+  for (const [pos, end] of commentRanges(text, file)) {
+    for (let k = pos; k < end; k += 1) if (chars[k] !== "\n") chars[k] = " ";
+  }
+  const out = chars.join("");
+  lastMasked = { text, file, out };
   return out;
 }
 
@@ -448,7 +438,7 @@ function occurrenceDetail(counts, rule, detail) {
  *  pack's type id, and a branch on a pack's package name. */
 export function scanTextForCrossings({ file, text, packs, workspacePackages }) {
   const namespaces = packTypeNamespaces(packs, workspacePackages);
-  const masked = maskComments(text);
+  const masked = maskComments(text, file);
   const out = [];
   const counts = new Map();
   const push = (rule, line, detail, message) => {
@@ -541,7 +531,7 @@ const TOOL_SET_RE =
  *  by scope; the name may not be a pack's. */
 export function scanScopedToolAdmissions({ file, text, packs }) {
   if (!/(?:TOOLS|Tools)\s*(?::[^=]*?)?=\s*new Set/.test(text)) return [];
-  const masked = maskComments(text);
+  const masked = maskComments(text, file);
   const tokens = packNameTokens(packs);
   const out = [];
   const counts = new Map();
@@ -1605,7 +1595,7 @@ export function regexLiteralLeaves(literal, leaves) {
  *  file, a fixture or test helper module). A file the parser cannot read fails closed. */
 function parseLiteralRuleFile(file, text) {
   if (DECLARATION_FILE_RE.test(file) || FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return null;
-  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false, scriptKindOf(file));
+  const sf = parseSource(file, text);
   const broken = (sf.parseDiagnostics ?? [])[0];
   if (broken) {
     throw new Error(
@@ -2281,6 +2271,58 @@ export function configJsonFiles(repoRoot) {
     .map((abs) => relative(repoRoot, abs).split(sep).join("/"))
     .filter((file) => !CONFIG_JSON_EXCLUDED_FILES.has(file))
     .sort();
+}
+
+/** `pack-identity-outside-product-roots` (cinatra#5360, stage 1): the identity readings of the rule
+ *  set, unchanged, over the product files outside src/ and packages/ that the build, the boot and the
+ *  migration runner load. Its own rule id, so the base guard seeds it once and the entries of the
+ *  other rules stay shrink-only. A finding keeps the reading's own rule id as the first part of its
+ *  detail (`<rule>: <detail>`), so two readings of one place stay two keys. */
+export const OUTSIDE_ROOTS_RULE = "pack-identity-outside-product-roots";
+
+/** The root directory whose code files the migration runner loads (node-pg-migrate, migrations/core). */
+export const OUTSIDE_ROOTS_MIGRATIONS_DIR = "migrations/core";
+
+/** The root directory whose JSON files the images load at build or boot. */
+export const OUTSIDE_ROOTS_JSON_DIR = "docker";
+
+/** The code files that are direct children of the repository root (next.config.*, vitest.config.*,
+ *  sentry.*.config.*, eslint.config.*, postcss.config.*, instrumentation-client.*, .pnpmfile.cjs and
+ *  any new one, by default): a source extension, not a declaration file, not a test or spec file.
+ *  Unlike isProductFile, a test runner config is read: vitest.config.ts is loaded by every test run. */
+export function rootCodeFiles(repoRoot) {
+  return readdirSync(repoRoot, { withFileTypes: true })
+    .filter((e) => e.isFile() && SOURCE_EXTENSIONS.has(e.name.slice(e.name.lastIndexOf("."))))
+    .filter((e) => !DECLARATION_FILE_RE.test(e.name) && !/\.(test|spec)\./.test(e.name))
+    .map((e) => e.name)
+    .sort();
+}
+
+/** The files stage 1 reads, repo-relative and sorted, as `{ file, json }`: the root code files, the
+ *  code files under migrations/core (walkProductFiles with isProductFile, so SKIP_DIRS and the test
+ *  name filter hold), and the JSON files under docker/ (walkProductFiles with isProductJsonFile, so
+ *  docker/wayflow/tests and its fixtures are skipped). */
+export function outsideRootsFiles(repoRoot) {
+  const rel = (abs) => relative(repoRoot, abs).split(sep).join("/");
+  const code = [
+    ...rootCodeFiles(repoRoot),
+    ...walkProductFiles(join(repoRoot, OUTSIDE_ROOTS_MIGRATIONS_DIR), [], repoRoot).map(rel),
+  ].map((file) => ({ file, json: false }));
+  const json = walkProductFiles(join(repoRoot, OUTSIDE_ROOTS_JSON_DIR), [], repoRoot, isProductJsonFile).map((abs) => ({ file: rel(abs), json: true }));
+  return [...code, ...json].sort((a, b) => a.file.localeCompare(b.file));
+}
+
+/** The findings of one file outside the roots: a code file through the text, declared type id and
+ *  leaf readings, a JSON file through the JSON leaf reading; each under OUTSIDE_ROOTS_RULE. */
+export function scanOutsideRootsFile({ file, text, json, packs, workspacePackages, declaredTypeIds }) {
+  const found = json
+    ? scanPackLeafJson({ file, text, packs })
+    : [
+        ...scanTextForCrossings({ file, text, packs, workspacePackages }),
+        ...scanDeclaredTypeIds({ file, text, declaredTypeIds, packs, workspacePackages }),
+        ...scanPackLeafLiterals({ file, text, packs }),
+      ];
+  return found.map((f) => ({ ...f, rule: OUTSIDE_ROOTS_RULE, detail: `${f.rule}: ${f.detail}` }));
 }
 
 /** A TypeScript or JavaScript project config, which tsc reads with comments and trailing commas. */
@@ -3247,6 +3289,7 @@ export const KNOWN_RULES = new Set([
   "pack-flow-shape-in-core",
   // cinatra#5354: the keys of core's tool tables.
   "pack-named-core-tool-table",
+  "pack-identity-outside-product-roots",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -3545,6 +3588,11 @@ export function scanRepository({
     ...scanCoreToolRegistrations({ rows: coreToolRegistrations ?? readCoreToolRegistrations(repoRoot), packs: pinnedPacks, readText }),
   );
   findings.push(...scanCoreToolTables({ files: toolRegistrationFiles, packs: pinnedPacks, readText, repoRoot }));
+  // cinatra#5360, stage 1: the files outside src/ and packages/ the build, the boot and the migration runner load.
+  for (const { file, json } of outsideRootsFiles(repoRoot)) {
+    const text = readFileSync(join(repoRoot, file), "utf8");
+    findings.push(...scanOutsideRootsFile({ file, text, json, packs, workspacePackages, declaredTypeIds: typeIds }));
+  }
   keepRecordedKindDetails(findings, baseline.entries);
   // FAIL CLOSED (cinatra#4852): a tree whose product code holds no step-screen
   // kind table would turn the rule off in silence, so it is refused.

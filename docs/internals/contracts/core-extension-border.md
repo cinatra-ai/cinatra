@@ -23,7 +23,9 @@ Tests (also test helpers and stubs under `tests/` and `__stubs__/`), mocks, fixt
 are outside the scan: a
 pack name in a fixture is the fixture doing its job, and a pack name in a generated
 map is the materializer crossing. Comments are masked before every scan, so a comment
-that names a pack to explain a gap states knowledge without encoding it. The
+that names a pack to explain a gap states knowledge without encoding it. The comments are
+found by the TypeScript parser (also inside a template's `${ }`, after a regular expression and
+between JSX attributes); a `//` inside a string or a template is text, not a comment. The
 materialized `extensions/` tree is never walked; it is a pack's own source at a pin. Only the
 manifest of each locked package is read there, for the declared type ids and the step kinds the
 extensions use, and its flow file `cinatra/oas.json`, for the shape values the flows name (below).
@@ -188,9 +190,27 @@ read, by exact path: `config/build-config.manifest.json`, the hand-kept input of
 its comment and annotation fields may name packs; reading it is a next stage. It landed with one
 entry: the embedded skill that `config/skill-packaging-legacy-exceptions.json` names by its pack.
 
+Outside `src/` and `packages/` (cinatra#5360, stage 1), the rule `pack-identity-outside-product-roots`
+runs the same identity readings, unchanged, over the code files at the repository root, the code
+files under `migrations/core/` and, through the JSON leaf reading, the JSON files under `docker/` at
+any depth except in skipped folders such as `docker/wayflow/tests/`. The migration reading reports
+the names of extensions the lock files pin (and the names the recorded list holds); a name no lock
+pins (a retired extension) is outside this stage. For example, the retired workflow package that
+`migrations/core/core__0051_dashboard-contribution-lineage-and-orphan-sweep.mjs` names is not
+reported, and a new cleanup migration that writes the same literal is not reported either.
+Measured on the tree of this stage: in the extensions' scope, the names that are no locked pack, no
+workspace package and no declared dependency of a core `package.json` occur 3 times under
+`migrations/core/`, 0 times in the root code files and under `docker/`, and 16 times in `src/` and
+`packages/`. Of the 3 in `migrations/core/`, 2 are core's own reserved identity of the built-in
+assistant (`@cinatra-ai/cinatra-assistant`, defined in `packages/agents`), which is no extension, so a
+reading of every such name would fail fine work. Next stage: a declared list of core's reserved
+package identities (data, not a word list in the check), then the reading of names no lock pins in
+`migrations/core/`, and after it in `src/` and `packages/`.
+
 Not read in this stage (next stages, tracked in the issue): stylesheets, YAML,
 `config/build-config.manifest.json`, JSON in root directories other than `src/`, `packages/` and
-`config/` (`scripts/`, `migrations/`, `tests/`, `public/`, `.github/`, `docker/`),
+`config/` (`scripts/`, `migrations/`, `tests/`, `public/`, `.github/`; JSON under `docker/` is read by
+`pack-identity-outside-product-roots`, above),
 Markdown and other run-time text files; JSX element and attribute names; a leaf inside a sentence or joined to other characters (`"use <leaf> now"`,
 `"<leaf>-v2"`, `"<leaf>.json"`) or to a substitution (`` `${x}<leaf>` ``). Not part of this rule yet: the
 role-suffix stem (`blog-content` of `blog-content-skill`) and a tool or table name under a pack's
