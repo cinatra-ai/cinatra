@@ -761,7 +761,7 @@ const GROUP_KINDS = {
   tests: { re: /^src\/(?:(?!\.{1,2}\/)[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.test\.[cm]?[jt]sx?$/, form: "a root test file of the form src/<path>.test.<ext>", noun: "file" },
 };
 
-const ENV_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
+export const ENV_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
 
 /**
  * The `env` of the root integration files list: `{ member: { NAME: "value" } }`,
