@@ -372,7 +372,7 @@
       "primitiveName": "artifact_content_read",
       "file": "src/lib/extension-scoped-tools.ts",
       "road": "passthrough",
-      "line": 74
+      "line": 76
     },
     {
       "primitiveName": "artifact_extension_get",
@@ -474,7 +474,7 @@
       "primitiveName": "artifacts_get",
       "file": "src/lib/extension-scoped-tools.ts",
       "road": "passthrough",
-      "line": 73
+      "line": 75
     },
     {
       "primitiveName": "artifacts_list",
@@ -486,7 +486,7 @@
       "primitiveName": "artifacts_list",
       "file": "src/lib/extension-scoped-tools.ts",
       "road": "passthrough",
-      "line": 72
+      "line": 74
     },
     {
       "primitiveName": "artifacts_tombstone",
@@ -888,13 +888,13 @@
       "primitiveName": "extension_data",
       "file": "src/lib/extension-scoped-tools.ts",
       "road": "passthrough",
-      "line": 65
+      "line": 67
     },
     {
       "primitiveName": "extension_tool",
       "file": "src/lib/extension-scoped-tools.ts",
       "road": "passthrough",
-      "line": 71
+      "line": 73
     },
     {
       "primitiveName": "extensions_archive",
@@ -1035,6 +1035,12 @@
       "line": 15
     },
     {
+      "primitiveName": "list_bind",
+      "file": "src/lib/extension-scoped-tools.ts",
+      "road": "passthrough",
+      "line": 94
+    },
+    {
       "primitiveName": "media_feed_podcast_list",
       "file": "extensions/cinatra-ai/media-feeds-connector/src/mcp/registry.ts",
       "road": "mcp",
@@ -1152,7 +1158,7 @@
       "primitiveName": "objects_read",
       "file": "src/lib/extension-scoped-tools.ts",
       "road": "passthrough",
-      "line": 79
+      "line": 81
     },
     {
       "primitiveName": "objects_save",
@@ -1368,7 +1374,7 @@
       "primitiveName": "run_decision_items_used",
       "file": "src/lib/extension-scoped-tools.ts",
       "road": "passthrough",
-      "line": 87
+      "line": 89
     },
     {
       "primitiveName": "run_folder_list",
@@ -1392,7 +1398,7 @@
       "primitiveName": "run_refuse",
       "file": "src/lib/extension-scoped-tools.ts",
       "road": "passthrough",
-      "line": 82
+      "line": 84
     },
     {
       "primitiveName": "schedule_proposal_render",

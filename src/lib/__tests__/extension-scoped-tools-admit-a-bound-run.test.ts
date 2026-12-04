@@ -129,6 +129,7 @@ describe("the names the passthrough admits", () => {
       "artifacts_list",
       "extension_data",
       "extension_tool",
+      "list_bind",
       "objects_read",
       "run_decision_items_used",
       "run_refuse",
@@ -624,7 +625,6 @@ describe("dispatchExtensionScopedTool — which items of the run's released deci
     return dispatchExtensionScopedTool({ tool: "run_decision_items_used", input, run: RUN });
   }
 
-  // red-first-expect: expected { ok: false, status: 403, …(1) } to deeply equal { ok: true, result: { …(2) } }
   it("answers the store's read for the bound run and its organisation, never for a run the request names", async () => {
     const outcome = await ask({ stepId: "send", runId: "run-other", orgId: "org-other", decisionId: "decision-other" });
     expect(outcome).toEqual({ ok: true, result: ANSWER });
@@ -633,7 +633,6 @@ describe("dispatchExtensionScopedTool — which items of the run's released deci
     expect(loadDeclaredToolModule).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: expected { ok: false, status: 403, …(1) } to deeply equal { ok: false, status: 403, …(1) }
   it("refuses a step with no released decision, and a step id that is no name, each in one sentence", async () => {
     const { RunStepToolPolicyRefusal } = await import("@cinatra-ai/agents/store") as unknown as
       { RunStepToolPolicyRefusal: new (code: string) => Error };
@@ -645,7 +644,6 @@ describe("dispatchExtensionScopedTool — which items of the run's released deci
       error: "run_decision_items_used: `stepId` must name a publishing step of this flow" });
   });
 
-  // red-first-expect: expected 403 to be 500 // Object.is equality
   it("answers a failed read with the passthrough's fixed sentence, never the store's text", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});

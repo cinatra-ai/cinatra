@@ -54,6 +54,7 @@ import {
 import {
   collectArtifactBindingsFromOasDocument,
   collectArtifactMaterializeNodesFromOasDocument,
+  collectListBindNodesFromOasDocument,
   describeRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholdersInDocument,
@@ -2821,6 +2822,18 @@ export async function compileOasAgentJson(opts: {
         error:
           `artifact_materialize node validation failed for ${opts.packageName}:\n` +
           materializeResult.errors.join("\n"),
+      };
+    }
+  }
+
+  // 10d. `list_bind` passthrough nodes (cinatra#5278): the step's input follows
+  // the one grammar the host's dispatch reads, so an unknown option is refused here.
+  {
+    const listBindErrors = collectListBindNodesFromOasDocument(parsed).errors;
+    if (listBindErrors.length > 0) {
+      return {
+        ok: false,
+        error: `list_bind node validation failed for ${opts.packageName}:\n` + listBindErrors.join("\n"),
       };
     }
   }
