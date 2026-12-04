@@ -34,6 +34,17 @@
  * `supplied-install-registers-agent-template.test.ts` installs.
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+// THE RUNTIME MOUNT AS REAL FILES. The road decides "rolled back" by the
+// agent's folder under the mount; the folder lives in a temporary directory,
+// reached through the one root the mount path is built from.
+const dataRoot = vi.hoisted(() => ({ dir: "" }));
+vi.mock("@/lib/extension-data-root", () => ({
+  resolveExtensionDataRoot: () => dataRoot.dir,
+}));
 
 const session = vi.hoisted(() => ({
   user: { id: "u1" },
@@ -143,9 +154,10 @@ vi.mock("../wayflow-reload-client", () => ({
   triggerWayflowReload: mockTriggerWayflowReload,
 }));
 
-// The agent's own card, read when the report names nothing for the package.
-const { mockPreflight } = vi.hoisted(() => ({ mockPreflight: vi.fn() }));
-vi.mock("../wayflow-preflight", () => ({ preflightWayflowAgent: mockPreflight }));
+// The agent's own card is read over HTTP when the report names nothing for the
+// package. Only `fetch` is replaced: every module that could send a second
+// reload runs as it is, and every reload goes through the mocked client above.
+const mockFetch = vi.fn();
 
 import {
   installSuppliedArchiveAction,
@@ -190,12 +202,26 @@ beforeEach(() => {
   access.setExtensionInstallAccess.mockResolvedValue(undefined as never);
   store.readAgentTemplateByPackageName.mockResolvedValue({ id: "tpl-curator" } as never);
   mockTriggerWayflowReload.mockResolvedValue(RELOADED);
-  mockPreflight.mockResolvedValue({ code: "OK" });
+  mockFetch.mockReset();
+  mockFetch.mockResolvedValue(new Response("{}", { status: 200 }));
+  vi.stubGlobal("fetch", mockFetch);
+  process.env.WAYFLOW_BASE_URL = "http://runtime.test";
+  dataRoot.dir = mkdtempSync(join(tmpdir(), "supplied-reload-"));
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  delete process.env.WAYFLOW_BASE_URL;
+  const vendorDir = join(dataRoot.dir, ".agent-mount", "acme-agents");
+  if (existsSync(vendorDir)) chmodSync(vendorDir, 0o755);
+  rmSync(dataRoot.dir, { recursive: true, force: true });
 });
+
+/** The agent's folder in the runtime mount, where the materializer writes it. */
+function agentFolder(): string {
+  return join(dataRoot.dir, ".agent-mount", "acme-agents", "list-organizer-agent");
+}
 
 describe("a supplied agent install asks the flow runtime to reload (cinatra#5461)", () => {
   it("reloads exactly once after an agent is installed on the FILE road", async () => {
@@ -283,29 +309,40 @@ describe("a supplied agent install asks the flow runtime to reload (cinatra#5461
     expect(mockTriggerWayflowReload).toHaveBeenCalledTimes(1);
   });
 
-  /** The canonical row as STATE: absent before the install, written by the
-   *  dispatcher, and removed by an uninstall that works. */
-  function rowTrackedByTheInstall(opts: { uninstallRemovesTheRow: boolean }) {
+  /** The canonical row and the agent's folder as STATE: the dispatcher writes
+   *  both; the uninstall removes the row, and the folder only when its disk
+   *  cleanup works (the real one swallows that failure). `retryFails` makes
+   *  the vendor folder read-only, so removing the agent's folder again fails. */
+  function installTrackedOnRowAndDisk(opts: {
+    uninstallRemovesTheRow: boolean;
+    uninstallRemovesTheFiles: boolean;
+    retryFails?: boolean;
+  }) {
     let row: Record<string, unknown> | null = null;
     canonical.readInstalledExtensionByIdentity.mockReset();
     canonical.readInstalledExtensionByIdentity.mockImplementation(async () => row as never);
     road.installSuppliedCandidate.mockImplementation(async () => {
       row = { id: "iext-1", kind: "agent", status: "active" };
+      mkdirSync(join(agentFolder(), "cinatra"), { recursive: true });
+      writeFileSync(join(agentFolder(), "cinatra", "oas.json"), "{}");
       return undefined as never;
     });
     registry.extensionRegistry.uninstall.mockImplementation(async () => {
       if (opts.uninstallRemovesTheRow) row = null;
+      if (opts.uninstallRemovesTheFiles) rmSync(agentFolder(), { recursive: true, force: true });
+      if (opts.retryFails) chmodSync(join(dataRoot.dir, ".agent-mount", "acme-agents"), 0o555);
       return undefined as never;
     });
   }
 
-  it("does not reload when the access write fails and the fresh install IS rolled back", async () => {
-    rowTrackedByTheInstall({ uninstallRemovesTheRow: true });
+  it("does not reload when the access write fails and both the row and the agent's files are removed", async () => {
+    installTrackedOnRowAndDisk({ uninstallRemovesTheRow: true, uninstallRemovesTheFiles: true });
     access.setExtensionInstallAccess.mockRejectedValueOnce(new Error("access store down") as never);
 
     const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
 
     expect(registry.extensionRegistry.uninstall).toHaveBeenCalledTimes(1);
+    expect(existsSync(agentFolder())).toBe(false);
     // The road's own answer for a rollback that worked.
     expect(result).toEqual({
       ok: false,
@@ -316,8 +353,40 @@ describe("a supplied agent install asks the flow runtime to reload (cinatra#5461
     expect(mockTriggerWayflowReload).not.toHaveBeenCalled();
   });
 
-  it("reloads when the access write fails and the rollback of the fresh install FAILS (its bytes stay)", async () => {
-    rowTrackedByTheInstall({ uninstallRemovesTheRow: false });
+  it("removes the agent's files the uninstall left behind, and then counts the rollback (no reload)", async () => {
+    installTrackedOnRowAndDisk({ uninstallRemovesTheRow: true, uninstallRemovesTheFiles: false });
+    access.setExtensionInstallAccess.mockRejectedValueOnce(new Error("access store down") as never);
+
+    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+
+    expect(existsSync(agentFolder())).toBe(false);
+    expect(result).toMatchObject({ ok: false, stage: "access" });
+    expect(mockTriggerWayflowReload).not.toHaveBeenCalled();
+  });
+
+  it("does not count a rollback whose row is gone but whose agent files stay: it says so and reloads", async () => {
+    installTrackedOnRowAndDisk({
+      uninstallRemovesTheRow: true,
+      uninstallRemovesTheFiles: false,
+      retryFails: true,
+    });
+    access.setExtensionInstallAccess.mockRejectedValueOnce(new Error("access store down") as never);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+
+    expect(existsSync(agentFolder())).toBe(true);
+    expect(result).toEqual({
+      ok: false,
+      error:
+        "The access scope could not be saved and the install could not be rolled back — this needs recovery. The agent's files are still in the flow runtime's folder, so the runtime can load it. Check the installed-extensions list before retrying.",
+      stage: "access-partial",
+    });
+    expect(mockTriggerWayflowReload).toHaveBeenCalledTimes(1);
+  });
+
+  it("reloads when the access write fails and the canonical row of the fresh install stays live", async () => {
+    installTrackedOnRowAndDisk({ uninstallRemovesTheRow: false, uninstallRemovesTheFiles: false });
     access.setExtensionInstallAccess.mockRejectedValueOnce(new Error("access store down") as never);
 
     const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
@@ -424,32 +493,32 @@ describe("the verdict reads the runtime, not this install's row", () => {
 
     expect(result.ok).toBe(true);
     expect(result.ok && result.warnings).toBeFalsy();
-    expect(mockPreflight).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it("gives no warning for a re-anchored install with an empty delta whose card the runtime serves", async () => {
     mockTriggerWayflowReload.mockResolvedValueOnce({ ok: true, report: EMPTY_DELTA });
-    mockPreflight.mockResolvedValueOnce({ code: "OK" });
+    mockFetch.mockResolvedValueOnce(new Response("{}", { status: 200 }));
 
     const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
 
     expect(result.ok).toBe(true);
     expect(result.ok && result.warnings).toBeFalsy();
-    expect(mockPreflight).toHaveBeenCalledTimes(1);
-    expect(mockPreflight.mock.calls[0]![0]).toBe(PACK);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(String(mockFetch.mock.calls[0]![0])).toBe(
+      "http://runtime.test/agents/acme-agents/list-organizer-agent/.well-known/agent-card.json",
+    );
+    expect(mockTriggerWayflowReload).toHaveBeenCalledTimes(1);
   });
 
   it("warns for a package the report names nowhere and whose card the runtime does not serve", async () => {
     mockTriggerWayflowReload.mockResolvedValueOnce({ ok: true, report: EMPTY_DELTA });
-    mockPreflight.mockResolvedValueOnce({
-      code: "WAYFLOW_AGENT_NOT_REGISTERED",
-      error: "not registered",
-      packageName: PACK,
-      expectedUrl: "http://runtime/agents/acme-agents/list-organizer-agent/.well-known/agent-card.json",
-    });
+    mockFetch.mockResolvedValue(new Response("not found", { status: 404 }));
 
     const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
 
+    // The card read only asks: one reload in total, never a second one.
+    expect(mockTriggerWayflowReload).toHaveBeenCalledTimes(1);
     expect(result.ok).toBe(true);
     const warnings = result.ok ? (result.warnings ?? []) : [];
     expect(warnings).toHaveLength(1);

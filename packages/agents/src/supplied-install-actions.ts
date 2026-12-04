@@ -774,7 +774,7 @@ async function installAtScope(
             error: `${refusal} A version of it was already installed, so nothing was uninstalled — check it on the installed-extensions list before retrying.`,
           };
         }
-        const rolledBack = await rollbackFreshSuppliedInstall({
+        const { rolledBack, filesLeft } = await rollbackFreshInstallAndFiles(candidate.kind, {
           identity,
           packageName: candidate.packageName,
           version: candidate.version,
@@ -785,7 +785,7 @@ async function installAtScope(
           ok: false,
           error: rolledBack
             ? `${refusal} The install was rolled back, so nothing was left installed.`
-            : `${refusal} The install could not be rolled back — this needs recovery. Check the installed-extensions list before retrying.`,
+            : `${refusal} The install could not be rolled back — this needs recovery.${filesLeft ? AGENT_FILES_LEFT : ""} Check the installed-extensions list before retrying.`,
         };
       }
     }
@@ -833,7 +833,7 @@ async function installAtScope(
           stage: "access-partial",
         };
       }
-      const rolledBack = await rollbackFreshSuppliedInstall({
+      const { rolledBack, filesLeft } = await rollbackFreshInstallAndFiles(candidate.kind, {
         identity,
         packageName: candidate.packageName,
         version: candidate.version,
@@ -844,7 +844,7 @@ async function installAtScope(
         ok: false,
         error: rolledBack
           ? "The access scope could not be saved, so the install was rolled back. Nothing was left installed at a broader scope than you chose."
-          : "The access scope could not be saved and the install could not be rolled back — this needs recovery. Check the installed-extensions list before retrying.",
+          : `The access scope could not be saved and the install could not be rolled back — this needs recovery.${filesLeft ? AGENT_FILES_LEFT : ""} Check the installed-extensions list before retrying.`,
         stage: rolledBack ? "access" : "access-partial",
       };
     }
@@ -1003,14 +1003,25 @@ async function notServedReason(
   // mounted is a silent skip (docker/wayflow/agent_loader.py, the reload
   // discovery). The report carries only a count of mounted agents, not their
   // labels, so the agent's own card answers instead: the runtime routes it only
-  // for a mounted agent. This is the chat preflight's own read.
-  const { preflightWayflowAgent } = await import("./wayflow-preflight");
-  const probe = await preflightWayflowAgent(packageName);
-  if (probe.code === "OK") return null;
-  if (probe.code === "WAYFLOW_AGENT_NOT_REGISTERED") {
-    return `the runtime does not serve ${label} after the reload`;
+  // for a mounted agent. The chat preflight reads the same card at the same
+  // address, but on a 404 it reloads by itself; this read only asks, so the
+  // upload sends exactly one reload. A 404 means not mounted; any other answer
+  // means mounted, as the preflight reads it.
+  const [{ resolveWayflowUrl }, { wayflowAgentCardUrl, WAYFLOW_PREFLIGHT_TIMEOUT_MS }] =
+    await Promise.all([import("./wayflow-url"), import("./wayflow-preflight")]);
+  let status: number;
+  try {
+    const res = await fetch(wayflowAgentCardUrl(resolveWayflowUrl(packageName)), {
+      method: "GET",
+      signal: AbortSignal.timeout(WAYFLOW_PREFLIGHT_TIMEOUT_MS),
+    });
+    status = res.status;
+  } catch (probeErr) {
+    return `the runtime's card for ${label} could not be read: ${
+      probeErr instanceof Error ? probeErr.message : String(probeErr)
+    }`;
   }
-  return `the runtime's card for ${label} could not be read: ${probe.reason}`;
+  return status === 404 ? `the runtime does not serve ${label} after the reload` : null;
 }
 
 /**
@@ -1027,6 +1038,48 @@ async function notServedReason(
  */
 function withoutServerPaths(message: string): string {
   return message.replace(/(?:\/[\w.@+-]+){2,}\/?/g, "a path on the server");
+}
+
+/** Said when a rollback left the agent's files in the runtime's folder. */
+const AGENT_FILES_LEFT =
+  " The agent's files are still in the flow runtime's folder, so the runtime can load it.";
+
+/**
+ * A rollback that leaves nothing runnable behind. For an agent, the canonical
+ * row going inactive is not enough: the agent uninstall removes the agent's
+ * folder in the runtime mount best-effort and swallows a failure
+ * (extension-handler.ts, the uninstall's disk cleanup), and a folder left there
+ * is mounted by the next reload. So the folder is checked with the purge
+ * saga's own presence check (`extensionDirPresent`, the `<vendor>/<slug>`
+ * folder under the mount, the same path the materializer writes), removed once
+ * more if it is still there (`rmDirForRolledBackInstall`), and checked again.
+ * The FOLDER, not its published marker, decides: any file left is something
+ * this install wrote and did not undo. A folder that is still there means the
+ * install was NOT rolled back.
+ */
+async function rollbackFreshInstallAndFiles(
+  kind: SuppliedPackageKind,
+  input: Parameters<typeof rollbackFreshSuppliedInstall>[0],
+): Promise<{ rolledBack: boolean; filesLeft: boolean }> {
+  const rowRolledBack = await rollbackFreshSuppliedInstall(input);
+  // A row that is still live is already "not rolled back"; its files stay with it.
+  if (kind !== "agent" || !rowRolledBack) return { rolledBack: rowRolledBack, filesLeft: false };
+  const { extensionDirPresent, rmDirForRolledBackInstall } = await import(
+    "./extension-handler-rollback"
+  );
+  if (extensionDirPresent(input.packageName)) {
+    try {
+      await rmDirForRolledBackInstall(input.packageName);
+    } catch (rmErr) {
+      // eslint-disable-next-line no-console
+      console.error(
+        "[supplied-install-actions] the agent's folder could not be removed after a rollback:",
+        rmErr instanceof Error ? rmErr.message : rmErr,
+      );
+    }
+  }
+  const filesLeft = extensionDirPresent(input.packageName);
+  return { rolledBack: rowRolledBack && !filesLeft, filesLeft };
 }
 
 async function rollbackFreshSuppliedInstall(input: {

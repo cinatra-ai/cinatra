@@ -73,6 +73,13 @@ const defaultFetch: PreflightFetch = (url, init) =>
 
 const PREFLIGHT_TIMEOUT_SENTINEL = Symbol("wayflow-preflight-timeout");
 
+/** The agent card's address under an agent's runtime base URL
+ *  (`resolveWayflowUrl`). Shared with the Upload Extension road's card read
+ *  (supplied-install-actions.ts), which asks only and never reloads. */
+export function wayflowAgentCardUrl(agentBaseUrl: string): string {
+  return `${agentBaseUrl.replace(/\/+$/, "")}/.well-known/agent-card.json`;
+}
+
 /**
  * Probe the WayFlow agent-card endpoint for `packageName`. See module
  * docstring for full semantics. Returns one of OK |
@@ -101,7 +108,7 @@ export async function preflightWayflowAgent(
     };
   }
 
-  const expectedUrl = `${baseUrl.replace(/\/+$/, "")}/.well-known/agent-card.json`;
+  const expectedUrl = wayflowAgentCardUrl(baseUrl);
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | null = null;
   const timeoutPromise = new Promise<typeof PREFLIGHT_TIMEOUT_SENTINEL>(
