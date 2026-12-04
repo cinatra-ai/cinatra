@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 // The module is loaded inside each test.
 let newRows, judgeRecords, parseFullySkipped, SKIP_RULE, fileStatus, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
 const load = async () => {
@@ -1449,25 +1450,25 @@ describe("the workflow jobs", () => {
     });
 
     // cinatra#5528: the registry preflight file runs here, so this job starts
-    // the gated job's disposable registry with the same two steps, letter for
-    // letter, and makes a skip of that file fatal the same way.
-    it("starts and stops the disposable registry with the gated job's own steps, and requires it", () => {
-      const step = (block, name) => {
-        const lines = block.split("\n");
-        const at = lines.findIndex((l) => l.startsWith(`      - name: ${name}`));
-        if (at < 0) return null;
-        // The step ends at the next step or comment of the job, or where the job ends.
-        const end = lines.findIndex((l, i) => i > at && /^(?: {0,5}\S| {6}[-#])/.test(l));
-        return lines.slice(at, end < 0 ? undefined : end).join("\n").trimEnd();
-      };
+    // the gated job's disposable registry with the same two steps, before the
+    // suite runs and stopped after it, and makes a skip of that file fatal the
+    // same way. Read from the parsed workflow (the `yaml` package), not by line.
+    it("starts the gated job's registry before the suite and stops it after, and requires it in the job env", () => {
+      const jobs = parseYaml(workflow).jobs;
+      const [own, theirs] = [jobs[INT], jobs["agents-integration-db"]];
+      expect(own.env?.CINATRA_TEST_VERDACCIO_REQUIRED).toBe("1");
+      expect(own.env.CINATRA_TEST_VERDACCIO_REQUIRED).toBe(theirs.env?.CINATRA_TEST_VERDACCIO_REQUIRED);
+      const at = (steps, pred) => steps.findIndex(pred);
+      const named = (name) => (s) => typeof s.name === "string" && s.name.startsWith(name);
+      const start = at(own.steps, named("Start a disposable Verdaccio"));
+      const stop = at(own.steps, named("Stop the disposable Verdaccio"));
+      const suite = at(own.steps, (s) => s.run === "node scripts/ci/required-only-root-suite.mjs --run --suite agents-integration");
+      expect([start, suite, stop].every((i) => i >= 0), "the start, suite and stop steps").toBe(true);
+      expect(start < suite && suite < stop, `start ${start}, suite ${suite}, stop ${stop}`).toBe(true);
       for (const name of ["Start a disposable Verdaccio", "Stop the disposable Verdaccio"]) {
-        expect(step(job(INT), name), name).not.toBeNull();
-        expect(step(job(INT), name), name).toBe(step(gated(), name));
+        expect(own.steps.find(named(name)), name).toEqual(theirs.steps.find(named(name)));
       }
-      expect(step(job(INT), "Stop the disposable Verdaccio")).toContain("if: ${{ always() }}");
-      const required = (b) => b.match(/^ {6}CINATRA_TEST_VERDACCIO_REQUIRED: (.+)$/m)?.[1];
-      expect(required(job(INT))).toBe('"1"');
-      expect(required(job(INT))).toBe(required(gated()));
+      expect(own.steps[stop].if).toBe("${{ always() }}");
     });
 
     // The root integration tiers (cinatra#5058): their own job, with the same

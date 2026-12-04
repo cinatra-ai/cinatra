@@ -5362,10 +5362,11 @@ jobs:
   # cinatra#5058: the packages/agents INTEGRATION suite with only the required
   # extensions present. The database and Redis are this job's own service
   # containers on RANDOM host ports, as in `agents-integration-db` (cinatra#3267);
-  # no step starts a server or a step-run container, and the prune writes its
+  # no step starts a server; the one step-run container, the disposable
+  # Verdaccio of `agents-integration-db` (cinatra#5528), takes a per-job name
+  # and a random host port as there, and the prune writes its
   # record to this job's own $RUNNER_TEMP, so no fixed port, name or path is
-  # shared with a job on the same machine. No Verdaccio: the one registry case
-  # that needs it skips here and stays required in `agents-integration-db`.
+  # shared with a job on the same machine.
   presence-degraded-agents-integration-suite:
     name: Presence-degraded agents integration suite (required-only universe)
     needs: detect
