@@ -415,7 +415,9 @@ function undeclaredConnectorZip(): Buffer {
 // (`isEmailConnector`, src/lib/email-send-providers.ts): a definition, `send`,
 // `findReply` and `getStatus`. It reports itself connected and able to send
 // platform mail, because the routing picker at /connectors/email offers only
-// such providers; its `send` throws, so nothing is ever sent.
+// such providers; its `send` throws, so nothing is ever sent. Being eligible,
+// it would take or block the instance's platform mail while registered, so its
+// cell archives it again whatever the point answers.
 function providerConnectorName(tag: string): string {
   return `@${VENDOR}/upload-walk-${tag}-mail-connector`;
 }
@@ -832,6 +834,19 @@ for (const palette of PALETTES) {
     // mail, and routing the instance's password-reset and verification mail to
     // a provider that cannot send would change what every later cell of this
     // job stands on.
+    //
+    // THE CELL LEAVES NO PROVIDER BEHIND. With no assignment, platform mail
+    // goes to the one eligible provider (connected and able to send platform
+    // mail), and with two eligible providers to none
+    // (`resolvePurposeConnectorId`, src/lib/email-system.ts). A made-up
+    // provider left registered would therefore either take the instance's mail
+    // and fail every send, or stop the automatic choice of a real provider. So
+    // whatever the point answers, and also when `point` throws because a listed
+    // point passed, the cell archives the made-up connector the way an admin
+    // does, from its settings page; a platform admin's archive tears down the
+    // package's capability providers in the running process. When the install
+    // was refused, nothing was installed, the settings page answers "not
+    // found", and the clean-up does nothing.
     // -----------------------------------------------------------------------
     test(`CELL4 ${palette}: a made-up connector's email provider is offered by the email routing picker`, async ({
       page,
@@ -846,41 +861,86 @@ for (const palette of PALETTES) {
 
       await installAtChosenScope(page);
 
-      const offered = await point("connector.capability-provider-offered", async () => {
-        // The install ends one of two ways the screen draws: the connector's
-        // own setup surface, or a refusal on the toast surface. A refusal is
-        // carried in this point's message in the screen's own words.
-        const refusal = page.locator('[data-sonner-toast][data-type="error"]').first();
-        const setupSurface = page.locator('[data-conformance-id="connector-setup"]');
-        await expect(refusal.or(setupSurface).first()).toBeVisible({ timeout: 90_000 });
-        if ((await refusal.count()) > 0) {
-          const text = (await refusal.locator("[data-title]").first().innerText())
-            .replace(/\s+/g, " ")
-            .trim();
-          throw new Error(`the upload screen refused the install: ${text}`);
-        }
+      // THE CLEAN-UP. It depends on one fact only: whether the made-up
+      // connector is installed, read from its settings page (a package with no
+      // install row answers "not found" there).
+      async function archiveMadeUpProviderIfInstalled(): Promise<void> {
+        await page.goto(
+          `/configuration/extensions/settings/connector/${providerConnectorName(tag)}`,
+        );
+        const notFound = page.getByText("Page not found");
+        const maintenance = page.locator('[data-slot="settings-maintenance"]');
+        await expect(notFound.or(maintenance).first()).toBeVisible({ timeout: 60_000 });
+        if ((await maintenance.count()) === 0) return;
+        await maintenance.getByRole("button", { name: "Archive", exact: true }).click();
+        await page.waitForURL(/\/configuration\/extensions\/?(?:[?#].*)?$/, { timeout: 60_000 });
+        // Where it matters: the routing picker's page no longer carries it.
         await page.goto("/connectors/email");
         await applyPalette(page, palette);
-        const routing = page.locator("form").filter({ hasText: "Platform & transactional" });
-        const picker = routing.getByRole("combobox");
-        await expect(picker).toBeVisible({ timeout: 30_000 });
-        await picker.click();
-        await expect(page.getByRole("option", { name: label })).toBeVisible({ timeout: 30_000 });
-        await shot(page, `cell4-capability-provider-offered-${palette}`);
-        await page.keyboard.press("Escape");
-      });
-      // THE CONSUMER, SHOWN WORKING WITHOUT THE PROVIDER. When the point did
-      // not hold, the routing form still draws its picker and the made-up
-      // provider is nowhere on the page, so the listed failure is the
-      // provider's absence and not a page that did not draw.
-      if (!offered) {
-        await page.goto("/connectors/email");
-        await applyPalette(page, palette);
-        const routing = page.locator("form").filter({ hasText: "Platform & transactional" });
-        await expect(routing.getByRole("combobox")).toBeVisible({ timeout: 30_000 });
+        await expect(
+          page.locator("form").filter({ hasText: "Platform & transactional" }).getByRole("combobox"),
+        ).toBeVisible({ timeout: 30_000 });
         await expect(page.getByText(label)).toHaveCount(0);
-        await shot(page, `cell4-capability-provider-absent-${palette}`);
       }
+
+      async function assertProviderOffered(): Promise<void> {
+        const offered = await point("connector.capability-provider-offered", async () => {
+          // The install ends one of two ways the screen draws: the connector's
+          // own setup surface, or a refusal on the toast surface. A refusal is
+          // carried in this point's message in the screen's own words.
+          const refusal = page.locator('[data-sonner-toast][data-type="error"]').first();
+          const setupSurface = page.locator('[data-conformance-id="connector-setup"]');
+          await expect(refusal.or(setupSurface).first()).toBeVisible({ timeout: 90_000 });
+          if ((await refusal.count()) > 0) {
+            const text = (await refusal.locator("[data-title]").first().innerText())
+              .replace(/\s+/g, " ")
+              .trim();
+            throw new Error(`the upload screen refused the install: ${text}`);
+          }
+          await page.goto("/connectors/email");
+          await applyPalette(page, palette);
+          const routing = page.locator("form").filter({ hasText: "Platform & transactional" });
+          const picker = routing.getByRole("combobox");
+          await expect(picker).toBeVisible({ timeout: 30_000 });
+          await picker.click();
+          await expect(page.getByRole("option", { name: label })).toBeVisible({ timeout: 30_000 });
+          await shot(page, `cell4-capability-provider-offered-${palette}`);
+          await page.keyboard.press("Escape");
+        });
+        // THE CONSUMER, SHOWN WORKING WITHOUT THE PROVIDER. When the point did
+        // not hold, the routing form still draws its picker and the made-up
+        // provider is nowhere on the page, so the listed failure is the
+        // provider's absence and not a page that did not draw.
+        if (!offered) {
+          await page.goto("/connectors/email");
+          await applyPalette(page, palette);
+          const routing = page.locator("form").filter({ hasText: "Platform & transactional" });
+          await expect(routing.getByRole("combobox")).toBeVisible({ timeout: 30_000 });
+          await expect(page.getByText(label)).toHaveCount(0);
+          await shot(page, `cell4-capability-provider-absent-${palette}`);
+        }
+      }
+
+      // The point, then the clean-up, which runs whatever the point did:
+      // held, failed as listed, or threw (a listed point that passed, or a
+      // fault). A clean-up failure is reported beside the point's own failure,
+      // never in place of it.
+      let failure: unknown = null;
+      try {
+        await assertProviderOffered();
+      } catch (error) {
+        failure = error;
+      }
+      try {
+        await archiveMadeUpProviderIfInstalled();
+      } catch (cleanupError) {
+        if (failure === null) throw cleanupError;
+        throw new Error(
+          `${String((failure as Error)?.message ?? failure)}\n…and the clean-up failed too: ` +
+            String((cleanupError as Error)?.message ?? cleanupError),
+        );
+      }
+      if (failure !== null) throw failure;
     });
   });
 }

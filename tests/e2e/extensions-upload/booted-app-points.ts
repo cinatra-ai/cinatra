@@ -27,6 +27,18 @@
 //                                        uploaded package's `capabilities` port is not
 //                                        granted, so the install is refused
 //
+// The made-up email provider must not outlive its cell. With no assignment,
+// platform mail goes to the one eligible provider (connected and able to send
+// platform mail); with two, to none (src/lib/email-system.ts,
+// `resolvePurposeConnectorId`). So a made-up provider that stayed would either
+// take the instance's password-reset and verification mail and fail every
+// send, or, beside one real eligible provider, end that provider's automatic
+// choice and stop platform mail. The cell therefore archives the made-up
+// connector from its settings page whatever the point answers (a platform
+// admin's archive tears down the package's capability providers in the
+// running process), and asserts the routing picker's page no longer carries
+// it; when the install was refused there is nothing to archive.
+//
 // Not points: the skills catalog and the installed-extensions list, where the
 // walk lands after an install, show that the package installed; they are not a
 // place where core uses the package's contribution.
