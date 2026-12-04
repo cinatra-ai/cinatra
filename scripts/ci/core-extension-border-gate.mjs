@@ -128,6 +128,16 @@
 // core declares through drizzle and the background job names and job ids of JOB_NAMES_FILE. Stage 3
 // (rule `vendor-short-name-in-core-export`) reads the names core's code files export.
 //
+// PAGE IMPORTS (cinatra#5361, rules `core-page-imports-vendor-named-module` and
+// `core-page-imports-vendor-named-package-export`): a route entry file that imports a module the
+// vendor-name rule reports. Stage 1 reads relative and tsconfig-aliased specifiers. Stage 2 reads a
+// bare specifier of a workspace package with an `exports` map, in the two export forms the workspace
+// packages use today (an exact key with a string target or a one-level conditions object of
+// strings); an import through any other form is not judged.
+// Stage 2 is a rule of its own because a rule on main only shrinks: a later stage of the same property is seeded once
+// with what it finds. Each specifier takes one road, so an import is reported once. See the contract
+// doc's section of the same names.
+//
 // OUTSIDE THE ROOTS (cinatra#5360, stage 1, rule `pack-identity-outside-product-roots`): the
 // identity readings, unchanged, over the files outside src/ and packages/ that the build, the boot
 // and the migration runner load: the code files (SOURCE_EXTENSIONS) that are direct children of the
@@ -3656,40 +3666,100 @@ export function moduleSpecifiersOf({ file, text }) {
   return out;
 }
 
-/** The findings of `core-page-imports-vendor-named-module`: a route entry file (routeEntryFiles)
- *  names, in an import form of moduleSpecifiersOf, a module whose file, or a folder on that file's
- *  path, is a name `vendorFindings` reports. Only a relative or tsconfig-aliased specifier is read:
- *  it is resolved through the product's tsconfig paths (specifierPath) and completed to a file by the
- *  application's path completion (`Modules.tryFile`). Any other specifier, an import through a
- *  workspace package's `exports` map among them, is not read. A folder the page itself stands in is
- *  the page's own name and is left to `vendor-short-name-in-core-name`. One hop: what the imported
- *  module imports in turn is not read. */
-export function pageVendorImportFindings({ repoRoot, vendorFindings, aliases = [] }) {
+// `core-page-imports-vendor-named-package-export` (cinatra#5361, stage 2): the same property as
+// the rule above, for a bare import of a workspace package that has an `exports` map. It is a rule
+// of its own because a rule on main only shrinks: a later stage of the same property is seeded once
+// with what it finds. See the section of the rule above in
+// docs/internals/contracts/core-extension-border.md.
+export const PAGE_EXPORTS_IMPORT_RULE = "core-page-imports-vendor-named-package-export";
+
+/** The targets the check reads for `subpath` (`.` or `./<rest>`) in a package's `exports` value. It
+ *  reads only the two forms the workspace packages use today, under an EXACT subpath key of an
+ *  `exports` object: a string target, and a one-level conditions object whose values are all strings,
+ *  of which every value up to and including the first `default` is taken (a key after `default` is
+ *  never reached). Condition names are not interpreted. A target is used as written when it starts
+ *  with `./`. Returns the targets, or null for any other form: no workspace package uses one today,
+ *  so it is a next stage, and an import through it is not judged. */
+export function exportEntryTargets(exportsValue, subpath) {
+  const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  if (!isObject(exportsValue) || !Object.keys(exportsValue).every((k) => k.startsWith(".")) || !Object.hasOwn(exportsValue, subpath)) return null;
+  const entry = exportsValue[subpath];
+  let targets = null;
+  if (typeof entry === "string") targets = [entry];
+  else if (isObject(entry) && Object.values(entry).every((v) => typeof v === "string")) {
+    const keys = Object.keys(entry);
+    const upTo = keys.indexOf("default");
+    targets = (upTo < 0 ? keys : keys.slice(0, upTo + 1)).map((k) => entry[k]);
+  }
+  return targets && targets.every((t) => t.startsWith("./")) ? targets : null;
+}
+
+/** The findings of `core-page-imports-vendor-named-module` and of
+ *  `core-page-imports-vendor-named-package-export`: a route entry file (routeEntryFiles) names, in an
+ *  import form of moduleSpecifiersOf, a module whose file, or a folder on that file's path, is a name
+ *  `vendorFindings` reports. A relative or tsconfig-aliased specifier is resolved through the
+ *  product's tsconfig paths (specifierPath) and completed to a file by the application's path
+ *  completion (`Modules.tryFile`); its finding is the first rule's. A bare specifier that no alias
+ *  maps and whose package name is a workspace package (`workspaceDirs`) with an `exports` map is read
+ *  through that map, in the two forms exportEntryTargets reads, each target a finding of the second
+ *  rule when it is vendor-named. An import through any other form is not judged. Each specifier
+ *  takes exactly one of the two roads, so one import is reported once. A folder the page itself
+ *  stands in is the page's own name and is left to `vendor-short-name-in-core-name`. One hop: what
+ *  the imported module imports in turn is not read. */
+export function pageVendorImportFindings({ repoRoot, vendorFindings, aliases = [], workspaceDirs = new Map() }) {
   const reported = new Map(vendorFindings.map((f) => [f.file, f.detail]));
   const modules = new Modules(repoRoot);
+  const manifests = new Map();
+  const exportsOf = (dir) => {
+    if (!manifests.has(dir)) {
+      let value;
+      try {
+        value = JSON.parse(readFileSync(join(repoRoot, dir, "package.json"), "utf8")).exports;
+      } catch {
+        /* loadPackUniverse read this manifest already; an unreadable one shields no name there either */
+      }
+      manifests.set(dir, value);
+    }
+    return manifests.get(dir);
+  };
+  // The module paths a specifier reaches, with the rule its findings belong to.
+  const reached = (specifier, file) => {
+    const path = specifierPath(specifier, file, aliases);
+    if (path !== null) return { rule: PAGE_IMPORT_RULE, paths: [modules.tryFile(path) ?? path] };
+    const segs = specifier.split("/");
+    const nameParts = specifier.startsWith("@") ? 2 : 1;
+    const dir = workspaceDirs.get(segs.slice(0, nameParts).join("/"));
+    const exportsValue = dir === undefined ? undefined : exportsOf(dir);
+    if (exportsValue === undefined) return null;
+    const subpath = segs.length > nameParts ? `./${segs.slice(nameParts).join("/")}` : ".";
+    const targets = exportEntryTargets(exportsValue, subpath);
+    if (!targets) return null;
+    return { rule: PAGE_EXPORTS_IMPORT_RULE, paths: [...new Set(targets.map((t) => posix.join(dir, t)))] };
+  };
   const out = [];
   for (const file of routeEntryFiles(repoRoot)) {
     const own = posix.dirname(file);
     const counts = new Map();
     for (const { specifier, line } of moduleSpecifiersOf({ file, text: readFileSync(join(repoRoot, file), "utf8") })) {
-      // A relative or tsconfig-aliased specifier only; a path no file completes is compared as written.
-      const path = specifierPath(specifier, file, aliases);
-      if (path === null) continue;
-      const imported = modules.tryFile(path) ?? path;
-      let named = reported.has(imported) ? imported : null;
-      for (let d = posix.dirname(imported); !named && d !== "." && d !== "/" && d !== ""; d = posix.dirname(d)) {
-        if (reported.has(d) && own !== d && !own.startsWith(`${d}/`)) named = d;
+      // A path no file completes is compared as written. Any other bare specifier is not read.
+      const r = reached(specifier, file);
+      if (!r) continue;
+      for (const imported of r.paths) {
+        let named = reported.has(imported) ? imported : null;
+        for (let d = posix.dirname(imported); !named && d !== "." && d !== "/" && d !== ""; d = posix.dirname(d)) {
+          if (reported.has(d) && own !== d && !own.startsWith(`${d}/`)) named = d;
+        }
+        if (!named) continue;
+        out.push(
+          finding(
+            r.rule,
+            file,
+            line,
+            occurrenceDetail(counts, r.rule, `imports ${imported} (${reported.get(named)})`),
+            "a core page imports a module core names after an outside vendor's extension; core never names an installed extension",
+          ),
+        );
       }
-      if (!named) continue;
-      out.push(
-        finding(
-          PAGE_IMPORT_RULE,
-          file,
-          line,
-          occurrenceDetail(counts, PAGE_IMPORT_RULE, `imports ${imported} (${reported.get(named)})`),
-          "a core page imports a module core names after an outside vendor's extension; core never names an installed extension",
-        ),
-      );
     }
   }
   return out;
@@ -4041,6 +4111,8 @@ export function vendorDeclaredNameFindings({ rule, declared, vendors }) {
 export const KNOWN_RULES = new Set([
   // cinatra#5361, stage 1.
   "core-page-imports-vendor-named-module",
+  // cinatra#5361, stage 2: the same property through a workspace package's `exports` map.
+  "core-page-imports-vendor-named-package-export",
   "pack-table-literal",
   "pack-type-id-in-core",
   "pack-package-name-branch",
@@ -4428,7 +4500,8 @@ export function scanRepository({
     const vendorFindings = vendorShortNameFindings({ names, vendors });
     findings.push(...vendorFindings);
     // cinatra#5361, stage 1: a route entry file that imports a module the line above reports.
-    findings.push(...pageVendorImportFindings({ repoRoot, vendorFindings, aliases }));
+    // cinatra#5361, stage 2: the same, for an import through a workspace package's `exports` map.
+    findings.push(...pageVendorImportFindings({ repoRoot, vendorFindings, aliases, workspaceDirs }));
     // cinatra#5357, stage 2: the tables and background jobs core declares, with the same vendors.
     findings.push(
       ...vendorDeclaredNameFindings({ rule: VENDOR_TABLE_RULE, declared: coreDeclaredTables(repoRoot), vendors }),

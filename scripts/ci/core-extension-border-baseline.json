@@ -3,6 +3,7 @@
   "schemaVersion": 1,
   "rules": [
     "core-page-imports-vendor-named-module",
+    "core-page-imports-vendor-named-package-export",
     "materialized-extension-file",
     "pack-named-core-tool",
     "pack-named-passthrough",
@@ -87,6 +88,11 @@
       "rule": "core-page-imports-vendor-named-module",
       "key": "src/app/setup/secrets/page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)",
       "reason": "A standing core page that imports a module core names after one vendor: the gateway of one vendor in core on the setup secrets page. cinatra#5500 removes it."
+    },
+    {
+      "rule": "core-page-imports-vendor-named-package-export",
+      "key": "src/app/configuration/skills/page.tsx::imports packages/sdk-ui/src/nango.ts (file nango carries nango)",
+      "reason": "A standing core page that imports, through a workspace package's exports map, a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
     },
     {
       "rule": "hand-catalog-reader-in-core",
