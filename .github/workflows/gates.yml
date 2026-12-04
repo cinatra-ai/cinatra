@@ -94,6 +94,7 @@ jobs:
               - 'scripts/extensions/**'
               - '.github/actions/**'
               - 'vitest.config.ts'
+              - 'vitest.placeholder-db-url.ts'
               - 'tsconfig.json'
               - 'package.json'
               - 'pnpm-lock.yaml'
