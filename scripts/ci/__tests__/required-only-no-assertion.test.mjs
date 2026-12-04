@@ -41,6 +41,26 @@ const SKIPPED = ['import { existsSync } from "node:fs";', 'import { expect, it }
 // A subject file whose every test asserts.
 const OK = ['import { existsSync } from "node:fs";', 'import { expect, it } from "vitest";', 'it("names the extensions folder", () => expect(existsSync("extensions")).toBe(false));', ""].join("\n");
 
+// A subject-worded file that asserts through Node's assert module: it passes, and
+// --expect.requireAssertions (which counts `expect` only) would call it assertionless.
+const NODE_ASSERT = [
+  'import assert from "node:assert/strict";',
+  'import { existsSync } from "node:fs";',
+  'import { it } from "vitest";',
+  'it("finds no example-org folder under extensions", () => assert.equal(existsSync("extensions/example-org/absent-agent"), false));',
+  "",
+].join("\n");
+// The same file without the assert module, its test returning early: it asserts nothing.
+const NODE_ASSERT_GONE = [
+  'import { existsSync } from "node:fs";',
+  'import { expect, it } from "vitest";',
+  'it("finds no example-org folder under extensions", () => {',
+  '  if (!existsSync("extensions/example-org/absent-agent/package.json")) return;',
+  "  expect(true).toBe(true);",
+  "});",
+  "",
+].join("\n");
+
 /** A made-up repository with a root suite (`vitest run`) and its list; vitest comes from this repository. */
 async function suiteRepo({ files = {}, noAssertions, fullySkipped, early = EARLY, extra = {} } = {}) {
   const { LIST_REL, REPO_ROOT } = await mod();
@@ -56,7 +76,7 @@ async function suiteRepo({ files = {}, noAssertions, fullySkipped, early = EARLY
   write(root, "src/ok.test.mjs", OK);
   for (const [rel, body] of Object.entries(extra)) write(root, rel, body);
   write(root, LIST_REL, JSON.stringify({ note: "test", ...(noAssertions ? { noAssertions } : {}), ...(fullySkipped ? { fullySkipped } : {}), files }));
-  write(root, "scripts/ci/required-only-signal-readers.list.json", JSON.stringify({ note: "test", signalReaders: {}, textExceptions: [] }));
+  write(root, "scripts/ci/required-only-signal-readers.list.json", JSON.stringify({ note: "test", signalReaders: {} }));
   return root;
 }
 const text = (r) => r.lines.join("\n");
@@ -113,6 +133,48 @@ describe("a test that asserts nothing in the required-only tree (cinatra#5525)",
     expect(text(bare)).toMatch(/1 file\(s\) ran no test[\s\S]*"src\/skipped\.test\.mjs"/);
     expect(text(bare)).toMatch(/pass 3 OK — 3 file\(s\)/);
   }, RUN);
+
+  it("a subject-worded file that asserts through node:assert is no pass 3 subject and no finding; the same file asserting nothing through `expect` is a finding", async () => {
+    const { runSuite } = await mod();
+    const listed = { files: { "src/early.test.mjs": "cinatra#4853" }, noAssertions: ["src/early.test.mjs"] };
+    const left = runSuite({ root: await suiteRepo({ ...listed, extra: { "src/assert.test.mjs": NODE_ASSERT } }), env: {} });
+    expect(left.ok, text(left)).toBe(true);
+    expect(text(left)).toMatch(/pass 1 OK/);
+    expect(text(left)).toMatch(/pass 3 OK — 2 file\(s\)/);
+    expect(text(left)).not.toMatch(/"src\/assert\.test\.mjs"/);
+    const gone = runSuite({ root: await suiteRepo({ ...listed, extra: { "src/assert.test.mjs": NODE_ASSERT_GONE } }), env: {} });
+    expect(gone.ok, text(gone)).toBe(false);
+    expect(text(gone)).toMatch(/pass 3: 1 file\(s\) have a test that RAN and asserted nothing[\s\S]*"src\/assert\.test\.mjs": "cinatra#4853"/);
+  }, RUN);
+
+  it("ASSERT_IMPORT reads a line that imports the assert module, in each spelling, and nothing else", async () => {
+    const { ASSERT_IMPORT, subjectText } = await mod();
+    expect(ASSERT_IMPORT).toBeInstanceOf(RegExp);
+    const words = 'existsSync(join("extensions", x));\n';
+    for (const line of [
+      'import assert from "node:assert";',
+      "import assert from 'node:assert/strict';",
+      'import { strict as assert } from "assert";',
+      'import * as assert from "assert/strict";',
+      'import "node:assert";',
+      '  const assert = require("node:assert");',
+      'const { ok } = require("assert/strict");',
+      'const assert = await import("node:assert/strict");',
+    ]) {
+      expect(ASSERT_IMPORT.test(`${words}${line}\n`), line).toBe(true);
+      expect(subjectText(`${words}${line}\n`), line).toBe(false);
+    }
+    for (const line of [
+      'import { expect } from "vitest";',
+      'import assertions from "node:assertions";',
+      'const SOURCE = `import { test } from "node:test";\\nimport assert from "node:assert/strict";`;',
+      '// import assert from "node:assert";',
+      'expect(text).toMatch(/from "node:assert"/);',
+    ]) {
+      expect(ASSERT_IMPORT.test(`${words}${line}\n`), line).toBe(false);
+      expect(subjectText(`${words}${line}\n`), line).toBe(true);
+    }
+  });
 
   it("the three records stay apart: `noAssertions` holds only files of `files`, never one in `fullySkipped`", async () => {
     const { runCheck, LIST_REL } = await mod();

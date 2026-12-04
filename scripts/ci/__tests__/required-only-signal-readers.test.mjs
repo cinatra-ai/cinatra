@@ -2,8 +2,10 @@
 // (cinatra#5525). requiredOnlyTree() appends the calling test file to a report
 // the required-only run names; the run compares it with `signalReaders` of
 // required-only-signal-readers.list.json. A plain text check keeps every other
-// reader on that road: no tracked test file holds the signal variable's name or
-// the word REQUIRED_ONLY_VAR, except the files the list names.
+// reader on that road: no tracked test file holds a name of the script's
+// REQUIRED_ONLY_NAMES, except the files of `signalReaders` and `machinery`,
+// which the run proves. This file spells neither name: it sets the signal
+// through the script's suiteEnv().
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,7 +36,7 @@ async function suiteRepo(tests, signalReaders, machinery = undefined) {
   write(root, "pnpm-workspace.yaml", "verifyDepsBeforeRun: false\n");
   symlinkSync(join(REPO_ROOT, "node_modules"), join(root, "node_modules"));
   write(root, LIST_REL, JSON.stringify({ note: "test", files: {} }));
-  write(root, READERS_LIST, JSON.stringify({ note: "test", signalReaders, ...(machinery ? { machinery } : {}), textExceptions: [] }));
+  write(root, READERS_LIST, JSON.stringify({ note: "test", signalReaders, ...(machinery ? { machinery } : {}) }));
   const script = JSON.stringify(pathToFileURL(join(REPO_ROOT, SCRIPT_REL)).href);
   for (const [rel, body] of Object.entries(tests)) write(root, rel, `import { expect, it } from "vitest";\nimport { requiredOnlyTree } from ${script};\n${body}\n`);
   return root;
@@ -75,27 +77,27 @@ describe("a suite that reads the required-only signal (cinatra#5525)", () => {
   }, RUN);
 
   it("`machinery` takes a reason phrase, never an issue, and no file of `signalReaders`; the full-tree proof's runs carry no readers report", async () => {
-    const { parseReadersList, fullTreeEnv, READERS_VAR, REQUIRED_ONLY_VAR } = await mod();
+    const { parseReadersList, fullTreeEnv, suiteEnv } = await mod();
     expect(typeof parseReadersList).toBe("function");
     expect(typeof fullTreeEnv).toBe("function");
-    const doc = (machinery, signalReaders = {}) => JSON.stringify({ signalReaders, machinery, textExceptions: [] });
+    const doc = (machinery, signalReaders = {}) => JSON.stringify({ signalReaders, machinery });
     expect(parseReadersList(doc({ "src/a.test.mjs": "its proof skips itself" })).machinery).toEqual({ "src/a.test.mjs": "its proof skips itself" });
     expect(() => parseReadersList(doc({ "src/a.test.mjs": "cinatra#5323" }))).toThrow(/a reason phrase, not an issue/);
     expect(() => parseReadersList(doc({ "src/a.test.mjs": "its proof" }, { "src/a.test.mjs": "cinatra#5323" }))).toThrow(/both `signalReaders` and `machinery`/);
-    const env = fullTreeEnv({ PATH: "/x", [REQUIRED_ONLY_VAR]: "1", [READERS_VAR]: "/tmp/readers.txt" });
+    const env = fullTreeEnv(suiteEnv({ PATH: "/x" }, "/tmp/readers.txt"));
     expect(env).toEqual({ PATH: "/x" });
   });
 
   it("records the caller it is given, else the running file, else an unknown caller; never without a report", async () => {
-    const { requiredOnlyTree, recordedReaders, READERS_VAR, REQUIRED_ONLY_VAR, UNKNOWN_CALLER } = await mod();
+    const { requiredOnlyTree, recordedReaders, suiteEnv, READERS_VAR, UNKNOWN_CALLER } = await mod();
     expect(READERS_VAR).toBe("CINATRA_REQUIRED_ONLY_READERS");
     const dir = mkdtempSync(join(tmpdir(), "required-only-readers-"));
     dirs.push(dir);
     const report = join(dir, "readers.txt");
-    const env = { [REQUIRED_ONLY_VAR]: "1", [READERS_VAR]: report };
+    const env = suiteEnv({}, report);
     expect(requiredOnlyTree(env, pathToFileURL(join(dir, "src/a.test.mjs")).href)).toBe(true);
     expect(requiredOnlyTree(env)).toBe(true); // inside vitest: this file
-    expect(requiredOnlyTree({ [REQUIRED_ONLY_VAR]: "1" }, "/elsewhere/b.test.mjs")).toBe(true); // no report: nothing recorded
+    expect(requiredOnlyTree(suiteEnv({}), "/elsewhere/b.test.mjs")).toBe(true); // no report: nothing recorded
     const recorded = recordedReaders(readFileSync(report, "utf8"), dir);
     expect(recorded.has("src/a.test.mjs")).toBe(true);
     expect([...recorded].some((f) => f.endsWith("required-only-signal-readers.test.mjs"))).toBe(true);
@@ -103,16 +105,27 @@ describe("a suite that reads the required-only signal (cinatra#5525)", () => {
     expect(recordedReaders(`${UNKNOWN_CALLER}\n`, dir)).toEqual(new Set([UNKNOWN_CALLER]));
   });
 
-  it("no tracked test file holds the signal variable's name or REQUIRED_ONLY_VAR, except the files the list names", async () => {
-    const { REPO_ROOT, REQUIRED_ONLY_VAR, parseReadersList } = await mod();
+  it("the list takes no `textExceptions`: the text check's only exceptions are the run-proven files", async () => {
+    const { parseReadersList } = await mod();
+    const listed = { "src/a.test.mjs": "cinatra#5323" };
+    expect(() => parseReadersList(JSON.stringify({ signalReaders: listed }))).not.toThrow();
+    expect(parseReadersList(JSON.stringify({ signalReaders: listed, machinery: { "src/b.test.mjs": "its proof skips itself" } }))).toEqual({ readers: listed, machinery: { "src/b.test.mjs": "its proof skips itself" } });
+    expect(() => parseReadersList(JSON.stringify({ signalReaders: listed, textExceptions: [] }))).toThrow(/`textExceptions`/);
+    expect(() => parseReadersList(JSON.stringify({ signalReaders: listed, textExceptions: ["src/c.test.mjs"] }))).toThrow(/stands in `signalReaders` or `machinery`/);
+  });
+
+  it("no tracked test file holds a name of REQUIRED_ONLY_NAMES, except the files of `signalReaders` and `machinery`", async () => {
+    const { REPO_ROOT, REQUIRED_ONLY_NAMES, parseReadersList } = await mod();
+    expect(Array.isArray(REQUIRED_ONLY_NAMES) && REQUIRED_ONLY_NAMES.length).toBe(2);
     expect(existsSync(join(REPO_ROOT, READERS_LIST)), READERS_LIST).toBe(true);
-    const { readers, exceptions } = parseReadersList(readFileSync(join(REPO_ROOT, READERS_LIST), "utf8"));
-    for (const f of Object.keys(readers)) expect(existsSync(join(REPO_ROOT, f)), f).toBe(true);
-    const words = new RegExp(`\\b(?:${REQUIRED_ONLY_VAR}|REQUIRED_ONLY_VAR)\\b`);
+    const { readers, machinery } = parseReadersList(readFileSync(join(REPO_ROOT, READERS_LIST), "utf8"));
+    const proven = [...Object.keys(readers), ...Object.keys(machinery)];
+    for (const f of proven) expect(existsSync(join(REPO_ROOT, f)), f).toBe(true);
+    const words = new RegExp(`\\b(?:${REQUIRED_ONLY_NAMES.join("|")})\\b`);
     const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: REPO_ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\0");
     const tests = tracked.filter((f) => /(?:^|\/)__tests__\/|\.(?:test|spec)\.[cm]?[jt]sx?$/.test(f) && /\.[cm]?[jt]sx?$/.test(f));
     expect(tests.length).toBeGreaterThan(1000);
-    const hits = tests.filter((f) => !exceptions.includes(f) && existsSync(join(REPO_ROOT, f)) && words.test(readFileSync(join(REPO_ROOT, f), "utf8")));
+    const hits = tests.filter((f) => !proven.includes(f) && existsSync(join(REPO_ROOT, f)) && words.test(readFileSync(join(REPO_ROOT, f), "utf8")));
     expect(hits).toEqual([]);
   });
 });
