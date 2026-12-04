@@ -923,6 +923,119 @@ describe("core/extension border — a short name is also a name the manifest dec
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  // cinatra#5512: `pack-skill-name-set-in-core` reads the same sets with the skill names the manifests
+  // declare under `cinatra.capabilities` added. On a tree without the rule the first case fails by
+  // assertion (no finding).
+  const ruleFindings = (root: string, baselinePath: string) =>
+    gate
+      .scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], singleFamilyKinds: new Map() })
+      .violations.filter((f) => f.rule === "pack-skill-name-set-in-core" || f.rule === "pack-short-name-set-in-core")
+      .map((f) => `${f.rule} ${f.file}:${f.line} ${f.detail}`)
+      .sort();
+  const SKILLS = { [RELAY]: { kind: "connector", capabilities: { "desk.open": "brisk-desk", "note.write": "harbor-note" } } };
+
+  it("a set of one extension's capability skill name and another pack's short name is a finding of the skill-name rule", () => {
+    const { root, baselinePath } = tree(SKILLS, { "src/lib/skills.ts": 'export const S = ["brisk-desk", "quill-ledger"];\n' });
+    try {
+      expect(ruleFindings(root, baselinePath)).toEqual(["pack-skill-name-set-in-core src/lib/skills.ts:1 brisk-desk, quill-ledger (array literal)"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("a set of two capability skill names of ONE extension is no finding", () => {
+    const { root, baselinePath } = tree(SKILLS, { "src/lib/skills.ts": 'export const S = ["brisk-desk", "harbor-note"];\n' });
+    try {
+      expect(ruleFindings(root, baselinePath)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("a set the short-name rule's own names cover is a finding of that rule only", () => {
+    const { root, baselinePath } = tree(SKILLS, { "src/lib/skills.ts": 'export const S = ["quill-ledger", "zephyr-relay"];\n' });
+    try {
+      expect(ruleFindings(root, baselinePath)).toEqual(["pack-short-name-set-in-core src/lib/skills.ts:1 quill-ledger, zephyr-relay (array literal)"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("a capability value that is not a non-empty string, and a capabilities list, are skipped without a crash", () => {
+    const { root, baselinePath } = tree(
+      { [RELAY]: { kind: "connector", capabilities: { "desk.open": 5, "desk.close": "", "note.write": "harbor-note" } }, [LEDGER]: { kind: "connector", capabilities: ["brisk-desk"] } },
+      { "src/lib/skills.ts": 'export const S = ["harbor-note", "quill-ledger"];\nexport const T = ["brisk-desk", "zephyr-relay"];\n' },
+    );
+    try {
+      expect(ruleFindings(root, baselinePath)).toEqual(["pack-skill-name-set-in-core src/lib/skills.ts:1 harbor-note, quill-ledger (array literal)"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // The product's resolver takes a capability from a manifest of any declared kind a caller allows
+  // (`allowKinds`), an artifact included; a manifest without `cinatra.kind` is never a provider.
+  const ARTIFACT_SKILL = {
+    [NOTES]: { kind: "artifact", capabilities: { "note.make": "inkwell" }, artifact: { objectTypes: [{ type: "@example-org/notes:note" }] } },
+  };
+
+  it("an artifact's capability skill name beside another pack's short name is a finding of the skill-name rule", () => {
+    const { root, baselinePath } = tree(ARTIFACT_SKILL, { "src/lib/skills.ts": 'export const S = ["inkwell", "quill-ledger"];\n' });
+    try {
+      expect(ruleFindings(root, baselinePath)).toEqual(["pack-skill-name-set-in-core src/lib/skills.ts:1 inkwell, quill-ledger (array literal)"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("an artifact's own short name is still no pack short name", () => {
+    const { root, baselinePath } = tree(ARTIFACT_SKILL, { "src/lib/skills.ts": 'export const S = ["notes", "quill-ledger"];\n' });
+    try {
+      expect(ruleFindings(root, baselinePath)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // The short-name rule reports no set of names that one pack owns; the skill-name rule then judges
+  // the set with the capability owners added.
+  it("two short names of one pack that two other packs declare as capability skill names are a finding of the skill-name rule", () => {
+    const { root, baselinePath } = tree(
+      {
+        [LEDGER]: { kind: "connector", slug: "alpha", widgetStream: [{ agentSlug: "beta" }] },
+        [RELAY]: { kind: "connector", capabilities: { "a.run": "alpha" } },
+        [NOTES]: { kind: "artifact", capabilities: { "b.run": "beta" }, artifact: { objectTypes: [{ type: "@example-org/notes:note" }] } },
+      },
+      { "src/lib/skills.ts": 'export const S = ["alpha", "beta"];\n' },
+    );
+    try {
+      expect(ruleFindings(root, baselinePath)).toEqual(["pack-skill-name-set-in-core src/lib/skills.ts:1 alpha, beta (array literal)"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("a short name and a capability skill name that one pack owns are no finding", () => {
+    const { root, baselinePath } = tree(
+      { [LEDGER]: { kind: "connector", slug: "alpha", capabilities: { "b.run": "beta" } } },
+      { "src/lib/skills.ts": 'export const S = ["alpha", "beta"];\nexport const T = ["quill-ledger", "beta"];\n' },
+    );
+    try {
+      expect(ruleFindings(root, baselinePath)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("the capabilities of a manifest without a declared kind are not read", () => {
+    const { root, baselinePath } = tree({ [RELAY]: { capabilities: { "desk.open": "brisk-desk" } } }, { "src/lib/skills.ts": 'export const S = ["brisk-desk", "quill-ledger"];\n' });
+    try {
+      expect(ruleFindings(root, baselinePath)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 // cinatra#4531: `pack-type-id-in-core` reads the object type ids the pinned extensions DECLARE in

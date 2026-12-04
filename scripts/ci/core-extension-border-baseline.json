@@ -8,6 +8,7 @@
     "pack-package-name-branch",
     "pack-shaped-core-domain",
     "pack-short-name-set-in-core",
+    "pack-skill-name-set-in-core",
     "pack-slug-in-core",
     "pack-slug-in-core-config-json",
     "pack-slug-in-core-json",
@@ -614,6 +615,11 @@
       "rule": "pack-short-name-set-in-core",
       "key": "src/lib/widget-mcp-actor-token.ts::drupal, wordpress (union type)",
       "reason": "standing debt: a closed set of the two site systems; cinatra#4520 removes it."
+    },
+    {
+      "rule": "pack-skill-name-set-in-core",
+      "key": "src/lib/assistant-runtime/cinatra-assistant-sidecar.ts::blog-content, chat-assistant-core, chat-extension-authoring, company-research (array literal)",
+      "reason": "standing debt: skills named in core's assistant bundles; cinatra#4524 removes it."
     },
     {
       "rule": "pack-slug-in-core",
