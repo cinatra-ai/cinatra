@@ -23,7 +23,7 @@ import { designPartition } from "../../../src/lib/test-support/design-partition"
 import { defineConfig } from "@playwright/test";
 import { baseUse, desktopChrome, suitePath, REPO_ROOT, repoPath } from "./base";
 import { FUNCTIONAL_ACCEPTANCE_FAMILY, designWorkers } from "./design-workers.mjs";
-import { THEME_PACK_COOKIE } from "../../../src/lib/mode";
+import { DESIGN_SUITE_DEFAULT_PACK, designSuitePackState } from "../design/pack-state";
 
 const partition = designPartition();
 const workers = designWorkers({ partitioned: partition !== undefined });
@@ -46,23 +46,11 @@ const BASE_URL = process.env.E2E_DESIGN_BASE_URL ?? `http://localhost:${PORT}`;
  * is the product's default; the suite's drawings, computed-style readings and
  * the two committed PNG baselines are the retro pack's, so every project starts
  * with the person's pack cookie set to `retro`. A test that reads the neutral
- * pack sets the cookie to `neutral` itself (design-fixtures.spec.ts).
+ * pack sets the cookie to `neutral` itself (design-fixtures.spec.ts), and the
+ * functional-acceptance family runs a manifest graded in another pack under
+ * that pack's state (tests/e2e/design/pack-state.ts, one function for both).
  */
-export const DESIGN_SUITE_PACK_STATE = {
-  cookies: [
-    {
-      name: THEME_PACK_COOKIE,
-      value: "retro",
-      domain: new URL(BASE_URL).hostname,
-      path: "/",
-      expires: -1,
-      httpOnly: false,
-      secure: false,
-      sameSite: "Lax" as const,
-    },
-  ],
-  origins: [],
-};
+export const DESIGN_SUITE_PACK_STATE = designSuitePackState(DESIGN_SUITE_DEFAULT_PACK, BASE_URL);
 
 export default defineConfig({
   testDir: suitePath("design"),

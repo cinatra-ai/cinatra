@@ -169,11 +169,33 @@ export function loadPinnedManifests(pins: SpecPins): PinnedManifest[] {
  *
  * Sorted by file name so the generated test list is deterministic.
  */
+/**
+ * Every manifest committed under manifests/, as the file name conformance-pins.json
+ * would use for it. The directory mirrors the design source's `conformance/`
+ * folder: a drawing graded in the default pack sits at the top (`app.json`), a
+ * drawing of another pack sits in that pack's folder (`neutral/app.json`,
+ * design#277). One level of folders, sorted, so a generated test list is
+ * deterministic.
+ */
+export function listCommittedManifestFiles(): string[] {
+  const dir = path.join(CONFORMANCE_DIR, "manifests");
+  const files: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      for (const inner of readdirSync(path.join(dir, entry.name))) {
+        if (inner.endsWith(".json")) files.push(`${entry.name}/${inner}`);
+      }
+    } else if (entry.name.endsWith(".json")) {
+      files.push(entry.name);
+    }
+  }
+  return files.sort();
+}
+
 export function loadUnpinnedManifests(pins: SpecPins): PinnedManifest["manifest"][] {
   const dir = path.join(CONFORMANCE_DIR, "manifests");
   const pinnedFiles = new Set(pins.manifests.map((pin) => pin.file));
-  return readdirSync(dir)
-    .filter((file) => file.endsWith(".json") && !pinnedFiles.has(file))
-    .sort()
+  return listCommittedManifestFiles()
+    .filter((file) => !pinnedFiles.has(file))
     .map((file) => JSON.parse(readFileSync(path.join(dir, file), "utf8")) as ConformanceManifest);
 }

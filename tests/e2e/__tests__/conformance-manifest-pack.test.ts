@@ -44,12 +44,22 @@ describe("manifestPack", () => {
     expect(() => manifestPack(manifest("specs/app.html", "1.1.0", [], "sepia"))).toThrow(/unknown pack "sepia"/);
   });
 
-  it("every committed manifest reads as retro today", async () => {
+  it("every committed manifest reads as retro, except the neutral drawing of the application", async () => {
     const { loadSpecPins, loadPinnedManifests, loadUnpinnedManifests, manifestPack } = await loader();
     const pins = loadSpecPins();
     const all = [...loadPinnedManifests(pins).map((pm) => pm.manifest), ...loadUnpinnedManifests(pins)];
     expect(all.length).toBeGreaterThan(0);
-    for (const m of all) expect(manifestPack(m), m.spec).toBe("retro");
+    const neutral = all.filter((m) => manifestPack(m) === "neutral").map((m) => m.spec);
+    expect(neutral, "the neutral manifests committed today (design#277)").toEqual(["specs/neutral/app.html"]);
+    for (const m of all) if (!neutral.includes(m.spec)) expect(manifestPack(m), m.spec).toBe("retro");
+  });
+
+  it("lists a manifest in a pack folder the way a pin would name it", async () => {
+    const { listCommittedManifestFiles } = await loader();
+    const files = listCommittedManifestFiles();
+    expect(files).toContain("app.json");
+    expect(files).toContain("neutral/app.json");
+    expect(files).toEqual([...files].sort());
   });
 });
 
