@@ -1517,13 +1517,18 @@ redirects), 1 in `vitest.config.ts`, 69 in four migrations and 1 in the
 context subflow template; each names the issue that removes it.
 
 Stated limits: the limits of the readings it runs; JSON under `migrations/`
-(`manifest.d`) and SQL files are not read. A package name is read only when it
-is a pack of the two locks or of the recorded list: the name of an extension
-that is in neither lock is not read (for example the retired workflow package that `migrations/core/core__0051_dashboard-contribution-lineage-and-orphan-sweep.mjs` names,
-the retired extension that migration `core__0051` cleans up after). A reading of
-every scoped name of a lock's scope that is no workspace package is not built,
-because it would also report core's reserved identities that are no extension
-(the built-in assistant's `@cinatra-ai/cinatra-assistant` in two migrations). Next stage:
+(`manifest.d`) and SQL files are not read. The migration reading reports the
+names of extensions the lock files pin (and the names the recorded list holds);
+a name no lock pins (a retired extension) is outside this stage: the retired
+workflow package that `migrations/core/core__0051_dashboard-contribution-lineage-and-orphan-sweep.mjs`
+names is not reported, nor is a new cleanup migration that writes it. A reading
+of every scoped name of a lock's scope that is no workspace package and no
+declared dependency is not built: of its 3 hits under `migrations/core/` (0 in
+the root code files and under `docker/`), 2 are core's reserved identity of the
+built-in assistant (`@cinatra-ai/cinatra-assistant`), which is no extension.
+Next stage: a declared list of core's reserved package identities, then the
+reading of names no lock pins in `migrations/core/`, then in `src/` and
+`packages/` (16 hits today). Also next stage:
 `config/build-config.manifest.json` (358 leaves today; its cure is to generate
 it from the extension manifests), `docker-compose*.yml` and other YAML, the
 pack lists in `package.json`, and short names without a kind suffix

@@ -191,14 +191,19 @@ entry: the embedded skill that `config/skill-packaging-legacy-exceptions.json` n
 Outside `src/` and `packages/` (cinatra#5360, stage 1), the rule `pack-identity-outside-product-roots`
 runs the same identity readings, unchanged, over the code files at the repository root, the code
 files under `migrations/core/` and, through the JSON leaf reading, the JSON files under `docker/` at
-any depth except in skipped folders such as `docker/wayflow/tests/`. Stated limit: a package name is
-read only when it is a pack of the two locks or of the recorded list (the readings' own universe):
-the name of an extension that is in neither lock is not read, for example a retired extension a
-cleanup migration names
-(`migrations/core/core__0051_dashboard-contribution-lineage-and-orphan-sweep.mjs`,
-the retired workflow package that `migrations/core/core__0051_dashboard-contribution-lineage-and-orphan-sweep.mjs` names). A reading of every scoped name of a lock's scope that is no
-workspace package would also report core's reserved identities that are no extension (the built-in
-assistant's `@cinatra-ai/cinatra-assistant` in two migrations), so it is not built.
+any depth except in skipped folders such as `docker/wayflow/tests/`. The migration reading reports
+the names of extensions the lock files pin (and the names the recorded list holds); a name no lock
+pins (a retired extension) is outside this stage. For example, the retired workflow package that
+`migrations/core/core__0051_dashboard-contribution-lineage-and-orphan-sweep.mjs` names is not
+reported, and a new cleanup migration that writes the same literal is not reported either.
+Measured on the tree of this stage: in the extensions' scope, the names that are no locked pack, no
+workspace package and no declared dependency of a core `package.json` occur 3 times under
+`migrations/core/`, 0 times in the root code files and under `docker/`, and 16 times in `src/` and
+`packages/`. Of the 3 in `migrations/core/`, 2 are core's own reserved identity of the built-in
+assistant (`@cinatra-ai/cinatra-assistant`, defined in `packages/agents`), which is no extension, so a
+reading of every such name would fail fine work. Next stage: a declared list of core's reserved
+package identities (data, not a word list in the check), then the reading of names no lock pins in
+`migrations/core/`, and after it in `src/` and `packages/`.
 
 Not read in this stage (next stages, tracked in the issue): stylesheets, YAML,
 `config/build-config.manifest.json`, JSON in root directories other than `src/`, `packages/` and
