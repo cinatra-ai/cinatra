@@ -537,9 +537,11 @@ What the check reads.
   `scripts/ci/lib/passthrough-steps.mjs`): the nodes the product's own traversal reaches
   (`walkFlowComponents` of `packages/agents/src/validate-oas-runtime-invariants.ts`, mirrored:
   `$referenced_components`, a node's `subflow`, a ParallelFlowNode's `subflows`); a node's payload
-  (`data`, `metadata`, `inputs`, `outputs`) is not entered. Of these, every `ApiNode` whose URL path
-  ends in `/api/agents/passthrough` is a step, its `data` an object or a string that parses to one,
-  as the product reads it. The shape values are the string values of `data.input._shape` and `data.result_shape`.
+  (`data`, `metadata`, `inputs`, `outputs`) is not entered. Of these, an `ApiNode` is a step when its
+  `url` is exactly `{{CINATRA_BASE_URL}}/api/agents/passthrough`, the one form the product counts as
+  the host's route (`checkPublishingCallRoutes` of `packages/agents/src/oas-compiler.ts`); another
+  origin, a relative path, a trailing slash, a query or another case is a call WayFlow makes itself.
+  Its `data` is an object or a string that parses to one, as the product reads it. The shape values are the string values of `data.input._shape` and `data.result_shape`.
 - The users of a value are the packages whose flows name it. The family test is the one of
   `single-family-step-kind-in-core` (the users and every package that reaches one through its
   manifest's references; one family when one member reaches every other). Only values of one family
@@ -556,10 +558,9 @@ the message only, so a user that leaves is a shrink with no new key. The rule la
 `test_delivery_send` (only the email test delivery agent's flow names it), both in the route and both
 removed by cinatra#4513 with the email family's other passthrough arms.
 
-Fails closed, with the file and the node: a flow file that does not parse, a passthrough step whose
-`data` is text that is not a JSON object, a shape field that is present but is not a non-empty string
-or holds a template (`{{`), and a package of `cinatra.kind` `agent` without a flow file. A locked
-package without a readable manifest fails as well. A package of another kind without a flow file
+Fails closed, with the file and the node: a flow file that does not parse, a shape field that is
+present but is not a non-empty string or holds a template (`{{`), and a package of `cinatra.kind`
+`agent` without a flow file. A locked package without a readable manifest fails as well. A package of another kind without a flow file
 names no shape.
 
 Stated limits.
@@ -568,6 +569,8 @@ Stated limits.
   or in a flow.
 - A comparison in a file outside the scan (tests, fixtures, generated maps, declaration files,
   `scripts/`) is not read.
+- A step whose `data` is text that is not a JSON object before WayFlow renders its templates can name
+  a shape only after rendering; it is skipped, not failed, so fine work is not refused.
 - A value that only prompt text names (a model step's `data.system`) or that only a shape field of
   another name carries is not read; a value that no pinned flow names is not read.
 - A value that is a common word would match unrelated literals: the rule then needs a position

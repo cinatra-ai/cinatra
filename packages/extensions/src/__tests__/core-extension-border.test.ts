@@ -4144,6 +4144,47 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
     expect(findingsOf({ [QUILL]: { flow }, [MAPLE]: {} }, compare)).toEqual([`${CORE}:2 ledger_rows`]);
   });
 
+  // The URL forms the product's publish check compares (checkPublishingCallRoutes, oas-compiler.ts).
+  const URL_FORMS = [
+    "{{CINATRA_BASE_URL}}/api/agents/passthrough",
+    "{{CINATRA_BASE_URL}}/api/agents/passthrough/",
+    "{{CINATRA_BASE_URL}}/api/agents/passthrough?x=1",
+    "https://other.example/api/agents/passthrough",
+    "/api/agents/passthrough",
+    "{{CINATRA_BASE_URL}}/API/AGENTS/PASSTHROUGH",
+    "{{cinatra_base_url}}/api/agents/passthrough",
+    "{{CINATRA_BASE_URL}}/api/agents/passthrough/status",
+  ];
+  const stepAt = (url: string, data: unknown) =>
+    JSON.stringify({ component_type: "Flow", $referenced_components: { s: { component_type: "ApiNode", id: "s", url, data } } });
+
+  it("counts a step as the host passthrough exactly when the product's publish check does, for every URL form", async () => {
+    const lib = (await import(pathToFileURL(path.join(REPO_ROOT, "scripts", "ci", "lib", "passthrough-steps.mjs")).href)) as {
+      collectPassthroughSteps: (flow: unknown) => { nodeId: string }[];
+    };
+    const product = (await import(path.join(REPO_ROOT, "packages", "agents", "src", "oas-compiler.ts"))) as {
+      checkPublishingCallRoutes: (parsed: Record<string, unknown>, steps: readonly string[], registry: Record<string, unknown>) => { ok: boolean };
+    };
+    const ours = URL_FORMS.map((url) => lib.collectPassthroughSteps(JSON.parse(stepAt(url, {}))).length === 1);
+    const theirs = URL_FORMS.map((url) => product.checkPublishingCallRoutes(JSON.parse(stepAt(url, {})), ["s"], {}).ok);
+    expect(ours).toEqual(theirs);
+    expect(ours.filter(Boolean)).toHaveLength(1);
+  });
+
+  it("gives no finding for a step at another origin ending in the passthrough path, even with an equal core literal", () => {
+    const flow = stepAt("https://other.example/api/agents/passthrough", { tool: "objects_save", input: { _shape: "ledger_rows" } });
+    expect(findingsOf({ [QUILL]: { flow }, [MAPLE]: {} }, compare)).toEqual([]);
+    const host = stepAt("{{CINATRA_BASE_URL}}/api/agents/passthrough", { tool: "objects_save", input: { _shape: "ledger_rows" } });
+    expect(findingsOf({ [QUILL]: { flow: host }, [MAPLE]: {} }, compare)).toEqual([`${CORE}:2 ledger_rows`]);
+  });
+
+  it("skips a step whose `data` is text that is not a JSON object before rendering; a JSON text is read", () => {
+    const text = stepAt("{{CINATRA_BASE_URL}}/api/agents/passthrough", '{ "tool": "objects_save", "input": {{ input }} }');
+    expect(findingsOf({ [QUILL]: { flow: text }, [MAPLE]: {} }, compare)).toEqual([]);
+    const json = stepAt("{{CINATRA_BASE_URL}}/api/agents/passthrough", JSON.stringify({ tool: "objects_save", input: { _shape: "ledger_rows" } }));
+    expect(findingsOf({ [QUILL]: { flow: json }, [MAPLE]: {} }, compare)).toEqual([`${CORE}:2 ledger_rows`]);
+  });
+
   it("reaches the same components as the product's own traversal (forEachRunStep, which walkFlowComponents serves)", async () => {
     const lib = (await import(pathToFileURL(path.join(REPO_ROOT, "scripts", "ci", "lib", "passthrough-steps.mjs")).href)) as {
       flowComponents: (flow: unknown) => Record<string, unknown>[];

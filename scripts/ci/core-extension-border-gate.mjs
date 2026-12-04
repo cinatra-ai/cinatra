@@ -948,12 +948,14 @@ function shapeRuleFailure(what) {
  *  `extensions/<scope without @>/<name>/cinatra/oas.json` is read with `JSON.parse`, and its
  *  passthrough steps by the check's own step reader (collectPassthroughSteps of
  *  scripts/ci/lib/passthrough-steps.mjs: every `ApiNode` among the components the product's own
- *  traversal reaches, walkFlowComponents mirrored, a node's payload never entered, whose URL path
- *  ends in `/api/agents/passthrough`, its `data` an object or a string that parses to one). The values are `data.input._shape` and `data.result_shape`. FAIL CLOSED, with the file and
- *  the node: a flow file that does not parse, a passthrough step whose `data` is text that is not a
- *  JSON object, a shape field that is present but is not a non-empty string or holds a template
- *  (`{{`), and a package of `cinatra.kind` `agent` without a flow file. A package of another kind
- *  without a flow file names no shape. */
+ *  traversal reaches, walkFlowComponents mirrored, a node's payload never entered, whose `url` is
+ *  exactly `{{CINATRA_BASE_URL}}/api/agents/passthrough`, the one form the product counts as the host
+ *  route; its `data` an object or a string that parses to one). The values are `data.input._shape`
+ *  and `data.result_shape`. A `data` text that is not a JSON object before rendering is skipped.
+ *  FAIL CLOSED, with the file and the node: a flow file that does not parse, a shape field that is
+ *  present but is not a non-empty string or holds a template (`{{`), and a package of
+ *  `cinatra.kind` `agent` without a flow file. A package of another kind without a flow file names
+ *  no shape. */
 export function flowShapeUsers(repoRoot, manifests) {
   const users = new Map();
   for (const [name, manifest] of manifests) {
@@ -970,7 +972,6 @@ export function flowShapeUsers(repoRoot, manifests) {
       throw shapeRuleFailure(`the flow file ${rel} does not parse (${e.message})`);
     }
     for (const step of collectPassthroughSteps(flow)) {
-      if (step.unreadable) throw shapeRuleFailure(`${rel}: node "${step.nodeId}" cannot be read (${step.unreadable})`);
       if (!step.data) continue;
       for (const path of SHAPE_FIELDS) {
         let holder = step.data;

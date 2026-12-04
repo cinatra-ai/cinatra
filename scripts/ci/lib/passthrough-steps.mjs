@@ -2,33 +2,20 @@
 // which components of a flow are steps, which of them call the passthrough route, and how a step's
 // `data` is read. The border check's own reader; the pin-advance host-tool check keeps its own.
 
-const PASSTHROUGH_PATH = "/api/agents/passthrough";
-
 /**
- * The URL up to its first `?` or `#`, without trailing slashes: the reading the
- * validator applies to the model bridge route (urlPathOf in
- * packages/agents/src/validate-oas-runtime-invariants.ts). Plain index work.
+ * The one URL form the product counts as a call to the host's passthrough route: the exact string
+ * `{{CINATRA_BASE_URL}}/api/agents/passthrough`, compared whole (PUBLISH_CALL_ROUTES and
+ * checkPublishingCallRoutes in packages/agents/src/oas-compiler.ts:1754-1790: "Only the exact
+ * template form counts: the loader sends the run's token and the step's signature only to the
+ * CINATRA_BASE_URL host"). Any other URL (another origin, a relative path, a trailing slash, a query,
+ * another case) is not counted: the product treats it as a call WayFlow makes itself, outside the
+ * host route's checks.
  */
-function urlPathOf(url) {
-  const query = url.indexOf("?");
-  const fragment = url.indexOf("#");
-  let end = url.length;
-  if (query !== -1) end = query;
-  if (fragment !== -1 && fragment < end) end = fragment;
-  while (end > 0 && url.charCodeAt(end - 1) === 47) end -= 1;
-  return url.slice(0, end);
-}
+export const HOST_PASSTHROUGH_URL = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
 
-/**
- * A step calls the passthrough when its URL's path, without the query, the
- * fragment and the trailing slashes, ends at the route path. The base before
- * the path (the `{{CINATRA_BASE_URL}}` template, an absolute address, or none)
- * is not read. A route whose path only continues past the route path
- * (`/api/agents/passthrough/status`, `/api/agents/passthrough-other`) is another
- * route, and so is a URL that names the route path only inside its query.
- */
+/** True when a step's `url` is the host's passthrough route, by the product's exact comparison. */
 export function isPassthroughUrl(url) {
-  return typeof url === "string" && urlPathOf(url.trim()).endsWith(PASSTHROUGH_PATH);
+  return url === HOST_PASSTHROUGH_URL;
 }
 
 /**
@@ -80,9 +67,9 @@ export function flowComponents(document) {
 
 /**
  * Every passthrough ApiNode among a flow's components (flowComponents) with its `data` as the
- * product reads it (readStepData): `{ nodeId, data }`; `{ nodeId, data: null, unreadable }` when
- * `data` is text that is not a JSON object; `{ nodeId, data: null }` when there is no `data` object
- * or text. The border check reads the shape values of the flows with it (cinatra#5354).
+ * product reads it (readStepData): `{ nodeId, data }`, with `data: null` when there is no `data`
+ * object, or a `data` text that is not a JSON object before rendering. The border check reads the
+ * shape values of the flows with it (cinatra#5354).
  */
 export function collectPassthroughSteps(flow) {
   const steps = [];
@@ -90,9 +77,9 @@ export function collectPassthroughSteps(flow) {
     if (node.component_type !== "ApiNode" || !isPassthroughUrl(node.url)) continue;
     const nodeId = typeof node.id === "string" && node.id ? node.id : String(node.name ?? "(no id)");
     const reading = readStepData(node.data);
-    if (reading.data) steps.push({ nodeId, data: reading.data });
-    else if (reading.text) steps.push({ nodeId, data: null, unreadable: "data is text that is not a JSON object" });
-    else steps.push({ nodeId, data: null });
+    // A `data` text that is not a JSON object before WayFlow renders its templates can name a shape
+    // only after rendering; it is skipped (a stated limit), never failed, so fine work is not refused.
+    steps.push({ nodeId, data: reading.data });
   }
   return steps;
 }
