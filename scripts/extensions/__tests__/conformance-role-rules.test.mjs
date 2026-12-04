@@ -503,6 +503,24 @@ describe("rule: an extension package does not import the sharing panels", () => 
     };
     expect(sharingHits(pkgOf("connector"), forms).map((f) => f.file)).toEqual(Object.keys(forms).sort().map((rel) => `${rel} -> ${APP}`));
   });
+  it("built output that imports the panels' module in the application with an explicit .tsx extension is reported", () => {
+    const spec = "@/components/extensions/connector-sharing-panels.tsx";
+    const files = { "dist/setup-page.js": `import { ConnectorSharingPanels } from "${spec}";\nexport const P = ConnectorSharingPanels;\n` };
+    expect(sharingHits(pkgOf("connector"), files).map((f) => f.file)).toEqual([`dist/setup-page.js -> ${spec}`]);
+  });
+  it("the old SDK path with a .js extension is reported", () => {
+    const spec = `${PANELS}.js`;
+    expect(sharingHits(pkgOf("connector"), { "src/view.ts": `export * from "${spec}";\n` }).map((f) => f.file)).toEqual([`src/view.ts -> ${spec}`]);
+  });
+  it("a folder index form of the panels' module in the application is reported", () => {
+    const spec = "@/components/extensions/connector-sharing-panels/index.ts";
+    expect(sharingHits(pkgOf("connector"), { "src/view.ts": `export * from "${spec}";\n` }).map((f) => f.file)).toEqual([`src/view.ts -> ${spec}`]);
+  });
+  // red-first-pin: a module whose name only starts with the panels' name is not reported
+  it("a module whose name only starts with the panels' name is not reported", () => {
+    const text = `export * from "${PANELS}-extra";\nexport * from "@/components/extensions/connector-sharing-panels-extra.tsx";\n`;
+    expect(sharingHits(pkgOf("connector"), { "src/view.ts": text })).toEqual([]);
+  });
 });
 
 // cinatra#3968, cinatra#5336: an extension package of any kind does not import

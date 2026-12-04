@@ -964,6 +964,27 @@ export const SHARING_PANELS_APP_SPECIFIER = "@/components/extensions/connector-s
 /** The specifiers the rule forbids. */
 export const SHARING_PANELS_SPECIFIERS = Object.freeze([SHARING_PANELS_SDK_SPECIFIER, SHARING_PANELS_APP_SPECIFIER]);
 
+/**
+ * The source extensions the product resolves for an import (tsconfig.json:5
+ * `allowJs`: .js .jsx .mjs .cjs; tsconfig.json:15 `allowImportingTsExtensions`:
+ * .ts .tsx .mts .cts).
+ */
+const SOURCE_EXTENSION_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
+
+/**
+ * `spec` as the product's resolver reads it, for a comparison with a fixed
+ * specifier: a query or hash after the path is dropped (the bundler's resource
+ * query and fragment; a leading `#` is a package `imports` alias and stays), a
+ * source extension is dropped, and then a trailing `/index` (tsconfig.json:12
+ * `moduleResolution: "bundler"` resolves a folder to its index).
+ */
+export function normalizedModuleSpecifier(spec) {
+  let s = String(spec);
+  const cut = s.slice(1).search(/[?#]/);
+  if (cut >= 0) s = s.slice(0, cut + 1);
+  return s.replace(SOURCE_EXTENSION_RE, "").replace(/\/index$/, "");
+}
+
 export const SHARING_PANELS_RULES = Object.freeze({
   sharingPanelsImport: "imports.sharing-panels-in-extension",
 });
@@ -1003,7 +1024,8 @@ export function moduleSpecifiers(rel, text, label = rel) {
  * (`SHARING_PANELS_SPECIFIERS`). `files` and `readText` as for
  * `uiImportFindings`. A file whose text holds none of the specifiers is not
  * parsed; one that holds one is parsed, and only a parsed specifier is a
- * finding. One finding per file and specifier, its `file` `<path> -> <specifier>`,
+ * finding, compared after `normalizedModuleSpecifier`. One finding per file
+ * and specifier, its `file` `<path> -> <specifier>` (the specifier as written),
  * so each crossing has a key of its own in the known-findings list.
  */
 export function sharingPanelsImportFindings(pkg, files, readText, specifiers) {
@@ -1014,7 +1036,7 @@ export function sharingPanelsImportFindings(pkg, files, readText, specifiers) {
     const text = readText(rel);
     if (!specifiers.some((s) => text.includes(s))) continue;
     for (const spec of moduleSpecifiers(rel, text)) {
-      if (!wanted.has(spec)) continue;
+      if (!wanted.has(normalizedModuleSpecifier(spec))) continue;
       found.push(finding(SHARING_PANELS_RULES.sharingPanelsImport, `${rel} -> ${spec}`, `a package of kind ${kindLabel(pkg)} imports the sharing panels ${JSON.stringify(spec)} (${rel}). The application draws a connector's Sharing tab; an extension package draws no Sharing page of its own.`));
     }
   }

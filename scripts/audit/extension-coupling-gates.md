@@ -1334,7 +1334,14 @@ the package's published source files only (its walk skips `dist/`, `build/`,
   the panels had, `@cinatra-ai/sdk-ui/connector-sharing-panels`, which no SDK
   export answers any more, and the panels' module in the application in its
   alias form, `@/components/extensions/connector-sharing-panels`. The SDK's
-  `exports` is not read. Besides this rule, `imports.undeclared-sdk-subpath`
+  `exports` is not read. A parsed specifier is compared after one
+  normalisation (`normalizedModuleSpecifier`): a query or hash after the path
+  is dropped, then a source extension the product resolves (`.ts .tsx .mts
+  .cts`, `tsconfig.json:15`; `.js .jsx .mjs .cjs`, `tsconfig.json:5`), then a
+  trailing `/index` (`moduleResolution: "bundler"`, `tsconfig.json:12`); so
+  `@/components/extensions/connector-sharing-panels.tsx` in `dist/` is a
+  finding, and `…/connector-sharing-panels-extra` is not. Besides this rule,
+  `imports.undeclared-sdk-subpath`
   reports the SDK path and `imports.core-internal` reports the alias form, in
   the files and forms they read.
 - **Files read.** The list `uiImportFiles` gives (the UI imports rule's list):
