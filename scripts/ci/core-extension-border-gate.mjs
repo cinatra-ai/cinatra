@@ -143,6 +143,15 @@
 // docker-compose*.yml and other YAML, package.json's pack lists, and short names without a kind suffix
 // (cinatra#5356).
 //
+// TOOL-NAME SETS (cinatra#5364, rule `pack-named-tool-name-set`): a set named
+// `*TOOL_NAMES`/`*ToolNames` whose value is `new Set([...])` is read by the parser. The same word
+// rules decide; the contract doc's sections of `pack-named-core-tool` and `pack-named-passthrough` state the limits.
+//
+// REVERSED SLUGS AND HAND CATALOG READERS (cinatra#5364, rules `pack-slug-reversed-in-core` and
+// `hand-catalog-reader-in-core`): a pinned connector's reversed slug `connector-<stem>` in the stage 1
+// positions of `pack-slug-in-core`, and a core module that imports the hand catalog of connectors
+// (packages/connectors-catalog), one entry per file keyed by the file alone. The contract doc's sections state what is read and the limits.
+//
 // RETIRED WORD RULES (cinatra#5060): the five `registry-word-in-core*` rules matched host job
 // names, capability ids, capability id arguments and capability constants against a list of border
 // words. An extension may have any name, so a list of words cannot be the border; the rules and their
@@ -527,13 +536,77 @@ export function admissionCrossesBorder(tool, tokens) {
 const TOOL_SET_RE =
   /(?:const|let|var)\s+([A-Za-z0-9_]*(?:TOOLS|Tools))\s*(?::[^=]*?)?=\s*new Set\s*(?:<[^>]*>)?\s*\(\s*\[([\s\S]*?)\]\s*\)/g;
 
-/** A passthrough admission named after one pack. Every admission is by name and
- *  by scope; the name may not be a pack's. */
-export function scanScopedToolAdmissions({ file, text, packs }) {
-  if (!/(?:TOOLS|Tools)\s*(?::[^=]*?)?=\s*new Set/.test(text)) return [];
-  const masked = maskComments(text, file);
+/** `pack-named-tool-name-set` (cinatra#5364): the rule id of a tool-name set's findings. */
+export const PACK_NAMED_TOOL_NAME_SET_RULE = "pack-named-tool-name-set";
+
+/** The names a variable declaration holds when it is a tool-name set (cinatra#5364), or null. Read
+ *  from the syntax tree of the TypeScript parser: the declared name is an identifier that ends in
+ *  `TOOL_NAMES` or `ToolNames` (core's OUTWARD_EFFECT_TOOL_NAMES and HIDDEN_TOOL_NAMES); its
+ *  initializer, after unwrap (parentheses, `as`, `as const`, `satisfies`, `!`), is `new Set(...)`
+ *  with or without type arguments, whose first argument, after unwrap, is an array literal (trailing
+ *  commas and any layout are the parser's). Each element, after unwrap, that is a string literal, a
+ *  template without a substitution or an identifier whose every binding in the file is a `const` of
+ *  one such string (resolveComputedKey) is a name, as `{ name, node }`. Not read: a spread, a call, a
+ *  template with a substitution, a plain array or `Object.freeze([...])` (no tool-name set in core
+ *  takes those forms today), and a set built after the declaration (`.add`). */
+function toolNameSetNames(sf, decl) {
+  if (!ts.isIdentifier(decl.name)) return null;
+  const declared = decl.name.text;
+  if (!(declared.endsWith("TOOL_NAMES") || declared.endsWith("ToolNames"))) return null;
+  const init = decl.initializer && unwrap(decl.initializer);
+  if (!init || !ts.isNewExpression(init) || !ts.isIdentifier(init.expression) || init.expression.text !== "Set") return null;
+  const arg = init.arguments?.[0] && unwrap(init.arguments[0]);
+  if (!arg || !ts.isArrayLiteralExpression(arg)) return null;
+  const out = [];
+  for (const el of arg.elements) {
+    if (ts.isSpreadElement(el) || ts.isOmittedExpression(el)) continue;
+    const name = resolveComputedKey(sf, el);
+    if (name !== null) out.push({ name, node: el });
+  }
+  return out;
+}
+
+/** The members of core's tool-name sets that carry one pack's name (cinatra#5364): every name
+ *  toolNameSetNames reads, decided by the passthrough word rule (admissionCrossesBorder), under the
+ *  rule id PACK_NAMED_TOOL_NAME_SET_RULE (the base guard never lets a rule it already ratchets gain
+ *  an entry). Text in a string or a comment is never a declaration. The files of the leaf rule are
+ *  read; a declaration file and a fixture or test helper module are not. */
+export function scanToolNameSets({ file, text, packs }) {
+  if (DECLARATION_FILE_RE.test(file) || FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return [];
+  // Only a cheap skip of files that cannot hold such a name; the parser decides.
+  if (!text.includes("TOOL_NAMES") && !text.includes("ToolNames")) return [];
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file));
   const tokens = packNameTokens(packs);
   const out = [];
+  const counts = new Map();
+  walk(sf, (n) => {
+    if (!ts.isVariableDeclaration(n)) return;
+    for (const { name, node } of toolNameSetNames(sf, n) ?? []) {
+      const token = admissionCrossesBorder(name, tokens);
+      if (!token) continue;
+      out.push(
+        finding(
+          PACK_NAMED_TOOL_NAME_SET_RULE,
+          file,
+          sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+          occurrenceDetail(counts, PACK_NAMED_TOOL_NAME_SET_RULE, name),
+          `core holds a tool name of one pack's domain in a tool-name set (${token}); a family's tool names are that family's, declared by it and reached through the generic roads`,
+        ),
+      );
+    }
+  });
+  return out;
+}
+
+/** A passthrough admission named after one pack. Every admission is by name and
+ *  by scope; the name may not be a pack's. A member of a tool-name set is read
+ *  by scanToolNameSets and reported first, under PACK_NAMED_TOOL_NAME_SET_RULE. */
+export function scanScopedToolAdmissions({ file, text, packs }) {
+  const nameSets = scanToolNameSets({ file, text, packs });
+  if (!/(?:TOOLS|Tools)\s*(?::[^=]*?)?=\s*new Set/.test(text)) return nameSets;
+  const masked = maskComments(text, file);
+  const tokens = packNameTokens(packs);
+  const out = [...nameSets];
   const counts = new Map();
   // An admission spelled through a same-file constant is the same admission.
   // `const BLOG_TOOL = "blog_x"; new Set([...GENERIC, BLOG_TOOL])` admits the
@@ -1807,15 +1880,50 @@ export function scanDeclaredTypeIds({ file, text, declaredTypeIds, packs, worksp
   return out;
 }
 
+/** `pack-slug-reversed-in-core` (cinatra#5364): the rule id of a connector's reversed slug. */
+export const PACK_SLUG_REVERSED_RULE = "pack-slug-reversed-in-core";
+
+/** The reversed slug of every pinned connector (cinatra#5364): `connector-<stem>` for a leaf
+ *  `<stem>-connector` (packLeafNames), mapped to the package(s) that carry it. Only the connector
+ *  kind: the reversed forms of the other kinds (`agent-planner`, `artifact-contract`) are ordinary
+ *  words of core today. */
+export function reversedConnectorLeaves(packs) {
+  const out = new Map();
+  for (const [leaf, owners] of packLeafNames(packs)) {
+    if (!leaf.endsWith("-connector")) continue;
+    const reversed = `connector-${leaf.slice(0, -"-connector".length)}`;
+    out.set(reversed, [...new Set([...(out.get(reversed) ?? []), ...owners])].sort());
+  }
+  return out;
+}
+
 export function scanPackLeafLiterals({ file, text, packs }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const leaves = packLeafNames(packs);
+  const reversed = reversedConnectorLeaves(packs);
   const out = [];
   const counts = new Map();
   walk(sf, (n) => {
     let found = [];
     let rule = "pack-slug-in-core";
+    // cinatra#5364: the reversed connector slug, read in the stage 1 positions only (a string
+    // literal, a template without a substitution, JSX text), split by the same separators.
+    const plain = ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n) ? n.text : ts.isJsxText(n) ? n.text.trim() : null;
+    if (plain !== null) {
+      for (const slug of leafParts(plain, reversed)) {
+        const owners = reversed.get(slug);
+        out.push(
+          finding(
+            PACK_SLUG_REVERSED_RULE,
+            file,
+            sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1,
+            occurrenceDetail(counts, PACK_SLUG_REVERSED_RULE, `${slug} (${owners.join(", ")})`),
+            `core names the connector ${owners.join(", ")} by its reversed slug; behaviour follows a declaration, never a pack's name`,
+          ),
+        );
+      }
+    }
     if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) found = leafParts(n.text, leaves);
     else if (ts.isJsxText(n)) found = leafParts(n.text.trim(), leaves);
     else if (isTemplateSpanLiteral(n)) {
@@ -2485,6 +2593,56 @@ export function productPathAliases(repoRoot) {
     .map(([pattern, targets]) => ({ pattern, target: relative(repoRoot, join(base, targets[0])).split(sep).join("/") }));
 }
 
+/** The module a statement or call reads, and its value reads (cinatra#4873, cinatra#5364): the one
+ *  place that decides whether an import or export is type-only. Returns null when `node` names no
+ *  module by a string (a template without a substitution for `import()`), else `{ specifier, reads }`
+ *  where `reads` lists the VALUE reads as `{ kind, name, node }`; an empty list means type-only.
+ *  - `import type { … }`, `import type X`, `export type { … } from`, `import type X = require(…)`:
+ *    no value read.
+ *  - `import { a, type B }` / `export { a, type B } from`: each specifier without its own `type`
+ *    is a value read (`kind` "named", `name` the imported or exported name); `{ type B }` alone is
+ *    none, and so are empty braces.
+ *  - a default import `import X from`: a value read ("default").
+ *  - a namespace import `import * as ns from`, `export * from`, `export * as ns from`: a value read
+ *    ("namespace"); whether the namespace is later used only in type positions is not read.
+ *  - a side-effect import `import "…"`: a value read ("side-effect"): the module is loaded and runs.
+ *  - `import x = require("…")`: a value read ("require").
+ *  - a dynamic `import("…")`: a value read ("dynamic"). */
+export function moduleValueReads(node) {
+  const named = (elements) =>
+    elements.filter((el) => !el.isTypeOnly).map((el) => ({ kind: "named", name: (el.propertyName ?? el.name).text, node: el }));
+  if (ts.isImportDeclaration(node)) {
+    if (!ts.isStringLiteral(node.moduleSpecifier)) return null;
+    const specifier = node.moduleSpecifier.text;
+    const clause = node.importClause;
+    if (!clause) return { specifier, reads: [{ kind: "side-effect", name: null, node }] };
+    if (clause.isTypeOnly) return { specifier, reads: [] };
+    const reads = [];
+    if (clause.name) reads.push({ kind: "default", name: "default", node: clause.name });
+    if (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings)) reads.push({ kind: "namespace", name: null, node: clause.namedBindings });
+    else if (clause.namedBindings) reads.push(...named(clause.namedBindings.elements));
+    return { specifier, reads };
+  }
+  if (ts.isExportDeclaration(node)) {
+    if (!node.moduleSpecifier || !ts.isStringLiteral(node.moduleSpecifier)) return null;
+    const specifier = node.moduleSpecifier.text;
+    if (node.isTypeOnly) return { specifier, reads: [] };
+    if (!node.exportClause || ts.isNamespaceExport(node.exportClause)) return { specifier, reads: [{ kind: "namespace", name: null, node }] };
+    return { specifier, reads: named(node.exportClause.elements) };
+  }
+  if (ts.isImportEqualsDeclaration(node)) {
+    const ref = node.moduleReference;
+    if (!ts.isExternalModuleReference(ref) || !ts.isStringLiteral(ref.expression)) return null;
+    return { specifier: ref.expression.text, reads: node.isTypeOnly ? [] : [{ kind: "require", name: null, node }] };
+  }
+  if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+    const arg = node.arguments[0];
+    if (!arg || !(ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg))) return null;
+    return { specifier: arg.text, reads: [{ kind: "dynamic", name: null, node }] };
+  }
+  return null;
+}
+
 /** `single-package-declaration-reader` (cinatra#4873, stage 1): a module of core VALUE-imports a
  *  per-primitive declaration array of a workspace package from outside that package. Read with the
  *  TypeScript parser: every static import declaration `import { X } from "<specifier>"` (also
@@ -2511,14 +2669,14 @@ export function scanSinglePackageDeclarationReaders({ file, text, workspaceDirs 
   const out = [];
   const counts = new Map();
   for (const stmt of sf.statements) {
-    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
-    const clause = stmt.importClause;
-    if (!clause || clause.isTypeOnly || !clause.namedBindings || !ts.isNamedImports(clause.namedBindings)) continue;
-    const owner = specifierOwner(stmt.moduleSpecifier.text, file, { workspaceDirs, aliases });
+    if (!ts.isImportDeclaration(stmt)) continue;
+    // The value reads of one import, decided by moduleValueReads; this rule reads the named ones.
+    const read = moduleValueReads(stmt);
+    const values = (read?.reads ?? []).filter((r) => r.kind === "named");
+    if (values.length === 0) continue;
+    const owner = specifierOwner(read.specifier, file, { workspaceDirs, aliases });
     if (owner === own) continue;
-    for (const el of clause.namedBindings.elements) {
-      if (el.isTypeOnly) continue;
-      const imported = (el.propertyName ?? el.name).text;
+    for (const { name: imported, node: el } of values) {
       if (!PRIMITIVE_METADATA_NAME_RE.test(imported)) continue;
       out.push(
         finding(
@@ -2532,6 +2690,58 @@ export function scanSinglePackageDeclarationReaders({ file, text, workspaceDirs 
     }
   }
   return out;
+}
+
+/** `hand-catalog-reader-in-core` (cinatra#5364): the rule id of a core module that reads the hand
+ *  catalog of connectors. */
+export const HAND_CATALOG_READER_RULE = "hand-catalog-reader-in-core";
+
+/** The hand catalog of connectors (cinatra#5317 removes it): a core workspace package, named by its
+ *  folder, whose descriptors list connectors by hand. */
+export const HAND_CATALOG_DIR = "packages/connectors-catalog";
+
+/** The fixed detail of a catalog reader finding: the finding is one per file, so its key is
+ *  `<file>::reads the hand catalog` and depends on the file alone; the specifiers it imports are named
+ *  in the message, sorted, never in the key. */
+export const HAND_CATALOG_READER_DETAIL = "reads the hand catalog";
+
+/** A core module that reads the hand catalog (cinatra#5364): one finding per file, at its first
+ *  read. Read with the TypeScript parser: an import or export declaration, an `import x =
+ *  require(…)` or a dynamic `import()` with at least one VALUE read, as moduleValueReads decides
+ *  (the same function the declaration reader uses): `import { type X }` alone, `import type` and
+ *  `export type` are not reads; a default, namespace, side-effect or `require` import, a dynamic
+ *  import and any specifier without its own `type` are. The package of the specifier
+ *  (`specifierOwner`, as the declaration reader rule reads it) must be HAND_CATALOG_DIR. The
+ *  catalog's own files, declaration files and fixture or test helper modules are not read. A file
+ *  that reads the catalog only through another core module's re-export is found at the
+ *  re-exporting file. The detail is HAND_CATALOG_READER_DETAIL; the message names every specifier. */
+export function scanHandCatalogReaders({ file, text, workspaceDirs = new Map(), aliases = [] }) {
+  if (DECLARATION_FILE_RE.test(file) || FIXTURE_OR_TEST_HELPER_MODULE_RE.test(file)) return [];
+  if (ownerOfPath(file) === HAND_CATALOG_DIR) return [];
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file));
+  let first = null;
+  const specifiers = new Set();
+  const visit = (n) => {
+    // One function decides what is a value read (moduleValueReads), as for the declaration reader.
+    const read = moduleValueReads(n);
+    if (read && read.reads.length > 0 && specifierOwner(read.specifier, file, { workspaceDirs, aliases }) === HAND_CATALOG_DIR) {
+      specifiers.add(read.specifier);
+      const at = n.getStart(sf);
+      if (!first || at < first.at) first = { at };
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  if (!first) return [];
+  return [
+    finding(
+      HAND_CATALOG_READER_RULE,
+      file,
+      sf.getLineAndCharacterOfPosition(first.at).line + 1,
+      HAND_CATALOG_READER_DETAIL,
+      `core reads the hand catalog of connectors (${[...specifiers].sort().join(", ")}); a host reader takes connectors from the registry or the manifests it iterates`,
+    ),
+  ];
 }
 
 const KIND_KEY_RE = /^(.*?)::(.+?) \((@[^()]+)\)(?: \(occurrence (\d+)\))?$/;
@@ -3290,6 +3500,11 @@ export const KNOWN_RULES = new Set([
   // cinatra#5354: the keys of core's tool tables.
   "pack-named-core-tool-table",
   "pack-identity-outside-product-roots",
+  // cinatra#5364: tool-name sets of one pack's domain.
+  "pack-named-tool-name-set",
+  // cinatra#5364: reversed connector slugs and core readers of the hand catalog.
+  "pack-slug-reversed-in-core",
+  "hand-catalog-reader-in-core",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -3544,6 +3759,7 @@ export function scanRepository({
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
       if (vendors) findings.push(...scanVendorIdentityDecisions({ file, text, vendors }));
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
+      findings.push(...scanHandCatalogReaders({ file, text, workspaceDirs, aliases }));
       const kinds = scanStepScreenKindTables({ file, text, packs, singleFamilyKinds: families });
       findings.push(...kinds.findings);
       kindTables += kinds.tables;

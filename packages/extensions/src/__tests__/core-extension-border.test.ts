@@ -4352,6 +4352,81 @@ describe("core/extension border — pack-named-core-tool", () => {
     expect(entries.map((x) => x.key).sort()).toEqual(found);
     expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5354")).map((x) => x.key)).toEqual([]);
   }, 60_000);
+
+  it("the real tree: every finding of the tool-name set rule is recorded with the issue that removes it, and nothing else is", () => {
+    const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+    const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    for (const rule of ["pack-named-tool-name-set"]) {
+      const found = r.findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
+      const entries = doc.entries.filter((x: { rule: string }) => x.rule === rule) as { key: string; reason: string }[];
+      expect(doc.rules).toContain(rule);
+      expect(found.length).toBeGreaterThan(0);
+      expect(entries.map((x) => x.key).sort()).toEqual(found);
+      expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5364")).map((x) => x.key)).toEqual([]);
+    }
+  }, 60_000);
+});
+
+// cinatra#5364: a set named `*TOOL_NAMES` or `*ToolNames` is read as the passthrough sets are, by the
+// same word rule, under its own rule id. Other `*NAMES` sets (host names, header names, folder names)
+// are not tool-name sets and are not read.
+describe("core/extension border — pack-named-tool-name-set", () => {
+  const PACKS_HERE = new Set(["@example-org/quill-ledger-agent", "@example-org/quill-notes-connector"]);
+  const FILE = "src/lib/acme/boundary.ts";
+  const read = (text: string) =>
+    gate.scanScopedToolAdmissions({ file: FILE, text, packs: PACKS_HERE }).map((f) => `${f.rule} ${f.line} ${f.detail}`);
+
+  it("reads a `*TOOL_NAMES` or `*ToolNames` set by the passthrough word rule, under its own rule id", () => {
+    const text = [
+      'const HIDDEN_TOOL_NAMES = new Set(["quill_ledger_send", "objects_get"]);',
+      "export const OUTWARD_EFFECT_TOOL_NAMES: ReadonlySet<string> = new Set([",
+      '  "quill_notes_publish",',
+      "]);",
+      'const extraToolNames = new Set<string>(["quill_ledger_x", "quill_ledger_send"]);',
+      'const ALLOWED_TOOLS = new Set(["quill_ledger_send"]);',
+    ].join("\n");
+    expect(read(text)).toEqual([
+      "pack-named-tool-name-set 1 quill_ledger_send",
+      "pack-named-tool-name-set 3 quill_notes_publish",
+      "pack-named-tool-name-set 5 quill_ledger_x",
+      "pack-named-tool-name-set 5 quill_ledger_send (occurrence 2)",
+      "pack-named-passthrough 6 quill_ledger_send",
+    ]);
+  });
+
+  it("reads a tool-name set by syntax: trailing commas, type arguments, wrappers and a same-file constant", () => {
+    const text = [
+      'const QUILL_TOOL = "quill_ledger_const";',
+      'const A_TOOL_NAMES = new Set(["quill_ledger_send",],);',
+      'const B_TOOL_NAMES = (new Set<string>([`quill_ledger_tpl`, QUILL_TOOL]) as ReadonlySet<string>);',
+      'const C_TOOL_NAMES = new Set(["quill_notes_publish"] as const) satisfies ReadonlySet<string>;',
+    ].join("\n");
+    expect(read(text)).toEqual([
+      "pack-named-tool-name-set 2 quill_ledger_send",
+      "pack-named-tool-name-set 3 quill_ledger_tpl",
+      "pack-named-tool-name-set 3 quill_ledger_const",
+      "pack-named-tool-name-set 4 quill_notes_publish",
+    ]);
+  });
+
+  it("does not read declaration text inside a string or a comment as a tool-name set", () => {
+    const text = [
+      'export const HELP = \'const X_TOOL_NAMES = new Set(["quill_ledger_send"])\';',
+      'export const DOC = `const Y_TOOL_NAMES = new Set(["quill_ledger_send"])`;',
+      '// const Z_TOOL_NAMES = new Set(["quill_ledger_send"]);',
+    ].join("\n");
+    expect(read(text)).toEqual([]);
+  });
+
+  it("does not read a set whose name does not end in TOOL_NAMES or ToolNames", () => {
+    const text = [
+      'const BLOCKED_HOSTNAMES = new Set(["quill_ledger_host"]);',
+      'const SKIP_DIR_NAMES = new Set(["quill_ledger_dir"]);',
+      'const TOOL_NAMES_SEEN = new Set(["quill_ledger_prefix"]);',
+      'const registeredNames = new Set(["quill_ledger_registered"]);',
+    ].join("\n");
+    expect(read(text)).toEqual([]);
+  });
 });
 
 // cinatra#5354, `pack-flow-shape-in-core`: a string literal in core that equals a shape value that
@@ -5136,4 +5211,140 @@ describe("core/extension border — pack-identity-outside-product-roots", () => 
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
     }, 60_000);
   });
+});
+
+// cinatra#5364: a pinned connector's reversed slug `connector-<stem>` (rule `pack-slug-reversed-in-core`)
+// and a core module that imports the hand catalog of connectors (rule `hand-catalog-reader-in-core`).
+describe("core/extension border — reversed connector slugs and hand catalog readers", () => {
+  type Reader = (input: { file: string; text: string; workspaceDirs?: Map<string, string>; aliases?: unknown[] }) => Finding[];
+  const more = gate as unknown as {
+    scanHandCatalogReaders?: Reader;
+    scanPackLeafLiterals: (input: { file: string; text: string; packs: Set<string> }) => Finding[];
+  };
+  const PACKS_HERE = new Set(["@example-org/quill-connector", "@example-org/brisk-agent", "@example-org/paper-artifact"]);
+  const REVERSED = "pack-slug-reversed-in-core";
+  const READER = "hand-catalog-reader-in-core";
+  const reversed = (text: string, file = "src/lib/x.ts") =>
+    more
+      .scanPackLeafLiterals({ file, text, packs: PACKS_HERE })
+      .filter((f) => f.rule === REVERSED)
+      .map((f) => `${f.line} ${f.detail}`);
+
+  it("reads a connector's reversed slug as a whole part of a string, a template without a substitution and JSX text", () => {
+    const text = [
+      "export const A = [",
+      '  "connector-quill",',
+      '  "/setup/connector-quill?x=1",',
+      "  `connector-quill`,",
+      "];",
+    ].join("\n");
+    expect(reversed(text)).toEqual([
+      "2 connector-quill (@example-org/quill-connector)",
+      "3 connector-quill (@example-org/quill-connector) (occurrence 2)",
+      "4 connector-quill (@example-org/quill-connector) (occurrence 3)",
+    ]);
+    expect(reversed("export const C = () => <p>connector-quill</p>;\n", "src/lib/x.tsx")).toEqual(["1 connector-quill (@example-org/quill-connector)"]);
+  });
+
+  it("does not read the reversed form of another kind, a longer word, a comment or a template with a substitution", () => {
+    const text = [
+      'export const B = ["agent-brisk", "artifact-paper", "connector-quills", "my-connector-quill", "quill-connector-x"];',
+      "// connector-quill",
+      "export const T = `connector-quill/${id}`;",
+    ].join("\n");
+    expect(reversed(text)).toEqual([]);
+  });
+
+  const DIRS = new Map([["@cinatra-ai/connectors-catalog", "packages/connectors-catalog"]]);
+  const CATALOG_DETAIL = "reads the hand catalog";
+  const readers = (file: string, text: string): string[] => {
+    if (!more.scanHandCatalogReaders) return ["not a function"];
+    return more.scanHandCatalogReaders({ file, text, workspaceDirs: DIRS, aliases: [] }).map((f) => `${f.rule} ${f.file}:${f.line} ${f.detail}`);
+  };
+
+  it("reads one finding per core file at its first value import, re-export or dynamic import of the catalog package", () => {
+    expect(
+      readers(
+        "src/lib/a.ts",
+        [
+          'import type { Descriptor } from "@cinatra-ai/connectors-catalog";',
+          'import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";',
+          'export const later = () => import("@cinatra-ai/connectors-catalog");',
+        ].join("\n"),
+      ),
+    ).toEqual([`${READER} src/lib/a.ts:2 ${CATALOG_DETAIL}`]);
+    expect(readers("src/lib/c.ts", 'export { listConnectorDescriptors } from "@cinatra-ai/connectors-catalog";\n')).toEqual([
+      `${READER} src/lib/c.ts:1 ${CATALOG_DETAIL}`,
+    ]);
+    expect(readers("src/lib/d.ts", "export const load = () => import(`@cinatra-ai/connectors-catalog/descriptors.mjs`);\n")).toEqual([
+      `${READER} src/lib/d.ts:1 ${CATALOG_DETAIL}`,
+    ]);
+    expect(readers("packages/foo/src/x.ts", 'import "../../connectors-catalog/src/descriptors.mjs";\n')).toEqual([
+      `${READER} packages/foo/src/x.ts:1 ${CATALOG_DETAIL}`,
+    ]);
+  });
+
+  it("does not read a type-only import, a comment, a string, a computed import, another package or the catalog's own files", () => {
+    const text = [
+      'import type { Descriptor } from "@cinatra-ai/connectors-catalog";',
+      'export type { Descriptor as D } from "@cinatra-ai/connectors-catalog";',
+      '// import { x } from "@cinatra-ai/connectors-catalog";',
+      'export const NAME = "@cinatra-ai/connectors-catalog";',
+      "export const load = () => import(NAME);",
+      'import { y } from "@cinatra-ai/connectors";',
+    ].join("\n");
+    expect(readers("src/lib/b.ts", text)).toEqual([]);
+    expect(readers("packages/connectors-catalog/src/index.ts", 'export * from "./descriptors.mjs";\n')).toEqual([]);
+  });
+
+  it("reads an import or re-export only when one of its specifiers is a value: inline `type` specifiers are not reads", () => {
+    const C = '"@cinatra-ai/connectors-catalog"';
+    expect(readers("src/lib/t1.ts", `import { type Descriptor } from ${C};\n`)).toEqual([]);
+    expect(readers("src/lib/t2.ts", `export { type Descriptor } from ${C};\n`)).toEqual([]);
+    expect(readers("src/lib/t3.ts", `import { type Descriptor as D, type Other } from ${C};\n`)).toEqual([]);
+    expect(readers("src/lib/t4.ts", `import type Descriptor = require(${C});\n`)).toEqual([]);
+    expect(readers("src/lib/t5.ts", `import {} from ${C};\n`)).toEqual([]);
+    expect(readers("src/lib/v1.ts", `import { type Descriptor, listConnectorDescriptors } from ${C};\n`)).toEqual([`${READER} src/lib/v1.ts:1 ${CATALOG_DETAIL}`]);
+    expect(readers("src/lib/v2.ts", `export { type Descriptor, listConnectorDescriptors } from ${C};\n`)).toEqual([`${READER} src/lib/v2.ts:1 ${CATALOG_DETAIL}`]);
+  });
+
+  it("reads a default, namespace, side-effect, require and dynamic import of the catalog, and `export *`", () => {
+    const C = '"@cinatra-ai/connectors-catalog"';
+    const one = (file: string) => [`${READER} ${file}:1 ${CATALOG_DETAIL}`];
+    expect(readers("src/lib/f1.ts", `import catalog from ${C};\n`)).toEqual(one("src/lib/f1.ts"));
+    expect(readers("src/lib/f2.ts", `import * as catalog from ${C};\n`)).toEqual(one("src/lib/f2.ts"));
+    expect(readers("src/lib/f3.ts", `import ${C};\n`)).toEqual(one("src/lib/f3.ts"));
+    expect(readers("src/lib/f4.ts", `import catalog = require(${C});\n`)).toEqual(one("src/lib/f4.ts"));
+    expect(readers("src/lib/f5.ts", `export const load = () => import(${C});\n`)).toEqual(one("src/lib/f5.ts"));
+    expect(readers("src/lib/f6.ts", `export * from ${C};\n`)).toEqual(one("src/lib/f6.ts"));
+    expect(readers("src/lib/f7.ts", `export * as catalog from ${C};\n`)).toEqual(one("src/lib/f7.ts"));
+  });
+
+  it("keys a file that imports the catalog root and a subpath by the file alone, in either import order", () => {
+    const keysOf = (text: string) =>
+      !more.scanHandCatalogReaders
+        ? ["not a function"]
+        : more.scanHandCatalogReaders({ file: "src/lib/both.ts", text, workspaceDirs: DIRS, aliases: [] }).map((f) => gate.keyOf(f));
+    const root = 'import { listConnectorDescriptors } from "@cinatra-ai/connectors-catalog";';
+    const sub = 'import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";';
+    const rootFirst = keysOf([root, sub].join("\n"));
+    const subFirst = keysOf([sub, root].join("\n"));
+    expect(rootFirst).toHaveLength(1);
+    expect(subFirst).toEqual(rootFirst);
+    expect(keysOf(root)).toEqual(rootFirst);
+    expect(rootFirst).toEqual([`${READER}::src/lib/both.ts::${CATALOG_DETAIL}`]);
+  });
+
+  it("the real tree: every finding of both rules is recorded with the issue that removes it, and nothing else is", () => {
+    const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+    const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    for (const rule of [REVERSED, READER]) {
+      const found = r.findings.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
+      const entries = doc.entries.filter((x: { rule: string }) => x.rule === rule) as { key: string; reason: string }[];
+      expect(doc.rules).toContain(rule);
+      expect(found.length).toBeGreaterThan(0);
+      expect(entries.map((x) => x.key).sort()).toEqual(found);
+      expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5364")).map((x) => x.key)).toEqual([]);
+    }
+  }, 60_000);
 });

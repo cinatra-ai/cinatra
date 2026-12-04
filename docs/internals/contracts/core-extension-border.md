@@ -207,6 +207,30 @@ reading of every such name would fail fine work. Next stage: a declared list of 
 package identities (data, not a word list in the check), then the reading of names no lock pins in
 `migrations/core/`, and after it in `src/` and `packages/`.
 
+Reversed connector slugs (cinatra#5364, rule `pack-slug-reversed-in-core`). In the stage 1 positions
+(a string literal, a template without a substitution, JSX text), split by the same separators, a part
+that equals `connector-<stem>` for a pinned connector `<stem>-connector` is a finding, recorded under
+its own rule id. Only the connector kind is read: the reversed forms of the other kinds are ordinary
+words of core today (`agent-planner`, `artifact-contract`). A reversed slug in a template span, a
+regular expression or JSON is not read.
+
+Core readers of the hand catalog (cinatra#5364, rule `hand-catalog-reader-in-core`). A core module
+under `src/` or `packages/*/src`, outside `packages/connectors-catalog` itself, that imports that
+package is a finding, one per file at its first read, with the package of the specifier resolved as
+the declaration reader rule resolves it. A read is an import or export declaration, an `import x =
+require("…")` or a dynamic `import()` of a string literal or a template without a substitution that
+holds at least one value read, decided by the same function as the declaration reader's
+(`moduleValueReads`): a specifier without its own `type`, a default import, a namespace import or
+`export *`, a side-effect import `import "…"` (the catalog module is loaded and runs), an
+`import x = require("…")` and a dynamic `import()`. Not reads: `import type`, `export type`,
+`import type x = require("…")`, and braces whose every specifier is `type` (`import { type X }`).
+Its key is `<file>::reads the hand catalog`, which depends on the file alone: adding, removing or
+reordering imports of the catalog in a file that still reads it does not change the entry; the
+specifiers are named, sorted, in the message. Stated limits: a file that reads the catalog only
+through another core module's re-export is found at the re-exporting file, not at the consumer; a
+call of `require()` and a computed `import()` are not read; a namespace import used only in type
+positions counts as a read.
+
 Not read in this stage (next stages, tracked in the issue): stylesheets, YAML,
 `config/build-config.manifest.json`, JSON in root directories other than `src/`, `packages/` and
 `config/` (`scripts/`, `migrations/`, `tests/`, `public/`, `.github/`; JSON under `docker/` is read by
@@ -518,6 +542,21 @@ A finding of this rule is reported even when `pack-named-passthrough` reports an
 same name in the same file: the two rules read different places (a registration call here, an
 admission set there), and each records its own.
 
+Tool-name sets (cinatra#5364, rule `pack-named-tool-name-set`). `pack-named-passthrough` reads the
+sets `const <NAME>TOOLS = new Set([...])` (also `...Tools`). The same reading, with the same word
+rule (a run of two or more leading words of a package's name, anywhere at `_` borders), now also
+reads a set whose name ends in `TOOL_NAMES` or `ToolNames` (core's `OUTWARD_EFFECT_TOOL_NAMES` and
+`HIDDEN_TOOL_NAMES`), and records its findings under its own rule id. The set is read with the
+TypeScript parser: a variable declaration with such a name whose value, through parentheses, `as`,
+`as const`, `satisfies` and `!`, is `new Set(...)` (type arguments allowed) of an array literal, in
+any layout and with trailing commas. Its names are the elements that are a string literal, a
+template without a substitution, or an identifier bound only to a `const` of one such string. Text
+in a string or a comment is never a declaration. Not read: spreads and other elements, a plain
+array or `Object.freeze([...])` under such a name (core has none today), and names added later with
+`.add`. Other `*NAMES` sets (host names, header names, folder names) are not tool-name sets and are
+not read. A name in such a set is
+a finding also when nobody registers it; its entry says so.
+
 Stated limits.
 
 - The builder's `mcp` road reads only `.ts` and `.tsx` files and skips test files and test folders,
@@ -540,6 +579,8 @@ Stated limits.
   package.
 - Shape values (one of the two that core accepts today has no package run) and the three
   `@cinatra-ai/campaigns:*` type ids are not read.
+- A set of tool names under another name, or in another form than `new Set([...])` (an array, a
+  record, a `switch`), is not read.
 
 Next stage.
 
@@ -609,7 +650,8 @@ Stated limits.
 
 Next stage.
 
-- The keys of the tool tables in `packages/agents/src/mcp/schemas.ts`, for the tool-name list.
+- The keys of the tool tables in `packages/agents/src/mcp/schemas.ts`: read by
+  `pack-named-core-tool-table` (below).
 - A shape value that core writes as an unquoted object key (`{ email_outreach_context_setup: f }`) or
   as a member name (`shapers.email_outreach_context_setup`): these are identifiers, not string tokens,
   and are not read yet.
