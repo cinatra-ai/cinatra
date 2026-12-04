@@ -891,13 +891,13 @@ export function singleFamilyUsers(users, graph) {
  *  package the two locks name, read from `extensions/<scope without @>/<name>/package.json` as
  *  loadDeclaredTypeIds reads it. FAIL CLOSED: a locked package without a readable manifest throws. */
 export function loadSingleFamilyStepKinds(repoRoot) {
-  return singleFamilyStepKinds(readPinnedManifests(repoRoot, "the step kinds the extensions declare"));
+  return singleFamilyStepKinds(readLockedManifests(repoRoot, "the step kinds the extensions declare"));
 }
 
 /** The manifest of each package the two locks name (Map<package name, parsed package.json>), read
  *  from `extensions/<scope without @>/<name>/package.json`. FAIL CLOSED: no locked package, or a
  *  locked package without a readable manifest, throws; `what` names the reading in the message. */
-export function readPinnedManifests(repoRoot, what) {
+export function readLockedManifests(repoRoot, what) {
   const names = new Set();
   for (const lock of ["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"]) {
     const p = join(repoRoot, lock);
@@ -944,7 +944,7 @@ function shapeRuleFailure(what) {
 }
 
 /** The shape values the flows of the pinned packages name (cinatra#5354), as Map<value, Set<package>>.
- *  For each package of `manifests` (readPinnedManifests) the flow file
+ *  For each package of `manifests` (readLockedManifests) the flow file
  *  `extensions/<scope without @>/<name>/cinatra/oas.json` is read with `JSON.parse`, and its
  *  passthrough steps by the check's own step reader (collectPassthroughSteps of
  *  scripts/ci/lib/passthrough-steps.mjs: every `ApiNode` among the components the product's own
@@ -992,7 +992,7 @@ export function flowShapeUsers(repoRoot, manifests) {
 /** The shape values one extension family's flows name (cinatra#5354), as Map<value, sorted users>:
  *  flowShapeUsers, kept by the family test (singleFamilyUsers over familyGraph). */
 export function loadSingleFamilyShapes(repoRoot) {
-  const manifests = readPinnedManifests(repoRoot, "the flows of the pinned extensions");
+  const manifests = readLockedManifests(repoRoot, "the flows of the pinned extensions");
   return singleFamilyUsers(flowShapeUsers(repoRoot, manifests), familyGraph(manifests));
 }
 
