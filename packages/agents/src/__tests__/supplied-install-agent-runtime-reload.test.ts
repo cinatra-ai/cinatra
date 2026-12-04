@@ -1,0 +1,262 @@
+/**
+ * AN AGENT INSTALLED THROUGH THE UPLOAD EXTENSION SCREEN IS LOADED BY THE FLOW
+ * RUNTIME (cinatra#5461).
+ *
+ * The defect this file pins: the upload road wrote the agent's files into the
+ * runtime's mount, but the agent handler installs a supplied package root-only
+ * and leaves the runtime reload to the batch saga, which this road does not
+ * run. No reload request reached the runtime, so the agent was not mounted.
+ *
+ * What is measured here, on the road's server boundary:
+ *
+ *   - a successful supplied install of an AGENT asks the runtime to reload
+ *     exactly once, on the file road and on the repository road alike, and
+ *     for an update over a row that was already live too;
+ *   - a supplied install of another kind does not ask for a reload (the batch
+ *     saga reloads only when an agent was installed);
+ *   - a reload that cannot be delivered, or that throws, does not fail the
+ *     completed install: the install answers ok with a warning;
+ *   - an install that is refused and rolled back never asks for a reload.
+ *
+ * The reload client is mocked as `agent-source-publish-detail-path-and-freeze`
+ * mocks it; the rest of the module boundary is the one
+ * `supplied-install-registers-agent-template.test.ts` installs.
+ */
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+
+const session = vi.hoisted(() => ({
+  user: { id: "u1" },
+  session: { activeOrganizationId: "org-1" },
+}));
+const authState = vi.hoisted(() => ({
+  requireAdminSession: vi.fn(async () => session),
+  buildCanDoOptsFromSession: vi.fn(async () => ({ orgRole: "org_admin" })),
+}));
+vi.mock("@/lib/auth-session", () => authState);
+
+const authz = vi.hoisted(() => ({
+  readActorRolesForInstall: vi.fn(() => ({ principalId: "u1", organizationId: "org-1" })),
+  assertTargetBelongsToActiveOrg: vi.fn(async () => ({ projectOwnership: null })),
+  assertCanInstallAtTarget: vi.fn(async () => undefined),
+}));
+vi.mock("../install-target-authz", () => authz);
+
+const PACK = "@acme-agents/list-organizer-agent";
+const PACK_VERSION = "0.2.0";
+
+function preparedOf(kind: "agent" | "artifact", packageName: string) {
+  return {
+    package: {
+      kind,
+      packageName,
+      version: PACK_VERSION,
+      contentDigest: "a".repeat(64),
+      provenance: { type: "local", path: "x.tgz", contentDigest: "a".repeat(64) },
+    },
+    tarball: new Uint8Array([1]),
+    provenance: { type: "local", path: "x.tgz", contentDigest: "a".repeat(64) },
+    validatorRan: true,
+  };
+}
+
+const road = vi.hoisted(() => ({
+  prepareSuppliedArchiveSnapshot: vi.fn(),
+  candidateFromPreparedArchive: vi.fn(
+    (prepared: { package: Record<string, unknown>; provenance: unknown; validatorRan: boolean }) => ({
+      kind: prepared.package.kind,
+      packageName: prepared.package.packageName,
+      version: prepared.package.version,
+      provenance: prepared.provenance,
+      validatorRan: prepared.validatorRan,
+    }),
+  ),
+  installSuppliedCandidate: vi.fn(async () => undefined),
+  prepareSuppliedRepositoryArchiveSnapshot: vi.fn(),
+  previewSuppliedRepositoryArchive: vi.fn(),
+}));
+vi.mock("@/lib/supplied-package-install", () => road);
+
+const canonical = vi.hoisted(() => ({
+  readInstalledExtensionByIdentity: vi.fn(async () => null as Record<string, unknown> | null),
+}));
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionByIdentity: (...a: unknown[]) =>
+    canonical.readInstalledExtensionByIdentity(...(a as [])),
+}));
+
+const access = vi.hoisted(() => ({
+  setExtensionInstallAccess: vi.fn(async () => undefined),
+}));
+vi.mock("@cinatra-ai/extensions/install-access-contract", () => access);
+
+const registry = vi.hoisted(() => ({
+  extensionRegistry: { uninstall: vi.fn(async () => undefined) },
+}));
+vi.mock("@cinatra-ai/extensions", () => registry);
+
+vi.mock("../materialize-agent-package", () => ({
+  withInstallLock: (_pkg: string, fn: () => Promise<unknown>) => fn(),
+}));
+
+const store = vi.hoisted(() => ({
+  readAgentTemplateByPackageName: vi.fn(async () => ({ id: "tpl-curator" }) as { id: string } | null),
+  readInstalledAgentTemplates: vi.fn(async () => [
+    {
+      id: "tpl-curator",
+      packageName: "@acme-agents/list-organizer-agent",
+      hitlRequired: true,
+      hitlScreens: ["review"],
+      gatedSteps: null,
+      agentDependencies: null,
+      sourceType: "internal",
+    },
+  ]),
+}));
+vi.mock("../store", () => store);
+
+// THE RUNTIME RELOAD — the call this road was missing.
+const { mockTriggerWayflowReload } = vi.hoisted(() => ({
+  mockTriggerWayflowReload: vi.fn(),
+}));
+vi.mock("../wayflow-reload-client", () => ({
+  triggerWayflowReload: mockTriggerWayflowReload,
+}));
+
+import {
+  installSuppliedArchiveAction,
+  installSuppliedRepositoryAction,
+} from "../supplied-install-actions";
+
+const ZIP = Buffer.from("zip").toString("base64");
+const TARGET = { level: "workspace", id: "org-1" } as const;
+const REPO_URL = "https://github.com/acme-agents/list-organizer-agent";
+const PIN = { resolvedSha: "e".repeat(40), contentDigest: "a".repeat(64) };
+
+const RELOADED = {
+  ok: true,
+  report: {
+    added: ["list-organizer-agent"],
+    changed: [],
+    removed: [],
+    failed: [],
+    agents: 1,
+    last_reload_at: "2026-12-04T00:00:00+00:00",
+  },
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  road.prepareSuppliedArchiveSnapshot.mockResolvedValue(preparedOf("agent", PACK) as never);
+  road.prepareSuppliedRepositoryArchiveSnapshot.mockResolvedValue({
+    kind: "agent",
+    packageName: PACK,
+    version: PACK_VERSION,
+    provenance: { type: "github", contentDigest: "a".repeat(64) },
+    validatorRan: true,
+  } as never);
+  road.installSuppliedCandidate.mockResolvedValue(undefined as never);
+  // Nothing was live before this install, then the install's own row.
+  canonical.readInstalledExtensionByIdentity
+    .mockResolvedValueOnce(null as never)
+    .mockResolvedValue({ id: "iext-1", kind: "agent", status: "active" } as never);
+  access.setExtensionInstallAccess.mockResolvedValue(undefined as never);
+  store.readAgentTemplateByPackageName.mockResolvedValue({ id: "tpl-curator" } as never);
+  mockTriggerWayflowReload.mockResolvedValue(RELOADED);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("a supplied agent install asks the flow runtime to reload (cinatra#5461)", () => {
+  it("reloads exactly once after an agent is installed on the FILE road", async () => {
+    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+
+    expect(result.ok).toBe(true);
+    expect(mockTriggerWayflowReload).toHaveBeenCalledTimes(1);
+    // The reload comes after every durable write of the install.
+    expect(mockTriggerWayflowReload.mock.invocationCallOrder[0]!).toBeGreaterThan(
+      access.setExtensionInstallAccess.mock.invocationCallOrder[0]!,
+    );
+    expect(result.ok && result.warnings).toBeFalsy();
+  });
+
+  it("reloads exactly once on the REPOSITORY road too", async () => {
+    const result = await installSuppliedRepositoryAction({
+      repoUrl: REPO_URL,
+      ref: "main",
+      pin: PIN,
+      accessTarget: TARGET,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(mockTriggerWayflowReload).toHaveBeenCalledTimes(1);
+  });
+
+  it("reloads for an UPDATE over an agent that was already installed", async () => {
+    canonical.readInstalledExtensionByIdentity.mockReset();
+    canonical.readInstalledExtensionByIdentity.mockResolvedValue({
+      id: "iext-1",
+      kind: "agent",
+      status: "active",
+    } as never);
+
+    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+
+    expect(result.ok).toBe(true);
+    expect(mockTriggerWayflowReload).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not reload for a kind other than agent", async () => {
+    road.prepareSuppliedArchiveSnapshot.mockResolvedValue(
+      preparedOf("artifact", "@acme/thing-artifact") as never,
+    );
+
+    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+
+    expect(result.ok).toBe(true);
+    expect(mockTriggerWayflowReload).not.toHaveBeenCalled();
+  });
+
+  it("does not reload when the install is refused and rolled back", async () => {
+    access.setExtensionInstallAccess.mockRejectedValueOnce(new Error("access store down") as never);
+
+    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+
+    expect(result.ok).toBe(false);
+    expect(registry.extensionRegistry.uninstall).toHaveBeenCalledTimes(1);
+    expect(mockTriggerWayflowReload).not.toHaveBeenCalled();
+  });
+});
+
+describe("a reload that cannot be delivered never fails the completed install", () => {
+  it("answers ok with a warning when the runtime refuses or cannot be reached", async () => {
+    mockTriggerWayflowReload.mockResolvedValueOnce({
+      ok: false,
+      reason: "network",
+      detail: "connect ECONNREFUSED",
+    });
+
+    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+
+    expect(result.ok).toBe(true);
+    expect(mockTriggerWayflowReload).toHaveBeenCalledTimes(1);
+    expect(registry.extensionRegistry.uninstall).not.toHaveBeenCalled();
+    const warnings = result.ok ? (result.warnings ?? []) : [];
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/flow runtime could not be told to load it/);
+  });
+
+  it("answers ok with a warning when the reload throws", async () => {
+    mockTriggerWayflowReload.mockRejectedValueOnce(new Error("unexpected client error"));
+
+    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+
+    expect(result.ok).toBe(true);
+    expect(registry.extensionRegistry.uninstall).not.toHaveBeenCalled();
+    const warnings = result.ok ? (result.warnings ?? []) : [];
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/flow runtime could not be told to load it/);
+  });
+});

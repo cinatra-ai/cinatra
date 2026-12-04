@@ -64,7 +64,7 @@
 //   - a step kind resolved: the walk's made-up flow has a start and an end node
 //     only, no step kind the compiler steps, and no screen lists a flow's steps
 //     before a run; the run's steps are walked in made-up-agent-run.spec.ts,
-//     parked behind cinatra#5461.
+//     parked until that walk chooses a trigger for a run resumed from setup.
 //
 // This file holds data only: the Playwright spec and the vitest guard both
 // import it, and it imports nothing.

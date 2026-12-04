@@ -45,6 +45,7 @@ import {
 } from "@cinatra-ai/extensions/supplied-install-access";
 import type { SuppliedPackageKind } from "@cinatra-ai/extension-types";
 import { adminFacingSuppliedInstallRefusal } from "./supplied-install-refusal-copy";
+import type { ReloadResult } from "./wayflow-reload-client";
 
 // ---------------------------------------------------------------------------
 // Result shapes. Deliberately serializable and message-only: a thrown message is
@@ -875,6 +876,42 @@ async function installAtScope(
         uploadConsent = CONSENT_FAIL_CLOSED;
         warnings.push(
           "Could not record the upload consent — the installed skill stays excluded from upload.",
+        );
+      }
+    }
+
+    // THE RUNTIME RELOAD THIS ROAD NEVER ASKED FOR (cinatra#5461). The install
+    // wrote the agent's files and its published marker into the flow runtime's
+    // mount, but the agent handler installs a supplied package root-only and
+    // leaves the reload to the batch saga, which this road does not run — so
+    // the runtime never mounted the agent. The same single call the batch saga
+    // and `agent_source_publish` make, once, after every durable write of this
+    // install (the access write included, so a rolled-back install is never
+    // mounted), for the agent kind alone, as the batch saga reloads only when
+    // an agent was installed. Best-effort, as on those roads: a reload that is
+    // not delivered never fails the completed install; it is a warning.
+    if (candidate.kind === "agent") {
+      let reload: ReloadResult;
+      try {
+        const { triggerWayflowReload } = await import("./wayflow-reload-client");
+        reload = await triggerWayflowReload();
+      } catch (reloadErr) {
+        reload = {
+          ok: false,
+          reason: "network",
+          detail: reloadErr instanceof Error ? reloadErr.message : String(reloadErr),
+        };
+      }
+      if (!reload.ok) {
+        // eslint-disable-next-line no-console
+        console.warn(
+          "[supplied-install-actions] agent runtime reload returned ok:false reason=%s detail=%s (%s is installed but the runtime may need a restart or another reload trigger)",
+          reload.reason,
+          reload.detail ?? "—",
+          candidate.packageName,
+        );
+        warnings.push(
+          "The agent is installed, but the flow runtime could not be told to load it, so it may not run until the runtime reloads or restarts.",
         );
       }
     }
