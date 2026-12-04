@@ -28,11 +28,51 @@
  *
  * Both palettes are walked: the page is rendered once in light and once in dark,
  * and the assertions are made in each.
+ *
+ * THE EXTENSION POINTS (cinatra#5057). Each assertion that a made-up package's
+ * contribution reaches the product surface runs through `point(id, ...)` under
+ * an id of ./booted-app-points.ts, which also holds the one expected-failure
+ * list: a listed point must fail for its stated reason, an unlisted one must
+ * pass, and the list only shrinks against the base branch.
  */
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { deflateRawSync } from "node:zlib";
 
+import {
+  EXPECTED_FAILURE_REASONS,
+  EXPECTED_FAILURES,
+  type BootedAppPoint,
+} from "./booted-app-points";
+
 const SHOT_DIR = process.env.E2E_UPLOAD_SHOT_DIR ?? null;
+
+/**
+ * ONE EXTENSION POINT, ASSERTED. An unlisted point must pass. A point on the
+ * expected-failure list must fail, and for the reason the list states: a listed
+ * point that passes fails the walk ("remove it from the list"), and so does one
+ * that fails for another reason. The in-process border proof words and decides
+ * it the same way (src/lib/__tests__/made-up-extension-border-proof.test.ts).
+ */
+async function point(id: BootedAppPoint, run: () => Promise<void>): Promise<void> {
+  const issue = EXPECTED_FAILURES[id];
+  if (issue === undefined) {
+    await test.step(`${id} — passes`, run);
+    return;
+  }
+  await test.step(`${id} — fails as listed (${issue}); remove it from the list once it passes`, async () => {
+    let failure: unknown = null;
+    try {
+      await run();
+    } catch (error) {
+      failure = error ?? new Error("thrown without a value");
+    }
+    expect(failure, `${id} now PASSES: remove it from EXPECTED_FAILURES (${issue})`).not.toBeNull();
+    expect(
+      String((failure as Error)?.message ?? failure),
+      `${id} fails, but not for its stated reason`,
+    ).toMatch(EXPECTED_FAILURE_REASONS[id]!);
+  });
+}
 
 // ---------------------------------------------------------------------------
 // A minimal STORED-method ZIP writer. The upload form reads a real archive, so
@@ -541,11 +581,10 @@ async function installAtChosenScope(page: Page): Promise<void> {
 
 for (const palette of PALETTES) {
   test.describe(`upload screen — completing the install — ${palette}`, () => {
-    // The three kinds a supplied package can actually reach `finalized` for.
-    // A supplied CONNECTOR is refused on purpose: its install exists to run
-    // `register(ctx)` in this process and an unsigned supplied package is not
-    // admitted to do that. That refusal is its own assertion below — it is the
-    // per-kind execution boundary observed from the screen.
+    // The three kinds whose install lands on a LISTING of that kind. The fourth,
+    // the CONNECTOR, lands on its own configuration surface instead, so it has
+    // its own cell below, beside the connector that declares no access scope
+    // and is refused by name.
     for (const kind of ["agent", "skill", "artifact"] as const) {
       test(`CELL4 ${palette}: a ${kind} package installs and is then visible where that kind lives`, async ({
         page,
@@ -616,11 +655,13 @@ for (const palette of PALETTES) {
       // configuration page, rendered — never the not-found page a wrong address
       // or a refusing gate produces.
       await expect(page.getByText("Page not found")).toHaveCount(0);
-      await expect(page.getByRole("heading", { name: slug })).toBeVisible({
-        timeout: 30_000,
-      });
-      await expect(page.locator('[data-conformance-id="connector-setup"]')).toBeVisible({
-        timeout: 30_000,
+      await point("connector.setup-surface-rendered", async () => {
+        await expect(page.getByRole("heading", { name: slug })).toBeVisible({
+          timeout: 30_000,
+        });
+        await expect(page.locator('[data-conformance-id="connector-setup"]')).toBeVisible({
+          timeout: 30_000,
+        });
       });
       // Nothing was refused on the way: no toast carries a refusal.
       await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
@@ -1082,7 +1123,9 @@ for (const palette of PALETTES) {
       // The DECLARED type is on offer — not the built-in floor alone.
       const declaredType = `${packageName("artifact", DEEP_TAG)}:note`;
       const row = page.getByTestId("artifacts-picker-type").filter({ hasText: declaredType });
-      await expect(row).toHaveCount(1, { timeout: 60_000 });
+      await point("artifact.object-type-listed", async () => {
+        await expect(row).toHaveCount(1, { timeout: 60_000 });
+      });
       await shot(page, `cell4-artifact-type-offered-${palette}`);
       await row.scrollIntoViewIfNeeded();
       await row.click();
