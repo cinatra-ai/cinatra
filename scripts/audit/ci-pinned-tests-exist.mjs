@@ -1148,6 +1148,27 @@ export function trackedTestPaths(repoRoot = REPO_ROOT) {
   return paths;
 }
 
+// The tracked test paths a VITEST pin token selects in folder `cwd` (`""` is the
+// repository root), before discovery narrows them. With a statically known
+// cwd (a `cd <dir>`, `working-directory:`, or a resolved selector) vitest
+// still filters by path SUBSTRING, but only over tests discovered UNDER that
+// dir — so a tracked path counts when it is BOTH inside `cwd/` AND a suffix of
+// the token; the `startsWith(cwd + "/")` guard excludes a same-suffix file in a
+// sibling package (the false-green that would otherwise slip through). With no
+// statically known cwd (root-relative, or a selector this walk can't resolve)
+// an exact path OR a path-suffix match counts — vitest filters by path
+// substring, so the pin token being a suffix of a real test path means it can
+// run. One leading `./` is dropped. Used by resolveWorkflowPins and by the
+// required-only single-file detection (cinatra#5528).
+export function vitestPinHits(token, cwd, tracked) {
+  const norm = token.replace(/^\.\//, "");
+  if (cwd) {
+    const resolved = posix.join(cwd, norm);
+    return tracked.filter((p) => p === resolved || (p.startsWith(cwd + "/") && p.endsWith("/" + norm)));
+  }
+  return tracked.filter((p) => p === norm || p.endsWith("/" + norm));
+}
+
 // Scan all (or given) workflow files and resolve EVERY pinned runner token to
 // the repo-relative test path(s) it actually selects.
 //
@@ -1186,16 +1207,8 @@ export function resolveWorkflowPins(repoRoot = REPO_ROOT, workflowDir = WORKFLOW
           continue;
         }
         if (cwd) {
-          // cwd is statically known (a `cd <dir>`, `working-directory:`, or
-          // resolved `--filter` scope). vitest still filters by path SUBSTRING,
-          // but only over tests discovered UNDER that dir — so accept a tracked
-          // path that is BOTH inside `cwd/` AND a suffix of the token. The
-          // `startsWith(cwd + "/")` guard excludes a same-suffix file in a
-          // sibling package (the false-green that would otherwise slip through).
           const resolved = posix.join(cwd, norm);
-          const hits = tracked.filter(
-            (p) => p === resolved || (p.startsWith(cwd + "/") && p.endsWith("/" + norm)),
-          );
+          const hits = vitestPinHits(token, cwd, tracked);
           if (hits.length > 0) {
             for (const h of hits) resolvedPaths.add(h);
             continue;
@@ -1206,11 +1219,7 @@ export function resolveWorkflowPins(repoRoot = REPO_ROOT, workflowDir = WORKFLOW
           }
           missing.push({ file, token, cwd, resolved });
         } else {
-          // No statically-known cwd (root-relative, or a working-directory:/
-          // pnpm --filter invocation we can't resolve): accept an exact path OR
-          // a path-suffix match — vitest filters by path substring, so the pin
-          // token being a suffix of a real test path means it will run.
-          const hits = tracked.filter((p) => p === norm || p.endsWith("/" + norm));
+          const hits = vitestPinHits(token, cwd, tracked);
           if (hits.length > 0) {
             for (const h of hits) resolvedPaths.add(h);
             continue;
@@ -1550,9 +1559,13 @@ export function auditTestFiles(repoRoot = REPO_ROOT) {
 // A file "rides the wholesale root run" when the include selects it and no
 // exclusion takes it back out — i.e. exactly what `pnpm test:root` executes.
 export function ridesRootVitestRun(file, globs) {
-  const included = globs.include.some((g) => globToRegExp(g).test(file));
-  if (!included) return false;
+  if (!rootVitestIncludes(file, globs)) return false;
   return !globs.exclude.some((g) => globToRegExp(g).test(file));
+}
+
+/** Does the root vitest `include` (parseRootVitestTestGlobs) take this file, before any `exclude`? */
+export function rootVitestIncludes(file, globs) {
+  return globs.include.some((g) => globToRegExp(g).test(file));
 }
 
 // Which workflows invoke the wholesale root suite. "Rides the root include" is

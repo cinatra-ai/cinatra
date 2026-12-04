@@ -8,18 +8,29 @@
 // (rootFilesWorkflowsRun) are read with the same checker's functions: its
 // enforcing-step walk (enforcingRunnerSegments), its runner and pin readings
 // (runnerArgv, pinnedTestsInBlock, which carries the folder of a `-C` or
-// `--filter` selector), its folder reading (segmentTargetDir) and its reading
-// of the root vitest include (parseRootVitestTestGlobs, ridesRootVitestRun).
-// It is claimed only for the command forms the checker's header lists.
+// `--filter` selector), its folder reading (segmentTargetDir), its pin
+// resolution (vitestPinHits, as resolveWorkflowPins uses it), its reading of
+// the root vitest include (parseRootVitestTestGlobs, rootVitestIncludes,
+// ridesRootVitestRun) and its errexit reading (errexitSetting). It is claimed
+// only for the command forms the checker's header lists.
+
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 
 import {
   enforcingRunnerSegments,
+  errexitSetting,
+  extractRunBlocks,
   parseRootVitestTestGlobs,
   pinnedTestsInBlock,
   ridesRootVitestRun,
+  rootVitestIncludes,
   runnerArgv,
   segmentTargetDir,
+  splitShellCommands,
   trackedTestPaths,
+  vitestPinHits,
+  workflowRunsOnChanges,
   workspacePackageDirs,
 } from "../../audit/ci-pinned-tests-exist.mjs";
 
@@ -62,17 +73,22 @@ export const notYetRunGrowth = (base, head) => Object.keys(head).filter((k) => !
  *
  * A file counts when an enforcing segment (the checker's definition) runs
  * `vitest run` in the repository root (segmentTargetDir gives `""`) and pins
- * it, and the root vitest include does not take it (those ride `pnpm
- * test:root`, which the required-only suite `root` runs). A pin is resolved by
- * the checker's root rule (as resolveWorkflowPins applies it): the tracked
- * test path it equals, or every tracked test path it is a suffix of, one
- * leading `./` dropped.
+ * it: the checker's resolution of the pin (vitestPinHits), narrowed to what the
+ * root vitest include takes (rootVitestIncludes: vitest discovers nothing
+ * else), less what rides `pnpm test:root` (ridesRootVitestRun), which the
+ * required-only suite `root` runs.
  *
- * A vitest run with pinned files whose folder is neither the root nor inside
- * a workspace package (segmentTargetDir gives null or another folder, as for a
- * root spelled `.` or a vitest `--dir <folder>`) is a command form outside the
- * checker's stated list: it is reported in `unplaced` with its workflow and
- * command, never read as running nothing (fail closed).
+ * Fail closed: these runs are reported in `unplaced` with workflow and
+ * command, never read as running nothing and never as a false "absent from the
+ * list":
+ *   - a vitest run with pinned files whose folder is neither the root nor
+ *     inside a workspace package (segmentTargetDir gives null or another
+ *     folder, as for a root spelled `.` or a vitest `--dir <folder>`);
+ *   - a root run with `--exclude`, which can carve a pinned file back out;
+ *   - a root pin that names tracked files of which the root include takes none;
+ *   - a vitest run with pinned files after `set +e` in a blocking step: the
+ *     checker's walk does not yield it (its failure may be swallowed), so the
+ *     reading cannot tell whether it is a run that turns a check red.
  */
 export function rootFilesWorkflowsRun(repoRoot, workflowDir, opts = {}) {
   const segments = opts.segments ?? [...enforcingRunnerSegments(workflowDir)];
@@ -81,9 +97,10 @@ export function rootFilesWorkflowsRun(repoRoot, workflowDir, opts = {}) {
   const globs = opts.globs ?? parseRootVitestTestGlobs(repoRoot);
   const packages = [...pkgDirs.values()];
   const ran = new Map();
-  const unplaced = new Set();
+  const unplaced = new Set(runsAfterErrexitOff(workflowDir, pkgDirs));
   for (const { file, seg, cwd } of segments) {
-    if (runnerArgv(seg)?.runner !== "vitest") continue;
+    const invocation = runnerArgv(seg);
+    if (invocation?.runner !== "vitest") continue;
     const pins = pinnedTestsInBlock(seg, "literal", cwd ?? "", pkgDirs);
     if (pins.length === 0) continue;
     const target = segmentTargetDir(seg, cwd, pkgDirs);
@@ -92,15 +109,50 @@ export function rootFilesWorkflowsRun(repoRoot, workflowDir, opts = {}) {
       if (!inPackage) unplaced.add(`${file}: ${seg.trim()}`);
       continue;
     }
+    if (invocation.argv.some((w) => w.replace(/^["']|["']$/g, "").split("=")[0] === "--exclude")) {
+      unplaced.add(`${file}: ${seg.trim()} (--exclude can carve a pinned file back out)`);
+      continue;
+    }
     for (const pin of pins) {
-      const norm = pin.token.replace(/^\.\//, "");
-      for (const hit of tracked.filter((p) => p === norm || p.endsWith("/" + norm))) {
+      const hits = vitestPinHits(pin.token, "", tracked);
+      const discovered = hits.filter((f) => rootVitestIncludes(f, globs));
+      if (hits.length > 0 && discovered.length === 0) {
+        unplaced.add(`${file}: ${seg.trim()} (${pin.token} names no file the root include takes)`);
+        continue;
+      }
+      for (const hit of discovered) {
         if (ridesRootVitestRun(hit, globs)) continue;
         ran.set(hit, [...new Set([...(ran.get(hit) ?? []), file])].sort());
       }
     }
   }
   return { ran, unplaced: [...unplaced].sort() };
+}
+
+/**
+ * The vitest runs with pinned files that follow `set +e` (errexitSetting) in a
+ * blocking step of a workflow that runs on changes, as `unplaced` entries.
+ */
+function runsAfterErrexitOff(workflowDir, pkgDirs) {
+  const out = [];
+  for (const file of readdirSync(workflowDir).filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))) {
+    const yamlText = readFileSync(join(workflowDir, file), "utf8");
+    if (!workflowRunsOnChanges(yamlText)) continue;
+    for (const { body, fold, isStep, nonBlocking } of extractRunBlocks(yamlText)) {
+      if (!isStep || nonBlocking) continue;
+      let normalized = body.replace(/\\[ \t]*\n/g, " ");
+      if (fold === "folded") normalized = normalized.replace(/\n+/g, " ");
+      let off = false;
+      for (const { text } of splitShellCommands(normalized)) {
+        const st = errexitSetting(text.trim());
+        if (st !== null) off = !st;
+        else if (off && runnerArgv(text)?.runner === "vitest" && pinnedTestsInBlock(text, "literal", "", pkgDirs).length > 0) {
+          out.push(`${file}: ${text.trim()} (after set +e)`);
+        }
+      }
+    }
+  }
+  return out;
 }
 
 /**

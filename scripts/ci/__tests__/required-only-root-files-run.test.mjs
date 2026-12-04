@@ -22,7 +22,13 @@
 // Fail closed: a vitest run with pinned files whose folder the checker places
 // neither in the root nor inside a workspace package (a root spelled `.`, a
 // vitest `--dir <folder>`, an unknown or doubled selector) is a form outside
-// the list; it fails this test by workflow and command.
+// the list; it fails this test by workflow and command. So do a root run with
+// `--exclude` (it can carve a pinned file back out), a pin that names tracked
+// files of which the root include takes none, and a vitest run with pinned
+// files after `set +e` (the checker's walk does not count it; none of these
+// forms is used by a workflow today). Which files a root pin runs is the
+// checker's resolution (vitestPinHits) narrowed to the root include
+// (rootVitestIncludes), so a bare name does not reach a same-named package test.
 //
 // Stated limits: a pin the checker's pin reading does not take is not read (a
 // folder or glob operand, a quoted path with `[ ]` or `( )`, a path with a
@@ -64,13 +70,13 @@ const TRACKED = [
 const PKG_DIRS = new Map([["@x/p", "packages/p"]]);
 
 /** The reader's answer for one made-up workflow. */
-function read(steps, trigger = "on: [pull_request, push]\n") {
+function read(steps, trigger = "on: [pull_request, push]\n", tracked = TRACKED) {
   expect(typeof lib.rootFilesWorkflowsRun, "rootFilesWorkflowsRun is exported").toBe("function");
   const root = mkdtempSync(join(tmpdir(), "ro-files-"));
   const workflowDir = join(root, ".github", "workflows");
   mkdirSync(workflowDir, { recursive: true });
   writeFileSync(join(workflowDir, "w.yml"), `${trigger}jobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n${steps}`);
-  return lib.rootFilesWorkflowsRun(root, workflowDir, { tracked: TRACKED, pkgDirs: PKG_DIRS, globs: GLOBS });
+  return lib.rootFilesWorkflowsRun(root, workflowDir, { tracked, pkgDirs: PKG_DIRS, globs: GLOBS });
 }
 const step = (run, extra = "") => `      - run: ${run}\n${extra}`;
 const files = (r) => [...r.ran.keys()];
@@ -133,6 +139,28 @@ describe("the single root test files a workflow runs, in the forms the checker r
       const r = read(s);
       expect([files(r), r.unplaced.length], s).toEqual([[], 1]);
     }
+  });
+
+  it("a bare file name selects only what the root include takes; a same-named package test is not read as run (second review of #5602)", () => {
+    const tracked = ["src/lib/authz/__tests__/actor-context.test.ts", "packages/llm/src/__tests__/actor-context.test.ts"];
+    const r = read(step("pnpm exec vitest run actor-context.test.ts"), undefined, tracked);
+    expect([files(r), r.unplaced]).toEqual([[], []]);
+    // A bare name that names only files the root include does not take is not placed, by name.
+    const only = read(step("pnpm exec vitest run c.integration.test.ts"));
+    expect([files(only), only.unplaced.length]).toEqual([[], 1]);
+    expect(only.unplaced[0]).toMatch(/names no file the root include takes/);
+  });
+
+  it("a root run with --exclude is not placed, by name, instead of counting both pinned files (second review of #5602)", () => {
+    const r = read(step("pnpm exec vitest run src/a.integration.test.ts src/deep/b.integration.test.ts --exclude '**/b.integration.test.ts'"));
+    expect([files(r), r.unplaced.length]).toEqual([[], 1]);
+    expect(r.unplaced[0]).toMatch(/--exclude can carve a pinned file back out/);
+  });
+
+  it("a vitest run with pinned files after `set +e` is not placed, by name, never silently skipped (second review of #5602)", () => {
+    const r = read("      - run: |\n          set +e\n          pnpm exec vitest run src/a.integration.test.ts\n");
+    expect([files(r), r.unplaced.length]).toEqual([[], 1]);
+    expect(r.unplaced[0]).toMatch(/after set \+e/);
   });
 
   it("names a file a workflow runs and no required-only suite runs, and passes a member", () => {
