@@ -261,9 +261,10 @@ on artifact packs and the vendored skill bundle's agent id stand on the list alr
 under `.github/` (workflows and actions are run by CI, not loaded by the build, the boot or the
 deployment; 16 leaves stand in three workflows today), under `scripts/` and in tests folders is not
 read, nor a number, a boolean, a leaf joined to other characters or a short name without a kind suffix.
-The gates workflow's pull request filter names `pnpm-workspace.yaml` but not the compose files or
-`docker/**/*.yml`; a pull request that changes only those does not run the check before the merge, and
-the run on main after the merge does. Next stage: names no lock pins (above).
+The gates workflow's pull request filter names the files read (`*.{yml,yaml}`, which matches root
+files only, and `docker/**/*.{yml,yaml}`), and a test holds every file the reading rules read outside
+`src/` and `packages/` against that filter. Next stage: names no lock pins (above), and YAML under
+`.github/`, `scripts/` and tests folders.
 
 Reversed connector slugs (cinatra#5364, rule `pack-slug-reversed-in-core`). In the stage 1 positions
 (a string literal, a template without a substitution, JSX text), split by the same separators, a part

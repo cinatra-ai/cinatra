@@ -1566,9 +1566,9 @@ leaf reading over the YAML files at the repository root (the compose files and
 not part of the parsed data. Keys are those of stage 2. It landed with no
 entry. `package.json` needs no new reading: stage 5 reads all of it except the
 three declared lists the lock tests hold equal to the locks. Stated limits:
-YAML under `.github/`, `scripts/` and tests folders is not read; the pull
-request filter of the gates workflow does not name the compose files or
-`docker/**/*.yml`, so such a change is checked on main after the merge.
+YAML under `.github/`, `scripts/` and tests folders is not read. The pull
+request filter of the gates workflow names the files read (`*.{yml,yaml}` at
+the root, `docker/**/*.{yml,yaml}`).
 
 ### The record road for registers
 

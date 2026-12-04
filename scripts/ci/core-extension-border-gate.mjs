@@ -169,9 +169,10 @@
 // locks (`cinatra.extensions` and `cinatra.systemExtensions` to the required lock; every key of
 // `cinatra.devExtensions` pinned in one of the two locks, the dev lock pinning nothing else). Stated limits: YAML under .github/ (CI, not the build, the boot or the deployment),
 // scripts/ and tests are not read, nor numbers, booleans, a leaf joined to other characters, or a short
-// name without a kind suffix (cinatra#5356); the gates workflow's pull request filter names
-// pnpm-workspace.yaml but not the compose files or docker/**/*.yml, so a pull request that changes only
-// those runs the check on main after the merge. Next stage: names no lock pins.
+// name without a kind suffix (cinatra#5356). The gates workflow's pull request filter names the files
+// read (`*.{yml,yaml}`, root only, and `docker/**/*.{yml,yaml}`); readFilesOutsideProductRoots is the
+// list its test holds against the filter. Next stage: names no lock pins, and YAML under .github/,
+// scripts/ and tests folders.
 //
 // TOOL-NAME SETS (cinatra#5364, rule `pack-named-tool-name-set`): a set named
 // `*TOOL_NAMES`/`*ToolNames` whose value is `new Set([...])` or an array literal is read by the parser. The same word
@@ -2600,6 +2601,20 @@ export function yamlFiles(repoRoot) {
     relative(repoRoot, abs).split(sep).join("/"),
   );
   return [...root, ...docker].sort();
+}
+
+/** Every file the reading rules read outside PRODUCT_ROOTS, repo-relative and sorted: the root and
+ *  config/ JSON files (stages 5 and 6), the files outside the roots (cinatra#5360, stage 1), the two
+ *  manifests (stage 2) and the YAML files (stage 3). The workflow's path filter must match each of them
+ *  (scripts/ci/__tests__/border-floors-base-guard.test.mjs), so a new reading cannot forget its filter. */
+export function readFilesOutsideProductRoots(repoRoot) {
+  return [
+    ...rootJsonFiles(repoRoot),
+    ...configJsonFiles(repoRoot),
+    ...outsideRootsFiles(repoRoot).map(({ file }) => file),
+    ...manifestJsonFiles(repoRoot),
+    ...yamlFiles(repoRoot),
+  ].sort();
 }
 
 /** The findings of one YAML file: every document of the file (parseAllDocuments of the `yaml` package,
