@@ -185,6 +185,11 @@ export const CURRENT_ALLOWLIST = Object.freeze([
   // by package name, and the vendored package is one of them. A dependency name in
   // a data file, not an import; the entry leaves with the vendored package.
   "scripts/audit/core-outside-system-gate.allow.json",
+  // The required-only packages list (#5058) names the path of a test file of the
+  // vendored package as data (its `skippedInBothTrees` row for the manual wire
+  // proof) in a shrink-only list; no import. The entry leaves with the vendored
+  // package.
+  "scripts/ci/required-only-packages-suite.list.json",
 ]);
 
 /** Files / directories the scanner skips entirely (perf + accuracy).
