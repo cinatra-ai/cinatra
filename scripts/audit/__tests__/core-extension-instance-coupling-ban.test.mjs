@@ -17,7 +17,7 @@ import {
 } from "../core-extension-instance-coupling-ban.mjs";
 import { DATA_CONTRACT_ID_ALLOWLIST } from "../lib/extension-reference-classification.mjs";
 import { GENERATED_MANIFEST_FILES } from "../../extensions/generated-manifest-files.mjs";
-import { REQUIRED_ONLY_VAR, requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
+import { requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..", "..");
@@ -34,7 +34,7 @@ it("reads the required-only signal from the suite runner's own helper (cinatra#5
   expect(typeof requiredOnlyTree).toBe("function");
   expect(REQUIRED_ONLY).toBe(requiredOnlyTree());
 });
-it.runIf(REQUIRED_ONLY)(`4 real-tree cases are skipped: ${REQUIRED_ONLY_VAR}=1, only the required extensions are present (cinatra#5323); the full-tree job runs them`, () => {
+it.runIf(REQUIRED_ONLY)("4 real-tree cases are skipped: requiredOnlyTree() is true, only the required extensions are present (cinatra#5323); the full-tree job runs them", () => {
   expect(requiredOnlyTree()).toBe(true);
 });
 

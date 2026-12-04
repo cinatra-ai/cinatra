@@ -457,7 +457,7 @@ describe("the root integration test files run one by one (cinatra#5528)", () => 
     }
   });
 
-  it("--check refuses a member without an `env` entry, an `env` entry for a non-member, a non-literal value and the signal as a name", async () => {
+  it("--check refuses a member without an `env` entry, an `env` entry for a non-member, a non-literal value and either name of the signal", async () => {
     await ready();
     const root = rfRepo({ [RF_A]: [], [RF_B]: [] });
     const cases = [
@@ -467,6 +467,7 @@ describe("the root integration test files run one by one (cinatra#5528)", () => 
       [{ [RF_A]: { SUPABASE_SCHEMA: "${{ env.X }}" }, [RF_B]: {} }, /has SUPABASE_SCHEMA, not a plain NAME/],
       [{ [RF_A]: { lower: "1" }, [RF_B]: {} }, /has lower, not a plain NAME/],
       [{ [RF_A]: { CINATRA_REQUIRED_ONLY_SUITE: "0" }, [RF_B]: {} }, /has CINATRA_REQUIRED_ONLY_SUITE, not a plain NAME/],
+      [{ [RF_A]: { CINATRA_REQUIRED_ONLY_READERS: "/tmp/r.txt" }, [RF_B]: {} }, /has CINATRA_REQUIRED_ONLY_READERS, not a plain NAME/],
     ];
     for (const [env, re] of cases) {
       write(root, RF_LIST, rfDoc({ [RF_A]: [], [RF_B]: [] }, env));
@@ -783,7 +784,8 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
     // its `kill` ends the stand-in by that signal after the report is written.
     const STATUSES = "REQUIRED_ONLY_TEST_STATUSES";
     const RUN = "REQUIRED_ONLY_TEST_RUN";
-    // When set, the stand-in appends each run's files and these variables to that file.
+    // When set, the stand-in appends each run's files and these variables to that file
+    // (the readers report, the signal, as "named" when it names a file).
     const SEEN = "REQUIRED_ONLY_TEST_SEEN";
     const SEEN_VARS = ["CINATRA_DB_INTEGRATION_TESTS", "SUPABASE_SCHEMA", "JOB_ONLY", "CINATRA_REQUIRED_ONLY_SUITE"];
     const FAKE = [
@@ -804,7 +806,7 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
       'if (over.extra) testResults.push({ name: path.join(process.cwd(), over.extra), status: "passed", assertionResults: [{ status: "passed" }] });',
       "const report = { success: over.success ?? failedRows === 0, numFailedTestSuites: over.numFailedTestSuites ?? failedRows, numFailedTests: failedTests, testResults };",
       "fs.writeFileSync(out, JSON.stringify(report));",
-      `if (process.env.${SEEN}) fs.appendFileSync(process.env.${SEEN}, JSON.stringify({ files, env: Object.fromEntries(${JSON.stringify(SEEN_VARS)}.map((k) => [k, process.env[k]])) }) + "\\n");`,
+      `if (process.env.${SEEN}) fs.appendFileSync(process.env.${SEEN}, JSON.stringify({ files, env: { ...Object.fromEntries(${JSON.stringify(SEEN_VARS)}.map((k) => [k, process.env[k]])), ...(process.env.CINATRA_REQUIRED_ONLY_READERS ? { CINATRA_REQUIRED_ONLY_READERS: "named" } : {}) } }) + "\\n");`,
       "if (over.kill) process.kill(process.pid, over.kill);",
       "process.exit(over.exit ?? (failedRows ? 1 : 0));",
     ].join("\n");
@@ -850,7 +852,7 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
       await readyFull();
       const root = setup(doc(["src/a.test.ts"], { "src/b.test.ts": "manual" }), { "src/a.test.ts": "fail", "src/b.test.ts": "skip", "src/c.test.ts": "pass" });
       write(root, "extensions/x/package.json", "{}\n");
-      expect(proveSkippedInFullTree({ root, env: { ...process.env, CINATRA_REQUIRED_ONLY_SUITE: "1" } })).toEqual({ rows: ["src/b.test.ts"], failures: [] });
+      expect(proveSkippedInFullTree({ root, env: { ...process.env, CINATRA_REQUIRED_ONLY_SUITE: "1", CINATRA_REQUIRED_ONLY_READERS: join(root, "readers.txt") } })).toEqual({ rows: ["src/b.test.ts"], failures: [] });
     });
 
     it("the full-tree proof fails a row whose file runs when the extension is present: it is skipped only for an absent extension", async () => {
@@ -1017,8 +1019,8 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
         const r = rfRun({ [RF_A]: [], [RF_B]: [] }, { [RF_A]: "pass", [RF_B]: "pass", [C]: "pass" }, { env, job: { SUPABASE_SCHEMA: "cinatra", JOB_ONLY: "j" } });
         expect(r.ok, r.text).toBe(true);
         expect(r.runs).toEqual([
-          { files: [RF_A], env: { CINATRA_DB_INTEGRATION_TESTS: "1", SUPABASE_SCHEMA: "own", JOB_ONLY: "j", CINATRA_REQUIRED_ONLY_SUITE: "1" } },
-          { files: [RF_B], env: { CINATRA_DB_INTEGRATION_TESTS: "1", SUPABASE_SCHEMA: "cinatra", JOB_ONLY: "j", CINATRA_REQUIRED_ONLY_SUITE: "1" } },
+          { files: [RF_A], env: { CINATRA_DB_INTEGRATION_TESTS: "1", SUPABASE_SCHEMA: "own", JOB_ONLY: "j", CINATRA_REQUIRED_ONLY_READERS: "named" } },
+          { files: [RF_B], env: { CINATRA_DB_INTEGRATION_TESTS: "1", SUPABASE_SCHEMA: "cinatra", JOB_ONLY: "j", CINATRA_REQUIRED_ONLY_READERS: "named" } },
         ]);
         expect(r.text).toMatch(/a\.integration\.test\.ts\] pass 1 OK — 1 test file\(s\) ran/);
       });
@@ -1248,28 +1250,35 @@ describe("the committed rows skipped in both trees, and those skipped only witho
   }, 600_000);
 });
 
-describe("the required-only signal (cinatra#5323)", () => {
+describe("the required-only signal (cinatra#5323, cinatra#5618)", () => {
   // The names this block reads, loaded inside each test as the others are.
-  let REQUIRED_ONLY_VAR, requiredOnlyTree, suiteEnv;
+  let REQUIRED_ONLY_VAR, READERS_VAR, requiredOnlyTree, suiteEnv;
   const loadSignal = async () => {
     await load();
-    ({ REQUIRED_ONLY_VAR, requiredOnlyTree, suiteEnv } = await import("../required-only-root-suite.mjs"));
+    ({ REQUIRED_ONLY_VAR, READERS_VAR, requiredOnlyTree, suiteEnv } = await import("../required-only-root-suite.mjs"));
+  };
+  const report = () => {
+    const d = mkdtempSync(join(tmpdir(), "required-only-signal-"));
+    return join(d, "readers.txt");
   };
   // Each test first asserts the helper exists, so on a script without it the test fails by assertion.
-  it("is true only for the exact value the suite's run sets, never when it is absent", async () => {
+  it("is true only when the readers report is named, never for the public name alone", async () => {
     await loadSignal();
     expect(typeof requiredOnlyTree).toBe("function");
     expect(requiredOnlyTree({})).toBe(false);
-    for (const v of ["", "0", "true", "yes", " 1", "1 "]) expect(requiredOnlyTree({ [REQUIRED_ONLY_VAR]: v }), JSON.stringify(v)).toBe(false);
-    expect(requiredOnlyTree({ [REQUIRED_ONLY_VAR]: "1" })).toBe(true);
+    expect(requiredOnlyTree({ [REQUIRED_ONLY_VAR]: "1" })).toBe(false);
+    expect(requiredOnlyTree({ [READERS_VAR]: "" })).toBe(false);
+    expect(requiredOnlyTree({ [READERS_VAR]: report() })).toBe(true);
   });
 
-  it("the environment of both passes carries it and keeps the rest", async () => {
+  it("the environment of the passes names the report, drops an inherited public name and keeps the rest", async () => {
     await loadSignal();
     expect(typeof suiteEnv).toBe("function");
-    const env = suiteEnv({ PATH: "/x" });
-    expect(env).toEqual({ PATH: "/x", [REQUIRED_ONLY_VAR]: "1" });
+    const r = report();
+    const env = suiteEnv({ PATH: "/x", [REQUIRED_ONLY_VAR]: "1" }, r);
+    expect(env).toEqual({ PATH: "/x", [READERS_VAR]: r });
     expect(requiredOnlyTree(env)).toBe(true);
+    expect(() => suiteEnv({ PATH: "/x" })).toThrow(/needs the readers report/);
   });
 });
 
@@ -1277,10 +1286,10 @@ describe("the required-only signal (cinatra#5323)", () => {
 // the signal and without what vitest sets on its own workers; the worker cap of
 // scripts/audit/vitest-worker-cap.mjs passes through to the nested runs.
 describe("the environment of the full-tree proof", () => {
-  let REQUIRED_ONLY_VAR, fullTreeEnv, CAP_NAME, CAP_VALUE;
+  let REQUIRED_ONLY_VAR, READERS_VAR, requiredOnlyTree, fullTreeEnv, CAP_NAME, CAP_VALUE;
   const ready = async () => {
     await load();
-    ({ REQUIRED_ONLY_VAR, fullTreeEnv } = await import("../required-only-root-suite.mjs"));
+    ({ REQUIRED_ONLY_VAR, READERS_VAR, requiredOnlyTree, fullTreeEnv } = await import("../required-only-root-suite.mjs"));
     ({ ENV_NAME: CAP_NAME, EXPECTED_VALUE: CAP_VALUE } = await import("../../audit/vitest-worker-cap.mjs"));
     expect(typeof fullTreeEnv).toBe("function");
     expect(CAP_NAME).toBe("VITEST_MAX_WORKERS");
@@ -1288,8 +1297,10 @@ describe("the environment of the full-tree proof", () => {
 
   it("keeps the worker cap and PATH and drops the signal and a worker's identity", async () => {
     await ready();
-    const env = fullTreeEnv({ PATH: "/x", [REQUIRED_ONLY_VAR]: "1", VITEST_WORKER_ID: "2", [CAP_NAME]: CAP_VALUE });
+    const env = fullTreeEnv({ PATH: "/x", [REQUIRED_ONLY_VAR]: "1", [READERS_VAR]: "/tmp/readers.txt", VITEST_WORKER_ID: "2", [CAP_NAME]: CAP_VALUE });
     expect(env).toEqual({ PATH: "/x", [CAP_NAME]: CAP_VALUE });
+    // In the full tree the reader answers false (cinatra#5618).
+    expect(requiredOnlyTree(env)).toBe(false);
   });
 
   it("keeps every variable the worker-cap gate names as carrying the cap", async () => {
