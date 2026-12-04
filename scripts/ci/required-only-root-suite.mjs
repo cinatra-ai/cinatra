@@ -94,6 +94,16 @@
 // "Extension-anchor lifecycle DB tests" runs the file, and does not fail when
 // it is skipped there (stated limit; see The group lists).
 //
+// Two records name one TEST (file and full test name), not a file; see A TEST
+// THAT ASSERTS NOTHING HERE IS RECORDED BY NAME. "asserts nothing": the test
+// failed under --expect.requireAssertions with vitest's no-assertion error
+// alone; "passed": it ran and passed under that option.
+//
+//   record                     required-only tree        full tree
+//   `returnsEarlyHere`         asserts nothing (pass 3)  passed (test proof)
+//   `countsNothingAnywhere`    asserts nothing (pass 3)  asserts nothing (test proof)
+//   (a test of a pass 1 file with neither record must not assert nothing in pass 3)
+//
 // Every other status is a failure that names the way out:
 //   - unlisted and failed: fix it or list it with its issue; unlisted and
 //     skipped: record it, needs an optional extension (`files` with the issue
@@ -133,7 +143,14 @@
 //      `numFailedTestSuites` / `numFailedTests` are 0 when no row failed (a
 //      row failed: `testResults[].status` "failed" or a test "failed"; its
 //      error is `testResults[].message`). Vitest 4's JSON reporter writes no
-//      list of unhandled errors: one shows only as a non-zero exit. Otherwise
+//      list of unhandled errors, so every nested run also names this file as a
+//      reporter, which records the runner's unhandled errors (THE RUNNER'S OWN
+//      ERRORS, RunErrorsReporter): a run with one is "the test runner reported
+//      unhandled error(s) outside the tests", even when its rows explain a
+//      non-zero exit (a run that expects failing tests: pass 2, pass 3, the
+//      full-tree proofs); pass 3 and the test proof also require the record
+//      itself. A run without a record (a stand-in for vitest) is judged by its
+//      exit and rows, as before. Otherwise
 //      "the test runner reported an error outside the files' results", and no
 //      file of that run is judged. The exit agrees with the rows both ways: a
 //      run exits 0 exactly when no row failed, so a run that exits 0 although
@@ -283,10 +300,98 @@
 // directly; and a test that only holds the name (a type, a fixture property)
 // outside the root suite must be listable.
 //
+// A TEST THAT ASSERTS NOTHING HERE IS RECORDED BY NAME (cinatra#5525,
+// NO_ASSERTION_TEST_RECORDED_BY_NAME). A test whose body returns early when an
+// optional extension is absent (`if (!existsSync(<extension path>)) return;`)
+// passes in pass 1 and proves nothing. Pass 3 finds it at run time, by what
+// the test runner saw: in the unit suites (root, agents, packages) it runs, with
+// the suite's own command and vitest's option --expect.requireAssertions
+// (REQUIRE_ASSERTIONS), the files that passed pass 1 (in that shard) and whose
+// plain text holds both words `existsSync` and `extensions`
+// (inEarlyReturnScope). WHAT THE CHECK READS, the stated scope of this stage:
+// test files that hold both words. It is not an exemption inside the scope:
+// every test of an in-scope file is judged by name. A record whose file does
+// not hold both words is refused by --check (pass 3 could not judge it). Next
+// stage: an early return in a file without those words (a loop over
+// extensions that runs zero times, as in
+// scripts/extensions/__tests__/inventory.test.mjs), and tests inside files
+// that stand in `files`. Under REQUIRE_ASSERTIONS
+// vitest 4.1.10 fails a test that ran and made no `expect` assertion with the
+// error "expected any number of assertion, but got none"
+// (NO_ASSERTION_MESSAGE). A test of an in-scope file is "asserts
+// nothing" when it failed in pass 3 with exactly one failure message whose
+// first line is "Error: " and that message; a test that fails there for any
+// other reason, or a file that fails there outside its tests, is a run error
+// (pass 3 must agree with pass 1). Each such test is keyed by its file and the
+// runner's full test name (`assertionResults[].fullName`: the describe titles
+// and the test title joined by a space); a test whose full name another test
+// of its file shares cannot be named and fails the run.
+//   Every test that asserts nothing in pass 3 must stand in ONE of two records
+// of its suite's list, `{ "<file>": { "<full test name>": value } }`:
+//   - `returnsEarlyHere`, value the issue that moves its proof into the
+//     extension: it asserts with the extensions present and nothing here.
+//     Shrink-only against the base, by file and name (the base guard), except
+//     against a base whose copy of this script does not hold the rule's word.
+//   - `countsNothingAnywhere`, value a reason phrase (not an issue): it
+//     reports the same no-assertion failure with the extensions present (it
+//     asserts by other means: its own throwing helper, node:assert, a type
+//     check), so the absent extensions change nothing for it. Not shrink-only,
+//     but every entry is proven like the other kind.
+// An unrecorded test that asserts nothing fails the run by file and name; a
+// recorded test whose file ran in pass 3 and that did not assert nothing there
+// is stale and fails. --check refuses a record whose file is not on disk, not
+// in the suite's folder (for the packages list: not in a package it lists), or
+// stands in `files` or `skippedInBothTrees` (those files do not run in pass 1),
+// a test in both kinds, and both kinds in the integration lists (no pass 3
+// runs there, and the root unit job could not prove them: next stage).
+//   Who proves the full-tree column: proveTestRecordsInFullTree(), called by a
+// test of __tests__/required-only-test-records.test.mjs in the root unit job
+// ("Perpetual core invariants"), in fullTreeEnv, without the signal. Per
+// recorded file it runs the file alone with the suite's own command in its
+// folder, with REQUIRE_ASSERTIONS and `-t` set to a pattern that matches
+// exactly the recorded names (each escaped, `^(?:a|b)$`; vitest matches the
+// pattern against the same full name its JSON report writes), the
+// `returnsEarlyHere` tests apart from the `countsNothingAnywhere` tests
+// (runsByExpectation, runError). Then the report must hold the asked file
+// alone, without an error outside its tests, every test that ran must be an
+// asked one ("the run reported a test it was not asked for" is a run error),
+// and each asked name must stand in the file exactly once. A
+// `returnsEarlyHere` test must have run and passed (skipped or todo fails:
+// a test that skips itself in the full tree proves nothing either); a
+// `countsNothingAnywhere` test must report the no-assertion failure (passed:
+// misrecorded, it belongs in `returnsEarlyHere`). A recorded test that is not
+// in its file fails.
+//   A RUN THAT ENFORCES ASSERTIONS NEVER STOPS EARLY (ENFORCING_ARGS). Pass 3
+// and the test proof add, on the command line, which wins over a suite's
+// config, --expect.requireAssertions, --bail=0 (fail-fast off: a no-assertion
+// failure must not stop the run before a later test) and --retry=0 (a retried
+// test carries one failure message per attempt). EVERY PASS-1 TEST IS SEEN
+// AGAIN (unseenTests): each test that passed in pass 1 in pass 3's files must
+// end passed or failed in pass 3; one that is missing, skipped or pending
+// there is a run error that names it. A test skipped in pass 1 is no pass-1
+// test and is not required (it does not run, so it cannot return early). The
+// test proof requires each asked test to end in its recorded state, so a
+// missing or skipped one fails it. The settings of the six real suites'
+// configs (testTimeout, hookTimeout, setupFiles, pool and isolation) are the
+// same in pass 1 and pass 3 and change neither which tests run nor how the run
+// ends here (a timeout is a failure for another reason: a run error). A
+// setting no real suite uses is caught by the rule above when it changes which
+// tests run between pass 1 and pass 3; one that makes a hook assert in every
+// test (a setup file that calls expect in beforeEach) hides an early return
+// (stated limit; no real suite's setup file asserts).
+//   Stated limits: a test recorded in `countsNothingAnywhere` is trusted to be
+// a test worth having (the proof shows the extensions change nothing for it,
+// not that it checks something); a test that asserts something before it
+// returns early is not seen; an early return taken only under a condition
+// other than the tree (an env flag, the clock) is judged as the run finds it;
+// a test whose name changes from run to run (dynamic names) cannot be recorded;
+// a file listed in `files` (it fails) or fully skipped, or a file without both
+// words, is not run by pass 3 (next stage, above).
+//
 // WHICH ROOT INTEGRATION TIERS THE WORKFLOWS RUN is not read by this script:
 // scripts/ci/__tests__/required-only-tiers-not-yet-run.test.mjs takes them from scripts/audit/ci-pinned-tests-exist.mjs and fails on one that this run does not cover and scripts/ci/required-only-tiers-not-yet-run.list.json does not name (cinatra#5528).
 //
-// LIMITS, NEXT STAGE (not built). A test that reads whether an extension is on disk and returns early is not detected by this script (next stage, cinatra#5525).
+// LIMITS, NEXT STAGE (not built). Pass 3 does not run in the integration suites (agents-integration, root-integration, root-integration-files) yet: their files need a database, so the root unit job could not prove a record (next stage, cinatra#5525).
 // A non-test helper module or a vitest config or setup file that reads the signal is not covered by the code check, and the readers list takes only files of the root suite: a reader in another suite (agents, packages, root-integration-files; none today) is refused until the check reads that suite's file list (next stage, cinatra#5525).
 // The single root integration test files a workflow runs (the suite root-integration-files) are not compared with the workflow's steps by any test: the list is written by hand from "Extension-anchor lifecycle DB tests" (next stage, cinatra#5528). The tiers a workflow runs are compared with this run by the test named above.
 // The integration suite of packages/a2a is not run here yet (next stage,
@@ -323,7 +428,10 @@
 //             in both trees (must pass; one shard of it with --shard); pass 2:
 //             both kinds alone (each listed file must still fail, each file
 //             skipped in both trees must still be fully skipped; with --shard, in
-//             shard 1 only).
+//             shard 1 only); in the unit suites pass 3: the files of pass 1
+//             that hold both words `existsSync` and `extensions`, with
+//             --expect.requireAssertions (every test that asserts nothing is
+//             recorded by name).
 //             Each failure prints the exact file list to add or remove.
 //   --derive  print a candidate list: every test file of the suite whose strings
 //             name an optional extension (a pinned package outside
@@ -334,7 +442,7 @@
 // Exit 0 ok, 1 failed, 2 error.
 
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -538,6 +646,114 @@ export function parseFullySkipped(text, listedFiles) {
   return new Set(doc.fullySkipped);
 }
 
+/** The word the base's copy of this script holds once tests are recorded by name (see A TEST THAT ASSERTS NOTHING HERE). */
+export const TEST_RECORD_RULE = "NO_ASSERTION_TEST_RECORDED_BY_NAME";
+/** The two records of one test, keyed by file and full test name. */
+export const TEST_RECORD_KINDS = Object.freeze(["returnsEarlyHere", "countsNothingAnywhere"]);
+/** The suites in which pass 3 runs and the lists of which take the two records. */
+export const TEST_RECORD_SUITES = Object.freeze(["root", "agents", "packages"]);
+/** The option of pass 3 and of the test proof. */
+export const REQUIRE_ASSERTIONS = "--expect.requireAssertions";
+/**
+ * The switches of every run that enforces assertions (pass 3, the test proof),
+ * given on the command line, which wins over a suite's config (vitest 4.1.10,
+ * checked on a made-up suite whose config sets bail: 1, retry: 2 and
+ * expect.requireAssertions: false): the option itself, fail-fast off (a
+ * no-assertion failure must not stop the run before a later test), and no
+ * retry (a retried test carries one failure message per attempt).
+ */
+export const ENFORCING_ARGS = Object.freeze([REQUIRE_ASSERTIONS, "--bail=0", "--retry=0"]);
+
+/**
+ * The tests of `files` that passed in a report, `[{ file, test }]` (one entry
+ * per test, so two tests of one name stand twice).
+ */
+export function passedTests(report, root, files) {
+  const out = [];
+  for (const [file, row] of reportRows(report, root)) {
+    if (!files.has(file)) continue;
+    for (const t of Array.isArray(row?.assertionResults) ? row.assertionResults : []) if (t?.status === "passed") out.push({ file, test: String(t?.fullName ?? "") });
+  }
+  return out;
+}
+
+/**
+ * EVERY PASS-1 TEST IS SEEN AGAIN: the tests of `expected` (passedTests of
+ * pass 1) that the enforcing run does not report with a final state (passed or
+ * failed), as `[{ file, test }]`: missing, skipped, pending or todo there.
+ */
+export function unseenTests(expected, report, root) {
+  const final = new Map();
+  for (const [file, row] of reportRows(report, root)) {
+    for (const t of Array.isArray(row?.assertionResults) ? row.assertionResults : []) {
+      if (t?.status !== "passed" && t?.status !== "failed") continue;
+      const key = testKey({ file, test: String(t?.fullName ?? "") });
+      final.set(key, (final.get(key) ?? 0) + 1);
+    }
+  }
+  const out = [];
+  for (const t of expected) {
+    const key = testKey(t);
+    if (final.get(key) > 0) final.set(key, final.get(key) - 1);
+    else out.push(t);
+  }
+  return out;
+}
+/**
+ * The error vitest 4.1.10 gives a test that ran no assertion under
+ * REQUIRE_ASSERTIONS: created in node_modules/vitest/dist/chunks/test.DNmyFkvJ.js:4370
+ * (TestRunner.extendTaskContext), thrown at :4366 (onAfterTryTask) only after
+ * the test body returned without an error.
+ */
+export const NO_ASSERTION_MESSAGE = "expected any number of assertion, but got none";
+/** The stated scope of pass 3 (this stage): a test file whose plain text holds both words `existsSync` and `extensions`. */
+export const inEarlyReturnScope = (text) => /\bexistsSync\b/.test(text) && /\bextensions\b/.test(text);
+
+/**
+ * A list's two test records (see A TEST THAT ASSERTS NOTHING HERE) as
+ * `{ returnsEarlyHere: { file: { name: issue } }, countsNothingAnywhere: { file: { name: reason } } }`;
+ * throws when one is not of that shape, when a value is not an issue
+ * (`returnsEarlyHere`) or not a reason phrase (`countsNothingAnywhere`), when
+ * one test stands in both, when a file stands in `files` or `skippedInBothTrees`
+ * (`notRun`), or when the suite takes neither (`suiteName` outside TEST_RECORD_SUITES).
+ */
+export function parseTestRecords(text, { suiteName = "root", notRun = [] } = {}) {
+  const doc = JSON.parse(text);
+  const out = { returnsEarlyHere: {}, countsNothingAnywhere: {} };
+  for (const kind of TEST_RECORD_KINDS) {
+    const field = doc?.[kind];
+    if (field === undefined) continue;
+    if (!TEST_RECORD_SUITES.includes(suiteName)) throw new Error(`its \`${kind}\` is not taken by the ${suiteName} list: pass 3 runs in the unit suites only (${TEST_RECORD_SUITES.join(", ")}), and the root unit job could not prove the record (next stage)`);
+    if (!field || typeof field !== "object" || Array.isArray(field)) throw new Error(`its \`${kind}\` is not an object of file: { full test name: value }`);
+    for (const [file, tests] of Object.entries(field)) {
+      if (!isRepoRelative(file)) throw new Error(`${file} in \`${kind}\` is not a repository-relative path`);
+      if (notRun.includes(file)) throw new Error(`${file} in \`${kind}\` stands in \`files\` or \`skippedInBothTrees\`: those files do not run in pass 1, so no test of them is recorded by name`);
+      if (!tests || typeof tests !== "object" || Array.isArray(tests) || !Object.keys(tests).length) throw new Error(`${file} in \`${kind}\` is not a non-empty object of full test name: value`);
+      for (const [name, value] of Object.entries(tests)) {
+        if (!name) throw new Error(`${file} in \`${kind}\` names a test with an empty name`);
+        const v = typeof value === "string" ? value.trim() : "";
+        if (kind === "returnsEarlyHere" && !ISSUE_RE.test(v)) throw new Error(`the issue of ${file} > ${JSON.stringify(name)} in \`returnsEarlyHere\` is not of the form repo#N`);
+        if (kind === "countsNothingAnywhere" && (!v || ISSUE_RE.test(v))) throw new Error(`the reason of ${file} > ${JSON.stringify(name)} in \`countsNothingAnywhere\` is empty or an issue: a test that asserts nothing in both trees takes a reason phrase, not an issue`);
+      }
+      out[kind][file] = { ...tests };
+    }
+  }
+  for (const [file, tests] of Object.entries(out.returnsEarlyHere)) {
+    for (const name of Object.keys(tests)) if (Object.hasOwn(out.countsNothingAnywhere[file] ?? {}, name)) throw new Error(`${file} > ${JSON.stringify(name)} stands in both \`returnsEarlyHere\` and \`countsNothingAnywhere\`: one of them`);
+  }
+  return out;
+}
+
+/** The tests of one record kind as `[{ file, test }]`, sorted by file, then name. */
+export const testsOf = (field) =>
+  Object.keys(field ?? {})
+    .sort()
+    .flatMap((file) => Object.keys(field[file]).sort().map((test) => ({ file, test })));
+
+/** One test as a key and as a line: `<file> > "<full test name>"`. */
+export const testKey = ({ file, test }) => `${file} > ${JSON.stringify(test)}`;
+
+
 /** The kinds of group: the members' key in the list, the form of a member, and the word for one. */
 const GROUP_KINDS = {
   packages: { re: /^packages\/[a-z0-9][a-z0-9._-]*$/, form: "a workspace package folder of the form packages/<name>", noun: "package" },
@@ -635,7 +851,7 @@ export function checkBase({ root, env, files, suite = suiteOf(), proven = new Se
     const scriptAtBase = readFileAtBase(root, result.ref, SCRIPT_REL);
     const introducing = scriptAtBase.ok ? !scriptAtBase.text.includes(suite.list) : /is not on the base/.test(scriptAtBase.reason);
     if (introducing) {
-      return { ok: true, lines: [`${suite.tag} the base "${result.ref}" holds neither the list ${suite.list} nor a script that names it: the introducing change; nothing to compare.`] };
+      return { ok: true, introducing: true, lines: [`${suite.tag} the base "${result.ref}" holds neither the list ${suite.list} nor a script that names it: the introducing change; nothing to compare.`] };
     }
   }
   if ((result.status === "grew" || result.status === "held") && result.ref && result.baseFloor && Object.hasOwn(SUITES, suite.name.split(" ")[0])) {
@@ -670,6 +886,55 @@ export function checkBase({ root, env, files, suite = suiteOf(), proven = new Se
 }
 
 /**
+ * The base guard of `returnsEarlyHere` (see A TEST THAT ASSERTS NOTHING HERE):
+ * a test added against the base, by file and name, fails, except against a
+ * base whose copy of this script does not hold TEST_RECORD_RULE (the
+ * introducing change). Nothing to compare when the list's own guard found no
+ * list on the base to compare with (`guard.introducing`, or no base named).
+ */
+export function checkTestRecordsBase({ root, env, suite, tests, guard }) {
+  const head = testsOf(tests.returnsEarlyHere).map(testKey);
+  if (!head.length || guard.introducing || guard.status === "no-base") return { ok: true, lines: [] };
+  const result = compareFloorWithBase({
+    gate: `required-only-${suite.name}-suite returnsEarlyHere`,
+    envVar: BASE_VAR,
+    floorPath: suite.list,
+    headFloor: head,
+    parse: (text) => testsOf(parseTestRecords(text, { suiteName: suite.name }).returnsEarlyHere).map(testKey),
+    grown: (base, now) => newKeys(base, now),
+    repoRoot: root,
+    env,
+  });
+  if (result.status !== "grew") return { ok: result.ok, lines: result.ok ? [] : result.lines };
+  const scriptAtBase = readFileAtBase(root, result.ref, SCRIPT_REL);
+  if (scriptAtBase.ok && scriptAtBase.text.includes(TEST_RECORD_RULE)) {
+    return { ok: false, lines: [...result.lines, `${suite.tag} \`returnsEarlyHere\` only shrinks: a test that returns early because an optional extension is absent is not added; move its proof into the extension, or fix the test.`] };
+  }
+  return { ok: true, lines: [`${suite.tag} the base "${result.ref}" does not record tests by name: this change brings in \`returnsEarlyHere\`, and the test proof proves each row:`, ...result.growth.map((g) => `  + ${g}`)] };
+}
+
+/**
+ * --check of the two test records of a list (see A TEST THAT ASSERTS NOTHING
+ * HERE): every recorded file on disk and in `inFolder`, and the base guard.
+ */
+function checkTestRecords({ root, env, suite, tests, guard, inFolder }) {
+  const lines = [];
+  const files = [...new Set(TEST_RECORD_KINDS.flatMap((k) => Object.keys(tests[k])))].sort();
+  const outside = files.filter((f) => !inFolder(f));
+  if (outside.length) lines.push(`${suite.tag} FAIL — ${outside.length} file(s) of \`returnsEarlyHere\` or \`countsNothingAnywhere\` are outside the suite's folders; REMOVE them from ${suite.list}:`, ...outside.map((f) => `  - ${f}`));
+  const gone = files.filter((f) => !existsSync(join(root, f)));
+  if (gone.length) lines.push(`${suite.tag} FAIL — ${gone.length} file(s) of \`returnsEarlyHere\` or \`countsNothingAnywhere\` are not on disk; REMOVE them from ${suite.list}:`, ...gone.map((f) => `  - ${f}`));
+  const unscoped = files.filter((f) => existsSync(join(root, f)) && !inEarlyReturnScope(readFileSync(join(root, f), "utf8")));
+  if (unscoped.length) lines.push(`${suite.tag} FAIL — ${unscoped.length} file(s) of \`returnsEarlyHere\` or \`countsNothingAnywhere\` do not hold both words \`existsSync\` and \`extensions\`, so pass 3 does not run them and could not judge the record; REMOVE them from ${suite.list}:`, ...unscoped.map((f) => `  - ${f}`));
+  const base = checkTestRecordsBase({ root, env, suite, tests, guard });
+  lines.push(...base.lines);
+  const ok = !outside.length && !gone.length && !unscoped.length && base.ok;
+  const count = (k) => testsOf(tests[k]).length;
+  if (ok && files.length) lines.push(`${suite.tag} OK — ${count("returnsEarlyHere")} test(s) in \`returnsEarlyHere\` and ${count("countsNothingAnywhere")} in \`countsNothingAnywhere\`, their files on disk.`);
+  return { ok, lines };
+}
+
+/**
  * A member of a group as a suite of its own: a package (its folder, the group's
  * script), a root script (the repository root, that script) or a root test file
  * (the repository root, `vitest run <file>`, with its `env`).
@@ -694,6 +959,7 @@ function checkGroup({ root, env, suite }) {
   let proven;
   let everywhere;
   let envs = {};
+  let tests;
   try {
     const text = readFileSync(p, "utf8");
     packages = parseGroupList(text, suite.key);
@@ -702,12 +968,16 @@ function checkGroup({ root, env, suite }) {
     if (suite.key === "scripts" && proven.size) throw new Error("its `fullySkipped` is not taken by the root integration list: the full-tree proof runs in the root unit job, which has no database for its tiers (next stage)");
     everywhere = parseSkippedInBothTrees(text, listedFiles, suite.key);
     if (suite.key === "tests") envs = parseEnvs(text, Object.keys(packages));
+    tests = parseTestRecords(text, { suiteName: suite.name, notRun: [...listedFiles, ...Object.keys(everywhere)] });
   } catch (e) {
     return { ok: false, lines: [`${tag} FAIL — the list ${list} is not readable (${e.message}).`] };
   }
   const guard = checkBase({ root, env, files: packages, suite, proven });
   const lines = [...guard.lines];
   let ok = guard.ok;
+  const recorded = checkTestRecords({ root, env, suite, tests, guard, inFolder: (f) => Object.keys(packages).some((m) => f.startsWith(`${m}/`)) });
+  lines.push(...recorded.lines);
+  ok = ok && recorded.ok;
   for (const [dir, files] of Object.entries(packages)) {
     const one = packageSuite(suite, dir, envs[dir]);
     if (one.only && !existsSync(join(root, one.only))) {
@@ -732,11 +1002,13 @@ function checkGroup({ root, env, suite }) {
   }
   const count = Object.values(packages).reduce((n, f) => n + Object.keys(f).length, 0);
   if (ok) lines.push(`${tag} OK — ${Object.keys(packages).length} ${noun}(s), ${count} listed file(s) and ${Object.keys(everywhere).length} skipped in both trees, all on disk, ${guard.grewByRule ? "the list grew only by the rule's introducing change" : "the list does not grow"}.`);
-  return { ok, lines, members: packages, ...(suite.key === "packages" ? { packages } : {}), ...(suite.key === "tests" ? { envs } : {}), files: Object.assign({}, ...Object.values(packages)), proven, everywhere };
+  return { ok, lines, members: packages, ...(suite.key === "packages" ? { packages } : {}), ...(suite.key === "tests" ? { envs } : {}), files: Object.assign({}, ...Object.values(packages)), proven, everywhere, tests };
 }
 
 /** The rows of `skippedInBothTrees` that lie in one member's folder. */
 const rowsOfMember = (everywhere, one) => Object.fromEntries(Object.entries(everywhere ?? {}).filter(([f]) => suitePath(one, f) !== null));
+/** The two test records (parseTestRecords) of the files that lie in one member's folder. */
+const testsOfMember = (tests, one) => Object.fromEntries(TEST_RECORD_KINDS.map((k) => [k, rowsOfMember(tests[k], one)]));
 
 /** Why the signal readers list (when on disk) is not readable (parseReadersList: a file in two kinds among them), else null. */
 function readersListError(root) {
@@ -762,25 +1034,28 @@ export function runCheck({ root = REPO_ROOT, env = process.env, suite: name = "r
   let files;
   let proven;
   let everywhere;
+  let tests;
   try {
     const text = readFileSync(p, "utf8");
     files = parseList(text);
     proven = parseFullySkipped(text, Object.keys(files));
     everywhere = parseSkippedInBothTrees(text, Object.keys(files));
+    tests = parseTestRecords(text, { suiteName: suite.name, notRun: [...Object.keys(files), ...Object.keys(everywhere)] });
   } catch (e) {
     return { ok: false, lines: [`${tag} FAIL — the list ${list} is not readable (${e.message}).`] };
   }
   const guard = checkBase({ root, env, files, suite, proven });
-  const lines = [...guard.lines];
+  const recorded = checkTestRecords({ root, env, suite, tests, guard, inFolder: (f) => suitePath(suite, f) !== null });
+  const lines = [...guard.lines, ...recorded.lines];
   const all = [...Object.keys(files), ...Object.keys(everywhere)];
   const outside = all.filter((f) => suitePath(suite, f) === null).sort();
   if (outside.length) lines.push(`${tag} FAIL — ${outside.length} listed file(s) are outside ${suite.dir}/, the suite's folder; REMOVE them from ${list}:`, ...outside.map((f) => `  - ${f}`));
   const gone = all.filter((f) => !existsSync(join(root, f))).sort();
   if (gone.length) lines.push(`${tag} FAIL — ${gone.length} listed file(s) are not on disk; REMOVE them from ${list}:`, ...gone.map((f) => `  - ${f}`));
-  const ok = guard.ok && outside.length === 0 && gone.length === 0;
+  const ok = guard.ok && recorded.ok && outside.length === 0 && gone.length === 0;
   const counts = `${Object.keys(files).length} listed file(s) and ${Object.keys(everywhere).length} skipped in both trees`;
   if (ok) lines.push(`${tag} OK — ${counts}, all on disk, ${guard.grewByRule ? "the list grew only by the rule's introducing change" : "the list does not grow"}.`);
-  return { ok, lines, files, proven, everywhere };
+  return { ok, lines, files, proven, everywhere, tests };
 }
 
 /** A path as a glob that matches only itself (vitest --exclude takes globs). */
@@ -824,10 +1099,18 @@ export const RECORDS = {
   files: { requiredOnly: "failed", fullTree: null },
   fullySkipped: { requiredOnly: "skipped", fullTree: "ran" },
   skippedInBothTrees: { requiredOnly: "skipped", fullTree: "skipped" },
+  // Records of one test (file and full name), judged by pass 3 and the test proof.
+  returnsEarlyHere: { requiredOnly: "asserts nothing", fullTree: "passed" },
+  countsNothingAnywhere: { requiredOnly: "asserts nothing", fullTree: "asserts nothing" },
 };
 
-/** The record of a listed or named file. */
-export function recordOf(file, { proven = new Set(), bothTrees = {} } = {}) {
+/**
+ * The record of a listed or named file; with `test` (a full test name), the
+ * record of that test of the file in `tests` (parseTestRecords), "unlisted"
+ * when neither of its kinds names it.
+ */
+export function recordOf(file, { proven = new Set(), bothTrees = {}, tests = null, test = undefined } = {}) {
+  if (test !== undefined) return TEST_RECORD_KINDS.find((k) => Object.hasOwn(tests?.[k]?.[file] ?? {}, test)) ?? "unlisted";
   if (Object.hasOwn(bothTrees, file)) return "skippedInBothTrees";
   return proven.has(file) ? "fullySkipped" : "files";
 }
@@ -835,16 +1118,75 @@ export function recordOf(file, { proven = new Set(), bothTrees = {} } = {}) {
 /**
  * Pass 2 by the record table: every listed or named file whose status is not
  * the one its record requires, as `{ file, record, status }` ("not run" when
- * the report does not hold it).
+ * the report does not hold it). With `tests` (parseTestRecords) and `found`
+ * (pass 3: the tests that assert nothing, `[{ file, test }]`) and `ran` (the
+ * files pass 3 ran), also every test whose status is not the one its record
+ * requires, as `{ file, test, record, status }`: a test that asserts nothing
+ * with no record ("unlisted", "asserts nothing"), and a recorded test of a
+ * file that ran that did not assert nothing ("asserts": stale).
  */
-export function judgeRecords({ listed, proven = new Set(), bothTrees = {} }, statuses) {
+export function judgeRecords({ listed, proven = new Set(), bothTrees = {}, tests = null, found = [], ran = new Set() }, statuses) {
   const wrong = [];
   for (const file of [...listed, ...Object.keys(bothTrees)].sort()) {
     const record = recordOf(file, { proven, bothTrees });
     const status = statuses.has(file) ? statuses.get(file) : "not run";
     if (status !== RECORDS[record].requiredOnly) wrong.push({ file, record, status });
   }
+  if (tests) {
+    const seen = new Set(found.map(testKey));
+    for (const t of found) {
+      const record = recordOf(t.file, { tests, test: t.test });
+      if (record === "unlisted") wrong.push({ ...t, record, status: "asserts nothing" });
+    }
+    for (const kind of TEST_RECORD_KINDS) {
+      for (const t of testsOf(tests[kind])) if (ran.has(t.file) && !seen.has(testKey(t))) wrong.push({ ...t, record: kind, status: "asserts" });
+    }
+    wrong.sort((a, b) => (testKey(a) < testKey(b) ? -1 : testKey(a) > testKey(b) ? 1 : 0));
+  }
   return wrong;
+}
+
+/** The first line of a failure message (vitest writes an error's stack, else its message). */
+const firstLine = (m) => String(m).split("\n")[0];
+
+/**
+ * One test of a vitest JSON report run with REQUIRE_ASSERTIONS: "asserts
+ * nothing" (failed with exactly one failure message whose first line is
+ * `Error: ` NO_ASSERTION_MESSAGE), "passed", "failed" (any other failure) or
+ * "skipped" (skipped, pending or todo: it did not run).
+ */
+export function testStatus(t) {
+  if (t?.status === "passed") return "passed";
+  if (t?.status !== "failed") return "skipped";
+  const msgs = Array.isArray(t.failureMessages) ? t.failureMessages : [];
+  return msgs.length === 1 && firstLine(msgs[0]) === `Error: ${NO_ASSERTION_MESSAGE}` ? "asserts nothing" : "failed";
+}
+
+/**
+ * Pass 3 read from its report: the tests that assert nothing (`found`,
+ * `[{ file, test }]`), the tests that failed for another reason and the files
+ * that failed outside their tests (`other`, lines: run errors), and the tests
+ * that assert nothing and whose full name another test of their file shares
+ * (`unnamed`). Files not in `judged` (null: all) are left out.
+ */
+export function noAssertionTests(report, root, judged = null) {
+  const found = [];
+  const other = [];
+  const unnamed = [];
+  for (const [file, row] of reportRows(report, root)) {
+    if (judged && !judged.has(file)) continue;
+    const tests = Array.isArray(row?.assertionResults) ? row.assertionResults : [];
+    if (row?.message || (row?.status === "failed" && !tests.some((t) => t?.status === "failed"))) other.push(`${file}: the file failed outside its tests (${firstLine(row?.message ?? "")})`);
+    for (const t of tests) {
+      const status = testStatus(t);
+      const name = String(t?.fullName ?? "");
+      if (status === "failed") other.push(`${testKey({ file, test: name })}: failed for another reason than asserting nothing (${firstLine(t.failureMessages?.[0] ?? "")})`);
+      if (status !== "asserts nothing") continue;
+      if (tests.filter((u) => String(u?.fullName ?? "") === name).length !== 1 || !name) unnamed.push({ file, test: name });
+      else found.push({ file, test: name });
+    }
+  }
+  return { found, other: [...new Set(other)], unnamed };
 }
 
 /** What each wrong cell of pass 2 tells the author (`<record>:<status>`, else `*:<status>`). */
@@ -893,6 +1235,8 @@ export function runsByExpectation(files, expected) {
 
 /** The verdict on a run whose report does not agree with its files. */
 export const RUNNER_ERROR = "the test runner reported an error outside the files' results";
+/** The verdict on a run whose runner reported unhandled errors outside the tests (THE RUNNER'S OWN ERRORS). */
+export const UNHANDLED = "the test runner reported unhandled error(s) outside the tests";
 /** The verdict on a run that was ended by a signal, could not start, or gave no exit status (rule 0). */
 export const DID_NOT_END = "the test run did not end by itself";
 /** The verdict on a run that exited 0 while a row of its report failed (rule 1). */
@@ -911,11 +1255,14 @@ export const NOT_ASKED = "the run reported a file it was not asked for";
  * with no failed file. The report's own failure rule is the one of
  * scripts/ci/vitest-tier-coverage.mjs (`success !== true` fails a run).
  */
-export function runError({ status, signal = null, error = null, report }, { strict, root = REPO_ROOT, asked = null, excluded = [] }) {
+export function runError({ status, signal = null, error = null, report, unhandled = null, unhandledMessages = [], requireRecord = false }, { strict, root = REPO_ROOT, asked = null, excluded = [] }) {
   if (signal || error || typeof status !== "number") {
     return { rule: 0, message: `${DID_NOT_END}: ${signal ? `signal ${signal}` : error ? String(error.message ?? error) : `no exit status (${JSON.stringify(status)})`}` };
   }
   if (!report || !Array.isArray(report.testResults)) return { rule: 1, message: `${RUNNER_ERROR}: no readable JSON report (vitest exit ${status})` };
+  // THE RUNNER'S OWN ERRORS: an unhandled error is a run error, whatever the rows say.
+  if (unhandled > 0) return { rule: 1, message: `${UNHANDLED}: ${unhandled} (${unhandledMessages.slice(0, 3).join("; ")})` };
+  if (requireRecord && unhandled === null) return { rule: 1, message: `${RUNNER_ERROR}: the run wrote no record of its unhandled errors (the run-errors reporter did not run)` };
   const reported = [...reportRows(report, root).keys()];
   const allowed = asked ? new Set(asked) : null;
   const refused = new Set(excluded);
@@ -955,16 +1302,54 @@ export function suiteArgv(root, suite = suiteOf()) {
 /** The environment of one suite's passes: suiteEnv() (with the readers report, when given), then the suite's own variables (a single test file's `env`). */
 export const passEnv = (suite, env = process.env, readers = undefined) => ({ ...suiteEnv(env, readers), ...(suite?.env ?? {}) });
 
-function vitest(cwd, argv, out, env = suiteEnv()) {
-  const r = spawnSync("pnpm", ["exec", ...argv, "--reporter=default", "--reporter=json", `--outputFile.json=${out}`], { cwd, stdio: "inherit", env });
+/** The file the run-errors reporter writes its record to (see THE RUNNER'S OWN ERRORS); set by vitest() per run. */
+export const RUN_ERRORS_VAR = "CINATRA_REQUIRED_ONLY_RUN_ERRORS";
+
+/**
+ * THE RUNNER'S OWN ERRORS. vitest 4.1.10's JSON reporter writes no unhandled
+ * error (JsonReporter.onTestRunEnd(testModules) takes none:
+ * dist/chunks/index.UpGiHP7g.js:3538), but the reporter API hands every
+ * reporter the run's unhandled errors as the second argument of
+ * onTestRunEnd(testModules, unhandledErrors, reason)
+ * (dist/chunks/reporters.d.DtoKVV2s.d.ts:1061). This module is also that
+ * reporter: every nested run names it (--reporter=<this file>), and it writes
+ * `{ unhandledErrors, messages }` to the file RUN_ERRORS_VAR names. A run with
+ * an unhandled error is a run error (runError, rule 1), whatever its rows say.
+ */
+export default class RunErrorsReporter {
+  onTestRunEnd(testModules, unhandledErrors = []) {
+    const out = process.env[RUN_ERRORS_VAR];
+    if (!out) return;
+    const errors = [...unhandledErrors];
+    writeFileSync(out, JSON.stringify({ unhandledErrors: errors.length, messages: errors.map((e) => String(e?.message ?? e).split("\n")[0]) }));
+  }
+}
+
+/**
+ * One nested vitest run: the default and JSON reporters and the run-errors
+ * reporter (THE RUNNER'S OWN ERRORS). `unhandled` is the number of the run's
+ * unhandled errors, null when no record was written; `requireRecord` makes a
+ * missing record a run error (runError).
+ */
+function vitest(cwd, argv, out, env = suiteEnv(), { requireRecord = false } = {}) {
+  const record = `${out}.run-errors.json`;
+  const r = spawnSync("pnpm", ["exec", ...argv, "--reporter=default", "--reporter=json", `--reporter=${fileURLToPath(import.meta.url)}`, `--outputFile.json=${out}`], { cwd, stdio: "inherit", env: { ...env, [RUN_ERRORS_VAR]: record } });
   let report = null;
   try {
     report = JSON.parse(readFileSync(out, "utf8"));
   } catch {
     // no report: vitest died before writing it
   }
+  let unhandled = null;
+  let unhandledMessages = [];
+  try {
+    const doc = JSON.parse(readFileSync(record, "utf8"));
+    if (Number.isInteger(doc?.unhandledErrors)) ({ unhandledErrors: unhandled, messages: unhandledMessages = [] } = doc);
+  } catch {
+    // no record: the run-errors reporter did not run (a stand-in for vitest, or a run that died)
+  }
   // What spawnSync really gave: an exit status, or the signal that ended the run, or the error that kept it from starting.
-  return { status: r.status, signal: r.signal ?? null, error: r.error ?? null, report };
+  return { status: r.status, signal: r.signal ?? null, error: r.error ?? null, report, unhandled, unhandledMessages, requireRecord };
 }
 
 const snippet = (files, issue = DEFAULT_ISSUE) => files.map((f) => `    ${JSON.stringify(f)}: ${JSON.stringify(issue)},`);
@@ -982,15 +1367,17 @@ export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "r
   if (suite.group && shard) throw new Error(`--shard is not taken by the suite "${name}"`);
   const check = runCheck({ root, env, suite: name });
   if (!check.ok) return check;
+  // Pass 3 runs in the unit suites only (see A TEST THAT ASSERTS NOTHING HERE).
+  const tests = TEST_RECORD_SUITES.includes(name) ? check.tests : null;
   if (!suite.group) {
-    const r = runPasses({ root, suite, files: check.files, shard, proven: check.proven, everywhere: check.everywhere });
+    const r = runPasses({ root, suite, files: check.files, shard, proven: check.proven, everywhere: check.everywhere, tests });
     return { ok: r.ok, lines: [...check.lines, ...r.lines] };
   }
   let ok = true;
   const lines = [];
   for (const member of Object.keys(check.members).sort()) {
     const one = packageSuite(suite, member, check.envs?.[member]);
-    const r = runPasses({ root, suite: one, files: check.members[member], shard: null, proven: check.proven, everywhere: rowsOfMember(check.everywhere, one) });
+    const r = runPasses({ root, suite: one, files: check.members[member], shard: null, proven: check.proven, everywhere: rowsOfMember(check.everywhere, one), tests: tests && testsOfMember(tests, one) });
     ok = ok && r.ok;
     lines.push(...r.lines);
   }
@@ -998,7 +1385,7 @@ export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "r
 }
 
 /** Both passes of one suite (one folder) over its listed `files`. */
-function runPasses({ root, suite, files, shard, proven = new Set(), everywhere = {} }) {
+function runPasses({ root, suite, files, shard, proven = new Set(), everywhere = {}, tests = null }) {
   const { tag, list } = suite;
   const listed = Object.keys(files).sort();
   const named = Object.keys(everywhere).sort();
@@ -1105,6 +1492,12 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
     }
     ok = ok && runsOk;
   }
+  if (tests) {
+    const r = thirdPass({ root, suite, cwd, argv: base, out: join(dir, "pass3.json"), env, firstStatuses, firstReport: first?.report, tests, part });
+    for (const f of r.ran) ranFiles.add(f);
+    ok = ok && r.ok;
+    lines.push(...r.lines);
+  }
   // The signal's readers (see A SUITE THAT READS THE SIGNAL IS RECORDED AT RUN TIME).
   // A tree without the readers list in which nothing read the signal has
   // nothing to compare (a made-up suite); in this repository the list's
@@ -1137,6 +1530,84 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
     if (!unlisted.length && !stale.length) lines.push(`${tag} signal readers OK — ${recorded.size} file(s) read the required-only signal, each in \`signalReaders\` or \`machinery\`.`);
   }
   return { ok, lines };
+}
+
+/** What pass 3 tells the author of each wrong test (`<record>:<status>`). */
+const PASS3_WRONG = {
+  "unlisted:asserts nothing":
+    "test(s) ran and asserted nothing with only the required extensions present (vitest's no-assertion error under --expect.requireAssertions). RECORD each by file and full test name in one of two kinds of",
+  "returnsEarlyHere:asserts": "test(s) in `returnsEarlyHere` ran in pass 3 and did not assert nothing (they assert now, or no test of that name ran); REMOVE them from `returnsEarlyHere` in",
+  "countsNothingAnywhere:asserts": "test(s) in `countsNothingAnywhere` ran in pass 3 and did not assert nothing (they assert now, or no test of that name ran); REMOVE them from `countsNothingAnywhere` in",
+};
+export const pass3Message = (record, status) => PASS3_WRONG[`${record}:${status}`];
+/** How to record a test that asserts nothing, and how each record is proven. */
+export const RECORD_HOW = [
+  "`returnsEarlyHere` with the issue that moves its proof into the extension, when the test asserts with the extensions present (it returns early here): the full-tree proof runs it by name with --expect.requireAssertions and requires it to pass there;",
+  "`countsNothingAnywhere` with a reason phrase (not an issue), when it asserts nothing with the extensions present too (its own throwing helper, node:assert, a type check): the full-tree proof requires the same no-assertion failure there.",
+];
+
+/**
+ * Pass 3 of one folder (see A TEST THAT ASSERTS NOTHING HERE): pass 1's
+ * command (`argv`) with REQUIRE_ASSERTIONS, a run that may fail (rule 3), judged
+ * test by test over the files that passed pass 1. Returns `{ ok, lines, ran }`.
+ */
+function thirdPass({ root, suite, cwd, argv, out, env, firstStatuses, firstReport, tests, part }) {
+  const { tag, list } = suite;
+  const lines = [];
+  // The stated scope (see A TEST THAT ASSERTS NOTHING HERE): the files pass 1
+  // judged passed whose text holds both words (a file that failed or was
+  // skipped there is reported by pass 1).
+  const passed = firstStatuses ? [...firstStatuses].filter(([, s]) => s === "passed").map(([f]) => f) : [];
+  const scope = passed.filter((f) => inEarlyReturnScope(readFileSync(join(root, f), "utf8"))).sort();
+  if (!scope.length) {
+    lines.push(`${tag} pass 3${part} OK — no test file of pass 1 holds both words \`existsSync\` and \`extensions\`; nothing to run.`);
+    return { ok: firstStatuses !== null, lines, ran: [] };
+  }
+  console.log(`${tag} pass 3${part}: the ${scope.length} file(s) of pass 1 that hold both words \`existsSync\` and \`extensions\`, with ${REQUIRE_ASSERTIONS}; every test that asserts nothing must be recorded by name`);
+  const third = vitest(cwd, [...argv, ...scope.map((f) => suitePath(suite, f)), ...ENFORCING_ARGS], out, env, { requireRecord: true });
+  const ran = third.report ? [...reportRows(third.report, root).keys()] : [];
+  const error = runError(third, { strict: false, root, asked: scope });
+  if (error) lines.push(`${tag} FAIL — pass 3: ${error.message}.`);
+  if (error && error.rule <= 1) return { ok: false, lines, ran };
+  const judged = new Set(scope);
+  const { found, other, unnamed } = noAssertionTests(third.report, root, judged);
+  let ok = !error;
+  // EVERY PASS-1 TEST IS SEEN AGAIN: a test that passed in pass 1 must end passed or failed here.
+  const unseen = unseenTests(passedTests(firstReport, root, judged), third.report, root);
+  if (unseen.length) {
+    ok = false;
+    lines.push(`${tag} FAIL — pass 3: ${RUNNER_ERROR}: ${unseen.length} test(s) that passed in pass 1 did not run to an end here (missing, skipped or pending), so they were not judged:`, ...unseen.map((t) => `  ! ${testKey(t)}`));
+  }
+  if (other.length) {
+    ok = false;
+    lines.push(`${tag} FAIL — pass 3: ${RUNNER_ERROR}: with ${REQUIRE_ASSERTIONS} these failed for another reason than asserting nothing, while pass 1 passed them (read the vitest output above):`, ...other.map((o) => `  ! ${o}`));
+  }
+  if (unnamed.length) {
+    ok = false;
+    lines.push(`${tag} FAIL — pass 3: ${unnamed.length} test(s) asserted nothing and cannot be named: another test of the file has the same full name (or the name is empty); give each test of the file its own name:`, ...unnamed.map((t) => `  - ${testKey(t)}`));
+  }
+  const ranJudged = new Set(ran.filter((f) => !judged || judged.has(f)));
+  const wrong = judgeRecords({ listed: [], tests, found, ran: ranJudged }, new Map());
+  const groups = new Map();
+  for (const w of wrong) {
+    const key = `${w.record}:${w.status}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(w);
+  }
+  for (const [key, ws] of groups) {
+    ok = false;
+    const [record] = key.split(":");
+    if (record === "unlisted") {
+      lines.push(`${tag} FAIL — pass 3: ${ws.length} ${pass3Message("unlisted", "asserts nothing")} ${list}:`, ...RECORD_HOW.map((h) => `${tag}   ${h}`));
+      const byFile = new Map();
+      for (const w of ws) byFile.set(w.file, [...(byFile.get(w.file) ?? []), w.test]);
+      for (const [file, names] of byFile) lines.push(`    ${JSON.stringify(file)}: { ${names.map((n) => `${JSON.stringify(n)}: "cinatra#<issue>" or "<reason>"`).join(", ")} },`);
+    } else {
+      lines.push(`${tag} FAIL — pass 3: ${ws.length} ${pass3Message(record, "asserts")} ${list}:`, ...ws.map((w) => `  - ${testKey(w)}`));
+    }
+  }
+  if (ok) lines.push(`${tag} pass 3${part} OK — ${ranJudged.size} test file(s) ran with ${REQUIRE_ASSERTIONS}; ${found.length} test(s) asserted nothing, each recorded by name.`);
+  return { ok, lines, ran };
 }
 
 /** What a `skippedInBothTrees` row that runs in the full tree is. */
@@ -1232,6 +1703,83 @@ export function proveSkippedInFullTree({ root = REPO_ROOT, env = process.env } =
       // The member's rows and failures in file order, whichever run each came from.
       rows.splice(rowsFrom, rows.length - rowsFrom, ...rows.slice(rowsFrom).sort());
       failures.splice(failuresFrom, failures.length - failuresFrom, ...failures.slice(failuresFrom).sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0)));
+    }
+  }
+  return { rows, failures };
+}
+
+/** A `-t` pattern that matches exactly the given full test names (each escaped). */
+export const exactNamePattern = (names) => `^(?:${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})$`;
+/** The verdict on a test proof run that ran a test it was not asked for. */
+export const NOT_ASKED_TEST = "the run reported a test it was not asked for";
+/** What each wrong cell of the test proof is (`<record>:<status>`). */
+const TEST_PROOF_WRONG = {
+  "returnsEarlyHere:asserts nothing": "it asserts nothing with the extensions present as well: it belongs in `countsNothingAnywhere` with a reason, not in `returnsEarlyHere`",
+  "returnsEarlyHere:skipped": "it did not run with the extensions present (skipped or todo), so it proves nothing there either: fix the test, it cannot stand in `returnsEarlyHere`",
+  "returnsEarlyHere:failed": "it fails with the extensions present (read the vitest output above)",
+  "countsNothingAnywhere:passed": "it asserts with the extensions present: it was misrecorded, it belongs in `returnsEarlyHere` with the issue that moves its proof into the extension",
+  "countsNothingAnywhere:skipped": "it did not run with the extensions present (skipped or todo), so the proof cannot show it asserts nothing there",
+  "countsNothingAnywhere:failed": "it fails with the extensions present for another reason than asserting nothing (read the vitest output above)",
+  "*:not found": "no test of that full name is in the file any more (renamed or removed): REMOVE the record",
+  "*:ambiguous": "more than one test of the file has that full name: it cannot be proven by name",
+  "*:unjudged": "the run did not report the file (read the vitest output above)",
+};
+const testProofMessage = (record, status) => TEST_PROOF_WRONG[`${record}:${status}`] ?? TEST_PROOF_WRONG[`*:${status}`];
+
+/**
+ * The full-tree column of the two test records (see A TEST THAT ASSERTS
+ * NOTHING HERE): per recorded file of the unit suites' lists, one vitest run
+ * of its `returnsEarlyHere` tests and one of its `countsNothingAnywhere` tests
+ * (runsByExpectation), each with the suite's own command in its folder, the
+ * file alone, REQUIRE_ASSERTIONS and `-t` exactNamePattern, in fullTreeEnv.
+ * A run that does not agree with its file (runError), that reports an error
+ * outside the file's tests, or that ran a test it was not asked for fails each
+ * of its tests with status "run error"; otherwise each test's testStatus must
+ * be the one RECORDS requires. Returns `{ rows, failures }`: rows
+ * `{ suite, file, test }`, a failure `{ suite, file, test, record, status, message }`.
+ */
+export function proveTestRecordsInFullTree({ root = REPO_ROOT, env = process.env } = {}) {
+  const rows = [];
+  const failures = [];
+  for (const name of TEST_RECORD_SUITES) {
+    const suite = suiteOf(name);
+    if (!existsSync(join(root, suite.list))) continue;
+    const text = readFileSync(join(root, suite.list), "utf8");
+    const members = suite.group ? parseGroupList(text, suite.key) : { [suite.dir]: parseList(text) };
+    const tests = parseTestRecords(text, { suiteName: name });
+    const recorded = [...new Set(TEST_RECORD_KINDS.flatMap((k) => Object.keys(tests[k])))].sort();
+    for (const file of recorded) {
+      const member = suite.group ? Object.keys(members).find((m) => file.startsWith(`${m}/`)) : suite.dir;
+      const one = suite.group ? (member ? packageSuite(suite, member) : null) : suite;
+      const asked = TEST_RECORD_KINDS.flatMap((k) => Object.keys(tests[k][file] ?? {}).map((test) => ({ file, test, record: k })));
+      const fail = (t, status, message) => failures.push({ suite: one?.name ?? name, file, test: t.test, record: t.record, status, message });
+      for (const t of asked) rows.push({ suite: one?.name ?? name, file, test: t.test });
+      if (!one || suitePath(one, file) === null) {
+        for (const t of asked) fail(t, "run error", `the file is outside the suite's folders`);
+        continue;
+      }
+      const dir = mkdtempSync(join(tmpdir(), "required-only-tests-"));
+      const runs = runsByExpectation(asked.map((t) => t.test), (test) => RECORDS[recordOf(file, { tests, test })].fullTree);
+      for (const [i, run] of runs.entries()) {
+        const names = run.files; // runsByExpectation groups any keys; here the full test names
+        const inRun = asked.filter((t) => names.includes(t.test));
+        const r = vitest(join(root, one.dir), [...suiteArgv(root, one), suitePath(one, file), ...ENFORCING_ARGS, "-t", exactNamePattern(names)], join(dir, `tests-${i + 1}.json`), fullTreeEnv(env), { requireRecord: true });
+        let error = runError(r, { strict: run.strict, root, asked: [file] });
+        const row = error ? null : reportRows(r.report, root).get(file);
+        const all = Array.isArray(row?.assertionResults) ? row.assertionResults : [];
+        if (!error && row?.message) error = { message: `${RUNNER_ERROR}: the file failed outside its tests (${firstLine(row.message)})` };
+        const extra = all.filter((t) => (t?.status === "passed" || t?.status === "failed") && !names.includes(String(t?.fullName ?? "")));
+        if (!error && extra.length) error = { message: `${NOT_ASKED_TEST}: ${extra.map((t) => JSON.stringify(String(t.fullName))).join(", ")}` };
+        for (const t of inRun) {
+          if (error) {
+            fail(t, "run error", error.message);
+            continue;
+          }
+          const same = all.filter((u) => String(u?.fullName ?? "") === t.test);
+          const status = !row ? "unjudged" : same.length === 0 ? "not found" : same.length > 1 ? "ambiguous" : testStatus(same[0]);
+          if (status !== RECORDS[t.record].fullTree) fail(t, status, testProofMessage(t.record, status));
+        }
+      }
     }
   }
   return { rows, failures };
