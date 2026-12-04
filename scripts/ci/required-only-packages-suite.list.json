@@ -1,5 +1,13 @@
 {
   "note": "Workspace packages whose unit suite runs with only the required extensions present (cinatra#5058, cinatra#5310), each with the test files of that package that cannot pass there, each with the issue that moves its proof into the extension. Shrink-only: no file is added against the base to a package the base lists, no package the base lists leaves the run, and a file that passes without the optional extensions must leave the list.",
+  "skippedInBothTrees": {
+    "packages/marketplace-mcp-client": {
+      "packages/marketplace-mcp-client/tests/marketplace-wire-negotiation.manual.test.ts": "manual: needs RUN_MARKETPLACE_WIRE_PROOF=1 and the live marketplace"
+    },
+    "packages/skills": {
+      "packages/skills/src/__tests__/relocate-worker.test.ts": "needs a real SUPABASE_DB_URL; no package unit job has a database"
+    }
+  },
   "packages": {
     "packages/a2a": {},
     "packages/agent-ui-protocol": {},

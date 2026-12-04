@@ -605,7 +605,13 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
     expect(() => parseSkippedInBothTrees(doc([], { "src/b.test.ts": "cinatra#4853" }), [])).toThrow(/not a border matter/);
     expect(() => parseSkippedInBothTrees(doc(["src/b.test.ts"], { "src/b.test.ts": "manual" }), ["src/b.test.ts"])).toThrow(/not both/);
     expect(() => parseSkippedInBothTrees(JSON.stringify({ files: {}, skippedInBothTrees: ["src/b.test.ts"] }), [])).toThrow(/not an object/);
-    expect(() => parseSkippedInBothTrees(doc([], { "src/b.test.ts": "manual" }), [], true)).toThrow(/group list/);
+    expect(() => parseSkippedInBothTrees(doc([], { "src/b.test.ts": "manual" }), [], "scripts")).toThrow(/root integration list/);
+    // The packages list keys the field by package, as `packages`.
+    const pkgList = (field) => JSON.stringify({ note: "t", skippedInBothTrees: field, packages: { "packages/p": {} } });
+    expect(parseSkippedInBothTrees(pkgList({ "packages/p": { "packages/p/src/s.test.ts": "manual" } }), [], "packages")).toEqual({ "packages/p/src/s.test.ts": "manual" });
+    expect(() => parseSkippedInBothTrees(pkgList({ "packages/q": { "packages/q/src/s.test.ts": "manual" } }), [], "packages")).toThrow(/does not hold/);
+    expect(() => parseSkippedInBothTrees(pkgList({ "packages/p": { "packages/q/src/s.test.ts": "manual" } }), [], "packages")).toThrow(/outside packages\/p\//);
+    expect(() => parseSkippedInBothTrees(pkgList({ "packages/p": { "packages/p/src/s.test.ts": "cinatra#4853" } }), [], "packages")).toThrow(/not a border matter/);
   });
 
   it("pass 2 proves it: a named file must still be fully skipped; one that ran a test, or did not run, is named", async () => {
@@ -668,7 +674,7 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
       "const excluded = new Set(); const named = [];",
       'for (let i = 0; i < args.length; i++) { if (args[i] === "--exclude") excluded.add(args[++i]); else if (!args[i].startsWith("--") && !["exec", "vitest", "run"].includes(args[i])) named.push(args[i]); }',
       "const files = named.length ? named : Object.keys(statuses).filter((f) => !excluded.has(f));",
-      'const map = { pass: ["passed", "passed"], fail: ["failed", "failed"], skip: ["passed", "skipped"], load: ["failed", null], ext: fs.existsSync(path.join(process.cwd(), "extensions", "x")) ? ["passed", "passed"] : ["passed", "skipped"] };',
+      'const map = { pass: ["passed", "passed"], fail: ["failed", "failed"], skip: ["passed", "skipped"], load: ["failed", null], ext: [process.cwd(), path.dirname(path.dirname(process.cwd()))].some((d) => fs.existsSync(path.join(d, "extensions", "x"))) ? ["passed", "passed"] : ["passed", "skipped"] };',
       "const testResults = files.map((f) => ({ name: path.join(process.cwd(), f), status: map[statuses[f]][0], assertionResults: map[statuses[f]][1] ? [{ status: map[statuses[f]][1] }] : [] }));",
       "fs.writeFileSync(out, JSON.stringify({ testResults }));",
       'process.exit(testResults.some((r) => r.status === "failed") ? 1 : 0);',
@@ -681,12 +687,16 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
       }
       saved = undefined;
     });
-    const setup = (list, statuses) => {
+    // `pkg`: the files live in that workspace package (its own `test` script)
+    // and the list is the packages list; STATUSES keys are package-relative.
+    const PKG_LIST = "scripts/ci/required-only-packages-suite.list.json";
+    const setup = (list, statuses, pkg = null) => {
       const root = mkdtempSync(join(tmpdir(), "required-only-run-"));
       dirs.push(root);
       write(root, "package.json", JSON.stringify({ scripts: { "test:root": "vitest run" } }));
-      for (const f of Object.keys(statuses)) write(root, f, "export {};\n");
-      write(root, LIST_REL, list);
+      if (pkg) write(root, `${pkg}/package.json`, JSON.stringify({ scripts: { test: "vitest run" } }));
+      for (const f of Object.keys(statuses)) write(root, pkg ? `${pkg}/${f}` : f, "export {};\n");
+      write(root, pkg ? PKG_LIST : LIST_REL, list);
       write(root, "bin/pnpm", `${FAKE}\n`);
       execFileSync("chmod", ["755", join(root, "bin/pnpm")]);
       saved = { PATH: process.env.PATH, [STATUSES]: process.env[STATUSES] };
@@ -774,6 +784,44 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
       });
     });
 
+    // The packages list: `skippedInBothTrees` keyed by package, run in that package's folder.
+    const P = "packages/p";
+    const pkgDoc = (both) => JSON.stringify({ note: "t", ...(both ? { skippedInBothTrees: { [P]: both } } : {}), packages: { [P]: { [`${P}/src/a.test.ts`]: "cinatra#4853" } } });
+
+    it("the packages list: a file skipped in both trees and named is accepted and proven in both trees, in its package's folder", async () => {
+      await readyTable();
+      const list = pkgDoc({ [`${P}/src/s.test.ts`]: "manual" });
+      const statuses = { "src/a.test.ts": "fail", "src/s.test.ts": "skip", "src/c.test.ts": "pass" };
+      const pruned = runSuite({ root: setup(list, statuses, P), env: {}, suite: "packages" });
+      expect(pruned.lines.join("\n")).toMatch(/1 listed file\(s\) and 1 skipped in both trees/);
+      expect(pruned.lines.join("\n")).toMatch(/every file skipped in both trees is still fully skipped \(1\)/);
+      expect(pruned.ok, pruned.lines.join("\n")).toBe(true);
+      const root = setup(list, statuses, P);
+      write(root, "extensions/x/package.json", "{}\n");
+      expect(proveSkippedInFullTree({ root, env: process.env })).toEqual({ rows: [`${P}/src/s.test.ts`], failures: [] });
+    });
+
+    it("the packages list: a file named in `skippedInBothTrees` that runs in the full tree fails the full-tree proof", async () => {
+      await readyTable();
+      const list = pkgDoc({ [`${P}/src/e.test.ts`]: "needs the x extension" });
+      const statuses = { "src/a.test.ts": "fail", "src/e.test.ts": "ext", "src/c.test.ts": "pass" };
+      const pruned = runSuite({ root: setup(list, statuses, P), env: {}, suite: "packages" });
+      expect(pruned.ok, pruned.lines.join("\n")).toBe(true);
+      const root = setup(list, statuses, P);
+      write(root, "extensions/x/package.json", "{}\n");
+      expect(proveSkippedInFullTree({ root, env: process.env })).toEqual({
+        rows: [`${P}/src/e.test.ts`],
+        failures: [{ suite: `packages ${P}`, file: `${P}/src/e.test.ts`, record: "skippedInBothTrees", status: "ran", message: RUNS_WITH_EXTENSIONS }],
+      });
+    });
+
+    it("the packages list: a fully skipped file that is not named is reported by pass 1 with both ways to record it", async () => {
+      await readyTable();
+      const r = runSuite({ root: setup(pkgDoc(null), { "src/a.test.ts": "fail", "src/s.test.ts": "skip", "src/c.test.ts": "pass" }, P), env: {}, suite: "packages" });
+      expect(r.lines.join("\n")).toMatch(/1 file\(s\) ran no test[\s\S]*`skippedInBothTrees` with the reason[\s\S]*"packages\/p\/src\/s\.test\.ts"/);
+      expect(r.ok).toBe(false);
+    });
+
     it("a file skipped in both trees and named leaves pass 1 and is proven fully skipped in pass 2", async () => {
       await ready();
       const r = run(doc(["src/a.test.ts"], { "src/b.test.ts": "manual" }), { "src/a.test.ts": "fail", "src/b.test.ts": "skip", "src/c.test.ts": "pass" });
@@ -831,10 +879,11 @@ describe("the committed rows skipped in both trees, and those skipped only witho
   const rowsOf = () =>
     Object.keys(SUITES)
       .map((name) => suiteOf(name))
-      .filter((s) => !s.group)
+      .filter((s) => s.key !== "scripts")
       .flatMap((s) => {
         const text = readFileSync(join(REPO_ROOT, s.list), "utf8");
-        return Object.entries(parseSkippedInBothTrees(text, Object.keys(parseList(text)))).map(([file, reason]) => ({ suite: s.name, file, reason }));
+        const listed = s.group ? Object.values(parseGroupList(text, s.key)).flatMap((f) => Object.keys(f)) : Object.keys(parseList(text));
+        return Object.entries(parseSkippedInBothTrees(text, listed, s.group ? s.key : null)).map(([file, reason]) => ({ suite: s.name, file, reason }));
       });
 
   it("every row has a reason and its file is on disk, in its suite's folder", async () => {
@@ -844,7 +893,8 @@ describe("the committed rows skipped in both trees, and those skipped only witho
     for (const { suite, file, reason } of rows) {
       expect(reason.trim(), file).not.toBe("");
       expect(existsSync(join(REPO_ROOT, file)), file).toBe(true);
-      expect(suitePath(suiteOf(suite), file), file).not.toBeNull();
+      // A plain suite's folder, or (packages list) a package folder.
+      expect(suiteOf(suite).group ? file.startsWith("packages/") : suitePath(suiteOf(suite), file) !== null, file).toBe(true);
     }
   });
 

@@ -103,13 +103,15 @@
 // fullTreeEnv). Under the signal that test skips itself; pass 2 proves the
 // required-only column there.
 //
-// The group lists. The packages list takes `files` and `fullySkipped`, and
-// both columns are proven for them (each package's rows in its own folder).
-// The root integration list takes `files` only: its tiers need a database the
-// root unit job does not have, so a `fullySkipped` row there could not be
-// proven in the full tree and is refused (next stage); a fully skipped tier
-// file therefore has no record yet and fails pass 1 or pass 2. Neither group
-// takes `skippedInBothTrees` (next stage, below).
+// The group lists. The packages list takes every record of the table, and
+// both columns are proven for it: `files` and `fullySkipped` as in a plain
+// list, and `skippedInBothTrees` keyed by package as `packages` is
+// (`{ "packages/<name>": { file: reason } }`); each package's rows run in
+// that package's folder with its command, in pass 2 and in the full-tree
+// proof. The root integration list takes `files` only: its tiers need a
+// database the root unit job does not have, so neither skip record could be
+// proven there in the full tree, and both are refused (next stage); a fully
+// skipped tier file therefore has no record yet and fails pass 1 or pass 2.
 //
 //   A `skippedInBothTrees` row is `{ file: reason }`, the reason a short phrase
 // ("needs WAYFLOW_HEALTH_URL"): an env flag or a live service no job of this
@@ -130,9 +132,9 @@
 // env-gated or manual test file is fine work). Each row still needs a reason
 // phrase (not empty, not an issue), its file on disk and in the suite's
 // folder, and the file not also in `files`.
-//   A group list does not take `skippedInBothTrees` yet (next stage): the
-// tiers of the root integration list all run at the repository root, so a
-// row would need to name its tier, a mechanism this script does not have.
+//   The root integration list does not take `skippedInBothTrees` yet (next
+// stage): besides its database, its tiers all run at the repository root, so
+// a row would need to name its tier.
 //   The change that brings in this rule may add to the lists the files it
 // names, and only those, with proof. A list may carry `fullySkipped`: listed
 // files that this rule reports as fully skipped. Against a base whose copy of
@@ -303,19 +305,32 @@ const isRepoRelative = (file) => !(file.startsWith("/") || file.includes("\\") |
  * `{ file: reason }`; throws when it is not one, when a reason is empty or an
  * issue, or when a file also stands in `files`. A group list does not take it.
  */
-export function parseSkippedInBothTrees(text, listedFiles = [], group = false) {
+export function parseSkippedInBothTrees(text, listedFiles = [], groupKey = null) {
   const doc = JSON.parse(text);
   const field = doc?.skippedInBothTrees;
   if (field === undefined) return {};
-  if (group) throw new Error("its `skippedInBothTrees` is not taken by a group list (next stage)");
+  if (groupKey === "scripts") throw new Error("its `skippedInBothTrees` is not taken by the root integration list: the full-tree proof runs in the root unit job, which has no database for its tiers (next stage)");
   if (!field || typeof field !== "object" || Array.isArray(field)) throw new Error("its `skippedInBothTrees` is not an object of file: reason");
-  for (const [file, reason] of Object.entries(field)) {
+  // The packages list keys the field by package, as `packages`: { "packages/<name>": { file: reason } }.
+  let rows = field;
+  if (groupKey) {
+    rows = {};
+    for (const [member, files] of Object.entries(field)) {
+      if (!Object.hasOwn(doc?.[groupKey] ?? {}, member)) throw new Error(`its \`skippedInBothTrees\` names ${member}, a ${GROUP_KINDS[groupKey].noun} the list does not hold`);
+      if (!files || typeof files !== "object" || Array.isArray(files)) throw new Error(`its \`skippedInBothTrees\` of ${member} is not an object of file: reason`);
+      for (const [file, reason] of Object.entries(files)) {
+        if (!file.startsWith(`${member}/`)) throw new Error(`${file} in \`skippedInBothTrees\` is outside ${member}/`);
+        rows[file] = reason;
+      }
+    }
+  }
+  for (const [file, reason] of Object.entries(rows)) {
     if (typeof reason !== "string" || !reason.trim()) throw new Error(`the reason of ${file} in \`skippedInBothTrees\` is empty`);
     if (ISSUE_RE.test(reason.trim())) throw new Error(`the reason of ${file} in \`skippedInBothTrees\` is an issue: a file skipped in both trees is not a border matter; name why it is skipped`);
     if (!isRepoRelative(file)) throw new Error(`${file} is not a repository-relative path`);
     if (listedFiles.includes(file)) throw new Error(`${file} stands both in \`files\` and in \`skippedInBothTrees\`: it is skipped for an absent extension or in both trees, not both`);
   }
-  return { ...field };
+  return { ...rows };
 }
 
 /**
@@ -455,12 +470,14 @@ function checkGroup({ root, env, suite }) {
   const { noun } = GROUP_KINDS[suite.key];
   let packages;
   let proven;
+  let everywhere;
   try {
     const text = readFileSync(p, "utf8");
     packages = parseGroupList(text, suite.key);
-    proven = parseFullySkipped(text, Object.values(packages).flatMap((f) => Object.keys(f)));
+    const listedFiles = Object.values(packages).flatMap((f) => Object.keys(f));
+    proven = parseFullySkipped(text, listedFiles);
     if (suite.key === "scripts" && proven.size) throw new Error("its `fullySkipped` is not taken by the root integration list: the full-tree proof runs in the root unit job, which has no database for its tiers (next stage)");
-    parseSkippedInBothTrees(text, [], true);
+    everywhere = parseSkippedInBothTrees(text, listedFiles, suite.key);
   } catch (e) {
     return { ok: false, lines: [`${tag} FAIL — the list ${list} is not readable (${e.message}).`] };
   }
@@ -477,14 +494,20 @@ function checkGroup({ root, env, suite }) {
     }
     const outside = Object.keys(files).filter((f) => suitePath(one, f) === null).sort();
     if (outside.length) lines.push(`${one.tag} FAIL — ${outside.length} listed file(s) are outside ${one.dir}/; REMOVE them from ${list}:`, ...outside.map((f) => `  - ${f}`));
-    const gone = Object.keys(files).filter((f) => !existsSync(join(root, f))).sort();
-    if (gone.length) lines.push(`${one.tag} FAIL — ${gone.length} listed file(s) are not on disk; REMOVE them from ${list}:`, ...gone.map((f) => `  - ${f}`));
-    if (outside.length || gone.length) ok = false;
+    if (outside.length) ok = false;
+  }
+  const gone = [...Object.values(packages).flatMap((f) => Object.keys(f)), ...Object.keys(everywhere)].filter((f) => !existsSync(join(root, f))).sort();
+  if (gone.length) {
+    ok = false;
+    lines.push(`${tag} FAIL — ${gone.length} listed file(s) are not on disk; REMOVE them from ${list}:`, ...gone.map((f) => `  - ${f}`));
   }
   const count = Object.values(packages).reduce((n, f) => n + Object.keys(f).length, 0);
-  if (ok) lines.push(`${tag} OK — ${Object.keys(packages).length} ${noun}(s), ${count} listed file(s), all on disk, ${guard.grewByRule ? "the list grew only by the rule's introducing change" : "the list does not grow"}.`);
-  return { ok, lines, members: packages, ...(suite.key === "packages" ? { packages } : {}), files: Object.assign({}, ...Object.values(packages)), proven };
+  if (ok) lines.push(`${tag} OK — ${Object.keys(packages).length} ${noun}(s), ${count} listed file(s) and ${Object.keys(everywhere).length} skipped in both trees, all on disk, ${guard.grewByRule ? "the list grew only by the rule's introducing change" : "the list does not grow"}.`);
+  return { ok, lines, members: packages, ...(suite.key === "packages" ? { packages } : {}), files: Object.assign({}, ...Object.values(packages)), proven, everywhere };
 }
+
+/** The rows of `skippedInBothTrees` that lie in one member's folder. */
+const rowsOfMember = (everywhere, one) => Object.fromEntries(Object.entries(everywhere ?? {}).filter(([f]) => suitePath(one, f) !== null));
 
 /** --check: `{ ok, lines, files }` (and `packages` for the packages group). */
 export function runCheck({ root = REPO_ROOT, env = process.env, suite: name = "root" } = {}) {
@@ -660,7 +683,8 @@ export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "r
   let ok = true;
   const lines = [];
   for (const member of Object.keys(check.members).sort()) {
-    const r = runPasses({ root, suite: packageSuite(suite, member), files: check.members[member], shard: null, proven: check.proven });
+    const one = packageSuite(suite, member);
+    const r = runPasses({ root, suite: one, files: check.members[member], shard: null, proven: check.proven, everywhere: rowsOfMember(check.everywhere, one) });
     ok = ok && r.ok;
     lines.push(...r.lines);
   }
@@ -786,10 +810,10 @@ export function proveSkippedInFullTree({ root = REPO_ROOT, env = process.env } =
     const text = readFileSync(join(root, suite.list), "utf8");
     const members = suite.group ? parseGroupList(text, suite.key) : { [suite.dir]: parseList(text) };
     const proven = parseFullySkipped(text, Object.values(members).flatMap((f) => Object.keys(f)));
-    const bothTrees = suite.group ? {} : parseSkippedInBothTrees(text, Object.keys(members[suite.dir]));
+    const bothTrees = parseSkippedInBothTrees(text, Object.values(members).flatMap((f) => Object.keys(f)), suite.group ? suite.key : null);
     for (const member of Object.keys(members).sort()) {
       const one = suite.group ? packageSuite(suite, member) : suite;
-      const named = [...Object.keys(bothTrees), ...Object.keys(members[member]).filter((f) => proven.has(f))].sort();
+      const named = [...Object.keys(rowsOfMember(bothTrees, one)), ...Object.keys(members[member]).filter((f) => proven.has(f))].sort();
       if (!named.length) continue;
       const dir = mkdtempSync(join(tmpdir(), "required-only-full-"));
       const r = vitest(join(root, one.dir), [...suiteArgv(root, one), ...named.map((f) => suitePath(one, f))], join(dir, "full.json"), fullTreeEnv(env));
