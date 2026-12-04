@@ -26,7 +26,7 @@ map is the materializer crossing. Comments are masked before every scan, so a co
 that names a pack to explain a gap states knowledge without encoding it. The
 materialized `extensions/` tree is never walked; it is a pack's own source at a pin. Only the
 manifest of each locked package is read there, for the declared type ids and the step kinds the
-extensions use (below).
+extensions use, and its flow file `cinatra/oas.json`, for the shape values the flows name (below).
 
 `scripts/ci/core-extension-border-baseline.json` is the shrink-only ledger of the
 crossings that stood when the gate landed. Each entry names one file and one detail
@@ -528,7 +528,75 @@ Next stage.
   above stand there.
 - The `register_ctx` road.
 - Type ids in a namespace that no extension declares, and shape values. They need a property that
-  does not fail when a generic name gets its first user. None is known yet.
+  does not fail when a generic name gets its first user. None is known yet. (Shape values that an
+  extension's flow names are read by `pack-flow-shape-in-core`, below.)
+
+### `pack-flow-shape-in-core` (cinatra#5354)
+
+A flow step can ask the passthrough route to shape its input or its result with a named shape
+(`_shape`, `result_shape`). A shape that exists for one extension family is that family's knowledge;
+core compares the name to run family code. This rule finds such a name in core from what the pinned
+flows name, not from a list.
+
+What the check reads.
+
+- The extensions' side: for each package the two locks name, its manifest
+  (`extensions/<scope without @>/<name>/package.json`) and, when the package has one, its flow file
+  `cinatra/oas.json` beside it (the file the product loads an agent's flow from). The flow file of any
+  pinned package that has one is read, whatever its kind; an agent must have one (below). The flow is
+  read with `JSON.parse`; its passthrough
+  steps are read by the check's own step reader (`collectPassthroughSteps` in
+  `scripts/ci/lib/passthrough-steps.mjs`): the nodes the product's own traversal reaches
+  (`walkFlowComponents` of `packages/agents/src/validate-oas-runtime-invariants.ts`, mirrored:
+  `$referenced_components`, a node's `subflow`, a ParallelFlowNode's `subflows`); a node's payload
+  (`data`, `metadata`, `inputs`, `outputs`) is not entered. Of these, an `ApiNode` is a step when its
+  `url` is exactly `{{CINATRA_BASE_URL}}/api/agents/passthrough`, the one form the product counts as
+  the host's route (`checkPublishingCallRoutes` of `packages/agents/src/oas-compiler.ts`); another
+  origin, a relative path, a trailing slash, a query or another case is a call WayFlow makes itself.
+  Its `data` is an object or a string that parses to one, as the product reads it. The shape values are the string values of `data.input._shape` and `data.result_shape`.
+- The users of a value are the packages whose flows name it. The family test is the one of
+  `single-family-step-kind-in-core` (the users and every package that reaches one through its
+  manifest's references; one family when one member reaches every other). Only values of one family
+  are read.
+- Core's side: the files the other literal rules read (product code under `src/` and `packages/`,
+  the same walk and exclusions), parsed with the TypeScript parser. A whole string token (a string
+  literal, a template without a substitution, JSX text) whose value equals such a value is a finding.
+  No condition on where the literal stands: on main the two values match only the two shape
+  comparisons in `src/app/api/agents/passthrough/route.ts`, nothing else.
+
+The key is the file and the value (a repeat in one file carries its ordinal); the users are named in
+the message only, so a user that leaves is a shrink with no new key. The rule landed with two entries,
+`email_outreach_context_setup` (only the email outreach agent's flow names it) and
+`test_delivery_send` (only the email test delivery agent's flow names it), both in the route and both
+removed by cinatra#4513 with the email family's other passthrough arms.
+
+Fails closed, with the file and the node: a flow file that does not parse, a shape field that is
+present but is not a non-empty string or holds a template (`{{`), and a package of `cinatra.kind`
+`agent` without a flow file. A locked package without a readable manifest fails as well. A package of another kind without a flow file
+names no shape.
+
+Stated limits.
+
+- A shape built from pieces (a concatenation, a template with a substitution) is not read, in core
+  or in a flow.
+- A comparison in a file outside the scan (tests, fixtures, generated maps, declaration files,
+  `scripts/`) is not read.
+- A step whose `data` is text that is not a JSON object before WayFlow renders its templates can name
+  a shape only after rendering; it is skipped, not failed, so fine work is not refused.
+- A value that only prompt text names (a model step's `data.system`) or that only a shape field of
+  another name carries is not read; a value that no pinned flow names is not read.
+- A value that is a common word would match unrelated literals: the rule then needs a position
+  condition (a literal compared with or assigned to a `_shape`, `result_shape` or `shape` property).
+  No such value stands in a pinned flow today.
+
+Next stage.
+
+- The keys of the tool tables in `packages/agents/src/mcp/schemas.ts`, for the tool-name list.
+- A shape value that core writes as an unquoted object key (`{ email_outreach_context_setup: f }`) or
+  as a member name (`shapers.email_outreach_context_setup`): these are identifiers, not string tokens,
+  and are not read yet.
+- The three campaign type ids that only prompt text names (`@cinatra-ai/campaigns:recipients`,
+  `:email-draft-bundle`, `:email-followup-bundle`): they have no exact reading on the extensions' side.
 
 ### `vendor-short-name-in-core-name` (cinatra#5357, stage 1)
 
