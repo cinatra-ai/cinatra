@@ -406,6 +406,75 @@ function undeclaredConnectorZip(): Buffer {
   ]);
 }
 
+// THE CONNECTOR THAT PROVIDES A CAPABILITY. The same conforming schema-config
+// connector as the install cell's, under its own name, whose server entry does
+// what a real email connector's does (the Resend connector's `register(ctx)`):
+// it asks for the `capabilities` host port in its manifest and registers ONE
+// provider for the `email-send` capability through `ctx.capabilities.registerProvider`.
+// The provider is the smallest object the host's guard accepts
+// (`isEmailConnector`, src/lib/email-send-providers.ts): a definition, `send`,
+// `findReply` and `getStatus`. It reports itself connected and able to send
+// platform mail, because the routing picker at /connectors/email offers only
+// such providers; its `send` throws, so nothing is ever sent.
+function providerConnectorName(tag: string): string {
+  return `@${VENDOR}/upload-walk-${tag}-mail-connector`;
+}
+
+/** The label the made-up provider declares, which the routing picker shows. */
+function providerLabel(tag: string): string {
+  return `Quorvane Mail ${tag}`;
+}
+
+function providerConnectorZip(tag: string): Buffer {
+  const name = providerConnectorName(tag);
+  const definition = {
+    connectorId: `quorvane-mail-${tag}`,
+    name: providerLabel(tag),
+    slug: `connector-quorvane-mail-${tag}`,
+    description: "A made-up email provider supplied by the upload walk.",
+    settingsHref: `/connectors/${VENDOR}/upload-walk-${tag}-mail-connector/setup`,
+    supportsSystemEmail: true,
+    connectionScope: "instance",
+  };
+  const server = [
+    `const definition = ${JSON.stringify(definition)};`,
+    "const provider = {",
+    "  definition,",
+    '  send: async () => { throw new Error("not sent: a made-up provider"); },',
+    "  findReply: async () => null,",
+    '  getStatus: async () => ({ status: "connected" }),',
+    "};",
+    "export function register(ctx) {",
+    `  ctx.capabilities.registerProvider("email-send", { packageName: ${JSON.stringify(name)}, impl: provider });`,
+    "}",
+  ].join("\n");
+  return storedZip([
+    {
+      name: "package.json",
+      content: JSON.stringify({
+        name,
+        version: "1.0.0",
+        cinatra: {
+          kind: "connector",
+          serverEntry: "dist/server.js",
+          requestedHostPorts: ["capabilities"],
+          uiSurface: "schema-config",
+          configSchema: {
+            title: "Upload walk mail connector",
+            description: "Supplied by the upload walk.",
+            fields: [{ kind: "text", key: "endpoint", label: "Endpoint" }],
+          },
+        },
+      }),
+    },
+    { name: "dist/server.js", content: server },
+    {
+      name: "cinatra/config.json",
+      content: JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } }),
+    },
+  ]);
+}
+
 const RETIRED_ZIP = storedZip([
   {
     name: "package.json",
@@ -750,6 +819,69 @@ for (const palette of PALETTES) {
       await shot(page, `cell4-connector-refused-${palette}`);
     });
 
+    // -----------------------------------------------------------------------
+    // A CAPABILITY PROVIDER CHOSEN BY A CORE CONSUMER (cinatra#5057). The core
+    // consumer with a picker on this application is the email routing form at
+    // /connectors/email: its options are the `email-send` providers that
+    // registered code put into the capability registry
+    // (`resolveEmailSendProviders`), connected and able to send platform mail.
+    // A made-up connector registers one from its own `register(ctx)`; the point
+    // is that the picker offers it under the label it declares.
+    //
+    // The walk does not save the choice: the form's one purpose is platform
+    // mail, and routing the instance's password-reset and verification mail to
+    // a provider that cannot send would change what every later cell of this
+    // job stands on.
+    // -----------------------------------------------------------------------
+    test(`CELL4 ${palette}: a made-up connector's email provider is offered by the email routing picker`, async ({
+      page,
+    }) => {
+      // Its own tag per palette: a re-install over another cell's row is a
+      // different question.
+      const tag = `${RUN_TAG}m${palette.charAt(0)}`;
+      const label = providerLabel(tag);
+      await openUpload(page, palette);
+      await supply(page, providerConnectorZip(tag), "mail-connector.zip");
+      await expect(page.getByTestId("upload-resolved-kind")).toHaveText("Connector");
+
+      await installAtChosenScope(page);
+
+      const offered = await point("connector.capability-provider-offered", async () => {
+        // The install ends one of two ways the screen draws: the connector's
+        // own setup surface, or a refusal on the toast surface. A refusal is
+        // carried in this point's message in the screen's own words.
+        const refusal = page.locator('[data-sonner-toast][data-type="error"]').first();
+        const setupSurface = page.locator('[data-conformance-id="connector-setup"]');
+        await expect(refusal.or(setupSurface).first()).toBeVisible({ timeout: 90_000 });
+        if ((await refusal.count()) > 0) {
+          const text = (await refusal.locator("[data-title]").first().innerText())
+            .replace(/\s+/g, " ")
+            .trim();
+          throw new Error(`the upload screen refused the install: ${text}`);
+        }
+        await page.goto("/connectors/email");
+        await applyPalette(page, palette);
+        const routing = page.locator("form").filter({ hasText: "Platform & transactional" });
+        const picker = routing.getByRole("combobox");
+        await expect(picker).toBeVisible({ timeout: 30_000 });
+        await picker.click();
+        await expect(page.getByRole("option", { name: label })).toBeVisible({ timeout: 30_000 });
+        await shot(page, `cell4-capability-provider-offered-${palette}`);
+        await page.keyboard.press("Escape");
+      });
+      // THE CONSUMER, SHOWN WORKING WITHOUT THE PROVIDER. When the point did
+      // not hold, the routing form still draws its picker and the made-up
+      // provider is nowhere on the page, so the listed failure is the
+      // provider's absence and not a page that did not draw.
+      if (!offered) {
+        await page.goto("/connectors/email");
+        await applyPalette(page, palette);
+        const routing = page.locator("form").filter({ hasText: "Platform & transactional" });
+        await expect(routing.getByRole("combobox")).toBeVisible({ timeout: 30_000 });
+        await expect(page.getByText(label)).toHaveCount(0);
+        await shot(page, `cell4-capability-provider-absent-${palette}`);
+      }
+    });
   });
 }
 
