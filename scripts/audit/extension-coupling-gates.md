@@ -1527,7 +1527,7 @@ redirects), 1 in `vitest.config.ts`, 69 in four migrations and 1 in the
 context subflow template; each names the issue that removes it.
 
 Stated limits: the limits of the readings it runs; JSON under `migrations/`
-(`manifest.d`) and SQL files are not read. The migration reading reports the
+(`manifest.d`, read by stage 2 below) and SQL files are not read. The migration reading reports the
 names of extensions the lock files pin (and the names the recorded list holds);
 a name no lock pins (a retired extension) is outside this stage: the retired
 workflow package that `migrations/core/core__0051_dashboard-contribution-lineage-and-orphan-sweep.mjs`
@@ -1538,11 +1538,26 @@ the root code files and under `docker/`), 2 are core's reserved identity of the
 built-in assistant (`@cinatra-ai/cinatra-assistant`), which is no extension.
 Next stage: a declared list of core's reserved package identities, then the
 reading of names no lock pins in `migrations/core/`, then in `src/` and
-`packages/` (16 hits today). Also next stage:
-`config/build-config.manifest.json` (358 leaves today; its cure is to generate
-it from the extension manifests), `docker-compose*.yml` and other YAML, the
-pack lists in `package.json`, and short names without a kind suffix
+`packages/` (16 hits today). Also next stage: `docker-compose*.yml` and other
+YAML, the pack lists in `package.json`, and short names without a kind suffix
 (cinatra#5356).
+
+**Two hand-written manifests (cinatra#5360, stage 2).** The rule
+`pack-slug-in-core-manifest-json` runs the JSON leaf reading over
+`config/build-config.manifest.json` (the hand-written input of
+`scripts/config/generate-build-config.mjs`) and every `.json` file that is a
+direct child of `migrations/manifest.d/` (the migration ledger fragments that
+`migrations/manifest-reader.mjs` reads). The manifest's `//` lines, the
+`comment` member of a `next*Packages` item and a fragment's `summary` are
+comments for people and are not read. In a key an array index is `[]` and a
+repeat at the same place is an occurrence, so inserting a line moves no key.
+The rule landed with 358 entries, all in the build config manifest (169
+aliases, 169 targets, 20 transpile entries): the 11 artifact packs name
+cinatra#5318, the rest cinatra#5367. Stated limits: the frozen
+`migrations/manifest.json`, a subfolder or non-JSON file of `manifest.d`, and
+the limits of the JSON leaf reading. The pull request path filter of the gates
+workflow does not name `migrations/manifest.d/`; a new fragment always comes
+with its module under `migrations/core/`, which the filter names.
 
 ### The record road for registers
 

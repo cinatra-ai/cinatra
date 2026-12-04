@@ -187,8 +187,9 @@ The set read is the walk at run time minus exact repo-relative paths, so a new J
 `config/` is read by default, and so is a file of an excluded base name in another directory. Not
 read, by exact path: `config/build-config.manifest.json`, the hand-kept input of
 `scripts/config/generate-build-config.mjs`: its lists name packs for the generator (crossing (2)) and
-its comment and annotation fields may name packs; reading it is a next stage. It landed with one
-entry: the embedded skill that `config/skill-packaging-legacy-exceptions.json` names by its pack.
+its comment and annotation fields may name packs; it is read by `pack-slug-in-core-manifest-json`
+(cinatra#5360, stage 2, below). It landed with one entry: the embedded skill that
+`config/skill-packaging-legacy-exceptions.json` names by its pack.
 
 Outside `src/` and `packages/` (cinatra#5360, stage 1), the rule `pack-identity-outside-product-roots`
 runs the same identity readings, unchanged, over the code files at the repository root, the code
@@ -206,6 +207,37 @@ assistant (`@cinatra-ai/cinatra-assistant`, defined in `packages/agents`), which
 reading of every such name would fail fine work. Next stage: a declared list of core's reserved
 package identities (data, not a word list in the check), then the reading of names no lock pins in
 `migrations/core/`, and after it in `src/` and `packages/`.
+
+Two hand-written manifests (cinatra#5360, stage 2, rule `pack-slug-in-core-manifest-json`). The JSON
+leaf reading (the same tokens and leaves as stage 4) reads `config/build-config.manifest.json`, by
+exact path, and every `.json` file that is a direct child of `migrations/manifest.d/`. The first is the
+hand-written input of `scripts/config/generate-build-config.mjs`, which writes `tsconfig.json`'s
+`compilerOptions.paths` and the two package lists of `next.config.ts` from it and fails CI on drift;
+nothing generates it from the locks or the extension manifests, and
+`scripts/extensions/generate-extension-manifest.mjs` requires a hand-written alias in it for an agent's
+renderer component. The second are the migration ledger fragments, read by
+`migrations/manifest-reader.mjs` for the schema-migration gate and the upgrade proof; they are
+hand-written, one per migration. Not read, as comments for people that no reader acts on: the
+manifest's top-level `//` lines and the `comment` member of an item of a `next*Packages` list (the
+generator writes it as a `//` line), and a fragment's `summary`. Every other place is read, a new key
+by default. The key differs from stage 4's in one way: an array index is written `[]`, and a repeat of
+the same leaf at the same place is numbered `(occurrence n)` in document order, so a line inserted
+above a recorded one moves no key; a new line that names a pack adds an occurrence. A file that does
+not parse is a finding. It landed with 358 entries, all in the build config manifest: 169 aliases and
+169 targets of `tsconfigPaths` and 20 entries of `nextTranspilePackages`; the 11 artifact packs of the
+transpile list name cinatra#5318, every other entry cinatra#5367 (the extension entries are generated
+from the extension manifests). The fragments hold no finding today. Stated limits: the frozen legacy
+ledger `migrations/manifest.json` (the schema-migration gate refuses new entries in it), a
+subdirectory or a non-JSON file of `migrations/manifest.d/` (the ledger reader refuses them), a
+number or a boolean, a leaf joined to other characters (`quill_rows`), and a pack named inside a
+comment place are not read; an object key `[]` and an array index have the same key form. As in every
+leaf rule, the package part of a type id (`@scope/<leaf>:x`, split at `:`) is a leaf and is reported;
+the declared type id and namespace readings of `pack-type-id-in-core` do not run on these files.
+The gates workflow starts the check on a pull request through its path filter, which names
+`config/**/*.json` and `migrations/core/**` but not `migrations/manifest.d/`; a new fragment always
+comes with its module under `migrations/core/` (the schema-migration gate refuses it otherwise, and
+refuses an edit of a shipped fragment), so an ordinary change runs the check. Next stage: the YAML and
+compose files, the pack lists in `package.json`, and names no lock pins (above).
 
 Reversed connector slugs (cinatra#5364, rule `pack-slug-reversed-in-core`). In the stage 1 positions
 (a string literal, a template without a substitution, JSX text), split by the same separators, a part
@@ -232,9 +264,10 @@ call of `require()` and a computed `import()` are not read; a namespace import u
 positions counts as a read.
 
 Not read in this stage (next stages, tracked in the issue): stylesheets, YAML,
-`config/build-config.manifest.json`, JSON in root directories other than `src/`, `packages/` and
+JSON in root directories other than `src/`, `packages/` and
 `config/` (`scripts/`, `migrations/`, `tests/`, `public/`, `.github/`; JSON under `docker/` is read by
-`pack-identity-outside-product-roots`, above),
+`pack-identity-outside-product-roots` and `config/build-config.manifest.json` and
+`migrations/manifest.d/` by `pack-slug-in-core-manifest-json`, above),
 Markdown and other run-time text files; JSX element and attribute names; a leaf inside a sentence or joined to other characters (`"use <leaf> now"`,
 `"<leaf>-v2"`, `"<leaf>.json"`) or to a substitution (`` `${x}<leaf>` ``). Not part of this rule yet: the
 role-suffix stem (`blog-content` of `blog-content-skill`) and a tool or table name under a pack's
