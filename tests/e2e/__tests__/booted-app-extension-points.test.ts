@@ -35,6 +35,10 @@ import {
   judgeListedPoint,
   listedPointMarkerName,
 } from "../extensions-upload/booted-app-point-verdict";
+import {
+  collectedFailure,
+  decideCapabilityProviderEnding,
+} from "../extensions-upload/capability-provider-ending";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const LIST_REL = "tests/e2e/extensions-upload/booted-app-points.ts";
@@ -194,6 +198,52 @@ describe("the booted application's extension points stand on a list that only sh
     expect("fail" in other && other.fail).toMatch(/^a\.one fails, but not for its stated reason .*: timeout$/);
     // The marker's name comes from the point id.
     expect(listedPointMarkerName("artifact.object-type-listed")).toBe("artifact.object-type-listed.passed");
+  });
+
+  it("the capability-provider cell decides every ending by its table", () => {
+    const pkg = "@quorvane/upload-walk-x-mail-connector";
+    const decide = (
+      upload: "refused" | "installed" | "neither",
+      settings: "not-found" | "active" | "archived",
+      offered: boolean | null = null,
+    ) => decideCapabilityProviderEnding({ packageName: pkg, upload, settings, offered });
+    // 1: refused, nothing left: no clean-up, no failure of the table.
+    expect(decide("refused", "not-found")).toEqual({ row: "1", archive: false, failures: [] });
+    // 2: refused, a row left: archive it, and fail hard.
+    expect(decide("refused", "active")).toEqual({
+      row: "2",
+      archive: true,
+      failures: [`the upload screen refused the install but a row was left: ${pkg}`],
+    });
+    // 3 and 4: installed: archive whether or not the provider was offered.
+    expect(decide("installed", "active", true)).toEqual({ row: "3", archive: true, failures: [] });
+    expect(decide("installed", "active", false)).toEqual({ row: "4", archive: true, failures: [] });
+    // 5: neither: nothing to clean, or archive and fail for a row with no visible result.
+    expect(decide("neither", "not-found")).toEqual({ row: "5", archive: false, failures: [] });
+    expect(decide("neither", "active")).toEqual({
+      row: "5",
+      archive: true,
+      failures: [`a row exists for ${pkg} without a visible install result`],
+    });
+    // An installed connector with no settings page, or one that reads archived, is a fault.
+    expect(decide("installed", "not-found", true)).toEqual({
+      row: "-",
+      archive: false,
+      failures: [`the upload screen installed ${pkg} but its settings page answers not found`],
+    });
+    expect(decide("installed", "archived", true)).toEqual({
+      row: "-",
+      archive: false,
+      failures: [`the upload screen installed ${pkg} but its settings page reads it archived`],
+    });
+    // A row an earlier attempt of the same tag archived is the clean state it left.
+    expect(decide("refused", "archived")).toEqual({ row: "-", archive: false, failures: [] });
+    expect(decide("neither", "archived")).toEqual({ row: "-", archive: false, failures: [] });
+    // One error reports every collected failure; a listed point that failed as
+    // stated adds none, so row 2 alone still fails the cell.
+    expect(collectedFailure([])).toBeNull();
+    expect(collectedFailure(["a"])?.message).toBe("a");
+    expect(collectedFailure(["a", "b"])?.message).toBe("2 failures:\n  1. a\n  2. b");
   });
 
   it("an entry for a point the base has is growth; an entry for a new point is its seed", () => {

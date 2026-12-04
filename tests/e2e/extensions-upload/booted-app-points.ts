@@ -33,11 +33,12 @@
 // `resolvePurposeConnectorId`). So a made-up provider that stayed would either
 // take the instance's password-reset and verification mail and fail every
 // send, or, beside one real eligible provider, end that provider's automatic
-// choice and stop platform mail. The cell therefore archives the made-up
-// connector from its settings page whatever the point answers (a platform
-// admin's archive tears down the package's capability providers in the
-// running process), and asserts the routing picker's page no longer carries
-// it; when the install was refused there is nothing to archive.
+// choice and stop platform mail. The cell therefore archives any row the
+// install left from its settings page (a platform admin's archive tears down
+// the package's capability providers in the running process), and asserts the
+// routing picker's page no longer carries it. Which ending applies is a stated
+// table (./capability-provider-ending.ts): a refused install must leave
+// nothing, and a row it left is archived and fails the cell.
 //
 // Not points: the skills catalog and the installed-extensions list, where the
 // walk lands after an install, show that the package installed; they are not a

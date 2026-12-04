@@ -50,6 +50,12 @@ import {
   listedPointMarkerName,
   type ListedPointInput,
 } from "./booted-app-point-verdict";
+import {
+  collectedFailure,
+  decideCapabilityProviderEnding,
+  type SettingsState,
+  type UploadOutcome,
+} from "./capability-provider-ending";
 
 const SHOT_DIR = process.env.E2E_UPLOAD_SHOT_DIR ?? null;
 
@@ -261,7 +267,9 @@ const OAS = JSON.stringify({
 // already holds a row for it measures a RE-install over an existing row
 // instead, and an earlier run's archived row makes that a different question
 // with a different answer. One suffix per run keeps every run's cell the
-// question the cell is named for.
+// question the cell is named for. A retry after a failure runs in a new worker
+// that loads this file again, so it draws a new tag; only a fixed
+// E2E_UPLOAD_RUN_TAG makes a retry meet the rows an earlier attempt wrote.
 const RUN_TAG = process.env.E2E_UPLOAD_RUN_TAG ?? Date.now().toString(36);
 
 // THE MADE-UP VENDOR. Every package this walk supplies is published under the
@@ -417,7 +425,7 @@ function undeclaredConnectorZip(): Buffer {
 // platform mail, because the routing picker at /connectors/email offers only
 // such providers; its `send` throws, so nothing is ever sent. Being eligible,
 // it would take or block the instance's platform mail while registered, so its
-// cell archives it again whatever the point answers.
+// cell archives any row the install left, by the table above that cell.
 function providerConnectorName(tag: string): string {
   return `@${VENDOR}/upload-walk-${tag}-mail-connector`;
 }
@@ -840,13 +848,33 @@ for (const palette of PALETTES) {
     // mail), and with two eligible providers to none
     // (`resolvePurposeConnectorId`, src/lib/email-system.ts). A made-up
     // provider left registered would therefore either take the instance's mail
-    // and fail every send, or stop the automatic choice of a real provider. So
-    // whatever the point answers, and also when `point` throws because a listed
-    // point passed, the cell archives the made-up connector the way an admin
-    // does, from its settings page; a platform admin's archive tears down the
-    // package's capability providers in the running process. When the install
-    // was refused, nothing was installed, the settings page answers "not
-    // found", and the clean-up does nothing.
+    // and fail every send, or stop the automatic choice of a real provider. A
+    // platform admin's archive, from the package's settings page, tears down
+    // the package's capability providers in the running process.
+    //
+    // THE ENDING, BY ITS TABLE (decideCapabilityProviderEnding,
+    // ./capability-provider-ending.ts, which also states it). U: what the
+    // upload screen did. S: what the settings page shows before any clean-up.
+    //
+    //   row  U          S          ending
+    //   1    refused    not-found  today: the point fails as listed; nothing to clean
+    //   2    refused    active     partial install: archive, then FAIL "the upload
+    //                              screen refused the install but a row was left"
+    //   3    installed  active     offered: point holds (or "now PASSES" while
+    //                              listed); archive; picker no longer carries it
+    //   4    installed  active     not offered: the point's own failure; archive;
+    //                              picker no longer carries it
+    //   5    neither    not-found  the point's own failure; nothing to clean
+    //   5    neither    active     archive, then FAIL "a row exists without a
+    //                              visible install result"
+    //   -    installed  not-found  FAIL: an installed connector has no settings page
+    //   -    installed  archived   FAIL: a fresh install reads archived
+    //   -    otherwise  archived   clean: archived by an earlier attempt of the
+    //                              same tag (only with a fixed E2E_UPLOAD_RUN_TAG)
+    //
+    // The point's verdict, the table's failures and the clean-up's failures are
+    // collected and thrown as ONE error, so none hides another: a point that
+    // fails as listed together with row 2 is a failed test.
     // -----------------------------------------------------------------------
     test(`CELL4 ${palette}: a made-up connector's email provider is offered by the email routing picker`, async ({
       page,
@@ -861,20 +889,37 @@ for (const palette of PALETTES) {
 
       await installAtChosenScope(page);
 
-      // THE CLEAN-UP. It depends on one fact only: whether the made-up
-      // connector is installed, read from its settings page (a package with no
-      // install row answers "not found" there).
-      async function archiveMadeUpProviderIfInstalled(): Promise<void> {
-        await page.goto(
-          `/configuration/extensions/settings/connector/${providerConnectorName(tag)}`,
-        );
+      const packageName = providerConnectorName(tag);
+      const failures: string[] = [];
+      const record = (error: unknown) =>
+        failures.push(String((error as Error)?.message ?? error));
+      // U, and whether the picker offered the provider: read inside the point,
+      // as plain facts the table decides on afterwards.
+      let upload: UploadOutcome = "neither";
+      let providerOffered: boolean | null = null;
+
+      // S: what the package's settings page shows. A package with no install
+      // row answers "not found"; an archived row still draws the page, with its
+      // Archive action disabled for "Already archived".
+      async function readSettingsState(): Promise<SettingsState> {
+        await page.goto(`/configuration/extensions/settings/connector/${packageName}`);
         const notFound = page.getByText("Page not found");
         const maintenance = page.locator('[data-slot="settings-maintenance"]');
         await expect(notFound.or(maintenance).first()).toBeVisible({ timeout: 60_000 });
-        if ((await maintenance.count()) === 0) return;
-        await maintenance.getByRole("button", { name: "Archive", exact: true }).click();
+        if ((await maintenance.count()) === 0) return "not-found";
+        const archive = maintenance.getByRole("button", { name: "Archive", exact: true });
+        const reason = await archive.getAttribute("data-disabled-reason");
+        return reason === "Already archived" ? "archived" : "active";
+      }
+
+      // Archive as an admin does, then read where it matters: the routing
+      // picker's page no longer carries the provider.
+      async function archiveAndCheckAbsence(): Promise<void> {
+        await page
+          .locator('[data-slot="settings-maintenance"]')
+          .getByRole("button", { name: "Archive", exact: true })
+          .click();
         await page.waitForURL(/\/configuration\/extensions\/?(?:[?#].*)?$/, { timeout: 60_000 });
-        // Where it matters: the routing picker's page no longer carries it.
         await page.goto("/connectors/email");
         await applyPalette(page, palette);
         await expect(
@@ -892,11 +937,14 @@ for (const palette of PALETTES) {
           const setupSurface = page.locator('[data-conformance-id="connector-setup"]');
           await expect(refusal.or(setupSurface).first()).toBeVisible({ timeout: 90_000 });
           if ((await refusal.count()) > 0) {
+            upload = "refused";
             const text = (await refusal.locator("[data-title]").first().innerText())
               .replace(/\s+/g, " ")
               .trim();
             throw new Error(`the upload screen refused the install: ${text}`);
           }
+          upload = "installed";
+          providerOffered = false;
           await page.goto("/connectors/email");
           await applyPalette(page, palette);
           const routing = page.locator("form").filter({ hasText: "Platform & transactional" });
@@ -904,6 +952,7 @@ for (const palette of PALETTES) {
           await expect(picker).toBeVisible({ timeout: 30_000 });
           await picker.click();
           await expect(page.getByRole("option", { name: label })).toBeVisible({ timeout: 30_000 });
+          providerOffered = true;
           await shot(page, `cell4-capability-provider-offered-${palette}`);
           await page.keyboard.press("Escape");
         });
@@ -921,26 +970,34 @@ for (const palette of PALETTES) {
         }
       }
 
-      // The point, then the clean-up, which runs whatever the point did:
-      // held, failed as listed, or threw (a listed point that passed, or a
-      // fault). A clean-up failure is reported beside the point's own failure,
-      // never in place of it.
-      let failure: unknown = null;
+      // The point's verdict first (held, failed as listed, or thrown: a listed
+      // point that passed, or a failure not for the listed reason), then S, then
+      // the table's ending. Every failure is collected; one error reports all.
       try {
         await assertProviderOffered();
       } catch (error) {
-        failure = error;
+        record(error);
       }
       try {
-        await archiveMadeUpProviderIfInstalled();
-      } catch (cleanupError) {
-        if (failure === null) throw cleanupError;
-        throw new Error(
-          `${String((failure as Error)?.message ?? failure)}\n…and the clean-up failed too: ` +
-            String((cleanupError as Error)?.message ?? cleanupError),
-        );
+        const ending = decideCapabilityProviderEnding({
+          packageName,
+          upload,
+          settings: await readSettingsState(),
+          offered: providerOffered,
+        });
+        if (ending.archive) {
+          try {
+            await archiveAndCheckAbsence();
+          } catch (cleanupError) {
+            record(cleanupError);
+          }
+        }
+        failures.push(...ending.failures);
+      } catch (readError) {
+        record(readError);
       }
-      if (failure !== null) throw failure;
+      const failed = collectedFailure(failures);
+      if (failed) throw failed;
     });
   });
 }
