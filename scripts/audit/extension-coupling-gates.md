@@ -1545,7 +1545,7 @@ redirects), 1 in `vitest.config.ts`, 69 in four migrations and 1 in the
 context subflow template; each names the issue that removes it.
 
 Stated limits: the limits of the readings it runs; JSON under `migrations/`
-(`manifest.d`, read by stage 2 below) and SQL files are not read. The migration reading reports the
+(`manifest.d`, read by stage 2 below) and SQL files (the frozen legacy entries 0001 and 0002; every new migration is a module under `migrations/core/`) are not read. The migration reading reports the
 names of extensions the lock files pin (and the names the recorded list holds);
 a name no lock pins (a retired extension) is outside this stage: the retired
 workflow package that `migrations/core/core__0051_dashboard-contribution-lineage-and-orphan-sweep.mjs`
@@ -1554,11 +1554,13 @@ of every scoped name of a lock's scope that is no workspace package and no
 declared dependency is not built: of its 3 hits under `migrations/core/` (0 in
 the root code files and under `docker/`), 2 are core's reserved identity of the
 built-in assistant (`@cinatra-ai/cinatra-assistant`), which is no extension.
-Next stage: a declared list of core's reserved package identities, then the
-reading of names no lock pins in `migrations/core/`, then in `src/` and
-`packages/` (16 hits today). Also next stage: `docker-compose*.yml` and other
-YAML, the pack lists in `package.json`, and short names without a kind suffix
-(cinatra#5356).
+Names no lock pins are not read, and no rule is built for them (decided on cinatra#5360): the only
+such names in core are core's own identities (the built-in assistants and core's type prefixes),
+declared data, history kept in one migration and dead strings, and telling them apart from a retired
+extension would need a hand-kept list of core's reserved identities in the check, which the border
+rules do not allow. Once an extension is pinned in a lock, the existing readings report its name.
+YAML is read by stage 3, `package.json` by the root JSON rule except its three
+declared lists, and short names without a kind suffix are cinatra#5356's.
 
 **Two hand-written manifests (cinatra#5360, stage 2).** The rule
 `pack-slug-in-core-manifest-json` runs the JSON leaf reading over
@@ -1574,8 +1576,7 @@ aliases, 169 targets, 20 transpile entries): the 11 artifact packs name
 cinatra#5318, the rest cinatra#5367. Stated limits: the frozen
 `migrations/manifest.json`, a subfolder or non-JSON file of `manifest.d`, and
 the limits of the JSON leaf reading. The pull request path filter of the gates
-workflow does not name `migrations/manifest.d/`; a new fragment always comes
-with its module under `migrations/core/`, which the filter names.
+workflow names `migrations/manifest.d/**` since stage 4.
 
 **YAML (cinatra#5360, stage 3).** The rule `pack-slug-in-core-yaml` runs the
 leaf reading over every `*.yml` and `*.yaml` file at the repository root
@@ -1588,6 +1589,20 @@ stage 5 reads all of it except the three declared lists the lock tests hold
 equal to the locks. The pull request filter lines `*.{yml,yaml}` and
 `docker/**/*.{yml,yaml}` match the same file set. Stated limits: YAML under
 `.github/` and `scripts/` and symbolic links are not read.
+
+**Build and boot text (cinatra#5360, stage 4).** The rule
+`pack-slug-in-core-build-text` runs the leaf reading over every `Dockerfile`
+and `Dockerfile.*` at the root or under `docker/`, every `*.py` under
+`docker/` (the wayflow image's tests included: its Dockerfile copies them in)
+and the root `Makefile`, as text without `#` comments. It landed with 89
+entries, all in `docker/wayflow/tests/`, each naming cinatra#4853. The filter
+lines `Dockerfile`, `Dockerfile.*`, `docker/**/Dockerfile`,
+`docker/**/Dockerfile.*`, `docker/**/*.py`, `Makefile` and
+`migrations/manifest.d/**` start the check on a pull request. Stated limits:
+the dev-site PHP under `docker/wordpress/` and `docker/drupal/`, shell
+scripts, `.env.example`, `patches/`, SQL migration bodies, YAML under
+`.github/` and `scripts/`, names no lock pins, a name after ` #` inside a
+string, and symbolic links are not read.
 
 ### The record road for registers
 

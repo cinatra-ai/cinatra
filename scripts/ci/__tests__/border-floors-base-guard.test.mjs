@@ -305,6 +305,27 @@ describe("gates-pnpm — the border floors are compared with the base branch", (
     expect(filtered.filter((f) => !yamlFiles(REPO_ROOT).includes(f))).toEqual([]);
   });
 
+  // cinatra#5360, stage 4: the Dockerfiles, the Python under docker/ and the root Makefile, read by
+  // buildTextFiles, and the migration ledger fragments of stage 2 are matched by lines of the filter.
+  it("names the Dockerfiles, the Python under docker/, the Makefile and the ledger fragments in the path filter (#5360, stage 4)", () => {
+    const { buildTextFiles = () => [], manifestJsonFiles = () => [], MIGRATION_FRAGMENT_DIR = "migrations/manifest.d" } = borderGate;
+    const changes = JOBS.get("changes") ?? "";
+    const filter = changes.slice(changes.indexOf("pnpm_suites:"));
+    const patterns = [...filter.matchAll(/^\s*- '([^']+)'\s*$/gm)].map((m) => m[1]);
+    const lines = ["Dockerfile", "Dockerfile.*", "docker/**/Dockerfile", "docker/**/Dockerfile.*", "docker/**/*.py", "Makefile", `${MIGRATION_FRAGMENT_DIR}/**`];
+    for (const line of lines) expect(patterns, line).toContain(line);
+    const matchers = lines.map((p) => globToRegExp(p));
+    const files = [...buildTextFiles(REPO_ROOT), ...manifestJsonFiles(REPO_ROOT).filter((f) => f.startsWith(`${MIGRATION_FRAGMENT_DIR}/`))];
+    for (const want of ["Dockerfile", "Makefile", "docker/wayflow/Dockerfile", "docker/wayflow/agent_loader.py"]) expect(files, want).toContain(want);
+    expect(files.some((f) => f.startsWith(`${MIGRATION_FRAGMENT_DIR}/`))).toBe(true);
+    expect(files.filter((f) => !matchers.some((re) => re.test(f)))).toEqual([]);
+    // A made-up file of each new kind is matched; a Python file outside docker/ is not.
+    for (const f of ["Dockerfile.dev", "docker/x/Dockerfile", "docker/x/y/Dockerfile.ci", "docker/x/tests/t.py", "Makefile", `${MIGRATION_FRAGMENT_DIR}/core__9999_x.json`]) {
+      expect(matchers.some((re) => re.test(f)), f).toBe(true);
+    }
+    expect(patterns.map((p) => globToRegExp(p)).some((re) => re.test("scripts/made-up.py"))).toBe(false);
+  });
+
   it("adds no job to the workflow", () => {
     expect([...JOBS.keys()]).toEqual([
       "changes",

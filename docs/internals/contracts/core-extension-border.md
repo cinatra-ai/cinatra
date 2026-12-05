@@ -204,9 +204,11 @@ workspace package and no declared dependency of a core `package.json` occur 3 ti
 `migrations/core/`, 0 times in the root code files and under `docker/`, and 16 times in `src/` and
 `packages/`. Of the 3 in `migrations/core/`, 2 are core's own reserved identity of the built-in
 assistant (`@cinatra-ai/cinatra-assistant`, defined in `packages/agents`), which is no extension, so a
-reading of every such name would fail fine work. Next stage: a declared list of core's reserved
-package identities (data, not a word list in the check), then the reading of names no lock pins in
-`migrations/core/`, and after it in `src/` and `packages/`.
+reading of every such name would fail fine work. Names no lock pins are not read, and no rule is built for them (decided on cinatra#5360): the only
+such names in core are core's own identities (the built-in assistants and core's type prefixes),
+declared data, history kept in one migration and dead strings, and telling them apart from a retired
+extension would need a hand-kept list of core's reserved identities in the check, which the border
+rules do not allow. Once an extension is pinned in a lock, the existing readings report its name.
 
 Two hand-written manifests (cinatra#5360, stage 2, rule `pack-slug-in-core-manifest-json`). The JSON
 leaf reading (the same tokens and leaves as stage 4) reads `config/build-config.manifest.json`, by
@@ -234,10 +236,7 @@ comment place are not read; an object key `[]` and an array index have the same 
 leaf rule, the package part of a type id (`@scope/<leaf>:x`, split at `:`) is a leaf and is reported;
 the declared type id and namespace readings of `pack-type-id-in-core` do not run on these files.
 The gates workflow starts the check on a pull request through its path filter, which names
-`config/**/*.json` and `migrations/core/**` but not `migrations/manifest.d/`; a new fragment always
-comes with its module under `migrations/core/` (the schema-migration gate refuses it otherwise, and
-refuses an edit of a shipped fragment), so an ordinary change runs the check. Next stage: names no lock
-pins (above).
+`config/**/*.json` and, since stage 4, `migrations/manifest.d/**`.
 
 YAML (cinatra#5360, stage 3, rule `pack-slug-in-core-yaml`). The leaf reading reads every regular file
 named `*.yml` or `*.yaml` directly at the repository root, except `pnpm-lock.yaml`, and every such file
@@ -263,8 +262,29 @@ pinned in one of the two locks, and the dev lock pins nothing else); its root de
 artifact packs and the vendored skill bundle's agent id stand on the list already. Stated limits: YAML
 outside the root and `docker/` (under `.github/`, where workflows and actions are run by CI and 16
 leaves stand in three workflows today, and under `scripts/`) is not read, nor a symbolic link, a
-number, a boolean, a leaf joined to other characters or a short name without a kind suffix. Next
-stage: names no lock pins (above), and YAML under `.github/` and `scripts/`.
+number, a boolean, a leaf joined to other characters or a short name without a kind suffix.
+
+Build and boot text (cinatra#5360, stage 4, rule `pack-slug-in-core-build-text`). The leaf reading reads
+every regular file named `Dockerfile` or `Dockerfile.*` directly at the repository root or anywhere
+under `docker/`, every regular `*.py` file anywhere under `docker/`, and the root `Makefile`; under
+`docker/` only a `node_modules` folder is not walked. The Python includes the tests of the wayflow
+image, which its Dockerfile copies into the image (`COPY tests/ ./tests/`). These files are read as
+text, without parsing their syntax. A `#` comment, from a `#` at the start of a line or after white
+space to the end of the line, is not read, as no reading of this check reads a comment; so the
+history comments in `docker/wayflow/agent_loader.py` and `docker/sandbox/Dockerfile` stand. The rest of
+a line is split into tokens at white space, quotes, brackets and shell punctuation, and each token is
+judged as a JSON or YAML string is. The key is the leaf with its packages, and a repeat in the file is
+an occurrence, so an inserted line moves no key. The rule landed with 89 entries, all in the tests of
+the wayflow image under `docker/wayflow/tests/`, which name real agent packs as fixtures; each names
+cinatra#4853, which gives those fixtures made-up names. The gates workflow's filter names the same
+files (`Dockerfile`, `Dockerfile.*`, `docker/**/Dockerfile`, `docker/**/Dockerfile.*`,
+`docker/**/*.py`, `Makefile`). Stated limits: a name after ` #` inside a string, a leaf joined to other
+characters, the PHP under `docker/wordpress/` and `docker/drupal/` (plugins and seed content of the
+development WordPress and Drupal sites the connectors are tried against, not core's build or boot),
+shell scripts, `.env.example` (an example the build does not load), `patches/` (a patch of a
+third-party package), SQL migration bodies (the frozen legacy entries 0001 and 0002; every new
+migration is a module under `migrations/core/`), YAML under `.github/` and `scripts/`, names no lock
+pins (above) and symbolic links are not read.
 
 Reversed connector slugs (cinatra#5364, rule `pack-slug-reversed-in-core`). In the stage 1 positions
 (a string literal, a template without a substitution, JSX text), split by the same separators, a part

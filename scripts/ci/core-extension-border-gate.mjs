@@ -148,13 +148,14 @@
 // not read). A code file takes the text reading (table names, type ids, full package names), the
 // declared type id reading and the leaf reading; a JSON file takes the JSON leaf reading. A finding's
 // detail starts with the reading's own rule id. JSON under config/ is stage 6's. Stated limits: the
-// same as those readings'; JSON under migrations/ (manifest.d: stage 2 below) and SQL files are not read; the
-// migration reading reports the names of extensions the lock files pin (and the recorded list's); a
-// name no lock pins (a retired extension) is outside this stage, as such a reading would also report
-// core's reserved identities (the built-in assistant's package name). Next stage: a declared list of
-// core's reserved package identities, then the reading of names no lock pins; also
-// docker-compose*.yml and other YAML, package.json's pack lists, and short names without a kind suffix
-// (cinatra#5356).
+// same as those readings'; JSON under migrations/ (manifest.d: stage 2 below) and SQL files are not read
+// (the two SQL files are the frozen legacy entries 0001 and 0002; every new migration is a module under
+// migrations/core/, which is read); the migration reading reports the names of extensions the lock
+// files pin (and the recorded list's). Names no lock pins are not read: decided on cinatra#5360, no rule
+// is built, because the only such names in core are core's own identities, declared data, history and
+// dead strings, and telling them apart would need a hand-kept list in the check. YAML is stage 3's;
+// package.json is read by stage 5 except its three declared lists; short names without a kind suffix
+// are cinatra#5356's.
 //
 // TWO HAND-WRITTEN MANIFESTS (cinatra#5360, stage 2, rule `pack-slug-in-core-manifest-json`): the JSON
 // leaf reading (stage 4's tokens and leaves) over config/build-config.manifest.json (the input of
@@ -183,8 +184,23 @@
 // new reading: stage 5 reads it all except the three declared lists the lock tests hold equal to the
 // locks. Stated limits: YAML outside the root and docker/ (.github/, scripts/, tests folders elsewhere)
 // is not read, nor a symbolic link, numbers, booleans, a leaf joined to other characters or built from
-// pieces, or a short name without a kind suffix (cinatra#5356). Next stage: names no lock pins, and YAML
-// under .github/ and scripts/.
+// pieces, or a short name without a kind suffix (cinatra#5356). YAML under .github/ (CI, not the build,
+// the boot or the deployment) and scripts/ (tooling) is a stated limit.
+//
+// BUILD AND BOOT TEXT (cinatra#5360, stage 4, rule `pack-slug-in-core-build-text`): the leaf reading
+// over every regular file named `Dockerfile` or `Dockerfile.*` directly at the root or anywhere under
+// docker/, every regular `*.py` file anywhere under docker/ (the Python the runtime images run, their
+// tests included: the wayflow Dockerfile copies tests/ into the image), and the root `Makefile`; under
+// docker/ only node_modules is not walked (buildTextFiles). Read as text, without parsing the syntax: a
+// `#` comment (from a `#` at a line start or after white space to the end of the line) is not read, as
+// comments are read by no other reading of this check; the rest of a line is split into tokens at white
+// space, quotes, brackets and shell punctuation, and each token is judged by leafParts. The key is the
+// leaf with its packages and an occurrence number in file order. The gates workflow's filter names the
+// same files. Stated limits: a name after a ` #` inside a string is not read; a leaf joined to other
+// characters is not; the PHP under docker/wordpress and docker/drupal (plugins and seed content of the
+// development WordPress and Drupal sites the connectors are tried against, not core's build or boot),
+// shell scripts, .env.example (an example the build does not load), patches/ (a patch of a third-party
+// package) and symbolic links are not read.
 //
 // TOOL-NAME SETS (cinatra#5364, rule `pack-named-tool-name-set`): a set named
 // `*TOOL_NAMES`/`*ToolNames` whose value is `new Set([...])` or an array literal is read by the parser. The same word
@@ -2622,6 +2638,7 @@ export function readFilesOutsideProductRoots(repoRoot) {
     ...outsideRootsFiles(repoRoot).map(({ file }) => file),
     ...manifestJsonFiles(repoRoot),
     ...yamlFiles(repoRoot),
+    ...buildTextFiles(repoRoot),
   ].sort();
 }
 
@@ -2677,6 +2694,70 @@ export function scanYamlFile({ file, text, packs }) {
     occurrences: docs.flatMap((d) => yamlLeafOccurrences(d.contents, leaves)),
     where: "in a YAML file of the build, the boot or the deployment; behaviour follows a declaration, never a pack's name",
   });
+}
+
+/** `pack-slug-in-core-build-text` (cinatra#5360, stage 4): the leaf reading over the build and boot
+ *  files of other kinds outside src/ and packages/: the Dockerfiles, the Python the runtime images run
+ *  and the root Makefile. Its own rule id, so the base guard seeds it once. */
+export const BUILD_TEXT_RULE = "pack-slug-in-core-build-text";
+
+/** A Dockerfile by its name: `Dockerfile` or `Dockerfile.<suffix>`. */
+const DOCKERFILE_NAME_RE = /^Dockerfile(?:\..+)?$/;
+
+/** The build and boot text files this rule reads, repo-relative and sorted: every regular file named
+ *  `Dockerfile` or `Dockerfile.*` directly at the repository root or anywhere under docker/, every
+ *  regular `*.py` file anywhere under docker/, and the root `Makefile`. Under docker/ only a
+ *  node_modules folder is not walked (as yamlFiles); a symbolic link is not followed. */
+export function buildTextFiles(repoRoot) {
+  const out = readdirSync(repoRoot, { withFileTypes: true })
+    .filter((e) => e.isFile() && (DOCKERFILE_NAME_RE.test(e.name) || e.name === "Makefile"))
+    .map((e) => e.name);
+  const walk = (dir) => {
+    if (!existsSync(join(repoRoot, dir))) return;
+    for (const e of readdirSync(join(repoRoot, dir), { withFileTypes: true })) {
+      const rel = `${dir}/${e.name}`;
+      if (e.isDirectory()) {
+        if (e.name !== "node_modules") walk(rel);
+      } else if (e.isFile() && (DOCKERFILE_NAME_RE.test(e.name) || e.name.endsWith(".py"))) out.push(rel);
+    }
+  };
+  walk(YAML_DIR);
+  return out.sort();
+}
+
+/** The characters that end a token of a build or boot text line: white space, quotes, brackets,
+ *  `;`, `<`, `>`, `|`, `$` and `\`. Each token is then judged by leafParts, as a JSON or YAML string. */
+const BUILD_TEXT_TOKEN_SPLIT = /[\s"'`()[\]{};<>|$\\]+/;
+
+/** The findings of one build or boot text file. Read as text, without parsing the file's syntax: a
+ *  comment is not read, as in every other reading of this check; here a comment is the text from a `#`
+ *  that starts a line or follows white space, to the end of the line (the comment of a Dockerfile, a
+ *  Makefile, a shell recipe and Python). The rest of each line is split into tokens
+ *  (BUILD_TEXT_TOKEN_SPLIT) and each token is judged by leafParts. The key is the leaf and its packages,
+ *  a repeat in the file numbered `(occurrence n)` in file order, so an inserted line moves no key. */
+export function scanBuildTextFile({ file, text, packs }) {
+  const leaves = packLeafNames(packs);
+  const out = [];
+  const counts = new Map();
+  text.split("\n").forEach((raw, i) => {
+    const line = raw.replace(/(^|\s)#.*$/, "$1");
+    for (const token of line.split(BUILD_TEXT_TOKEN_SPLIT)) {
+      if (!token) continue;
+      for (const leaf of leafParts(token, leaves)) {
+        const owners = leaves.get(leaf);
+        out.push(
+          finding(
+            BUILD_TEXT_RULE,
+            file,
+            i + 1,
+            occurrenceDetail(counts, BUILD_TEXT_RULE, `${leaf} (${owners.join(", ")})`),
+            `core names the pack ${owners.join(", ")} by its unscoped name in a build or boot file; behaviour follows a declaration, never a pack's name`,
+          ),
+        );
+      }
+    }
+  });
+  return out;
 }
 
 /** A TypeScript or JavaScript project config, which tsc reads with comments and trailing commas. */
@@ -4339,6 +4420,8 @@ export const KNOWN_RULES = new Set([
   "pack-slug-in-core-manifest-json",
   // cinatra#5360, stage 3: YAML files of the build, the boot and the deployment.
   "pack-slug-in-core-yaml",
+  // cinatra#5360, stage 4: the Dockerfiles, the Python under docker/ and the root Makefile.
+  "pack-slug-in-core-build-text",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -4650,6 +4733,10 @@ export function scanRepository({
   // cinatra#5360, stage 3: core's own YAML files at the root and under docker/.
   for (const file of yamlFiles(repoRoot)) {
     findings.push(...scanYamlFile({ file, text: readFileSync(join(repoRoot, file), "utf8"), packs }));
+  }
+  // cinatra#5360, stage 4: the Dockerfiles, the Python under docker/ and the root Makefile.
+  for (const file of buildTextFiles(repoRoot)) {
+    findings.push(...scanBuildTextFile({ file, text: readFileSync(join(repoRoot, file), "utf8"), packs }));
   }
   keepRecordedKindDetails(findings, baseline.entries);
   // FAIL CLOSED (cinatra#4852): a tree whose product code holds no step-screen
