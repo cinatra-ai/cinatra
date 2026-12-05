@@ -394,6 +394,7 @@
         "package.json",
         "packages/cli/src/cinatra-dev-extensions.mjs",
         "packages/cli/src/dev-repo-sync.mjs",
+        "packages/cli/src/prod-extension-acquisition.mjs",
         "scripts/ci/merge-group-path-select.mjs",
         ".github/workflows/extension-conformance-gate.yml"
       ],
@@ -437,6 +438,7 @@
         "package.json",
         "packages/cli/src/cinatra-dev-extensions.mjs",
         "packages/cli/src/dev-repo-sync.mjs",
+        "packages/cli/src/prod-extension-acquisition.mjs",
         "scripts/ci/merge-group-path-select.mjs",
         ".github/workflows/extension-conformance-gate.yml"
       ],

@@ -58,12 +58,17 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
   set of repositories that are cloned) and
   `packages/cli/src/cinatra-dev-extensions.mjs` and
   `packages/cli/src/dev-repo-sync.mjs`, which clone them. The step scans
-  every declared extension of any scope where the product clones it: the
-  list `node scripts/ci/sync-dev-extensions.mjs --print-destinations` prints
-  from `cinatra.devExtensions` through the product's `destDirForExtension`
-  (an entry's own `path` included), which fails when a listed extension is
-  not materialized there, and the step fails unless it scanned each listed
-  folder. GitHub applies no
+  the scan set: every package the required lock pins and every declared dev
+  extension, of any scope, where the product clones it (`destDirForExtension`,
+  an entry's own `path` included). `node scripts/ci/sync-dev-extensions.mjs
+  --destinations-file <file>` writes the folders to a file and prints their
+  count, and fails by name when one cannot be scanned (a package the required
+  lock pins with no dev mapping is not materialized by this job); the step
+  fails unless the file's folders, that count and the scan set's own count
+  (`--count-scan-set`) agree and it scanned each folder. The lists also name
+  `packages/cli/src/prod-extension-acquisition.mjs`, whose reader of the
+  required lock the scan set uses, and `scripts/ci/merge-group-path-select.mjs`,
+  which compares both paths of a rename. GitHub applies no
   `paths` filter to `merge_group`, so the job "Extension conformance queue
   path selection" (`scripts/ci/merge-group-path-select.mjs`) answers the path
   question for a queue candidate against the `pull_request` list. The scan is

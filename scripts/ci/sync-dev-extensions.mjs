@@ -29,14 +29,24 @@
 // committed extension universe. Without the flag (local `make setup`, the
 // floating-HEAD canary) it tracks branch tips as before.
 //
-// `--print-destinations` (cinatra#3968): prints, one per line and relative to the
-// working directory, the folder each declared extension is cloned into, as the
-// product resolves it (destDirForExtension: `extensions/<scope>/<name>` for any
-// scope, or the entry's own `path`), and syncs nothing. It fails, naming each,
-// when a listed folder holds no package.json naming the declared package. The
-// extension conformance workflow scans exactly this list.
+// The scan set (cinatra#3968): every package the required lock pins (what the
+// product installs, packages/cli/src/prod-extension-acquisition.mjs) and every
+// declared dev extension, by package name. This job clones the declared dev
+// extensions, so a package the required lock pins with no dev mapping is not
+// materialized here and fails by name. Each one's folder is the one the product
+// resolves (destDirForExtension: `extensions/<scope>/<name>` for any scope, or
+// the entry's own `path`). These modes sync nothing and fail, naming each, when
+// a folder holds no package.json naming its package or its path holds a line
+// break:
+//   `--destinations-file <path>`  writes the folders, one per line and relative
+//                                 to the working directory, to <path> with a
+//                                 synchronous write, then prints their count;
+//   `--count-scan-set`            prints the number of packages in the scan set;
+//   `--print-destinations`        prints the folders.
+// The extension conformance workflow scans exactly the file's folders and
+// requires their number to equal both counts.
 import path from "node:path";
-import { existsSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -45,6 +55,59 @@ import {
   syncCinatraDevExtensions,
   readDevExtensionsConfig,
 } from "../../packages/cli/src/cinatra-dev-extensions.mjs";
+import { LOCK_FILENAME, readRequiredExtensionsLock } from "../../packages/cli/src/prod-extension-acquisition.mjs";
+
+/** Every package name the required lock pins, read by the product's own reader (it throws on a missing or invalid lock). */
+export function requiredLockNames(repoRoot) {
+  return readRequiredExtensionsLock(path.join(repoRoot, LOCK_FILENAME)).packages.map((p) => p.packageName);
+}
+
+/** The number of packages in the scan set: the declared dev extensions and the required lock's packages, by name. */
+export function scanSetSize(config, requiredNames) {
+  return new Set([...Object.keys(config ?? {}), ...requiredNames]).size;
+}
+
+/**
+ * The folders to scan: one per package of the scan set, where the product
+ * clones it, with every problem that keeps one from being scanned (`dirs` is
+ * only complete when `problems` is empty).
+ */
+export function scanDestinations(config, requiredNames, repoRoot) {
+  const problems = requiredNames
+    .filter((name) => !Object.hasOwn(config ?? {}, name))
+    .map((name) => `${name} (pinned by the required lock, not materialized here: cannot be scanned)`);
+  problems.push(...missingExtensions(config, repoRoot));
+  const dirs = [];
+  for (const name of Object.keys(config ?? {})) {
+    let dir;
+    try {
+      dir = path.relative(repoRoot, destDirForExtension(name, config[name], repoRoot));
+    } catch {
+      continue; // named by missingExtensions
+    }
+    if (/[\r\n]/.test(dir)) problems.push(`${name} (its folder path holds a line break: refused)`);
+    else dirs.push(dir);
+  }
+  return { dirs, problems };
+}
+
+/** Writes `dirs`, one per line, to `file` with a synchronous write and returns their number. */
+export function writeDestinationsFile(file, dirs) {
+  writeFileSync(file, dirs.map((d) => `${d}\n`).join(""));
+  return dirs.length;
+}
+
+/**
+ * Whether the stale-checkout walk must leave `rel` (a folder relative to
+ * extensions/) alone: it is a declared folder, holds one deeper down, or lies
+ * inside one (a declared `path` at any depth under extensions/).
+ */
+export function isDeclaredOrRelated(rel, declaredDirs) {
+  for (const d of declaredDirs) {
+    if (rel === d || d.startsWith(`${rel}${path.sep}`) || rel.startsWith(`${d}${path.sep}`)) return true;
+  }
+  return false;
+}
 
 /**
  * The folder each declared extension of `config` (`cinatra.devExtensions`) is
@@ -116,16 +179,33 @@ if (expected === 0) {
   process.exit(1);
 }
 
-if (process.argv.includes("--print-destinations")) {
-  const problems = missingExtensions(config, repoRoot);
+const fileArg = process.argv.indexOf("--destinations-file");
+if (fileArg !== -1 || process.argv.includes("--count-scan-set") || process.argv.includes("--print-destinations")) {
+  const requiredNames = requiredLockNames(repoRoot);
+  if (process.argv.includes("--count-scan-set")) {
+    process.stdout.write(`${scanSetSize(config, requiredNames)}\n`);
+    return;
+  }
+  const { dirs, problems } = scanDestinations(config, requiredNames, repoRoot);
   if (problems.length > 0) {
     console.error(
-      `[ci sync-dev-extensions] FAIL: ${problems.length} declared extension(s) not materialized where the product clones them:\n  - ${problems.join("\n  - ")}`,
+      `[ci sync-dev-extensions] FAIL: ${problems.length} extension(s) of the scan set cannot be scanned:\n  - ${problems.join("\n  - ")}`,
     );
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
-  for (const { dir } of extensionDestinations(config, repoRoot)) console.log(dir);
-  process.exit(0);
+  if (fileArg !== -1) {
+    const file = process.argv[fileArg + 1];
+    if (!file || file.startsWith("--")) {
+      console.error("[ci sync-dev-extensions] FAIL: --destinations-file needs a path.");
+      process.exitCode = 1;
+      return;
+    }
+    process.stdout.write(`${writeDestinationsFile(file, dirs)}\n`);
+  } else {
+    process.stdout.write(dirs.map((d) => `${d}\n`).join(""));
+  }
+  return;
 }
 
 const res = await syncCinatraDevExtensions({
@@ -178,7 +258,7 @@ if (existsSync(extRoot)) {
     const vendorDir = path.join(extRoot, vendor.name);
     for (const pkg of readdirSync(vendorDir, { withFileTypes: true })) {
       if (!pkg.isDirectory() || pkg.name.startsWith(".") || pkg.name === "node_modules") continue;
-      if (declaredDirs.has(path.join(vendor.name, pkg.name))) continue;
+      if (isDeclaredOrRelated(path.join(vendor.name, pkg.name), declaredDirs)) continue;
       const pkgDir = path.join(vendorDir, pkg.name);
       let clean = false;
       try {

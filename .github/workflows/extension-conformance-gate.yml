@@ -62,6 +62,8 @@ on:
       - 'package.json'
       - 'packages/cli/src/cinatra-dev-extensions.mjs'
       - 'packages/cli/src/dev-repo-sync.mjs'
+      # the product's reader of the required lock, which the scan set reads
+      - 'packages/cli/src/prod-extension-acquisition.mjs'
       # the queue path selector the `select` job runs
       - 'scripts/ci/merge-group-path-select.mjs'
       - '.github/workflows/extension-conformance-gate.yml'
@@ -102,6 +104,8 @@ on:
       - 'package.json'
       - 'packages/cli/src/cinatra-dev-extensions.mjs'
       - 'packages/cli/src/dev-repo-sync.mjs'
+      # the product's reader of the required lock, which the scan set reads
+      - 'packages/cli/src/prod-extension-acquisition.mjs'
       # the queue path selector the `select` job runs
       - 'scripts/ci/merge-group-path-select.mjs'
       - '.github/workflows/extension-conformance-gate.yml'
@@ -188,19 +192,31 @@ jobs:
             echo "::error::extension-conformance-gate: gate script not found at $GATE"
             exit 1
           fi
-          # The folders to scan are every declared extension of any scope where
-          # the product clones it (cinatra#3968): the sync script prints them
-          # from `cinatra.devExtensions` through the product's own
-          # destDirForExtension, and fails when one is not materialized there.
-          if ! dirs="$(node scripts/ci/sync-dev-extensions.mjs --print-destinations)"; then
-            echo "::error::extension-conformance-gate: a declared extension is not materialized where the product clones it."
+          # The folders to scan (cinatra#3968): every package the required lock
+          # pins and every declared dev extension, where the product clones it.
+          # The sync script writes them to a file and prints their count; it
+          # fails, naming each, when one cannot be scanned (a required package
+          # with no dev mapping is not materialized here). A second call counts
+          # the scan set on its own, so a short or stale file cannot pass.
+          dests="$(mktemp)"
+          if ! written="$(node scripts/ci/sync-dev-extensions.mjs --destinations-file "$dests")"; then
+            echo "::error::extension-conformance-gate: an extension of the scan set cannot be scanned (see the lines above)."
             exit 1
           fi
-          expected=$(printf '%s\n' "$dirs" | grep -c . || true)
+          if ! expected="$(node scripts/ci/sync-dev-extensions.mjs --count-scan-set)"; then
+            echo "::error::extension-conformance-gate: the scan set could not be counted."
+            exit 1
+          fi
+          lines="$(grep -c . "$dests" || true)"
+          if [ "$lines" != "$written" ] || [ "$written" != "$expected" ]; then
+            echo "::error::extension-conformance-gate: the list holds $lines folder(s), the sync wrote $written and the scan set has $expected."
+            exit 1
+          fi
           fail=0
           broke=0
           count=0
-          while IFS= read -r dir; do
+          # The list is read on fd 3, so no gate run can read from it.
+          while IFS= read -r dir <&3; do
             [ -n "$dir" ] || continue
             count=$((count + 1))
             echo "::group::conformance-gate $dir"
@@ -216,10 +232,10 @@ jobs:
               echo "::error title=extension-conformance-gate::gate errored (exit $rc) on an extension package"
             fi
             echo "::endgroup::"
-          done <<< "$dirs"
+          done 3< "$dests"
           echo "extension-conformance-gate: scanned $count of $expected declared package(s), $fail with finding(s), $broke gate-error(s)."
           if [ "$count" -eq 0 ] || [ "$count" -ne "$expected" ]; then
-            echo "::error::extension-conformance-gate: scanned $count of $expected declared extension packages (clone-back failed?)"
+            echo "::error::extension-conformance-gate: scanned $count of $expected package(s) of the scan set."
             exit 1
           fi
           if [ "$broke" -gt 0 ]; then
