@@ -1,5 +1,47 @@
 {
   "note": "Core test files of the packages/agents unit suite that cannot pass with only the required extensions present (cinatra#5058), each with the issue that moves its proof into the extension. Shrink-only: no file is added against the base branch, and a file that passes without the optional extensions must leave the list.",
+  "countsNothingAnywhere": {
+    "packages/agents/src/__tests__/agent-template-scope.test.ts": {
+      "withDeterminateInstallScope does NOT widen a narrow partial anchor to the whole organization": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
+    },
+    "packages/agents/src/__tests__/agentic-run-panel.live-park-swap.test.tsx": {
+      "the swap happens on its own while the stream stays mute a stream that HAS spoken keeps its say — the row does not overrule it": "asserts through a waitFor callback that throws, no expect call",
+      "the swap happens on its own while the stream stays mute conversation — a look that FAILS gives the question back rather than burying it": "asserts through a waitFor callback that throws, no expect call",
+      "the swap happens on its own while the stream stays mute run page — a look that FAILS gives the question back rather than burying it": "asserts through a waitFor callback that throws, no expect call"
+    },
+    "packages/agents/src/__tests__/agentic-run-panel.park-flag-flap.test.tsx": {
+      "the arrival stays on an untouched page (cinatra#3007, fix leg 11) and a park that really ends is still believed — the withholding is bounded": "asserts through a waitFor callback that throws, no expect call"
+    },
+    "packages/agents/src/__tests__/agentic-run-panel.park-on-a-surface-served-early.test.tsx": {
+      "a conversation card served before its run started working still learns the park and swaps the review card in, with nothing pressed": "asserts through a waitFor callback that throws, no expect call"
+    },
+    "packages/agents/src/__tests__/author-draft.test.ts": {
+      "extractAuthorDraftFromText — rejection paths (typed-artifact gate) rejects invalid package.name regex (invalid_name_shape)": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
+    },
+    "packages/agents/src/__tests__/field-renderer-props-sdk-mirror.test.ts": {
+      "field-renderer props — host mirror of @cinatra-ai/sdk-ui re-exports type-identical props/context/mode/alias from the SDK leaf": "a type-level check (expectTypeOf), no runtime assertion"
+    },
+    "packages/agents/src/__tests__/oas-runtime-invariants-environment-placeholders-5062.test.ts": {
+      "compileOasAgentJson refuses another environment placeholder (cinatra#5062) does not refuse a flow that carries only the base URL placeholder": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
+    },
+    "packages/agents/src/__tests__/orchestrator-stepper-panel-mute-stream-park.test.tsx": {
+      "OrchestratorStepperPanel — the park behind a mute stream leaves a run the row agrees is still working exactly as it was": "asserts through a waitFor callback that throws, no expect call"
+    },
+    "packages/agents/src/__tests__/orchestrator-stepper-panel-produced-review-park.test.tsx": {
+      "OrchestratorStepperPanel — a run parked on the review of what it produced does not hold a spinner nothing is reading for once the reader's belt has tripped": "asserts through a waitFor callback that throws, no expect call"
+    },
+    "packages/agents/src/__tests__/run-creation-fence.test.ts": {
+      "the records hold in both directions every owed row names its owner — an unowned record is a waiver": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
+    },
+    "packages/agents/src/__tests__/run-producer-inventory.test.ts": {
+      "the run-producer inventory routes every producer that is not explicitly owed": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
+    },
+    "packages/agents/src/__tests__/trigger-infer-side-effects.test.ts": {
+      "CompiledAgentOas type extensions + discriminated-union shape 25: type-only — CompiledAgentOas['triggerMode'] is TriggerMode and gatedSteps is GatedStep[]": "a type-level check (expectTypeOf), no runtime assertion",
+      "type-level guarantees GatedStep has the documented shape": "a type-level check (expectTypeOf), no runtime assertion",
+      "type-level guarantees TriggerMode is the discriminated union 'full' | 'start-only'": "a type-level check (expectTypeOf), no runtime assertion"
+    }
+  },
   "returnsEarlyHere": {
     "packages/agents/src/__tests__/repair-findings-input-road-4424.test.ts": {
       "cinatra#4424 — the pinned CMS agents declare the input that gets the findings @cinatra-ai/drupal-agent: where the pinned tree is on disk, its manifest declares instructions and the drain projects the findings there": "cinatra#4853",
