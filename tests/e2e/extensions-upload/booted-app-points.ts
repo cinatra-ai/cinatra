@@ -63,8 +63,8 @@
 //     (`setCapabilityProviderChoice`) has no screen.
 //   - a step kind resolved: the walk's made-up flow has a start and an end node
 //     only, no step kind the compiler steps, and no screen lists a flow's steps
-//     before a run; the run's steps are walked in made-up-agent-run.spec.ts,
-//     parked behind cinatra#5461.
+//     before a run; the run's steps (its trigger, its schema-only gate and its
+//     end) are walked in made-up-agent-run.spec.ts.
 //
 // This file holds data only: the Playwright spec and the vitest guard both
 // import it, and it imports nothing.

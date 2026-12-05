@@ -89,12 +89,12 @@
 // file of an excluded file's base name in another directory. Not read, by exact path:
 // config/build-config.manifest.json, the hand-kept input of scripts/config/generate-build-config.mjs:
 // its lists name packs for the generator (crossing (2)) and its comment and annotation fields may name
-// packs; reading it is a next stage. A config/ file that does not parse is a finding ("form not read
-// yet"). Stated limits: a symlinked file or directory, a `.jsonc` or `.json5` file, and deliberate
-// evasion (a leaf joined to other characters, a slug built from pieces, a pack named inside the excluded
-// file) are not read. Next stage: config/build-config.manifest.json (its non-generator, non-comment
-// positions), and JSON in the other root directories that hold tracked `.json` files today: scripts/
-// (145), migrations/ (86), tests/ (41), public/ (15), .github/ (7), docker/ (7).
+// packs; it is read by `pack-slug-in-core-manifest-json` (cinatra#5360, stage 2, below). A config/
+// file that does not parse is a finding ("form not read yet"). Stated limits: a symlinked file or
+// directory, a `.jsonc` or `.json5` file, and deliberate evasion (a leaf joined to other characters, a
+// slug built from pieces, a pack named inside the excluded file) are not read. Next stage: JSON in the
+// other root directories that hold tracked `.json` files today: scripts/ (145), migrations/ (86),
+// tests/ (41), public/ (15), .github/ (7), docker/ (7).
 //
 // SHORT NAME SETS (cinatra#5356, stage 1, rule `pack-short-name-set-in-core`): the short name of an
 // extension is its package leaf without the kind suffix (`quill` of `@scope/quill-connector`), derived
@@ -128,6 +128,17 @@
 // core declares through drizzle and the background job names and job ids of JOB_NAMES_FILE. Stage 3
 // (rule `vendor-short-name-in-core-export`) reads the names core's code files export.
 //
+// PAGE IMPORTS (cinatra#5361, rules `core-page-imports-vendor-named-module` and
+// `core-page-imports-vendor-named-package-export`): a route entry file that imports a module the
+// vendor-name rule reports. Stage 1 reads relative and tsconfig-aliased specifiers. Stage 2 reads a
+// bare specifier of a workspace package with an `exports` map, in the two export forms the workspace
+// packages use today (an exact key with a string target or a one-level conditions object of
+// strings); an import through any other form is not judged.
+// Stage 2 is a rule of its own because a rule on main only shrinks: a later stage of the same property is seeded once
+// with what it finds. Each specifier takes one road, so an import is reported once. Stage 3 (rule
+// `core-app-file-imports-vendor-named-module`) reads, the same way, the product code files under
+// src/app that are no route entry file. See the contract doc's sections of the same names.
+//
 // OUTSIDE THE ROOTS (cinatra#5360, stage 1, rule `pack-identity-outside-product-roots`): the
 // identity readings, unchanged, over the files outside src/ and packages/ that the build, the boot
 // and the migration runner load: the code files (SOURCE_EXTENSIONS) that are direct children of the
@@ -137,14 +148,26 @@
 // not read). A code file takes the text reading (table names, type ids, full package names), the
 // declared type id reading and the leaf reading; a JSON file takes the JSON leaf reading. A finding's
 // detail starts with the reading's own rule id. JSON under config/ is stage 6's. Stated limits: the
-// same as those readings'; JSON under migrations/ (manifest.d) and SQL files are not read; the
+// same as those readings'; JSON under migrations/ (manifest.d: stage 2 below) and SQL files are not read; the
 // migration reading reports the names of extensions the lock files pin (and the recorded list's); a
 // name no lock pins (a retired extension) is outside this stage, as such a reading would also report
 // core's reserved identities (the built-in assistant's package name). Next stage: a declared list of
 // core's reserved package identities, then the reading of names no lock pins; also
-// config/build-config.manifest.json (358 leaves today; its cure is generation from the manifests),
 // docker-compose*.yml and other YAML, package.json's pack lists, and short names without a kind suffix
 // (cinatra#5356).
+//
+// TWO HAND-WRITTEN MANIFESTS (cinatra#5360, stage 2, rule `pack-slug-in-core-manifest-json`): the JSON
+// leaf reading (stage 4's tokens and leaves) over config/build-config.manifest.json (the input of
+// scripts/config/generate-build-config.mjs; nothing generates it) and the `.json` files that are direct
+// children of migrations/manifest.d (the ledger fragments migrations/manifest-reader.mjs reads). Not
+// read, as comments no reader acts on: the manifest's top-level `//` and the `comment` member of a
+// `next*Packages` item, and a fragment's `summary`. In the key an array index is `[]` and a repeat at
+// the same place is an occurrence, so an inserted line moves no key. Stated limits: the frozen
+// migrations/manifest.json, a subfolder or non-JSON file of manifest.d, numbers, booleans, a leaf joined
+// to other characters, and comment places are not read. As in every leaf rule, a type id's package part
+// is a leaf (`@scope/<leaf>:x`, split at `:`) and is reported; the type id readings themselves
+// (`pack-type-id-in-core`: declared ids and namespaces) do not run on these files. Next stage: YAML,
+// package.json's pack lists, names no lock pins.
 //
 // TOOL-NAME SETS (cinatra#5364, rule `pack-named-tool-name-set`): a set named
 // `*TOOL_NAMES`/`*ToolNames` whose value is `new Set([...])` or an array literal is read by the parser. The same word
@@ -2380,7 +2403,7 @@ export const CONFIG_JSON_DIR = "config";
 export const CONFIG_JSON_EXCLUDED_FILES = new Map([
   [
     "config/build-config.manifest.json",
-    "the hand-kept input of scripts/config/generate-build-config.mjs: its lists name packs for the generator (crossing (2)) and its comment and annotation fields may name packs; reading it is a next stage",
+    "the hand-kept input of scripts/config/generate-build-config.mjs: read by its own rule, pack-slug-in-core-manifest-json (cinatra#5360, stage 2), so the entries of this rule stay shrink-only",
   ],
 ]);
 
@@ -2443,6 +2466,82 @@ export function scanOutsideRootsFile({ file, text, json, packs, workspacePackage
         ...scanPackLeafLiterals({ file, text, packs }),
       ];
   return found.map((f) => ({ ...f, rule: OUTSIDE_ROOTS_RULE, detail: `${f.rule}: ${f.detail}` }));
+}
+
+/** `pack-slug-in-core-manifest-json` (cinatra#5360, stage 2): the JSON leaf reading (scanPackLeafJson,
+ *  unchanged) over two hand-written manifests the product reads: the build config manifest (the input
+ *  of scripts/config/generate-build-config.mjs) and the migration ledger fragments (read by
+ *  migrations/manifest-reader.mjs). Its own rule id, so the base guard seeds it once and the entries of
+ *  the other JSON rules stay shrink-only. */
+export const MANIFEST_JSON_RULE = "pack-slug-in-core-manifest-json";
+
+/** The build config manifest, by exact path (stage 6 does not read it; this rule does). */
+export const BUILD_CONFIG_MANIFEST_FILE = "config/build-config.manifest.json";
+
+/** The directory of the migration ledger fragments (migrations/manifest-reader.mjs FRAGMENT_DIR). */
+export const MIGRATION_FRAGMENT_DIR = "migrations/manifest.d";
+
+/** The JSON files this rule reads, repo-relative and sorted: the build config manifest when it exists,
+ *  and every `.json` file that is a direct child of migrations/manifest.d (the ledger reader reads the
+ *  direct children and refuses any file there that is no fragment, so no name filter applies). */
+export function manifestJsonFiles(repoRoot) {
+  const files = existsSync(join(repoRoot, BUILD_CONFIG_MANIFEST_FILE)) ? [BUILD_CONFIG_MANIFEST_FILE] : [];
+  const dir = join(repoRoot, MIGRATION_FRAGMENT_DIR);
+  if (existsSync(dir)) {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (e.isFile() && e.name.endsWith(".json")) files.push(`${MIGRATION_FRAGMENT_DIR}/${e.name}`);
+    }
+  }
+  return files.sort();
+}
+
+/** The places of a manifest that are comments for people and that no reader acts on, as exact JSON
+ *  Pointers (not read, like a code comment): of the build config manifest the top-level `//` lines and
+ *  the `comment` member of an item of a `next*Packages` list (the generator writes it as a `//` line of
+ *  next.config.ts); of a ledger fragment its `summary`. Every other place is read. */
+export function manifestCommentPointers(file, doc) {
+  if (doc === null || typeof doc !== "object" || Array.isArray(doc)) return [];
+  if (file === BUILD_CONFIG_MANIFEST_FILE) {
+    const out = [jsonPointer(["//"])];
+    for (const [key, list] of Object.entries(doc)) {
+      if (!/^next.*Packages$/.test(key) || !Array.isArray(list)) continue;
+      list.forEach((item, i) => {
+        if (item !== null && typeof item === "object" && "comment" in item) out.push(jsonPointer([key, i, "comment"]));
+      });
+    }
+    return out;
+  }
+  return [jsonPointer(["summary"])];
+}
+
+/** The findings of one manifest: the JSON leaf reading of scanPackLeafJson (the same tokens, the same
+ *  leaves) under MANIFEST_JSON_RULE, minus the comment places. One difference, in the key only: an
+ *  array index of the place is written `[]` (the ledger refuses `*`) and a repeat of the same leaf at the same place is numbered
+ *  `(occurrence n)` in document order, as the code readings number repeats in one file. The build
+ *  config manifest's lists are long and ordered, so an index key would move for every line inserted
+ *  above it; a new entry that names a pack still adds an occurrence. A manifest that does not parse is
+ *  a finding ("form not read yet"), as in the other JSON rules. */
+export function scanManifestJson({ file, text, packs }) {
+  const { doc, unread } = parseProductJson(file, text);
+  if (unread !== null) return scanPackLeafJson({ file, text, packs, rule: MANIFEST_JSON_RULE });
+  const leaves = packLeafNames(packs);
+  const skip = new Set(manifestCommentPointers(file, doc));
+  const out = [];
+  const counts = new Map();
+  for (const { leaf, path, isKey } of jsonLeafOccurrences(doc, leaves, { skip })) {
+    const owners = leaves.get(leaf);
+    const place = jsonPointer(path.map((p) => (typeof p === "number" ? "[]" : p))) || "/";
+    out.push(
+      finding(
+        MANIFEST_JSON_RULE,
+        file,
+        1,
+        occurrenceDetail(counts, MANIFEST_JSON_RULE, `${leaf} (${owners.join(", ")}) at ${place}${isKey ? " (key)" : ""}`),
+        `core names the pack ${owners.join(", ")} by its unscoped name in a hand-written manifest; an extension's entries are derived from its own manifest, never written in core`,
+      ),
+    );
+  }
+  return out;
 }
 
 /** A TypeScript or JavaScript project config, which tsc reads with comments and trailing commas. */
@@ -3568,43 +3667,146 @@ export function moduleSpecifiersOf({ file, text }) {
   return out;
 }
 
-/** The findings of `core-page-imports-vendor-named-module`: a route entry file (routeEntryFiles)
- *  names, in an import form of moduleSpecifiersOf, a module whose file, or a folder on that file's
- *  path, is a name `vendorFindings` reports. Only a relative or tsconfig-aliased specifier is read:
- *  it is resolved through the product's tsconfig paths (specifierPath) and completed to a file by the
- *  application's path completion (`Modules.tryFile`). Any other specifier, an import through a
- *  workspace package's `exports` map among them, is not read. A folder the page itself stands in is
- *  the page's own name and is left to `vendor-short-name-in-core-name`. One hop: what the imported
- *  module imports in turn is not read. */
-export function pageVendorImportFindings({ repoRoot, vendorFindings, aliases = [] }) {
+// `core-page-imports-vendor-named-package-export` (cinatra#5361, stage 2): the same property as
+// the rule above, for a bare import of a workspace package that has an `exports` map. It is a rule
+// of its own because a rule on main only shrinks: a later stage of the same property is seeded once
+// with what it finds. See the section of the rule above in
+// docs/internals/contracts/core-extension-border.md.
+export const PAGE_EXPORTS_IMPORT_RULE = "core-page-imports-vendor-named-package-export";
+
+/** The targets the check reads for `subpath` (`.` or `./<rest>`) in a package's `exports` value. It
+ *  reads only the two forms the workspace packages use today, under an EXACT subpath key of an
+ *  `exports` object: a string target, and a one-level conditions object whose values are all strings,
+ *  of which every value up to and including the first `default` is taken (a key after `default` is
+ *  never reached). Condition names are not interpreted. A target is used as written when it starts
+ *  with `./`. Returns the targets, or null for any other form: no workspace package uses one today,
+ *  so it is a next stage, and an import through it is not judged. */
+export function exportEntryTargets(exportsValue, subpath) {
+  const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  if (!isObject(exportsValue) || !Object.keys(exportsValue).every((k) => k.startsWith(".")) || !Object.hasOwn(exportsValue, subpath)) return null;
+  const entry = exportsValue[subpath];
+  let targets = null;
+  if (typeof entry === "string") targets = [entry];
+  else if (isObject(entry) && Object.values(entry).every((v) => typeof v === "string")) {
+    const keys = Object.keys(entry);
+    const upTo = keys.indexOf("default");
+    targets = (upTo < 0 ? keys : keys.slice(0, upTo + 1)).map((k) => entry[k]);
+  }
+  return targets && targets.every((t) => t.startsWith("./")) ? targets : null;
+}
+
+/** The findings of `core-page-imports-vendor-named-module` and of
+ *  `core-page-imports-vendor-named-package-export`: a route entry file (routeEntryFiles) names, in an
+ *  import form of moduleSpecifiersOf, a module whose file, or a folder on that file's path, is a name
+ *  `vendorFindings` reports. A relative or tsconfig-aliased specifier is resolved through the
+ *  product's tsconfig paths (specifierPath) and completed to a file by the application's path
+ *  completion (`Modules.tryFile`); its finding is the first rule's. A bare specifier that no alias
+ *  maps and whose package name is a workspace package (`workspaceDirs`) with an `exports` map is read
+ *  through that map, in the two forms exportEntryTargets reads, each target a finding of the second
+ *  rule when it is vendor-named. An import through any other form is not judged. Each specifier
+ *  takes exactly one of the two roads, so one import is reported once. A folder the page itself
+ *  stands in is the page's own name and is left to `vendor-short-name-in-core-name`. One hop: what
+ *  the imported module imports in turn is not read. */
+export function pageVendorImportFindings({
+  repoRoot,
+  vendorFindings,
+  aliases = [],
+  workspaceDirs = new Map(),
+  files = routeEntryFiles(repoRoot),
+  rules = { direct: PAGE_IMPORT_RULE, exports: PAGE_EXPORTS_IMPORT_RULE },
+  message = "a core page imports a module core names after an outside vendor's extension; core never names an installed extension",
+}) {
   const reported = new Map(vendorFindings.map((f) => [f.file, f.detail]));
   const modules = new Modules(repoRoot);
+  const manifests = new Map();
+  const exportsOf = (dir) => {
+    if (!manifests.has(dir)) {
+      let value;
+      try {
+        value = JSON.parse(readFileSync(join(repoRoot, dir, "package.json"), "utf8")).exports;
+      } catch {
+        /* loadPackUniverse read this manifest already; an unreadable one shields no name there either */
+      }
+      manifests.set(dir, value);
+    }
+    return manifests.get(dir);
+  };
+  // The module paths a specifier reaches, with the rule its findings belong to.
+  const reached = (specifier, file) => {
+    const path = specifierPath(specifier, file, aliases);
+    if (path !== null) return { rule: rules.direct, paths: [modules.tryFile(path) ?? path] };
+    const segs = specifier.split("/");
+    const nameParts = specifier.startsWith("@") ? 2 : 1;
+    const dir = workspaceDirs.get(segs.slice(0, nameParts).join("/"));
+    const exportsValue = dir === undefined ? undefined : exportsOf(dir);
+    if (exportsValue === undefined) return null;
+    const subpath = segs.length > nameParts ? `./${segs.slice(nameParts).join("/")}` : ".";
+    const targets = exportEntryTargets(exportsValue, subpath);
+    if (!targets) return null;
+    return { rule: rules.exports, paths: [...new Set(targets.map((t) => posix.join(dir, t)))] };
+  };
   const out = [];
-  for (const file of routeEntryFiles(repoRoot)) {
+  for (const file of files) {
     const own = posix.dirname(file);
     const counts = new Map();
     for (const { specifier, line } of moduleSpecifiersOf({ file, text: readFileSync(join(repoRoot, file), "utf8") })) {
-      // A relative or tsconfig-aliased specifier only; a path no file completes is compared as written.
-      const path = specifierPath(specifier, file, aliases);
-      if (path === null) continue;
-      const imported = modules.tryFile(path) ?? path;
-      let named = reported.has(imported) ? imported : null;
-      for (let d = posix.dirname(imported); !named && d !== "." && d !== "/" && d !== ""; d = posix.dirname(d)) {
-        if (reported.has(d) && own !== d && !own.startsWith(`${d}/`)) named = d;
+      // A path no file completes is compared as written. Any other bare specifier is not read.
+      const r = reached(specifier, file);
+      if (!r) continue;
+      for (const imported of r.paths) {
+        let named = reported.has(imported) ? imported : null;
+        for (let d = posix.dirname(imported); !named && d !== "." && d !== "/" && d !== ""; d = posix.dirname(d)) {
+          if (reported.has(d) && own !== d && !own.startsWith(`${d}/`)) named = d;
+        }
+        if (!named) continue;
+        out.push(
+          finding(
+            r.rule,
+            file,
+            line,
+            occurrenceDetail(counts, r.rule, `imports ${imported} (${reported.get(named)})`),
+            message,
+          ),
+        );
       }
-      if (!named) continue;
-      out.push(
-        finding(
-          PAGE_IMPORT_RULE,
-          file,
-          line,
-          occurrenceDetail(counts, PAGE_IMPORT_RULE, `imports ${imported} (${reported.get(named)})`),
-          "a core page imports a module core names after an outside vendor's extension; core never names an installed extension",
-        ),
-      );
     }
   }
   return out;
+}
+
+// `core-app-file-imports-vendor-named-module` (cinatra#5361, stage 3): a product code file under
+// `src/app` that is no route entry file, read as the two page rules above read a route entry file.
+// It is a rule of its own because a rule on main only shrinks: the new population is seeded once
+// with what it finds. See the section of the same name in
+// docs/internals/contracts/core-extension-border.md.
+export const APP_FILE_IMPORT_RULE = "core-app-file-imports-vendor-named-module";
+
+/** The product code files under `src/app` that are no route entry file, repo-relative and sorted:
+ *  the files this gate's product walk takes there (walkProductFiles: isProductFile names, without the
+ *  folders of SKIP_DIRS, GENERATED_PATHS and FIXTURE_PATHS; a symlink is not followed), less every
+ *  file `appEntryReading` reads, which stays with the two page rules. */
+export function appNonEntryFiles(repoRoot) {
+  return walkProductFiles(join(repoRoot, "src", "app"), [], repoRoot)
+    .map((abs) => relative(repoRoot, abs).split(sep).join("/"))
+    .filter((r) => appEntryReading(r) !== "read")
+    .sort();
+}
+
+/** The findings of `core-app-file-imports-vendor-named-module`: each file of appNonEntryFiles is read
+ *  exactly as pageVendorImportFindings reads a route entry file (the import forms of
+ *  moduleSpecifiersOf; a relative or tsconfig-aliased specifier, and a bare specifier through a
+ *  workspace package's `exports` entry in the two forms exportEntryTargets reads; one hop), and every
+ *  finding of both roads belongs to this one rule. */
+export function appFileVendorImportFindings({ repoRoot, vendorFindings, aliases = [], workspaceDirs = new Map() }) {
+  return pageVendorImportFindings({
+    repoRoot,
+    vendorFindings,
+    aliases,
+    workspaceDirs,
+    files: appNonEntryFiles(repoRoot),
+    rules: { direct: APP_FILE_IMPORT_RULE, exports: APP_FILE_IMPORT_RULE },
+    message: "a core file under src/app imports a module core names after an outside vendor's extension; core never names an installed extension",
+  });
 }
 
 // `vendor-short-name-in-core-table` and `vendor-short-name-in-core-job` (cinatra#5357, stage 2):
@@ -3953,6 +4155,10 @@ export function vendorDeclaredNameFindings({ rule, declared, vendors }) {
 export const KNOWN_RULES = new Set([
   // cinatra#5361, stage 1.
   "core-page-imports-vendor-named-module",
+  // cinatra#5361, stage 2: the same property through a workspace package's `exports` map.
+  "core-page-imports-vendor-named-package-export",
+  // cinatra#5361, stage 3: the same property for the files under src/app that are no route entry.
+  "core-app-file-imports-vendor-named-module",
   "pack-table-literal",
   "pack-type-id-in-core",
   "pack-package-name-branch",
@@ -3994,6 +4200,8 @@ export const KNOWN_RULES = new Set([
   "vendor-short-name-in-core-job",
   // cinatra#5357, stage 3.
   "vendor-short-name-in-core-export",
+  // cinatra#5360, stage 2: the build config manifest and the migration ledger fragments.
+  "pack-slug-in-core-manifest-json",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -4298,6 +4506,10 @@ export function scanRepository({
     const text = readFileSync(join(repoRoot, file), "utf8");
     findings.push(...scanOutsideRootsFile({ file, text, json, packs, workspacePackages, declaredTypeIds: typeIds }));
   }
+  // cinatra#5360, stage 2: the build config manifest and the migration ledger fragments.
+  for (const file of manifestJsonFiles(repoRoot)) {
+    findings.push(...scanManifestJson({ file, text: readFileSync(join(repoRoot, file), "utf8"), packs }));
+  }
   keepRecordedKindDetails(findings, baseline.entries);
   // FAIL CLOSED (cinatra#4852): a tree whose product code holds no step-screen
   // kind table would turn the rule off in silence, so it is refused.
@@ -4334,7 +4546,10 @@ export function scanRepository({
     const vendorFindings = vendorShortNameFindings({ names, vendors });
     findings.push(...vendorFindings);
     // cinatra#5361, stage 1: a route entry file that imports a module the line above reports.
-    findings.push(...pageVendorImportFindings({ repoRoot, vendorFindings, aliases }));
+    // cinatra#5361, stage 2: the same, for an import through a workspace package's `exports` map.
+    findings.push(...pageVendorImportFindings({ repoRoot, vendorFindings, aliases, workspaceDirs }));
+    // cinatra#5361, stage 3: the same reading for the files under src/app that are no route entry.
+    findings.push(...appFileVendorImportFindings({ repoRoot, vendorFindings, aliases, workspaceDirs }));
     // cinatra#5357, stage 2: the tables and background jobs core declares, with the same vendors.
     findings.push(
       ...vendorDeclaredNameFindings({ rule: VENDOR_TABLE_RULE, declared: coreDeclaredTables(repoRoot), vendors }),
