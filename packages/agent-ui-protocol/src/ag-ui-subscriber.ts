@@ -3,6 +3,11 @@ import "server-only";
 import { readRecentRunEventsReverse, readRunEvents } from "@cinatra-ai/a2a";
 
 import type { AgUiEvent } from "./events";
+import {
+  a2uiMessageSurfaceId,
+  readA2UiMessage,
+  type A2UiMessage,
+} from "./a2ui-messages";
 
 /**
  * Does this INTERRUPT declare a typed lifecycle interaction (cinatra#2568)?
@@ -118,7 +123,8 @@ export async function readLatestAgUiInterrupt(
 //
 // The unified stream (cinatra:a2a:events:{runId}) carries events from both
 // A2A producers and AG-UI producers. Each payload carries a `channel`
-// discriminator; this subscriber filters to `channel === "ag-ui"`.
+// discriminator; this subscriber filters to `channel === "ag-ui"` (plus
+// `channel === "a2ui"` when the caller sets `includeA2Ui`).
 //
 // API:
 //   - subscribeToAgUiEvents -> yields AgUiEvent (backwards compatible)
@@ -145,7 +151,19 @@ export type AgUiSubscribeOptions = {
   fromId?: string;
   /** Kept for backwards compatibility with existing callers; ignored here. */
   redisUrl?: string;
+  /**
+   * Also yield the run's A2UI frames (`channel === "a2ui"`, cinatra#5650) as
+   * `{ id, a2ui }` items, in log order beside the AG-UI events and on the same
+   * resume cursor. Off by default: a caller that does not ask gets exactly the
+   * AG-UI events it always got.
+   */
+  includeA2Ui?: boolean;
 };
+
+/** One item of a run's stream when A2UI frames are included. */
+export type RunUiStreamItem =
+  | { id: string; event: AgUiEvent; a2ui?: undefined }
+  | { id: string; event?: undefined; a2ui: A2UiMessage };
 
 /**
  * Yield AG-UI events for the given run, filtered from the unified Redis
@@ -158,7 +176,10 @@ export async function* subscribeToAgUiEvents(
   runId: string,
   options: AgUiSubscribeOptions = {},
 ): AsyncGenerator<AgUiEvent> {
-  for await (const { event } of subscribeToAgUiEventsWithId(runId, options)) {
+  for await (const { event } of subscribeToAgUiEventsWithId(runId, {
+    ...options,
+    includeA2Ui: false,
+  })) {
     yield event;
   }
 }
@@ -167,10 +188,18 @@ export async function* subscribeToAgUiEvents(
  * Variant that also yields the Redis Streams entry ID so SSE routes can emit
  * `id: <id>\n` frames and browser EventSource auto-resumes on reconnect.
  */
+export function subscribeToAgUiEventsWithId(
+  runId: string,
+  options: AgUiSubscribeOptions & { includeA2Ui: true },
+): AsyncGenerator<RunUiStreamItem>;
+export function subscribeToAgUiEventsWithId(
+  runId: string,
+  options?: AgUiSubscribeOptions,
+): AsyncGenerator<{ id: string; event: AgUiEvent }>;
 export async function* subscribeToAgUiEventsWithId(
   runId: string,
   options: AgUiSubscribeOptions = {},
-): AsyncGenerator<{ id: string; event: AgUiEvent }> {
+): AsyncGenerator<RunUiStreamItem> {
   const inactivityMs =
     options.inactivityTimeoutMs ?? DEFAULT_INACTIVITY_TIMEOUT_MS;
 
@@ -182,6 +211,21 @@ export async function* subscribeToAgUiEventsWithId(
     // Filter - unified stream also carries A2A-channel events from the
     // same run (e.g. when both producers emit during a single run).
     const channel = (payload as { channel?: string }).channel;
+    if (channel === "a2ui" && options.includeA2Ui) {
+      const { channel: _a2uiChannel, ...frame } = payload as Record<string, unknown>;
+      void _a2uiChannel;
+      const message = readA2UiMessage(frame);
+      // A surface of this run is the run id itself or `<runId>:<suffix>`
+      // (a2ui-adapter.ts). A malformed frame, or one naming another run's
+      // surface, is dropped here and the stream goes on.
+      const surfaceId = message ? a2uiMessageSurfaceId(message) : "";
+      if (!message || (surfaceId !== runId && !surfaceId.startsWith(`${runId}:`))) {
+        console.warn("[ag-ui-subscriber] dropped a2ui frame %s for run %s", id, runId);
+        continue;
+      }
+      yield { id, a2ui: message };
+      continue;
+    }
     if (channel !== "ag-ui") continue;
 
     // Strip the channel discriminator before yielding so the event matches

@@ -23,7 +23,8 @@ import { subscribeToAgUiEventsWithId } from "@cinatra-ai/agent-ui-protocol/serve
 //   disconnected EventSource reconnecting with `Last-Event-ID: <id>`
 //   resumes from the correct cursor — no events lost during transient
 //   network drops. Initial page load may still seed state from the
-//   DB-backed REST endpoint for a faster first paint.
+//   DB-backed REST endpoint for a faster first paint. The run's A2UI
+//   frames ride the same log and cursor as named `event: a2ui` frames.
 //
 // ERROR CONTRACT:
 //   Transport failures close the stream silently and log server-side —
@@ -235,9 +236,24 @@ export async function GET(request: Request, context: RouteContext) {
         const gen = subscribeToAgUiEventsWithId(decodedRunId, {
           signal: abortController.signal,
           fromId,
+          includeA2Ui: true,
         });
-        for await (const { id, event } of gen) {
+        for await (const item of gen) {
           if (closed) break;
+          if (item.a2ui) {
+            // The run's A2UI frames (cinatra#5650) come off the same per-run
+            // log this caller was authorized for above, on the same `id:`
+            // cursor. They go out as the NAMED SSE event `a2ui`: an
+            // EventSource `onmessage` reader never receives a named event, and
+            // the frame carries no `type`, so no AG-UI reader takes it for one.
+            controller.enqueue(
+              encoder.encode(
+                `id: ${item.id}\nevent: a2ui\ndata: ${JSON.stringify(item.a2ui)}\n\n`,
+              ),
+            );
+            continue;
+          }
+          const { id, event } = item;
           if (!(await forwardHoldFrame(event))) continue;
           // SSE id: field enables browser EventSource auto-resume via
           // Last-Event-ID on reconnect. Redis Streams native IDs are

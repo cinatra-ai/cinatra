@@ -83,3 +83,39 @@ export type A2UiMessage =
   | UpdateComponentsMessage
   | UpdateDataModelMessage
   | DeleteSurfaceMessage;
+
+// ---------------------------------------------------------------------------
+// Reading a message off a wire (cinatra#5650). A frame that does not carry
+// exactly the envelope version plus ONE known message with a string
+// `surfaceId` is refused (null), never thrown: a reader drops it and goes on.
+// The check is structural only; the components and the data model are the
+// renderer's to read.
+// ---------------------------------------------------------------------------
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function readA2UiMessage(value: unknown): A2UiMessage | null {
+  if (!isPlainObject(value) || value.version !== A2UI_ENVELOPE_VERSION) return null;
+  const keys = Object.keys(value).filter((key) => key !== "version");
+  if (keys.length !== 1) return null;
+  const type = keys[0] as A2UiMessageType;
+  if (!A2UI_MESSAGE_TYPES.includes(type)) return null;
+  const body = value[type];
+  if (!isPlainObject(body) || typeof body.surfaceId !== "string" || !body.surfaceId) {
+    return null;
+  }
+  if (type === "createSurface" && typeof body.catalogId !== "string") return null;
+  if (type === "updateComponents" && !Array.isArray(body.components)) return null;
+  if (type === "updateDataModel" && typeof body.path !== "string") return null;
+  return value as unknown as A2UiMessage;
+}
+
+/** The surface a message addresses. */
+export function a2uiMessageSurfaceId(message: A2UiMessage): string {
+  if ("createSurface" in message) return message.createSurface.surfaceId;
+  if ("updateComponents" in message) return message.updateComponents.surfaceId;
+  if ("updateDataModel" in message) return message.updateDataModel.surfaceId;
+  return message.deleteSurface.surfaceId;
+}

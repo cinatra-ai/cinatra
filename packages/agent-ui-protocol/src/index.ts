@@ -47,7 +47,11 @@ export type {
   ComponentDefinition,
 } from "./a2ui-messages";
 
-export { A2UI_MESSAGE_TYPES } from "./a2ui-messages";
+export {
+  A2UI_MESSAGE_TYPES,
+  readA2UiMessage,
+  a2uiMessageSurfaceId,
+} from "./a2ui-messages";
 
 // ---------------------------------------------------------------------------
 // Email sender field whitelist (tier-neutral, provider-neutral)

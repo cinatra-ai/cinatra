@@ -7,6 +7,11 @@ import {
   readLifecycleInterruptInteraction,
   type LifecycleInterruptInteraction,
 } from "@cinatra-ai/agent-ui-protocol/renderable-views/lifecycle-cards";
+import {
+  a2uiMessageSurfaceId,
+  readA2UiMessage,
+  type A2UiMessage,
+} from "@cinatra-ai/agent-ui-protocol";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
 
 // ---------------------------------------------------------------------------
@@ -108,7 +113,32 @@ export type AgUiRunStreamResult = {
    * safely JSON.stringify without a guard.
    */
   dataPartFrames: Record<string, unknown>[];
+  /**
+   * The run's A2UI frames (cinatra#5650), per surface id: each live surface's
+   * messages in arrival order since its latest `createSurface`. A2UI applies
+   * them in order (create, then component and data-model updates by id and
+   * path), so a renderer rebuilds the surface by replaying the list. A repeated
+   * `createSurface` starts the list again, `deleteSurface` removes the entry,
+   * and an update for a surface that was never created is dropped. Nothing
+   * draws these yet.
+   */
+  a2uiSurfaces: Record<string, A2UiMessage[]>;
 };
+
+function applyA2UiFrame(
+  surfaces: Record<string, A2UiMessage[]>,
+  frame: A2UiMessage,
+): Record<string, A2UiMessage[]> {
+  const surfaceId = a2uiMessageSurfaceId(frame);
+  if ("createSurface" in frame) return { ...surfaces, [surfaceId]: [frame] };
+  if (!surfaces[surfaceId]) return surfaces;
+  if ("deleteSurface" in frame) {
+    const { [surfaceId]: _deleted, ...rest } = surfaces;
+    void _deleted;
+    return rest;
+  }
+  return { ...surfaces, [surfaceId]: [...surfaces[surfaceId], frame] };
+}
 
 // ---------------------------------------------------------------------------
 // Hook
@@ -116,10 +146,13 @@ export type AgUiRunStreamResult = {
 
 type RunStreamEvent = { type: string; [key: string]: unknown };
 type RunStreamListener = (event: RunStreamEvent) => void;
+type A2UiFrameListener = (frame: A2UiMessage) => void;
 type SharedRunStream = {
   source: EventSource;
   listeners: Set<RunStreamListener>;
   events: RunStreamEvent[];
+  a2uiListeners: Set<A2UiFrameListener>;
+  a2uiFrames: A2UiMessage[];
   closed: boolean;
 };
 
@@ -131,7 +164,11 @@ function closeRunStream(stream: SharedRunStream) {
   stream.source.close();
 }
 
-function subscribeToRunStream(runId: string, listener: RunStreamListener) {
+function subscribeToRunStream(
+  runId: string,
+  listener: RunStreamListener,
+  a2uiListener: A2UiFrameListener,
+) {
   let stream = runStreams.get(runId);
   if (!stream) {
     const source = new EventSource(`/api/agents/runs/${encodeURIComponent(runId)}/stream`);
@@ -139,6 +176,8 @@ function subscribeToRunStream(runId: string, listener: RunStreamListener) {
       source,
       listeners: new Set(),
       events: [],
+      a2uiListeners: new Set(),
+      a2uiFrames: [],
       closed: false,
     };
     runStreams.set(runId, shared);
@@ -158,18 +197,37 @@ function subscribeToRunStream(runId: string, listener: RunStreamListener) {
         closeRunStream(shared);
       }
     };
+    // The run's A2UI frames arrive as the named SSE event `a2ui` (the route
+    // sends them so `onmessage` never sees them). A frame that does not parse
+    // or is not an A2UI message is dropped.
+    source.addEventListener("a2ui", (message: MessageEvent<string>) => {
+      if (shared.closed) return;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(message.data);
+      } catch {
+        return;
+      }
+      const frame = readA2UiMessage(parsed);
+      if (!frame) return;
+      shared.a2uiFrames.push(frame);
+      for (const subscriber of [...shared.a2uiListeners]) subscriber(frame);
+    });
     // EventSource reconnects itself on transient errors. Only a terminal
     // event or the final subscriber leaving closes the shared transport.
   }
 
   stream.listeners.add(listener);
+  stream.a2uiListeners.add(a2uiListener);
   // A panel can mount after its watcher has already received events. Preserve
   // the server's replay behavior for that panel without opening another source.
   // The history and terminal state live only as long as this run has listeners.
   for (const event of stream.events) listener(event);
+  for (const frame of stream.a2uiFrames) a2uiListener(frame);
 
   return () => {
     stream.listeners.delete(listener);
+    stream.a2uiListeners.delete(a2uiListener);
     if (stream.listeners.size === 0) {
       closeRunStream(stream);
       runStreams.delete(runId);
@@ -206,6 +264,7 @@ export function useAgUiRunStream(
     useState<LifecycleInterruptContext | null>(null);
   const [streamedText, setStreamedText] = useState<string>(initialStreamedText ?? "");
   const [dataPartFrames, setDataPartFrames] = useState<Record<string, unknown>[]>([]);
+  const [a2uiSurfaces, setA2UiSurfaces] = useState<Record<string, A2UiMessage[]>>({});
   const [streamSeed, setStreamSeed] = useState({ runId, enabled, initialStreamedText });
 
   // Reset before rendering a changed subscription, so another run's output
@@ -220,6 +279,7 @@ export function useAgUiRunStream(
     if (enabled) {
       setStreamedText(initialStreamedText ?? "");
       setDataPartFrames([]);
+      setA2UiSurfaces({});
       setError(null);
       setPresentationHint(null);
       setInterruptContext(null);
@@ -244,6 +304,13 @@ export function useAgUiRunStream(
 
   useEffect(() => {
     if (!enabled) return;
+
+    // A terminally-failed run's surfaces are dead gates like its INTERRUPTs
+    // (cinatra#809), so replayed A2UI frames are not kept for it.
+    const onA2UiFrame = (frame: A2UiMessage) => {
+      if (seededFailed) return;
+      setA2UiSurfaces((prev) => applyA2UiFrame(prev, frame));
+    };
 
     return subscribeToRunStream(runId, (event) => {
       switch (event.type) {
@@ -391,7 +458,7 @@ export function useAgUiRunStream(
           // Unknown or future event types (TOOL_CALL_*) — silently skip.
           break;
       }
-    });
+    }, onA2UiFrame);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runId, enabled, initialStreamedText]); // Re-seed on prop change
 
@@ -404,5 +471,6 @@ export function useAgUiRunStream(
     lifecycleInterrupt,
     streamedText,
     dataPartFrames,
+    a2uiSurfaces,
   };
 }

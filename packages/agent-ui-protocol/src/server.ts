@@ -34,6 +34,7 @@ export {
   readLatestAgUiInterrupt,
   type AgUiSubscribeOptions,
   type LatestAgUiInterrupt,
+  type RunUiStreamItem,
 } from "./ag-ui-subscriber";
 
 export {
