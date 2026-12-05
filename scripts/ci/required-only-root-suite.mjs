@@ -302,8 +302,8 @@
 // cinatra#5618, NO_ASSERTION_TEST_RECORDED_BY_NAME). A test whose body returns
 // early when an optional extension is absent (`if (!existsSync(<extension
 // path>)) return;`, or a loop over the extensions on disk that runs zero
-// times) passes without the option below and proves nothing. In the unit
-// suites (root, agents, packages: TEST_RECORD_SUITES) pass 1 itself runs with
+// times) passes without the option below and proves nothing. In every suite
+// (the unit suites and the integration suites) pass 1 itself runs with
 // ENFORCING_ARGS: vitest's option --expect.requireAssertions
 // (REQUIRE_ASSERTIONS), --bail=0 and --retry=0. WHAT THE CHECK READS: every
 // test of every file that pass 1 runs, by the runner's own result; no file is
@@ -344,8 +344,12 @@
 // on disk, not in the suite's folder (for the packages list: not in a package
 // it lists), or stands in `files` or `skippedInBothTrees` (those files do not
 // run in pass 1), a test in both kinds, and both kinds in the integration
-// lists (pass 1 does not enforce assertions there, and the root unit job could
-// not prove them: next stage).
+// lists. THE INTEGRATION LISTS TAKE NO RECORDS (cinatra#5618): only the lists of
+// the unit suites (root, agents, packages: TEST_RECORD_SUITES) take them,
+// because the one job that proves a record, the root unit job, has no
+// database. In an integration suite (agents-integration, root-integration,
+// root-integration-files) every test that asserts nothing in pass 1 fails the
+// run by file and full test name; the way out is a test that asserts.
 //   Who proves the full-tree column: proveTestRecordsInFullTree(), called by a
 // test of __tests__/required-only-test-records.test.mjs in the root unit job
 // ("Perpetual core invariants"), in fullTreeEnv, without the signal. Per
@@ -395,7 +399,7 @@
 // WHICH ROOT INTEGRATION TIERS THE WORKFLOWS RUN is not read by this script:
 // scripts/ci/__tests__/required-only-tiers-not-yet-run.test.mjs takes them from scripts/audit/ci-pinned-tests-exist.mjs and fails on one that this run does not cover and scripts/ci/required-only-tiers-not-yet-run.list.json does not name (cinatra#5528).
 //
-// LIMITS, NEXT STAGE (not built). Pass 1 does not enforce assertions in the integration suites (agents-integration, root-integration, root-integration-files) yet: their files need a database, so the root unit job could not prove a record (next stage, cinatra#5618).
+// LIMITS, NEXT STAGE (not built). A record in an integration list would need its full-tree proof in a job with a database; no such job runs the proof today, and adding one is a workflow change (next stage).
 // The readers list takes only files of the root suite: a reader in another suite (agents, packages, root-integration-files; none today) is refused until the check reads that suite's file list (next stage, cinatra#5525).
 // The single root integration test files a workflow runs (the suite root-integration-files) are not compared with the workflow's steps by any test: the list is written by hand from "Extension-anchor lifecycle DB tests" (next stage, cinatra#5528). The tiers a workflow runs are compared with this run by the test named above.
 // The integration suite of packages/a2a is not run here yet (next stage,
@@ -432,9 +436,9 @@
 //             in both trees (must pass; one shard of it with --shard); pass 2:
 //             both kinds alone (each listed file must still fail, each file
 //             skipped in both trees must still be fully skipped; with --shard, in
-//             shard 1 only); in the unit suites pass 1 runs with
-//             --expect.requireAssertions (every test that asserts nothing is
-//             recorded by name).
+//             shard 1 only); pass 1 runs with --expect.requireAssertions
+//             (every test that asserts nothing is recorded by name in a unit
+//             suite, and fails the run in an integration suite).
 //             Each failure prints the exact file list to add or remove.
 //   --derive  print a candidate list: every test file of the suite whose strings
 //             name an optional extension (a pinned package outside
@@ -663,7 +667,7 @@ export function parseFullySkipped(text, listedFiles) {
 export const TEST_RECORD_RULE = "NO_ASSERTION_TEST_RECORDED_BY_NAME";
 /** The two records of one test, keyed by file and full test name. */
 export const TEST_RECORD_KINDS = Object.freeze(["returnsEarlyHere", "countsNothingAnywhere"]);
-/** The suites whose pass 1 enforces assertions and whose lists take the two records. */
+/** The suites whose lists take the two records (the unit suites: the root unit job proves a record, and it has no database); pass 1 enforces assertions in every suite. */
 export const TEST_RECORD_SUITES = Object.freeze(["root", "agents", "packages"]);
 /** The option of pass 1 in a unit suite and of the test proof. */
 export const REQUIRE_ASSERTIONS = "--expect.requireAssertions";
@@ -700,7 +704,7 @@ export function parseTestRecords(text, { suiteName = "root", notRun = [] } = {})
   for (const kind of TEST_RECORD_KINDS) {
     const field = doc?.[kind];
     if (field === undefined) continue;
-    if (!TEST_RECORD_SUITES.includes(suiteName)) throw new Error(`its \`${kind}\` is not taken by the ${suiteName} list: pass 1 enforces assertions in the unit suites only (${TEST_RECORD_SUITES.join(", ")}), and the root unit job could not prove the record (next stage)`);
+    if (!TEST_RECORD_SUITES.includes(suiteName)) throw new Error(`its \`${kind}\` is not taken by the ${suiteName} list: records are taken in the unit suites only (${TEST_RECORD_SUITES.join(", ")}): the root unit job, which proves a record, has no database`);
     if (!field || typeof field !== "object" || Array.isArray(field)) throw new Error(`its \`${kind}\` is not an object of file: { full test name: value }`);
     for (const [file, tests] of Object.entries(field)) {
       if (!isRepoRelative(file)) throw new Error(`${file} in \`${kind}\` is not a repository-relative path`);
@@ -1366,17 +1370,18 @@ export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "r
   if (suite.group && shard) throw new Error(`--shard is not taken by the suite "${name}"`);
   const check = runCheck({ root, env, suite: name });
   if (!check.ok) return check;
-  // Pass 3 runs in the unit suites only (see A TEST THAT ASSERTS NOTHING HERE).
-  const tests = TEST_RECORD_SUITES.includes(name) ? check.tests : null;
+  // Pass 1 enforces assertions in every suite; only the unit suites' lists take records (see A TEST THAT ASSERTS NOTHING HERE).
+  const recordable = TEST_RECORD_SUITES.includes(name);
+  const tests = recordable ? check.tests : NO_RECORDS;
   if (!suite.group) {
-    const r = runPasses({ root, suite, files: check.files, shard, proven: check.proven, everywhere: check.everywhere, tests });
+    const r = runPasses({ root, suite, files: check.files, shard, proven: check.proven, everywhere: check.everywhere, tests, recordable });
     return { ok: r.ok, lines: [...check.lines, ...r.lines] };
   }
   let ok = true;
   const lines = [];
   for (const member of Object.keys(check.members).sort()) {
     const one = packageSuite(suite, member, check.envs?.[member]);
-    const r = runPasses({ root, suite: one, files: check.members[member], shard: null, proven: check.proven, everywhere: rowsOfMember(check.everywhere, one), tests: tests && testsOfMember(tests, one) });
+    const r = runPasses({ root, suite: one, files: check.members[member], shard: null, proven: check.proven, everywhere: rowsOfMember(check.everywhere, one), tests: testsOfMember(tests, one), recordable });
     ok = ok && r.ok;
     lines.push(...r.lines);
   }
@@ -1384,7 +1389,7 @@ export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "r
 }
 
 /** Both passes of one suite (one folder) over its listed `files`. */
-function runPasses({ root, suite, files, shard, proven = new Set(), everywhere = {}, tests = null }) {
+function runPasses({ root, suite, files, shard, proven = new Set(), everywhere = {}, tests = NO_RECORDS, recordable = true }) {
   const { tag, list } = suite;
   const listed = Object.keys(files).sort();
   const named = Object.keys(everywhere).sort();
@@ -1407,8 +1412,8 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
   const passOne = !(suite.only && listed.length);
   if (!passOne) lines.push(`${tag} pass 1: the file is listed; it runs in pass 2 only.`);
   else console.log(`${tag} pass 1${part}: \`${base.join(" ")}${shardArgs.length ? ` ${shardArgs[0]}` : ""}\` in ${suite.dir} without the ${both}`);
-  // In the unit suites (`tests`: TEST_RECORD_SUITES) pass 1 enforces assertions (A TEST THAT ASSERTS NOTHING HERE).
-  const enforcing = Boolean(tests);
+  // Pass 1 enforces assertions in every suite (A TEST THAT ASSERTS NOTHING HERE).
+  const enforcing = true;
   const first = passOne ? vitest(cwd, [...base, ...shardArgs, ...local.flatMap((f) => ["--exclude", literalGlob(f)]), ...(enforcing ? ENFORCING_ARGS : [])], join(dir, "pass1.json"), env, { requireRecord: enforcing }) : null;
   if (first?.report) for (const f of reportRows(first.report, root).keys()) ranFiles.add(f);
   // Every file of pass 1 must pass: a strict run (rule 2). A single test file's run may report only that file.
@@ -1493,8 +1498,8 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
     }
     ok = ok && runsOk;
   }
-  if (tests) {
-    const r = judgeTestsOfFirstPass({ root, suite, firstStatuses, firstReport: first?.report, tests, part });
+  if (passOne) {
+    const r = judgeTestsOfFirstPass({ root, suite, firstStatuses, firstReport: first?.report, tests, recordable, part });
     ok = ok && r.ok;
     lines.push(...r.lines);
     const again = declaredToFailAgain({ root, suite, cwd, base, dir, env, firstStatuses, first, part });
@@ -1543,6 +1548,11 @@ const TESTS_WRONG = {
   "countsNothingAnywhere:asserts": "test(s) in `countsNothingAnywhere` ran in pass 1 and did not assert nothing (they assert now, or no test of that name ran); REMOVE them from `countsNothingAnywhere` in",
 };
 export const testsMessage = (record, status) => TESTS_WRONG[`${record}:${status}`];
+/** What pass 1 of an integration suite tells the author of a test that asserts nothing (THE INTEGRATION LISTS TAKE NO RECORDS). */
+export const NOT_RECORDABLE =
+  "test(s) ran and asserted nothing with only the required extensions present (vitest's no-assertion error under --expect.requireAssertions); an integration list takes no records (no job with a database proves one in the full tree): make each test assert. The list is";
+/** The records of a suite whose list takes none. */
+export const NO_RECORDS = Object.freeze({ returnsEarlyHere: Object.freeze({}), countsNothingAnywhere: Object.freeze({}) });
 /** How to record a test that asserts nothing, and how each record is proven. */
 export const RECORD_HOW = [
   "`returnsEarlyHere` with the issue that moves its proof into the extension, when the test asserts with the extensions present (it returns early here): the full-tree proof runs it by name with --expect.requireAssertions and requires it to pass there;",
@@ -1586,7 +1596,7 @@ function declaredToFailAgain({ root, suite, cwd, base, dir, env, firstStatuses, 
  * stand in a record, and every recorded test of those files must be one.
  * Returns `{ ok, lines }`.
  */
-function judgeTestsOfFirstPass({ root, suite, firstStatuses, firstReport, tests, part }) {
+function judgeTestsOfFirstPass({ root, suite, firstStatuses, firstReport, tests, recordable, part }) {
   const { tag, list } = suite;
   const lines = [];
   if (!firstStatuses) return { ok: false, lines };
@@ -1607,7 +1617,9 @@ function judgeTestsOfFirstPass({ root, suite, firstStatuses, firstReport, tests,
   for (const [key, ws] of groups) {
     ok = false;
     const [record] = key.split(":");
-    if (record === "unlisted") {
+    if (record === "unlisted" && !recordable) {
+      lines.push(`${tag} FAIL — pass 1: ${ws.length} ${NOT_RECORDABLE} ${list}:`, ...ws.map((w) => `  - ${testKey(w)}`));
+    } else if (record === "unlisted") {
       lines.push(`${tag} FAIL — pass 1: ${ws.length} ${testsMessage("unlisted", "asserts nothing")} ${list}:`, ...RECORD_HOW.map((h) => `${tag}   ${h}`));
       const byFile = new Map();
       for (const w of ws) byFile.set(w.file, [...(byFile.get(w.file) ?? []), w.test]);
@@ -1616,7 +1628,7 @@ function judgeTestsOfFirstPass({ root, suite, firstStatuses, firstReport, tests,
       lines.push(`${tag} FAIL — pass 1: ${ws.length} ${testsMessage(record, "asserts")} ${list}:`, ...ws.map((w) => `  - ${testKey(w)}`));
     }
   }
-  if (ok) lines.push(`${tag} pass 1${part} tests OK — ${judged.size} passing test file(s) ran with ${REQUIRE_ASSERTIONS}; ${found.length} test(s) asserted nothing, each recorded by name.`);
+  if (ok) lines.push(`${tag} pass 1${part} tests OK — ${judged.size} passing test file(s) ran with ${REQUIRE_ASSERTIONS}; ${found.length} test(s) asserted nothing${recordable ? ", each recorded by name" : ""}.`);
   return { ok, lines };
 }
 
