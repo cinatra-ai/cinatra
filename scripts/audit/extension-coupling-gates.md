@@ -68,7 +68,9 @@ road reads. It is not in the branch protection list. The job of
      workspace package through the two export forms the packages use (an
      exact key with a string target or a one-level conditions object of
      strings); any other form is not judged; it is a rule of its own because a later stage of a rule on main
-     is seeded once. Its tests run in the job "Canonical
+     is seeded once. `core-app-file-imports-vendor-named-module` reads, the
+     same way, the product code files under `src/app` that are no route entry
+     file. Its tests run in the job "Canonical
      extension invariants".
      List: `scripts/ci/core-extension-border-baseline.json`. Against the base, a
      new entry, a new recorded file or a raised count fails (a new rule is

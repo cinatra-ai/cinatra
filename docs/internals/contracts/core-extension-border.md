@@ -895,7 +895,7 @@ What the check reads:
   walked unless `appDirWalk` skips it, given whether this gate's own walk prunes it: so a page under
   a folder named `dist`, `tests` or `design-fixtures` is read, and `node_modules`, `.next` and the
   test double folders are not. A `page.mts` or `route.mjs` is a helper, not an entry file. Other
-  files next to the entry files (client components, server actions) are not read in this stage. The
+  files next to the entry files (client components, server actions) are read by stage 3 below. The
   shared reader decides by path only, so its decisions come first, and a symlink fails the check
   only when it is itself a route entry file or points at a folder the walk would enter; any other
   symlink is left alone.
@@ -989,10 +989,6 @@ Stated limits:
 
 Next stage:
 
-- the files under `src/app` that are not route entry files (client components, server actions and
-  helpers next to a page) and import a vendor-named module, for example
-  `src/app/configuration/llm/apis-page.tsx`, `src/app/setup/model/actions.ts` and
-  `src/app/campaigns/actions.ts`;
 - re-export and import chains past the first hop;
 - an extensionless type import that resolves only to a declaration file (`.d.ts`, `.d.mts`);
 - types named in JSDoc comments of JavaScript route files, once a public compiler function reaches
@@ -1003,12 +999,46 @@ Next stage:
   object, a `null` target or branch, a value that is not a string, and a target that does not start
   with `./`. No workspace package uses one of them today; when one does, the rule is extended with
   that form;
-- named from the review of pull request 5583: a helper that is not a route entry file and imports a
-  vendor-named module (`src/app/configuration/llm/apis-page.tsx`, about line 7), and a server action
-  that is not a route entry file and does the same (`src/app/setup/model/actions.ts`, about line 32);
 - the tool-table rule (`pack-named-core-tool-table`) asks `ts.resolveModuleName` for one file without
   the import's resolution mode; the three reviews of pull request 5595 showed that asking a resolver
   for one file can give the wrong file, so that rule's resolution is to be checked the same way.
+
+### `core-app-file-imports-vendor-named-module` (cinatra#5361, stage 3)
+
+A route ships more than its entry file: the helpers, client components and server actions beside it.
+This rule reads those files as the two page rules above read a route entry file. The review of pull
+request 5583 named two of them: `src/app/configuration/llm/apis-page.tsx` and
+`src/app/setup/model/actions.ts`.
+
+What the check reads:
+
+- The subject files: every product code file under `src/app` that this gate's product walk takes
+  (`walkProductFiles`: the names `isProductFile` accepts, without the folders of `SKIP_DIRS`,
+  `GENERATED_PATHS` and `FIXTURE_PATHS`), less every file `appEntryReading` reads. A route entry file
+  stays with the two page rules and is never reported under this rule; a file of this rule is never
+  reported under the page rules. A file under `__tests__` or a test double folder is not read.
+- The import forms, the resolution and the finding: those of the two page rules, by the same
+  function (`pageVendorImportFindings`): a relative or tsconfig-aliased specifier, and a bare
+  specifier of a workspace package through its `exports` entry in the two forms stage 2 reads. Both
+  roads give findings of this one rule. Each finding is keyed
+  `<file>::imports <module file> (<the vendor-name rule's detail>)`.
+
+The rule had 15 findings in 8 files when it was seeded: 7 in three helpers beside a page, 6 in three
+server action files and 2 in two other components. Two of them are vendor-named files that import a
+vendor-named sibling; they are recorded like the others. Each finding stands in the ledger with the
+issue that removes the imported module.
+
+Not judged (next stage):
+
+- files outside `src/app`;
+- transitive imports: what an imported module imports in turn;
+- a plain `require()` call.
+
+Stated limits (two of the page rules' limits, which hold here the same way):
+
+- one hop only: a file that imports a neutral module which re-exports a vendor-named one is not read;
+- a folder the file itself stands in is the file's own name and is left to
+  `vendor-short-name-in-core-name`.
 
 ### `vendor-short-name-in-core-table` and `vendor-short-name-in-core-job` (cinatra#5357, stage 2)
 
