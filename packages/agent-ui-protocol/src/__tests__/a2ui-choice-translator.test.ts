@@ -165,6 +165,84 @@ describe("translateChoiceGateToA2Ui", () => {
     expect(data).toMatchObject({ "a/b": { "c~d": rows } });
   });
 
+  // RFC 6901: a "~" is only valid as "~0" or "~1".
+  const VALID_POINTER = /^(?:\/(?:[^~]|~[01])*)+$/;
+  function emittedPaths(node: unknown, out: string[]): string[] {
+    if (Array.isArray(node)) node.forEach((item) => emittedPaths(item, out));
+    else if (node && typeof node === "object") {
+      for (const [k, v] of Object.entries(node)) {
+        if (k === "path" && typeof v === "string") out.push(v);
+        else emittedPaths(v, out);
+      }
+    }
+    return out;
+  }
+
+  it("refuses a rows path that is not a valid RFC 6901 pointer", async () => {
+    const translate = await loadTranslate();
+    expect(typeof translate).toBe("function");
+    for (const rowsPath of ["/bad~2key", "/trailing~", "/a~~b", "/a/~", "/ok/x~3"]) {
+      expect(() => (translate as Translate)({ ...base, rowsPath }), rowsPath).toThrow(/rowsPath .*JSON Pointer/);
+    }
+  });
+
+  it("valid escapes in the rows path reach the data model unescaped and every binding unchanged", async () => {
+    for (const [rowsPath, segments] of [
+      ["/a~01", ["a~1"]],
+      ["/x~10", ["x/0"]],
+      ["/a~1b/c~0d", ["a/b", "c~d"]],
+      ["/~0~1", ["~/"]],
+    ] as const) {
+      const translate = await loadTranslate();
+      const messages = (translate as Translate)({ ...base, rowsPath });
+      const { components, data } = await run({ ...base, rowsPath });
+      let node: unknown = data;
+      for (const seg of segments) node = (node as Record<string, unknown>)[seg];
+      expect(node, rowsPath).toEqual(rows);
+      const picker = components.find((c) => c.component === "ChoicePicker") as ComponentDefinition & {
+        options: { label: { path: string } }[];
+      };
+      expect(picker.options.map((o) => o.label.path)).toEqual(rows.map((_, i) => `${rowsPath}/${i}/title`));
+      const submit = components.find((c) => c.id === "submit-btn") as unknown as {
+        action: { event: { context: Record<string, unknown> } };
+      };
+      expect(submit.action.event.context.rows).toEqual({ path: rowsPath });
+      const paths = emittedPaths(messages, []);
+      expect(paths.length).toBeGreaterThan(0);
+      for (const p of paths) expect(p, p).toMatch(VALID_POINTER);
+    }
+  });
+
+  it("refuses rows the picker cannot draw: a duplicate or non-string id, a non-string title", async () => {
+    const translate = await loadTranslate();
+    expect(typeof translate).toBe("function");
+    const bad = [
+      [{ id: "q-1", title: "A" }, { id: "q-1", title: "B" }],
+      [{ id: 7, title: "A" }],
+      [{ id: "q-1", title: 7 }],
+      [{ id: "q-1", title: "A", detail: 7 }],
+    ];
+    for (const badRows of bad) {
+      expect(() => (translate as Translate)({ ...base, rows: badRows, minSelected: 1 }), JSON.stringify(badRows)).toThrow(/row/);
+    }
+  });
+
+  it("refuses a minimum or selection the surface cannot satisfy", async () => {
+    const translate = await loadTranslate();
+    expect(typeof translate).toBe("function");
+    for (const patch of [
+      { minSelected: -1 },
+      { minSelected: 1.5 },
+      { minSelected: 4 },
+      { selection: "one", minSelected: 2 },
+      { selection: "both" },
+    ]) {
+      expect(() => (translate as Translate)({ ...base, ...patch }), JSON.stringify(patch)).toThrow(/minSelected|selection/);
+    }
+    // Without rows there is nothing to pick: the minimum is not checked against the row count.
+    expect(() => (translate as Translate)({ ...base, rows: [], minSelected: 2 })).not.toThrow();
+  });
+
   it("is importable through its public package subpath", async () => {
     const mod = (await import("@cinatra-ai/agent-ui-protocol/choice-translator")) as Record<string, unknown>;
     expect(typeof mod.translateChoiceGateToA2Ui).toBe("function");

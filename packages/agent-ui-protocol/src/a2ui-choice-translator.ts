@@ -66,16 +66,31 @@ const OWN_DATA_KEYS = new Set(["selected", "minSelected", "selection", "read"]);
 const FORBIDDEN_SEGMENTS = new Set(["__proto__", "constructor", "prototype"]);
 
 /**
+ * A pointer segment may only use the two RFC 6901 escapes (`~0`, `~1`); any
+ * other `~` (`~2`, a trailing `~`, `~~`) makes the pointer invalid. The tilde
+ * rule of VALID_POINTER_SEGMENT in src/lib/connector-instance-trusted-read-verifier.ts
+ * (this package may not import from the app). That validator also refuses `%`
+ * because it reads `$ref` URI fragments; an A2UI binding is a plain pointer, so
+ * `%` is ordinary key text here.
+ */
+const VALID_POINTER_SEGMENT = /^(?:[^~]|~[01])*$/;
+
+/**
  * Parse an RFC 6901 JSON Pointer (~1 → "/", ~0 → "~") into segments and refuse
  * prototype keys. Mirrors parsePointer in packages/agents/src/auditor-apply.ts
- * (this package does not depend on the agents package).
+ * (this package does not depend on the agents package). rowsPath is the only
+ * pointer a caller gives; every binding the surface emits is this pointer,
+ * this pointer plus `/<index>/title`, or the constant CHOICE_SELECTED_PATH.
  */
 function parseRowsPath(pointer: string): string[] {
   if (!pointer.startsWith("/")) throw new Error(`rowsPath must be a JSON Pointer starting with "/": ${pointer}`);
-  const segments = pointer
-    .slice(1)
-    .split("/")
-    .map((seg) => seg.split("~1").join("/").split("~0").join("~"));
+  const raw = pointer.slice(1).split("/");
+  for (const seg of raw) {
+    if (!VALID_POINTER_SEGMENT.test(seg)) {
+      throw new Error(`rowsPath is not a valid JSON Pointer (a "~" must be followed by "0" or "1"): ${pointer}`);
+    }
+  }
+  const segments = raw.map((seg) => seg.split("~1").join("/").split("~0").join("~"));
   for (const seg of segments) {
     if (FORBIDDEN_SEGMENTS.has(seg)) throw new Error(`rowsPath segment not allowed: ${seg}`);
   }
@@ -83,6 +98,35 @@ function parseRowsPath(pointer: string): string[] {
     throw new Error(`rowsPath collides with the surface's own data: ${pointer}`);
   }
   return segments;
+}
+
+/**
+ * Refuse a selection, minimum or rows the surface cannot draw or satisfy:
+ * an unknown selection, a minimum that is not a whole number from zero, more
+ * than one for a single choice or more than the rows offered; a row id that is
+ * not a string or repeats (option values must be distinct); a title or detail
+ * that is not a string (the option labels bind to the titles written here).
+ */
+function checkChoice(input: ChoiceGateInput): void {
+  if (input.selection !== "one" && input.selection !== "several") {
+    throw new Error(`selection must be "one" or "several": ${String(input.selection)}`);
+  }
+  const min = input.minSelected;
+  if (!Number.isInteger(min) || min < 0) throw new Error(`minSelected must be a whole number from 0: ${String(min)}`);
+  if (input.selection === "one" && min > 1) throw new Error(`minSelected is more than one for a single choice: ${min}`);
+  const ids = new Set<string>();
+  for (const row of input.rows) {
+    if (typeof row.id !== "string") throw new Error(`row id must be a string: ${String(row.id)}`);
+    if (ids.has(row.id)) throw new Error(`row id repeats: ${row.id}`);
+    ids.add(row.id);
+    if (typeof row.title !== "string") throw new Error(`row title must be a string: ${row.id}`);
+    if (row.detail !== undefined && typeof row.detail !== "string") {
+      throw new Error(`row detail must be a string: ${row.id}`);
+    }
+  }
+  if (input.read === "ok" && input.rows.length > 0 && min > input.rows.length) {
+    throw new Error(`minSelected is more than the rows offered: ${min} > ${input.rows.length}`);
+  }
 }
 
 /** Set a value at the parsed path, walking own properties only. */
@@ -153,6 +197,7 @@ function actionButton(
 export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[] {
   const rowsPath = input.rowsPath ?? "/rows";
   const rowsSegments = parseRowsPath(rowsPath);
+  checkChoice(input);
   const components: ComponentDefinition[] = [
     { id: "question", component: "Text", text: input.question },
   ];
