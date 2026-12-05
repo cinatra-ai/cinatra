@@ -189,8 +189,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      stored with the run. Not proven there: the made-up tool offered to a run
      and called (cinatra#5560) and the stored object of a bound output
      (cinatra#5559).
-   - Not held yet: cinatra#5057 (open) for the points and families not proven
-     yet.
+   - cinatra#5057 closed with pull request 5628. Not proven yet: a port an
+     uploaded connector asks for, granted by the operator (cinatra#5546); the
+     stored object of a bound output (cinatra#5559); and the made-up tool
+     offered to a run and called (cinatra#5560).
 4. **Core's own tests and boot pass with only the required extensions
    present.**
    - `scripts/ci/required-only-root-suite.mjs`, run by the jobs
@@ -202,13 +204,24 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      suites). `scripts/ci/prune-extensions-to-required.mjs` removes the other
      extensions in those jobs and in "Presence-degraded build (required-only
      universe)", which also builds.
-   - Lists: `scripts/ci/required-only-root-suite.list.json` and
-     `scripts/ci/required-only-agents-suite.list.json`: a file added against
-     the base fails, and a listed file that passes fails.
-     `scripts/ci/required-only-packages-suite.list.json` names the packages
-     the run covers, each with its listed files: a file added to a package the
-     base lists fails and a package the base lists cannot leave, and a new
-     package may be added.
+   - Six lists, each read by that script (`--suite`):
+     `required-only-root-suite.list.json` (`pnpm test:root`, the two root
+     shard jobs); `required-only-agents-suite.list.json` (the agents unit
+     suite) and `required-only-packages-suite.list.json` (the unit suites of
+     the packages it names), both in the agents unit job;
+     `required-only-agents-integration-suite.list.json` (the agents
+     integration suite, "Presence-degraded agents integration suite", with the
+     gated job's disposable registry); `required-only-root-integration-suite.list.json`
+     (the root integration tiers it names) and
+     `required-only-root-integration-files.list.json` (the root test files a
+     full-tree step runs one by one, each with the environment of the step it
+     declares), both in "Presence-degraded root integration suites". A file
+     added to a list, or to a package, tier or test file that the base
+     already lists, fails, and a listed file that passes fails; a package or
+     tier the base lists cannot leave. A package, tier or test file that the
+     base does not list yet may arrive with its files. All under `scripts/ci/`.
+     `scripts/ci/required-only-tiers-not-yet-run.list.json` is empty: every
+     root tier a workflow runs is run here.
    - `scripts/ci/prod-boot-e2e.sh`, step "Prod-boot e2e — boot the core
      without private extensions" of the job `image` in `build-image.yml`. It
      boots the image that carries only the required extensions on a fresh
@@ -222,11 +235,36 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `scripts/ci/boot-rows-absent-extensions.list.json`; a key added against
      the base fails.
    - Not held yet: a row the boot writes after its dump (a later request, a
-     timer) is not read. The job "Presence-degraded agents unit suite
-     (required-only universe)" runs the unit suites of the workspace packages
-     on the packages list. The files on the three lists stand there with the
-     issue that moves each proof into the extension (cinatra#4853,
-     cinatra#5325).
+     timer) is not read. The files on the lists stand there with the issue
+     that moves each proof into the extension (cinatra#4853, cinatra#5325).
+     No required-only run exists for the flow runtime's pytest
+     (`validate-agents.yml`, which mounts every extension) or for the browser
+     suites (`e2e-rbac`, the chat Playwright run, `steps-browser`,
+     `e2e-app-suites`, `dashboard-live-verify`, `dev-hmr-smoke`). The a2a and
+     dashboards integration suites run in no tree (cinatra#5606,
+     cinatra#5607), nor do the 86 test files of cinatra#5610. A new single
+     root test file that a step pins directly, with no list entry, does not
+     fail CI. The thirteen variables of the root integration job's own `env`
+     that no full-tree step sets stand in `envBeyondFullTree` with their
+     reason.
+   - Where these jobs count. GitHub itself enforces on `main` the 20 contexts
+     of the classic branch protection and the 4 of the active ruleset
+     `baseline-protection`; none is a Presence-degraded context, and
+     `merge-readiness / merge-readiness` is not among them. The ruleset
+     `main-merge-queue`, which names `merge-readiness / merge-readiness`,
+     exists but is disabled. (GitHub settings read on 2026-12-05.)
+     `merge-readiness / merge-readiness` (`scripts/ci/merge-readiness.mjs`)
+     waits for every context of `.github/merge-readiness.json` whose paths
+     match the change; the seven Presence-degraded contexts match every path.
+     A failed, cancelled, timed-out or missing context fails it. `skippable`
+     (all seven) accepts one other conclusion: `skipped`, which their `if:`
+     guard gives when the change needs no runtime jobs.
+   - The merge road holds a merge on them, not GitHub: the DevOps merge
+     waiter merges only on the CI controller's `GREEN`, and the controller
+     answers `BLOCKED` for a failed or missing `merge-readiness /
+     merge-readiness` (DevOps `ci-controller.sh`, `waiters/merge-when-green.sh`).
+     Limit: a merge made outside that road, by hand in GitHub, is not held by
+     these jobs.
 5. **The rules for extensions run where every extension meets them: its own CI
    and the install road.**
    - `scripts/extensions/conformance-gate.mjs` with its rules in
