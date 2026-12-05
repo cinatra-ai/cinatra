@@ -502,6 +502,7 @@
     { "alias": "@cinatra-ai/agent-ui-protocol/renderable-views/trigger-schedule-proposal-view", "target": "./packages/agent-ui-protocol/src/renderable-views/trigger-schedule-proposal-view.ts" },
     { "alias": "@cinatra-ai/agent-ui-protocol/renderable-views", "target": "./packages/agent-ui-protocol/src/renderable-views/index.ts" },
     { "alias": "@cinatra-ai/agent-ui-protocol/conformance", "target": "./packages/agent-ui-protocol/src/conformance-entry.ts" },
+    { "alias": "@cinatra-ai/agent-ui-protocol/choice-translator", "target": "./packages/agent-ui-protocol/src/a2ui-choice-translator.ts" },
     { "alias": "@cinatra-ai/objects", "target": "./packages/objects/src/index.ts" },
     { "alias": "@cinatra-ai/memory/secret-scan", "target": "./packages/memory/src/secret-scan.ts" },
     { "alias": "@cinatra-ai/artifacts", "target": "./packages/artifacts/src/index.ts" },
