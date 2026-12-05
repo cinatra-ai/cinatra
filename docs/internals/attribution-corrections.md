@@ -1388,3 +1388,25 @@ Claude-Session: https://claude.ai/code/session_01Mn2sc5sFxEnCD39LKd5qTj
 ```
 
 ---
+
+## Correction for `beacc4d726c15b08a6cac25e6be278cce22bc3c6`
+
+```
+correction: verification record for beacc4d72 (Merge pull request #5552 from cinatra-ai/test/4728-manifest-pack-shape)
+
+The record on beacc4d72 ("Merge pull request #5552 from cinatra-ai/test/4728-manifest-pack-shape") is invalid under the record grammar: the
+merge commit carries no trailer block, no Assisted-by and no verification arm.
+The merge landed the reviewed head 343879723 of pull request #5552 exactly
+(merged with --match-head-commit); every required context concluded success at
+that head. The change touches no high-risk path (the design-pin-drift job and its fixtures under scripts/ci, scripts/design/check-conformance-testids.mjs and one design spec), so the corrected
+record carries the gate arm. The change itself is untouched; this repairs the
+RECORD only.
+
+Gate-suite: cinatra-core@2026.12.1
+Accountable: Sandro Groganz <sandro@cinatra.ai> (@groganz)
+Assisted-by: claude-code (claude-fable-5-1)
+Correction-for: beacc4d726c15b08a6cac25e6be278cce22bc3c6
+Claude-Session: https://claude.ai/code/session_01Mn2sc5sFxEnCD39LKd5qTj
+```
+
+---
