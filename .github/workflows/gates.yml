@@ -115,6 +115,17 @@ jobs:
               # cinatra#5360 stage 3 reads every root YAML file and YAML under docker/
               - '*.{yml,yaml}'
               - 'docker/**/*.{yml,yaml}'
+              # cinatra#5360 stage 4 reads the Dockerfiles, the .dockerignore files, the Python under docker/ and the root Makefile
+              - 'Dockerfile'
+              - 'Dockerfile.*'
+              - 'docker/**/Dockerfile'
+              - 'docker/**/Dockerfile.*'
+              - '.dockerignore'
+              - 'docker/**/.dockerignore'
+              - 'docker/**/*.py'
+              - 'Makefile'
+              # cinatra#5360 stage 2 reads the migration ledger fragments
+              - 'migrations/manifest.d/**'
               - 'scripts/ci/core-extension-border-gate.mjs'
               - 'cinatra-required-extensions.lock.json'
               - 'cinatra-dev-extensions.lock.json'

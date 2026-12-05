@@ -204,9 +204,11 @@ workspace package and no declared dependency of a core `package.json` occur 3 ti
 `migrations/core/`, 0 times in the root code files and under `docker/`, and 16 times in `src/` and
 `packages/`. Of the 3 in `migrations/core/`, 2 are core's own reserved identity of the built-in
 assistant (`@cinatra-ai/cinatra-assistant`, defined in `packages/agents`), which is no extension, so a
-reading of every such name would fail fine work. Next stage: a declared list of core's reserved
-package identities (data, not a word list in the check), then the reading of names no lock pins in
-`migrations/core/`, and after it in `src/` and `packages/`.
+reading of every such name would fail fine work. Names no lock pins are not read, and no rule is built for them (decided on cinatra#5360): the only
+such names in core are core's own identities (the built-in assistants and core's type prefixes),
+declared data, history kept in one migration and dead strings, and telling them apart from a retired
+extension would need a hand-kept list of core's reserved identities in the check, which the border
+rules do not allow. Once an extension is pinned in a lock, the existing readings report its name.
 
 Two hand-written manifests (cinatra#5360, stage 2, rule `pack-slug-in-core-manifest-json`). The JSON
 leaf reading (the same tokens and leaves as stage 4) reads `config/build-config.manifest.json`, by
@@ -234,10 +236,7 @@ comment place are not read; an object key `[]` and an array index have the same 
 leaf rule, the package part of a type id (`@scope/<leaf>:x`, split at `:`) is a leaf and is reported;
 the declared type id and namespace readings of `pack-type-id-in-core` do not run on these files.
 The gates workflow starts the check on a pull request through its path filter, which names
-`config/**/*.json` and `migrations/core/**` but not `migrations/manifest.d/`; a new fragment always
-comes with its module under `migrations/core/` (the schema-migration gate refuses it otherwise, and
-refuses an edit of a shipped fragment), so an ordinary change runs the check. Next stage: names no lock
-pins (above).
+`config/**/*.json`, `migrations/core/**` and `migrations/manifest.d/**`.
 
 YAML (cinatra#5360, stage 3, rule `pack-slug-in-core-yaml`). The leaf reading reads every regular file
 named `*.yml` or `*.yaml` directly at the repository root, except `pnpm-lock.yaml`, and every such file
@@ -263,8 +262,43 @@ pinned in one of the two locks, and the dev lock pins nothing else); its root de
 artifact packs and the vendored skill bundle's agent id stand on the list already. Stated limits: YAML
 outside the root and `docker/` (under `.github/`, where workflows and actions are run by CI and 16
 leaves stand in three workflows today, and under `scripts/`) is not read, nor a symbolic link, a
-number, a boolean, a leaf joined to other characters or a short name without a kind suffix. Next
-stage: names no lock pins (above), and YAML under `.github/` and `scripts/`.
+number, a boolean, a leaf joined to other characters or a short name without a kind suffix.
+
+Build and boot text (cinatra#5360, stage 4, rule `pack-slug-in-core-build-text`). The rule reads every
+regular file named `Dockerfile`, `Dockerfile.*` (`Dockerfile.` included) or `.dockerignore` directly at
+the repository root or anywhere under `docker/`, every regular `*.py` file anywhere under `docker/`, and
+the root `Makefile`; no folder under `docker/` is skipped, `node_modules` included. The Python includes
+the tests of the wayflow image, which its Dockerfile copies into the image (`COPY tests/ ./tests/`).
+These kinds have no parser here, so they are read whole, comments included, and nothing of their syntax
+is interpreted; a name in a comment is a finding. (The JSON and YAML rules skip comments because a real
+parser drops them.) The names looked for are exactly the package names the two lock files pin,
+`cinatra-required-extensions.lock.json` and `cinatra-dev-extensions.lock.json`, which the rule reads
+itself (`buildTextLockNames`) from the tree checked: every non-empty `packageName`, as it stands (118
+today), with no filter (not by kind suffix, not by workspace package) and nothing added from the
+recorded list; a retired package that only a recorded-list key names, and any name no lock pins, is not
+looked for. The rule calls none of the check's shared name helpers, because each carries another rule's
+filter or addition. The reader fails closed on its own: a missing lock, one that is not valid JSON, one
+without a `packages` array, and a row that is not an object with a string `packageName` (both product
+loaders refuse such a row) throw an error that names the rule and the lock. (In a full run the check's
+pack universe reading runs first and already refuses such a tree.) A finding is an occurrence of one of those names as the lock
+declares it, `@<scope>/<name>`, or the same without its leading `@` (`<scope>/<name>`, as in a path
+`extensions/<scope>/<name>`), as a literal string whose neighbours on both sides are no letter, digit,
+`.`, `_` or `-`; so a shell default `${a-b-agent}`, a subtraction or a longer package name never
+matches. The key is the package name, and a repeat in the file is an occurrence, so an inserted line
+moves no key. The rule landed with 14 entries, all in the tests of the wayflow image under
+`docker/wayflow/tests/`, which name real agent packs as fixtures; each names cinatra#4853, which gives
+those fixtures made-up names. One comment in `docker/wayflow/agent_loader.py` that pointed at a file
+inside the OpenAI connector's source now names the provider connector's adapter instead. The gates
+workflow's path filter names these files. Stated limits, not read: a bare name
+without its scope (62 places in these files today, mostly fixture ids in `docker/wayflow/tests/`); the
+PHP under `docker/wordpress/` and `docker/drupal/` (plugins and seed content of the development
+WordPress and Drupal sites the connectors are tried against, not core's build or boot); shell scripts;
+`.env.example` (an example the build does not load); `patches/` (a patch of a third-party package); SQL
+migration bodies (the frozen legacy entries 0001 and 0002; every new migration is a module under
+`migrations/core/`); code under `scripts/` (measured with the root code reading: 63 findings in 11 of
+273 files, most of them the gates' own rule and carve-out data, such as
+`scripts/extensions/lib/conformance-rules.mjs` and `scripts/ci/extension-suite-gate.mjs`); YAML under
+`.github/` and `scripts/`; names no lock pins (above); and symbolic links.
 
 Reversed connector slugs (cinatra#5364, rule `pack-slug-reversed-in-core`). In the stage 1 positions
 (a string literal, a template without a substitution, JSX text), split by the same separators, a part
