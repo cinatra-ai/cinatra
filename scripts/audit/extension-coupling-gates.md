@@ -61,7 +61,16 @@ road reads. It is not in the branch protection list. The job of
      style, of a table that a core registration loop looks its tool names up
      in) and `pack-flow-shape-in-core` (a string in core that equals a shape
      value, `_shape` or `result_shape` of a passthrough step, that only the flow
-     files of one extension family name). Its tests run in the job "Canonical
+     files of one extension family name). For a core page (cinatra#5361),
+     `core-page-imports-vendor-named-module` reads a route entry file's
+     relative or aliased import of a vendor-named module, and
+     `core-page-imports-vendor-named-package-export` a bare import of a
+     workspace package through the two export forms the packages use (an
+     exact key with a string target or a one-level conditions object of
+     strings); any other form is not judged; it is a rule of its own because a later stage of a rule on main
+     is seeded once. `core-app-file-imports-vendor-named-module` reads, the
+     same way, the product code files under `src/app` that are no route entry
+     file. Its tests run in the job "Canonical
      extension invariants".
      List: `scripts/ci/core-extension-border-baseline.json`. Against the base, a
      new entry, a new recorded file or a raised count fails (a new rule is
@@ -147,6 +156,15 @@ road reads. It is not in the branch protection list. The job of
      and skill through the Upload Extension screen. The job is listed as an
      expected check in `.github/merge-readiness.json`; it is not in the branch
      protection list.
+   - `tests/e2e/extensions-upload/made-up-agent-run.spec.ts`, same job, with
+     the job's flow runtime container over the upload mount (cinatra#5380). A
+     made-up agent built from scratch is uploaded through the screen and the
+     runtime serves its card; it is started from its declared start input, its
+     trigger is chosen on the run page, its schema-only gate is drawn by the
+     generic form and answered, and the run completes with its end outputs
+     stored with the run. Not proven there: the made-up tool offered to a run
+     and called (cinatra#5560) and the stored object of a bound output
+     (cinatra#5559).
    - Not held yet: cinatra#5057 (open) for the points and families not proven
      yet.
 4. **Core's own tests and boot pass with only the required extensions
@@ -345,15 +363,17 @@ Permanently exempt are ONLY:
 
 1. **The generator-emitted file list** — the exact files
    `scripts/extensions/generate-extension-manifest.mjs` emits (the shared
-   `GENERATED_MANIFEST_FILES` list: `extensions.server.ts`,
-   `connector-setup-pages.ts`, `extensions.client.tsx`,
-   `widget-stream-public-paths.ts`, `agent-bindings.ts` under
-   `src/lib/generated/`, plus the ONE package-local emission
-   `packages/objects/src/generated/artifact-floor.ts` — cinatra#151 Stage 6:
-   the semantic-floor binding lives inside `packages/objects` because that
-   package is consumed from graphs where the host `@/` alias does not
-   resolve; same generator, same byte pin, same explicit-list discipline —
-   the exempt class is the EMITTED LIST, not a directory). Names there
+   `GENERATED_MANIFEST_FILES` list in
+   `scripts/extensions/generated-manifest-files.mjs`, today 15 files:
+   `extensions.server.ts`, `connector-setup-pages.ts`,
+   `extensions.client.tsx`, `agent-bindings.ts`,
+   `widget-stream-public-paths.ts`, `webhooks.server.ts`,
+   `webhook-public-paths.ts`, `webhook-registry-meta.ts`,
+   `streams.server.ts`, `stream-public-paths.ts`, `artifact-renderers.ts`,
+   `artifact-kind-labels.ts`, `field-renderer-components.ts` and
+   `chat-views.ts` under `src/lib/generated/`, and the generated test
+   `src/lib/generated/__tests__/guarded-optional-loaders.test.ts`; the
+   exempt class is the EMITTED LIST, not a directory). Names there
    are generator output — the legitimate data-driven install list, not
    hand-coupling. The owner ruling on #36 made the generator-emitted set
    the ONE permanent-exempt class (the sibling generated maps are part of it,
@@ -1529,7 +1549,7 @@ redirects), 1 in `vitest.config.ts`, 69 in four migrations and 1 in the
 context subflow template; each names the issue that removes it.
 
 Stated limits: the limits of the readings it runs; JSON under `migrations/`
-(`manifest.d`) and SQL files are not read. The migration reading reports the
+(`manifest.d`, read by stage 2 below) and SQL files are not read. The migration reading reports the
 names of extensions the lock files pin (and the names the recorded list holds);
 a name no lock pins (a retired extension) is outside this stage: the retired
 workflow package that `migrations/core/core__0051_dashboard-contribution-lineage-and-orphan-sweep.mjs`
@@ -1540,11 +1560,26 @@ the root code files and under `docker/`), 2 are core's reserved identity of the
 built-in assistant (`@cinatra-ai/cinatra-assistant`), which is no extension.
 Next stage: a declared list of core's reserved package identities, then the
 reading of names no lock pins in `migrations/core/`, then in `src/` and
-`packages/` (16 hits today). Also next stage:
-`config/build-config.manifest.json` (358 leaves today; its cure is to generate
-it from the extension manifests), `docker-compose*.yml` and other YAML, the
-pack lists in `package.json`, and short names without a kind suffix
+`packages/` (16 hits today). Also next stage: `docker-compose*.yml` and other
+YAML, the pack lists in `package.json`, and short names without a kind suffix
 (cinatra#5356).
+
+**Two hand-written manifests (cinatra#5360, stage 2).** The rule
+`pack-slug-in-core-manifest-json` runs the JSON leaf reading over
+`config/build-config.manifest.json` (the hand-written input of
+`scripts/config/generate-build-config.mjs`) and every `.json` file that is a
+direct child of `migrations/manifest.d/` (the migration ledger fragments that
+`migrations/manifest-reader.mjs` reads). The manifest's `//` lines, the
+`comment` member of a `next*Packages` item and a fragment's `summary` are
+comments for people and are not read. In a key an array index is `[]` and a
+repeat at the same place is an occurrence, so inserting a line moves no key.
+The rule landed with 358 entries, all in the build config manifest (169
+aliases, 169 targets, 20 transpile entries): the 11 artifact packs name
+cinatra#5318, the rest cinatra#5367. Stated limits: the frozen
+`migrations/manifest.json`, a subfolder or non-JSON file of `manifest.d`, and
+the limits of the JSON leaf reading. The pull request path filter of the gates
+workflow does not name `migrations/manifest.d/`; a new fragment always comes
+with its module under `migrations/core/`, which the filter names.
 
 ### The record road for registers
 

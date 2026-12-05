@@ -89,8 +89,17 @@ for (const pin of pins.manifests) {
 // the pin will later be granted for. PIN INTEGRITY above stays exactly as it
 // was — it is a statement about pinned bytes, and an unpinned file has no pin
 // to be checked against.
+// The directory mirrors the design source's conformance/ folder: a drawing of
+// another pack sits in that pack's folder (manifests/neutral/app.json, design#277),
+// so one level of folders is read (the same listing manifest-loader.ts takes).
 const pinnedFiles = new Set(pins.manifests.map((pin) => pin.file));
-const unpinnedManifestFiles = readdirSync(path.join(CONF_DIR, "manifests"))
+const manifestsDir = path.join(CONF_DIR, "manifests");
+const unpinnedManifestFiles = readdirSync(manifestsDir, { withFileTypes: true })
+  .flatMap((entry) =>
+    entry.isDirectory()
+      ? readdirSync(path.join(manifestsDir, entry.name)).map((inner) => `${entry.name}/${inner}`)
+      : [entry.name],
+  )
   .filter((file) => file.endsWith(".json") && !pinnedFiles.has(file))
   .sort();
 for (const file of unpinnedManifestFiles) {
