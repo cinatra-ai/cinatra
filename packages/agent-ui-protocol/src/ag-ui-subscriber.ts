@@ -3,6 +3,11 @@ import "server-only";
 import { readRecentRunEventsReverse, readRunEvents } from "@cinatra-ai/a2a";
 
 import type { AgUiEvent } from "./events";
+import {
+  a2uiMessageSurfaceId,
+  readA2UiMessage,
+  type A2UiMessage,
+} from "./a2ui-messages";
 
 /**
  * Does this INTERRUPT declare a typed lifecycle interaction (cinatra#2568)?
@@ -123,6 +128,8 @@ export async function readLatestAgUiInterrupt(
 // API:
 //   - subscribeToAgUiEvents -> yields AgUiEvent (backwards compatible)
 //   - subscribeToAgUiEventsWithId -> yields { id, event } for SSE id: frames
+//   - subscribeToRunStreamWithId -> also yields the run's A2UI frames
+//     (`channel === "a2ui"`) as { id, a2ui }, in log order (cinatra#5650)
 //
 // Terminal detection: the generator returns on RUN_FINISHED or RUN_ERROR.
 // ---------------------------------------------------------------------------
@@ -171,6 +178,39 @@ export async function* subscribeToAgUiEventsWithId(
   runId: string,
   options: AgUiSubscribeOptions = {},
 ): AsyncGenerator<{ id: string; event: AgUiEvent }> {
+  for await (const item of readRunStream(runId, options, false)) {
+    if ("event" in item) yield item;
+  }
+}
+
+/** The run stream's options: those of the AG-UI subscriber it reads, each one honoured. */
+export type RunStreamSubscribeOptions = Pick<
+  AgUiSubscribeOptions,
+  "signal" | "inactivityTimeoutMs" | "fromId"
+>;
+
+/** One item of a run's stream: an AG-UI event or one of the run's A2UI frames. */
+export type RunStreamItem =
+  | { id: string; event: AgUiEvent }
+  | { id: string; a2ui: A2UiMessage };
+
+/**
+ * The run's AG-UI events AND its A2UI frames (cinatra#5650), in log order and
+ * on the same resume cursor. A malformed A2UI frame, or one naming a surface
+ * of another run, is dropped. Closes like `subscribeToAgUiEventsWithId`.
+ */
+export async function* subscribeToRunStreamWithId(
+  runId: string,
+  options: RunStreamSubscribeOptions = {},
+): AsyncGenerator<RunStreamItem> {
+  yield* readRunStream(runId, options, true);
+}
+
+async function* readRunStream(
+  runId: string,
+  options: RunStreamSubscribeOptions,
+  withA2Ui: boolean,
+): AsyncGenerator<RunStreamItem> {
   const inactivityMs =
     options.inactivityTimeoutMs ?? DEFAULT_INACTIVITY_TIMEOUT_MS;
 
@@ -182,6 +222,21 @@ export async function* subscribeToAgUiEventsWithId(
     // Filter - unified stream also carries A2A-channel events from the
     // same run (e.g. when both producers emit during a single run).
     const channel = (payload as { channel?: string }).channel;
+    if (channel === "a2ui" && withA2Ui) {
+      const { channel: _a2uiChannel, ...frame } = payload as Record<string, unknown>;
+      void _a2uiChannel;
+      const message = readA2UiMessage(frame);
+      // A surface of this run is the run id itself or `<runId>:<suffix>`
+      // (a2ui-adapter.ts). A malformed frame, or one naming another run's
+      // surface, is dropped here and the stream goes on.
+      const surfaceId = message ? a2uiMessageSurfaceId(message) : "";
+      if (!message || (surfaceId !== runId && !surfaceId.startsWith(`${runId}:`))) {
+        console.warn("[ag-ui-subscriber] dropped a2ui frame %s for run %s", id, runId);
+        continue;
+      }
+      yield { id, a2ui: message };
+      continue;
+    }
     if (channel !== "ag-ui") continue;
 
     // Strip the channel discriminator before yielding so the event matches
@@ -195,7 +250,10 @@ export async function* subscribeToAgUiEventsWithId(
 
     yield { id, event };
 
-    // Terminal detection follows the AG-UI stream contract.
+    // Terminal detection follows the AG-UI stream contract. The dual adapter
+    // publishes its A2UI `deleteSurface` AFTER this terminal, as a separate
+    // write with no end marker, so it is not waited for: a reader ends every
+    // surface of the run at the terminal (use-ag-ui-run-stream.ts).
     if (event.type === "RUN_FINISHED" || event.type === "RUN_ERROR") {
       return;
     }
