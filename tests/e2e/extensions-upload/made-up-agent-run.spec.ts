@@ -12,8 +12,8 @@
  *
  * WHAT THE CHECK READS (the five points of stage 2):
  *   1. Install: the agent and the connector archive go through the screen and
- *      the store's own install panel; the flow runtime's `/.health` counts one
- *      more mounted agent and names no failed mount of it.
+ *      the store's own install panel; the flow runtime then serves the made-up
+ *      agent's own card (see `agentCardStatus`).
  *   2. Start: the agent's Run link on `/agents` starts a run; the start input
  *      the flow file declares is asked for under the label the flow file
  *      gives it, and the run's stored input parameters hold the answer.
@@ -36,13 +36,12 @@
  *   - One flow runtime container on one runner; restart, reload after a
  *     failed mount and a second scope are not covered.
  *
- * THE ONE KNOWN DEFECT (cinatra#5461, RUNTIME_MOUNT_ISSUE below): the flow
- * runtime never mounts an agent installed through the Upload Extension screen.
- * The first test proves the screen half of point 1 and point 2. The second
- * asserts the runtime wiring and the install normally, and then asserts the
- * defect as the product shows it today, by a plain assertion that fails, and
- * names the issue, the day the runtime mounts the agent. The rest of the walk
- * (points 3 to 5) is parked as `test.fixme` and is not run.
+ * WHAT RUNS TODAY: the first test proves the screen half of point 1 and point
+ * 2. The second proves the runtime half of point 1: after an agent is uploaded
+ * through the screen, the flow runtime serves that agent's own card
+ * (cinatra#5461: the upload road now asks the runtime to reload). The rest of the walk (points 3 to 5) is parked as `test.fixme` and
+ * is not run, until it chooses a trigger for a run resumed from setup
+ * (RUN_TRIGGER_NEED below).
  *
  * NEXT STAGE: a model step whose made-up tool is offered to the run and
  * called needs a provider that takes tools on the started application.
@@ -270,7 +269,7 @@ function madeUpPackages(SLUG: string): { agentZip: () => Buffer; connectorZip: (
 // ---------------------------------------------------------------------------
 const FLOW_RUNTIME_URL = (process.env.WAYFLOW_BASE_URL ?? "").replace(/\/+$/, "");
 
-type Health = { status?: string; agents?: number; failed_agents?: unknown[] };
+type Health = { status?: string; agents?: number };
 
 /** The runtime's own health read: it must answer, call itself up (`ok`, or
  *  `degraded` when one agent failed its mount) and report a count. */
@@ -281,6 +280,18 @@ async function flowRuntimeHealth(): Promise<Health & { agents: number }> {
   expect(["ok", "degraded"], `flow runtime status ${String(health.status)}`).toContain(health.status);
   expect(typeof health.agents, "flow runtime reports an agent count").toBe("number");
   return health as Health & { agents: number };
+}
+
+/** The made-up agent's own card under the runtime, at the address the run
+ *  dispatch and the chat preflight use (`resolveWayflowUrl` +
+ *  `.well-known/agent-card.json`). The runtime routes `/agents/<vendor>/<slug>`
+ *  only for an agent it has mounted (docker/wayflow/agent_loader.py, the mount
+ *  of each agent and the route swap on reload), so an agent it has not mounted
+ *  answers 404 and a mounted one answers with its card. `/.health` cannot say
+ *  this: it counts agents and lists only the mounts that failed at start. */
+async function agentCardStatus(slug: string): Promise<number> {
+  const res = await fetch(`${FLOW_RUNTIME_URL}/agents/${VENDOR}/${slug}-agent/.well-known/agent-card.json`);
+  return res.status;
 }
 
 /** The CI wiring: in CI the job starts the runtime and exports its address, so
@@ -398,13 +409,11 @@ async function startWithItsInput(page: Page, slug: string, startAnswer: string):
   return runId;
 }
 
-// THE ISSUE THE RUN WAITS ON. The Upload Extension screen installs a supplied
-// agent root-only (packages/agents/src/extension-handler.ts) and leaves the
-// runtime reload to the batch saga, which this road does not run: no reload
-// reaches the flow runtime, and it never mounts the uploaded agent. First seen
-// in the first CI run of this spec: no POST /.internal/reload-agents in the
-// runtime's log, `/.health` agents stayed 0. Points 3 to 5 wait on it.
-const RUNTIME_MOUNT_ISSUE = "cinatra#5461";
+// WHAT THE PARKED RUN STILL NEEDS. A run resumed from its setup input enters
+// `pending_trigger` (packages/agents/src/execution.ts): the walk must choose a
+// trigger before it waits for the runtime gate, and it does not do that yet
+// (second review of cinatra#5454, on cinatra#5380).
+const RUN_TRIGGER_NEED = "a trigger chosen for the run resumed from setup";
 
 test("a made-up agent is installed through the screen and started with its declared start input", async ({ page }) => {
   test.setTimeout(300_000);
@@ -413,59 +422,48 @@ test("a made-up agent is installed through the screen and started with its decla
   await startWithItsInput(page, slug, `tarnwick note ${TAG}`);
 });
 
-// THE DEFECT, ASSERTED AS THE PRODUCT SHOWS IT TODAY. A plain assertion and no
-// `test.fail`: `test.fail` would accept ANY failure of the test, a missing CI
-// wiring, a failed install or a crashed runtime included. Here every
-// precondition is asserted normally and fails the job, and the one expectation
-// that stands for the defect passes only while the runtime is up, healthy and
-// still counting no more agents than before the install.
-test(`the flow runtime does not yet mount an agent uploaded through the screen (${RUNTIME_MOUNT_ISSUE})`, async ({ page }) => {
+// POINT 1 AS THE RUNTIME SEES IT (cinatra#5461). Every precondition is
+// asserted normally: the runtime is up, the made-up agent's card is not served
+// before the upload (its slug is new to this run), both packages install
+// through the screen, the agent is on /agents. Then, within 60 s of the upload,
+// the runtime serves THIS agent's card (HTTP 200): it has mounted the agent.
+test("the flow runtime mounts an agent uploaded through the screen", async ({ page }) => {
   test.setTimeout(300_000);
   requireFlowRuntime();
   const slug = `tarnwick-${TAG}m`;
 
-  // Preconditions, asserted normally: the runtime is up and counts, both
-  // packages install through the screen, the agent is on /agents.
-  const before = await flowRuntimeHealth();
+  await flowRuntimeHealth();
+  expect(await agentCardStatus(slug), "the made-up agent is not mounted before its upload").toBe(404);
   await installThroughScreen(page, slug);
   await page.goto("/agents");
   await expect(page.locator(`a[href="/agents/${VENDOR}/${slug}-agent/new"]`).first()).toBeVisible({
     timeout: 30_000,
   });
 
-  // The defect: through the whole window, every read answers healthy and the
-  // count never rises; the last read is taken at the end of the window, so a
-  // runtime that crashed during it fails here as a crash, not as the defect.
-  let highest = before.agents;
-  for (let i = 0; i < 12; i++) {
-    await page.waitForTimeout(5_000);
-    highest = Math.max(highest, (await flowRuntimeHealth()).agents);
-  }
-  expect(
-    highest,
-    `${RUNTIME_MOUNT_ISSUE} looks fixed: the flow runtime now mounts an agent uploaded through the screen ` +
-      `(agents ${before.agents} -> ${highest}). Remove this test and enable the parked run-to-its-end test below.`,
-  ).toBeLessThanOrEqual(before.agents);
+  await expect
+    .poll(() => agentCardStatus(slug), {
+      timeout: 60_000,
+      message: "the flow runtime serves the made-up agent's own card after the upload",
+    })
+    .toBe(200);
 });
 
-// PARKED UNTIL cinatra#5461 IS FIXED: points 3 to 5 need the runtime to mount
-// the uploaded agent. `test.fixme` does not run the body, and the report lists
+// PARKED UNTIL THE WALK CHOOSES A TRIGGER: the runtime mounts the uploaded
+// agent (the test above), but a run resumed from setup enters
+// `pending_trigger`, and the body below waits for the runtime gate without
+// choosing one first. `test.fixme` does not run the body, and the report lists
 // the test as skipped, so none of it counts as proven.
-test.fixme(`a made-up agent is answered at its gate and run to its end (waits on ${RUNTIME_MOUNT_ISSUE})`, async ({ page }) => {
+test.fixme(`a made-up agent is answered at its gate and run to its end (needs ${RUN_TRIGGER_NEED})`, async ({ page }) => {
   test.setTimeout(420_000);
   requireFlowRuntime();
   const slug = `tarnwick-${TAG}g`;
   const startAnswer = `tarnwick note ${TAG}g`;
   const gateAnswer = `tarnwick verdict ${TAG}g`;
 
-  // 1. INSTALL, AS THE RUNTIME SEES IT: one more mounted agent, no failed mount.
-  const before = await flowRuntimeHealth();
+  // 1. INSTALL, AS THE RUNTIME SEES IT: the runtime serves the agent's card.
+  await flowRuntimeHealth();
   await installThroughScreen(page, slug);
-  await expect
-    .poll(async () => (await flowRuntimeHealth()).agents, { timeout: 60_000 })
-    .toBeGreaterThan(before.agents);
-  const failed = JSON.stringify((await flowRuntimeHealth()).failed_agents ?? []);
-  expect(failed, "the flow runtime names no failed mount of the made-up agent").not.toContain(slug);
+  await expect.poll(() => agentCardStatus(slug), { timeout: 60_000 }).toBe(200);
 
   // 2. START.
   const runId = await startWithItsInput(page, slug, startAnswer);
