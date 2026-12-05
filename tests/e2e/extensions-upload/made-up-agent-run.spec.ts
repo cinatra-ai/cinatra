@@ -423,11 +423,28 @@ async function startWithItsInput(
   const runPath = new URL(page.url()).pathname;
   const runId = runPath.split("/")[4]!;
   await waitForHydration(page);
-  await expect(page.getByText(START_LABEL).first()).toBeVisible({ timeout: 60_000 });
-  const startField = page.locator(`[id="field-${START_INPUT}"]`).first();
-  await expect(startField).toBeVisible({ timeout: 30_000 });
+  // The setup gate asks for one pending field (the per-field branch of
+  // packages/agents/src/execution.ts, `fieldName` = the declared input), drawn
+  // by the schema-field renderer as a `<label for="field-<input>">` with the
+  // field's title and an input `id="field-<input>"`
+  // (packages/agents/src/schema-field-renderer.tsx, the string branch). The
+  // field is found BY ITS LABEL, so a missing or wrongly associated label fails
+  // here, and the field the label names must be the declared input's. The rail
+  // draws the same title as text, not as a label of a control.
+  const startField = page.getByLabel(START_LABEL);
+  await expect(startField).toBeVisible({ timeout: 60_000 });
+  await expect(startField).toHaveAttribute("id", `field-${START_INPUT}`);
   await startField.fill(startAnswer);
-  await page.getByRole("button", { name: /^(Continue|Submit)$/ }).first().click();
+  // The Continue of the innermost element that holds both this field and a
+  // Continue: the field's own control floor, never a control elsewhere.
+  const startContinue = page.getByRole("button", { name: "Continue", exact: true });
+  await page
+    .locator("div")
+    .filter({ has: startField })
+    .filter({ has: startContinue })
+    .last()
+    .getByRole("button", { name: "Continue", exact: true })
+    .click();
   await runUntil(page, runId, "its stored start input", (r) => r.inputParams?.[START_INPUT] === startAnswer);
   return { runId, runPath };
 }
@@ -448,12 +465,18 @@ async function runRightAfterSetup(page: Page, runId: string, runPath: string): P
   await runUntil(page, runId, "its trigger step", (r) => r.status === "pending_trigger", 180_000);
   await page.goto(runPath, { waitUntil: "domcontentloaded" });
   await waitForHydration(page);
-  const schedule = page.getByRole("radiogroup", { name: "When should this run?" });
+  // The editable scheduling form: the form that holds the radio group AND a
+  // Continue. The page can also draw the same form as a read-only reading,
+  // which has no Continue (trigger-screen-client.tsx, `readOnly`).
+  const scheduleForm = page
+    .locator("form")
+    .filter({ has: page.getByRole("radiogroup", { name: "When should this run?" }) })
+    .filter({ has: page.getByRole("button", { name: "Continue", exact: true }) });
+  const schedule = scheduleForm.getByRole("radiogroup", { name: "When should this run?" });
   await expect(schedule).toBeVisible({ timeout: 60_000 });
   const rightAfterSetup = schedule.getByRole("radio", { name: "Run right after setup" });
   await rightAfterSetup.click();
   await expect(rightAfterSetup).toHaveAttribute("aria-checked", "true");
-  const scheduleForm = page.locator("form").filter({ has: schedule }).filter({ visible: true });
   await scheduleForm.getByRole("button", { name: "Continue", exact: true }).click();
   await runUntil(page, runId, "leaving its trigger step", (r) => r.status !== "pending_trigger");
 }
@@ -598,9 +621,12 @@ test("a made-up agent is started, answered at its gate and run to its end", asyn
   await waitForHydration(page);
   // Read inside the gate's own form: the step's description is also drawn on
   // the step rail, and "Tarnwick verdict" is also a part of the field's label.
-  const gateField = page.getByLabel(GATE_LABEL).first();
+  const gateForm = page.getByTestId(/^object-field-/).filter({ has: page.getByLabel(GATE_LABEL) });
+  const gateField = gateForm.getByLabel(GATE_LABEL);
   await expect(gateField).toBeVisible({ timeout: 60_000 });
-  const gateForm = page.getByTestId(/^object-field-/).filter({ has: gateField });
+  // The label names the declared property's own input (`id="field-<property>"`,
+  // schema-field-renderer.tsx, the string branch drawn for each property).
+  await expect(gateField).toHaveAttribute("id", `field-${GATE_OUTPUT}`);
   // The heading may carry a required mark after the title, so it is read as
   // text that STARTS with the title (case-sensitive; the label starts "Your").
   await expect(gateForm.getByText(new RegExp(`^${GATE_TITLE}\\b`)).first()).toBeVisible();
