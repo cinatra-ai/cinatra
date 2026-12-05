@@ -1432,3 +1432,25 @@ Claude-Session: https://claude.ai/code/session_01Mn2sc5sFxEnCD39LKd5qTj
 ```
 
 ---
+
+## Correction for `986ee0fafd14aa1a67c47bc9381d0b8b4a6a5c30`
+
+```
+correction: verification record for 986ee0faf (Merge pull request #5615 from cinatra-ai/gate/5614-theme-core-separation)
+
+The record on 986ee0faf ("Merge pull request #5615 from cinatra-ai/gate/5614-theme-core-separation") is invalid under the record grammar: the
+merge commit carries no trailer block, no Assisted-by and no verification arm.
+The merge landed the reviewed head 8acace519 of pull request #5615 exactly
+(merged with --match-head-commit); every required context concluded success at
+that head. The change touches no high-risk path (the design scanners and their tests under scripts/design, a baseline, package.json scripts and one comment in src/lib/extension-accent.ts), so the corrected
+record carries the gate arm. The change itself is untouched; this repairs the
+RECORD only.
+
+Gate-suite: cinatra-core@2026.12.1
+Accountable: Sandro Groganz <sandro@cinatra.ai> (@groganz)
+Assisted-by: claude-code (claude-fable-5-1)
+Correction-for: 986ee0fafd14aa1a67c47bc9381d0b8b4a6a5c30
+Claude-Session: https://claude.ai/code/session_01Mn2sc5sFxEnCD39LKd5qTj
+```
+
+---
