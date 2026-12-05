@@ -1410,3 +1410,25 @@ Claude-Session: https://claude.ai/code/session_01Mn2sc5sFxEnCD39LKd5qTj
 ```
 
 ---
+
+## Correction for `96c728167edd42b8f973505edceddee9fae99941`
+
+```
+correction: verification record for 96c728167 (Merge pull request #5594 from cinatra-ai/pin/4728-neutral-manifest)
+
+The record on 96c728167 ("Merge pull request #5594 from cinatra-ai/pin/4728-neutral-manifest") is invalid under the record grammar: the
+merge commit carries no trailer block, no Assisted-by and no verification arm.
+The merge landed the reviewed head 961e2d425 of pull request #5594 exactly
+(merged with --match-head-commit); every required context concluded success at
+that head. The change touches no high-risk path (the design conformance manifest loader, a staged neutral manifest and their tests under tests/e2e/design and scripts/design), so the corrected
+record carries the gate arm. The change itself is untouched; this repairs the
+RECORD only.
+
+Gate-suite: cinatra-core@2026.12.1
+Accountable: Sandro Groganz <sandro@cinatra.ai> (@groganz)
+Assisted-by: claude-code (claude-fable-5-1)
+Correction-for: 96c728167edd42b8f973505edceddee9fae99941
+Claude-Session: https://claude.ai/code/session_01Mn2sc5sFxEnCD39LKd5qTj
+```
+
+---
