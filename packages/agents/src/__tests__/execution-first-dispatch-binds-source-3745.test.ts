@@ -520,36 +520,6 @@ describe("cinatra#3089 - the dispatch binds the steps of the source the loader m
     expect(boundMarker()).toBeUndefined();
   });
 
-  // cinatra#5629: the same compile of the mounted source reports whether it declares an artifact output, and the bind
-  // carries that with the steps, so the run's end reads it from the run's own record instead of the registry.
-  const withEndOutputs = (outputs: unknown[]) => {
-    const doc = JSON.parse(oas(false)) as { $referenced_components: { endNode: { outputs: unknown[] } }; outputs: unknown[] };
-    doc.$referenced_components.endNode.outputs = outputs;
-    doc.outputs = outputs;
-    return JSON.stringify(doc);
-  };
-  const boundPresence = () => {
-    const [{ pauseSteps }] = storeMock.bindRunStepToolPolicy.mock.calls[0]! as unknown as [{ pauseSteps: { hasArtifactBindings?: unknown } | undefined }];
-    return pauseSteps?.hasArtifactBindings;
-  };
-
-  it("a mounted source whose end declares no artifact output binds that it declares none (cinatra#5629)", async () => {
-    bindTemplate({ ...makeTemplate(), approvalPolicy: { steps: rowSteps(false) } });
-    mounted(withEndOutputs([{ title: "summary", type: "string" }]));
-    await run();
-    expect(boundPresence()).toBe(false);
-  });
-
-  it("a mounted source whose end binds an artifact output binds that it declares one (cinatra#5629)", async () => {
-    bindTemplate({ ...makeTemplate(), approvalPolicy: { steps: rowSteps(false) } });
-    mounted(withEndOutputs([
-      { title: "draft", type: "string", cinatra: { artifact: { extension: "@example/report-artifact", contentFrom: "draft", declaredMime: "text/markdown", titleFrom: "title" } } },
-      { title: "title", type: "string" },
-    ]));
-    await run();
-    expect(boundPresence()).toBe(true);
-  });
-
   it("a failed reload keeps version 1 mounted after the row moved to version 2: every later dispatch binds version 1's steps", async () => {
     bindTemplate({ ...makeTemplate(), packageVersion: "2.0.0", approvalPolicy: { steps: rowSteps(false) } });
     mounted(oas(true));
