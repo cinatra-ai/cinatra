@@ -5799,6 +5799,192 @@ describe("core/extension border — pack-slug-in-core-manifest-json", () => {
   });
 });
 
+// cinatra#5360, stage 3: `pack-slug-in-core-yaml`. The leaf reading also reads core's own YAML files at
+// the repository root (minus pnpm-lock.yaml) and under docker/, through the `yaml` parser; a comment is
+// no part of the parsed data; an array index is `[]` in the key. On a tree without the reading every
+// case fails by assertion.
+describe("core/extension border — pack-slug-in-core-yaml", () => {
+  const RULE = "pack-slug-in-core-yaml";
+  const SCOPED = "@example-org/quill-ledger-connector";
+  const QUILL = "quill-ledger-connector (@example-org/quill-ledger-connector)";
+  const COMPOSE = "docker-compose.yml";
+  const e = (key: string, rule = RULE) => ({ rule, key, reason: "a standing leaf recorded in a fixture ledger" });
+
+  // A fixture tree with the pack named in a lock, a kind table (the gate fails closed without one)
+  // and the given files; returns the findings of `rules` as `rule file detail` (or `file detail` for
+  // this rule alone), sorted.
+  const findingsOf = (files: Record<string, string>, rules?: string[]): string[] => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-yaml-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const lock = JSON.stringify({ packages: [{ packageName: SCOPED }] });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      put(
+        "packages/agents/src/synthetic-kind-table.ts",
+        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+      );
+      for (const [f, text] of Object.entries(files)) put(f, text);
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
+      const wanted = rules ?? [RULE];
+      return r.violations
+        .filter((f) => wanted.includes(f.rule))
+        .map((f) => (rules ? `${f.rule} ${f.file} ${f.detail}` : `${f.file} ${f.detail}`))
+        .sort();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const compose = [
+    "# quill-ledger-connector is named only in this comment",
+    "services:",
+    "  app:",
+    "    image: ghcr.io/example-org/app:1",
+    "    environment:",
+    `      - EXTENSIONS=${SCOPED}`,
+    "      - NODE_ENV=production # quill-ledger-connector in a trailing comment",
+    "  quill-ledger-connector:",
+    "    image: busybox",
+    "",
+  ].join("\n");
+
+  it("reports a pack in a compose file's value and key, in YAML under docker/ and in a new root YAML file, never in a comment", () => {
+    const got = findingsOf({
+      [COMPOSE]: compose,
+      "docker/made-up/config.yaml": `renderer: "${SCOPED}:picker"\n`,
+      "made-up-settings.yml": `---\nname: core\n---\npackages: ["${SCOPED}"]\n`,
+    });
+    expect(got).toEqual(
+      [
+        `${COMPOSE} ${QUILL} at /services/app/environment/[]`,
+        `${COMPOSE} ${QUILL} at /services/quill-ledger-connector (key)`,
+        `docker/made-up/config.yaml ${QUILL} at /renderer`,
+        `made-up-settings.yml ${QUILL} at /packages/[]`,
+      ].sort(),
+    );
+  });
+
+  it("keeps a recorded key when a neutral item is inserted above it, and numbers a second pack item as a new occurrence", () => {
+    const list = (items: string[]) => `services:\n  app:\n    environment:\n${items.map((i) => `      - ${i}\n`).join("")}`;
+    const one = findingsOf({ [COMPOSE]: list([`A=${SCOPED}`]) });
+    const shifted = findingsOf({ [COMPOSE]: list(["X=1", "Y=2", `A=${SCOPED}`]) });
+    expect(shifted).toEqual(one);
+    const two = findingsOf({ [COMPOSE]: list([`A=${SCOPED}`, `B=${SCOPED}`]) });
+    expect(two).toEqual([
+      `${COMPOSE} ${QUILL} at /services/app/environment/[]`,
+      `${COMPOSE} ${QUILL} at /services/app/environment/[] (occurrence 2)`,
+    ]);
+  });
+
+  it("reports a YAML file that does not parse", () => {
+    const got = findingsOf({ "docker/made-up/broken.yaml": "a: [1, 2\nb: {\n" });
+    expect(got.length).toBe(1);
+    expect(got[0]).toMatch(/^docker\/made-up\/broken\.yaml form not read yet \(the file does not parse as YAML: /);
+  });
+
+  it("reads an anchored node once, where it is written: an alias and a merge key add no place", () => {
+    const text = `base: &b\n  pkg: "${SCOPED}"\none: *b\nmerged:\n  <<: *b\n  own: x\n`;
+    expect(findingsOf({ "docker/made-up/anchors.yml": text })).toEqual([`docker/made-up/anchors.yml ${QUILL} at /base/pkg`]);
+  });
+
+  it("never expands an alias: a neutral anchor referenced thousands of times is no finding and no failure, and is read fast", () => {
+    const refs = (n: number) => Array.from({ length: n }, (_, i) => `  s${i}: *x\n`).join("");
+    const neutral = `shared: &x\n  image: busybox\nservices:\n${refs(5000)}`;
+    const pinned = `shared: &x\n  image: "${SCOPED}"\nservices:\n${refs(5000)}`;
+    const started = Date.now();
+    const scanYaml = (gate as unknown as { scanYamlFile: (input: { file: string; text: string; packs: Set<string> }) => unknown[] }).scanYamlFile;
+    const got = scanYaml({ file: "docker-compose.yml", text: neutral, packs: new Set([SCOPED]) });
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(got).toEqual([]);
+    expect(findingsOf({ [COMPOSE]: pinned })).toEqual([`${COMPOSE} ${QUILL} at /shared/image`]);
+  });
+
+  it("reads every root and docker/ YAML file whatever its name or folder, and nothing else: not pnpm-lock.yaml, workflows, scripts, node_modules", () => {
+    const pinned = `pkg: "${SCOPED}"\n`;
+    const got = findingsOf({
+      "pnpm-lock.yaml": `importers:\n  .:\n    dependencies:\n      '${SCOPED}':\n        version: link:x\n`,
+      ".github/workflows/made-up.yml": pinned,
+      "scripts/made-up.yml": pinned,
+      "docker/made-up/node_modules/x/config.yml": pinned,
+      "docker-compose.test.yml": pinned,
+      "docker/made-up/tests/fixture.yml": pinned,
+      "docker/build/config.yaml": pinned,
+      "docker/made-up/config.test.yml": pinned,
+    });
+    expect(got).toEqual(
+      [
+        `docker-compose.test.yml ${QUILL} at /pkg`,
+        `docker/build/config.yaml ${QUILL} at /pkg`,
+        `docker/made-up/config.test.yml ${QUILL} at /pkg`,
+        `docker/made-up/tests/fixture.yml ${QUILL} at /pkg`,
+      ].sort(),
+    );
+  });
+
+  // The YAML rule judges a value as the config JSON rule (`pack-slug-in-core-config-json`) does.
+  it("judges each kind of value as the config JSON rule does", () => {
+    const values: unknown[] = [
+      `${SCOPED}:invoice`,
+      SCOPED,
+      "https://example.invalid/quill-ledger-connector/run",
+      "./extensions/example-org/quill-ledger-connector/src/index.ts",
+      `${SCOPED}@^1.0.0`,
+      "quill-ledger-connector_rows",
+      "core-lib",
+      7,
+      true,
+    ];
+    const pairs = values.map((value) => {
+      const got = findingsOf(
+        { "docker/made-up/v.yml": `v: ${JSON.stringify(value)}\n`, "config/made-up.json": JSON.stringify({ v: value }) },
+        [RULE, "pack-slug-in-core-config-json"],
+      );
+      return [got.filter((x) => x.startsWith(`${RULE} `)).length, got.filter((x) => x.startsWith("pack-slug-in-core-config-json ")).length];
+    });
+    expect(pairs).toEqual([[1, 1], [1, 1], [1, 1], [1, 1], [1, 1], [0, 0], [0, 0], [0, 0], [0, 0]]);
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = `${COMPOSE}::${QUILL} at /services/app/environment/[]`;
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then shrink-only", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [e(KEY)], [e(KEY), e(`${KEY} (occurrence 2)`)]);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY} (occurrence 2)`]);
+    });
+
+    it("the real tree: the rule is listed, reads the YAML files, and every finding is recorded (none today)", () => {
+      const files = (gate as unknown as { yamlFiles?: (root: string) => string[] }).yamlFiles?.(REPO_ROOT) ?? [];
+      expect(files).toContain("docker-compose.yml");
+      expect(files).not.toContain("pnpm-lock.yaml");
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      expect(doc.rules).toContain(RULE);
+      expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
+    }, 60_000);
+  });
+});
+
 // cinatra#5364: a pinned connector's reversed slug `connector-<stem>` (rule `pack-slug-reversed-in-core`)
 // and a core module that imports the hand catalog of connectors (rule `hand-catalog-reader-in-core`).
 describe("core/extension border — reversed connector slugs and hand catalog readers", () => {

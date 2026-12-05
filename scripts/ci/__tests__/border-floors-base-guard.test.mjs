@@ -33,6 +33,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { CONFIG_JSON_DIR, PRODUCT_ROOTS, configJsonFiles, rootJsonFiles } from "../core-extension-border-gate.mjs";
 import * as borderGate from "../core-extension-border-gate.mjs";
 import { makeFloorRepo } from "../../audit/__tests__/floor-base-fixture.mjs";
+import { globToRegExp } from "../../audit/ci-pinned-tests-exist.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const WORKFLOW = readFileSync(join(REPO_ROOT, ".github", "workflows", "gates.yml"), "utf8");
@@ -269,6 +270,39 @@ describe("gates-pnpm — the border floors are compared with the base branch", (
       const inDocker = json && file.startsWith(`${OUTSIDE_ROOTS_JSON_DIR}/`) && file.endsWith(".json");
       expect(inRoot || inMigrations || inDocker, file).toBe(true);
     }
+  });
+
+  // Every file the reading rules read outside src/ and packages/ (the check's own list,
+  // readFilesOutsideProductRoots) is matched by a pattern of the path filter, through the glob
+  // converter of scripts/audit/ci-pinned-tests-exist.mjs (the filter action uses picomatch with
+  // `dot: true`). One stated exception: the ledger fragments under migrations/manifest.d (cinatra#5360,
+  // stage 2), which the schema-migration gate lets change only together with a new module under
+  // migrations/core/, which the filter names.
+  it("matches every file the border gate reads outside the roots with a pattern of the path filter (#5360, stage 3)", () => {
+    const { readFilesOutsideProductRoots = () => [], MIGRATION_FRAGMENT_DIR = "migrations/manifest.d" } = borderGate;
+    const changes = JOBS.get("changes") ?? "";
+    const filter = changes.slice(changes.indexOf("pnpm_suites:"));
+    const patterns = [...filter.matchAll(/^\s*- '([^']+)'\s*$/gm)].map((m) => m[1]);
+    const matchers = patterns.map((p) => globToRegExp(p));
+    const files = readFilesOutsideProductRoots(REPO_ROOT);
+    for (const want of ["docker-compose.yml", "pnpm-workspace.yaml", "docker/verdaccio/config.yaml", "config/build-config.manifest.json", "package.json"]) {
+      expect(files, want).toContain(want);
+    }
+    const unmatched = files.filter((f) => !f.startsWith(`${MIGRATION_FRAGMENT_DIR}/`) && !matchers.some((re) => re.test(f)));
+    expect(unmatched).toEqual([]);
+    // The root-only YAML pattern does not match YAML in a subfolder the gate does not read.
+    expect(matchers.some((re) => re.test("scripts/fixtures/made-up.yml"))).toBe(false);
+    // The reverse direction for YAML: every tracked file the two YAML filter lines match is a file the
+    // YAML rule reads, pnpm-lock.yaml excepted.
+    const yamlMatchers = ["*.{yml,yaml}", "docker/**/*.{yml,yaml}"].map((p) => {
+      expect(patterns, p).toContain(p);
+      return globToRegExp(p);
+    });
+    const tracked = spawnSync("git", ["ls-files"], { cwd: REPO_ROOT, encoding: "utf8" }).stdout.split("\n").filter(Boolean);
+    const filtered = tracked.filter((f) => f !== "pnpm-lock.yaml" && yamlMatchers.some((re) => re.test(f)));
+    expect(filtered.length).toBeGreaterThan(0);
+    const { yamlFiles = () => [] } = borderGate;
+    expect(filtered.filter((f) => !yamlFiles(REPO_ROOT).includes(f))).toEqual([]);
   });
 
   it("adds no job to the workflow", () => {

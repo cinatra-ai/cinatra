@@ -5362,10 +5362,11 @@ jobs:
   # cinatra#5058: the packages/agents INTEGRATION suite with only the required
   # extensions present. The database and Redis are this job's own service
   # containers on RANDOM host ports, as in `agents-integration-db` (cinatra#3267);
-  # no step starts a server or a step-run container, and the prune writes its
+  # no step starts a server; the one step-run container, the disposable
+  # Verdaccio of `agents-integration-db` (cinatra#5528), takes a per-job name
+  # and a random host port as there, and the prune writes its
   # record to this job's own $RUNNER_TEMP, so no fixed port, name or path is
-  # shared with a job on the same machine. No Verdaccio: the one registry case
-  # that needs it skips here and stays required in `agents-integration-db`.
+  # shared with a job on the same machine.
   presence-degraded-agents-integration-suite:
     name: Presence-degraded agents integration suite (required-only universe)
     needs: detect
@@ -5413,6 +5414,7 @@ jobs:
           --health-retries 5
     env:
       SUPABASE_SCHEMA: cinatra
+      CINATRA_TEST_VERDACCIO_REQUIRED: "1"
     steps:
       # The URLs of the RANDOM host ports the runner mapped: `job.services.*` is
       # unreadable from a job-level `env:` (cinatra#3267).
@@ -5462,6 +5464,61 @@ jobs:
       - name: Provision the cinatra store schema (bootstrap DDL)
         run: node --import tsx scripts/ci/apply-store-schema.mjs
 
+      # The registry of `agents-integration-db`, copied from its two steps of the
+      # same names, so the registry preflight file runs here as well (cinatra#5528).
+      - name: Start a disposable Verdaccio (cinatra#2675 AC1 registry-refusal proof)
+        run: |
+          set -euo pipefail
+          VERDACCIO_IMAGE="$(awk '
+            $0 ~ "^  verdaccio:[[:space:]]*$" {found=1; next}
+            found && /^  [a-zA-Z0-9_-]+:[[:space:]]*$/ {exit}
+            found && $1=="image:" {print $2; exit}' "${GITHUB_WORKSPACE}/docker-compose.yml")"
+          [ -n "$VERDACCIO_IMAGE" ] || { echo "::error::could not scrape the verdaccio image from docker-compose.yml"; exit 1; }
+          echo "Starting disposable Verdaccio from ${VERDACCIO_IMAGE}"
+          # Loopback-only publish (127.0.0.1, not every interface): this
+          # registry grants `publish: $all` (see config.ci.yaml), so nothing
+          # else should be able to reach it — hardening-only on a
+          # single-tenant, ephemeral GitHub-hosted runner, but free and
+          # matches scripts/ci/works-after/verdaccio.sh's identical `-p
+          # 127.0.0.1::4873`.
+          # An EMPTY host port: Docker picks a free one, so two jobs running
+          # this registry on ONE self-hosted machine never race for 4873
+          # (cinatra#3267). The mapping is read back below and published as
+          # CINATRA_TEST_VERDACCIO_URL for the integration suite further down.
+          # A per-job container NAME, from the one shared derivation
+          # (scripts/ci/job-scoped-name.sh — read its header for the class):
+          # a FIXED name can exist once per MACHINE, so a second job holding
+          # this registry on one self-hosted box died at `docker run` with
+          # `Conflict. The container name "/agents-it-verdaccio" is already
+          # in use` and exit 125, before it reached a single test
+          # (cinatra#3332). $GITHUB_ENV carries the derived name to the
+          # always() "Stop the disposable Verdaccio" step at the end of this
+          # job, so the cleanup removes THIS job's container and can never
+          # reach into a neighbouring job's.
+          VERDACCIO_CONTAINER="$("${GITHUB_WORKSPACE}/scripts/ci/job-scoped-name.sh" agents-it-verdaccio)"
+          echo "AGENTS_IT_VERDACCIO_CONTAINER=${VERDACCIO_CONTAINER}" >> "$GITHUB_ENV"
+          echo "container name: ${VERDACCIO_CONTAINER}"
+          docker run -d --name "$VERDACCIO_CONTAINER" -p 127.0.0.1::4873 \
+            -v "${GITHUB_WORKSPACE}/docker/verdaccio/config.ci.yaml:/verdaccio/conf/config.yaml:ro" \
+            "$VERDACCIO_IMAGE" >/dev/null
+          VERDACCIO_PORT="$(docker port "$VERDACCIO_CONTAINER" 4873/tcp | head -n 1 | sed 's/.*://')"
+          [ -n "$VERDACCIO_PORT" ] || { echo "::error::could not read back the mapped verdaccio host port"; exit 1; }
+          VERDACCIO_URL="http://127.0.0.1:${VERDACCIO_PORT}"
+          # $GITHUB_ENV reaches the LATER steps (the integration suite reads
+          # process.env.CINATRA_TEST_VERDACCIO_URL); this step's own curl loop
+          # has to use the local variable, which $GITHUB_ENV does not feed.
+          echo "CINATRA_TEST_VERDACCIO_URL=${VERDACCIO_URL}" >> "$GITHUB_ENV"
+          for i in $(seq 1 40); do
+            if curl -fsS "${VERDACCIO_URL}/-/ping" >/dev/null 2>&1; then
+              echo "verdaccio is up at ${VERDACCIO_URL} (attempt ${i}/40)"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::disposable verdaccio did not answer /-/ping within 120s"
+          docker logs "$VERDACCIO_CONTAINER" || true
+          exit 1
+
       # The command of "Agents integration tests — gated set (packages/agents)"
       # with its own list, scripts/ci/required-only-agents-integration-suite.list.json,
       # under the same rules as the unit suites above. Next stage: the arguments
@@ -5472,6 +5529,14 @@ jobs:
 
       - name: Agents integration suite with only the required extensions (listed files must still fail)
         run: node scripts/ci/required-only-root-suite.mjs --run --suite agents-integration
+
+      - name: Stop the disposable Verdaccio
+        if: ${{ always() }}
+        run: |
+          set -euo pipefail
+          if [ -n "${AGENTS_IT_VERDACCIO_CONTAINER:-}" ]; then
+            docker rm -fv "${AGENTS_IT_VERDACCIO_CONTAINER}" >/dev/null 2>&1 || true
+          fi
 
   # cinatra#5058: core's ROOT integration tiers with only the required
   # extensions present: the root package scripts named in
