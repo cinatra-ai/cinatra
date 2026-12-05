@@ -268,6 +268,39 @@ describe("a flow-style step's `run` is read like a block-style step's (cinatra#5
   });
 });
 
+describe("a runner is Linux only when one of its labels says so, for every form of `runs-on` (cinatra#5528, cinatra#5641)", () => {
+  const seg = `pnpm exec vitest run ${T}`;
+  const blocksOf = (yamlText) => checker.extractRunBlocks(yamlText).map(({ body, nonBlocking, shell, linuxRunner }) => ({ body, nonBlocking, shell, linuxRunner }));
+  /** One job running `seg`, its `runs-on` written as a block scalar or inline list, a block list, and a flow-style job. */
+  const forms = (labels) => {
+    const inline = labels.length === 1 ? labels[0] : `[${labels.join(", ")}]`;
+    return {
+      block: `on: [pull_request]\njobs:\n  j:\n    runs-on: ${inline}\n    steps:\n      - run: ${seg}\n`,
+      blockList: `on: [pull_request]\njobs:\n  j:\n    runs-on:\n${labels.map((l) => `      - ${l}\n`).join("")}    steps:\n      - run: ${seg}\n`,
+      flowJob: `on: [pull_request]\njobs:\n  j: { runs-on: ${inline}, steps: [{ run: ${seg} }] }\n`,
+    };
+  };
+  const readsAs = (labels, linux) => {
+    const f = forms(labels);
+    for (const [name, yamlText] of Object.entries(f)) {
+      expect(enforced(yamlText), `${name}: ${labels.join(",")}`).toEqual(linux ? [seg] : []);
+      expect(blocksOf(yamlText), `${name}: ${labels.join(",")}`).toEqual(blocksOf(f.block));
+    }
+  };
+
+  it("`[self-hosted, windows-linux-tools]` is not Linux: no package run there is credited under Bash rules (block, block list, flow job)", () => {
+    readsAs(["self-hosted", "windows-linux-tools"], false);
+  });
+  it("`[self-hosted, windows, windows-linux-tools]` is not Linux (block, block list, flow job)", () => {
+    readsAs(["self-hosted", "windows", "windows-linux-tools"], false);
+  });
+  it("`ubuntu-latest`, `ubuntu-24.04` and `[self-hosted, linux, x64]` are Linux (guard: read so before as well)", () => {
+    readsAs(["ubuntu-latest"], true);
+    readsAs(["ubuntu-24.04"], true);
+    readsAs(["self-hosted", "linux", "x64"], true);
+  });
+});
+
 describe("the worker-cap gate's reading is unchanged by this pull request (cinatra#5528)", () => {
   // vitest-worker-cap.mjs reads the same blocks but keeps its own step test
   // (runKeyIsStep), so its inventory stays what it was on main. A step whose

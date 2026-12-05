@@ -30,10 +30,14 @@
 // WHERE A STEP'S AND A JOB'S OTHER KEYS COME FROM. A flow-style step's other
 // keys (`if`, `continue-on-error`, `working-directory`, `shell`) are read from
 // its parsed node, because no line form exists for them; so are a flow-style
-// job's `if`, `continue-on-error` and `runs-on`. The value rules are the line
-// readers' own (a literal `false`, a `runs-on` list as its labels joined); a
-// key whose value is an alias, a mapping or a sequence holding anything but
-// scalars reads as absent.
+// job's `if`, `continue-on-error` and `runs-on`. Both forms feed the same
+// value rules: isLiterallyFalse for `if` and `continue-on-error`,
+// workingDirectoryValue for the folder, shellValue for the shell, and
+// runsOnValueIsLinux for
+// `runs-on` (a runner is Linux only when one of its labels names Linux by
+// labelNamesLinux; a flow list reaches it as `[a, b]`, as an inline list on a
+// block line does). A key whose value is an alias, a mapping or a sequence
+// holding anything but scalars reads as absent.
 //
 // STILL READ FROM THE SOURCE LINES (next stage, cinatra#5528): a block-style
 // step's other keys and a block-style job's keys. The line readers are given
@@ -792,13 +796,14 @@ export function parsedRunPositions(yamlText) {
 
 // One key of a FLOW-style step or job, read from its parsed node (a flow
 // mapping has no line form the line readers could read): the value's text,
-// a sequence of scalars as its items joined by spaces (a `runs-on` list), or
-// undefined when the key is absent, empty, an alias or another node.
+// a sequence of scalars as the inline list text `[a, b]` (a `runs-on` list,
+// which runsOnLabels splits at its commas), or undefined when the key is
+// absent, empty, an alias or another node.
 function flowKeyText(map, key) {
   const pair = map.items.find((p) => isScalar(p.key) && p.key.value === key);
   const v = pair ? pair.value : null;
   if (isScalar(v)) return v.value === null || v.value === undefined ? undefined : String(v.value);
-  if (isSeq(v) && v.items.every((n) => isScalar(n) && n.value !== null && n.value !== undefined)) return v.items.map((n) => String(n.value)).join(" ");
+  if (isSeq(v) && v.items.every((n) => isScalar(n) && n.value !== null && n.value !== undefined)) return `[${v.items.map((n) => String(n.value)).join(", ")}]`;
   return undefined;
 }
 
@@ -829,14 +834,9 @@ export function extractRunBlocks(yamlText) {
     let baseCwd = "";
     let baseCwdUnknown = false;
     if (flowStep) {
-      // The same rule as stepWorkingDirectory: an expansion or an empty value
-      // names a directory this walk cannot know.
+      // The same value rule as stepWorkingDirectory (workingDirectoryValue).
       const wd = stepKey("working-directory");
-      if (wd !== undefined) {
-        const raw = wd.trim();
-        if (hasUnquotedExpansion(raw) || raw === "") baseCwdUnknown = true;
-        else baseCwd = raw.replace(/^\.\//, "").replace(/\/$/, "");
-      }
+      if (wd !== undefined) ({ dir: baseCwd, unknown: baseCwdUnknown } = workingDirectoryValue(wd.trim()));
     } else {
       ({ dir: baseCwd, unknown: baseCwdUnknown } = stepWorkingDirectory(lines, i, keyIndent));
     }
@@ -856,7 +856,7 @@ export function extractRunBlocks(yamlText) {
     // A step-level `shell:` replaces GitHub's default `bash -e {0}`, and with it
     // the failure semantics direction 3's walk reasons about. Carried so that
     // walk can refuse a shell it does not model (see isErrexitBashShell).
-    const shell = flowStep ? (stepKey("shell") ?? "").trim() : stepShell(lines, i, keyIndent);
+    const shell = flowStep ? shellValue(stepKey("shell") ?? "") : stepShell(lines, i, keyIndent);
     // Every position the parser gives is a step's `run` (an item of a job's
     // `steps`, found in the parsed document), so `isStep` is true and is not
     // checked again against the source (runKeyIsStep is no longer called here).
@@ -1017,12 +1017,18 @@ function stepWorkingDirectory(lines, runIdx, keyIndent) {
     // back to "" — the REPO ROOT — which is how a package-local run could be
     // credited as the wholesale root suite.
     const raw = key[1].replace(/\s#.*$/, "").trim();
-    // An expansion (`${{ env.WD }}`) names a directory this walk cannot know.
-    // `unknown` is distinct from "" and disables every cwd-based judgement.
-    if (hasUnquotedExpansion(raw) || raw === "") return { dir: "", unknown: true };
-    return { dir: raw.replace(/^["']|["']$/g, "").replace(/^\.\//, "").replace(/\/$/, ""), unknown: false };
+    return workingDirectoryValue(raw);
   }
   return { dir: "", unknown: false };
+}
+
+// The folder one `working-directory` value names, shared by
+// stepWorkingDirectory (a block-style step) and extractRunBlocks (a flow-style
+// step). An expansion (`${{ env.WD }}`) names a directory this walk cannot
+// know: `unknown` is distinct from "" and disables every cwd-based judgement.
+function workingDirectoryValue(raw) {
+  if (hasUnquotedExpansion(raw) || raw === "") return { dir: "", unknown: true };
+  return { dir: raw.replace(/^["']|["']$/g, "").replace(/^\.\//, "").replace(/\/$/, ""), unknown: false };
 }
 
 // Is the `run:` at `runIdx` a real STEP command? It must sit in a list item
@@ -1099,7 +1105,8 @@ export function runsOnExpressionDefaultLabels(value) {
 // Does the job holding the `run:` at `runIdx` run on a LINUX runner? Reads the
 // job's `runs-on` (a scalar, a list, or a variable-driven
 // `${{ fromJSON(vars.X || '<default>') }}` expression, classified by its default
-// literal). Only a value that clearly names ubuntu/linux counts; an unreadable
+// literal). Only a value one of whose labels names Linux (labelNamesLinux,
+// through runsOnValueIsLinux) counts; an unreadable
 // or absent one is refused, because the runner decides the default shell and
 // with it every failure rule this walk applies.
 export function jobRunsOnLinux(lines, runIdx) {
@@ -1126,11 +1133,12 @@ export function jobRunsOnLinux(lines, runIdx) {
       const rest = [];
       for (let j = k + 1; j < lines.length; j++) {
         const l2 = lines[j];
-        if (l2.trim() === "") continue;
+        if (l2.trim() === "" || /^\s*#/.test(l2)) continue;
         if (l2.length - l2.trimStart().length <= 4) break;
-        rest.push(l2);
+        rest.push(l2.replace(/\s#.*$/, "").trim());
       }
-      value = rest.join(" ");
+      // One `- label` item per line (runsOnLabels splits them).
+      value = rest.join("\n");
     }
     // A variable-driven routing expression carries the labels CI falls back to;
     // classify THOSE by the same rule a plain scalar or list gets, so the three
@@ -1142,10 +1150,20 @@ export function jobRunsOnLinux(lines, runIdx) {
   return false;
 }
 
+// The labels of one `runs-on` value text: a flow list `[a, b]` split at its
+// commas, a block list (one `- a` item per line) split at its lines, any other
+// value one label; each label trimmed and unquoted. Labels are never joined
+// into one string again (cinatra#5641).
+function runsOnLabels(value) {
+  const text = value.trim();
+  const items = /^\[.*\]$/s.test(text) ? text.slice(1, -1).split(",") : /^-(\s|$)/.test(text) ? text.split("\n").map((l) => l.replace(/^-\s*/, "")) : [text];
+  return items.map((l) => l.trim().replace(/^(["'])(.*)\1$/, "$2")).filter((l) => l !== "");
+}
+
 // The classification of one `runs-on` value text, shared by jobRunsOnLinux
 // (a block-style job, read from its lines) and extractRunBlocks (a flow-style
-// job, read from its parsed node). Unchanged rule, moved here from
-// jobRunsOnLinux so both readings apply the same one.
+// job, read from its parsed node), so both forms apply the same rule: a runner
+// is Linux only when one of its LABELS names Linux by labelNamesLinux.
 function runsOnValueIsLinux(value) {
   const defaults = runsOnExpressionDefaultLabels(value);
   if (defaults) return defaults.some(labelNamesLinux);
@@ -1153,7 +1171,7 @@ function runsOnValueIsLinux(value) {
   // `${{ inputs.runner }}` — can resolve to anything, so an expansion with no
   // readable default is not a demonstrable Linux runner.
   if (hasUnquotedExpansion(value)) return false;
-  return /ubuntu|linux/i.test(value);
+  return runsOnLabels(value).some(labelNamesLinux);
 }
 
 // The step-level `shell:` for the `run:` at `runIdx`, or "" when absent (the
@@ -1168,9 +1186,15 @@ export function stepShell(lines, runIdx, keyIndent) {
     const ind = ln.length - ln.trimStart().length;
     const keyCol = /^\s*- /.test(ln) ? ind + 2 : ind;
     if (keyCol !== keyIndent) continue;
-    return m[1].replace(/\s#.*$/, "").trim().replace(/^["']|["']$/g, "");
+    return shellValue(m[1].replace(/\s#.*$/, ""));
   }
   return "";
+}
+
+// One `shell` value, trimmed and unquoted; shared by stepShell (a block-style
+// step) and extractRunBlocks (a flow-style step).
+function shellValue(raw) {
+  return raw.trim().replace(/^["']|["']$/g, "");
 }
 
 // Map of workspace package name → repo-relative dir (from each tracked
