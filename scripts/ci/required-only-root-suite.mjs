@@ -248,16 +248,25 @@
 // have given it. The list check runs at the start of every shard (it is a read
 // of the same files; both shards give the same verdict).
 //
-// THE SIGNAL. Both passes run vitest with REQUIRED_ONLY_VAR set to "1"
-// (suiteEnv). A test case that reads the whole extension tree and fails closed
-// when an extension is missing (cinatra#5323) skips when requiredOnlyTree() is
-// true. Only this runner sets it; the full-tree job runs `pnpm test:root`
-// without it, so there those cases run and still fail on a missing extension.
+// THE SIGNAL (cinatra#5618). Every pass of a folder (1, 2 and 3) runs vitest
+// with READERS_VAR set to one report file (suiteEnv); that variable is the
+// signal. requiredOnlyTree() is true only when it is set, and records the
+// caller each time it is true. suiteEnv removes the public name
+// REQUIRED_ONLY_VAR (CINATRA_REQUIRED_ONLY_SUITE) when the caller's
+// environment holds it, so a test that reads that name directly sees the full
+// tree: it runs its case, and a case that needs a missing extension fails
+// pass 1. A test case that reads the whole extension tree and fails closed when
+// an extension is missing (cinatra#5323) skips when requiredOnlyTree() is true.
+// The full-tree runs never carry READERS_VAR: the full-tree job runs `pnpm
+// test:root` without it, and the full-tree proofs of this script run in
+// fullTreeEnv, which removes both names; there requiredOnlyTree() is false,
+// and those cases run and still fail on a missing extension. A list's `env`
+// may set neither name (parseEnvs).
 //
 // A SUITE THAT READS THE SIGNAL IS RECORDED AT RUN TIME (cinatra#5525). What it
-// does: both passes of a folder also set READERS_VAR to one report file, and
-// requiredOnlyTree(), the one reader of the signal, appends the test file that
-// called it to that file: the file the test runner is running, read by
+// does: requiredOnlyTree(), the one reader of the signal, appends the test
+// file that called it to the READERS_VAR report: the file the test runner is
+// running, read by
 // runningTestFile() through vitest's documented `expect.getState().testPath`
 // on the global expect vitest sets in each worker (read in vitest 4.1.10; no
 // import, so the script still runs outside vitest, where it reads nothing), else
@@ -282,23 +291,12 @@
 // ever judges (each shard judges the files its own passes ran, and every file
 // of the suite runs in exactly one shard). --check refuses a list that is not
 // of this shape (a file in both kinds among it).
-//   Stated limits: a test that reads the variable directly, without
-// requiredOnlyTree(), is not seen by this stage; today none does: the only
-// tracked test files that hold the variable's name or the constant's name in
-// code are the two files of `signalReaders` and this script's own test (in
-// `machinery`), and each reads through requiredOnlyTree() (the run records
-// each). A non-test module that calls requiredOnlyTree() is recorded as the
-// test file that runs it; a file in `machinery` is trusted to read the signal
-// only for the machinery's own work (the run proves that it reads it, not
-// why); a single test file's configured `env` (the root-integration-files
-// list) may set READERS_VAR, because only the signal variable is reserved
-// there and the suite's variables are applied last (passEnv), so such a suite
-// could send its reads to another report.
-//   NEXT STAGE (cinatra#5525): a static check that catches a direct read. It
-// must judge two populations apart: who holds the name in code, and who is
-// recorded reading, so that a listed reader may not also read the variable
-// directly; and a test that only holds the name (a type, a fixture property)
-// outside the root suite must be listable.
+//   Stated limits: a test that reads READERS_VAR itself on purpose, without
+// requiredOnlyTree(), reads the signal unrecorded (deliberate evasion, a stated
+// limit by owner ruling 1279 A). A non-test module that calls
+// requiredOnlyTree() is recorded as the test file that runs it; a file in
+// `machinery` is trusted to read the signal only for the machinery's own work
+// (the run proves that it reads it, not why).
 //
 // A TEST THAT ASSERTS NOTHING HERE IS RECORDED BY NAME (cinatra#5525,
 // NO_ASSERTION_TEST_RECORDED_BY_NAME). A test whose body returns early when an
@@ -392,7 +390,7 @@
 // scripts/ci/__tests__/required-only-tiers-not-yet-run.test.mjs takes them from scripts/audit/ci-pinned-tests-exist.mjs and fails on one that this run does not cover and scripts/ci/required-only-tiers-not-yet-run.list.json does not name (cinatra#5528).
 //
 // LIMITS, NEXT STAGE (not built). Pass 3 does not run in the integration suites (agents-integration, root-integration, root-integration-files) yet: their files need a database, so the root unit job could not prove a record (next stage, cinatra#5525).
-// A non-test helper module or a vitest config or setup file that reads the signal is not covered by the code check, and the readers list takes only files of the root suite: a reader in another suite (agents, packages, root-integration-files; none today) is refused until the check reads that suite's file list (next stage, cinatra#5525).
+// The readers list takes only files of the root suite: a reader in another suite (agents, packages, root-integration-files; none today) is refused until the check reads that suite's file list (next stage, cinatra#5525).
 // The single root integration test files a workflow runs (the suite root-integration-files) are not compared with the workflow's steps by any test: the list is written by hand from "Extension-anchor lifecycle DB tests" (next stage, cinatra#5528). The tiers a workflow runs are compared with this run by the test named above.
 // The integration suite of packages/a2a is not run here yet (next stage,
 // cinatra#5528). Before it can join: (1) packages/a2a/vitest.integration.config.ts
@@ -495,23 +493,25 @@ export const SUITES = {
 export const LIST_REL = SUITES.root.list;
 export const BASE_VAR = "REQUIRED_ONLY_LIST_BASE";
 export const DEFAULT_ISSUE = "cinatra#4853";
+/** The public name of the signal before cinatra#5618: never set in a required-only pass (suiteEnv removes it), so a direct read sees the full tree; reserved in a list's `env`. */
 export const REQUIRED_ONLY_VAR = "CINATRA_REQUIRED_ONLY_SUITE";
 
-/** The report file of the signal's readers (see A SUITE THAT READS THE SIGNAL); set by suiteEnv with a path. */
+/** The report file of the signal's readers, and the signal itself (see THE SIGNAL); set by suiteEnv with a path. */
 export const READERS_VAR = "CINATRA_REQUIRED_ONLY_READERS";
 export const READERS_LIST_REL = "scripts/ci/required-only-signal-readers.list.json";
 export const UNKNOWN_CALLER = "(unknown caller)";
 
 /**
- * True only when the environment says the suite runs with only the required
- * extensions (set by suiteEnv, never by default). When the environment names a
- * readers report, it also appends the test file the test runner is running
- * there (runningTestFile()), else UNKNOWN_CALLER.
+ * True only when the environment names a readers report (READERS_VAR, set by
+ * suiteEnv in the required-only passes only, never by default); then it also
+ * appends the test file the test runner is running there (runningTestFile()),
+ * else UNKNOWN_CALLER. So every true answer is recorded.
  */
 export function requiredOnlyTree(env = process.env) {
   const report = env?.[READERS_VAR];
-  if (report) appendFileSync(report, `${runningTestFile() ?? UNKNOWN_CALLER}\n`);
-  return env?.[REQUIRED_ONLY_VAR] === "1";
+  if (typeof report !== "string" || !report) return false;
+  appendFileSync(report, `${runningTestFile() ?? UNKNOWN_CALLER}\n`);
+  return true;
 }
 
 /**
@@ -526,8 +526,16 @@ export function runningTestFile() {
   return typeof path === "string" && path ? path : null;
 }
 
-/** The environment of both passes: the caller's, with the signal set (and the readers report, when given). */
-export const suiteEnv = (env = process.env, readers = undefined) => ({ ...env, [REQUIRED_ONLY_VAR]: "1", ...(readers ? { [READERS_VAR]: readers } : {}) });
+/**
+ * The environment of the required-only passes: the caller's without the public
+ * name REQUIRED_ONLY_VAR (removed when inherited), with the readers report
+ * READERS_VAR, which is the signal; throws without a report.
+ */
+export function suiteEnv(env = process.env, readers = undefined) {
+  if (typeof readers !== "string" || !readers) throw new Error(`suiteEnv needs the readers report: ${READERS_VAR} is the required-only signal`);
+  const out = Object.fromEntries(Object.entries(env ?? {}).filter(([k]) => k !== REQUIRED_ONLY_VAR));
+  return { ...out, [READERS_VAR]: readers };
+}
 
 /**
  * The signal readers list: `{ readers: { file: issue }, machinery: { file: reason } }`;
@@ -767,7 +775,8 @@ export const ENV_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
  * The `env` of the root integration files list: `{ member: { NAME: "value" } }`,
  * one mapping of plain literals per member (the variables its full-tree step
  * sets). Throws when a member has none, when it names a file that is no member,
- * on a name that is not NAME form or is the signal, and on a value that is not
+ * on a name that is not NAME form or is one of the signal's two names
+ * (REQUIRED_ONLY_VAR, READERS_VAR), and on a value that is not
  * a string without `$` or a backquote.
  */
 export function parseEnvs(text, members) {
@@ -778,7 +787,7 @@ export function parseEnvs(text, members) {
     if (!members.includes(m)) throw new Error(`its \`env\` names ${m}, which is not a member`);
     if (!vars || typeof vars !== "object" || Array.isArray(vars)) throw new Error(`the \`env\` of ${m} is not an object`);
     for (const [k, v] of Object.entries(vars)) {
-      if (!ENV_NAME_RE.test(k) || k === REQUIRED_ONLY_VAR || typeof v !== "string" || /[$`]/.test(v)) throw new Error(`the \`env\` of ${m} has ${k}, not a plain NAME: "literal" pair`);
+      if (!ENV_NAME_RE.test(k) || k === REQUIRED_ONLY_VAR || k === READERS_VAR || typeof v !== "string" || /[$`]/.test(v)) throw new Error(`the \`env\` of ${m} has ${k}, not a plain NAME: "literal" pair`);
     }
   }
   return envs;
@@ -1299,7 +1308,7 @@ export function suiteArgv(root, suite = suiteOf()) {
   return [...testArgv(root, suite), ...(suite.args ?? [])];
 }
 
-/** The environment of one suite's passes: suiteEnv() (with the readers report, when given), then the suite's own variables (a single test file's `env`). */
+/** The environment of one suite's passes: suiteEnv() with the readers report (the signal), then the suite's own variables (a single test file's `env`). */
 export const passEnv = (suite, env = process.env, readers = undefined) => ({ ...suiteEnv(env, readers), ...(suite?.env ?? {}) });
 
 /** The file the run-errors reporter writes its record to (see THE RUNNER'S OWN ERRORS); set by vitest() per run. */
@@ -1331,7 +1340,7 @@ export default class RunErrorsReporter {
  * unhandled errors, null when no record was written; `requireRecord` makes a
  * missing record a run error (runError).
  */
-function vitest(cwd, argv, out, env = suiteEnv(), { requireRecord = false } = {}) {
+function vitest(cwd, argv, out, env, { requireRecord = false } = {}) {
   const record = `${out}.run-errors.json`;
   const r = spawnSync("pnpm", ["exec", ...argv, "--reporter=default", "--reporter=json", `--reporter=${fileURLToPath(import.meta.url)}`, `--outputFile.json=${out}`], { cwd, stdio: "inherit", env: { ...env, [RUN_ERRORS_VAR]: record } });
   let report = null;
@@ -1400,7 +1409,7 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
 
   const part = shard ? ` shard ${shard.index}/${shard.count}` : "";
   const shardArgs = shard ? [`--shard=${shard.index}/${shard.count}`] : [];
-  // Both passes name the same readers report (A SUITE THAT READS THE SIGNAL IS RECORDED AT RUN TIME).
+  // Every pass names the same readers report, the signal (THE SIGNAL).
   const readers = join(dir, "readers.txt");
   const ranFiles = new Set();
   const env = passEnv(suite, process.env, readers);
