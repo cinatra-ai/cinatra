@@ -36,8 +36,9 @@ names a base; a run that names none compares nothing.
 Which jobs are required. Branch protection on main requires the jobs `gates`
 and `gates-pnpm` of the jobs named below. Every other job named below is
 listed as an expected check in `.github/merge-readiness.json`, which the merge
-road reads. It is not in the branch protection list. The job of
-`.github/workflows/extension-conformance-gate.yml` is in neither.
+road reads. It is not in the branch protection list. That includes the job
+"Extension conformance gate (materialized tree)" of
+`.github/workflows/extension-conformance-gate.yml` (cinatra#3968).
 
 Where the two checks of cinatra#3968 run (read on main at bde721622):
 
@@ -52,13 +53,29 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
   `imports.sharing-panels-in-extension`) scans the pinned extensions in the job
   "Extension conformance gate (materialized tree)" of
   `.github/workflows/extension-conformance-gate.yml`. That workflow triggers
-  on `push` and `pull_request` with a `paths` list (no `merge_group`
-  trigger), so it is neither required nor an expected check of the merge
-  road. Its paths lists do not name the root `package.json` (its
-  `cinatra.devExtensions` list is the set of repositories that are cloned,
-  `packages/cli/src/cinatra-dev-extensions.mjs`), nor
+  on `push` and `pull_request` with a `paths` list and on `merge_group`. The
+  lists name the root `package.json` (its `cinatra.devExtensions` list is the
+  set of repositories that are cloned) and
   `packages/cli/src/cinatra-dev-extensions.mjs` and
-  `packages/cli/src/dev-repo-sync.mjs`, which clone them. The rule's own tests
+  `packages/cli/src/dev-repo-sync.mjs`, which clone them. The step scans
+  the scan set: every package the required lock pins and every declared dev
+  extension, of any scope, where the product clones it (`destDirForExtension`,
+  an entry's own `path` included). `node scripts/ci/sync-dev-extensions.mjs
+  --destinations-file <file>` writes the folders to a file and prints their
+  count, and fails by name when one cannot be scanned (a package the required
+  lock pins with no dev mapping is not materialized by this job); the step
+  fails unless the file's folders, that count and the scan set's own count
+  (`--count-scan-set`) agree and it scanned each folder. The lists also name
+  `packages/cli/src/prod-extension-acquisition.mjs`, whose reader of the
+  required lock the scan set uses, and `scripts/ci/merge-group-path-select.mjs`,
+  which compares both paths of a rename. GitHub applies no
+  `paths` filter to `merge_group`, so the job "Extension conformance queue
+  path selection" (`scripts/ci/merge-group-path-select.mjs`) answers the path
+  question for a queue candidate against the `pull_request` list. The scan is
+  an expected check of the merge road, marked `skippable`: a red or missing
+  scan on a pull request whose paths match holds the merge, and a pull
+  request whose paths do not match does not wait for it. It is not in the
+  branch protection list. The rule's own tests
   (`scripts/extensions/__tests__/conformance-role-rules.test.mjs`) run in the
   job "Perpetual core invariants (loops, ratchets, unit tiers)", an expected
   check of the merge road.

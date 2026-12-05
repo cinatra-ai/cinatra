@@ -358,6 +358,94 @@
       "timeoutMinutes": 26
     },
     {
+      "context": "Extension conformance gate (materialized tree)",
+      "app": "github-actions",
+      "workflow": ".github/workflows/extension-conformance-gate.yml",
+      "paths": [
+        "extensions/**/package.json",
+        "extensions/**/*.ts",
+        "extensions/**/*.tsx",
+        "extensions/**/*.mjs",
+        "extensions/**/*.cjs",
+        "extensions/**/*.mts",
+        "extensions/**/*.cts",
+        "extensions/**/*.js",
+        "extensions/**/*.jsx",
+        "extensions/**/*.md",
+        "extensions/**/*.json",
+        "extensions/**/cinatra/**",
+        "cinatra-required-extensions.lock.json",
+        "cinatra-dev-extensions.lock.json",
+        ".github/actions/clone-extensions/**",
+        "scripts/ci/sync-dev-extensions.mjs",
+        "scripts/extensions/conformance-gate.mjs",
+        "scripts/extensions/lib/conformance-rules.mjs",
+        "scripts/audit/lib/strip-comments.mjs",
+        "scripts/audit/connector-access-config-gate.mjs",
+        "scripts/audit/extension-conformance-known-findings.json",
+        "packages/sdk-extensions/src/host-context.ts",
+        "packages/sdk-extensions/src/artifact-contract.ts",
+        "packages/sdk-extensions/src/access-config.ts",
+        "packages/sdk-extensions/src/chat-views-contract.ts",
+        "packages/sdk-extensions/src/llm-provider-contract.ts",
+        "packages/sdk-extensions/src/artifact-client-bundle.ts",
+        "packages/sdk-extensions/package.json",
+        "packages/sdk-ui/package.json",
+        "package.json",
+        "packages/cli/src/cinatra-dev-extensions.mjs",
+        "packages/cli/src/dev-repo-sync.mjs",
+        "packages/cli/src/prod-extension-acquisition.mjs",
+        "scripts/ci/merge-group-path-select.mjs",
+        ".github/workflows/extension-conformance-gate.yml"
+      ],
+      "skippable": true,
+      "timeoutMinutes": 20
+    },
+    {
+      "context": "Extension conformance queue path selection",
+      "app": "github-actions",
+      "workflow": ".github/workflows/extension-conformance-gate.yml",
+      "paths": [
+        "extensions/**/package.json",
+        "extensions/**/*.ts",
+        "extensions/**/*.tsx",
+        "extensions/**/*.mjs",
+        "extensions/**/*.cjs",
+        "extensions/**/*.mts",
+        "extensions/**/*.cts",
+        "extensions/**/*.js",
+        "extensions/**/*.jsx",
+        "extensions/**/*.md",
+        "extensions/**/*.json",
+        "extensions/**/cinatra/**",
+        "cinatra-required-extensions.lock.json",
+        "cinatra-dev-extensions.lock.json",
+        ".github/actions/clone-extensions/**",
+        "scripts/ci/sync-dev-extensions.mjs",
+        "scripts/extensions/conformance-gate.mjs",
+        "scripts/extensions/lib/conformance-rules.mjs",
+        "scripts/audit/lib/strip-comments.mjs",
+        "scripts/audit/connector-access-config-gate.mjs",
+        "scripts/audit/extension-conformance-known-findings.json",
+        "packages/sdk-extensions/src/host-context.ts",
+        "packages/sdk-extensions/src/artifact-contract.ts",
+        "packages/sdk-extensions/src/access-config.ts",
+        "packages/sdk-extensions/src/chat-views-contract.ts",
+        "packages/sdk-extensions/src/llm-provider-contract.ts",
+        "packages/sdk-extensions/src/artifact-client-bundle.ts",
+        "packages/sdk-extensions/package.json",
+        "packages/sdk-ui/package.json",
+        "package.json",
+        "packages/cli/src/cinatra-dev-extensions.mjs",
+        "packages/cli/src/dev-repo-sync.mjs",
+        "packages/cli/src/prod-extension-acquisition.mjs",
+        "scripts/ci/merge-group-path-select.mjs",
+        ".github/workflows/extension-conformance-gate.yml"
+      ],
+      "skippable": false,
+      "timeoutMinutes": 5
+    },
+    {
       "context": "Extension-anchor lifecycle DB tests",
       "app": "github-actions",
       "workflow": ".github/workflows/build-image.yml",
@@ -796,6 +884,14 @@
       }
     },
     ".github/workflows/execution-plane-e2e.yml": {
+      "pull_request": {
+        "branches": [
+          "main"
+        ],
+        "branches-ignore": null
+      }
+    },
+    ".github/workflows/extension-conformance-gate.yml": {
       "pull_request": {
         "branches": [
           "main"
