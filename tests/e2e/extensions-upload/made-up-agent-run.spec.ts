@@ -491,9 +491,45 @@ test("the flow runtime mounts an agent uploaded through the screen", async ({ pa
     .toBe(200);
 });
 
-// A warning toast on the screen (the host Toaster is sonner, which marks each
-// toast `data-sonner-toast` and its kind in `data-type`; src/lib/cinatra-toast.ts).
-const WARNING_TOAST = '[data-sonner-toast][data-type="warning"]';
+// THE TOAST RECORDER. The host Toaster is sonner (src/lib/cinatra-toast.ts),
+// which draws each toast as an element marked `data-sonner-toast` with its
+// kind in `data-type`. An init script installs, in every document the page
+// loads, a MutationObserver that pushes the kind and text of each toast into a
+// window array the moment the toast is inserted. It lives as long as its
+// document, has no timeout and no catch: a toast raised in that document is
+// recorded even after it disappears. Each upload starts with a full load of the
+// upload screen (a new document, so a new, empty record), and the install then
+// moves on by a client navigation (packages/agents/src/import-form.tsx,
+// `setInstalledDestination`), which keeps the document and its record.
+type RecordedToast = { type: string | null; text: string };
+
+async function recordToasts(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __cinatraToasts?: { type: string | null; text: string }[] };
+    w.__cinatraToasts = [];
+    const seen = new WeakSet<Element>();
+    const record = (el: Element) => {
+      if (seen.has(el)) return;
+      seen.add(el);
+      w.__cinatraToasts!.push({ type: el.getAttribute("data-type"), text: el.textContent ?? "" });
+    };
+    new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        for (const node of Array.from(m.addedNodes)) {
+          if (!(node instanceof Element)) continue;
+          if (node.matches("[data-sonner-toast]")) record(node);
+          node.querySelectorAll("[data-sonner-toast]").forEach(record);
+        }
+      }
+    }).observe(document, { childList: true, subtree: true });
+  });
+}
+
+async function recordedToasts(page: Page): Promise<RecordedToast[]> {
+  return page.evaluate(
+    () => (window as unknown as { __cinatraToasts?: RecordedToast[] }).__cinatraToasts ?? [],
+  );
+}
 
 // THE WHOLE WALK ON ONE RUN: install, start, trigger, gate, end.
 test("a made-up agent is started, answered at its gate and run to its end", async ({ page }) => {
@@ -509,28 +545,32 @@ test("a made-up agent is started, answered at its gate and run to its end", asyn
   // the install still succeeds and the upload screen shows a warning toast
   // before it moves on (packages/agents/src/supplied-install-actions.ts,
   // `withRuntimeReload`; packages/agents/src/import-form.tsx, `toast.warning`).
-  // The toast is transient, so any warning toast is watched from before the
-  // upload, and one stops the walk here with its own words.
-  let uploadWarning: string | null = null;
-  const warningToast = page.locator(WARNING_TOAST).first();
-  void warningToast
-    .waitFor({ state: "attached", timeout: 120_000 })
-    .then(async () => {
-      uploadWarning = (await warningToast.textContent().catch(() => null)) ?? "a warning toast";
-    })
-    .catch(() => undefined);
+  // The toast is transient, so every toast is recorded for the whole document
+  // (`recordToasts`), and a warning on the agent's upload fails the walk here
+  // with its own words: a runtime that recovers later still shows up as a
+  // named failure, never as a pass.
+  await recordToasts(page);
   await flowRuntimeHealth();
   expect(await agentCardStatus(slug), "the made-up agent is not mounted before its upload").toBe(404);
   await installThroughScreen(page, slug);
-  expect(uploadWarning, "the upload screen showed a warning").toBeNull();
-  // A warning that lands while the card is read is the value this poll shows.
+  // The upload screen raises every warning BEFORE its success toast, in one
+  // handler (packages/agents/src/import-form.tsx: `toast.warning` for each
+  // warning, then `toast.success`). So once the success toast of this upload is
+  // recorded, every warning of it is recorded too.
   await expect
-    .poll(async () => uploadWarning ?? (await agentCardStatus(slug)), {
+    .poll(async () => (await recordedToasts(page)).some((t) => t.type === "success"), {
+      timeout: 30_000,
+      message: "the upload screen showed its success toast for the agent's upload",
+    })
+    .toBe(true);
+  const warnings = (await recordedToasts(page)).filter((t) => t.type === "warning").map((t) => t.text);
+  expect(warnings, "the upload screen showed no warning for the agent's upload").toEqual([]);
+  await expect
+    .poll(() => agentCardStatus(slug), {
       timeout: 60_000,
-      message: "the flow runtime serves the made-up agent's own card after the upload, with no upload warning",
+      message: "the flow runtime serves the made-up agent's own card after the upload",
     })
     .toBe(200);
-  expect(uploadWarning, "the upload screen showed a warning").toBeNull();
 
   // 2. START, then the trigger a person chooses for a run resumed from setup.
   const { runId, runPath } = await startWithItsInput(page, slug, startAnswer);
@@ -556,11 +596,15 @@ test("a made-up agent is started, answered at its gate and run to its end", asyn
   );
   await page.goto(runPath, { waitUntil: "domcontentloaded" });
   await waitForHydration(page);
-  await expect(page.getByText(GATE_TITLE).first()).toBeVisible({ timeout: 60_000 });
-  await expect(page.getByText(GATE_HELP).first()).toBeVisible();
+  // Read inside the gate's own form: the step's description is also drawn on
+  // the step rail, and "Tarnwick verdict" is also a part of the field's label.
   const gateField = page.getByLabel(GATE_LABEL).first();
-  await expect(gateField).toBeVisible();
+  await expect(gateField).toBeVisible({ timeout: 60_000 });
   const gateForm = page.getByTestId(/^object-field-/).filter({ has: gateField });
+  // The heading may carry a required mark after the title, so it is read as
+  // text that STARTS with the title (case-sensitive; the label starts "Your").
+  await expect(gateForm.getByText(new RegExp(`^${GATE_TITLE}\\b`)).first()).toBeVisible();
+  await expect(gateForm.getByText(GATE_HELP, { exact: true })).toBeVisible();
 
   // 4. GATE. The answer under the drawn label, then the form's Continue; the
   // run leaves the waiting state of that gate.
