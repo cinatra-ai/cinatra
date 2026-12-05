@@ -414,6 +414,48 @@ describe("a test retried by its own option, and a test declared to fail (cinatra
   }, RUN);
 });
 
+describe("an integration suite takes part: a test that asserts nothing fails, and its list takes no records (cinatra#5618)", () => {
+  // A made-up root integration tier: a root package script that runs its own vitest config; it needs no database.
+  const TIER = "test:db-tier";
+  const TIER_LIST = "scripts/ci/required-only-root-integration-suite.list.json";
+  const LOOP_NAME = "every example-org extension folder has a name";
+  const LOOP = [
+    'import { readdirSync } from "node:fs";',
+    'import { expect, it } from "vitest";',
+    'const found = () => { try { return readdirSync(new URL("../../extensions/example-org/", import.meta.url)); } catch { return []; } };',
+    `it(${JSON.stringify(LOOP_NAME)}, () => { for (const name of found()) expect(name).toBeTruthy(); });`,
+    'it("asserts", () => expect(1).toBe(1));',
+    "",
+  ].join("\n");
+  const tierRepo = async (body, extra = {}) => {
+    const root = await suiteRepo({ "src/tier/loop.test.mjs": body, "vitest.tier.config.mjs": 'export default { test: { include: ["src/tier/**/*.test.mjs"] } };\n' });
+    write(root, "package.json", JSON.stringify({ name: "example-org-core", private: true, type: "module", scripts: { "test:root": "vitest run", [TIER]: "vitest run --config vitest.tier.config.mjs" } }));
+    write(root, TIER_LIST, JSON.stringify({ note: "test", scripts: { [TIER]: {} }, ...extra }));
+    return root;
+  };
+
+  it("a test of an integration tier that asserts nothing fails the run by file and full test name, with no record to take", async () => {
+    const { runSuite, NOT_RECORDABLE } = await load();
+    const r = runSuite({ root: await tierRepo(LOOP), env: {}, suite: "root-integration" });
+    expect(r.ok, text(r)).toBe(false);
+    expect(text(r)).toMatch(/pass 1 OK/);
+    expect(text(r)).toContain(`pass 1: 1 ${NOT_RECORDABLE} ${TIER_LIST}:\n  - src/tier/loop.test.mjs > ${JSON.stringify(LOOP_NAME)}`);
+    expect(text(r)).not.toMatch(/RECORD each/);
+    // The same tier whose test asserts passes.
+    const fixed = runSuite({ root: await tierRepo(LOOP.replace("for (const name of found()) expect(name).toBeTruthy();", "expect(found()).toEqual([]);")), env: {}, suite: "root-integration" });
+    expect(fixed.ok, text(fixed)).toBe(true);
+    expect(text(fixed)).toMatch(/pass 1 tests OK — 1 passing test file\(s\) ran with --expect\.requireAssertions; 0 test\(s\) asserted nothing\./);
+  }, RUN);
+
+  it("--check refuses a record in an integration list: the job that proves records has no database", async () => {
+    const { runCheck } = await load();
+    const root = await tierRepo(LOOP, { countsNothingAnywhere: { "src/tier/loop.test.mjs": { [LOOP_NAME]: "a reason" } } });
+    const check = runCheck({ root, env: {}, suite: "root-integration" });
+    expect(check.ok, text(check)).toBe(false);
+    expect(text(check)).toMatch(/records are taken in the unit suites only \(root, agents, packages\): the root unit job, which proves a record, has no database/);
+  });
+});
+
 // The committed records. In the full tree each is proven by name; in the
 // required-only tree this test skips itself (pass 1 proves the other half).
 describe("the committed test records (cinatra#5525)", () => {
