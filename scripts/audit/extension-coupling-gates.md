@@ -39,6 +39,30 @@ listed as an expected check in `.github/merge-readiness.json`, which the merge
 road reads. It is not in the branch protection list. The job of
 `.github/workflows/extension-conformance-gate.yml` is in neither.
 
+Where the two checks of cinatra#3968 run (read on main at bde721622):
+
+- `scripts/audit/application-border-gate.mjs` (class 4, `setup`) runs in the
+  required job `gates-pnpm`, step "Border floors — base guard". On a pull
+  request the job runs only when a changed path matches the filter of the job
+  "Detect changed paths (gates-pnpm)" (`.github/workflows/gates.yml`; it names
+  `src/**`, `packages/**`, `scripts/audit/**` and the gate's other inputs);
+  otherwise it reports `skipped`, which branch protection and the merge road
+  (an expected check marked `skippable`) accept.
+- `scripts/extensions/conformance-gate.mjs` (rule
+  `imports.sharing-panels-in-extension`) scans the pinned extensions in the job
+  "Extension conformance gate (materialized tree)" of
+  `.github/workflows/extension-conformance-gate.yml`. That workflow triggers
+  on `push` and `pull_request` with a `paths` list (no `merge_group`
+  trigger), so it is neither required nor an expected check of the merge
+  road. Its paths lists do not name the root `package.json` (its
+  `cinatra.devExtensions` list is the set of repositories that are cloned,
+  `packages/cli/src/cinatra-dev-extensions.mjs`), nor
+  `packages/cli/src/cinatra-dev-extensions.mjs` and
+  `packages/cli/src/dev-repo-sync.mjs`, which clone them. The rule's own tests
+  (`scripts/extensions/__tests__/conformance-role-rules.test.mjs`) run in the
+  job "Perpetual core invariants (loops, ratchets, unit tiers)", an expected
+  check of the merge road.
+
 1. **Core contains no identifier an installed extension declares.**
    - `scripts/ci/core-extension-border-gate.mjs`, job `gates-pnpm`, step
      "Core/extension border — base guard". The job runs on every event other
@@ -246,8 +270,16 @@ road reads. It is not in the branch protection list. The job of
    - `scripts/extensions/conformance-gate.mjs` with its rules in
      `scripts/extensions/lib/conformance-rules.mjs`. An extension repository
      runs it once it has a job that calls the reusable workflow
-     `.github/workflows/extension-conformance-gate-reusable.yml`; the call is
-     opt-in. Core runs it over the pinned extensions through
+     `.github/workflows/extension-conformance-gate-reusable.yml` at a pinned
+     commit of core (cinatra#3828 adds a caller
+     `.github/workflows/extension-conformance-gate.yml` with `enforce: true` to
+     each repository). It then runs the rules of that pinned commit, not those
+     of core's main. Read on 2026-12-05: `linkedin-connector`,
+     `github-connector` and `gmail-connector` call it at core commit
+     7ac1f2bb5c8f, which holds the sharing panels rule in its first form (the
+     SDK path only); `blog-pipeline-agent` has no caller yet. The count of
+     pinned extensions without a caller at their pinned commit is in the list
+     named below. Core runs it over the pinned extensions through
      `.github/workflows/extension-conformance-gate.yml`, job "Extension
      conformance gate (materialized tree)", which fails on a blocking finding
      that neither the list nor a floor in `conformance-rules.mjs` records; an
@@ -1375,9 +1407,11 @@ The application draws a connector's Sharing tab; an extension package draws
 no Sharing page of its own. The shared conformance check
 (`scripts/extensions/conformance-gate.mjs`, rule
 `imports.sharing-panels-in-extension` in
-`scripts/extensions/lib/conformance-rules.mjs`) runs in core's enforcing run
-over every pinned package and in each extension repository through the
-reusable workflow, for a package of any kind.
+`scripts/extensions/lib/conformance-rules.mjs`) runs, for a package of any
+kind, in core's enforcing run over every pinned package (see "Where the two
+checks of cinatra#3968 run" above for its trigger) and in each extension
+repository whose own workflow calls the reusable workflow, with the rules of
+the core commit that call pins (cinatra#3828).
 
 The panels live in the application
 (`src/components/extensions/connector-sharing-panels.tsx`, cinatra#5336) and
