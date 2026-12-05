@@ -8,10 +8,13 @@
 // parser gives its text. Nothing else in the file is read as a command: not a
 // `name`, an `env` value, a `with` input (a `run` key inside it included), a
 // comment, or text inside another key's block scalar. The command reading
-// applied to that text is unchanged (the forms below). A `run` that is not on
-// a line of its own in block style (a flow mapping, `- { run: x }`) is refused
-// by name rather than read, and a workflow file the parser rejects fails the
-// check. The step's other keys (`working-directory`, `if`, `shell`,
+// applied to that text is unchanged (the forms below). The key, the value, its
+// line and its column come from the parser's nodes, however the key is spelled
+// (`run:`, `run :`, `"run":`, `? run`); no pattern over the source finds a
+// `run`. Not read: a `run` given by an alias or a merge key (`<<`), an empty
+// `run`. Refused by line: a step written as a flow mapping (`- { run: x }`)
+// and a `run` whose value is a sequence or a mapping. A workflow file the
+// parser rejects (a duplicate key included) fails the check. The step's other keys (`working-directory`, `if`, `shell`,
 // `continue-on-error`) and the job's `runs-on` and `if` are still read by the
 // line walk around that `run` line, with the residuals listed below.
 //
@@ -191,7 +194,7 @@ import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join, posix } from "node:path";
-import { isMap, isScalar, isSeq, LineCounter, parseDocument } from "yaml";
+import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument } from "yaml";
 import { compareFloorWithBase, newKeys, reportFloorGuard } from "./lib/floor-base-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -700,9 +703,20 @@ export function hasTopLevelRedirect(seg) {
 // block `run: |` (newlines are command separators) and a folded block
 // `run: >-` (newlines are spaces, so a single `vitest run` spans its lines).
 /**
- * The `run` values of every step of every job, as the `yaml` parser gives
- * them: `Map<line (1-based, of the run key), { text, style }>`, `style` being
- * "literal", "folded" or "inline". Throws when the file is not valid YAML.
+ * The `run` values of every step of every job, taken from the `yaml` parser's
+ * own nodes: `Map<line (1-based, of the run key), { text, style, keyIndent }>`.
+ * A step is an item of a job's `steps` sequence, a job an entry of the
+ * top-level `jobs` mapping; its `run` is the pair whose key node is the scalar
+ * `run`, however the key is spelled (plain, quoted, `run :`, `? run`, with a
+ * tag or an anchor). `text` is the value node's string (a scalar of any style;
+ * a non-string scalar as its string), `style` "literal" (`|`), "folded" (`>`)
+ * or "inline" (plain or quoted, one line or several), `keyIndent` the column
+ * of the step mapping's keys (from the node's own position). Not read: a
+ * `run` given by an alias (`run: *cmd`) or through a merge key (`<<`), an
+ * empty `run`, a step that is not a mapping, a job without a `steps`
+ * sequence. Refused, by line: a step written as a flow mapping
+ * (`- { run: x }`) and a `run` whose value is a sequence or a mapping. Throws
+ * on a file the parser reports as invalid YAML (a duplicate key included).
  */
 export function parsedRunPositions(yamlText) {
   const lineCounter = new LineCounter();
@@ -717,9 +731,14 @@ export function parsedRunPositions(yamlText) {
     for (const step of steps.items) {
       if (!isMap(step)) continue;
       const pair = step.items.find((p) => isScalar(p.key) && p.key.value === "run");
-      if (!pair || !isScalar(pair.value) || typeof pair.value.value !== "string") continue;
+      if (!pair || pair.value === null || isAlias(pair.value)) continue;
+      const line = lineCounter.linePos(pair.key.range[0]).line;
+      if (step.flow) throw new Error(`line ${line}: a step written as a flow mapping is not read`);
+      if (!isScalar(pair.value)) throw new Error(`line ${line}: a step \`run\` whose value is not a scalar is not read`);
+      if (pair.value.value === null || pair.value.value === undefined) continue;
       const style = pair.value.type === "BLOCK_LITERAL" ? "literal" : pair.value.type === "BLOCK_FOLDED" ? "folded" : "inline";
-      out.set(lineCounter.linePos(pair.key.range[0]).line, { text: pair.value.value, style, flow: step.flow === true });
+      const keyIndent = lineCounter.linePos(step.range[0]).col - 1;
+      out.set(line, { text: String(pair.value.value), style, keyIndent });
     }
   }
   return out;
@@ -730,13 +749,8 @@ export function parsedRunPositions(yamlText) {
 export function extractRunBlocks(yamlText) {
   const lines = yamlText.split("\n");
   const blocks = [];
-  for (const [line, { text, style, flow }] of [...parsedRunPositions(yamlText)].sort((x, y) => x[0] - y[0])) {
+  for (const [line, { text, style, keyIndent }] of [...parsedRunPositions(yamlText)].sort((x, y) => x[0] - y[0])) {
     const i = line - 1;
-    const m = flow ? null : lines[i].match(/^(\s*)(- )?["']?run["']?:\s?(.*)$/);
-    if (!m) throw new Error(`line ${line}: a step \`run\` in a form this reader does not take (not a block-style key on its own line)`);
-    // keyIndent = the column of the `run` KEY (2 past the `- ` marker when the
-    // run line carries it); step keys all share this column.
-    const keyIndent = m[1].length + (m[2] ? 2 : 0);
     // A step DISABLED with a literal-false `if:` never runs, so the runner it
     // holds proves nothing. Non-trivial `if:` expressions are NOT evaluated —
     // they depend on run context this gate cannot see — and are treated as
