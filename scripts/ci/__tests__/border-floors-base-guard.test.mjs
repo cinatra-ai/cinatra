@@ -355,6 +355,30 @@ describe("gates-pnpm — the border floors are compared with the base branch", (
     }
   });
 
+  // cinatra#5360, stage 4 after its second review: under docker/ no folder is skipped, node_modules
+  // included, so the script reads every file the filter lines `docker/**/...` match there.
+  it("reads build text files in every folder under docker/, node_modules included, as the filter matches them (#5360, stage 4)", () => {
+    const { buildTextFiles = () => [] } = borderGate;
+    const changes = JOBS.get("changes") ?? "";
+    const filter = changes.slice(changes.indexOf("pnpm_suites:"));
+    const matchers = [...filter.matchAll(/^\s*- '([^']+)'\s*$/gm)].map((m) => globToRegExp(m[1]));
+    const root = mkdtempSync(join(tmpdir(), "border-build-text-folders-"));
+    try {
+      const files = ["docker/x/node_modules/y/Dockerfile", "docker/x/node_modules/y/run.py", "docker/x/tests/fixtures/.dockerignore"];
+      for (const f of files) {
+        execFileSync("mkdir", ["-p", join(root, f, "..")]);
+        writeFileSync(join(root, f), "");
+      }
+      const read = buildTextFiles(root);
+      for (const f of files) {
+        expect(read, f).toContain(f);
+        expect(matchers.some((re) => re.test(f)), f).toBe(true);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("adds no job to the workflow", () => {
     expect([...JOBS.keys()]).toEqual([
       "changes",

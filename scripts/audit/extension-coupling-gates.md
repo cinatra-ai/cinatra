@@ -1594,9 +1594,10 @@ equal to the locks. The pull request filter lines `*.{yml,yaml}` and
 `pack-slug-in-core-build-text` reads every `Dockerfile`, `Dockerfile.*` and
 `.dockerignore` at the root or under `docker/`, every `*.py` under `docker/`
 (the wayflow image's tests included: its Dockerfile copies them in) and the
-root `Makefile`, whole and with comments, for the exact package name of a
-pinned extension (`@<scope>/<name>` or `<scope>/<name>`, bounded on both
-sides); no syntax is interpreted. It landed with 14 entries, all in
+root `Makefile` (no folder under `docker/` skipped), whole and with comments,
+for exactly the package names the two lock files pin (`@<scope>/<name>` or
+`<scope>/<name>`, bounded on both sides; nothing from the recorded list); no
+syntax is interpreted. It landed with 14 entries, all in
 `docker/wayflow/tests/`, each naming cinatra#4853. The filter lines
 `Dockerfile`, `Dockerfile.*`, `docker/**/Dockerfile`, `docker/**/Dockerfile.*`,
 `.dockerignore`, `docker/**/.dockerignore`, `docker/**/*.py`, `Makefile` and

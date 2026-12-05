@@ -267,14 +267,18 @@ number, a boolean, a leaf joined to other characters or a short name without a k
 Build and boot text (cinatra#5360, stage 4, rule `pack-slug-in-core-build-text`). The rule reads every
 regular file named `Dockerfile`, `Dockerfile.*` or `.dockerignore` directly at the repository root or
 anywhere under `docker/`, every regular `*.py` file anywhere under `docker/`, and the root `Makefile`;
-under `docker/` only a `node_modules` folder is not walked. The Python includes the tests of the wayflow
+no folder under `docker/` is skipped, `node_modules` included. The Python includes the tests of the wayflow
 image, which its Dockerfile copies into the image (`COPY tests/ ./tests/`). The file name rule and the
 gates workflow's filter lines (`Dockerfile`, `Dockerfile.*`, `docker/**/Dockerfile`,
 `docker/**/Dockerfile.*`, `.dockerignore`, `docker/**/.dockerignore`, `docker/**/*.py`, `Makefile`)
 agree on every name, `Dockerfile.` included. These kinds have no parser here, so they are read whole,
 comments included, and nothing of their syntax is interpreted; a name in a comment is a finding. (The
-JSON and YAML rules skip comments because a real parser drops them.) A finding is an occurrence of a
-pinned extension's full package name as the lock declares it, `@<scope>/<name>`, or the same without
+JSON and YAML rules skip comments because a real parser drops them.) The names looked for are exactly
+the package names the two lock files pin, `cinatra-required-extensions.lock.json` and
+`cinatra-dev-extensions.lock.json` (118 today, all extensions: no workspace package of core and not the
+host's reserved package), with no filter by kind suffix and nothing added from the recorded list; a
+retired package that only a recorded-list key names, and any name no lock pins, is not looked for. A
+finding is an occurrence of one of those names as the lock declares it, `@<scope>/<name>`, or the same without
 its leading `@` (`<scope>/<name>`, as in a path `extensions/<scope>/<name>`), as a literal string whose
 neighbours on both sides are no letter, digit, `.`, `_` or `-`; so a shell default `${a-b-agent}`, a
 subtraction or a longer package name never matches. The key is the package name, and a repeat in the

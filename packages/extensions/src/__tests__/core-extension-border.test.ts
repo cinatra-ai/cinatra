@@ -5997,7 +5997,7 @@ describe("core/extension border — pack-slug-in-core-build-text", () => {
 
   // A fixture tree with the pack named in a lock, a kind table (the gate fails closed without one)
   // and the given files; returns the rule's violations as `file:line detail`, sorted.
-  const findingsOf = (files: Record<string, string>): string[] => {
+  const findingsOf = (files: Record<string, string>, lockNames: string[] = [SCOPED], ledger: { rule: string; key: string; reason: string }[] = []): string[] => {
     const root = mkdtempSync(path.join(tmpdir(), "border-build-text-"));
     const put = (f: string, text: string) => {
       mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
@@ -6005,7 +6005,7 @@ describe("core/extension border — pack-slug-in-core-build-text", () => {
     };
     try {
       spawnSync("git", ["init", "-q"], { cwd: root });
-      const lock = JSON.stringify({ packages: [{ packageName: SCOPED }] });
+      const lock = JSON.stringify({ packages: lockNames.map((packageName) => ({ packageName })) });
       put("cinatra-required-extensions.lock.json", lock);
       put("cinatra-dev-extensions.lock.json", lock);
       put(
@@ -6014,7 +6014,7 @@ describe("core/extension border — pack-slug-in-core-build-text", () => {
       );
       for (const [f, text] of Object.entries(files)) put(f, text);
       const baselinePath = path.join(root, "ledger.json");
-      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: ledger }));
       const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
       return r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`).sort();
     } finally {
@@ -6040,6 +6040,32 @@ describe("core/extension border — pack-slug-in-core-build-text", () => {
       expect(findingsOf({ [file]: text.split("quill-ledger-connector").join("ledger-core") })).toEqual([]);
     });
   }
+
+  // The name set is exactly what the locks pin: a scoped name without a kind suffix is read in every
+  // kind, and a name only a recorded-list key carries is not.
+  const BARE_PIN = "@example-org/ledger-core";
+  for (const [kind, file, text] of kinds) {
+    it(`reads a pinned name without a kind suffix in ${kind}`, () => {
+      const plain = text.split("example-org/quill-ledger-connector").join("example-org/ledger-core");
+      expect(findingsOf({ [file]: plain }, [SCOPED, BARE_PIN])).toEqual([`${file}:2 ${BARE_PIN}`]);
+    });
+  }
+
+  it("does not read a package that only a recorded-list key names and no lock pins", () => {
+    // The check keeps such ledger names (of the @cinatra-ai scope, the one its ledger reading takes) for
+    // its other rules; this rule reads the locks alone.
+    const RETIRED = "@cinatra-ai/made-up-retired-agent";
+    const ledger = [{ rule: "pack-slug-in-core", key: `src/lib/x.ts::made-up-retired-agent (${RETIRED})`, reason: "a standing name recorded in a fixture ledger" }];
+    const got = findingsOf({ "docker/made-up/loader.py": `A = "${RETIRED}"\nB = "${SCOPED}"\n` }, [SCOPED], ledger);
+    expect(got).toEqual([`docker/made-up/loader.py:2 ${QUILL}`]);
+  });
+
+  it("does not read a name that is a prefix or a longer form of a pinned name", () => {
+    const got = findingsOf({
+      "docker/made-up/names.py": `A = "@example-org/quill-ledger"\nB = "@example-org/quill-ledger-connector-v2"\nC = "@example-org/xquill-ledger-connector"\nD = "${SCOPED}"\n`,
+    });
+    expect(got).toEqual([`docker/made-up/names.py:4 ${QUILL}`]);
+  });
 
   it("reads a comment as text: a name in a comment is a finding, also right after code with no space", () => {
     const got = findingsOf({

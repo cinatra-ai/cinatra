@@ -191,12 +191,16 @@
 // named `Dockerfile`, `Dockerfile.*` (the same names the filter lines `Dockerfile.*` match, `Dockerfile.`
 // included) or `.dockerignore` directly at the root or anywhere under docker/, every regular `*.py` file
 // anywhere under docker/ (the wayflow image's tests included: its Dockerfile copies tests/ into the
-// image), and the root `Makefile`; under docker/ only node_modules is not walked (buildTextFiles). These
-// kinds have no parser here and are read whole, comments included; nothing of their syntax is
-// interpreted (the JSON and YAML stages skip comments because a real parser drops them). A finding is
-// an occurrence of a pinned extension's full package name as the lock declares it, `@<scope>/<name>`,
-// or the same without its `@` (`<scope>/<name>`, the form of a path `extensions/<scope>/<name>`), as a
-// literal string whose neighbours on both sides are no letter, digit, `.`, `_` or `-`. The key is the
+// image), and the root `Makefile`; no folder under docker/ is skipped, node_modules included
+// (buildTextFiles). These kinds have no parser here and are read whole, comments included; nothing of
+// their syntax is interpreted (the JSON and YAML stages skip comments because a real parser drops them).
+// The names looked for are exactly the package names the two lock files pin
+// (cinatra-required-extensions.lock.json and cinatra-dev-extensions.lock.json, `pinnedPacks`), with no
+// filter by kind suffix and nothing added from the recorded list, so a retired package that only a
+// ledger key names is not looked for, and neither is any name no lock pins. A finding is an occurrence
+// of one of them as the lock declares it, `@<scope>/<name>`, or the same without its `@`
+// (`<scope>/<name>`, the form of a path `extensions/<scope>/<name>`), as a literal string whose
+// neighbours on both sides are no letter, digit, `.`, `_` or `-`. The key is the
 // package name with an occurrence number in file order. The gates workflow's filter names the same
 // files. Stated limits: a bare name without its scope (62 places in these files today, mostly fixture
 // ids in docker/wayflow/tests) is not read; the PHP under docker/wordpress and docker/drupal (plugins and
@@ -2710,10 +2714,14 @@ export const BUILD_TEXT_RULE = "pack-slug-in-core-build-text";
  *  names the workflow's filter lines `Dockerfile.*` and `docker/**\/Dockerfile.*` match. */
 const DOCKERFILE_NAME_RE = /^Dockerfile(?:\..*)?$/;
 
+/** The root directory whose build and boot text files this rule walks (its own constant). */
+export const BUILD_TEXT_DIR = "docker";
+
 /** The build and boot text files this rule reads, repo-relative and sorted: every regular file named
  *  `Dockerfile`, `Dockerfile.*` or `.dockerignore` directly at the repository root or anywhere under
- *  docker/, every regular `*.py` file anywhere under docker/, and the root `Makefile`. Under docker/
- *  only a node_modules folder is not walked (as yamlFiles); a symbolic link is not followed. */
+ *  docker/, every regular `*.py` file anywhere under docker/ (no folder is skipped, node_modules
+ *  included, as the filter lines `docker/**\/...` match there too), and the root `Makefile`. A symbolic
+ *  link is not followed. */
 export function buildTextFiles(repoRoot) {
   const isRootKind = (name) => DOCKERFILE_NAME_RE.test(name) || name === ".dockerignore" || name === "Makefile";
   const isDockerKind = (name) => DOCKERFILE_NAME_RE.test(name) || name === ".dockerignore" || name.endsWith(".py");
@@ -2724,34 +2732,30 @@ export function buildTextFiles(repoRoot) {
     if (!existsSync(join(repoRoot, dir))) return;
     for (const e of readdirSync(join(repoRoot, dir), { withFileTypes: true })) {
       const rel = `${dir}/${e.name}`;
-      if (e.isDirectory()) {
-        if (e.name !== "node_modules") walk(rel);
-      } else if (e.isFile() && isDockerKind(e.name)) out.push(rel);
+      if (e.isDirectory()) walk(rel);
+      else if (e.isFile() && isDockerKind(e.name)) out.push(rel);
     }
   };
-  walk(YAML_DIR);
+  walk(BUILD_TEXT_DIR);
   return out.sort();
 }
 
-/** The full package names this rule looks for: every package of the pack universe whose leaf ends in a
- *  kind suffix (the packages packLeafNames reads), sorted. */
-function buildTextPackageNames(packs) {
-  return [...new Set([...packLeafNames(packs).values()].flat())].sort();
-}
-
-/** The findings of one build or boot text file. The file has no parser here and is read whole, comments
- *  included: nothing of its syntax is interpreted. A finding is an occurrence of a pinned extension's
- *  full package name as the lock declares it, `@<scope>/<name>`, or the same without its leading `@`
+/** The findings of one build or boot text file. `lockNames` is exactly the set of package names the two
+ *  lock files pin at the tree checked (`pinnedPacks` of loadPackUniverse: every non-empty packageName of
+ *  cinatra-required-extensions.lock.json and cinatra-dev-extensions.lock.json, with no filter by kind
+ *  suffix and nothing added from the recorded list). The file has no parser here and is read whole,
+ *  comments included: nothing of its syntax is interpreted. A finding is an occurrence of one of those
+ *  names as the lock declares it, `@<scope>/<name>`, or the same without its leading `@`
  *  (`<scope>/<name>`, the form of a path such as `extensions/<scope>/<name>`), as a literal string
  *  bounded on both sides: the character before it and the character after it are no letter, digit,
  *  `.`, `_` or `-`, so it is not part of a longer name. The key is the package name, a repeat in the
  *  file numbered `(occurrence n)` in file order, so an inserted line moves no key. */
-export function scanBuildTextFile({ file, text, packs }) {
-  const names = buildTextPackageNames(packs);
+export function scanBuildTextFile({ file, text, lockNames }) {
   const esc = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const hits = [];
-  for (const name of names) {
-    const re = new RegExp(`(?<![A-Za-z0-9._-])@?${esc(name.slice(1))}(?![A-Za-z0-9._-])`, "g");
+  for (const name of [...lockNames].sort()) {
+    const body = name.startsWith("@") ? `@?${esc(name.slice(1))}` : esc(name);
+    const re = new RegExp(`(?<![A-Za-z0-9._-])${body}(?![A-Za-z0-9._-])`, "g");
     for (const m of text.matchAll(re)) hits.push({ name, index: m.index });
   }
   hits.sort((a, b) => a.index - b.index || a.name.localeCompare(b.name));
@@ -4747,7 +4751,7 @@ export function scanRepository({
   }
   // cinatra#5360, stage 4: the Dockerfiles, the Python under docker/ and the root Makefile.
   for (const file of buildTextFiles(repoRoot)) {
-    findings.push(...scanBuildTextFile({ file, text: readFileSync(join(repoRoot, file), "utf8"), packs }));
+    findings.push(...scanBuildTextFile({ file, text: readFileSync(join(repoRoot, file), "utf8"), lockNames: pinnedPacks }));
   }
   keepRecordedKindDetails(findings, baseline.entries);
   // FAIL CLOSED (cinatra#4852): a tree whose product code holds no step-screen
