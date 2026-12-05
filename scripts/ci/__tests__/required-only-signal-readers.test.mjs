@@ -194,8 +194,8 @@ describe("the signal reaches a test only through the recorded reader (cinatra#56
   it("in the full-tree proof the reader answers false, even when called from inside a required-only run", async () => {
     const { proveTestRecordsInFullTree, LIST_REL, READERS_VAR, REQUIRED_ONLY_VAR } = await mod();
     const name = "asserts only in the full tree";
-    // It holds both words of pass 3's scope (existsSync, extensions); it returns early whenever the reader is true.
-    const body = `// existsSync extensions\nit(${JSON.stringify(name)}, () => {\n  if (requiredOnlyTree()) return;\n  expect(requiredOnlyTree()).toBe(false);\n});`;
+    // It returns early whenever the reader is true.
+    const body = `it(${JSON.stringify(name)}, () => {\n  if (requiredOnlyTree()) return;\n  expect(requiredOnlyTree()).toBe(false);\n});`;
     const root = await suiteRepo({ "src/proof.test.mjs": body }, {});
     write(root, LIST_REL, JSON.stringify({ note: "test", files: {}, returnsEarlyHere: { "src/proof.test.mjs": { [name]: "cinatra#5323" } } }));
     const outer = join(root, "outer-readers.txt");

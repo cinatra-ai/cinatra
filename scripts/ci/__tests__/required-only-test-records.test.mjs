@@ -1,10 +1,10 @@
 // A core test that asserts nothing in the required-only tree is recorded by
 // name and proven in the full tree (cinatra#5525). These tests drive the
 // script's real entry points (runSuite, runCheck, proveTestRecordsInFullTree)
-// on made-up repositories whose test files run under vitest itself: pass 3
-// runs pass 1 again with --expect.requireAssertions, every test that asserts
-// nothing must stand in `returnsEarlyHere` or `countsNothingAnywhere` by file
-// and full test name, and the test proof runs each recorded test by name with
+// on made-up repositories whose test files run under vitest itself: pass 1
+// runs with --expect.requireAssertions, every test that asserts nothing must
+// stand in `returnsEarlyHere` or `countsNothingAnywhere` by file and full test
+// name (cinatra#5618: every file pass 1 runs, none selected by its text), and the test proof runs each recorded test by name with
 // the made-up extension present.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -45,8 +45,7 @@ const EARLY = [
 const SKIP_IF = EARLY.replace('  it("reads', '  it.skipIf(present())("reads');
 // A test that asserts through its own throwing helper, without `expect`, in both trees.
 const HELPER_NAME = "checks one plus one with its own helper";
-// Its comment holds both words of pass 3's stated scope, so pass 3 runs it.
-const HELPER = ['import { it } from "vitest";', "// reads no extensions folder and calls no existsSync", "const check = (ok, what) => { if (!ok) throw new Error(what); };", `it("${HELPER_NAME}", () => check(1 + 1 === 2, "the sum"));`, ""].join("\n");
+const HELPER = ['import { it } from "vitest";', "const check = (ok, what) => { if (!ok) throw new Error(what); };", `it("${HELPER_NAME}", () => check(1 + 1 === 2, "the sum"));`, ""].join("\n");
 
 /** A made-up repository with a root suite (`vitest run`) and its list; vitest comes from this repository. */
 async function suiteRepo(tests, list = {}) {
@@ -90,7 +89,7 @@ describe("a test that returns early in the required-only tree (cinatra#5525)", (
     const root = await suiteRepo({ "src/early.test.mjs": EARLY }, list);
     const recorded = runSuite({ root, env: {} });
     expect(recorded.ok, text(recorded)).toBe(true);
-    expect(text(recorded)).toMatch(/pass 3 OK — 1 test file\(s\) ran with --expect\.requireAssertions; 1 test\(s\) asserted nothing, each recorded by name/);
+    expect(text(recorded)).toMatch(/pass 1 tests OK — 1 passing test file\(s\) ran with --expect\.requireAssertions; 1 test\(s\) asserted nothing, each recorded by name/);
     expect(proveTestRecordsInFullTree({ root: withExtension(root), env: process.env })).toEqual({ rows: [{ suite: "root", file: "src/early.test.mjs", test: EARLY_NAME }], failures: [] });
   }, RUN);
 
@@ -114,30 +113,78 @@ describe("a test that returns early in the required-only tree (cinatra#5525)", (
   }, RUN);
 });
 
-describe("the stated scope of pass 3: test files that hold both words `existsSync` and `extensions` (cinatra#5525)", () => {
-  // A test that asserts nothing, in a file without the two words.
-  const PLAIN = ['import { it } from "vitest";', 'it("asserts nothing outside the scope", () => {});', ""].join("\n");
+describe("every file pass 1 runs is judged, none selected by its text (cinatra#5618)", () => {
+  // A loop over the made-up extensions on disk that runs zero times without them, in a file that holds no `existsSync`.
+  const LOOP_NAME = "every example-org extension folder has a name";
+  const LOOP = [
+    'import { readdirSync } from "node:fs";',
+    'import { expect, it } from "vitest";',
+    'const found = () => { try { return readdirSync(new URL("../extensions/example-org/", import.meta.url)); } catch { return []; } };',
+    `it(${JSON.stringify(LOOP_NAME)}, () => { for (const name of found()) expect(name).toBeTruthy(); });`,
+    'it("asserts", () => expect(1).toBe(1));',
+    "",
+  ].join("\n");
+  const LOOP_LIST = { returnsEarlyHere: { "src/loop.test.mjs": { [LOOP_NAME]: "cinatra#4853" } } };
 
-  it("a file outside the scope is not run by pass 3 and is named nowhere; an in-scope file's test that asserts nothing is still a finding", async () => {
-    const { runSuite, runCheck, inEarlyReturnScope } = await load();
-    expect(inEarlyReturnScope(EARLY)).toBe(true);
-    expect(inEarlyReturnScope(PLAIN)).toBe(false);
-    const bare = runSuite({ root: await suiteRepo({ "src/early.test.mjs": EARLY, "src/plain.test.mjs": PLAIN }), env: {} });
+  it("a loop that runs zero times and asserts nothing fails the run unless recorded, with one line to paste per file", async () => {
+    const { runSuite } = await load();
+    expect(LOOP).not.toMatch(/existsSync/);
+    const bare = runSuite({ root: await suiteRepo({ "src/loop.test.mjs": LOOP }), env: {} });
     expect(bare.ok, text(bare)).toBe(false);
-    expect(text(bare)).toContain(`"src/early.test.mjs": { ${JSON.stringify(EARLY_NAME)}:`);
-    expect(text(bare)).not.toMatch(/plain\.test\.mjs|asserts nothing outside the scope/);
+    expect(text(bare)).toMatch(/pass 1 OK/);
+    expect(text(bare)).toContain(`    "src/loop.test.mjs": { ${JSON.stringify(LOOP_NAME)}: "cinatra#<issue>" or "<reason>" },`);
+    expect(text(bare)).not.toMatch(/"asserts":/);
+  }, RUN);
 
-    const list = { returnsEarlyHere: { "src/early.test.mjs": { [EARLY_NAME]: "cinatra#4853" } } };
-    const recorded = runSuite({ root: await suiteRepo({ "src/early.test.mjs": EARLY, "src/plain.test.mjs": PLAIN }, list), env: {} });
-    expect(recorded.ok, text(recorded)).toBe(true);
-    expect(text(recorded)).toMatch(/pass 3 OK — 1 test file\(s\) ran/);
-    expect(text(recorded)).not.toMatch(/plain\.test\.mjs/);
+  it("recorded in `returnsEarlyHere`, the run passes; the full-tree proof passes where the loop asserts and fails where it still runs zero times", async () => {
+    const { runSuite, proveTestRecordsInFullTree } = await load();
+    const root = await suiteRepo({ "src/loop.test.mjs": LOOP }, LOOP_LIST);
+    const r = runSuite({ root, env: {} });
+    expect(r.ok, text(r)).toBe(true);
+    expect(text(r)).toMatch(/pass 1 tests OK — 1 passing test file\(s\) ran with --expect\.requireAssertions; 1 test\(s\) asserted nothing/);
+    const empty = proveTestRecordsInFullTree({ root, env: process.env });
+    expect(empty.failures).toEqual([expect.objectContaining({ file: "src/loop.test.mjs", test: LOOP_NAME, record: "returnsEarlyHere", status: "asserts nothing" })]);
+    expect(proveTestRecordsInFullTree({ root: withExtension(root), env: process.env })).toEqual({ rows: [{ suite: "root", file: "src/loop.test.mjs", test: LOOP_NAME }], failures: [] });
+  }, RUN);
 
-    // A record of a file outside the scope could never be judged: --check refuses it.
-    const outside = await suiteRepo({ "src/plain.test.mjs": PLAIN }, { countsNothingAnywhere: { "src/plain.test.mjs": { "asserts nothing outside the scope": "a reason" } } });
-    const check = runCheck({ root: outside, env: {} });
-    expect(check.ok, text(check)).toBe(false);
-    expect(text(check)).toMatch(/do not hold both words `existsSync` and `extensions`[\s\S]*- src\/plain\.test\.mjs/);
+  it("a real failure beside a recorded no-assertion test in one file is still a failure of pass 1", async () => {
+    const { runSuite } = await load();
+    const both = LOOP.replace('it("asserts", () => expect(1).toBe(1));', 'it("fails for real", () => expect(1).toBe(2));');
+    const r = runSuite({ root: await suiteRepo({ "src/loop.test.mjs": both }, LOOP_LIST), env: {} });
+    expect(r.ok, text(r)).toBe(false);
+    expect(text(r)).toMatch(/pass 1 \(vitest exit 1\): 1 file\(s\) fail with only the required extensions present[\s\S]*"src\/loop\.test\.mjs"/);
+  }, RUN);
+
+  it("the installed vitest marks a test that made no assertion with exactly NO_ASSERTION_MESSAGE, its only failure message", async () => {
+    const { NO_ASSERTION_MESSAGE, ENFORCING_ARGS, testStatus } = await load();
+    const root = await suiteRepo({ "src/loop.test.mjs": LOOP });
+    const out = join(root, "report.json");
+    try {
+      execFileSync(join(root, "node_modules/.bin/vitest"), ["run", ...ENFORCING_ARGS, "--reporter=json", `--outputFile.json=${out}`], { cwd: root, stdio: "ignore", env: { ...process.env, CINATRA_REQUIRED_ONLY_READERS: "" } });
+    } catch {
+      // exit 1: the test failed, as it must
+    }
+    const t = JSON.parse(readFileSync(out, "utf8")).testResults[0].assertionResults.find((a) => a.fullName === LOOP_NAME);
+    expect(t.status).toBe("failed");
+    expect(t.failureMessages.length).toBe(1);
+    expect(t.failureMessages[0].split("\n")[0]).toBe(`Error: ${NO_ASSERTION_MESSAGE}`);
+    expect(testStatus(t)).toBe("asserts nothing");
+  }, RUN);
+});
+
+describe("a test file that asserts only through node:assert (cinatra#5618)", () => {
+  const NODE_NAME = "adds one and one with node:assert";
+  const NODE = ['import assert from "node:assert/strict";', 'import { it } from "vitest";', `it(${JSON.stringify(NODE_NAME)}, () => assert.equal(1 + 1, 2));`, ""].join("\n");
+
+  it("unrecorded it fails the run; recorded in `countsNothingAnywhere` the run passes and the proof confirms it in the full tree", async () => {
+    const { runSuite, proveTestRecordsInFullTree } = await load();
+    const bare = runSuite({ root: await suiteRepo({ "src/node.test.mjs": NODE }), env: {} });
+    expect(bare.ok, text(bare)).toBe(false);
+    expect(text(bare)).toContain(`    "src/node.test.mjs": { ${JSON.stringify(NODE_NAME)}:`);
+    const root = await suiteRepo({ "src/node.test.mjs": NODE }, { countsNothingAnywhere: { "src/node.test.mjs": { [NODE_NAME]: "asserts through node:assert" } } });
+    const r = runSuite({ root, env: {} });
+    expect(r.ok, text(r)).toBe(true);
+    expect(proveTestRecordsInFullTree({ root: withExtension(root), env: process.env })).toEqual({ rows: [{ suite: "root", file: "src/node.test.mjs", test: NODE_NAME }], failures: [] });
   }, RUN);
 });
 
@@ -167,13 +214,13 @@ describe("a test that asserts nothing in both trees (cinatra#5525)", () => {
 });
 
 describe("a stale record, a nested run that does not agree, and the base guard (cinatra#5525)", () => {
-  it("a recorded test that asserts in pass 3, or that is not in its file, fails the run as stale; the proof fails the missing one as not found", async () => {
+  it("a recorded test that asserts in pass 1, or that is not in its file, fails the run as stale; the proof fails the missing one as not found", async () => {
     const { runSuite, proveTestRecordsInFullTree } = await load();
     const list = { returnsEarlyHere: { "src/early.test.mjs": { [EARLY_NAME]: "cinatra#4853", asserts: "cinatra#4853", "no such test": "cinatra#4853" } } };
     const root = await suiteRepo({ "src/early.test.mjs": EARLY }, list);
     const r = runSuite({ root, env: {} });
     expect(r.ok, text(r)).toBe(false);
-    expect(text(r)).toMatch(/2 test\(s\) in `returnsEarlyHere` ran in pass 3 and did not assert nothing[\s\S]*- src\/early\.test\.mjs > "asserts"\n {2}- src\/early\.test\.mjs > "no such test"/);
+    expect(text(r)).toMatch(/2 test\(s\) in `returnsEarlyHere` ran in pass 1 and did not assert nothing[\s\S]*- src\/early\.test\.mjs > "asserts"\n {2}- src\/early\.test\.mjs > "no such test"/);
     const proof = proveTestRecordsInFullTree({ root: withExtension(root), env: process.env });
     expect(proof.failures).toEqual([expect.objectContaining({ test: "no such test", status: "not found" })]);
   }, RUN);
@@ -246,13 +293,12 @@ describe("a runner-level error in a run that expects failing tests (cinatra#5525
   const EARLY_HOOKED = EARLY.replace('import { describe, expect, it } from "vitest";', 'import { describe, expect, it, onTestFailed } from "vitest";').replace("    if (!present()) return;", `    ${HOOK}\n    if (!present()) return;`);
   const HELPER_HOOKED = HELPER.replace('import { it } from "vitest";', 'import { it, onTestFailed } from "vitest";').replace('() => check(1 + 1 === 2, "the sum"));', `() => { ${HOOK} check(1 + 1 === 2, "the sum"); });`);
 
-  it("pass 3: a recorded early return whose failure hook leaves an unhandled rejection is a run error, not green; without the hook the run is accepted", async () => {
+  it("pass 1: a recorded early return whose failure hook leaves an unhandled rejection is a run error, not green; without the hook the run is accepted", async () => {
     const { runSuite, UNHANDLED } = await load();
     const list = { returnsEarlyHere: { "src/early.test.mjs": { [EARLY_NAME]: "cinatra#4853" } } };
     const r = runSuite({ root: await suiteRepo({ "src/early.test.mjs": EARLY_HOOKED }, list), env: {} });
     expect(r.ok, text(r)).toBe(false);
-    expect(text(r)).toMatch(/pass 1 OK/);
-    expect(text(r)).toContain(`pass 3: ${UNHANDLED}`);
+    expect(text(r)).toContain(`pass 1: ${UNHANDLED}`);
     const clean = runSuite({ root: await suiteRepo({ "src/early.test.mjs": EARLY }, list), env: {} });
     expect(clean.ok, text(clean)).toBe(true);
   }, RUN);
@@ -268,7 +314,7 @@ describe("a runner-level error in a run that expects failing tests (cinatra#5525
   }, RUN);
 });
 
-describe("a run that enforces assertions never stops early, and every pass-1 test is seen again (cinatra#5525)", () => {
+describe("a run that enforces assertions never stops early (cinatra#5525)", () => {
   // A suite whose config stops at the first failure.
   const BAIL = "export default { test: { bail: 1 } };\n";
   const HEAD = ['import { existsSync } from "node:fs";', 'import { expect, it } from "vitest";', `const present = () => existsSync(new URL("../${EXT}", import.meta.url));`];
@@ -288,22 +334,12 @@ describe("a run that enforces assertions never stops early, and every pass-1 tes
     const list = { countsNothingAnywhere: { "src/two.test.mjs": { "a recorded helper check": "asserts through its own throwing check" } }, returnsEarlyHere: { "src/two.test.mjs": { "a later early return": "cinatra#4853" } } };
     const r = runSuite({ root: await suiteRepo({ "src/two.test.mjs": TWO, "vitest.config.mjs": BAIL }, list), env: {} });
     expect(r.ok, text(r)).toBe(true);
-    expect(text(r)).toMatch(/pass 3 OK — 1 test file\(s\) ran with --expect\.requireAssertions; 2 test\(s\) asserted nothing/);
-  }, RUN);
-
-  it("a test that passed in pass 1 and does not run to an end in pass 3 is a run error that names it", async () => {
-    const { runSuite, unseenTests } = await load();
-    expect(typeof unseenTests).toBe("function");
-    // Skipped only when the run enforces assertions (the worker's resolved config), so pass 1 runs it and pass 3 does not.
-    const body = [...HEAD, "const enforcing = Boolean(globalThis.__vitest_worker__?.config?.expect?.requireAssertions);", 'it.skipIf(enforcing)("skipped only when assertions are enforced", () => expect(present()).toBe(false));', 'it("asserts", () => expect(1).toBe(1));', ""].join("\n");
-    const r = runSuite({ root: await suiteRepo({ "src/gone.test.mjs": body }), env: {} });
-    expect(r.ok, text(r)).toBe(false);
-    expect(text(r)).toMatch(/pass 3: [^\n]*1 test\(s\) that passed in pass 1 did not run to an end here[\s\S]*! src\/gone\.test\.mjs > "skipped only when assertions are enforced"/);
+    expect(text(r)).toMatch(/pass 1 tests OK — 1 passing test file\(s\) ran with --expect\.requireAssertions; 2 test\(s\) asserted nothing/);
   }, RUN);
 });
 
 // The committed records. In the full tree each is proven by name; in the
-// required-only tree this test skips itself (pass 3 proves the other half).
+// required-only tree this test skips itself (pass 1 proves the other half).
 describe("the committed test records (cinatra#5525)", () => {
   it("in the full tree, run by name, every `returnsEarlyHere` test passes and every `countsNothingAnywhere` test asserts nothing", async (ctx) => {
     const { proveTestRecordsInFullTree, requiredOnlyTree, parseTestRecords, suiteOf, testsOf, TEST_RECORD_SUITES, REPO_ROOT } = await load();
