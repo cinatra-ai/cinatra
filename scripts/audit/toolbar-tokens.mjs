@@ -69,10 +69,12 @@ export const SPEC_TOOLBAR_TOKENS = Object.freeze({
   "--toolbar-l3": "#e9eae2",
 });
 
-// The one token home; it must declare the spec values in BOTH light blocks.
-// (Until cinatra#4726 src/app/globals.css was a second home and was listed here.)
+// The one token home; it must declare the spec values in the retro light block.
+// (Until cinatra#4726 src/app/globals.css was a second home and was listed here;
+// until cinatra#5613 `:root` carried the retro values as defaults and was listed
+// too. `:root` declares no colour now.)
 export const TOKEN_FILES = Object.freeze({
-  "packages/design/src/tokens.css": [":root", ".cinatra"],
+  "packages/design/src/tokens.css": [".cinatra"],
 });
 
 export const CANONICAL_TOOLBAR_REL = "src/components/ui/toolbar.tsx";

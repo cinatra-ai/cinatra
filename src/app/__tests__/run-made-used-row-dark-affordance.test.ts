@@ -60,6 +60,7 @@ function declarations(body: string): Map<string, string> {
 }
 
 const ROOT = declarations(block(":root"));
+const LIGHT = declarations(block(".cinatra"));
 const DARK = declarations(block(".dark"));
 const THEME = declarations(block("@theme inline"));
 
@@ -74,8 +75,8 @@ function resolve(theme: Map<string, string>, token: string, seen = new Set<strin
 
 describe("the used row's dashed mark draws from a token both palettes declare", () => {
   it("is the drawing's own `--line-strong` value in the light palette", () => {
-    expect(resolve(ROOT, "--line-control")).toBe(resolve(ROOT, "--line-strong"));
-    expect(resolve(ROOT, "--line-control")).toBe("#15213a");
+    expect(resolve(LIGHT, "--line-control")).toBe(resolve(LIGHT, "--line-strong"));
+    expect(resolve(LIGHT, "--line-control")).toBe("#15213a");
   });
 
   it("clears the non-text floor on the row's grounds in the dark palette", () => {
