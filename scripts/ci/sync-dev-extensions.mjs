@@ -28,15 +28,81 @@
 // cinatra-dev-extensions.lock.json, so host CI validates a reproducible,
 // committed extension universe. Without the flag (local `make setup`, the
 // floating-HEAD canary) it tracks branch tips as before.
+//
+// `--print-destinations` (cinatra#3968): prints, one per line and relative to the
+// working directory, the folder each declared extension is cloned into, as the
+// product resolves it (destDirForExtension: `extensions/<scope>/<name>` for any
+// scope, or the entry's own `path`), and syncs nothing. It fails, naming each,
+// when a listed folder holds no package.json naming the declared package. The
+// extension conformance workflow scans exactly this list.
 import path from "node:path";
 import { existsSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 import {
+  destDirForExtension,
   syncCinatraDevExtensions,
   readDevExtensionsConfig,
 } from "../../packages/cli/src/cinatra-dev-extensions.mjs";
 
+/**
+ * The folder each declared extension of `config` (`cinatra.devExtensions`) is
+ * cloned into, as the product resolves it (destDirForExtension, the function
+ * the sync itself clones with): `{ name, dir }`, `dir` relative to `repoRoot`.
+ * An entry the product refuses (an invalid name, a path outside the root)
+ * throws.
+ */
+export function extensionDestinations(config, repoRoot) {
+  return Object.keys(config ?? {}).map((name) => ({
+    name,
+    dir: path.relative(repoRoot, destDirForExtension(name, config[name], repoRoot)),
+  }));
+}
+
+/**
+ * Every declared extension that did not materialize where the product clones
+ * it: no package.json there, an unreadable one, or one naming another package.
+ * Returns one line per problem (empty when every one is present).
+ */
+export function missingExtensions(config, repoRoot) {
+  const missing = [];
+  for (const name of Object.keys(config ?? {})) {
+    let dir;
+    try {
+      dir = destDirForExtension(name, config[name], repoRoot);
+    } catch (err) {
+      missing.push(`${name} (${err?.message ?? err})`);
+      continue;
+    }
+    const manifestPath = path.join(dir, "package.json");
+    if (!existsSync(manifestPath)) {
+      missing.push(name);
+      continue;
+    }
+    let manifestName;
+    try {
+      manifestName = JSON.parse(readFileSync(manifestPath, "utf8")).name;
+    } catch {
+      missing.push(`${name} (unreadable package.json)`);
+      continue;
+    }
+    if (manifestName !== name) missing.push(`${name} (materialized package.json names "${manifestName}")`);
+  }
+  return missing;
+}
+
+const isMain = (() => {
+  try {
+    return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
+
+if (isMain) await main();
+
+async function main() {
 const repoRoot = process.cwd();
 
 const config = readDevExtensionsConfig(repoRoot);
@@ -48,6 +114,18 @@ if (expected === 0) {
       "  source — refusing to continue (an empty extensions/ tree would pass the gates vacuously).",
   );
   process.exit(1);
+}
+
+if (process.argv.includes("--print-destinations")) {
+  const problems = missingExtensions(config, repoRoot);
+  if (problems.length > 0) {
+    console.error(
+      `[ci sync-dev-extensions] FAIL: ${problems.length} declared extension(s) not materialized where the product clones them:\n  - ${problems.join("\n  - ")}`,
+    );
+    process.exit(1);
+  }
+  for (const { dir } of extensionDestinations(config, repoRoot)) console.log(dir);
+  process.exit(0);
 }
 
 const res = await syncCinatraDevExtensions({
@@ -66,27 +144,7 @@ if (res?.skipped) {
 // whose `name` matches the declared key — presence alone would let a
 // mis-pinned/mis-targeted repo count as the package it isn't.
 const extRoot = path.join(repoRoot, "extensions");
-const missing = [];
-for (const name of Object.keys(config)) {
-  const m = String(name).match(/^@([^/]+)\/(.+)$/);
-  if (!m) {
-    missing.push(`${name} (unparseable scoped name)`);
-    continue;
-  }
-  const manifestPath = path.join(extRoot, m[1], m[2], "package.json");
-  if (!existsSync(manifestPath)) {
-    missing.push(name);
-    continue;
-  }
-  let manifestName;
-  try {
-    manifestName = JSON.parse(readFileSync(manifestPath, "utf8")).name;
-  } catch {
-    missing.push(`${name} (unreadable package.json)`);
-    continue;
-  }
-  if (manifestName !== name) missing.push(`${name} (materialized package.json names "${manifestName}")`);
-}
+const missing = missingExtensions(config, repoRoot);
 
 const present = expected - missing.length;
 if (missing.length > 0) {
@@ -107,11 +165,10 @@ if (missing.length > 0) {
 //   - a stale dir with LOCAL modifications (or that is not a git checkout at
 //     all) FAILS the sync by name, so a developer's in-progress work is never
 //     deleted silently and a non-reproducible tree never survives unnoticed.
+// The declared folders as the product resolves them (an entry's own `path`
+// included), relative to extensions/.
 const declaredDirs = new Set(
-  Object.keys(config).map((name) => {
-    const m = String(name).match(/^@([^/]+)\/(.+)$/);
-    return m ? path.join(m[1], m[2]) : null;
-  }).filter(Boolean),
+  extensionDestinations(config, repoRoot).map(({ dir }) => path.relative("extensions", dir)),
 );
 const stale = [];
 const pruned = [];
@@ -164,3 +221,4 @@ if (stale.length > 0) {
 }
 
 console.log(`[ci sync-dev-extensions] OK: ${present}/${expected} extension repos cloned into extensions/.`);
+}
