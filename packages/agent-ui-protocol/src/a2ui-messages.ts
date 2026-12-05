@@ -83,3 +83,38 @@ export type A2UiMessage =
   | UpdateComponentsMessage
   | UpdateDataModelMessage
   | DeleteSurfaceMessage;
+
+// ---------------------------------------------------------------------------
+// A frame off a run's stream (cinatra#5650). The transport checks only what it
+// uses itself: that the frame is an object, which ONE message kind it carries,
+// and that the kind's `surfaceId` is a string naming a surface of the run (the
+// run id itself or `<runId>:<suffix>`, a2ui-adapter.ts). Anything else is
+// refused (null), never thrown: a reader drops it and goes on.
+//
+// The message itself is NOT checked and stays `unknown`: the renderer that will
+// draw a surface validates it against the component types before use (a later
+// pull request of cinatra#5290). Nothing here draws.
+// ---------------------------------------------------------------------------
+
+export type A2UiFrame = {
+  kind: A2UiMessageType;
+  surfaceId: string;
+  /** The message as published. UNTRUSTED: validate before use. */
+  message: unknown;
+};
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function readA2UiFrame(value: unknown, runId: string): A2UiFrame | null {
+  if (!isPlainObject(value)) return null;
+  const kinds = A2UI_MESSAGE_TYPES.filter((kind) => kind in value);
+  if (kinds.length !== 1) return null;
+  const kind = kinds[0];
+  const body = value[kind];
+  if (!isPlainObject(body) || typeof body.surfaceId !== "string") return null;
+  const surfaceId = body.surfaceId;
+  if (surfaceId !== runId && !surfaceId.startsWith(`${runId}:`)) return null;
+  return { kind, surfaceId, message: value };
+}
