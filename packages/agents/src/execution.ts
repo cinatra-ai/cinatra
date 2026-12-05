@@ -390,12 +390,14 @@ export async function readPausePolicyTemplate(
  *  before any sibling read. Undefined when the loader sent no source (an older loader) or the source does not compile
  *  with this host's compiler (the loader still runs it): the binding carries no steps, and the run's pauses read the
  *  stored approval policy row as before steps were bound. A compile failure is logged once, by its code only. */
-async function compileMountedPauseSteps(source: string | undefined, packageName: string | null | undefined): Promise<{ approvalPolicy: unknown } | undefined> {
+async function compileMountedPauseSteps(source: string | undefined, packageName: string | null | undefined): Promise<{ approvalPolicy: unknown; hasArtifactBindings: boolean } | undefined> {
   // An older loader sends no mounted source: no steps are bound at all, so the run reads as one bound before them.
   if (source === undefined) return undefined;
   const { compileOasAgentJson } = await import("./oas-compiler");
   const compiled = await compileOasAgentJson({ packageName, oasSource: Buffer.from(source, "utf8"), oasSourcePath: "/dev/null/cinatra/oas.json" });
-  if (compiled.ok) return { approvalPolicy: compiled.value.approvalPolicy };
+  // cinatra#5629: the same compile says whether the mounted source binds an output to an artifact. It is bound with the
+  // steps, so the run's end reads it from the run's own record (an unpinned run cannot use the template's flag).
+  if (compiled.ok) return { approvalPolicy: compiled.value.approvalPolicy, hasArtifactBindings: compiled.value.hasArtifactBindings };
   // The error text may quote the source, so only its leading code is logged.
   const code = /^([A-Z][A-Z0-9_]+):/.exec(compiled.error)?.[1] ?? "UNCODED";
   console.warn(`[pause-steps] the mounted source does not compile with this host's compiler (${code}): no pause steps are bound; its pauses read the stored approval policy`);
