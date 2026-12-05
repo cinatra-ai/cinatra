@@ -68,4 +68,15 @@ describe("the pause steps bound with the source (cinatra#3089)",()=>{
   await bindRunStepToolPolicy({...input(),executionAttemptId:"attempt-b",pauseSteps:{approvalPolicy:{steps:[]}}} as never);
   expect(await (await serde()).readRunPauseSteps("run","org")).toEqual({approvalPolicy:steps});
  });
+ // cinatra#5629: whether the mounted source declares an artifact output is bound beside its steps, so the run's end
+ // can read it from the run's own record; a compile that did not say leaves it out (read as unknown).
+ it("binds whether the mounted source declares an artifact output beside the steps (cinatra#5629)",async()=>{
+  await bindRunStepToolPolicy({...input(),pauseSteps:{approvalPolicy:steps,hasArtifactBindings:false}} as never);
+  expect(((h.bound as {policy:Record<string,unknown>}).policy).pauseSteps).toEqual({version:1,approvalPolicy:steps,hasArtifactBindings:false});
+  expect(await (await serde()).readRunPauseSteps("run","org")).toEqual({approvalPolicy:steps});
+ });
+ it("a compile that did not report the presence binds the steps without it (cinatra#5629)",async()=>{
+  await bindRunStepToolPolicy({...input(),pauseSteps:{approvalPolicy:steps}} as never);
+  expect(((h.bound as {policy:Record<string,unknown>}).policy).pauseSteps).toEqual({version:1,approvalPolicy:steps});
+ });
 });

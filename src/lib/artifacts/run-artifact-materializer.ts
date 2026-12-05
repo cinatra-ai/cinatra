@@ -778,6 +778,37 @@ async function resolveTemplatePackageAndBindingsFlag(
   };
 }
 
+/**
+ * cinatra#5629 — the binding presence the run's OWN dispatch bound. At first
+ * dispatch the installer's compile is applied to the source the loader mounted
+ * for this run, and whether that source binds an end output to an artifact is
+ * stored beside the pause steps, in the run's one binding row (written once; a
+ * retry may only re-bind the same source — packages/agents agent-run-serde.ts
+ * `bindRunStepToolPolicy`, key `pauseSteps`). That record describes the graph
+ * this run executed, whatever happened to the template row since, so it needs no
+ * version pin. `null` (unknown) for no row, a row bound before the presence was
+ * recorded, or anything that is not exactly a boolean.
+ */
+async function readRunBoundArtifactBindingsPresence(
+  runId: string,
+  orgId: string,
+): Promise<boolean | null> {
+  ensurePostgresSchema();
+  const s = postgresSchema.replaceAll('"', '""');
+  const res = await pool().query(
+    `SELECT policy FROM "${s}"."agent_run_outward_action_policies" WHERE run_id = $1 AND org_id = $2 LIMIT 1`,
+    [runId, orgId],
+  );
+  const policy = (res.rows[0] as { policy?: unknown } | undefined)?.policy;
+  if (!policy || typeof policy !== "object") return null;
+  const record = (policy as Record<string, unknown>).pauseSteps;
+  if (!record || typeof record !== "object") return null;
+  const { version, hasArtifactBindings } = record as Record<string, unknown>;
+  return version === 1 && typeof hasArtifactBindings === "boolean"
+    ? hasArtifactBindings
+    : null;
+}
+
 // ---------------------------------------------------------------------------
 // Write-time scope-derived ownership (#1885 C1 / D10).
 //
@@ -1155,6 +1186,16 @@ export async function materializeRunArtifacts(input: {
       // Locally-provable "no bindings" (cinatra#2498) — skip the registry
       // entirely. Kept below the persisted declaration because a declaration
       // that resolved is strictly more specific than its presence flag.
+      return [];
+    } else if (
+      input.packageVersion === null &&
+      (await readRunBoundArtifactBindingsPresence(input.runId, input.orgId)) === false
+    ) {
+      // cinatra#5629 — a run that pins no package version (the Run link) cannot
+      // use the template's flag, but its own dispatch bound whether the source
+      // it executed binds any output to an artifact. It binds none, so the run
+      // owes none: no registry read (which fails for an uploaded, never
+      // published package). `true` and unknown keep the registry read below.
       return [];
     } else {
       // The pre-#3208 fallback, byte for byte: a template row with no
