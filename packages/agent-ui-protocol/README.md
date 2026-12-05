@@ -50,6 +50,12 @@ Server-only (`@cinatra-ai/agent-ui-protocol/server`):
 - `translateHintToA2UiMessages` and related translators — build A2UI messages from output hints
 - `enrichSchemaWithResolvedData` — resolve dynamic data sources into an interrupt schema
 
+Choice gate translator, exported from the dedicated
+`@cinatra-ai/agent-ui-protocol/choice-translator` subpath (kept off the server
+entry so it does not grow the graph of routes that import that entry):
+
+- `translateChoiceGateToA2Ui`, `CHOICE_SELECTED_PATH`, `ChoiceGateInput`, `ChoiceRow`, `ChoiceAction` — build one A2UI `ChoicePicker` surface over a list of rows
+
 ## Usage
 
 ```ts

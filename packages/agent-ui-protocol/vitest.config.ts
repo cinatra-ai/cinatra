@@ -18,6 +18,12 @@ export default defineConfig({
       "server-only": serverOnlyStub,
       // @cinatra-ai/a2a pulls in Redis/DB deps; stub it so unit tests stay isolated
       "@cinatra-ai/a2a": a2aStub,
+      // Public subpath of this package (mirrors tsconfig.json), so a test
+      // imports it by its package specifier as a caller does.
+      "@cinatra-ai/agent-ui-protocol/choice-translator": path.join(
+        __dirname,
+        "src/a2ui-choice-translator.ts",
+      ),
     },
   },
   test: {
