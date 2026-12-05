@@ -115,6 +115,27 @@ export type ConnectorSharingPanelsProps = {
   state?: "ready" | "loading";
 };
 
+/** The tab's heading, as the drawing gives it (§II, Sharing tab). */
+export const CONNECTOR_SHARING_HEADING = "Connection sharing";
+
+/**
+ * The heading and the intro sentence at the top of the tab, ABOVE the roll-up
+ * card and the list (§II: the heading at 16px semibold, the sentence at 12.5px
+ * muted beneath it, the type scale's `text-reading` step). Drawn here, once
+ * per tab, so every mount of this component draws them: the product route and
+ * the conformance harness alike.
+ */
+function ConnectorSharingHeading() {
+  return (
+    <div data-slot="connector-sharing-heading">
+      <h2 className="text-base font-semibold text-foreground">{CONNECTOR_SHARING_HEADING}</h2>
+      <p className="mt-1.5 max-w-[66ch] text-reading leading-normal text-muted-foreground">
+        {CONNECTOR_SHARING_INTRO}
+      </p>
+    </div>
+  );
+}
+
 export function ConnectorSharingPanels({
   panels,
   pageShape = "single",
@@ -122,19 +143,23 @@ export function ConnectorSharingPanels({
 }: ConnectorSharingPanelsProps) {
   if (state === "loading") {
     return (
-      <div data-conformance-id="connector-sharing" data-state="loading">
-        <p
-          data-slot="connector-sharing-loading"
-          aria-busy="true"
-          className="text-sm text-muted-foreground"
-        >
-          {CONNECTOR_SHARING_LOADING_LABEL}
-        </p>
-      </div>
+      <>
+        <ConnectorSharingHeading />
+        <div data-conformance-id="connector-sharing" data-state="loading">
+          <p
+            data-slot="connector-sharing-loading"
+            aria-busy="true"
+            className="text-sm text-muted-foreground"
+          >
+            {CONNECTOR_SHARING_LOADING_LABEL}
+          </p>
+        </div>
+      </>
     );
   }
   return (
     <>
+      <ConnectorSharingHeading />
       {/* The roll-up card, ABOVE the list it counts, on a many-connections
           page, and ONLY when there is more than one connection to roll up: a
           single connection heads no roll-up, so the list starts with that
