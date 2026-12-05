@@ -14,18 +14,31 @@
 // key), its value text and its line come from the parser's nodes, as do the
 // `jobs` and `steps` keys that lead to it (`steps: # note`, `steps :`,
 // `"steps":`, a quoted job key); no pattern or line walk over the source finds
-// or confirms a `run`. Not read, and no error: a workflow without `jobs`, a
-// job without a `steps` sequence, a step that is not a mapping, an empty
-// `run`, a `run` given by an alias or through a merge key (`<<`). Refused,
-// naming the line: a step written as a flow mapping that holds a `run`
-// (`- { run: x }`), a `run` whose value is a sequence or a mapping, and a
-// second `jobs`, `steps` or `run` key in one mapping. A workflow file the
-// parser rejects fails the check; another duplicate key (an `env` entry
-// written twice) is not an error here.
+// or confirms a `run`. A step written as a flow mapping (`- { run: x }`) is
+// read like a block-style one. Not read, and no error: a workflow whose `jobs`
+// is absent or not a mapping, a job that is not a mapping or has no `steps`
+// sequence, a step that is not a mapping, an empty `run`; and every alias
+// position: a `run` value given by an alias (`run: *cmd`) or through a merge
+// key (`<<`), a step, a `steps` value, a job or a `jobs` value given by an
+// alias, and an alias used as a key. Refused, naming the line, each a
+// workflow GitHub Actions itself rejects: a `run` whose value is a sequence or
+// a mapping (`run` must be a string), and a second `jobs`, `steps` or `run`
+// key in one mapping (a duplicate key). A workflow file the parser rejects
+// fails the check; another duplicate key (an `env` entry written twice) is
+// not an error here.
 //
-// STILL READ FROM THE SOURCE LINES (next stage, cinatra#5528): the step's
-// other keys and the job's keys. The line readers are given the line of the
-// `run` key and the column of the step's keys as the parser reports them.
+// WHERE A STEP'S AND A JOB'S OTHER KEYS COME FROM. A flow-style step's other
+// keys (`if`, `continue-on-error`, `working-directory`, `shell`) are read from
+// its parsed node, because no line form exists for them; so are a flow-style
+// job's `if`, `continue-on-error` and `runs-on`. The value rules are the line
+// readers' own (a literal `false`, a `runs-on` list as its labels joined); a
+// key whose value is an alias, a mapping or a sequence holding anything but
+// scalars reads as absent.
+//
+// STILL READ FROM THE SOURCE LINES (next stage, cinatra#5528): a block-style
+// step's other keys and a block-style job's keys. The line readers are given
+// the line of the `run` key and the column of the step's keys as the parser
+// reports them.
 //   - The step's `if`, `continue-on-error`, `working-directory` and `shell`
 //     (stepIsLiterallyDisabled, stepContinuesOnError, stepWorkingDirectory,
 //     stepShell): the step's line range (stepBounds: back from the `run` line
@@ -726,18 +739,18 @@ export function hasTopLevelRedirect(seg) {
 // `run: >-` (newlines are spaces, so a single `vitest run` spans its lines).
 /**
  * The `run` values of every step of every job, taken from the `yaml` parser's
- * own nodes: `Map<line (1-based, of the run key), { text, style, keyIndent }>`.
+ * own nodes: `Map<offset of the run key, { line, text, style, keyIndent, step,
+ * job }>` (two flow-style steps can share a line, so the key is the offset).
  * A step is an item of a job's `steps` sequence, a job an entry of the
  * top-level `jobs` mapping; its `run` is the pair whose key node is the scalar
  * `run`, however the key is spelled (plain, quoted, `run :`, `? run`, with a
- * tag or an anchor). `text` is the value node's string (a scalar of any style;
+ * tag or an anchor), in a block-style or a flow-style step. `line` is the run
+ * key's line (1-based), `text` the value node's string (a scalar of any style;
  * a non-string scalar as its string), `style` "literal" (`|`), "folded" (`>`)
  * or "inline" (plain or quoted, one line or several), `keyIndent` the column
- * of the step mapping's keys (from the node's own position). Not read: a
- * `run` given by an alias (`run: *cmd`) or through a merge key (`<<`), an
- * empty `run`, a step that is not a mapping, a job without a `steps`
- * sequence. Refused, by line: a step written as a flow mapping
- * (`- { run: x }`), a `run` whose value is a sequence or a mapping, and a
+ * of the step mapping (from the node's own position), `step` and `job` the
+ * parsed step and job mapping nodes. Not read: see WHERE A COMMAND CAN STAND.
+ * Refused, by line: a `run` whose value is a sequence or a mapping, and a
  * second `jobs`, `steps` or `run` key in the mapping it is read from. Throws
  * on a file the parser reports as invalid YAML; another duplicate key is not
  * an error here.
@@ -767,50 +780,83 @@ export function parsedRunPositions(yamlText) {
       const pair = onePair(step, "run");
       if (!pair || pair.value === null || isAlias(pair.value)) continue;
       const line = lineOf(pair.key);
-      if (step.flow) throw new Error(`line ${line}: a step written as a flow mapping is not read`);
       if (!isScalar(pair.value)) throw new Error(`line ${line}: a step \`run\` whose value is not a scalar is not read`);
       if (pair.value.value === null || pair.value.value === undefined) continue;
       const style = pair.value.type === "BLOCK_LITERAL" ? "literal" : pair.value.type === "BLOCK_FOLDED" ? "folded" : "inline";
       const keyIndent = lineCounter.linePos(step.range[0]).col - 1;
-      out.set(line, { text: String(pair.value.value), style, keyIndent });
+      out.set(pair.key.range[0], { line, text: String(pair.value.value), style, keyIndent, step, job: job.value });
     }
   }
   return out;
 }
 
-// Every step `run` of a workflow (parsedRunPositions), with what the line
-// readers find around it: the step's folder, flags and shell, and the job's
-// `if`, `continue-on-error` and `runs-on`. They are given the line of the
-// `run` key and the column of the step's keys as the parser reports them, and
-// read those other keys from the source lines (see WHERE A COMMAND CAN STAND).
+// One key of a FLOW-style step or job, read from its parsed node (a flow
+// mapping has no line form the line readers could read): the value's text,
+// a sequence of scalars as its items joined by spaces (a `runs-on` list), or
+// undefined when the key is absent, empty, an alias or another node.
+function flowKeyText(map, key) {
+  const pair = map.items.find((p) => isScalar(p.key) && p.key.value === key);
+  const v = pair ? pair.value : null;
+  if (isScalar(v)) return v.value === null || v.value === undefined ? undefined : String(v.value);
+  if (isSeq(v) && v.items.every((n) => isScalar(n) && n.value !== null && n.value !== undefined)) return v.items.map((n) => String(n.value)).join(" ");
+  return undefined;
+}
+
+// Every step `run` of a workflow (parsedRunPositions), with the step's folder,
+// flags and shell and the job's `if`, `continue-on-error` and `runs-on`. For a
+// block-style step or job the line readers read those keys from the source
+// lines, given the line of the `run` key and the column of the step as the
+// parser reports them; a flow-style step's (or job's) keys are read from its
+// parsed node, with the same value rules (see WHERE A COMMAND CAN STAND).
 export function extractRunBlocks(yamlText) {
   const lines = yamlText.split("\n");
   const blocks = [];
-  for (const [line, { text, style, keyIndent }] of [...parsedRunPositions(yamlText)].sort((x, y) => x[0] - y[0])) {
+  const positions = [...parsedRunPositions(yamlText).values()].sort((x, y) => x.line - y.line);
+  for (const { line, text, style, keyIndent, step, job } of positions) {
     const i = line - 1;
+    const flowStep = Boolean(step.flow);
+    const flowJob = Boolean(job.flow);
+    const stepKey = (key) => flowKeyText(step, key);
+    const jobKey = (key) => flowKeyText(job, key);
     // A step DISABLED with a literal-false `if:` never runs, so the runner it
     // holds proves nothing. Non-trivial `if:` expressions are NOT evaluated —
     // they depend on run context this gate cannot see — and are treated as
     // executing (documented residual, same class as the branch-protection
     // limitation on findRootSuiteInvocations).
-    if (stepIsLiterallyDisabled(lines, i, keyIndent) || jobIsLiterallyDisabled(lines, i)) {
-      continue;
+    const stepOff = flowStep ? stepKey("if") !== undefined && isLiterallyFalse(stepKey("if")) : stepIsLiterallyDisabled(lines, i, keyIndent);
+    const jobOff = flowJob ? jobKey("if") !== undefined && isLiterallyFalse(jobKey("if")) : jobIsLiterallyDisabled(lines, i);
+    if (stepOff || jobOff) continue;
+    let baseCwd = "";
+    let baseCwdUnknown = false;
+    if (flowStep) {
+      // The same rule as stepWorkingDirectory: an expansion or an empty value
+      // names a directory this walk cannot know.
+      const wd = stepKey("working-directory");
+      if (wd !== undefined) {
+        const raw = wd.trim();
+        if (hasUnquotedExpansion(raw) || raw === "") baseCwdUnknown = true;
+        else baseCwd = raw.replace(/^\.\//, "").replace(/\/$/, "");
+      }
+    } else {
+      ({ dir: baseCwd, unknown: baseCwdUnknown } = stepWorkingDirectory(lines, i, keyIndent));
     }
-    const { dir: baseCwd, unknown: baseCwdUnknown } = stepWorkingDirectory(lines, i, keyIndent);
     // `continue-on-error: true` (step or job) means a failure here does NOT
     // fail the check. Reported, not enforced — so direction 3 must not credit a
     // runner living inside one. Directions 1 and 2 ignore the flag: an
     // existence check does not care whether the step blocks, and the audit
-    // direction's own `node --test` pins are all in enforcing steps.
-    const nonBlocking = stepContinuesOnError(lines, i, keyIndent) || jobContinuesOnError(lines, i);
+    // direction's own `node --test` pins are all in enforcing steps. Only a
+    // literal `false` keeps a step blocking (stepContinuesOnError's rule).
+    const stepNonBlocking = flowStep ? stepKey("continue-on-error") !== undefined && !isLiterallyFalse(stepKey("continue-on-error")) : stepContinuesOnError(lines, i, keyIndent);
+    const jobNonBlocking = flowJob ? jobKey("continue-on-error") !== undefined && !isLiterallyFalse(jobKey("continue-on-error")) : jobContinuesOnError(lines, i);
+    const nonBlocking = stepNonBlocking || jobNonBlocking;
     // A job's `runs-on` decides the DEFAULT shell: Linux gets `bash -e`, Windows
     // gets PowerShell, whose failure semantics this walk does not model at all.
     // Anything not demonstrably a Linux runner is refused.
-    const linuxRunner = jobRunsOnLinux(lines, i);
+    const linuxRunner = flowJob ? jobKey("runs-on") !== undefined && runsOnValueIsLinux(jobKey("runs-on").trim()) : jobRunsOnLinux(lines, i);
     // A step-level `shell:` replaces GitHub's default `bash -e {0}`, and with it
     // the failure semantics direction 3's walk reasons about. Carried so that
     // walk can refuse a shell it does not model (see isErrexitBashShell).
-    const shell = stepShell(lines, i, keyIndent);
+    const shell = flowStep ? (stepKey("shell") ?? "").trim() : stepShell(lines, i, keyIndent);
     // Every position the parser gives is a step's `run` (an item of a job's
     // `steps`, found in the parsed document), so `isStep` is true and is not
     // checked again against the source (runKeyIsStep is no longer called here).
@@ -1091,15 +1137,23 @@ export function jobRunsOnLinux(lines, runIdx) {
     // spellings of one runner cannot disagree about the shell. What a SET
     // routing variable resolves to is outside what this file can show — see the
     // residual on runsOnExpressionDefaultLabels.
-    const defaults = runsOnExpressionDefaultLabels(value);
-    if (defaults) return defaults.some(labelNamesLinux);
-    // Any OTHER `${{ … }}` — `${{ vars.RUNNER || 'ubuntu-latest' }}`,
-    // `${{ inputs.runner }}` — can resolve to anything, so an expansion with no
-    // readable default is not a demonstrable Linux runner.
-    if (hasUnquotedExpansion(value)) return false;
-    return /ubuntu|linux/i.test(value);
+    return runsOnValueIsLinux(value);
   }
   return false;
+}
+
+// The classification of one `runs-on` value text, shared by jobRunsOnLinux
+// (a block-style job, read from its lines) and extractRunBlocks (a flow-style
+// job, read from its parsed node). Unchanged rule, moved here from
+// jobRunsOnLinux so both readings apply the same one.
+function runsOnValueIsLinux(value) {
+  const defaults = runsOnExpressionDefaultLabels(value);
+  if (defaults) return defaults.some(labelNamesLinux);
+  // Any OTHER `${{ … }}` — `${{ vars.RUNNER || 'ubuntu-latest' }}`,
+  // `${{ inputs.runner }}` — can resolve to anything, so an expansion with no
+  // readable default is not a demonstrable Linux runner.
+  if (hasUnquotedExpansion(value)) return false;
+  return /ubuntu|linux/i.test(value);
 }
 
 // The step-level `shell:` for the `run:` at `runIdx`, or "" when absent (the

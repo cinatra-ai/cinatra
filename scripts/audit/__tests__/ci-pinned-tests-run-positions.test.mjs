@@ -189,9 +189,6 @@ describe("tolerances: not read, and no error (cinatra#5528)", () => {
 });
 
 describe("refusals, by name (cinatra#5528)", () => {
-  it("a step written as a flow mapping that holds a `run`, naming its line", () => {
-    expect(() => checker.extractRunBlocks(one([`      - { run: pnpm exec vitest run ${T} }`]))).toThrow(/line 6: a step written as a flow mapping/);
-  });
   it("a `run` whose value is a sequence or a mapping, naming its line", () => {
     expect(() => checker.extractRunBlocks(one(["      - run: [a, b]"]))).toThrow(/line 6: a step `run` whose value is not a scalar/);
     expect(() => checker.extractRunBlocks(one(["      - run:", "          a: b"]))).toThrow(/line 6: a step `run` whose value is not a scalar/);
@@ -210,8 +207,74 @@ describe("refusals, by name (cinatra#5528)", () => {
   });
 });
 
-describe("the worker-cap gate, which reads the same blocks, keeps its own step reading (cinatra#5528)", () => {
-  it("a job whose step items stand at indent 4 under `steps:` is not inventoried and does not stop the gate (guard)", async () => {
+describe("a flow-style step's `run` is read like a block-style step's (cinatra#5528)", () => {
+  const seg = `pnpm exec vitest run ${T}`;
+  const pkgSeg = "pnpm exec vitest run src/pkg-only.test.ts";
+  /** What the checker reads of one step: its pins, its enforcing runners, and the block fields. */
+  const reading = (yamlText) => ({
+    pins: pinned(yamlText),
+    runners: enforced(yamlText),
+    blocks: checker.extractRunBlocks(yamlText).map(({ body, baseCwd, baseCwdUnknown, nonBlocking, shell, isStep, linuxRunner }) => ({ body, baseCwd, baseCwdUnknown, nonBlocking, shell, isStep, linuxRunner })),
+  });
+  /** The same step written block style ([key, value] pairs, `run` first) and flow style. */
+  const twins = (pairs) => [
+    one(pairs.map(([k, v], n) => `${n === 0 ? "      - " : "        "}${k}: ${v}`)),
+    one([`      - { ${pairs.map(([k, v]) => `${k}: ${v}`).join(", ")} }`]),
+  ];
+  const sameAsBlock = (pairs, expected) => {
+    const [block, flow] = twins(pairs);
+    expect(reading(flow), flow).toEqual(reading(block));
+    expect(reading(flow), flow).toMatchObject(expected);
+  };
+
+  it("`- { run: … }`", () => {
+    sameAsBlock([["run", seg]], { pins: [T], runners: [seg] });
+  });
+  it("with `if: false` (not read) and `if: always()` (read)", () => {
+    sameAsBlock([["run", seg], ["if", "false"]], { pins: [], runners: [] });
+    sameAsBlock([["run", seg], ["if", "always()"]], { pins: [T], runners: [seg] });
+  });
+  it("with `working-directory`", () => {
+    sameAsBlock([["run", pkgSeg], ["working-directory", "packages/p"]], { pins: ["packages/p/src/pkg-only.test.ts"] });
+  });
+  it("with `continue-on-error: true` (not an enforcing runner) and `false` (enforcing)", () => {
+    sameAsBlock([["run", seg], ["continue-on-error", "true"]], { pins: [T], runners: [] });
+    sameAsBlock([["run", seg], ["continue-on-error", "false"]], { pins: [T], runners: [seg] });
+  });
+  it("with `shell: pwsh` (not an enforcing runner)", () => {
+    sameAsBlock([["run", seg], ["shell", "pwsh"]], { pins: [T], runners: [] });
+  });
+  it("two flow steps on one line are both read", () => {
+    expect(pinned(job(`      - { run: pnpm exec vitest run ${T} }\n      - { run: pnpm exec vitest run src/run-block.test.ts }\n`))).toEqual(["src/run-block.test.ts", T]);
+    expect(pinned(job(`      - name: two\n        run: echo ok\n`).replace("    steps:\n      - name: two\n        run: echo ok\n", `    steps: [{ run: pnpm exec vitest run ${T} }, { run: pnpm exec vitest run src/run-block.test.ts }]\n`))).toEqual(["src/run-block.test.ts", T]);
+  });
+  it("a flow-style job: its `if`, `continue-on-error` and `runs-on` are read from its node, as a block job's are from its lines", () => {
+    const blockJob = (extra) => `on: [pull_request]\njobs:\n  j:\n    runs-on: ubuntu-latest\n${extra}    steps:\n      - run: ${seg}\n`;
+    const flowJob = (extra) => `on: [pull_request]\njobs:\n  j: { runs-on: ubuntu-latest, ${extra}steps: [{ run: ${seg} }] }\n`;
+    for (const [b, f, runners] of [
+      ["", "", [seg]],
+      ["    if: false\n", "if: false, ", []],
+      ["    continue-on-error: true\n", "continue-on-error: true, ", []],
+    ]) {
+      expect(reading(flowJob(f)), f).toEqual(reading(blockJob(b)));
+      expect(enforced(flowJob(f)), f).toEqual(runners);
+    }
+    const windows = (t) => t.replace("ubuntu-latest", "windows-latest");
+    expect(reading(windows(flowJob("")))).toEqual(reading(windows(blockJob(""))));
+    expect(enforced(windows(flowJob("")))).toEqual([]);
+    const list = (t) => t.replace("runs-on: ubuntu-latest", "runs-on: [self-hosted, linux]");
+    expect(reading(list(flowJob("")))).toEqual(reading(list(blockJob(""))));
+    expect(enforced(list(flowJob("")))).toEqual([seg]);
+  });
+});
+
+describe("the worker-cap gate's reading is unchanged by this pull request (cinatra#5528)", () => {
+  // vitest-worker-cap.mjs reads the same blocks but keeps its own step test
+  // (runKeyIsStep), so its inventory stays what it was on main. A step whose
+  // items stand at indent 4 under `steps:` was not in that inventory before
+  // and is not now; reading it is that gate's own next stage, not this
+  // change's. This case pins that the gate is unchanged and does not stop.
+  it("a step its own reader did not read before is still not inventoried, and the gate does not stop (guard)", async () => {
     const { deriveInventory } = await import("../vitest-worker-cap.mjs");
     const yamlText = "on: [pull_request]\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n    - name: browser\n      run: pnpm exec playwright test -c tests/e2e/config/design.config.ts\n";
     expect(checker.extractRunBlocks(yamlText).map((b) => [b.startLine, b.isStep])).toEqual([[7, true]]);
@@ -219,6 +282,9 @@ describe("the worker-cap gate, which reads the same blocks, keeps its own step r
     expect({ entries, errors }).toEqual({ entries: [], errors: [] });
   });
 });
+
+/** [line, text] pairs in one order (two flow steps can share a line). */
+const byLineThenText = (a, b) => a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0);
 
 /** The step `run` lines and texts of one workflow, walked with the `yaml` API alone (no source pattern, no checker code). */
 function walkedRuns(text) {
@@ -237,12 +303,12 @@ function walkedRuns(text) {
       }
     }
   }
-  return out.sort((a, b) => a[0] - b[0]);
+  return out.sort(byLineThenText);
 }
 
 /** The checker's run positions of one workflow text, as [line, text]. */
 function checkerRuns(text) {
-  return [...checker.parsedRunPositions(text)].map(([line, { text: body }]) => [line, body]).sort((a, b) => a[0] - b[0]);
+  return [...checker.parsedRunPositions(text).values()].map(({ line, text: body }) => [line, body]).sort(byLineThenText);
 }
 
 describe("the real workflows (cinatra#5528)", () => {
