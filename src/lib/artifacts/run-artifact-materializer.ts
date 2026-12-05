@@ -603,6 +603,9 @@ export function __resetRunPackageBindingsCacheForTests(): void {
 export async function loadRunDerivationContext(input: {
   templateId: string;
   packageVersion: string | null;
+  /** cinatra#5629: the run, so its stored dispatch fact can answer for its
+   *  bindings when it pins no package version. Omitted: read as before. */
+  run?: { runId: string; orgId: string };
 }): Promise<{
   producesRefs: SemanticArtifactProducesRef[];
   hasBindings: boolean;
@@ -619,10 +622,8 @@ export async function loadRunDerivationContext(input: {
   // registry instead would let a drifted (or unreachable) copy decide which
   // files this run promised, which is exactly the two-authorities defect #3208
   // removed from the materializer.
-  const { packageName, executedDeclaration } = await resolveTemplatePackageAndBindingsFlag(
-    input.templateId,
-    input.packageVersion,
-  );
+  const { packageName, executedDeclaration, runBindsNothing } =
+    await resolveTemplatePackageAndBindingsFlag(input.templateId, input.packageVersion, input.run);
   if (packageName === null) return { producesRefs: [], hasBindings: false, bindings: [] };
   if (executedDeclaration !== null) {
     return {
@@ -630,6 +631,27 @@ export async function loadRunDerivationContext(input: {
       hasBindings: executedDeclaration.bindings.length > 0,
       bindings: executedDeclaration.bindings,
     };
+  }
+  if (runBindsNothing) {
+    // cinatra#5629 — the run's stored dispatch fact: the source it executed
+    // binds no output (and so no file) to an artifact. The bindings are known
+    // without the registry. The package's `produces` is NOT part of that fact;
+    // the road uses it only to prefer the agent's one declared kind for an
+    // unbound output. It is read as before, and when the registry cannot answer
+    // (an uploaded package that was never published, or no registry identity)
+    // the road runs as for a package that declares no `produces`: each output
+    // takes its form's base. Nothing this run promised depends on it.
+    let producesRefs: SemanticArtifactProducesRef[] = [];
+    try {
+      producesRefs = (await loadRunPackageBindings({ packageName, packageVersion: null }))
+        .producesRefs;
+    } catch (err) {
+      console.warn(
+        `[default-road] run=${input.run?.runId ?? "?"} the package's declared kind could not be read ` +
+          `(outputs take their form's base): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    return { producesRefs, hasBindings: false, bindings: [] };
   }
   const loaded = await loadRunPackageBindings({
     packageName,
@@ -731,10 +753,20 @@ async function resolveTemplatePackageName(
 async function resolveTemplatePackageAndBindingsFlag(
   templateId: string,
   forPackageVersion: string | null,
+  run?: { runId: string; orgId: string },
 ): Promise<{
   packageName: string | null;
   hasArtifactBindings: boolean | null;
   executedDeclaration: PersistedArtifactBindingDeclaration | null;
+  /**
+   * cinatra#5629 — true ONLY for a run that pins no package version, when the
+   * caller named the run and that run's own dispatch stored that the source it
+   * executed binds no output to an artifact (`readRunBoundArtifactBindingsPresence`
+   * answered exactly `false`). Both terminal roads — the binding materializer and
+   * the default road's derivation context — read it, so they answer from the one
+   * stored fact. A pinned run never reads it: the version pin above decides.
+   */
+  runBindsNothing: boolean;
 }> {
   ensurePostgresSchema();
   const s = postgresSchema.replaceAll('"', '""');
@@ -775,6 +807,12 @@ async function resolveTemplatePackageAndBindingsFlag(
     executedDeclaration: versionPinMatches
       ? parseArtifactBindingDeclaration(row?.artifact_bindings ?? null)
       : null,
+    runBindsNothing:
+      forPackageVersion === null &&
+      run !== undefined &&
+      typeof row?.package_name === "string" &&
+      row.package_name.length > 0 &&
+      (await readRunBoundArtifactBindingsPresence(run.runId, run.orgId)) === false,
   };
 }
 
@@ -1149,8 +1187,11 @@ export async function materializeRunArtifacts(input: {
   // itself failed) — evidence-free by construction.
   let resolvedPackageName: string | null = null;
   try {
-    const { packageName, hasArtifactBindings, executedDeclaration } =
-      await resolveTemplatePackageAndBindingsFlag(input.templateId, input.packageVersion);
+    const { packageName, hasArtifactBindings, executedDeclaration, runBindsNothing } =
+      await resolveTemplatePackageAndBindingsFlag(input.templateId, input.packageVersion, {
+        runId: input.runId,
+        orgId: input.orgId,
+      });
     if (packageName === null) return [];
     // cinatra#3208 — THE AUTHORITY. When the template version this run is
     // pinned to persisted the declaration its own compile found, that IS the
@@ -1187,10 +1228,7 @@ export async function materializeRunArtifacts(input: {
       // entirely. Kept below the persisted declaration because a declaration
       // that resolved is strictly more specific than its presence flag.
       return [];
-    } else if (
-      input.packageVersion === null &&
-      (await readRunBoundArtifactBindingsPresence(input.runId, input.orgId)) === false
-    ) {
+    } else if (runBindsNothing) {
       // cinatra#5629 — a run that pins no package version (the Run link) cannot
       // use the template's flag, but its own dispatch bound whether the source
       // it executed binds any output to an artifact. It binds none, so the run

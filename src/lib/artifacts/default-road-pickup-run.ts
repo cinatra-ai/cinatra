@@ -221,6 +221,7 @@ export async function runDefaultRoadPickup(input: {
     const ctx = await loadRunDerivationContext({
       templateId: input.templateId,
       packageVersion: input.packageVersion,
+      run: { runId: input.runId, orgId: input.orgId },
     });
     // THE RUN FOLDER, listed where it lives (cinatra#3030, item 0.22). A
     // listing failure is a warning and never a run failure: the end-node half
