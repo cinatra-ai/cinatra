@@ -806,6 +806,8 @@ describe("a file skipped in both trees (cinatra#5058)", () => {
       'if (over.extra) testResults.push({ name: path.join(process.cwd(), over.extra), status: "passed", assertionResults: [{ status: "passed" }] });',
       "const report = { success: over.success ?? failedRows === 0, numFailedTestSuites: over.numFailedTestSuites ?? failedRows, numFailedTests: failedTests, testResults };",
       "fs.writeFileSync(out, JSON.stringify(report));",
+      // It stands in for the run-errors reporter too (pass 1 of a unit suite requires its record): no unhandled error.
+      'if (process.env.CINATRA_REQUIRED_ONLY_RUN_ERRORS) fs.writeFileSync(process.env.CINATRA_REQUIRED_ONLY_RUN_ERRORS, JSON.stringify({ unhandledErrors: 0, messages: [] }));',
       `if (process.env.${SEEN}) fs.appendFileSync(process.env.${SEEN}, JSON.stringify({ files, env: { ...Object.fromEntries(${JSON.stringify(SEEN_VARS)}.map((k) => [k, process.env[k]])), ...(process.env.CINATRA_REQUIRED_ONLY_READERS ? { CINATRA_REQUIRED_ONLY_READERS: "named" } : {}) } }) + "\\n");`,
       "if (over.kill) process.kill(process.pid, over.kill);",
       "process.exit(over.exit ?? (failedRows ? 1 : 0));",
