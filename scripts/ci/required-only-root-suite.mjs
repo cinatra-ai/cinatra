@@ -210,11 +210,9 @@
 // list's ceiling).
 //   Limit, stated: the claim is about THIS kind of job, not every job. A file
 // that is skipped here but runs in another full-tree job that starts a
-// service or sets a flag is still recorded here; two rows today:
+// service or sets a flag is still recorded here; one row today:
 // tests/e2e/steps/__tests__/browser-control-names.test.mjs (the step tests
-// job sets E2E_STEPS_UNIT_BROWSER=1) and
-// packages/agents/src/__tests__/agent-source-publish-claim-preflight.integration.test.ts
-// (the gated agents integration job starts a disposable registry).
+// job sets E2E_STEPS_UNIT_BROWSER=1).
 //   The two fields differ on purpose. `files` records a border debt: a proof
 // that belongs in an extension, which must only shrink. `skippedInBothTrees`
 // records a fact about where a test runs, proven in both trees on every run;

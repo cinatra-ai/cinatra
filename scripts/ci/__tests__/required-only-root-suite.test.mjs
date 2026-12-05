@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 // The module is loaded inside each test.
 let newRows, judgeRecords, parseFullySkipped, SKIP_RULE, fileStatus, LIST_REL, REPO_ROOT, SCRIPT_REL, SUITES, fileStatuses, groupGrowth, parseGroupList, judgeFirstPass, literalGlob, loadsOptional, packageSuite, packagesGrowth, parseList, parsePackagesList, parseShard, runCheck, runSuite, suiteArgv, suiteOf, suitePath, testArgv;
 const load = async () => {
@@ -1438,8 +1439,10 @@ describe("the workflow jobs", () => {
         ...ownPrune,
         "node scripts/apply-public-schema.mjs",
         "node --import tsx scripts/ci/apply-store-schema.mjs",
+        "|", // the disposable registry (its own test below)
         "node scripts/ci/required-only-root-suite.mjs --check --suite agents-integration",
         "node scripts/ci/required-only-root-suite.mjs --run --suite agents-integration",
+        "|", // the registry's cleanup
       ]);
       for (const line of [...prune.slice(1), "node scripts/apply-public-schema.mjs", "node --import tsx scripts/ci/apply-store-schema.mjs"]) {
         expect([...runs(build), ...runs(gated())], line).toContain(line);
@@ -1459,6 +1462,28 @@ describe("the workflow jobs", () => {
     it("merge-readiness lists it under the name the workflow produces", () => {
       const contexts = JSON.parse(readFileSync(new URL("../../../.github/merge-readiness.json", import.meta.url), "utf8")).expected.map((e) => e.context);
       expect(contexts).toContain(nameOf(INT));
+    });
+
+    // cinatra#5528: the registry preflight file runs here, so this job starts
+    // the gated job's disposable registry with the same two steps, before the
+    // suite runs and stopped after it, and makes a skip of that file fatal the
+    // same way. Read from the parsed workflow (the `yaml` package), not by line.
+    it("starts the gated job's registry before the suite and stops it after, and requires it in the job env", () => {
+      const jobs = parseYaml(workflow).jobs;
+      const [own, theirs] = [jobs[INT], jobs["agents-integration-db"]];
+      expect(own.env?.CINATRA_TEST_VERDACCIO_REQUIRED).toBe("1");
+      expect(own.env.CINATRA_TEST_VERDACCIO_REQUIRED).toBe(theirs.env?.CINATRA_TEST_VERDACCIO_REQUIRED);
+      const at = (steps, pred) => steps.findIndex(pred);
+      const named = (name) => (s) => typeof s.name === "string" && s.name.startsWith(name);
+      const start = at(own.steps, named("Start a disposable Verdaccio"));
+      const stop = at(own.steps, named("Stop the disposable Verdaccio"));
+      const suite = at(own.steps, (s) => s.run === "node scripts/ci/required-only-root-suite.mjs --run --suite agents-integration");
+      expect([start, suite, stop].every((i) => i >= 0), "the start, suite and stop steps").toBe(true);
+      expect(start < suite && suite < stop, `start ${start}, suite ${suite}, stop ${stop}`).toBe(true);
+      for (const name of ["Start a disposable Verdaccio", "Stop the disposable Verdaccio"]) {
+        expect(own.steps.find(named(name)), name).toEqual(theirs.steps.find(named(name)));
+      }
+      expect(own.steps[stop].if).toBe("${{ always() }}");
     });
 
     // The root integration tiers (cinatra#5058): their own job, with the same
