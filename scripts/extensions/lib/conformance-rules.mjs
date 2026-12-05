@@ -305,9 +305,6 @@ export function loadLiveRules(sdkRepoRoot) {
     mcpApprovalModes: new Set(mcpApprovalModes),
     sdkExtensionsExports: Object.keys(sdkExtensionsPkg.exports ?? {}),
     sdkUiExports: Object.keys(sdkUiPkg.exports ?? {}),
-    // cinatra#3968: the SDK's parsed package.json; the sharing panels rule
-    // confirms its one export key there (sharingPanelsSpecifier).
-    sdkUiPkg,
   };
 }
 
@@ -950,30 +947,42 @@ export function uiImportFindings(pkg, files, readText) {
 // cinatra#3968: an extension package does not import the sharing panels.
 //
 // The application draws a connector's Sharing tab; a package of any kind draws
-// no Sharing page of its own. The rule forbids ONE specifier: the SDK's name
-// joined with the export key SHARING_PANELS_SUBPATH. The SDK's `exports` is read
-// only to confirm that the key exists; no other key is derived.
+// no Sharing page of its own. The panels live in the application
+// (cinatra#5336) and the SDK no longer exports them, so the rule forbids two
+// FIXED specifiers: the SDK path the panels had (no SDK export answers it any
+// more), and the panels' module in the application in its `@/` alias form. The
+// rule stays although the SDK path is gone: an extension must never draw
+// Sharing, and this reader also reads the files and forms the general import
+// rules do not (built output, `module.require()`, `import x = require()`, a type
+// `import()`).
 // ---------------------------------------------------------------------------
 
-/** The SDK export key the sharing panels are exported under. */
-export const SHARING_PANELS_SUBPATH = "./connector-sharing-panels";
+/** The SDK path the panels had until cinatra#5336; the SDK no longer exports it. */
+export const SHARING_PANELS_SDK_SPECIFIER = "@cinatra-ai/sdk-ui/connector-sharing-panels";
+/** The panels' module in the application, in its `@/` alias form. */
+export const SHARING_PANELS_APP_SPECIFIER = "@/components/extensions/connector-sharing-panels";
+/** The specifiers the rule forbids. */
+export const SHARING_PANELS_SPECIFIERS = Object.freeze([SHARING_PANELS_SDK_SPECIFIER, SHARING_PANELS_APP_SPECIFIER]);
 
 /**
- * The one specifier the rule forbids: the name of the SDK package `sdkUiPkg`
- * (its parsed `package.json`) joined with SHARING_PANELS_SUBPATH. Throws a
- * ScannerError (exit 2) when the SDK has no name or its `exports` holds no such
- * key, so the rule never passes silently once its key is gone.
+ * The source extensions the product resolves for an import (tsconfig.json:5
+ * `allowJs`: .js .jsx .mjs .cjs; tsconfig.json:15 `allowImportingTsExtensions`:
+ * .ts .tsx .mts .cts).
  */
-export function sharingPanelsSpecifier(sdkUiPkg) {
-  const name = sdkUiPkg?.name;
-  const exp = sdkUiPkg?.exports;
-  const hasKey = exp !== null && typeof exp === "object" && !Array.isArray(exp) && Object.prototype.hasOwnProperty.call(exp, SHARING_PANELS_SUBPATH);
-  if (typeof name !== "string" || name === "" || !hasKey) {
-    throw new ScannerError(
-      `the rule's export key is gone from the SDK: packages/sdk-ui/package.json has no name or no exports key "${SHARING_PANELS_SUBPATH}"; update or retire the rule imports.sharing-panels-in-extension (cinatra#3968). The check fails closed.`,
-    );
-  }
-  return `${name}/${SHARING_PANELS_SUBPATH.slice(2)}`;
+const SOURCE_EXTENSION_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
+
+/**
+ * `spec` as the product's resolver reads it, for a comparison with a fixed
+ * specifier: a query or hash after the path is dropped (the bundler's resource
+ * query and fragment; a leading `#` is a package `imports` alias and stays), a
+ * source extension is dropped, and then a trailing `/index` (tsconfig.json:12
+ * `moduleResolution: "bundler"` resolves a folder to its index).
+ */
+export function normalizedModuleSpecifier(spec) {
+  let s = String(spec);
+  const cut = s.slice(1).search(/[?#]/);
+  if (cut >= 0) s = s.slice(0, cut + 1);
+  return s.replace(SOURCE_EXTENSION_RE, "").replace(/\/index$/, "");
 }
 
 export const SHARING_PANELS_RULES = Object.freeze({
@@ -1012,10 +1021,11 @@ export function moduleSpecifiers(rel, text, label = rel) {
 /**
  * RULE (cinatra#3968): a code file of an extension package of any kind does
  * not import the sharing panels under any of `specifiers`
- * (`sharingPanelsSpecifier`). `files` and `readText` as for
+ * (`SHARING_PANELS_SPECIFIERS`). `files` and `readText` as for
  * `uiImportFindings`. A file whose text holds none of the specifiers is not
  * parsed; one that holds one is parsed, and only a parsed specifier is a
- * finding. One finding per file and specifier, its `file` `<path> -> <specifier>`,
+ * finding, compared after `normalizedModuleSpecifier`. One finding per file
+ * and specifier, its `file` `<path> -> <specifier>` (the specifier as written),
  * so each crossing has a key of its own in the known-findings list.
  */
 export function sharingPanelsImportFindings(pkg, files, readText, specifiers) {
@@ -1026,7 +1036,7 @@ export function sharingPanelsImportFindings(pkg, files, readText, specifiers) {
     const text = readText(rel);
     if (!specifiers.some((s) => text.includes(s))) continue;
     for (const spec of moduleSpecifiers(rel, text)) {
-      if (!wanted.has(spec)) continue;
+      if (!wanted.has(normalizedModuleSpecifier(spec))) continue;
       found.push(finding(SHARING_PANELS_RULES.sharingPanelsImport, `${rel} -> ${spec}`, `a package of kind ${kindLabel(pkg)} imports the sharing panels ${JSON.stringify(spec)} (${rel}). The application draws a connector's Sharing tab; an extension package draws no Sharing page of its own.`));
     }
   }

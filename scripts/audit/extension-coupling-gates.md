@@ -1341,19 +1341,29 @@ no Sharing page of its own. The shared conformance check
 over every pinned package and in each extension repository through the
 reusable workflow, for a package of any kind.
 
-This rule reads ONLY imports of ONE specifier, in the files and forms listed
-below. It does
-not read host-internal `@/` imports; `imports.core-internal` reads those, in
+The panels live in the application
+(`src/components/extensions/connector-sharing-panels.tsx`, cinatra#5336) and
+the SDK no longer exports them. The rule stays: an extension must never draw
+Sharing, and it reads files and forms the general import rules do not. This
+rule reads ONLY imports of TWO fixed specifiers, in the files and forms listed
+below. Other host-internal `@/` imports are read by `imports.core-internal`, in
 the package's published source files only (its walk skips `dist/`, `build/`,
 `.next/`, `coverage/` and `node_modules/`).
 
-- **The one specifier.** The SDK package's `name` in
-  `packages/sdk-ui/package.json` joined with the export key
-  `./connector-sharing-panels`: today
-  `@cinatra-ai/sdk-ui/connector-sharing-panels`. The SDK's `exports` is read
-  only to confirm that this key exists; no other key is derived. When the key
-  (or the name) is gone, the check stops with an error (exit 2): "the rule's
-  export key is gone from the SDK: update or retire the rule".
+- **The two fixed specifiers** (`SHARING_PANELS_SPECIFIERS`): the SDK path
+  the panels had, `@cinatra-ai/sdk-ui/connector-sharing-panels`, which no SDK
+  export answers any more, and the panels' module in the application in its
+  alias form, `@/components/extensions/connector-sharing-panels`. The SDK's
+  `exports` is not read. A parsed specifier is compared after one
+  normalisation (`normalizedModuleSpecifier`): a query or hash after the path
+  is dropped, then a source extension the product resolves (`.ts .tsx .mts
+  .cts`, `tsconfig.json:15`; `.js .jsx .mjs .cjs`, `tsconfig.json:5`), then a
+  trailing `/index` (`moduleResolution: "bundler"`, `tsconfig.json:12`); so
+  `@/components/extensions/connector-sharing-panels.tsx` in `dist/` is a
+  finding, and `…/connector-sharing-panels-extra` is not. Besides this rule,
+  `imports.undeclared-sdk-subpath`
+  reports the SDK path and `imports.core-internal` reports the alias form, in
+  the files and forms they read.
 - **Files read.** The list `uiImportFiles` gives (the UI imports rule's list):
   every regular file under the package folder, `dist/` and `build/` included;
   a folder named `.git` or `node_modules` is not entered and a link is not
@@ -1368,10 +1378,9 @@ the package's published source files only (its walk skips `dist/`, `build/`,
   that holds the specifier and does not parse is an error of the check (exit 2).
 - **Key.** One finding per file and specifier, `file` = `<path> -> <specifier>`,
   so each crossing has a key of its own in the known-findings list.
-- **Stated limits.** Not followed: another export key of the SDK that
-  resolves to the same file (none exists on main today: the panels' file is
-  the target of `./connector-sharing-panels` only, and no other SDK source
-  file re-exports it); a call through an alias of `require`; an alias in the
+- **Stated limits.** Not followed: a path to the panels' module in the
+  application other than its alias form (a relative or absolute file path); a
+  call through an alias of `require`; an alias in the
   package's own `imports` field (`#…`); a wildcard (`*`) export pattern of the
   SDK (none exists on main today); a bundler or `tsconfig` `paths` alias; a
   specifier built at run time or written with escape sequences; a relative
@@ -1384,11 +1393,6 @@ the package's published source files only (its walk skips `dist/`, `build/`,
     (`uiImportFiles` in `scripts/extensions/conformance-gate.mjs` does not
     enter it), while installation requires runtime dependencies to be bundled
     (`src/lib/extension-package-store-core.ts:445`).
-  - `.github/workflows/extension-conformance-gate.yml:30` (and its
-    `pull_request` paths) does not list `packages/sdk-ui/package.json`, which
-    this rule reads; a workflow change, with the owner's approval.
-  - `packages/sdk-ui/README.md:99-109` still shows the import to connector
-    packages; it goes with the removal of the export.
 
 ## Floors compared with the base branch (cinatra#3832)
 

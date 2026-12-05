@@ -18,7 +18,6 @@
     "./connection-status-badge": "./src/connection-status-badge.tsx",
     "./connection-status-card": "./src/connection-status-card.tsx",
     "./connections-list": "./src/connections-list.tsx",
-    "./connector-sharing-panels": "./src/connector-sharing-panels.tsx",
     "./permissions-panel": "./src/permissions-panel.tsx",
     "./access-combobox": "./src/access-combobox.tsx",
     "./access/scope": "./src/access/scope.ts",

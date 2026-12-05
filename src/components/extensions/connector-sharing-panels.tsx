@@ -1,6 +1,6 @@
 // ---------------------------------------------------------------------------
-// ConnectorSharingPanels — the SHARING TAB's body (cinatra#3374), offered by
-// the SDK as ONE component (cinatra#3385).
+// ConnectorSharingPanels — the SHARING TAB's body (cinatra#3374), ONE
+// component (cinatra#3385) that lives in the application (cinatra#5336).
 //
 // The ratified drawing (design/specs/app-connectors.html §II, "Sharing tab"):
 // "The tab is a list of panels, one per connection you own here, each one a
@@ -28,41 +28,36 @@
 // connector page never draws a Connections tab, so a caller that says nothing
 // gets the shape its page actually has.
 //
-// WHY IT LIVES HERE and not in the app (cinatra#3385). The app GENERATES the
-// setup page of the connectors whose pack declares the `schema-config` UI
-// surface, and #3374 put the Sharing tab on that page. A connector that ships
-// its own React setup page draws its header and its tab strip itself, so the
-// app has no seam to inject a tab into — the host injects nothing. The tab is
-// therefore a shared primitive like `Tabs` / `ConnectorSetupColumns` /
-// `ConnectionsList`: shared, not copied, from its own dedicated subpath. The
-// app's generated page and a pack's own page draw THIS component — one
-// implementation, never two copies — so the functional-acceptance drivers of
+// WHY IT LIVES HERE (cinatra#5336). Only the application draws a connector's
+// Sharing tab: a connector draws its own setup page, and the host appends the
+// Sharing section after it. The SDK no longer exports this component, and the
+// conformance rule imports.sharing-panels-in-extension keeps it out of every
+// extension package. One implementation, so the functional-acceptance drivers of
 // `connector-sharing`, `connector-sharing-rollup` and
 // `connector-sharing-locked` grade the same DOM wherever the tab is drawn.
 //
 // PRESENTATIONAL and server-safe (no `server-only`, no DB, no session): each
-// panel's access picker and ownership card are drawn HERE, by this package's
-// own `PermissionsPanel`, from DATA and CALLBACKS the caller supplies
+// panel's access picker and ownership card are drawn HERE, by the SDK's
+// `PermissionsPanel`, from DATA and CALLBACKS the caller supplies
 // (cinatra#3385). The caller decides and reads; this component decides
 // nothing. The product route hands it the connection's stored policy and four
 // server actions bound to that connection; the design-conformance harness
-// hands it the same data with fixture-fulfilled actions; a pack hands it what
-// its own page already read. Every one of them draws the SAME controls, so
-// the three manifest surfaces are the product's own DOM either way.
+// hands it the same data with fixture-fulfilled actions. Both draw the SAME
+// controls, so the three manifest surfaces are the product's own DOM either
+// way.
 //
-// Why the card is not a NODE the caller passes in: a pack cannot build one.
-// The recommendation line, the lock glyph and the grant controls would have to
-// be copied into the pack, or imported from the app, and a pack can do
-// neither. Handing the card in as a node is how the tab stayed app-only.
+// Why the card is not a NODE the caller passes in: the component draws the
+// recommendation line, the lock glyph and the grant controls itself, so no
+// caller copies them.
 //
 // The roll-up carries NO `action`: `ConnectionsStatusCard` renders its action
 // slot only when one is passed, so omitting it IS the drawing's "no Check and
 // no All connections link" — no new primitive and no variant flag.
 // ---------------------------------------------------------------------------
 
-import { ConnectionsStatusCard } from "./connection-status-card";
-import { ConnectionsList, ConnectionRow } from "./connections-list";
-import { PermissionsPanel, type PermissionsPanelProps } from "./permissions-panel";
+import { ConnectionsStatusCard } from "@cinatra-ai/sdk-ui/connection-status-card";
+import { ConnectionsList, ConnectionRow } from "@cinatra-ai/sdk-ui/connections-list";
+import { PermissionsPanel, type PermissionsPanelProps } from "@cinatra-ai/sdk-ui/permissions-panel";
 
 /** The drawing's own words beneath the tab's heading (§II, Sharing tab). */
 export const CONNECTOR_SHARING_INTRO =
@@ -120,6 +115,27 @@ export type ConnectorSharingPanelsProps = {
   state?: "ready" | "loading";
 };
 
+/** The tab's heading, as the drawing gives it (§II, Sharing tab). */
+export const CONNECTOR_SHARING_HEADING = "Connection sharing";
+
+/**
+ * The heading and the intro sentence at the top of the tab, ABOVE the roll-up
+ * card and the list (§II: the heading at 16px semibold, the sentence at 12.5px
+ * muted beneath it, the type scale's `text-reading` step). Drawn here, once
+ * per tab, so every mount of this component draws them: the product route and
+ * the conformance harness alike.
+ */
+function ConnectorSharingHeading() {
+  return (
+    <div data-slot="connector-sharing-heading">
+      <h2 className="text-base font-semibold text-foreground">{CONNECTOR_SHARING_HEADING}</h2>
+      <p className="mt-1.5 max-w-[66ch] text-reading leading-normal text-muted-foreground">
+        {CONNECTOR_SHARING_INTRO}
+      </p>
+    </div>
+  );
+}
+
 export function ConnectorSharingPanels({
   panels,
   pageShape = "single",
@@ -127,19 +143,23 @@ export function ConnectorSharingPanels({
 }: ConnectorSharingPanelsProps) {
   if (state === "loading") {
     return (
-      <div data-conformance-id="connector-sharing" data-state="loading">
-        <p
-          data-slot="connector-sharing-loading"
-          aria-busy="true"
-          className="text-sm text-muted-foreground"
-        >
-          {CONNECTOR_SHARING_LOADING_LABEL}
-        </p>
-      </div>
+      <>
+        <ConnectorSharingHeading />
+        <div data-conformance-id="connector-sharing" data-state="loading">
+          <p
+            data-slot="connector-sharing-loading"
+            aria-busy="true"
+            className="text-sm text-muted-foreground"
+          >
+            {CONNECTOR_SHARING_LOADING_LABEL}
+          </p>
+        </div>
+      </>
     );
   }
   return (
     <>
+      <ConnectorSharingHeading />
       {/* The roll-up card, ABOVE the list it counts, on a many-connections
           page, and ONLY when there is more than one connection to roll up: a
           single connection heads no roll-up, so the list starts with that

@@ -421,7 +421,8 @@ describe("rule: an agent, a skill or a workflow imports no UI package", () => {
 });
 
 // cinatra#3968: an extension package of any kind does not import the sharing
-// panels. The specifiers come from the SDK's own exports; fixtures name none.
+// panels. The rule forbids fixed specifiers: the SDK path the panels had, which
+// the SDK no longer exports (cinatra#5336), and their module in the application.
 const SHARING = "imports.sharing-panels-in-extension";
 const PANELS = "@cinatra-ai/sdk-ui/connector-sharing-panels";
 
@@ -488,13 +489,73 @@ describe("rule: an extension package does not import the sharing panels", () => 
     expect(result.known.filter((f) => f.rule === SHARING).map((f) => f.file)).toEqual([`src/a.ts -> ${PANELS}`]);
     expect(result.blocking.filter((f) => f.rule === SHARING).map((f) => f.file)).toEqual([`src/b.ts -> ${PANELS}`]);
   });
-  it("the one forbidden specifier is the SDK's name joined with its export key; a missing key is an error of the check", async () => {
+  it("the forbidden specifiers are the fixed SDK path the panels had and their module in the application", async () => {
     const rules = await import("../lib/conformance-rules.mjs");
-    const spec = (pkg) => rules.sharingPanelsSpecifier?.(pkg);
-    expect(spec(rules.loadLiveRules(REPO_ROOT).sdkUiPkg)).toBe(PANELS);
-    expect(spec({ name: "@example-org/made-up-sdk", exports: { "./connector-sharing-panels": "./src/p.tsx" } })).toBe("@example-org/made-up-sdk/connector-sharing-panels");
-    for (const gone of [{ name: "@example-org/made-up-sdk", exports: { ".": "./src/index.ts" } }, { name: "@example-org/made-up-sdk" }, { exports: { "./connector-sharing-panels": "./src/p.tsx" } }]) {
-      expect(() => spec(gone), JSON.stringify(gone)).toThrow(/the rule's export key is gone from the SDK.*update or retire the rule/);
+    expect(rules.SHARING_PANELS_SPECIFIERS).toEqual([PANELS, "@/components/extensions/connector-sharing-panels"]);
+  });
+  it("an import of the panels' module in the application is reported in the forms only this rule reads", () => {
+    const APP = "@/components/extensions/connector-sharing-panels";
+    const forms = {
+      "src/b.ts": `import panels = require("${APP}");\nexport { panels };\n`,
+      "src/e.cjs": `module.exports = module.require("${APP}");\n`,
+      "src/g.ts": `export type P = typeof import("${APP}");\n`,
+      "dist/h.js": `import "${APP}";\n`,
+    };
+    expect(sharingHits(pkgOf("connector"), forms).map((f) => f.file)).toEqual(Object.keys(forms).sort().map((rel) => `${rel} -> ${APP}`));
+  });
+  it("built output that imports the panels' module in the application with an explicit .tsx extension is reported", () => {
+    const spec = "@/components/extensions/connector-sharing-panels.tsx";
+    const files = { "dist/setup-page.js": `import { ConnectorSharingPanels } from "${spec}";\nexport const P = ConnectorSharingPanels;\n` };
+    expect(sharingHits(pkgOf("connector"), files).map((f) => f.file)).toEqual([`dist/setup-page.js -> ${spec}`]);
+  });
+  it("the old SDK path with a .js extension is reported", () => {
+    const spec = `${PANELS}.js`;
+    expect(sharingHits(pkgOf("connector"), { "src/view.ts": `export * from "${spec}";\n` }).map((f) => f.file)).toEqual([`src/view.ts -> ${spec}`]);
+  });
+  it("a folder index form of the panels' module in the application is reported", () => {
+    const spec = "@/components/extensions/connector-sharing-panels/index.ts";
+    expect(sharingHits(pkgOf("connector"), { "src/view.ts": `export * from "${spec}";\n` }).map((f) => f.file)).toEqual([`src/view.ts -> ${spec}`]);
+  });
+  // red-first-pin: a module whose name only starts with the panels' name is not reported
+  it("a module whose name only starts with the panels' name is not reported", () => {
+    const text = `export * from "${PANELS}-extra";\nexport * from "@/components/extensions/connector-sharing-panels-extra.tsx";\n`;
+    expect(sharingHits(pkgOf("connector"), { "src/view.ts": text })).toEqual([]);
+  });
+});
+
+// cinatra#3968, cinatra#5336: an extension package of any kind does not import
+// the sharing panels. The panels live in the application and the SDK exports
+// them no longer, so beside the rule above the rules that report any other
+// undeclared SDK subpath and any host-internal import also hold the property.
+const OLD_PANELS = "@cinatra-ai/sdk-ui/connector-sharing-panels";
+const NEW_PANELS = "@/components/extensions/connector-sharing-panels";
+
+function importHits(pkg, files) {
+  const dir = writeFixture({ "package.json": JSON.stringify(pkg, null, 2), "README.md": "# Made up\n", "src/index.ts": "export {};\n", ...files });
+  try {
+    const result = runConformanceGate({ packageDir: dir, sdkRoot: REPO_ROOT });
+    expect(result.infra, result.message).toBe(false);
+    return result.blocking.filter((f) => f.file === "src/view.tsx").map((f) => f.rule);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+describe("property: an extension package does not import the sharing panels", () => {
+  it("the SDK's exports map no longer offers the sharing panels", () => {
+    const sdkUi = JSON.parse(readFileSync(join(REPO_ROOT, "packages/sdk-ui/package.json"), "utf8"));
+    expect(Object.keys(sdkUi.exports)).not.toContain("./connector-sharing-panels");
+  });
+  it("a package of every kind that imports the panels' old SDK path is blocked by imports.undeclared-sdk-subpath", () => {
+    for (const kind of KINDS) {
+      const text = `import { ConnectorSharingPanels } from "${OLD_PANELS}";\nexport const P = ConnectorSharingPanels;\n`;
+      expect(importHits(pkgOf(kind), { "src/view.tsx": text }), kind).toContain("imports.undeclared-sdk-subpath");
+    }
+  });
+  it("a package of every kind that imports the panels' place in the application is blocked by imports.core-internal", () => {
+    for (const kind of KINDS) {
+      const text = `import { ConnectorSharingPanels } from "${NEW_PANELS}";\nexport const P = ConnectorSharingPanels;\n`;
+      expect(importHits(pkgOf(kind), { "src/view.tsx": text }), kind).toContain("imports.core-internal");
     }
   });
 });
