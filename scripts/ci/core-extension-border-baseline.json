@@ -37,7 +37,8 @@
     "hand-catalog-reader-in-core",
     "vendor-short-name-in-core-table",
     "vendor-short-name-in-core-export",
-    "pack-slug-in-core-manifest-json"
+    "pack-slug-in-core-manifest-json",
+    "pack-slug-in-core-yaml"
   ],
   "entries": [
     {

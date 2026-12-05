@@ -236,8 +236,35 @@ the declared type id and namespace readings of `pack-type-id-in-core` do not run
 The gates workflow starts the check on a pull request through its path filter, which names
 `config/**/*.json` and `migrations/core/**` but not `migrations/manifest.d/`; a new fragment always
 comes with its module under `migrations/core/` (the schema-migration gate refuses it otherwise, and
-refuses an edit of a shipped fragment), so an ordinary change runs the check. Next stage: the YAML and
-compose files, the pack lists in `package.json`, and names no lock pins (above).
+refuses an edit of a shipped fragment), so an ordinary change runs the check. Next stage: names no lock
+pins (above).
+
+YAML (cinatra#5360, stage 3, rule `pack-slug-in-core-yaml`). The leaf reading reads every regular file
+named `*.yml` or `*.yaml` directly at the repository root, except `pnpm-lock.yaml`, and every such file
+anywhere under `docker/`. No file name is left out, and no folder under `docker/` except a
+`node_modules` folder. Today that is `docker-compose.yml`, `docker-compose.dev.yml`,
+`docker-compose.exec.yml`, `pnpm-workspace.yaml`, the graphiti and verdaccio configs and the wayflow
+clone compose template. `pnpm-lock.yaml` is written by pnpm from `package.json` and
+`pnpm-workspace.yaml` (the install runs with `--frozen-lockfile`, which fails on drift); its extension
+names follow the root dependencies that stage 5 reads in `package.json`. The gates workflow's pull
+request filter lines `*.{yml,yaml}` (root files only) and `docker/**/*.{yml,yaml}` match the same set,
+and a test holds both directions. Every document of a file is parsed by the `yaml` package (YAML 1.2, a
+root devDependency that the gates job installs) and read on its node tree: each string scalar and each
+scalar map key, where it is written. An alias is a reference to a node that is read at its anchor: it
+is never expanded, so a name inside an anchored node is reported once, at the anchor's path, and a merge
+key `<<` adds no place of its own. A comment (`#` to the end of the line) is no node and is never read.
+The key is that of stage 2: an array index is `[]` and a repeat at the same place is an occurrence. A
+file the parser reports an error for is a finding. The rule landed with no entry: no YAML file it reads
+names a pinned pack today (the compose service names are short names without a kind suffix,
+cinatra#5356). `package.json` needs no new reading: stage 5 reads every place of it except the three
+declared lists, which the lock tests hold equal to the locks (`cinatra.extensions` is a bijection with
+the required lock, `cinatra.systemExtensions` the same set, and every key of `cinatra.devExtensions` is
+pinned in one of the two locks, and the dev lock pins nothing else); its root dependency edges on
+artifact packs and the vendored skill bundle's agent id stand on the list already. Stated limits: YAML
+outside the root and `docker/` (under `.github/`, where workflows and actions are run by CI and 16
+leaves stand in three workflows today, and under `scripts/`) is not read, nor a symbolic link, a
+number, a boolean, a leaf joined to other characters or a short name without a kind suffix. Next
+stage: names no lock pins (above), and YAML under `.github/` and `scripts/`.
 
 Reversed connector slugs (cinatra#5364, rule `pack-slug-reversed-in-core`). In the stage 1 positions
 (a string literal, a template without a substitution, JSX text), split by the same separators, a part
@@ -263,7 +290,8 @@ through another core module's re-export is found at the re-exporting file, not a
 call of `require()` and a computed `import()` are not read; a namespace import used only in type
 positions counts as a read.
 
-Not read in this stage (next stages, tracked in the issue): stylesheets, YAML,
+Not read in this stage (next stages, tracked in the issue): stylesheets, YAML outside the files of
+`pack-slug-in-core-yaml` (above),
 JSON in root directories other than `src/`, `packages/` and
 `config/` (`scripts/`, `migrations/`, `tests/`, `public/`, `.github/`; JSON under `docker/` is read by
 `pack-identity-outside-product-roots` and `config/build-config.manifest.json` and
