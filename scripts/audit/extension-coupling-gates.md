@@ -1583,7 +1583,7 @@ redirects), 1 in `vitest.config.ts`, 69 in four migrations and 1 in the
 context subflow template; each names the issue that removes it.
 
 Stated limits: the limits of the readings it runs; JSON under `migrations/`
-(`manifest.d`, read by stage 2 below) and SQL files are not read. The migration reading reports the
+(`manifest.d`, read by stage 2 below) and SQL files (the frozen legacy entries 0001 and 0002; every new migration is a module under `migrations/core/`) are not read. The migration reading reports the
 names of extensions the lock files pin (and the names the recorded list holds);
 a name no lock pins (a retired extension) is outside this stage: the retired
 workflow package that `migrations/core/core__0051_dashboard-contribution-lineage-and-orphan-sweep.mjs`
@@ -1592,11 +1592,13 @@ of every scoped name of a lock's scope that is no workspace package and no
 declared dependency is not built: of its 3 hits under `migrations/core/` (0 in
 the root code files and under `docker/`), 2 are core's reserved identity of the
 built-in assistant (`@cinatra-ai/cinatra-assistant`), which is no extension.
-Next stage: a declared list of core's reserved package identities, then the
-reading of names no lock pins in `migrations/core/`, then in `src/` and
-`packages/` (16 hits today). Also next stage: `docker-compose*.yml` and other
-YAML, the pack lists in `package.json`, and short names without a kind suffix
-(cinatra#5356).
+Names no lock pins are not read, and no rule is built for them (decided on cinatra#5360): the only
+such names in core are core's own identities (the built-in assistants and core's type prefixes),
+declared data, history kept in one migration and dead strings, and telling them apart from a retired
+extension would need a hand-kept list of core's reserved identities in the check, which the border
+rules do not allow. Once an extension is pinned in a lock, the existing readings report its name.
+YAML is read by stage 3, `package.json` by the root JSON rule except its three
+declared lists, and short names without a kind suffix are cinatra#5356's.
 
 **Two hand-written manifests (cinatra#5360, stage 2).** The rule
 `pack-slug-in-core-manifest-json` runs the JSON leaf reading over
@@ -1626,6 +1628,28 @@ stage 5 reads all of it except the three declared lists the lock tests hold
 equal to the locks. The pull request filter lines `*.{yml,yaml}` and
 `docker/**/*.{yml,yaml}` match the same file set. Stated limits: YAML under
 `.github/` and `scripts/` and symbolic links are not read.
+
+**Build and boot text (cinatra#5360, stage 4).** The rule
+`pack-slug-in-core-build-text` reads every `Dockerfile`, `Dockerfile.*` and
+`.dockerignore` at the root or under `docker/`, every `*.py` under `docker/`
+(the wayflow image's tests included: its Dockerfile copies them in) and the
+root `Makefile` (no folder under `docker/` skipped), whole and with comments,
+for exactly the package names the two lock files pin (`@<scope>/<name>` or
+`<scope>/<name>`, bounded on both sides); no syntax is interpreted. The rule
+reads the two locks itself (`buildTextLockNames`): every non-empty
+`packageName` as it stands, nothing filtered (not by kind suffix, not by
+workspace package) and nothing added from the recorded list; it calls none of
+the check's shared name helpers. Its reader throws an error naming the rule
+and the lock for a missing or unparsable lock (in a full run the pack universe
+reading, which runs first, already refuses such a tree). It landed with 14 entries, all in
+`docker/wayflow/tests/`, each naming cinatra#4853. Stated limits: the gates
+workflow's path filter does not name these files yet, so a pull request that
+changes only such files does not start the check; the check reads them
+whenever it runs. Not read: a bare name without its scope (62 places today),
+the dev-site PHP under `docker/wordpress/` and `docker/drupal/`, shell
+scripts, `.env.example`, `patches/`, SQL migration bodies, code under
+`scripts/` (63 findings in 11 of 273 files, mostly the gates' own data), YAML
+under `.github/` and `scripts/`, names no lock pins, and symbolic links.
 
 ### The record road for registers
 

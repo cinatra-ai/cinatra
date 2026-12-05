@@ -5985,6 +5985,206 @@ describe("core/extension border — pack-slug-in-core-yaml", () => {
   });
 });
 
+// cinatra#5360, stage 4: `pack-slug-in-core-build-text`. The Dockerfiles and .dockerignore files (root
+// and docker/), the Python under docker/ and the root Makefile are read whole, comments included, for
+// the exact package names the two lock files pin, with or without the leading `@`, bounded on both
+// sides. The rule reads the locks itself: no filter, nothing added. On a tree without the reading every
+// case fails by assertion.
+describe("core/extension border — pack-slug-in-core-build-text", () => {
+  const RULE = "pack-slug-in-core-build-text";
+  const SCOPED = "@example-org/quill-ledger-connector";
+  type LedgerEntry = { rule: string; key: string; reason: string };
+  const e = (key: string, rule = RULE): LedgerEntry => ({ rule, key, reason: "a standing name recorded in a fixture ledger" });
+  const lockNamesOf = (loadedGate as unknown as { buildTextLockNames?: (root: string) => Set<string> }).buildTextLockNames ?? (() => new Set<string>());
+
+  const put = (root: string, f: string, text: string) => {
+    mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+    writeFileSync(path.join(root, f), text);
+  };
+  const lockText = (names: string[]) => JSON.stringify({ packages: names.map((packageName) => ({ packageName })) });
+
+  // A fixture tree with the names pinned in both locks, a kind table (the gate fails closed without one)
+  // and the given files; returns the rule's violations as `file:line detail`, sorted.
+  const findingsOf = (files: Record<string, string>, lockNames: string[] = [SCOPED], ledger: LedgerEntry[] = []): string[] => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-build-text-"));
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      put(root, "cinatra-required-extensions.lock.json", lockText(lockNames));
+      put(root, "cinatra-dev-extensions.lock.json", lockText(lockNames));
+      put(
+        root,
+        "packages/agents/src/synthetic-kind-table.ts",
+        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+      );
+      for (const [f, text] of Object.entries(files)) put(root, f, text);
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: ledger }));
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
+      return r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file}:${f.line} ${f.detail}`).sort();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+
+  const kinds: [string, string, string][] = [
+    ["the root Dockerfile, as a path", "Dockerfile", `FROM node:22\nCOPY extensions/example-org/quill-ledger-connector ./ext\n`],
+    ["a Dockerfile.* at the root", "Dockerfile.dev", `FROM node:22\nARG PACK=${SCOPED}\n`],
+    ["a file named Dockerfile.", "Dockerfile.", `FROM node:22\nARG PACK=${SCOPED}\n`],
+    ["a Dockerfile under docker/", "docker/made-up/Dockerfile", `FROM python:3.12\nRUN pip install x && echo "${SCOPED}"\n`],
+    ["the root .dockerignore", ".dockerignore", `node_modules\n!extensions/example-org/quill-ledger-connector\n`],
+    ["a .dockerignore under docker/", "docker/made-up/.dockerignore", `*.log\n!extensions/example-org/quill-ledger-connector/\n`],
+    ["Python under docker/", "docker/made-up/loader.py", `REQUIRED = (\n    "${SCOPED}",\n)\n`],
+    ["Python in a node_modules folder under docker/", "docker/made-up/node_modules/x/run.py", `import os\nPACK = "${SCOPED}"\n`],
+    ["the root Makefile", "Makefile", `build:\n\tpnpm --filter ${SCOPED} build\n`],
+  ];
+  for (const [kind, file, text] of kinds) {
+    it(`reads the exact package name in ${kind}, and nothing once the name is gone`, () => {
+      expect(findingsOf({ [file]: text })).toEqual([`${file}:2 ${SCOPED}`]);
+      expect(findingsOf({ [file]: text.split("quill-ledger-connector").join("ledger-core") })).toEqual([]);
+    });
+  }
+
+  // The third review of pull request 5635: a lock pin that a workspace package also carries is looked for.
+  it("reads a pinned name that a workspace package manifest of the tree also carries", () => {
+    const DEMO = "@example-org/demo-agent";
+    const got = findingsOf(
+      { "packages/demo/package.json": JSON.stringify({ name: DEMO, version: "0.0.0" }), Dockerfile: `FROM node:22\nRUN pnpm --filter ${DEMO} build\n` },
+      [SCOPED, DEMO],
+    );
+    expect(got).toEqual([`Dockerfile:2 ${DEMO}`]);
+  });
+
+  // The second review of pull request 5635, both directions: a pinned name without a kind suffix is looked
+  // for; a name only a recorded-list key carries, and no lock pins, is not. The check adds ledger names of
+  // the @cinatra-ai scope to its other rules' set, so the retired name takes that scope; it is made up.
+  it("reads a pinned name without a kind suffix", () => {
+    const BARE_PIN = "@example-org/ledger-core";
+    const got = findingsOf({ "docker/made-up/loader.py": `A = "${BARE_PIN}"\n`, Makefile: `x:\n\tcp -r extensions/example-org/ledger-core out\n` }, [SCOPED, BARE_PIN]);
+    expect(got).toEqual([`Makefile:2 ${BARE_PIN}`, `docker/made-up/loader.py:1 ${BARE_PIN}`]);
+  });
+
+  it("does not read a package that only a recorded-list key names and no lock pins", () => {
+    const RETIRED = "@cinatra-ai/made-up-retired-agent";
+    const ledger = [e(`src/lib/x.ts::made-up-retired-agent (${RETIRED})`, "pack-slug-in-core")];
+    const got = findingsOf({ "docker/made-up/loader.py": `A = "${RETIRED}"\nB = "${SCOPED}"\n` }, [SCOPED], ledger);
+    expect(got).toEqual([`docker/made-up/loader.py:2 ${SCOPED}`]);
+  });
+
+  // The first review of pull request 5635: the text is read whole; a comment is text, and shell or
+  // arithmetic syntax around a name is never taken apart.
+  it("reads a comment as text: a name in a comment is a finding, also right after code with no space", () => {
+    const got = findingsOf({
+      "docker/made-up/loader.py": `x=1# ${SCOPED}\n`,
+      Dockerfile: `# built from example-org/quill-ledger-connector once\nFROM node:22\n`,
+      Makefile: `all: ; @true # ${SCOPED}\n`,
+    });
+    expect(got).toEqual([`Dockerfile:1 ${SCOPED}`, `Makefile:1 ${SCOPED}`, `docker/made-up/loader.py:1 ${SCOPED}`]);
+  });
+
+  it("matches no shell default or subtraction built around a pinned name, and still reads the plain name", () => {
+    const got = findingsOf({
+      "docker/made-up/Dockerfile": "FROM node:22\nRUN echo ${example-org/quill-ledger-connector-x} ${quill-ledger-connector}\n",
+      "docker/made-up/calc.py": "x = base-example-org/quill-ledger-connector\ny = example-org/quill-ledger-connector-1\n",
+      "docker/made-up/plain.py": `A = "${SCOPED}"\n`,
+    });
+    expect(got).toEqual([`docker/made-up/plain.py:1 ${SCOPED}`]);
+  });
+
+  it("does not read a name that is a prefix or a longer form of a pinned name", () => {
+    const got = findingsOf({
+      "docker/made-up/names.py": `A = "@example-org/quill-ledger"\nB = "@example-org/quill-ledger-connector-v2"\nC = "@example-org/xquill-ledger-connector"\nD = "example-org/quill-ledger-connector.json"\nE = "${SCOPED}"\n`,
+    });
+    expect(got).toEqual([`docker/made-up/names.py:5 ${SCOPED}`]);
+  });
+
+  it("keeps a recorded key when a line is inserted above it, and numbers a second mention as a new occurrence", () => {
+    const one = findingsOf({ "docker/made-up/loader.py": `A = "${SCOPED}"\n` }).map((x) => x.replace(/:\d+ /, " "));
+    const shifted = findingsOf({ "docker/made-up/loader.py": `import os\n\nA = "${SCOPED}"\n` }).map((x) => x.replace(/:\d+ /, " "));
+    expect(one).toEqual([`docker/made-up/loader.py ${SCOPED}`]);
+    expect(shifted).toEqual(one);
+    const two = findingsOf({ "docker/made-up/loader.py": `A = "${SCOPED}"\nB = "example-org/quill-ledger-connector"\n` });
+    expect(two).toEqual([`docker/made-up/loader.py:1 ${SCOPED}`, `docker/made-up/loader.py:2 ${SCOPED} (occurrence 2)`]);
+  });
+
+  it("does not read other files: Python outside docker/, a shell script, a PHP file, a Makefile in a subfolder", () => {
+    const text = `X = "${SCOPED}"\n`;
+    const got = findingsOf({
+      "scripts/made-up.py": text,
+      "docker/made-up/run.sh": text,
+      "docker/made-up/plugin.php": text,
+      "docker/made-up/Makefile": text,
+      "docker/made-up/loader.py": text,
+    });
+    expect(got).toEqual([`docker/made-up/loader.py:1 ${SCOPED}`]);
+  });
+
+  describe("the rule's own lock reader", () => {
+    const withLocks = (required: string | null, dev: string | null, run: (root: string) => void) => {
+      const root = mkdtempSync(path.join(tmpdir(), "border-build-text-locks-"));
+      try {
+        if (required !== null) put(root, "cinatra-required-extensions.lock.json", required);
+        if (dev !== null) put(root, "cinatra-dev-extensions.lock.json", dev);
+        run(root);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    };
+
+    it("returns every non-empty packageName of both locks as it stands, a workspace package's name included", () => {
+      withLocks(lockText(["@example-org/a-connector", "@example-org/ledger-core", ""]), lockText(["@example-org/demo-agent"]), (root) => {
+        put(root, "packages/demo/package.json", JSON.stringify({ name: "@example-org/demo-agent" }));
+        expect([...lockNamesOf(root)].sort()).toEqual(["@example-org/a-connector", "@example-org/demo-agent", "@example-org/ledger-core"]);
+      });
+    });
+
+    it("fails closed by name on a missing lock file", () => {
+      withLocks(lockText([SCOPED]), null, (root) => {
+        expect(() => lockNamesOf(root)).toThrow(/pack-slug-in-core-build-text: the lock file cinatra-dev-extensions\.lock\.json is missing/);
+      });
+    });
+
+    it("fails closed by name on a lock file that is not valid JSON", () => {
+      withLocks("{ not json", lockText([SCOPED]), (root) => {
+        expect(() => lockNamesOf(root)).toThrow(/pack-slug-in-core-build-text: the lock file cinatra-required-extensions\.lock\.json is not valid JSON/);
+      });
+    });
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = `docker/wayflow/tests/test_made_up.py::${SCOPED}`;
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then shrink-only", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [e(KEY)], [e(KEY), e(`${KEY} (occurrence 2)`)]);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY} (occurrence 2)`]);
+    });
+
+    it("the real tree: every finding of the rule is recorded with the issue that removes it, nothing else is", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
+      expect(doc.rules).toContain(RULE);
+      expect(found.length).toBeGreaterThan(0);
+      expect(entries.map((x) => x.key).sort()).toEqual(found);
+      expect(entries.filter((x) => !/cinatra#\d+ removes it/.test(x.reason)).map((x) => x.key)).toEqual([]);
+    }, 60_000);
+  });
+});
+
 // cinatra#5364: a pinned connector's reversed slug `connector-<stem>` (rule `pack-slug-reversed-in-core`)
 // and a core module that imports the hand catalog of connectors (rule `hand-catalog-reader-in-core`).
 describe("core/extension border — reversed connector slugs and hand catalog readers", () => {
