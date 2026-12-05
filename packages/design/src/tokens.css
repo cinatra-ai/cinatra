@@ -251,6 +251,8 @@
   --stripe-light: #e3e8ee;
   --cinatra-shadow-soft: 0 1px 0 rgba(21, 23, 28, 0.04), 0 1px 2px rgba(21, 23, 28, 0.05);
   --cinatra-shadow-strong: 0 2px 0 rgba(21, 23, 28, 0.04), 0 10px 24px -8px rgba(21, 23, 28, 0.12);
+  --control-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --selection: rgba(15, 23, 42, 0.14);
 
   --card: var(--surface);
   --card-foreground: var(--foreground);
@@ -358,6 +360,8 @@
   --stripe-light: var(--surface-muted);
   --cinatra-shadow-soft: 0 1px 3px rgba(0, 0, 0, 0.4);
   --cinatra-shadow-strong: 0 4px 8px rgba(0, 0, 0, 0.5);
+  --control-highlight: none;
+  --selection: rgba(255, 255, 255, 0.18);
 
   /* THE ALIAS LAYER IS RE-DECLARED HERE, so this palette resolves wherever the
      class lands (cinatra#2931).
@@ -495,6 +499,8 @@
   --success-foreground: #ffffff;
   --destructive-foreground: #ffffff;
   --cinatra-shadow-strong: 0 1px 2px rgba(15,22,35,.05), 0 8px 24px -12px rgba(15,22,35,.12);
+  --control-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --selection: rgba(15, 23, 42, 0.14);
   --chart-1: #44657f;
   --chart-2: #12805c;
   --chart-3: #b45309;
@@ -566,6 +572,8 @@
   --success-foreground: var(--background);
   --destructive-foreground: #ffffff;
   --cinatra-shadow-strong: 0 1px 2px rgba(0,0,0,.4), 0 12px 28px -14px rgba(0,0,0,.6);
+  --control-highlight: none;
+  --selection: rgba(255, 255, 255, 0.18);
   --chart-1: #8fb0cc;
   --chart-2: #4cc79a;
   --chart-3: #b45309;

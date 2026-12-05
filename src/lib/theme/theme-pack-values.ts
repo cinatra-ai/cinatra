@@ -5,7 +5,7 @@
 // value beside each override. Both read the two baselines the design gates
 // already keep in step with `packages/design/src/tokens.css`:
 //
-//   - scripts/design/baselines/token-names.json    the 196 pinned names
+//   - scripts/design/baselines/token-names.json    the 198 pinned names
 //   - scripts/design/baselines/tokens-snapshot.json the value of every token
 //                                                    per scope (`pnpm design:tokens:check`)
 //
@@ -69,7 +69,11 @@ export type TokenKind =
   | "unknown";
 
 const RADIUS_TOKENS = new Set(["--radius", "--r-card", "--r-panel", "--r-control", "--r-chip"]);
-const SHADOW_TOKENS = new Set(["--cinatra-shadow-soft", "--cinatra-shadow-strong"]);
+const SHADOW_TOKENS = new Set([
+  "--cinatra-shadow-soft",
+  "--cinatra-shadow-strong",
+  "--control-highlight",
+]);
 const TYPE_TOKEN_RE =
   /^--(page-title-|listing-title-|modal-title-|rating-average-|kicker-tracking|page-label-tracking|picker-prefix-tracking|badge-text-|badge-tracking|title-tracking-|font-|text-|leading-|tracking-)/;
 
