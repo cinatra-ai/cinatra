@@ -156,6 +156,15 @@ road reads. It is not in the branch protection list. The job of
      and skill through the Upload Extension screen. The job is listed as an
      expected check in `.github/merge-readiness.json`; it is not in the branch
      protection list.
+   - `tests/e2e/extensions-upload/made-up-agent-run.spec.ts`, same job, with
+     the job's flow runtime container over the upload mount (cinatra#5380). A
+     made-up agent built from scratch is uploaded through the screen and the
+     runtime serves its card; it is started from its declared start input, its
+     trigger is chosen on the run page, its schema-only gate is drawn by the
+     generic form and answered, and the run completes with its end outputs
+     stored with the run. Not proven there: the made-up tool offered to a run
+     and called (cinatra#5560) and the stored object of a bound output
+     (cinatra#5559).
    - Not held yet: cinatra#5057 (open) for the points and families not proven
      yet.
 4. **Core's own tests and boot pass with only the required extensions
