@@ -37,7 +37,7 @@ import {
   RoadScannerError,
 } from "../connector-artifact-road-gate.mjs";
 import { discoverExtensionDirs } from "../extension-produces-deps-gate.mjs";
-import { requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
+import { REQUIRED_ONLY_VAR, requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
 
 const REPO_ROOT = join(import.meta.dirname, "..", "..", "..");
 const BASELINE_PATH = join(import.meta.dirname, "..", "connector-artifact-road-gate.baseline.json");
@@ -388,7 +388,7 @@ it("reads the required-only signal from the suite runner's own helper (cinatra#5
   expect(typeof requiredOnlyTree).toBe("function");
   expect(REQUIRED_ONLY).toBe(requiredOnlyTree());
 });
-it.runIf(REQUIRED_ONLY)("the test of record is skipped: requiredOnlyTree() is true, only the required extensions are present (cinatra#5323); the full-tree job runs it", () => {
+it.runIf(REQUIRED_ONLY)(`the test of record is skipped: ${REQUIRED_ONLY_VAR}=1, only the required extensions are present (cinatra#5323); the full-tree job runs it`, () => {
   expect(requiredOnlyTree()).toBe(true);
 });
 
