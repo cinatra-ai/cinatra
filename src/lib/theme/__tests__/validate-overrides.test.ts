@@ -33,8 +33,8 @@ const candidate = (overrides: Partial<Record<"shared" | "light" | "dark", Record
 const rulesOf = (refusals: Refusal[]) => refusals.map((r) => r.rule);
 
 describe("the pinned names", () => {
-  it("reads the 196 pinned names and knows every raw token's kind", () => {
-    expect(PINNED_TOKEN_NAMES.size).toBe(196);
+  it("reads the 198 pinned names and knows every raw token's kind", () => {
+    expect(PINNED_TOKEN_NAMES.size).toBe(198);
     for (const name of RAW_TOKEN_NAMES) {
       expect(["colour", "radius", "shadow", "type"]).toContain(tokenKind(name));
     }
@@ -56,7 +56,7 @@ describe("the pinned names", () => {
     expect(result.refusals).toEqual([
       expect.objectContaining({ rule: "unknown-token", token: "--brand-gold", scope: "shared" }),
     ]);
-    expect(result.refusals[0].message).toContain("196 pinned token names");
+    expect(result.refusals[0].message).toContain("198 pinned token names");
   });
 
   it("refuses a Tailwind binding name and points at the raw token", () => {

@@ -57,21 +57,6 @@
   font-family: var(--font-archivo), var(--font-geist), ui-sans-serif, sans-serif;
 }
 
-/* Section kicker — flat terminal label, no pill */
-:is(.cinatra, :where(:root:not([data-mode="dark"]))) .section-kicker {
-  background: transparent;
-  border: 0;
-  padding: 0;
-  border-radius: 0;
-  box-shadow: none;
-  /* Token-driven (mirrors @cinatra-ai/design utilities.css). */
-  font-size: var(--badge-text-xs, 10px);
-  font-weight: 600;
-  letter-spacing: var(--kicker-tracking, 0.18em);
-  text-transform: uppercase;
-  color: var(--muted);
-}
-
 /* Soft panel */
 :is(.cinatra, :where(:root:not([data-mode="dark"]))) .soft-panel {
   background: var(--surface);
@@ -633,44 +618,33 @@ body {
   min-width: 0;
 }
 
+/* The ground of selected text is a pack value (cinatra#5613 item 2): the
+   token carries the mode, so one rule serves both. */
 ::selection {
-  background: rgba(15, 23, 42, 0.14);
-}
-
-:is(.dark, :where([data-mode="dark"])) ::selection {
-  background: rgba(255, 255, 255, 0.18);
+  background: var(--selection);
 }
 
 .grid-glow {
   position: relative;
 }
 
-.badge {
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  background: rgba(255, 255, 255, 0.84);
-  color: #4a5567;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
-}
-
-:is(.dark, :where([data-mode="dark"])) .badge {
-  border: 1px solid oklch(1 0 0 / 10%);
-  background: oklch(0.22 0.04 260);
-  color: oklch(0.84 0.03 255);
-  box-shadow: none;
-}
-
+/* Section kicker: the flat terminal label of the design package
+   (utilities.css), in every mode (cinatra#5613 item 2). Light mode drew it so
+   already through a mode-scoped copy of this rule; dark mode drew a white
+   pill from the template. One rule now, no literal. */
 .section-kicker {
   display: inline-flex;
   width: fit-content;
-  border-radius: 9999px;
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  background: rgba(255, 255, 255, 0.84);
-  padding: 0.45rem 0.9rem;
-  font-size: 0.625rem;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  border-radius: 0;
+  box-shadow: none;
+  font-size: var(--badge-text-xs, 10px);
   font-weight: 600;
-  letter-spacing: 0.28em;
+  letter-spacing: var(--kicker-tracking, 0.18em);
   text-transform: uppercase;
-  color: #556070;
+  color: var(--muted);
 }
 
 .soft-panel {
@@ -682,39 +656,20 @@ body {
   max-width: 1400px;
 }
 
-.ink-button {
-  background: #17191f;
-  color: white;
-  box-shadow: 0 14px 28px rgba(15, 23, 42, 0.16);
-}
-
-.ink-button:hover {
-  background: #232833;
-  color: white;
-}
-
 input:not([data-slot="input-group-control"]),
 select,
 textarea:not([data-slot="input-group-control"]) {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  box-shadow: var(--control-highlight);
 }
 
 /* InputGroup wrapper owns the Nova top-highlight so the addon + input read as
    one cell. Without this, the inner <input>'s inset highlight would land on
    top of the wrapper's gray border and visually "eat" the top edge. */
 [data-slot="input-group"] {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  box-shadow: var(--control-highlight);
 }
-
-/* Dark mode: drop the Nova glass highlight — a bright white line at the top
-   of a dark control reads as a defect rather than a gloss. Mirrors the .badge
-   light/dark pattern. */
-:is(.dark, :where([data-mode="dark"])) input:not([data-slot="input-group-control"]),
-:is(.dark, :where([data-mode="dark"])) select,
-:is(.dark, :where([data-mode="dark"])) textarea:not([data-slot="input-group-control"]),
-:is(.dark, :where([data-mode="dark"])) [data-slot="input-group"] {
-  box-shadow: none;
-}
+/* Dark mode drops the highlight through the token (`--control-highlight: none`
+   in both dark blocks): a bright line on a dark control reads as a defect. */
 
 /* Hide the placeholder while the field is focused so it doesn't fight with
    the user's cursor. It returns on blur when the field is empty (native
