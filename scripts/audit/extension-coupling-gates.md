@@ -206,8 +206,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      stored with the run. Not proven there: the made-up tool offered to a run
      and called (cinatra#5560) and the stored object of a bound output
      (cinatra#5559).
-   - Not held yet: cinatra#5057 (open) for the points and families not proven
-     yet.
+   - cinatra#5057 closed with pull request 5628. Not proven yet: a port an
+     uploaded connector asks for, granted by the operator (cinatra#5546); the
+     stored object of a bound output (cinatra#5559); and the made-up tool
+     offered to a run and called (cinatra#5560).
 4. **Core's own tests and boot pass with only the required extensions
    present.**
    - `scripts/ci/required-only-root-suite.mjs`, run by the jobs
@@ -219,13 +221,24 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      suites). `scripts/ci/prune-extensions-to-required.mjs` removes the other
      extensions in those jobs and in "Presence-degraded build (required-only
      universe)", which also builds.
-   - Lists: `scripts/ci/required-only-root-suite.list.json` and
-     `scripts/ci/required-only-agents-suite.list.json`: a file added against
-     the base fails, and a listed file that passes fails.
-     `scripts/ci/required-only-packages-suite.list.json` names the packages
-     the run covers, each with its listed files: a file added to a package the
-     base lists fails and a package the base lists cannot leave, and a new
-     package may be added.
+   - Six lists, each read by that script (`--suite`):
+     `required-only-root-suite.list.json` (`pnpm test:root`, the two root
+     shard jobs); `required-only-agents-suite.list.json` (the agents unit
+     suite) and `required-only-packages-suite.list.json` (the unit suites of
+     the packages it names), both in the agents unit job;
+     `required-only-agents-integration-suite.list.json` (the agents
+     integration suite, "Presence-degraded agents integration suite", with the
+     gated job's disposable registry); `required-only-root-integration-suite.list.json`
+     (the root integration tiers it names) and
+     `required-only-root-integration-files.list.json` (the root test files a
+     full-tree step runs one by one, each with the environment of the step it
+     declares), both in "Presence-degraded root integration suites". A file
+     added to a list, or to a package, tier or test file that the base
+     already lists, fails, and a listed file that passes fails; a package or
+     tier the base lists cannot leave. A package, tier or test file that the
+     base does not list yet may arrive with its files. All under `scripts/ci/`.
+     `scripts/ci/required-only-tiers-not-yet-run.list.json` is empty: every
+     root tier a workflow runs is run here.
    - `scripts/ci/prod-boot-e2e.sh`, step "Prod-boot e2e — boot the core
      without private extensions" of the job `image` in `build-image.yml`. It
      boots the image that carries only the required extensions on a fresh
@@ -239,11 +252,36 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `scripts/ci/boot-rows-absent-extensions.list.json`; a key added against
      the base fails.
    - Not held yet: a row the boot writes after its dump (a later request, a
-     timer) is not read. The job "Presence-degraded agents unit suite
-     (required-only universe)" runs the unit suites of the workspace packages
-     on the packages list. The files on the three lists stand there with the
-     issue that moves each proof into the extension (cinatra#4853,
-     cinatra#5325).
+     timer) is not read. The files on the lists stand there with the issue
+     that moves each proof into the extension (cinatra#4853, cinatra#5325).
+     No required-only run exists for the flow runtime's pytest
+     (`validate-agents.yml`, which mounts every extension) or for the browser
+     suites (`e2e-rbac`, the chat Playwright run, `steps-browser`,
+     `e2e-app-suites`, `dashboard-live-verify`, `dev-hmr-smoke`). The a2a and
+     dashboards integration suites run in no tree (cinatra#5606,
+     cinatra#5607), nor do the 86 test files of cinatra#5610. A new single
+     root test file that a step pins directly, with no list entry, does not
+     fail CI. The thirteen variables of the root integration job's own `env`
+     that no full-tree step sets stand in `envBeyondFullTree` with their
+     reason.
+   - Where these jobs count. GitHub itself enforces on `main` the 20 contexts
+     of the classic branch protection and the 4 of the active ruleset
+     `baseline-protection`; none is a Presence-degraded context, and
+     `merge-readiness / merge-readiness` is not among them. The ruleset
+     `main-merge-queue`, which names `merge-readiness / merge-readiness`,
+     exists but is disabled. (GitHub settings read on 2026-12-05.)
+     `merge-readiness / merge-readiness` (`scripts/ci/merge-readiness.mjs`)
+     waits for every context of `.github/merge-readiness.json` whose paths
+     match the change; the seven Presence-degraded contexts match every path.
+     A failed, cancelled, timed-out or missing context fails it. `skippable`
+     (all seven) accepts one other conclusion: `skipped`, which their `if:`
+     guard gives when the change needs no runtime jobs.
+   - The merge road holds a merge on them, not GitHub: the DevOps merge
+     waiter merges only on the CI controller's `GREEN`, and the controller
+     answers `BLOCKED` for a failed or missing `merge-readiness /
+     merge-readiness` (DevOps `ci-controller.sh`, `waiters/merge-when-green.sh`).
+     Limit: a merge made outside that road, by hand in GitHub, is not held by
+     these jobs.
 5. **The rules for extensions run where every extension meets them: its own CI
    and the install road.**
    - `scripts/extensions/conformance-gate.mjs` with its rules in
@@ -1600,7 +1638,7 @@ redirects), 1 in `vitest.config.ts`, 69 in four migrations and 1 in the
 context subflow template; each names the issue that removes it.
 
 Stated limits: the limits of the readings it runs; JSON under `migrations/`
-(`manifest.d`, read by stage 2 below) and SQL files are not read. The migration reading reports the
+(`manifest.d`, read by stage 2 below) and SQL files (the frozen legacy entries 0001 and 0002; every new migration is a module under `migrations/core/`) are not read. The migration reading reports the
 names of extensions the lock files pin (and the names the recorded list holds);
 a name no lock pins (a retired extension) is outside this stage: the retired
 workflow package that `migrations/core/core__0051_dashboard-contribution-lineage-and-orphan-sweep.mjs`
@@ -1609,11 +1647,13 @@ of every scoped name of a lock's scope that is no workspace package and no
 declared dependency is not built: of its 3 hits under `migrations/core/` (0 in
 the root code files and under `docker/`), 2 are core's reserved identity of the
 built-in assistant (`@cinatra-ai/cinatra-assistant`), which is no extension.
-Next stage: a declared list of core's reserved package identities, then the
-reading of names no lock pins in `migrations/core/`, then in `src/` and
-`packages/` (16 hits today). Also next stage: `docker-compose*.yml` and other
-YAML, the pack lists in `package.json`, and short names without a kind suffix
-(cinatra#5356).
+Names no lock pins are not read, and no rule is built for them (decided on cinatra#5360): the only
+such names in core are core's own identities (the built-in assistants and core's type prefixes),
+declared data, history kept in one migration and dead strings, and telling them apart from a retired
+extension would need a hand-kept list of core's reserved identities in the check, which the border
+rules do not allow. Once an extension is pinned in a lock, the existing readings report its name.
+YAML is read by stage 3, `package.json` by the root JSON rule except its three
+declared lists, and short names without a kind suffix are cinatra#5356's.
 
 **Two hand-written manifests (cinatra#5360, stage 2).** The rule
 `pack-slug-in-core-manifest-json` runs the JSON leaf reading over
@@ -1629,8 +1669,7 @@ aliases, 169 targets, 20 transpile entries): the 11 artifact packs name
 cinatra#5318, the rest cinatra#5367. Stated limits: the frozen
 `migrations/manifest.json`, a subfolder or non-JSON file of `manifest.d`, and
 the limits of the JSON leaf reading. The pull request path filter of the gates
-workflow does not name `migrations/manifest.d/`; a new fragment always comes
-with its module under `migrations/core/`, which the filter names.
+workflow names `migrations/manifest.d/**`.
 
 **YAML (cinatra#5360, stage 3).** The rule `pack-slug-in-core-yaml` runs the
 leaf reading over every `*.yml` and `*.yaml` file at the repository root
@@ -1643,6 +1682,26 @@ stage 5 reads all of it except the three declared lists the lock tests hold
 equal to the locks. The pull request filter lines `*.{yml,yaml}` and
 `docker/**/*.{yml,yaml}` match the same file set. Stated limits: YAML under
 `.github/` and `scripts/` and symbolic links are not read.
+
+**Build and boot text (cinatra#5360, stage 4).** The rule
+`pack-slug-in-core-build-text` reads every `Dockerfile`, `Dockerfile.*` and
+`.dockerignore` at the root or under `docker/`, every `*.py` under `docker/`
+(the wayflow image's tests included: its Dockerfile copies them in) and the
+root `Makefile` (no folder under `docker/` skipped), whole and with comments,
+for exactly the package names the two lock files pin (`@<scope>/<name>` or
+`<scope>/<name>`, bounded on both sides); no syntax is interpreted. The rule
+reads the two locks itself (`buildTextLockNames`): every non-empty
+`packageName` as it stands, nothing filtered (not by kind suffix, not by
+workspace package) and nothing added from the recorded list; it calls none of
+the check's shared name helpers. Its reader throws an error naming the rule
+and the lock for a missing or unparsable lock (in a full run the pack universe
+reading, which runs first, already refuses such a tree). It landed with 14 entries, all in
+`docker/wayflow/tests/`, each naming cinatra#4853. The gates workflow's path
+filter names these files. Stated limits, not read: a bare name without its scope (62 places today),
+the dev-site PHP under `docker/wordpress/` and `docker/drupal/`, shell
+scripts, `.env.example`, `patches/`, SQL migration bodies, code under
+`scripts/` (63 findings in 11 of 273 files, mostly the gates' own data), YAML
+under `.github/` and `scripts/`, names no lock pins, and symbolic links.
 
 ### The record road for registers
 

@@ -38,7 +38,8 @@
     "vendor-short-name-in-core-table",
     "vendor-short-name-in-core-export",
     "pack-slug-in-core-manifest-json",
-    "pack-slug-in-core-yaml"
+    "pack-slug-in-core-yaml",
+    "pack-slug-in-core-build-text"
   ],
   "entries": [
     {
@@ -2269,6 +2270,76 @@
       "rule": "pack-slug-in-core",
       "key": "src/lib/register-google-oauth-provider.ts::google-oauth-connector (@cinatra-ai/google-oauth-connector)",
       "reason": "The Google OAuth provider registration looks up its descriptor by the connector's unscoped package name. It stood in core when this rule landed. cinatra#5319 removes it."
+    },
+    {
+      "rule": "pack-slug-in-core-build-text",
+      "key": "docker/wayflow/tests/assert_mount_health.py::@cinatra-ai/email-drafting-agent",
+      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
+    },
+    {
+      "rule": "pack-slug-in-core-build-text",
+      "key": "docker/wayflow/tests/assert_mount_health.py::@cinatra-ai/email-outreach-agent",
+      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
+    },
+    {
+      "rule": "pack-slug-in-core-build-text",
+      "key": "docker/wayflow/tests/assert_mount_health.py::@cinatra-ai/email-recipient-selection-agent",
+      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
+    },
+    {
+      "rule": "pack-slug-in-core-build-text",
+      "key": "docker/wayflow/tests/test_bridge_output_schema.py::@cinatra-ai/blog-draft-writer-agent",
+      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
+    },
+    {
+      "rule": "pack-slug-in-core-build-text",
+      "key": "docker/wayflow/tests/test_bridge_output_schema.py::@cinatra-ai/blog-pipeline-agent",
+      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
+    },
+    {
+      "rule": "pack-slug-in-core-build-text",
+      "key": "docker/wayflow/tests/test_context_subflow_injection.py::@cinatra-ai/blog-draft-writer-agent",
+      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
+    },
+    {
+      "rule": "pack-slug-in-core-build-text",
+      "key": "docker/wayflow/tests/test_context_subflow_injection.py::@cinatra-ai/blog-pipeline-agent",
+      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
+    },
+    {
+      "rule": "pack-slug-in-core-build-text",
+      "key": "docker/wayflow/tests/test_context_subflow_injection.py::@cinatra-ai/brand-voice-artifact",
+      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
+    },
+    {
+      "rule": "pack-slug-in-core-build-text",
+      "key": "docker/wayflow/tests/test_context_subflow_injection.py::@cinatra-ai/context-selection-agent",
+      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
+    },
+    {
+      "rule": "pack-slug-in-core-build-text",
+      "key": "docker/wayflow/tests/test_health_degraded.py::@cinatra-ai/email-recipient-selection-agent",
+      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
+    },
+    {
+      "rule": "pack-slug-in-core-build-text",
+      "key": "docker/wayflow/tests/test_parent_satisfied_context_slots.py::@cinatra-ai/brand-voice-artifact",
+      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
+    },
+    {
+      "rule": "pack-slug-in-core-build-text",
+      "key": "docker/wayflow/tests/test_repo_agents_load.py::@cinatra-ai/email-outreach-agent",
+      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
+    },
+    {
+      "rule": "pack-slug-in-core-build-text",
+      "key": "docker/wayflow/tests/test_repo_agents_load.py::@cinatra-ai/email-outreach-agent (occurrence 2)",
+      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
+    },
+    {
+      "rule": "pack-slug-in-core-build-text",
+      "key": "docker/wayflow/tests/test_two_vendor_slug.py::@cinatra-ai/email-outreach-agent",
+      "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
     },
     {
       "rule": "pack-slug-in-core-manifest-json",
