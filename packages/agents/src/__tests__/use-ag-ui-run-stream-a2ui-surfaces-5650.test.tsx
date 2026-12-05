@@ -70,7 +70,7 @@ function Probe({ runId = RUN, initialStatus = "running" }: { runId?: string; ini
     <div>
       <span data-testid="status">{result.status}</span>
       <span data-testid="interrupt">{result.interruptContext?.reviewTaskId ?? ""}</span>
-      <span data-testid="surfaces">{JSON.stringify(result.a2uiSurfaces)}</span>
+      <span data-testid="surfaces">{JSON.stringify(result.a2uiSurfaces ?? null)}</span>
     </div>
   );
 }
@@ -140,7 +140,9 @@ describe("useAgUiRunStream — A2UI surfaces (cinatra#5650)", () => {
     const otherSource = EventSourceStub.sources.find((source) => source.url.includes(OTHER))!;
     otherSource.emitNamed("a2ui", JSON.stringify(create(`${OTHER}:hitl:task-9`)));
     expect(surfacesOf(mine)).toEqual({});
-    expect(Object.keys(surfacesOf(theirs))).toEqual([`${OTHER}:hitl:task-9`]);
+    expect(surfacesOf(theirs)).toEqual({
+      [`${OTHER}:hitl:task-9`]: [create(`${OTHER}:hitl:task-9`)],
+    });
   });
 
   it("a later subscriber of the shared stream gets the frames already received", () => {
@@ -157,3 +159,39 @@ describe("useAgUiRunStream — A2UI surfaces (cinatra#5650)", () => {
     expect(surfacesOf(view)).toEqual({});
   });
 });
+
+describe("useAgUiRunStream — A2UI surfaces at the run's end, in the dual adapter's real order (cinatra#5650)", () => {
+  // The dual adapter publishes the AG-UI terminal BEFORE the A2UI
+  // deleteSurface (dual-adapter.ts onRunFinished; asserted with the real
+  // adapters in run-stream-a2ui-frames-5650.test.ts). The frames are replayed
+  // here in exactly that order.
+  it.each([
+    ["finish", { type: "RUN_FINISHED", status: "completed" }],
+    ["cancel", { type: "RUN_FINISHED", status: "stopped" }],
+    ["failure", { type: "RUN_ERROR", message: "example failure" }],
+  ] as const)("%s ends every surface of the run", (_label, terminal) => {
+    const view = render(<Probe />);
+    const source = EventSourceStub.sources[0];
+    source.emit({ type: "RUN_STARTED" });
+    source.emitNamed("a2ui", JSON.stringify(create(RUN)));
+    source.emitNamed("a2ui", JSON.stringify(create(surface)));
+    expect(surfacesOf(view)).toEqual({ [RUN]: [create(RUN)], [surface]: [create(surface)] });
+    source.emit(terminal);
+    source.emitNamed(
+      "a2ui",
+      JSON.stringify({ version: "v0.9", deleteSurface: { surfaceId: RUN } }),
+    );
+    expect(surfacesOf(view)).toEqual({});
+  });
+
+  it("a later subscriber replays frames and the terminal in their order, ending with no surface", () => {
+    const first = render(<Probe />);
+    const source = EventSourceStub.sources[0];
+    source.emitNamed("a2ui", JSON.stringify(create(surface)));
+    source.emit({ type: "RUN_FINISHED", status: "completed" });
+    const second = render(<Probe />);
+    expect(surfacesOf(first)).toEqual({});
+    expect(surfacesOf(second)).toEqual({});
+  });
+});
+

@@ -119,8 +119,12 @@ export type AgUiRunStreamResult = {
    * them in order (create, then component and data-model updates by id and
    * path), so a renderer rebuilds the surface by replaying the list. A repeated
    * `createSurface` starts the list again, `deleteSurface` removes the entry,
-   * and an update for a surface that was never created is dropped. Nothing
-   * draws these yet.
+   * and an update for a surface that was never created is dropped. A terminal
+   * event (RUN_FINISHED, also for a stopped run, or RUN_ERROR) ends every
+   * surface of the run: the dual adapter publishes the AG-UI terminal BEFORE
+   * the A2UI `deleteSurface`, and the stream closes at the terminal, so that
+   * frame never arrives; a finished run has no surface left to answer.
+   * Nothing draws these yet.
    */
   a2uiSurfaces: Record<string, A2UiMessage[]>;
 };
@@ -150,9 +154,9 @@ type A2UiFrameListener = (frame: A2UiMessage) => void;
 type SharedRunStream = {
   source: EventSource;
   listeners: Set<RunStreamListener>;
-  events: RunStreamEvent[];
   a2uiListeners: Set<A2UiFrameListener>;
-  a2uiFrames: A2UiMessage[];
+  /** Both kinds in arrival order, so a later listener replays them in order. */
+  history: Array<{ event: RunStreamEvent } | { frame: A2UiMessage }>;
   closed: boolean;
 };
 
@@ -175,9 +179,8 @@ function subscribeToRunStream(
     const shared: SharedRunStream = {
       source,
       listeners: new Set(),
-      events: [],
       a2uiListeners: new Set(),
-      a2uiFrames: [],
+      history: [],
       closed: false,
     };
     runStreams.set(runId, shared);
@@ -191,7 +194,7 @@ function subscribeToRunStream(
         return;
       }
       if (!event || typeof event.type !== "string") return;
-      shared.events.push(event);
+      shared.history.push({ event });
       for (const subscriber of [...shared.listeners]) subscriber(event);
       if (event.type === "RUN_FINISHED" || event.type === "RUN_ERROR") {
         closeRunStream(shared);
@@ -210,7 +213,7 @@ function subscribeToRunStream(
       }
       const frame = readA2UiMessage(parsed);
       if (!frame) return;
-      shared.a2uiFrames.push(frame);
+      shared.history.push({ frame });
       for (const subscriber of [...shared.a2uiListeners]) subscriber(frame);
     });
     // EventSource reconnects itself on transient errors. Only a terminal
@@ -222,8 +225,10 @@ function subscribeToRunStream(
   // A panel can mount after its watcher has already received events. Preserve
   // the server's replay behavior for that panel without opening another source.
   // The history and terminal state live only as long as this run has listeners.
-  for (const event of stream.events) listener(event);
-  for (const frame of stream.a2uiFrames) a2uiListener(frame);
+  for (const item of stream.history) {
+    if ("event" in item) listener(item.event);
+    else a2uiListener(item.frame);
+  }
 
   return () => {
     stream.listeners.delete(listener);
@@ -415,6 +420,7 @@ export function useAgUiRunStream(
         case "RUN_FINISHED": {
           const finishedStatus = event.status === "stopped" ? "stopped" : "completed";
           setStatus(finishedStatus);
+          setA2UiSurfaces({});
           setLifecycleInterrupt(null);
           break;
         }
@@ -422,6 +428,7 @@ export function useAgUiRunStream(
         case "RUN_ERROR":
           setStatus("failed");
           setError(typeof event.message === "string" ? event.message : "Unknown error");
+          setA2UiSurfaces({});
           setLifecycleInterrupt(null);
           break;
 

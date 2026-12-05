@@ -194,8 +194,13 @@ export function subscribeToAgUiEventsWithId(
 ): AsyncGenerator<RunUiStreamItem>;
 export function subscribeToAgUiEventsWithId(
   runId: string,
-  options?: AgUiSubscribeOptions,
+  options?: AgUiSubscribeOptions & { includeA2Ui?: false },
 ): AsyncGenerator<{ id: string; event: AgUiEvent }>;
+// A caller whose `includeA2Ui` is only known as a boolean may get either kind.
+export function subscribeToAgUiEventsWithId(
+  runId: string,
+  options?: AgUiSubscribeOptions,
+): AsyncGenerator<RunUiStreamItem>;
 export async function* subscribeToAgUiEventsWithId(
   runId: string,
   options: AgUiSubscribeOptions = {},
@@ -239,7 +244,10 @@ export async function* subscribeToAgUiEventsWithId(
 
     yield { id, event };
 
-    // Terminal detection follows the AG-UI stream contract.
+    // Terminal detection follows the AG-UI stream contract. The dual adapter
+    // publishes its A2UI `deleteSurface` AFTER this terminal, as a separate
+    // write with no end marker, so it is not waited for: a reader ends every
+    // surface of the run at the terminal (use-ag-ui-run-stream.ts).
     if (event.type === "RUN_FINISHED" || event.type === "RUN_ERROR") {
       return;
     }

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 
 // cinatra#5650: the run's A2UI frames (channel "a2ui" in the unified per-run
 // log) reach the run stream's subscriber when the caller asks for them, in log
@@ -22,7 +22,12 @@ vi.mock("@cinatra-ai/a2a", () => ({
 import {
   subscribeToAgUiEvents,
   subscribeToAgUiEventsWithId,
+  type AgUiSubscribeOptions,
+  type RunUiStreamItem,
 } from "../ag-ui-subscriber";
+import { AgUiAdapter } from "../ag-ui-adapter";
+import { A2UiAdapter } from "../a2ui-adapter";
+import { DualAdapterDispatch } from "../dual-adapter";
 
 const RUN = "run-example-org-1";
 const OTHER = "run-example-org-2";
@@ -128,3 +133,65 @@ describe("run stream subscriber: A2UI frames (cinatra#5650)", () => {
     expect(warn).toHaveBeenCalledTimes(5);
   });
 });
+
+describe("run stream subscriber: the dual adapter's real terminal order (cinatra#5650)", () => {
+  afterEach(() => logs.clear());
+
+  // Drive the real adapters into an in-memory log, stamped with the channel
+  // each publisher writes, in the order the dual adapter emits.
+  function runThrough(status: "completed" | "failed" | "stopped"): LogEntry[] {
+    const log: LogEntry[] = [];
+    const append = (channel: string) => async (message: object) => {
+      log.push({ id: `${log.length + 1}-0`, event: { ...message, channel } });
+    };
+    const dual = new DualAdapterDispatch(
+      new AgUiAdapter(RUN, "t", append("ag-ui")),
+      new A2UiAdapter(RUN, "t", append("a2ui")),
+    );
+    dual.onRunStarted();
+    dual.onRunFinished(status, status === "failed" ? "example failure" : undefined);
+    return log;
+  }
+
+  it.each(["completed", "failed", "stopped"] as const)(
+    "%s: the AG-UI terminal comes before the A2UI deleteSurface, and the stream ends at the terminal",
+    async (status) => {
+      const log = runThrough(status);
+      expect(log.map((entry) => entry.event.channel)).toEqual(["ag-ui", "a2ui", "ag-ui", "a2ui"]);
+      expect(log[3].event).toMatchObject({ deleteSurface: { surfaceId: RUN } });
+      logs.set(RUN, log);
+      const items = await collect(subscribeToAgUiEventsWithId(RUN, { includeA2Ui: true }));
+      expect(items.map((item) => (item.a2ui ? "a2ui" : item.event?.type))).toEqual([
+        "RUN_STARTED",
+        "a2ui",
+        status === "failed" ? "RUN_ERROR" : "RUN_FINISHED",
+      ]);
+    },
+  );
+});
+
+describe("subscribeToAgUiEventsWithId overloads (cinatra#5650)", () => {
+  it("tells the truth for every options type", () => {
+    const general: AgUiSubscribeOptions = {};
+    expectTypeOf(subscribeToAgUiEventsWithId(RUN, general)).toEqualTypeOf<
+      AsyncGenerator<RunUiStreamItem>
+    >();
+    expectTypeOf(subscribeToAgUiEventsWithId(RUN, { includeA2Ui: true })).toEqualTypeOf<
+      AsyncGenerator<RunUiStreamItem>
+    >();
+    expectTypeOf(subscribeToAgUiEventsWithId(RUN)).toEqualTypeOf<
+      AsyncGenerator<{ id: string; event: import("../events").AgUiEvent }>
+    >();
+    expectTypeOf(subscribeToAgUiEventsWithId(RUN, { includeA2Ui: false })).toEqualTypeOf<
+      AsyncGenerator<{ id: string; event: import("../events").AgUiEvent }>
+    >();
+    const read = async () => {
+      for await (const item of subscribeToAgUiEventsWithId(RUN, general)) {
+        // @ts-expect-error a general options value may yield an A2UI item without `event`
+        void item.event.type;
+      }
+    };
+    void read;
+  });
+});
+
