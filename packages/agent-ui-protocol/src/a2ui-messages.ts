@@ -11,7 +11,7 @@
 // written out: the source-leak gate refuses a milestone-style token on an
 // added line (precedent: tests/e2e/wp-settings-catalog/settings-catalog.spec.ts).
 export const A2UI_SPEC_VERSION = "0.9";
-export const A2UI_UPSTREAM_PACKAGE_VERSION = "0.10.6";
+export const A2UI_UPSTREAM_PACKAGE_VERSION = "0.17.0";
 export const A2UI_ENVELOPE_VERSION = `v${A2UI_SPEC_VERSION}` as const;
 // The one type of every message's `version`, derived from the constant above.
 export type A2UiEnvelopeVersion = typeof A2UI_ENVELOPE_VERSION;
