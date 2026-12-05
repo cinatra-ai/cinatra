@@ -1,5 +1,9 @@
+import { readFileSync } from "node:fs";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { A2UiMessage, ComponentDefinition } from "../a2ui-messages";
+import { installedUpstreamFolder } from "./upstream-spec-support";
 
 // The module is loaded inside the tests so that this file still loads where
 // the module does not exist yet.
@@ -322,5 +326,76 @@ describe("translateChoiceGateToA2Ui", () => {
       const secondTexts = textValues((translate as Translate)(second[i]!.input));
       expect(secondTexts.filter((t) => firstTexts.has(t) && !["several", "ok", "failed"].includes(t))).toEqual([]);
     });
+  });
+});
+
+// The ChoicePicker of the installed spec 0.9 basic catalog: the property names
+// and required names of its allOf parts (common types and the catalog's own).
+type SchemaPart = { $ref?: string; properties?: Record<string, { enum?: string[] }>; required?: string[] };
+function choicePickerSchema(folder: string) {
+  const dir = path.join(folder, "src", "v0_9", "schemas");
+  const read = (f: string) => JSON.parse(readFileSync(path.join(dir, f), "utf8"));
+  const catalog = read("catalogs/basic/catalog.json");
+  const common = read("common_types.json");
+  const props: Record<string, { enum?: string[] }> = {};
+  const required: string[] = [];
+  for (const part of catalog.components.ChoicePicker.allOf as SchemaPart[]) {
+    const ref = part.$ref;
+    const def: SchemaPart = ref
+      ? ref.startsWith("#/$defs/")
+        ? catalog.$defs[ref.slice(8)]
+        : common.$defs[ref.split("#/$defs/")[1]!]
+      : part;
+    Object.assign(props, def.properties ?? {});
+    required.push(...(def.required ?? []));
+  }
+  return { props, required };
+}
+// Left out of the type on purpose (see a2ui-messages.ts): no translator emits them.
+const NOT_MODELLED = ["accessibility", "checks"];
+
+describe("ChoicePicker against the installed spec 0.9 schema", () => {
+  const folder = installedUpstreamFolder(import.meta.url);
+  const need = (ctx: { skip: (note: string) => void }) => {
+    if (!folder) {
+      if (process.env.CI) expect.fail("@a2ui/web_core is not installed; CI must install it");
+      ctx.skip("@a2ui/web_core is not installed here");
+    }
+    return choicePickerSchema(folder!);
+  };
+
+  it("the type names exactly the schema's properties, less the ones left out on purpose", (ctx) => {
+    const { props } = need(ctx);
+    const source = readFileSync(fileURLToPath(new URL("../a2ui-messages.ts", import.meta.url)), "utf8");
+    const block = source.slice(source.indexOf("export type ChoicePickerComponent"));
+    const body = block.slice(block.indexOf("{") + 1, block.indexOf("\n};"));
+    const typeProps = [...body.matchAll(/^ {2}(\w+)\??:/gm)].map((m) => m[1]!);
+    // `id` comes from ComponentDefinition, which the type extends.
+    expect(["id", ...typeProps].sort()).toEqual(Object.keys(props).filter((k) => !NOT_MODELLED.includes(k)).sort());
+    for (const k of NOT_MODELLED) expect(Object.keys(props)).toContain(k);
+    expect(body).toContain(`variant?: ${props.variant!.enum!.map((v) => JSON.stringify(v)).join(" | ")};`);
+    expect(body).toContain(`displayStyle?: ${props.displayStyle!.enum!.map((v) => JSON.stringify(v)).join(" | ")};`);
+  });
+
+  it("the emitted ChoicePicker holds only schema properties and every required one, for 1 and N rows, single and multiple", async (ctx) => {
+    const { props, required } = need(ctx);
+    for (const input of [
+      { ...base, rows: [rows[0]!], minSelected: 1 },
+      { ...base, rows: [rows[0]!], selection: "one", minSelected: 1 },
+      base,
+      { ...base, selection: "one", minSelected: 1 },
+    ]) {
+      const { components } = await run(input);
+      const picker = components.find((c) => c.component === "ChoicePicker")!;
+      for (const k of Object.keys(picker)) expect(Object.keys(props), k).toContain(k);
+      for (const k of required) expect(Object.keys(picker), k).toContain(k);
+      expect(props.variant!.enum).toContain(picker.variant);
+      for (const option of picker.options as Record<string, unknown>[]) {
+        expect(Object.keys(option).sort()).toEqual(["label", "value"]);
+        expect(typeof option.value).toBe("string");
+        expect(Object.keys(option.label as object)).toEqual(["path"]);
+      }
+      expect(picker.value).toEqual({ path: "/selected" });
+    }
   });
 });

@@ -101,8 +101,9 @@ const RESERVED_CONTEXT_KEYS = ["selected", "rows"];
 /**
  * Refuse a reserved key, then encode caller-given context constants as
  * `{ literal }`, as the package's other translators do (a2ui-translator.ts).
- * This is the form of spec zero point nine that the mirror follows; the newest
- * spec writes constants bare, and issue #5293 moves both together.
+ * This follows the package's existing translators; the installed spec 0.9
+ * schema (DynamicValue) writes constants bare, and issue #5293 moves both
+ * together.
  */
 function literalContext(context: Record<string, unknown> | undefined): Record<string, unknown> {
   for (const key of RESERVED_CONTEXT_KEYS) {
