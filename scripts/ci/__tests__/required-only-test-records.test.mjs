@@ -338,6 +338,82 @@ describe("a run that enforces assertions never stops early (cinatra#5525)", () =
   }, RUN);
 });
 
+describe("a test retried by its own option, and a test declared to fail (cinatra#5618)", () => {
+  const RETRY_NAME = "adds one and one with node:assert, retried once";
+  const RETRY = ['import assert from "node:assert/strict";', 'import { it } from "vitest";', `it(${JSON.stringify(RETRY_NAME)}, { retry: 1 }, () => assert.equal(1 + 1, 2));`, ""].join("\n");
+  const FLAKY_NAME = "fails for real once, then asserts nothing";
+  const FLAKY = ['import assert from "node:assert/strict";', 'import { it } from "vitest";', "let attempt = 0;", `it(${JSON.stringify(FLAKY_NAME)}, { retry: 1 }, () => { attempt += 1; if (attempt === 1) assert.equal(1, 2); });`, ""].join("\n");
+  const EARLY_FAILS = "declared to fail, returns early";
+  const MEANT_FAILS = "declared to fail, asserts and fails as intended";
+  const FAILS = [
+    'import { existsSync } from "node:fs";',
+    'import { expect, it } from "vitest";',
+    `const present = () => existsSync(new URL("../${EXT}", import.meta.url));`,
+    `it.fails(${JSON.stringify(EARLY_FAILS)}, () => { if (!present()) return; expect(present()).toBe(false); });`,
+    `it.fails(${JSON.stringify(MEANT_FAILS)}, () => expect(1).toBe(2));`,
+    "",
+  ].join("\n");
+  /** The installed vitest's JSON report of one made-up file run with ENFORCING_ARGS, by full test name. */
+  const rawRun = async (rel, body) => {
+    const { ENFORCING_ARGS } = await load();
+    const root = await suiteRepo({ [rel]: body });
+    const out = join(root, "report.json");
+    try {
+      execFileSync(join(root, "node_modules/.bin/vitest"), ["run", ...ENFORCING_ARGS, "--reporter=json", `--outputFile.json=${out}`], { cwd: root, stdio: "ignore", env: { ...process.env, CINATRA_REQUIRED_ONLY_READERS: "" } });
+    } catch {
+      // a failing test exits 1
+    }
+    return Object.fromEntries(JSON.parse(readFileSync(out, "utf8")).testResults[0].assertionResults.map((a) => [a.fullName, a]));
+  };
+
+  it("a retried test carries one no-assertion message per attempt, and is still a test that asserts nothing", async () => {
+    const { testStatus, NO_ASSERTION_MESSAGE } = await load();
+    const t = (await rawRun("src/retry.test.mjs", RETRY))[RETRY_NAME];
+    expect(t.status).toBe("failed");
+    expect(t.failureMessages.map((m) => m.split("\n")[0])).toEqual([`Error: ${NO_ASSERTION_MESSAGE}`, `Error: ${NO_ASSERTION_MESSAGE}`]);
+    expect(testStatus(t)).toBe("asserts nothing");
+  }, RUN);
+
+  it("recorded in `countsNothingAnywhere`, a retried node:assert test is accepted and proven; unrecorded, it is named", async () => {
+    const { runSuite, proveTestRecordsInFullTree } = await load();
+    const bare = runSuite({ root: await suiteRepo({ "src/retry.test.mjs": RETRY }), env: {} });
+    expect(bare.ok, text(bare)).toBe(false);
+    expect(text(bare)).toContain(`    "src/retry.test.mjs": { ${JSON.stringify(RETRY_NAME)}:`);
+    const root = await suiteRepo({ "src/retry.test.mjs": RETRY }, { countsNothingAnywhere: { "src/retry.test.mjs": { [RETRY_NAME]: "asserts through node:assert" } } });
+    const r = runSuite({ root, env: {} });
+    expect(r.ok, text(r)).toBe(true);
+    expect(proveTestRecordsInFullTree({ root: withExtension(root), env: process.env })).toEqual({ rows: [{ suite: "root", file: "src/retry.test.mjs", test: RETRY_NAME }], failures: [] });
+  }, RUN);
+
+  it("a retried test with a real failure among its attempts is a real failure of pass 1, even when recorded", async () => {
+    const { runSuite } = await load();
+    const list = { countsNothingAnywhere: { "src/flaky.test.mjs": { [FLAKY_NAME]: "asserts through node:assert" } } };
+    const r = runSuite({ root: await suiteRepo({ "src/flaky.test.mjs": FLAKY }, list), env: {} });
+    expect(r.ok, text(r)).toBe(false);
+    expect(text(r)).toMatch(/pass 1 \(vitest exit 1\): 1 file\(s\) fail with only the required extensions present[\s\S]*"src\/flaky\.test\.mjs"/);
+  }, RUN);
+
+  it("the runner reports a test declared to fail that returns early exactly as one that fails as intended under the switch", async () => {
+    const raw = await rawRun("src/fails.test.mjs", FAILS);
+    for (const name of [EARLY_FAILS, MEANT_FAILS]) {
+      expect(raw[name].status, name).toBe("passed");
+      expect(raw[name].failureMessages, name).toEqual([]);
+    }
+  }, RUN);
+
+  it("a file whose test declared to fail returns early fails pass 1 when run again without the switch; one that fails as intended passes untouched", async () => {
+    const { runSuite } = await load();
+    const r = runSuite({ root: await suiteRepo({ "src/fails.test.mjs": FAILS }), env: {} });
+    expect(r.ok, text(r)).toBe(false);
+    expect(text(r)).toMatch(/pass 1 OK/);
+    expect(text(r)).toMatch(/FAIL — pass 1, again without --expect\.requireAssertions: 1 file\(s\) with a test declared with `\.fails` fail[\s\S]*"src\/fails\.test\.mjs"/);
+    const meant = FAILS.replace(/^it\.fails\("declared to fail, returns early".*$/m, "");
+    const ok = runSuite({ root: await suiteRepo({ "src/fails.test.mjs": meant }), env: {} });
+    expect(ok.ok, text(ok)).toBe(true);
+    expect(text(ok)).toMatch(/pass 1, again without --expect\.requireAssertions: OK — 1 file\(s\) with a test declared with `\.fails` pass there/);
+  }, RUN);
+});
+
 // The committed records. In the full tree each is proven by name; in the
 // required-only tree this test skips itself (pass 1 proves the other half).
 describe("the committed test records (cinatra#5525)", () => {

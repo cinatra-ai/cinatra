@@ -312,8 +312,10 @@
 // error "expected any number of assertion, but got none"
 // (NO_ASSERTION_MESSAGE). The runner gives no other mark for it: the error is
 // a plain Error and its JSON report holds only the failure message, so a test
-// "asserts nothing" (testStatus) when it failed with exactly one failure
-// message whose first line is "Error: " and that message; a test of the
+// "asserts nothing" (testStatus) when it failed with at least one failure
+// message and every message's first line is "Error: " and that message (one
+// message per attempt when the test is retried by its own `retry` option; any
+// other message in any attempt makes it a real failure); a test of the
 // suite's own file pins the message against the installed vitest. Pass 1
 // sorts its failures (fileStatus with `enforcing`): a test that asserts
 // nothing counts, for the file's verdict, as a test that ran and passed (as it
@@ -365,9 +367,20 @@
 // of a unit suite and the test proof add, on the command line, which wins over
 // a suite's config, --expect.requireAssertions, --bail=0 (fail-fast off: a
 // no-assertion failure must not stop the run before a later test) and
-// --retry=0 (a retried test carries one failure message per attempt). No real
-// suite's config sets bail or retry, so in them the two switches change
-// nothing else.
+// --retry=0 (the suite's default; a test's own `retry` option still retries,
+// and no test file of the suites sets one today). No real suite's config sets
+// bail or retry, so in them the two switches change nothing else.
+//   A TEST DECLARED TO FAIL (`it.fails`, `test.fails`). Under
+// REQUIRE_ASSERTIONS vitest 4.1.10 takes the no-assertion error as the
+// expected failure: a test declared to fail whose body returns early is
+// reported "passed" with no failure message, exactly as one whose assertion
+// fails as intended, and the JSON report carries no mark of the declaration.
+// The run-errors reporter reads the runner's own mark (TestCase.options.fails)
+// and names the files that hold such a test (`declaredToFail`). After pass 1,
+// those of them that pass run again with pass 1's command without
+// ENFORCING_ARGS, and each must pass there, as in a run without the option
+// (a test declared to fail whose body ran to its end fails there). A test of
+// the suite's own file pins both reports.
 //   Stated limits: a test recorded in `countsNothingAnywhere` is trusted to be
 // a test worth having (the proof shows the extensions change nothing for it,
 // not that it checks something); a test that asserts something before it
@@ -660,7 +673,8 @@ export const REQUIRE_ASSERTIONS = "--expect.requireAssertions";
  * checked on a made-up suite whose config sets bail: 1, retry: 2 and
  * expect.requireAssertions: false): the option itself, fail-fast off (a
  * no-assertion failure must not stop the run before a later test), and no
- * retry (a retried test carries one failure message per attempt).
+ * retry by default (a test's own `retry` option still retries; testStatus
+ * reads every attempt's message).
  */
 export const ENFORCING_ARGS = Object.freeze([REQUIRE_ASSERTIONS, "--bail=0", "--retry=0"]);
 
@@ -1113,15 +1127,16 @@ const firstLine = (m) => String(m).split("\n")[0];
 
 /**
  * One test of a vitest JSON report run with REQUIRE_ASSERTIONS: "asserts
- * nothing" (failed with exactly one failure message whose first line is
- * `Error: ` NO_ASSERTION_MESSAGE), "passed", "failed" (any other failure) or
- * "skipped" (skipped, pending or todo: it did not run).
+ * nothing" (failed, with at least one failure message and every message's
+ * first line `Error: ` NO_ASSERTION_MESSAGE: one per attempt when the test is
+ * retried by its own `retry` option), "passed", "failed" (any other failure in
+ * any attempt) or "skipped" (skipped, pending or todo: it did not run).
  */
 export function testStatus(t) {
   if (t?.status === "passed") return "passed";
   if (t?.status !== "failed") return "skipped";
   const msgs = Array.isArray(t.failureMessages) ? t.failureMessages : [];
-  return msgs.length === 1 && firstLine(msgs[0]) === `Error: ${NO_ASSERTION_MESSAGE}` ? "asserts nothing" : "failed";
+  return msgs.length > 0 && msgs.every((m) => firstLine(m) === `Error: ${NO_ASSERTION_MESSAGE}`) ? "asserts nothing" : "failed";
 }
 
 /**
@@ -1290,15 +1305,20 @@ export const RUN_ERRORS_VAR = "CINATRA_REQUIRED_ONLY_RUN_ERRORS";
  * onTestRunEnd(testModules, unhandledErrors, reason)
  * (dist/chunks/reporters.d.DtoKVV2s.d.ts:1061). This module is also that
  * reporter: every nested run names it (--reporter=<this file>), and it writes
- * `{ unhandledErrors, messages }` to the file RUN_ERRORS_VAR names. A run with
- * an unhandled error is a run error (runError, rule 1), whatever its rows say.
+ * `{ unhandledErrors, messages, declaredToFail }` to the file RUN_ERRORS_VAR
+ * names. A run with an unhandled error is a run error (runError, rule 1),
+ * whatever its rows say. `declaredToFail`: the test files (absolute paths) that
+ * hold a test declared with `.fails`, by the runner's own mark
+ * (TestCase.options.fails, dist/chunks/reporters.d.DtoKVV2s.d.ts:339); the
+ * JSON report carries no such mark (see A TEST DECLARED TO FAIL).
  */
 export default class RunErrorsReporter {
   onTestRunEnd(testModules, unhandledErrors = []) {
     const out = process.env[RUN_ERRORS_VAR];
     if (!out) return;
     const errors = [...unhandledErrors];
-    writeFileSync(out, JSON.stringify({ unhandledErrors: errors.length, messages: errors.map((e) => String(e?.message ?? e).split("\n")[0]) }));
+    const declaredToFail = [...(testModules ?? [])].filter((m) => [...m.children.allTests()].some((t) => t.options?.fails === true)).map((m) => m.moduleId);
+    writeFileSync(out, JSON.stringify({ unhandledErrors: errors.length, messages: errors.map((e) => String(e?.message ?? e).split("\n")[0]), declaredToFail }));
   }
 }
 
@@ -1319,14 +1339,16 @@ function vitest(cwd, argv, out, env, { requireRecord = false } = {}) {
   }
   let unhandled = null;
   let unhandledMessages = [];
+  let declaredToFail = [];
   try {
     const doc = JSON.parse(readFileSync(record, "utf8"));
     if (Number.isInteger(doc?.unhandledErrors)) ({ unhandledErrors: unhandled, messages: unhandledMessages = [] } = doc);
+    if (Array.isArray(doc?.declaredToFail)) declaredToFail = doc.declaredToFail.filter((f) => typeof f === "string");
   } catch {
     // no record: the run-errors reporter did not run (a stand-in for vitest, or a run that died)
   }
   // What spawnSync really gave: an exit status, or the signal that ended the run, or the error that kept it from starting.
-  return { status: r.status, signal: r.signal ?? null, error: r.error ?? null, report, unhandled, unhandledMessages, requireRecord };
+  return { status: r.status, signal: r.signal ?? null, error: r.error ?? null, report, unhandled, unhandledMessages, requireRecord, declaredToFail };
 }
 
 const snippet = (files, issue = DEFAULT_ISSUE) => files.map((f) => `    ${JSON.stringify(f)}: ${JSON.stringify(issue)},`);
@@ -1475,6 +1497,9 @@ function runPasses({ root, suite, files, shard, proven = new Set(), everywhere =
     const r = judgeTestsOfFirstPass({ root, suite, firstStatuses, firstReport: first?.report, tests, part });
     ok = ok && r.ok;
     lines.push(...r.lines);
+    const again = declaredToFailAgain({ root, suite, cwd, base, dir, env, firstStatuses, first, part });
+    ok = ok && again.ok;
+    lines.push(...again.lines);
   }
   // The signal's readers (see A SUITE THAT READS THE SIGNAL IS RECORDED AT RUN TIME).
   // A tree without the readers list in which nothing read the signal has
@@ -1523,6 +1548,36 @@ export const RECORD_HOW = [
   "`returnsEarlyHere` with the issue that moves its proof into the extension, when the test asserts with the extensions present (it returns early here): the full-tree proof runs it by name with --expect.requireAssertions and requires it to pass there;",
   "`countsNothingAnywhere` with a reason phrase (not an issue), when it asserts nothing with the extensions present too (its own throwing helper, node:assert, a type check): the full-tree proof requires the same no-assertion failure there.",
 ];
+
+/**
+ * A TEST DECLARED TO FAIL (see the header): the files pass 1 judged passed
+ * that hold a test declared with `.fails` (the run-errors reporter's
+ * `declaredToFail`) run again with pass 1's command WITHOUT ENFORCING_ARGS,
+ * in pass 1's environment, and each must pass there (fileStatus). Returns
+ * `{ ok, lines }`.
+ */
+function declaredToFailAgain({ root, suite, cwd, base, dir, env, firstStatuses, first, part }) {
+  const { tag, list } = suite;
+  if (!firstStatuses || !first) return { ok: true, lines: [] };
+  const declared = new Set(recordedReaders((first.declaredToFail ?? []).join("\n"), root));
+  const files = [...firstStatuses].filter(([f, st]) => st === "passed" && declared.has(f)).map(([f]) => f).sort();
+  if (!files.length) return { ok: true, lines: [] };
+  console.log(`${tag} pass 1${part}, again without ${REQUIRE_ASSERTIONS}: the ${files.length} passing file(s) that hold a test declared with \`.fails\``);
+  const run = vitest(cwd, [...base, ...(suite.only ? [] : files.map((f) => suitePath(suite, f)))], join(dir, "pass1-fails.json"), env);
+  const error = runError(run, { strict: true, root, asked: files });
+  if (error) return { ok: false, lines: [`${tag} FAIL — pass 1, again without ${REQUIRE_ASSERTIONS} (the files with a test declared with \`.fails\`): ${error.message}.`] };
+  const statuses = fileStatuses(run.report, root);
+  const failed = files.filter((f) => statuses.get(f) !== "passed");
+  if (!failed.length) return { ok: true, lines: [`${tag} pass 1${part}, again without ${REQUIRE_ASSERTIONS}: OK — ${files.length} file(s) with a test declared with \`.fails\` pass there.`] };
+  return {
+    ok: false,
+    lines: [
+      `${tag} FAIL — pass 1, again without ${REQUIRE_ASSERTIONS}: ${failed.length} file(s) with a test declared with \`.fails\` fail with only the required extensions present (a test declared to fail whose body ran to its end).`,
+      `${tag} Fix them, or ADD them to ${list} with the issue that moves the proof into the extension:`,
+      ...snippet(failed),
+    ],
+  };
+}
 
 /**
  * The tests of pass 1 in a unit suite (see A TEST THAT ASSERTS NOTHING HERE):
