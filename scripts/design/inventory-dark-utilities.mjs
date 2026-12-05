@@ -83,9 +83,32 @@ export function stripComments(source) {
       while (j < n && source[j] !== quote) {
         if (source[j] === "\\") j += 1;
         else if (quote === "`" && source[j] === "$" && source[j + 1] === "{") {
-          // A template expression: copy it through to its closing brace at depth 0.
+          // A template expression: copy it through to its closing brace at
+          // depth 0, with the comments inside it removed.
           let depth = 0;
           while (j < n) {
+            if (source[j] === '"' || source[j] === "'") {
+              // A nested string: a `//` inside it (a URL) is not a comment.
+              const inner = source[j];
+              j += 1;
+              while (j < n && source[j] !== inner) j += source[j] === "\\" ? 2 : 1;
+              j += 1;
+              continue;
+            }
+            if (source[j] === "/" && source[j + 1] === "*") {
+              const end = source.indexOf("*/", j + 2);
+              out += source.slice(i, j);
+              j = end === -1 ? n : end + 2;
+              i = j;
+              continue;
+            }
+            if (source[j] === "/" && source[j + 1] === "/") {
+              const end = source.indexOf("\n", j + 2);
+              out += source.slice(i, j);
+              j = end === -1 ? n : end;
+              i = j;
+              continue;
+            }
             if (source[j] === "{") depth += 1;
             else if (source[j] === "}") {
               depth -= 1;

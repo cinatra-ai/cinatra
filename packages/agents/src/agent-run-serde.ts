@@ -874,6 +874,9 @@ export function withRunActionPolicyTransaction<T>(input: {
  *  and bound with that source, in the same row and write. Never derived from the template row. */
 export const RUN_PAUSE_STEPS_KEY = "pauseSteps";
 export type RunPauseSteps = { approvalPolicy: unknown };
+/** cinatra#5629: whether the mounted source binds an end output to an artifact, from the same compile as the steps and
+ *  stored beside them. The run-completion materializer reads it for a run that pins no package version. */
+export type BoundRunPauseSteps = RunPauseSteps & { hasArtifactBindings?: boolean };
 /** The steps bound with the run's source. Null when the binding carries none (no binding, or one written before they
  *  were bound: the caller then reads as before). Throws when the record is there but holds no steps (the mounted source
  *  sent no text or did not compile) or cannot be read: the caller stops the pause. */
@@ -896,7 +899,7 @@ export async function bindRunStepToolPolicy(input: {
   orgId: string; runId: string; executionAttemptId: string;
   policy: RunStepToolPolicy; authority: OrgWriteAuthority;
   /** cinatra#3089: the steps compiled from the mounted source of `policy`; null when they could not be. */
-  pauseSteps?: RunPauseSteps | null;
+  pauseSteps?: BoundRunPauseSteps | null;
 }): Promise<void> {
   const policy = parseRunStepToolPolicy(input.policy);
   await withRunActionPolicyTransaction(input, async (tx) => {
@@ -906,8 +909,10 @@ export async function bindRunStepToolPolicy(input: {
         run.executionAttemptId !== input.executionAttemptId || run.a2aContextId !== policy.contextId) {
       throw new RunStepToolPolicyRefusal("step_tool_dispatch_binding_mismatch");
     }
+    const presence = input.pauseSteps?.hasArtifactBindings;
     const pauseSteps = input.pauseSteps === undefined ? undefined
-      : { version: 1, approvalPolicy: input.pauseSteps?.approvalPolicy ?? null };
+      : { version: 1, approvalPolicy: input.pauseSteps?.approvalPolicy ?? null,
+        ...(typeof presence === "boolean" ? { hasArtifactBindings: presence } : {}) };
     // The first bind's row stays (a retry may only re-bind the same source), and with it the steps bound beside it.
     await tx.insert(agentRunOutwardActionPolicies).values({ runId: input.runId, orgId: input.orgId,
       executionAttemptId: input.executionAttemptId,

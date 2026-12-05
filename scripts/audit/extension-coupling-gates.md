@@ -61,7 +61,16 @@ road reads. It is not in the branch protection list. The job of
      style, of a table that a core registration loop looks its tool names up
      in) and `pack-flow-shape-in-core` (a string in core that equals a shape
      value, `_shape` or `result_shape` of a passthrough step, that only the flow
-     files of one extension family name). Its tests run in the job "Canonical
+     files of one extension family name). For a core page (cinatra#5361),
+     `core-page-imports-vendor-named-module` reads a route entry file's
+     relative or aliased import of a vendor-named module, and
+     `core-page-imports-vendor-named-package-export` a bare import of a
+     workspace package through the two export forms the packages use (an
+     exact key with a string target or a one-level conditions object of
+     strings); any other form is not judged; it is a rule of its own because a later stage of a rule on main
+     is seeded once. `core-app-file-imports-vendor-named-module` reads, the
+     same way, the product code files under `src/app` that are no route entry
+     file. Its tests run in the job "Canonical
      extension invariants".
      List: `scripts/ci/core-extension-border-baseline.json`. Against the base, a
      new entry, a new recorded file or a raised count fails (a new rule is
@@ -147,6 +156,15 @@ road reads. It is not in the branch protection list. The job of
      and skill through the Upload Extension screen. The job is listed as an
      expected check in `.github/merge-readiness.json`; it is not in the branch
      protection list.
+   - `tests/e2e/extensions-upload/made-up-agent-run.spec.ts`, same job, with
+     the job's flow runtime container over the upload mount (cinatra#5380). A
+     made-up agent built from scratch is uploaded through the screen and the
+     runtime serves its card; it is started from its declared start input, its
+     trigger is chosen on the run page, its schema-only gate is drawn by the
+     generic form and answered, and the run completes with its end outputs
+     stored with the run. Not proven there: the made-up tool offered to a run
+     and called (cinatra#5560) and the stored object of a bound output
+     (cinatra#5559).
    - Not held yet: cinatra#5057 (open) for the points and families not proven
      yet.
 4. **Core's own tests and boot pass with only the required extensions

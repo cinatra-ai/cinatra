@@ -8,6 +8,7 @@
     "test:lent-action-grant": {},
     "test:lifecycle-c-w2": {},
     "test:lifecycle-c-w3": {},
+    "test:lifecycle-c-w4-object-backed": {},
     "test:lifecycle-c-w8": {},
     "test:lifecycle-moment": {},
     "test:named-agent-start": {},

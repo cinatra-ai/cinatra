@@ -3,9 +3,9 @@
 // running (vitest's expect.getState().testPath) to a report
 // the required-only run names; the run compares it with `signalReaders` of
 // required-only-signal-readers.list.json, and each listed file must be one the
-// root suite runs. A test that reads the variable without requiredOnlyTree() is
-// not seen by this stage (next stage). This file sets the signal through the
-// script's suiteEnv().
+// root suite runs. The readers report is the signal: a required-only run never
+// sets the public name, so a test that reads it directly sees the full tree
+// (cinatra#5618). This file sets the signal through the script's suiteEnv().
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -95,7 +95,7 @@ describe("a suite that reads the required-only signal (cinatra#5525)", () => {
     dirs.push(dir);
     const report = join(dir, "readers.txt");
     expect(requiredOnlyTree(suiteEnv({}, report))).toBe(true); // inside vitest: this file
-    expect(requiredOnlyTree(suiteEnv({}))).toBe(true); // no report: nothing recorded
+    expect(requiredOnlyTree({})).toBe(false); // no report: no signal, nothing recorded
     // Without the global expect vitest sets (outside a vitest worker), the reading gives an unknown caller.
     const key = Symbol.for("expect-global");
     const saved = Object.getOwnPropertyDescriptor(globalThis, key);
@@ -137,6 +137,71 @@ describe("a suite that reads the required-only signal (cinatra#5525)", () => {
     expect(typeof listedReadersNotRun).toBe("function");
     expect(existsSync(join(REPO_ROOT, READERS_LIST)), READERS_LIST).toBe(true);
     expect(listedReadersNotRun(REPO_ROOT), "listed, but no required-only suite runs it").toEqual([]);
+  }, RUN);
+});
+
+// The signal reaches a test only through requiredOnlyTree() (cinatra#5618): a
+// required-only run sets the readers report, which is the signal, and never the
+// public name, so a test that reads the public name directly sees the full tree.
+const EXT_URL = 'new URL("../extensions/example-org/absent-agent/package.json", import.meta.url)';
+const NEEDS_EXT = "reads the example-org extension";
+/** A test file that drops its extension case on `skip`, and a second test that asserts, so the file is never fully skipped. */
+const dropsOn = (skip) =>
+  [
+    'import { existsSync } from "node:fs";',
+    `it.skipIf(${skip})(${JSON.stringify(NEEDS_EXT)}, () => expect(existsSync(${EXT_URL})).toBe(true));`,
+    'it("asserts", () => expect(1).toBe(1));',
+  ].join("\n");
+const DIRECT = dropsOn('process.env.CINATRA_REQUIRED_ONLY_SUITE === "1"');
+const THROUGH_READER = dropsOn("requiredOnlyTree()");
+const FAILS_PASS_ONE = /pass 1 \(vitest exit 1\): 1 file\(s\) fail with only the required extensions present[\s\S]*"src\/direct\.test\.mjs"/;
+
+describe("the signal reaches a test only through the recorded reader (cinatra#5618)", () => {
+  it("a test that reads the public name directly sees the full tree, runs its case, and fails pass 1", async () => {
+    const { runSuite } = await mod();
+    const r = runSuite({ root: await suiteRepo({ "src/direct.test.mjs": DIRECT }, {}), env: {} });
+    expect(r.ok, text(r)).toBe(false);
+    expect(text(r)).toMatch(FAILS_PASS_ONE);
+  }, RUN);
+
+  it("an inherited public name is removed: the direct reader still fails pass 1", async () => {
+    const { runSuite, REQUIRED_ONLY_VAR } = await mod();
+    const root = await suiteRepo({ "src/direct.test.mjs": DIRECT }, {});
+    const saved = process.env[REQUIRED_ONLY_VAR];
+    let r;
+    try {
+      process.env[REQUIRED_ONLY_VAR] = "1";
+      r = runSuite({ root, env: {} });
+    } finally {
+      if (saved === undefined) delete process.env[REQUIRED_ONLY_VAR];
+      else process.env[REQUIRED_ONLY_VAR] = saved;
+    }
+    expect(r.ok, text(r)).toBe(false);
+    expect(text(r)).toMatch(FAILS_PASS_ONE);
+  }, RUN);
+
+  it("the same test through the reader skips its case, is recorded, and must stand on the list", async () => {
+    const { runSuite } = await mod();
+    const bare = runSuite({ root: await suiteRepo({ "src/reader.test.mjs": THROUGH_READER }, {}), env: {} });
+    expect(bare.ok, text(bare)).toBe(false);
+    expect(text(bare)).toMatch(/pass 1 OK/);
+    expect(text(bare)).toMatch(/1 test file\(s\) read the required-only signal and are not in `signalReaders`[\s\S]*"src\/reader\.test\.mjs"/);
+    const listed = runSuite({ root: await suiteRepo({ "src/reader.test.mjs": THROUGH_READER }, { "src/reader.test.mjs": "cinatra#5323" }), env: {} });
+    expect(listed.ok, text(listed)).toBe(true);
+    expect(text(listed)).toMatch(/signal readers OK — 1 file\(s\)/);
+  }, RUN);
+
+  it("in the full-tree proof the reader answers false, even when called from inside a required-only run", async () => {
+    const { proveTestRecordsInFullTree, LIST_REL, READERS_VAR, REQUIRED_ONLY_VAR } = await mod();
+    const name = "asserts only in the full tree";
+    // It holds both words of pass 3's scope (existsSync, extensions); it returns early whenever the reader is true.
+    const body = `// existsSync extensions\nit(${JSON.stringify(name)}, () => {\n  if (requiredOnlyTree()) return;\n  expect(requiredOnlyTree()).toBe(false);\n});`;
+    const root = await suiteRepo({ "src/proof.test.mjs": body }, {});
+    write(root, LIST_REL, JSON.stringify({ note: "test", files: {}, returnsEarlyHere: { "src/proof.test.mjs": { [name]: "cinatra#5323" } } }));
+    const outer = join(root, "outer-readers.txt");
+    const env = { ...process.env, [READERS_VAR]: outer, [REQUIRED_ONLY_VAR]: "1" };
+    expect(proveTestRecordsInFullTree({ root, env })).toEqual({ rows: [{ suite: "root", file: "src/proof.test.mjs", test: name }], failures: [] });
+    expect(existsSync(outer)).toBe(false);
   }, RUN);
 });
 
