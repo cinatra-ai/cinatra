@@ -1366,3 +1366,25 @@ Correction-for: 652de6894ecf4bed457a6de86b3b09bfbb64050c
 ```
 
 ---
+
+## Correction for `bb3c626eb19793009341cae879fb4da366c76cd0`
+
+```
+correction: verification record for bb3c626eb (Merge pull request #5518 from cinatra-ai/test/4728-neutral-baselines)
+
+The record on bb3c626eb ("Merge pull request #5518 from cinatra-ai/test/4728-neutral-baselines") is invalid under the record grammar: the
+merge commit carries no trailer block, no Assisted-by and no verification arm.
+The merge landed the reviewed head 643d6e15a of pull request #5518 exactly
+(merged with --match-head-commit); every required context concluded success at
+that head. The change touches no high-risk path (two pixel baselines under tests/e2e/design/__screenshots__), so the corrected
+record carries the gate arm. The change itself is untouched; this repairs the
+RECORD only.
+
+Gate-suite: cinatra-core@2026.12.1
+Accountable: Sandro Groganz <sandro@cinatra.ai> (@groganz)
+Assisted-by: claude-code (claude-fable-5-1)
+Correction-for: bb3c626eb19793009341cae879fb4da366c76cd0
+Claude-Session: https://claude.ai/code/session_01Mn2sc5sFxEnCD39LKd5qTj
+```
+
+---
