@@ -171,7 +171,28 @@ describe("run stream subscriber: the dual adapter's real terminal order (cinatra
 });
 
 describe("subscribeToAgUiEventsWithId overloads (cinatra#5650)", () => {
-  it("tells the truth for every options type", () => {
+  afterEach(() => logs.clear());
+
+  it("tells the truth for every options type", async () => {
+    logs.set(RUN, [
+      { id: "1-0", event: { channel: "ag-ui", type: "RUN_STARTED", threadId: "t", runId: RUN } },
+      { id: "2-0", event: { ...create(RUN), channel: "a2ui" } },
+    ]);
+    // A variable typed as the general options, true at run time: one item
+    // with `event`, one with `a2ui` and no `event` — what the union type says.
+    const asked: AgUiSubscribeOptions = { includeA2Ui: true };
+    const both = await collect(subscribeToAgUiEventsWithId(RUN, asked));
+    expect(both).toEqual([
+      { id: "1-0", event: { type: "RUN_STARTED", threadId: "t", runId: RUN } },
+      { id: "2-0", a2ui: create(RUN) },
+    ]);
+    expect(both[1]).not.toHaveProperty("event");
+    // The option absent: only the AG-UI item, as the AG-UI-only type says.
+    const plain = await collect(subscribeToAgUiEventsWithId(RUN));
+    expect(plain).toEqual([
+      { id: "1-0", event: { type: "RUN_STARTED", threadId: "t", runId: RUN } },
+    ]);
+
     const general: AgUiSubscribeOptions = {};
     expectTypeOf(subscribeToAgUiEventsWithId(RUN, general)).toEqualTypeOf<
       AsyncGenerator<RunUiStreamItem>
