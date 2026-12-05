@@ -1,6 +1,20 @@
 #!/usr/bin/env node
 // CI guard, three directions over the SAME run-block parser:
 //
+// WHERE A COMMAND CAN STAND (cinatra#5528). The workflow is parsed with the
+// `yaml` package, and only the `run` value of a step (an item of a job's
+// `steps`, a job being an entry of the top-level `jobs`) is read as commands:
+// a block scalar (`|`), a folded scalar (`>`) or a one-line value, as the
+// parser gives its text. Nothing else in the file is read as a command: not a
+// `name`, an `env` value, a `with` input (a `run` key inside it included), a
+// comment, or text inside another key's block scalar. The command reading
+// applied to that text is unchanged (the forms below). A `run` that is not on
+// a line of its own in block style (a flow mapping, `- { run: x }`) is refused
+// by name rather than read, and a workflow file the parser rejects fails the
+// check. The step's other keys (`working-directory`, `if`, `shell`,
+// `continue-on-error`) and the job's `runs-on` and `if` are still read by the
+// line walk around that `run` line, with the residuals listed below.
+//
 //   1. PIN → FILE. Every test file explicitly pinned in a workflow
 //      `vitest run` / `node --test` invocation MUST exist on disk.
 //   2. AUDIT SUITE → RUNNER. Every `scripts/audit/__tests__` suite MUST be
@@ -98,7 +112,8 @@
 // workflow in this repo today, and all but the last degrade toward NOT
 // CREDITED — a false RED a human fixes, never a false green:
 //   - job `strategy`/matrix expansion;
-//   - YAML anchors and aliases (an aliased `on:` reads as no trigger);
+//   - YAML anchors and aliases (an aliased `on:` reads as no trigger, and a
+//     step `run` given as an alias, `run: *cmd`, is not read);
 //   - `defaults.run.working-directory` at workflow or job level (a step there
 //     gets no cwd, so a wholesale run in it is not credited);
 //   - a job whose steps come from a composite action or a reusable `uses:`
@@ -176,6 +191,7 @@ import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join, posix } from "node:path";
+import { isMap, isScalar, isSeq, LineCounter, parseDocument } from "yaml";
 import { compareFloorWithBase, newKeys, reportFloorGuard } from "./lib/floor-base-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -679,17 +695,45 @@ export function hasTopLevelRedirect(seg) {
   return false;
 }
 
-// Extract every `run:` script body from a workflow YAML. Handles inline
-// `run: cmd`, list-item `- run: cmd`, and block scalars `run: |` (literal —
-// newlines are command separators) / `run: >-` (folded — newlines are spaces,
-// so a single `vitest run` spans continuation lines). Returns
-// { body, fold: "inline"|"folded"|"literal", startLine }.
+// The step `run` bodies of a workflow, taken from the parsed YAML (see WHERE A
+// COMMAND CAN STAND above): a one-line `run: cmd` or `- run: cmd`, a literal
+// block `run: |` (newlines are command separators) and a folded block
+// `run: >-` (newlines are spaces, so a single `vitest run` spans its lines).
+/**
+ * The `run` values of every step of every job, as the `yaml` parser gives
+ * them: `Map<line (1-based, of the run key), { text, style }>`, `style` being
+ * "literal", "folded" or "inline". Throws when the file is not valid YAML.
+ */
+export function parsedRunPositions(yamlText) {
+  const lineCounter = new LineCounter();
+  const doc = parseDocument(yamlText, { lineCounter });
+  if (doc.errors.length) throw new Error(`not valid YAML (${doc.errors[0].message.split("\n")[0]})`);
+  const out = new Map();
+  const jobs = isMap(doc.contents) ? doc.contents.get("jobs", true) : null;
+  if (!isMap(jobs)) return out;
+  for (const job of jobs.items) {
+    const steps = isMap(job.value) ? job.value.get("steps", true) : null;
+    if (!isSeq(steps)) continue;
+    for (const step of steps.items) {
+      if (!isMap(step)) continue;
+      const pair = step.items.find((p) => isScalar(p.key) && p.key.value === "run");
+      if (!pair || !isScalar(pair.value) || typeof pair.value.value !== "string") continue;
+      const style = pair.value.type === "BLOCK_LITERAL" ? "literal" : pair.value.type === "BLOCK_FOLDED" ? "folded" : "inline";
+      out.set(lineCounter.linePos(pair.key.range[0]).line, { text: pair.value.value, style, flow: step.flow === true });
+    }
+  }
+  return out;
+}
+
+// Every step `run` of a workflow (parsedRunPositions), with what the line walk
+// reads around its line: the step's folder, flags and shell.
 export function extractRunBlocks(yamlText) {
   const lines = yamlText.split("\n");
   const blocks = [];
-  for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(/^(\s*)(- )?["']?run["']?:\s?(.*)$/);
-    if (!m) continue;
+  for (const [line, { text, style, flow }] of [...parsedRunPositions(yamlText)].sort((x, y) => x[0] - y[0])) {
+    const i = line - 1;
+    const m = flow ? null : lines[i].match(/^(\s*)(- )?["']?run["']?:\s?(.*)$/);
+    if (!m) throw new Error(`line ${line}: a step \`run\` in a form this reader does not take (not a block-style key on its own line)`);
     // keyIndent = the column of the `run` KEY (2 past the `- ` marker when the
     // run line carries it); step keys all share this column.
     const keyIndent = m[1].length + (m[2] ? 2 : 0);
@@ -716,31 +760,10 @@ export function extractRunBlocks(yamlText) {
     // the failure semantics direction 3's walk reasons about. Carried so that
     // walk can refuse a shell it does not model (see isErrexitBashShell).
     const shell = stepShell(lines, i, keyIndent);
-    // A `run:` key can appear where nothing executes it — `env: { run: … }`, a
-    // `with:` input, a comment-shaped mapping. Only a key inside a `steps:` list
-    // item is a command GitHub runs, so direction 3 credits only those. (The
-    // existence checks in directions 1 and 2 keep reading every `run:`; a pin
-    // written anywhere still has to point at a real file.)
+    // Every position the parser gives is a step's `run` (parsedRunPositions);
+    // runKeyIsStep stays as the line walk's own reading of the same fact.
     const isStep = runKeyIsStep(lines, i, keyIndent);
-    const inline = m[3];
-    const scalar = inline.trim().match(/^([|>])[+-]?\d*\s*$/);
-    if (inline.trim() && !scalar) {
-      blocks.push({ body: inline, fold: "inline", baseCwd, baseCwdUnknown, nonBlocking, shell, isStep, linuxRunner, startLine: i + 1 });
-      continue;
-    }
-    const fold = scalar && scalar[1] === ">" ? "folded" : "literal";
-    // Block scalar: collect following lines indented deeper than the key.
-    const body = [];
-    let j = i + 1;
-    for (; j < lines.length; j++) {
-      const ln = lines[j];
-      if (ln.trim() === "") { body.push(""); continue; }
-      const indent = ln.length - ln.trimStart().length;
-      if (indent <= keyIndent) break;
-      body.push(ln);
-    }
-    blocks.push({ body: body.join("\n"), fold, baseCwd, baseCwdUnknown, nonBlocking, shell, isStep, linuxRunner, startLine: i + 1 });
-    i = j - 1;
+    blocks.push({ body: text, fold: style, baseCwd, baseCwdUnknown, nonBlocking, shell, isStep, linuxRunner, startLine: line });
   }
   return blocks;
 }
