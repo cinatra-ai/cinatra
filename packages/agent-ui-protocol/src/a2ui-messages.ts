@@ -57,7 +57,11 @@ export type A2UiDynamicString = string | { path: string };
 
 export type ChoicePickerOption = { label: A2UiDynamicString; value: string };
 
-export type ChoicePickerComponent = ComponentDefinition & {
+// A closed type alias of its own (no index signature, not an intersection with
+// the open ComponentDefinition); a type alias stays assignable to that open
+// type where a components list needs it.
+export type ChoicePickerComponent = {
+  id: string;
   component: "ChoicePicker";
   label?: A2UiDynamicString;
   variant?: "multipleSelection" | "mutuallyExclusive";

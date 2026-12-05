@@ -43,14 +43,8 @@ export type ChoiceRow = { id: string; title: string; detail?: string };
 export type ChoiceAction = {
   /** Event name sent to the server when the button is pressed. */
   name: string;
-  /** Button text. */
+  /** Button text. The translator takes no caller context for an action. */
   label: string;
-  /**
-   * Extra context constants; each is sent as `{ literal: value }`. The keys
-   * `selected` and `rows` are reserved for the surface's own bindings: a
-   * context that holds either is refused, on every action.
-   */
-  context?: Record<string, unknown>;
 };
 
 export type ChoiceGateInput = {
@@ -68,10 +62,15 @@ export type ChoiceGateInput = {
 
 /**
  * Refuse a selection, minimum or rows the surface cannot draw or satisfy:
- * an unknown selection, a minimum that is not a whole number from zero, more
- * than one for a single choice or more than the rows offered; a row id that is
- * not a string or repeats (option values must be distinct); a title or detail
- * that is not a string (the option labels bind to the titles written here).
+ * an unknown selection; a minimum that is not a whole number from zero or is
+ * more than one for a single choice; a minimum above the number of rows when
+ * a picker is drawn (read "ok" with rows); a row id that is not a string or
+ * repeats (option values must be distinct); a title or detail that is not a
+ * string (the option labels bind to the titles written here).
+ * With no picker (no rows, or a failed read) the minimum is not checked
+ * against the row count: the surface then states no requirement at all (no
+ * minSelected, no selected, no submit action), so a step that needs a pick may
+ * show an empty source with its own minimum.
  */
 function checkChoice(input: ChoiceGateInput): void {
   if (input.selection !== "one" && input.selection !== "several") {
@@ -95,30 +94,11 @@ function checkChoice(input: ChoiceGateInput): void {
   }
 }
 
-/** Context keys the submit action's own bindings use. */
-const RESERVED_CONTEXT_KEYS = ["selected", "rows"];
-
-/**
- * Refuse a reserved key, then encode caller-given context constants as
- * `{ literal }`, as the package's other translators do (a2ui-translator.ts).
- * This follows the package's existing translators; the installed spec 0.9
- * schema (DynamicValue) writes constants bare, and issue #5293 moves both
- * together.
- */
-function literalContext(context: Record<string, unknown> | undefined): Record<string, unknown> {
-  for (const key of RESERVED_CONTEXT_KEYS) {
-    if (context && Object.hasOwn(context, key)) {
-      throw new Error(`action context key is reserved for the surface's own binding: ${key}`);
-    }
-  }
-  return Object.fromEntries(Object.entries(context ?? {}).map(([k, v]) => [k, { literal: v }]));
-}
-
 function actionButton(
   id: string,
   action: ChoiceAction,
   variant: "primary" | "default",
-  extraContext: Record<string, unknown>,
+  context: Record<string, { path: string }>,
 ): ComponentDefinition[] {
   return [
     { id: `${id}-label`, component: "Text", text: action.label },
@@ -127,7 +107,7 @@ function actionButton(
       component: "Button",
       child: `${id}-label`,
       variant,
-      action: { event: { name: action.name, context: { ...literalContext(action.context), ...extraContext } } },
+      action: { event: { name: action.name, context } },
     },
   ];
 }
@@ -143,13 +123,16 @@ function actionButton(
  * - read "failed": question, the error text and, when given, a retry Button;
  *   nothing selectable.
  *
- * The submit Button's event context carries `selected` (path `/selected`) and
- * `rows` (path `/rows`), so a consumer can answer `{selected:[{id,title}]}`;
- * a caller context holding either key is refused.
- * The minimum is data (`/minSelected`); the consumer enforces it.
+ * The submit Button's event context carries only `selected` (path `/selected`)
+ * and `rows` (path `/rows`), so a consumer can answer `{selected:[{id,title}]}`;
+ * the retry Button's context is empty. Both are the spec's DataBinding form.
+ * With a picker the minimum is data (`/minSelected`); the consumer enforces it.
+ * Data model: with a picker `{ selection, minSelected, read, selected: [], rows }`;
+ * with no picker (no rows, or a failed read) only `{ read, rows: [] }`.
  */
 export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[] {
   checkChoice(input);
+  const drawsPicker = input.read === "ok" && input.rows.length > 0;
   const components: ComponentDefinition[] = [
     { id: "question", component: "Text", text: input.question },
   ];
@@ -164,7 +147,7 @@ export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[]
       components.push(...actionButton("retry-btn", input.retryAction, "default", {}));
       rootChildren.push("retry-btn");
     }
-  } else if (input.rows.length === 0) {
+  } else if (!drawsPicker) {
     components.push({ id: "empty", component: "Text", text: input.emptyText });
     rootChildren.push("empty");
   } else {
@@ -189,20 +172,19 @@ export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[]
   }
 
   // The translator builds each row object itself from the checked values, so
-  // no caller text becomes a key of the data model.
-  const rowValues =
-    input.read === "failed"
-      ? []
-      : input.rows.map((row) =>
+  // no caller text becomes a key of the data model. Without a picker the model
+  // states no requirement: no minimum, no selection.
+  const dataModel: Record<string, unknown> = drawsPicker
+    ? {
+        selection: input.selection,
+        minSelected: input.minSelected,
+        read: input.read,
+        selected: [],
+        rows: input.rows.map((row) =>
           row.detail === undefined ? { id: row.id, title: row.title } : { id: row.id, title: row.title, detail: row.detail },
-        );
-  const dataModel: Record<string, unknown> = {
-    selection: input.selection,
-    minSelected: input.minSelected,
-    read: input.read,
-    selected: [],
-    rows: rowValues,
-  };
+        ),
+      }
+    : { read: input.read, rows: [] };
 
   return [
     {

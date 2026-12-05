@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import type { A2UiMessage, ComponentDefinition } from "../a2ui-messages";
+import type { A2UiMessage, ChoicePickerComponent, ComponentDefinition } from "../a2ui-messages";
 import { installedUpstreamFolder } from "./upstream-spec-support";
 
 // The module is loaded inside the tests so that this file still loads where
@@ -30,7 +30,7 @@ const base = {
   minSelected: 2,
   emptyText: "No zorbels here.",
   read: "ok",
-  submitAction: { name: "evt-go", label: "Go on", context: { token: "t-9" } },
+  submitAction: { name: "evt-go", label: "Go on" },
 };
 
 async function run(input: Record<string, unknown>) {
@@ -67,7 +67,7 @@ describe("translateChoiceGateToA2Ui", () => {
     });
     expect(byId("root")?.children).toEqual(["question", picker?.id, "submit-btn"]);
     expect(byId("submit-btn")?.action).toEqual({
-      event: { name: "evt-go", context: { token: { literal: "t-9" }, selected: { path: "/selected" }, rows: { path: "/rows" } } },
+      event: { name: "evt-go", context: { selected: { path: "/selected" }, rows: { path: "/rows" } } },
     });
     expect(data).toMatchObject({ rows, selected: [], minSelected: 2, selection: "several" });
   });
@@ -101,47 +101,19 @@ describe("translateChoiceGateToA2Ui", () => {
     expect(noRetry.components.some((c) => c.component === "Button")).toBe(false);
   });
 
-  it("caller context constants are encoded as literals, like the package's other translators", async () => {
-    const { byId } = await run({ ...base, submitAction: { name: "evt-go", label: "Go on", context: { n: 4, flag: true } } });
-    const context = (byId("submit-btn")?.action as { event: { context: Record<string, unknown> } }).event.context;
-    expect(context.n).toEqual({ literal: 4 });
-    expect(context.flag).toEqual({ literal: true });
-  });
-
-  it("refuses a caller context that holds a reserved key, on the submit and the retry action", async () => {
-    const translate = await loadTranslate();
-    expect(typeof translate).toBe("function");
-    const failed = { ...base, read: "failed", errorText: "Read broke." };
-    for (const key of ["selected", "rows"]) {
-      const context = { other: 1, [key]: "x" };
-      expect(() => (translate as Translate)({ ...base, submitAction: { ...base.submitAction, context } })).toThrow(key);
-      expect(() =>
-        (translate as Translate)({ ...failed, retryAction: { name: "evt-again", label: "Again", context } }),
-      ).toThrow(key);
-    }
-  });
-
-  it("a caller context with other keys arrives complete, on the submit and the retry action", async () => {
-    const context = { a: "one", b: 2, c: { d: true } };
-    const submit = await run({ ...base, submitAction: { ...base.submitAction, context } });
-    expect((submit.byId("submit-btn")?.action as { event: { context: unknown } }).event.context).toEqual({
-      a: { literal: "one" },
-      b: { literal: 2 },
-      c: { literal: { d: true } },
+  it("takes no caller context: the actions carry only the bindings the translator builds", async () => {
+    const withContext = { ...base, submitAction: { name: "evt-go", label: "Go on", context: { token: "t-9" } } };
+    const { byId } = await run(withContext);
+    expect((byId("submit-btn")?.action as { event: { context: unknown } }).event.context).toEqual({
       selected: { path: "/selected" },
       rows: { path: "/rows" },
     });
     const retry = await run({
       ...base,
       read: "failed",
-      errorText: "Read broke.",
-      retryAction: { name: "evt-again", label: "Again", context },
+      retryAction: { name: "evt-again", label: "Again", context: { token: "t-9" } },
     });
-    expect((retry.byId("retry-btn")?.action as { event: { context: unknown } }).event.context).toEqual({
-      a: { literal: "one" },
-      b: { literal: 2 },
-      c: { literal: { d: true } },
-    });
+    expect(retry.byId("retry-btn")?.action).toEqual({ event: { name: "evt-again", context: {} } });
   });
 
   function emittedPaths(node: unknown, out: string[]): string[] {
@@ -173,7 +145,9 @@ describe("translateChoiceGateToA2Ui", () => {
       expect(update.updateDataModel.path).toBe("/");
       const withoutModelRoot = messages.filter((m) => !("updateDataModel" in m));
       expect(emittedPaths(withoutModelRoot, []).sort(), JSON.stringify(input)).toEqual([...expected].sort());
-      expect(Object.keys(update.updateDataModel.value).sort()).toEqual(["minSelected", "read", "rows", "selected", "selection"]);
+      expect(Object.keys(update.updateDataModel.value).sort()).toEqual(
+        expected.length > 0 ? ["minSelected", "read", "rows", "selected", "selection"] : ["read", "rows"],
+      );
     }
   });
 
@@ -210,8 +184,18 @@ describe("translateChoiceGateToA2Ui", () => {
     ]) {
       expect(() => (translate as Translate)({ ...base, ...patch }), JSON.stringify(patch)).toThrow(/minSelected|selection/);
     }
-    // Without rows there is nothing to pick: the minimum is not checked against the row count.
-    expect(() => (translate as Translate)({ ...base, rows: [], minSelected: 2 })).not.toThrow();
+  });
+
+  it("with no picker (no rows, or a failed read) a minimum is accepted and the model states no requirement and offers no submit", async () => {
+    for (const input of [
+      { ...base, rows: [], minSelected: 2 },
+      { ...base, read: "failed", minSelected: 2 },
+      { ...base, rows: [], read: "failed", minSelected: 3, retryAction: { name: "r", label: "R" } },
+    ]) {
+      const { components, data } = await run(input);
+      expect(data, JSON.stringify(input)).toEqual({ read: input.read, rows: [] });
+      expect(components.some((c) => c.id === "submit-btn" || c.component === "ChoicePicker")).toBe(false);
+    }
   });
 
   it("is importable through its public package subpath", async () => {
@@ -261,7 +245,7 @@ describe("translateChoiceGateToA2Ui", () => {
       { id: `${p}-id1`, title: `${p} title one`, detail: `${p} detail` },
       { id: `${p}-id2`, title: `${p} title two` },
     ];
-    const submitAction = { name: `${p}-submit`, label: `${p} submit`, context: { k: `${p}-const` } };
+    const submitAction = { name: `${p}-submit`, label: `${p} submit` };
     const retryAction = { name: `${p}-retry`, label: `${p} retry` };
     const common = {
       surfaceId: `${p}-surface`,
@@ -271,17 +255,16 @@ describe("translateChoiceGateToA2Ui", () => {
       emptyText: `${p} empty`,
       submitAction,
     };
-    const shared = [common.question, "several"];
     return [
       {
         input: { ...common, rows: r, read: "ok" },
-        expected: [...shared, "ok", submitAction.label, submitAction.name, `${p}-const`,
+        expected: [common.question, "several", "ok", submitAction.label, submitAction.name,
           ...r.flatMap((row) => Object.values(row)), r[0]!.id, r[1]!.id],
       },
-      { input: { ...common, rows: [], read: "ok" }, expected: [...shared, "ok", common.emptyText] },
+      { input: { ...common, rows: [], read: "ok" }, expected: [common.question, "ok", common.emptyText] },
       {
         input: { ...common, rows: r, read: "failed", errorText: `${p} error`, retryAction },
-        expected: [...shared, "failed", `${p} error`, retryAction.label, retryAction.name],
+        expected: [common.question, "failed", `${p} error`, retryAction.label, retryAction.name],
       },
     ];
   }
@@ -364,17 +347,30 @@ describe("ChoicePicker against the installed spec 0.9 schema", () => {
     return choicePickerSchema(folder!);
   };
 
-  it("the type names exactly the schema's properties, less the ones left out on purpose", (ctx) => {
+  it("the closed type alias's own key list is the schema's, less the ones left out on purpose; a field outside it does not compile", (ctx) => {
     const { props } = need(ctx);
     const source = readFileSync(fileURLToPath(new URL("../a2ui-messages.ts", import.meta.url)), "utf8");
-    const block = source.slice(source.indexOf("export type ChoicePickerComponent"));
+    const start = source.indexOf("export type ChoicePickerComponent = {");
+    expect(start).toBeGreaterThan(-1);
+    const block = source.slice(start);
     const body = block.slice(block.indexOf("{") + 1, block.indexOf("\n};"));
+    expect(body).not.toMatch(/\[\s*\w+\s*:\s*string\s*\]/);
     const typeProps = [...body.matchAll(/^ {2}(\w+)\??:/gm)].map((m) => m[1]!);
-    // `id` comes from ComponentDefinition, which the type extends.
-    expect(["id", ...typeProps].sort()).toEqual(Object.keys(props).filter((k) => !NOT_MODELLED.includes(k)).sort());
+    expect([...typeProps].sort()).toEqual(Object.keys(props).filter((k) => !NOT_MODELLED.includes(k)).sort());
     for (const k of NOT_MODELLED) expect(Object.keys(props)).toContain(k);
     expect(body).toContain(`variant?: ${props.variant!.enum!.map((v) => JSON.stringify(v)).join(" | ")};`);
     expect(body).toContain(`displayStyle?: ${props.displayStyle!.enum!.map((v) => JSON.stringify(v)).join(" | ")};`);
+    const picker: ChoicePickerComponent = {
+      id: "c",
+      component: "ChoicePicker",
+      options: [],
+      value: { path: "/selected" },
+      // @ts-expect-error -- `child` is not a ChoicePicker property in spec 0.9
+      child: "x",
+    };
+    // The closed alias still fits the open components list of a message.
+    const list: ComponentDefinition[] = [picker];
+    expect(list).toHaveLength(1);
   });
 
   it("the emitted ChoicePicker holds only schema properties and every required one, for 1 and N rows, single and multiple", async (ctx) => {
@@ -396,6 +392,68 @@ describe("ChoicePicker against the installed spec 0.9 schema", () => {
         expect(Object.keys(option.label as object)).toEqual(["path"]);
       }
       expect(picker.value).toEqual({ path: "/selected" });
+    }
+  });
+
+  it("the whole output of each state matches the installed message, component and action schemas key by key", async (ctx) => {
+    need(ctx);
+    const dir = path.join(folder!, "src", "v0_9", "schemas");
+    const read = (f: string) => JSON.parse(readFileSync(path.join(dir, f), "utf8"));
+    const msgs = read("server_to_client.json").$defs;
+    const catalog = read("catalogs/basic/catalog.json");
+    const common = read("common_types.json").$defs;
+    const partsOf = (name: string) => {
+      const props: Record<string, { enum?: string[]; const?: string }> = {};
+      const required: string[] = [];
+      for (const part of catalog.components[name].allOf as SchemaPart[]) {
+        const def: SchemaPart = part.$ref
+          ? part.$ref.startsWith("#/$defs/") ? catalog.$defs[part.$ref.slice(8)] : common[part.$ref.split("#/$defs/")[1]!]
+          : part;
+        Object.assign(props, def.properties ?? {});
+        required.push(...(def.required ?? []));
+      }
+      return { props, required };
+    };
+    const keysWithin = (obj: object, allowed: string[], required: string[], where: string) => {
+      for (const k of Object.keys(obj)) expect(allowed, `${where}: ${k}`).toContain(k);
+      for (const k of required) expect(Object.keys(obj), `${where}: ${k}`).toContain(k);
+    };
+    const isBinding = (v: unknown) =>
+      !!v && typeof v === "object" && Object.keys(v).length === 1 && typeof (v as { path?: unknown }).path === "string";
+    const retryAction = { name: "r", label: "R" };
+    for (const input of [
+      { ...base, selection: "one", minSelected: 1 },
+      base,
+      { ...base, rows: [] },
+      { ...base, read: "failed", errorText: "E", retryAction },
+      { ...base, read: "failed", errorText: "E" },
+    ]) {
+      const where = JSON.stringify(input).slice(0, 80);
+      const messages = (await loadTranslate())!(input);
+      for (const m of messages) {
+        const kind = Object.keys(m).find((k) => k !== "version")!;
+        const def = msgs[`${kind[0]!.toUpperCase()}${kind.slice(1)}Message`];
+        keysWithin(m, Object.keys(def.properties), def.required, where);
+        expect(m.version).toBe(def.properties.version.const);
+        const inner = def.properties[kind];
+        keysWithin((m as unknown as Record<string, object>)[kind]!, Object.keys(inner.properties), inner.required ?? [], `${where} ${kind}`);
+      }
+      const components = (messages[1] as { updateComponents: { components: ComponentDefinition[] } }).updateComponents.components;
+      expect(components.some((c) => c.id === "root")).toBe(true);
+      for (const c of components) {
+        const { props, required } = partsOf(c.component);
+        keysWithin(c, Object.keys(props), required, `${where} ${c.id}`);
+        expect(props.component!.const).toBe(c.component);
+        if (typeof c.variant === "string") expect(props.variant!.enum, `${where} ${c.id}`).toContain(c.variant);
+        if (c.component === "Button") {
+          const action = c.action as { event: Record<string, unknown> };
+          expect(Object.keys(action)).toEqual(["event"]);
+          keysWithin(action.event, ["name", "context"], ["name"], `${where} ${c.id} event`);
+          for (const v of Object.values(action.event.context as object)) expect(isBinding(v), `${where} ${c.id}`).toBe(true);
+        }
+        if (c.component === "Column") expect((c.children as unknown[]).every((x) => typeof x === "string")).toBe(true);
+        if (c.component === "Text") expect(typeof c.text === "string" || isBinding(c.text)).toBe(true);
+      }
     }
   });
 });
