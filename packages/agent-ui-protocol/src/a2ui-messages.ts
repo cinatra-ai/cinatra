@@ -85,37 +85,36 @@ export type A2UiMessage =
   | DeleteSurfaceMessage;
 
 // ---------------------------------------------------------------------------
-// Reading a message off a wire (cinatra#5650). A frame that does not carry
-// exactly the envelope version plus ONE known message with a string
-// `surfaceId` is refused (null), never thrown: a reader drops it and goes on.
-// The check is structural only; the components and the data model are the
-// renderer's to read.
+// A frame off a run's stream (cinatra#5650). The transport checks only what it
+// uses itself: that the frame is an object, which ONE message kind it carries,
+// and that the kind's `surfaceId` is a string naming a surface of the run (the
+// run id itself or `<runId>:<suffix>`, a2ui-adapter.ts). Anything else is
+// refused (null), never thrown: a reader drops it and goes on.
+//
+// The message itself is NOT checked and stays `unknown`: the renderer that will
+// draw a surface validates it against the component types before use (a later
+// pull request of cinatra#5290). Nothing here draws.
 // ---------------------------------------------------------------------------
+
+export type A2UiFrame = {
+  kind: A2UiMessageType;
+  surfaceId: string;
+  /** The message as published. UNTRUSTED: validate before use. */
+  message: unknown;
+};
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function readA2UiMessage(value: unknown): A2UiMessage | null {
-  if (!isPlainObject(value) || value.version !== A2UI_ENVELOPE_VERSION) return null;
-  const keys = Object.keys(value).filter((key) => key !== "version");
-  if (keys.length !== 1) return null;
-  const type = keys[0] as A2UiMessageType;
-  if (!A2UI_MESSAGE_TYPES.includes(type)) return null;
-  const body = value[type];
-  if (!isPlainObject(body) || typeof body.surfaceId !== "string" || !body.surfaceId) {
-    return null;
-  }
-  if (type === "createSurface" && typeof body.catalogId !== "string") return null;
-  if (type === "updateComponents" && !Array.isArray(body.components)) return null;
-  if (type === "updateDataModel" && typeof body.path !== "string") return null;
-  return value as unknown as A2UiMessage;
-}
-
-/** The surface a message addresses. */
-export function a2uiMessageSurfaceId(message: A2UiMessage): string {
-  if ("createSurface" in message) return message.createSurface.surfaceId;
-  if ("updateComponents" in message) return message.updateComponents.surfaceId;
-  if ("updateDataModel" in message) return message.updateDataModel.surfaceId;
-  return message.deleteSurface.surfaceId;
+export function readA2UiFrame(value: unknown, runId: string): A2UiFrame | null {
+  if (!isPlainObject(value)) return null;
+  const kinds = A2UI_MESSAGE_TYPES.filter((kind) => kind in value);
+  if (kinds.length !== 1) return null;
+  const kind = kinds[0];
+  const body = value[kind];
+  if (!isPlainObject(body) || typeof body.surfaceId !== "string") return null;
+  const surfaceId = body.surfaceId;
+  if (surfaceId !== runId && !surfaceId.startsWith(`${runId}:`)) return null;
+  return { kind, surfaceId, message: value };
 }

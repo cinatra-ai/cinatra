@@ -242,12 +242,12 @@ export async function GET(request: Request, context: RouteContext) {
           if ("a2ui" in item) {
             // The run's A2UI frames (cinatra#5650) come off the same per-run
             // log this caller was authorized for above, on the same `id:`
-            // cursor. They go out as the NAMED SSE event `a2ui`: an
-            // EventSource `onmessage` reader never receives a named event, and
-            // the frame carries no `type`, so no AG-UI reader takes it for one.
+            // cursor. They go out, as published, under the NAMED SSE event
+            // `a2ui`: an EventSource `onmessage` reader never receives a named
+            // event, so no AG-UI reader takes one for an AG-UI event.
             controller.enqueue(
               encoder.encode(
-                `id: ${item.id}\nevent: a2ui\ndata: ${JSON.stringify(item.a2ui)}\n\n`,
+                `id: ${item.id}\nevent: a2ui\ndata: ${JSON.stringify(item.a2ui.message)}\n\n`,
               ),
             );
             continue;

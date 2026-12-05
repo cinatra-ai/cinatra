@@ -33,11 +33,11 @@ import { GET } from "../route";
 
 const RUN = "run-example-org-1";
 const surface = `${RUN}:hitl:task-1`;
-const createFrame = {
+const createMessage = {
   version: "v0.9",
   createSurface: { surfaceId: surface, catalogId: "cinatra-default" },
 };
-const dataFrame = {
+const dataMessage = {
   version: "v0.9",
   updateDataModel: { surfaceId: surface, path: "/", value: { title: "Example" } },
 };
@@ -70,20 +70,20 @@ describe("GET /api/agents/runs/[runId]/stream — A2UI frames (cinatra#5650)", (
     readAgentRunById.mockResolvedValue({ id: RUN, status: "running" });
     subscribeToRunStreamWithId.mockImplementation(async function* () {
       yield { id: "1-0", event: { type: "RUN_STARTED", threadId: "t", runId: RUN } };
-      yield { id: "2-0", a2ui: createFrame };
+      yield { id: "2-0", a2ui: { kind: "createSurface", surfaceId: surface, message: createMessage } };
       yield { id: "3-0", event: { type: "INTERRUPT", reviewTaskId: "task-1" } };
-      yield { id: "4-0", a2ui: dataFrame };
+      yield { id: "4-0", a2ui: { kind: "updateDataModel", surfaceId: surface, message: dataMessage } };
     });
   });
   afterEach(() => vi.clearAllMocks());
 
-  it("writes A2UI frames as named `a2ui` events with their ids, AG-UI frames unchanged, in order", async () => {
+  it("writes each A2UI frame's message, as published, as a named `a2ui` event with its id; AG-UI frames unchanged, in order", async () => {
     const raw = await readAll(await GET(streamReq(), ctx(RUN)));
     expect(raw).toBe(
       `id: 1-0\ndata: ${JSON.stringify({ type: "RUN_STARTED", threadId: "t", runId: RUN })}\n\n` +
-        `id: 2-0\nevent: a2ui\ndata: ${JSON.stringify(createFrame)}\n\n` +
+        `id: 2-0\nevent: a2ui\ndata: ${JSON.stringify(createMessage)}\n\n` +
         `id: 3-0\ndata: ${JSON.stringify({ type: "INTERRUPT", reviewTaskId: "task-1" })}\n\n` +
-        `id: 4-0\nevent: a2ui\ndata: ${JSON.stringify(dataFrame)}\n\n`,
+        `id: 4-0\nevent: a2ui\ndata: ${JSON.stringify(dataMessage)}\n\n`,
     );
     expect(subscribeToRunStreamWithId).toHaveBeenCalledWith(
       RUN,

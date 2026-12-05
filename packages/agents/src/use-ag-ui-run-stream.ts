@@ -7,11 +7,7 @@ import {
   readLifecycleInterruptInteraction,
   type LifecycleInterruptInteraction,
 } from "@cinatra-ai/agent-ui-protocol/renderable-views/lifecycle-cards";
-import {
-  a2uiMessageSurfaceId,
-  readA2UiMessage,
-  type A2UiMessage,
-} from "@cinatra-ai/agent-ui-protocol";
+import { readA2UiFrame, type A2UiFrame } from "@cinatra-ai/agent-ui-protocol";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
 
 // ---------------------------------------------------------------------------
@@ -124,19 +120,22 @@ export type AgUiRunStreamResult = {
    * surface of the run: the dual adapter publishes the AG-UI terminal BEFORE
    * the A2UI `deleteSurface`, and the stream closes at the terminal, so that
    * frame never arrives; a finished run has no surface left to answer.
-   * Nothing draws these yet.
+   * Each frame is an UNTRUSTED `A2UiFrame`: its kind and surface id are
+   * checked, its `message` is not. The renderer that will draw a surface
+   * validates the message against the component types before use (a later
+   * pull request of cinatra#5290). Nothing draws these yet.
    */
-  a2uiSurfaces: Record<string, A2UiMessage[]>;
+  a2uiSurfaces: Record<string, A2UiFrame[]>;
 };
 
 function applyA2UiFrame(
-  surfaces: Record<string, A2UiMessage[]>,
-  frame: A2UiMessage,
-): Record<string, A2UiMessage[]> {
-  const surfaceId = a2uiMessageSurfaceId(frame);
-  if ("createSurface" in frame) return { ...surfaces, [surfaceId]: [frame] };
+  surfaces: Record<string, A2UiFrame[]>,
+  frame: A2UiFrame,
+): Record<string, A2UiFrame[]> {
+  const { surfaceId, kind } = frame;
+  if (kind === "createSurface") return { ...surfaces, [surfaceId]: [frame] };
   if (!surfaces[surfaceId]) return surfaces;
-  if ("deleteSurface" in frame) {
+  if (kind === "deleteSurface") {
     const { [surfaceId]: _deleted, ...rest } = surfaces;
     void _deleted;
     return rest;
@@ -150,13 +149,13 @@ function applyA2UiFrame(
 
 type RunStreamEvent = { type: string; [key: string]: unknown };
 type RunStreamListener = (event: RunStreamEvent) => void;
-type A2UiFrameListener = (frame: A2UiMessage) => void;
+type A2UiFrameListener = (frame: A2UiFrame) => void;
 type SharedRunStream = {
   source: EventSource;
   listeners: Set<RunStreamListener>;
   a2uiListeners: Set<A2UiFrameListener>;
   /** Both kinds in arrival order, so a later listener replays them in order. */
-  history: Array<{ event: RunStreamEvent } | { frame: A2UiMessage }>;
+  history: Array<{ event: RunStreamEvent } | { frame: A2UiFrame }>;
   closed: boolean;
 };
 
@@ -201,8 +200,9 @@ function subscribeToRunStream(
       }
     };
     // The run's A2UI frames arrive as the named SSE event `a2ui` (the route
-    // sends them so `onmessage` never sees them). A frame that does not parse
-    // or is not an A2UI message is dropped.
+    // sends them so `onmessage` never sees them). Data that does not parse,
+    // or that readA2UiFrame refuses (no object, no single known kind, no
+    // surface of this run), is dropped; the message itself stays unjudged.
     source.addEventListener("a2ui", (message: MessageEvent<string>) => {
       if (shared.closed) return;
       let parsed: unknown;
@@ -211,7 +211,7 @@ function subscribeToRunStream(
       } catch {
         return;
       }
-      const frame = readA2UiMessage(parsed);
+      const frame = readA2UiFrame(parsed, runId);
       if (!frame) return;
       shared.history.push({ frame });
       for (const subscriber of [...shared.a2uiListeners]) subscriber(frame);
@@ -269,7 +269,7 @@ export function useAgUiRunStream(
     useState<LifecycleInterruptContext | null>(null);
   const [streamedText, setStreamedText] = useState<string>(initialStreamedText ?? "");
   const [dataPartFrames, setDataPartFrames] = useState<Record<string, unknown>[]>([]);
-  const [a2uiSurfaces, setA2UiSurfaces] = useState<Record<string, A2UiMessage[]>>({});
+  const [a2uiSurfaces, setA2UiSurfaces] = useState<Record<string, A2UiFrame[]>>({});
   const [streamSeed, setStreamSeed] = useState({ runId, enabled, initialStreamedText });
 
   // Reset before rendering a changed subscription, so another run's output
@@ -312,7 +312,7 @@ export function useAgUiRunStream(
 
     // A terminally-failed run's surfaces are dead gates like its INTERRUPTs
     // (cinatra#809), so replayed A2UI frames are not kept for it.
-    const onA2UiFrame = (frame: A2UiMessage) => {
+    const onA2UiFrame = (frame: A2UiFrame) => {
       if (seededFailed) return;
       setA2UiSurfaces((prev) => applyA2UiFrame(prev, frame));
     };

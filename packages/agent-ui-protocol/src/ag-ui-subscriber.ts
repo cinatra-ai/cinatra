@@ -3,11 +3,7 @@ import "server-only";
 import { readRecentRunEventsReverse, readRunEvents } from "@cinatra-ai/a2a";
 
 import type { AgUiEvent } from "./events";
-import {
-  a2uiMessageSurfaceId,
-  readA2UiMessage,
-  type A2UiMessage,
-} from "./a2ui-messages";
+import { readA2UiFrame, type A2UiFrame } from "./a2ui-messages";
 
 /**
  * Does this INTERRUPT declare a typed lifecycle interaction (cinatra#2568)?
@@ -192,7 +188,7 @@ export type RunStreamSubscribeOptions = Pick<
 /** One item of a run's stream: an AG-UI event or one of the run's A2UI frames. */
 export type RunStreamItem =
   | { id: string; event: AgUiEvent }
-  | { id: string; a2ui: A2UiMessage };
+  | { id: string; a2ui: A2UiFrame };
 
 /**
  * The run's AG-UI events AND its A2UI frames (cinatra#5650), in log order and
@@ -223,18 +219,17 @@ async function* readRunStream(
     // same run (e.g. when both producers emit during a single run).
     const channel = (payload as { channel?: string }).channel;
     if (channel === "a2ui" && withA2Ui) {
-      const { channel: _a2uiChannel, ...frame } = payload as Record<string, unknown>;
+      const { channel: _a2uiChannel, ...published } = payload;
       void _a2uiChannel;
-      const message = readA2UiMessage(frame);
-      // A surface of this run is the run id itself or `<runId>:<suffix>`
-      // (a2ui-adapter.ts). A malformed frame, or one naming another run's
-      // surface, is dropped here and the stream goes on.
-      const surfaceId = message ? a2uiMessageSurfaceId(message) : "";
-      if (!message || (surfaceId !== runId && !surfaceId.startsWith(`${runId}:`))) {
+      // A frame that is not an object, carries no single known kind, or names
+      // no surface of this run is dropped and the stream goes on. The message
+      // is passed on unjudged (see readA2UiFrame).
+      const frame = readA2UiFrame(published, runId);
+      if (!frame) {
         console.warn("[ag-ui-subscriber] dropped a2ui frame %s for run %s", id, runId);
         continue;
       }
-      yield { id, a2ui: message };
+      yield { id, a2ui: frame };
       continue;
     }
     if (channel !== "ag-ui") continue;

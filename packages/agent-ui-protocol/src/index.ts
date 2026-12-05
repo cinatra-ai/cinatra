@@ -38,6 +38,7 @@ export { channelFor } from "./channel";
 // ---------------------------------------------------------------------------
 
 export type {
+  A2UiFrame,
   A2UiMessage,
   A2UiMessageType,
   CreateSurfaceMessage,
@@ -49,8 +50,7 @@ export type {
 
 export {
   A2UI_MESSAGE_TYPES,
-  readA2UiMessage,
-  a2uiMessageSurfaceId,
+  readA2UiFrame,
 } from "./a2ui-messages";
 
 // ---------------------------------------------------------------------------
