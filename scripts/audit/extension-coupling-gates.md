@@ -192,8 +192,10 @@ road reads. It is not in the branch protection list. The job of
      `required-only-root-integration-files.list.json` (the root test files a
      full-tree step runs one by one, each with the environment of the step it
      declares), both in "Presence-degraded root integration suites". A file
-     added against the base fails, and a listed file that passes fails; a
-     package or tier the base lists cannot leave. All under `scripts/ci/`.
+     added to a list, or to a package, tier or test file that the base
+     already lists, fails, and a listed file that passes fails; a package or
+     tier the base lists cannot leave. A package, tier or test file that the
+     base does not list yet may arrive with its files. All under `scripts/ci/`.
      `scripts/ci/required-only-tiers-not-yet-run.list.json` is empty: every
      root tier a workflow runs is run here.
    - `scripts/ci/prod-boot-e2e.sh`, step "Prod-boot e2e — boot the core
