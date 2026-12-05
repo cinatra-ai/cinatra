@@ -1591,18 +1591,21 @@ equal to the locks. The pull request filter lines `*.{yml,yaml}` and
 `.github/` and `scripts/` and symbolic links are not read.
 
 **Build and boot text (cinatra#5360, stage 4).** The rule
-`pack-slug-in-core-build-text` runs the leaf reading over every `Dockerfile`
-and `Dockerfile.*` at the root or under `docker/`, every `*.py` under
-`docker/` (the wayflow image's tests included: its Dockerfile copies them in)
-and the root `Makefile`, as text without `#` comments. It landed with 89
-entries, all in `docker/wayflow/tests/`, each naming cinatra#4853. The filter
-lines `Dockerfile`, `Dockerfile.*`, `docker/**/Dockerfile`,
-`docker/**/Dockerfile.*`, `docker/**/*.py`, `Makefile` and
-`migrations/manifest.d/**` start the check on a pull request. Stated limits:
-the dev-site PHP under `docker/wordpress/` and `docker/drupal/`, shell
-scripts, `.env.example`, `patches/`, SQL migration bodies, YAML under
-`.github/` and `scripts/`, names no lock pins, a name after ` #` inside a
-string, and symbolic links are not read.
+`pack-slug-in-core-build-text` reads every `Dockerfile`, `Dockerfile.*` and
+`.dockerignore` at the root or under `docker/`, every `*.py` under `docker/`
+(the wayflow image's tests included: its Dockerfile copies them in) and the
+root `Makefile`, whole and with comments, for the exact package name of a
+pinned extension (`@<scope>/<name>` or `<scope>/<name>`, bounded on both
+sides); no syntax is interpreted. It landed with 14 entries, all in
+`docker/wayflow/tests/`, each naming cinatra#4853. The filter lines
+`Dockerfile`, `Dockerfile.*`, `docker/**/Dockerfile`, `docker/**/Dockerfile.*`,
+`.dockerignore`, `docker/**/.dockerignore`, `docker/**/*.py`, `Makefile` and
+`migrations/manifest.d/**` start the check on a pull request. Stated limits: a
+bare name without its scope (62 places today), the dev-site PHP under
+`docker/wordpress/` and `docker/drupal/`, shell scripts, `.env.example`,
+`patches/`, SQL migration bodies, code under `scripts/` (63 findings in 11 of
+273 files, mostly the gates' own data), YAML under `.github/` and `scripts/`,
+names no lock pins, and symbolic links are not read.
 
 ### The record road for registers
 

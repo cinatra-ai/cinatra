@@ -264,27 +264,34 @@ outside the root and `docker/` (under `.github/`, where workflows and actions ar
 leaves stand in three workflows today, and under `scripts/`) is not read, nor a symbolic link, a
 number, a boolean, a leaf joined to other characters or a short name without a kind suffix.
 
-Build and boot text (cinatra#5360, stage 4, rule `pack-slug-in-core-build-text`). The leaf reading reads
-every regular file named `Dockerfile` or `Dockerfile.*` directly at the repository root or anywhere
-under `docker/`, every regular `*.py` file anywhere under `docker/`, and the root `Makefile`; under
-`docker/` only a `node_modules` folder is not walked. The Python includes the tests of the wayflow
-image, which its Dockerfile copies into the image (`COPY tests/ ./tests/`). These files are read as
-text, without parsing their syntax. A `#` comment, from a `#` at the start of a line or after white
-space to the end of the line, is not read, as no reading of this check reads a comment; so the
-history comments in `docker/wayflow/agent_loader.py` and `docker/sandbox/Dockerfile` stand. The rest of
-a line is split into tokens at white space, quotes, brackets and shell punctuation, and each token is
-judged as a JSON or YAML string is. The key is the leaf with its packages, and a repeat in the file is
-an occurrence, so an inserted line moves no key. The rule landed with 89 entries, all in the tests of
-the wayflow image under `docker/wayflow/tests/`, which name real agent packs as fixtures; each names
-cinatra#4853, which gives those fixtures made-up names. The gates workflow's filter names the same
-files (`Dockerfile`, `Dockerfile.*`, `docker/**/Dockerfile`, `docker/**/Dockerfile.*`,
-`docker/**/*.py`, `Makefile`). Stated limits: a name after ` #` inside a string, a leaf joined to other
-characters, the PHP under `docker/wordpress/` and `docker/drupal/` (plugins and seed content of the
-development WordPress and Drupal sites the connectors are tried against, not core's build or boot),
-shell scripts, `.env.example` (an example the build does not load), `patches/` (a patch of a
-third-party package), SQL migration bodies (the frozen legacy entries 0001 and 0002; every new
-migration is a module under `migrations/core/`), YAML under `.github/` and `scripts/`, names no lock
-pins (above) and symbolic links are not read.
+Build and boot text (cinatra#5360, stage 4, rule `pack-slug-in-core-build-text`). The rule reads every
+regular file named `Dockerfile`, `Dockerfile.*` or `.dockerignore` directly at the repository root or
+anywhere under `docker/`, every regular `*.py` file anywhere under `docker/`, and the root `Makefile`;
+under `docker/` only a `node_modules` folder is not walked. The Python includes the tests of the wayflow
+image, which its Dockerfile copies into the image (`COPY tests/ ./tests/`). The file name rule and the
+gates workflow's filter lines (`Dockerfile`, `Dockerfile.*`, `docker/**/Dockerfile`,
+`docker/**/Dockerfile.*`, `.dockerignore`, `docker/**/.dockerignore`, `docker/**/*.py`, `Makefile`)
+agree on every name, `Dockerfile.` included. These kinds have no parser here, so they are read whole,
+comments included, and nothing of their syntax is interpreted; a name in a comment is a finding. (The
+JSON and YAML rules skip comments because a real parser drops them.) A finding is an occurrence of a
+pinned extension's full package name as the lock declares it, `@<scope>/<name>`, or the same without
+its leading `@` (`<scope>/<name>`, as in a path `extensions/<scope>/<name>`), as a literal string whose
+neighbours on both sides are no letter, digit, `.`, `_` or `-`; so a shell default `${a-b-agent}`, a
+subtraction or a longer package name never matches. The key is the package name, and a repeat in the
+file is an occurrence, so an inserted line moves no key. The rule landed with 14 entries, all in the
+tests of the wayflow image under `docker/wayflow/tests/`, which name real agent packs as fixtures; each
+names cinatra#4853, which gives those fixtures made-up names. One comment in
+`docker/wayflow/agent_loader.py` that pointed at a file inside the OpenAI connector's source now names
+the provider connector's adapter instead. Stated limits: a bare name without its scope (62 places in
+these files today, mostly fixture ids in `docker/wayflow/tests/`); the PHP under `docker/wordpress/` and
+`docker/drupal/` (plugins and seed content of the development WordPress and Drupal sites the connectors
+are tried against, not core's build or boot); shell scripts; `.env.example` (an example the build does
+not load); `patches/` (a patch of a third-party package); SQL migration bodies (the frozen legacy
+entries 0001 and 0002; every new migration is a module under `migrations/core/`); code under `scripts/`
+(measured with the root code reading: 63 findings in 11 of 273 files, most of them the gates' own rule
+and carve-out data, such as `scripts/extensions/lib/conformance-rules.mjs` and
+`scripts/ci/extension-suite-gate.mjs`); YAML under `.github/` and `scripts/`; names no lock pins
+(above); and symbolic links are not read.
 
 Reversed connector slugs (cinatra#5364, rule `pack-slug-reversed-in-core`). In the stage 1 positions
 (a string literal, a template without a substitution, JSX text), split by the same separators, a part

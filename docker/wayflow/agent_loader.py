@@ -4124,7 +4124,7 @@ def _read_bridge_token() -> Optional[str]:
 # The ROOT additionally carries `required` (EVERY declared output) and
 # `additionalProperties: false`. That is not decoration: this schema is
 # forwarded VERBATIM into the OpenAI Responses API `text.format.json_schema`
-# (`extensions/cinatra-ai/openai-connector/src/adapter/openai-adapter.ts`), and
+# (by the provider connector's adapter), and
 # the strict structured-output contract requires `required` to name every key in
 # `properties` — an under-specified `required` is a deterministic 400 at the real
 # provider (cinatra#1891 walk-2 DEFECT-2, pinned in

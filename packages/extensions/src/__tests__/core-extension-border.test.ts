@@ -5985,14 +5985,15 @@ describe("core/extension border — pack-slug-in-core-yaml", () => {
   });
 });
 
-// cinatra#5360, stage 4: `pack-slug-in-core-build-text`. The leaf reading also reads the Dockerfiles
-// (root and docker/), the Python under docker/ and the root Makefile, as text without their `#`
-// comments. On a tree without the reading every case fails by assertion.
+// cinatra#5360, stage 4: `pack-slug-in-core-build-text`. The Dockerfiles and .dockerignore files (root
+// and docker/), the Python under docker/ and the root Makefile are read whole, comments included, for
+// the exact package name of a pinned extension, with or without its leading `@`, bounded on both sides.
+// No syntax is interpreted. On a tree without the reading every case fails by assertion.
 describe("core/extension border — pack-slug-in-core-build-text", () => {
   const RULE = "pack-slug-in-core-build-text";
   const SCOPED = "@example-org/quill-ledger-connector";
-  const QUILL = "quill-ledger-connector (@example-org/quill-ledger-connector)";
-  const e = (key: string, rule = RULE) => ({ rule, key, reason: "a standing leaf recorded in a fixture ledger" });
+  const QUILL = SCOPED;
+  const e = (key: string, rule = RULE) => ({ rule, key, reason: "a standing name recorded in a fixture ledger" });
 
   // A fixture tree with the pack named in a lock, a kind table (the gate fails closed without one)
   // and the given files; returns the rule's violations as `file:line detail`, sorted.
@@ -6022,36 +6023,47 @@ describe("core/extension border — pack-slug-in-core-build-text", () => {
   };
 
   const kinds: [string, string, string][] = [
-    ["the root Dockerfile", "Dockerfile", `FROM node:22\nCOPY extensions/example-org/quill-ledger-connector ./ext\n`],
+    ["the root Dockerfile, as a path", "Dockerfile", `FROM node:22\nCOPY extensions/example-org/quill-ledger-connector ./ext\n`],
     ["a Dockerfile.* at the root", "Dockerfile.dev", `FROM node:22\nARG PACK=${SCOPED}\n`],
+    ["a file named Dockerfile. (the workflow glob Dockerfile.* matches it)", "Dockerfile.", `FROM node:22\nARG PACK=${SCOPED}\n`],
     ["a Dockerfile under docker/", "docker/made-up/Dockerfile", `FROM python:3.12\nRUN pip install x && echo "${SCOPED}"\n`],
+    ["the root .dockerignore", ".dockerignore", `node_modules\n!extensions/example-org/quill-ledger-connector\n`],
+    ["a .dockerignore under docker/", "docker/made-up/.dockerignore", `*.log\n!extensions/example-org/quill-ledger-connector/\n`],
     ["Python under docker/", "docker/made-up/loader.py", `REQUIRED = (\n    "${SCOPED}",\n)\n`],
-    ["Python in a tests folder under docker/", "docker/made-up/tests/test_x.py", `def test_x():\n    assert load("quill-ledger-connector")\n`],
+    ["Python in a tests folder under docker/", "docker/made-up/tests/test_x.py", `def test_x():\n    assert load("example-org/quill-ledger-connector")\n`],
     ["the root Makefile", "Makefile", `build:\n\tpnpm --filter ${SCOPED} build\n`],
   ];
   for (const [kind, file, text] of kinds) {
-    it(`reports a made-up pinned pack named in ${kind}, and nothing once the name is gone`, () => {
+    it(`reads the exact package name in ${kind}, and nothing once the name is gone`, () => {
       const got = findingsOf({ [file]: text });
-      expect(got.length).toBe(1);
-      expect(got[0]).toMatch(new RegExp(`^${file.replace(/[.*]/g, "\\$&")}:\\d+ ${QUILL.replace(/[()]/g, "\\$&")}$`));
+      expect(got).toEqual([`${file}:2 ${QUILL}`]);
       expect(findingsOf({ [file]: text.split("quill-ledger-connector").join("ledger-core") })).toEqual([]);
     });
   }
 
-  it("does not read a `#` comment, at the start of a line or after white space", () => {
+  it("reads a comment as text: a name in a comment is a finding, also right after code with no space", () => {
     const got = findingsOf({
-      Dockerfile: `# quill-ledger-connector was built here once\nFROM node:22 # ${SCOPED}\n`,
-      "docker/made-up/loader.py": `x = 1  # "${SCOPED}"\ny = "${SCOPED}"\n`,
-      Makefile: `# ${SCOPED}\nall: ; @true\n`,
+      "docker/made-up/loader.py": `x=1# ${SCOPED}\n`,
+      Dockerfile: `# built from example-org/quill-ledger-connector once\nFROM node:22\n`,
+      Makefile: `all: ; @true # ${SCOPED}\n`,
     });
-    expect(got).toEqual([`docker/made-up/loader.py:2 ${QUILL}`]);
+    expect(got).toEqual([`Dockerfile:1 ${QUILL}`, `Makefile:1 ${QUILL}`, `docker/made-up/loader.py:1 ${QUILL}`]);
+  });
+
+  it("matches no bare name and no longer name: a shell default, a subtraction, a longer package, a file name", () => {
+    const got = findingsOf({
+      "docker/made-up/Dockerfile": "FROM node:22\nRUN echo ${quill-ledger-connector}\n",
+      "docker/made-up/calc.py": "quill = ledger = connector = 1\nx = quill-ledger-connector\n",
+      "docker/made-up/more.py": `A = "${SCOPED}-v2"\nB = "example-org/quill-ledger-connector.json"\nC = "myexample-org/quill-ledger-connector"\n`,
+    });
+    expect(got).toEqual([]);
   });
 
   it("keeps a recorded key when a line is inserted above it, and numbers a second mention as a new occurrence", () => {
     const one = findingsOf({ "docker/made-up/loader.py": `A = "${SCOPED}"\n` }).map((x) => x.replace(/:\d+ /, " "));
     const shifted = findingsOf({ "docker/made-up/loader.py": `import os\n\nA = "${SCOPED}"\n` }).map((x) => x.replace(/:\d+ /, " "));
     expect(shifted).toEqual(one);
-    const two = findingsOf({ "docker/made-up/loader.py": `A = "${SCOPED}"\nB = "${SCOPED}"\n` });
+    const two = findingsOf({ "docker/made-up/loader.py": `A = "${SCOPED}"\nB = "example-org/quill-ledger-connector"\n` });
     expect(two).toEqual([`docker/made-up/loader.py:1 ${QUILL}`, `docker/made-up/loader.py:2 ${QUILL} (occurrence 2)`]);
   });
 

@@ -187,20 +187,24 @@
 // pieces, or a short name without a kind suffix (cinatra#5356). YAML under .github/ (CI, not the build,
 // the boot or the deployment) and scripts/ (tooling) is a stated limit.
 //
-// BUILD AND BOOT TEXT (cinatra#5360, stage 4, rule `pack-slug-in-core-build-text`): the leaf reading
-// over every regular file named `Dockerfile` or `Dockerfile.*` directly at the root or anywhere under
-// docker/, every regular `*.py` file anywhere under docker/ (the Python the runtime images run, their
-// tests included: the wayflow Dockerfile copies tests/ into the image), and the root `Makefile`; under
-// docker/ only node_modules is not walked (buildTextFiles). Read as text, without parsing the syntax: a
-// `#` comment (from a `#` at a line start or after white space to the end of the line) is not read, as
-// comments are read by no other reading of this check; the rest of a line is split into tokens at white
-// space, quotes, brackets and shell punctuation, and each token is judged by leafParts. The key is the
-// leaf with its packages and an occurrence number in file order. The gates workflow's filter names the
-// same files. Stated limits: a name after a ` #` inside a string is not read; a leaf joined to other
-// characters is not; the PHP under docker/wordpress and docker/drupal (plugins and seed content of the
-// development WordPress and Drupal sites the connectors are tried against, not core's build or boot),
-// shell scripts, .env.example (an example the build does not load), patches/ (a patch of a third-party
-// package) and symbolic links are not read.
+// BUILD AND BOOT TEXT (cinatra#5360, stage 4, rule `pack-slug-in-core-build-text`): every regular file
+// named `Dockerfile`, `Dockerfile.*` (the same names the filter lines `Dockerfile.*` match, `Dockerfile.`
+// included) or `.dockerignore` directly at the root or anywhere under docker/, every regular `*.py` file
+// anywhere under docker/ (the wayflow image's tests included: its Dockerfile copies tests/ into the
+// image), and the root `Makefile`; under docker/ only node_modules is not walked (buildTextFiles). These
+// kinds have no parser here and are read whole, comments included; nothing of their syntax is
+// interpreted (the JSON and YAML stages skip comments because a real parser drops them). A finding is
+// an occurrence of a pinned extension's full package name as the lock declares it, `@<scope>/<name>`,
+// or the same without its `@` (`<scope>/<name>`, the form of a path `extensions/<scope>/<name>`), as a
+// literal string whose neighbours on both sides are no letter, digit, `.`, `_` or `-`. The key is the
+// package name with an occurrence number in file order. The gates workflow's filter names the same
+// files. Stated limits: a bare name without its scope (62 places in these files today, mostly fixture
+// ids in docker/wayflow/tests) is not read; the PHP under docker/wordpress and docker/drupal (plugins and
+// seed content of the development WordPress and Drupal sites, not core's build or boot), shell scripts,
+// .env.example (an example the build does not load), patches/ (a patch of a third-party package), SQL
+// migration bodies, code under scripts/ (measured: 63 findings of the root code reading in 11 of 273
+// files, most of them the gates' own rule and carve-out data, such as conformance-rules.mjs and
+// extension-suite-gate.mjs) and symbolic links are not read.
 //
 // TOOL-NAME SETS (cinatra#5364, rule `pack-named-tool-name-set`): a set named
 // `*TOOL_NAMES`/`*ToolNames` whose value is `new Set([...])` or an array literal is read by the parser. The same word
@@ -2696,21 +2700,25 @@ export function scanYamlFile({ file, text, packs }) {
   });
 }
 
-/** `pack-slug-in-core-build-text` (cinatra#5360, stage 4): the leaf reading over the build and boot
- *  files of other kinds outside src/ and packages/: the Dockerfiles, the Python the runtime images run
- *  and the root Makefile. Its own rule id, so the base guard seeds it once. */
+/** `pack-slug-in-core-build-text` (cinatra#5360, stage 4): the exact package names of the pinned
+ *  extensions in the build and boot files of other kinds outside src/ and packages/: the Dockerfiles,
+ *  the .dockerignore files, the Python the runtime images run and the root Makefile. Its own rule id,
+ *  so the base guard seeds it once. */
 export const BUILD_TEXT_RULE = "pack-slug-in-core-build-text";
 
-/** A Dockerfile by its name: `Dockerfile` or `Dockerfile.<suffix>`. */
-const DOCKERFILE_NAME_RE = /^Dockerfile(?:\..+)?$/;
+/** A Dockerfile by its name: `Dockerfile` or `Dockerfile.` followed by anything (also nothing), the
+ *  names the workflow's filter lines `Dockerfile.*` and `docker/**\/Dockerfile.*` match. */
+const DOCKERFILE_NAME_RE = /^Dockerfile(?:\..*)?$/;
 
 /** The build and boot text files this rule reads, repo-relative and sorted: every regular file named
- *  `Dockerfile` or `Dockerfile.*` directly at the repository root or anywhere under docker/, every
- *  regular `*.py` file anywhere under docker/, and the root `Makefile`. Under docker/ only a
- *  node_modules folder is not walked (as yamlFiles); a symbolic link is not followed. */
+ *  `Dockerfile`, `Dockerfile.*` or `.dockerignore` directly at the repository root or anywhere under
+ *  docker/, every regular `*.py` file anywhere under docker/, and the root `Makefile`. Under docker/
+ *  only a node_modules folder is not walked (as yamlFiles); a symbolic link is not followed. */
 export function buildTextFiles(repoRoot) {
+  const isRootKind = (name) => DOCKERFILE_NAME_RE.test(name) || name === ".dockerignore" || name === "Makefile";
+  const isDockerKind = (name) => DOCKERFILE_NAME_RE.test(name) || name === ".dockerignore" || name.endsWith(".py");
   const out = readdirSync(repoRoot, { withFileTypes: true })
-    .filter((e) => e.isFile() && (DOCKERFILE_NAME_RE.test(e.name) || e.name === "Makefile"))
+    .filter((e) => e.isFile() && isRootKind(e.name))
     .map((e) => e.name);
   const walk = (dir) => {
     if (!existsSync(join(repoRoot, dir))) return;
@@ -2718,45 +2726,48 @@ export function buildTextFiles(repoRoot) {
       const rel = `${dir}/${e.name}`;
       if (e.isDirectory()) {
         if (e.name !== "node_modules") walk(rel);
-      } else if (e.isFile() && (DOCKERFILE_NAME_RE.test(e.name) || e.name.endsWith(".py"))) out.push(rel);
+      } else if (e.isFile() && isDockerKind(e.name)) out.push(rel);
     }
   };
   walk(YAML_DIR);
   return out.sort();
 }
 
-/** The characters that end a token of a build or boot text line: white space, quotes, brackets,
- *  `;`, `<`, `>`, `|`, `$` and `\`. Each token is then judged by leafParts, as a JSON or YAML string. */
-const BUILD_TEXT_TOKEN_SPLIT = /[\s"'`()[\]{};<>|$\\]+/;
+/** The full package names this rule looks for: every package of the pack universe whose leaf ends in a
+ *  kind suffix (the packages packLeafNames reads), sorted. */
+function buildTextPackageNames(packs) {
+  return [...new Set([...packLeafNames(packs).values()].flat())].sort();
+}
 
-/** The findings of one build or boot text file. Read as text, without parsing the file's syntax: a
- *  comment is not read, as in every other reading of this check; here a comment is the text from a `#`
- *  that starts a line or follows white space, to the end of the line (the comment of a Dockerfile, a
- *  Makefile, a shell recipe and Python). The rest of each line is split into tokens
- *  (BUILD_TEXT_TOKEN_SPLIT) and each token is judged by leafParts. The key is the leaf and its packages,
- *  a repeat in the file numbered `(occurrence n)` in file order, so an inserted line moves no key. */
+/** The findings of one build or boot text file. The file has no parser here and is read whole, comments
+ *  included: nothing of its syntax is interpreted. A finding is an occurrence of a pinned extension's
+ *  full package name as the lock declares it, `@<scope>/<name>`, or the same without its leading `@`
+ *  (`<scope>/<name>`, the form of a path such as `extensions/<scope>/<name>`), as a literal string
+ *  bounded on both sides: the character before it and the character after it are no letter, digit,
+ *  `.`, `_` or `-`, so it is not part of a longer name. The key is the package name, a repeat in the
+ *  file numbered `(occurrence n)` in file order, so an inserted line moves no key. */
 export function scanBuildTextFile({ file, text, packs }) {
-  const leaves = packLeafNames(packs);
+  const names = buildTextPackageNames(packs);
+  const esc = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const hits = [];
+  for (const name of names) {
+    const re = new RegExp(`(?<![A-Za-z0-9._-])@?${esc(name.slice(1))}(?![A-Za-z0-9._-])`, "g");
+    for (const m of text.matchAll(re)) hits.push({ name, index: m.index });
+  }
+  hits.sort((a, b) => a.index - b.index || a.name.localeCompare(b.name));
   const out = [];
   const counts = new Map();
-  text.split("\n").forEach((raw, i) => {
-    const line = raw.replace(/(^|\s)#.*$/, "$1");
-    for (const token of line.split(BUILD_TEXT_TOKEN_SPLIT)) {
-      if (!token) continue;
-      for (const leaf of leafParts(token, leaves)) {
-        const owners = leaves.get(leaf);
-        out.push(
-          finding(
-            BUILD_TEXT_RULE,
-            file,
-            i + 1,
-            occurrenceDetail(counts, BUILD_TEXT_RULE, `${leaf} (${owners.join(", ")})`),
-            `core names the pack ${owners.join(", ")} by its unscoped name in a build or boot file; behaviour follows a declaration, never a pack's name`,
-          ),
-        );
-      }
-    }
-  });
+  for (const { name, index } of hits) {
+    out.push(
+      finding(
+        BUILD_TEXT_RULE,
+        file,
+        text.slice(0, index).split("\n").length,
+        occurrenceDetail(counts, BUILD_TEXT_RULE, name),
+        `core names the pack ${name} in a build or boot file; behaviour follows a declaration, never a pack's name`,
+      ),
+    );
+  }
   return out;
 }
 
