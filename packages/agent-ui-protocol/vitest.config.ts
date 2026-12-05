@@ -13,17 +13,17 @@ const a2aStub = path.join(
 
 export default defineConfig({
   resolve: {
+    // Vite 8 native: resolve workspace specifiers through the root
+    // tsconfig.json `paths` (generated from config/build-config.manifest.json),
+    // the same mapping real callers use, so a test that imports a public
+    // subpath exercises the production mapping. The `alias` block below runs
+    // first, so the stubs still win.
+    tsconfigPaths: true,
     alias: {
       // "server-only" is a Next.js-only package — stub it in the test environment
       "server-only": serverOnlyStub,
       // @cinatra-ai/a2a pulls in Redis/DB deps; stub it so unit tests stay isolated
       "@cinatra-ai/a2a": a2aStub,
-      // Public subpath of this package (mirrors tsconfig.json), so a test
-      // imports it by its package specifier as a caller does.
-      "@cinatra-ai/agent-ui-protocol/choice-translator": path.join(
-        __dirname,
-        "src/a2ui-choice-translator.ts",
-      ),
     },
   },
   test: {

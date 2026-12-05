@@ -244,9 +244,13 @@ describe("translateChoiceGateToA2Ui", () => {
   });
 
   it("is importable through its public package subpath", async () => {
-    const mod = (await import("@cinatra-ai/agent-ui-protocol/choice-translator")) as Record<string, unknown>;
-    expect(typeof mod.translateChoiceGateToA2Ui).toBe("function");
-    expect(mod.CHOICE_SELECTED_PATH).toBe("/selected");
+    // Resolved through the root tsconfig.json paths (vitest.config.ts has no
+    // hand-written alias for it), the mapping real callers use.
+    const viaPublic = (await import("@cinatra-ai/agent-ui-protocol/choice-translator")) as Record<string, unknown>;
+    const direct = (await import("../a2ui-choice-translator")) as Record<string, unknown>;
+    expect(typeof viaPublic.translateChoiceGateToA2Ui).toBe("function");
+    expect(viaPublic.translateChoiceGateToA2Ui).toBe(direct.translateChoiceGateToA2Ui);
+    expect(viaPublic.CHOICE_SELECTED_PATH).toBe(direct.CHOICE_SELECTED_PATH);
   });
 
   it("stays off the server entry, which existing routes already reach", async () => {
