@@ -543,7 +543,7 @@ describe("cinatra#3089 - the dispatch binds the steps of the source the loader m
   it("a mounted source whose end binds an artifact output binds that it declares one (cinatra#5629)", async () => {
     bindTemplate({ ...makeTemplate(), approvalPolicy: { steps: rowSteps(false) } });
     mounted(withEndOutputs([
-      { title: "draft", type: "string", cinatra: { artifact: { extension: "@cinatra-ai/blog-post-artifact", contentFrom: "draft", declaredMime: "text/markdown", titleFrom: "title" } } },
+      { title: "draft", type: "string", cinatra: { artifact: { extension: "@example/report-artifact", contentFrom: "draft", declaredMime: "text/markdown", titleFrom: "title" } } },
       { title: "title", type: "string" },
     ]));
     await run();
