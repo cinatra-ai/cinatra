@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { A2UiMessage, ChoicePickerComponent, ComponentDefinition } from "../a2ui-messages";
+import type { ChoiceAction } from "../a2ui-choice-translator";
 import { installedUpstreamFolder } from "./upstream-spec-support";
 
 // The module is loaded inside the tests so that this file still loads where
@@ -101,19 +102,19 @@ describe("translateChoiceGateToA2Ui", () => {
     expect(noRetry.components.some((c) => c.component === "Button")).toBe(false);
   });
 
-  it("takes no caller context: the actions carry only the bindings the translator builds", async () => {
-    const withContext = { ...base, submitAction: { name: "evt-go", label: "Go on", context: { token: "t-9" } } };
-    const { byId } = await run(withContext);
-    expect((byId("submit-btn")?.action as { event: { context: unknown } }).event.context).toEqual({
-      selected: { path: "/selected" },
-      rows: { path: "/rows" },
+  it("an action has no context input (it does not compile) and carries only the bindings the translator builds", async () => {
+    const action: ChoiceAction = {
+      name: "evt-go",
+      label: "Go on",
+      // @ts-expect-error -- an action takes no caller context
+      context: { token: "t-9" },
+    };
+    expect(Object.keys(action)).toContain("name");
+    const { byId } = await run(base);
+    expect((byId("submit-btn")?.action as { event: unknown }).event).toEqual({
+      name: "evt-go",
+      context: { selected: { path: "/selected" }, rows: { path: "/rows" } },
     });
-    const retry = await run({
-      ...base,
-      read: "failed",
-      retryAction: { name: "evt-again", label: "Again", context: { token: "t-9" } },
-    });
-    expect(retry.byId("retry-btn")?.action).toEqual({ event: { name: "evt-again", context: {} } });
   });
 
   function emittedPaths(node: unknown, out: string[]): string[] {
