@@ -8,15 +8,21 @@
 // parser gives its text. Nothing else in the file is read as a command: not a
 // `name`, an `env` value, a `with` input (a `run` key inside it included), a
 // comment, or text inside another key's block scalar. The command reading
-// applied to that text is unchanged (the forms below). The key, the value, its
-// line and its column come from the parser's nodes, however the key is spelled
-// (`run:`, `run :`, `"run":`, `? run`); no pattern over the source finds a
-// `run`. Not read: a `run` given by an alias or a merge key (`<<`), an empty
-// `run`. Refused by line: a step written as a flow mapping (`- { run: x }`)
-// and a `run` whose value is a sequence or a mapping. A workflow file the
-// parser rejects (a duplicate key included) fails the check. The step's other keys (`working-directory`, `if`, `shell`,
-// `continue-on-error`) and the job's `runs-on` and `if` are still read by the
-// line walk around that `run` line, with the residuals listed below.
+// applied to that text is unchanged (the forms below). The `jobs` and `steps`
+// keys, the `run` key, its value and its line come from the parser's nodes,
+// however a key is spelled (`run:`, `run :`, `"run":`, `? run`, `steps: #
+// note`); no pattern over the source finds them. The step's other keys
+// (`working-directory`, `if`, `shell`, `continue-on-error`) and the job's
+// `runs-on`, `if` and `continue-on-error` are read from the same parsed step
+// and job nodes. Not read: a `run` given by an alias or a merge key (`<<`), an
+// empty `run`; a step or job key given by an alias reads as empty. Refused by
+// line: a step written as a flow mapping (`- { run: x }`) and a `run` whose
+// value is a sequence or a mapping. A workflow file the parser rejects (a
+// duplicate key included) fails the check. Still read from the source text:
+// the workflow's triggers (`on:`, workflowRunsOnChanges), with the residuals
+// listed below. The line readers jobIsLiterallyDisabled, runKeyIsStep and
+// jobRunsOnLinux stay exported for their existing tests; no reading here
+// calls them.
 //
 //   1. PIN → FILE. Every test file explicitly pinned in a workflow
 //      `vitest run` / `node --test` invocation MUST exist on disk.
@@ -704,17 +710,18 @@ export function hasTopLevelRedirect(seg) {
 // `run: >-` (newlines are spaces, so a single `vitest run` spans its lines).
 /**
  * The `run` values of every step of every job, taken from the `yaml` parser's
- * own nodes: `Map<line (1-based, of the run key), { text, style, keyIndent }>`.
+ * own nodes: `Map<line (1-based, of the run key), { text, style, step, job }>`.
  * A step is an item of a job's `steps` sequence, a job an entry of the
- * top-level `jobs` mapping; its `run` is the pair whose key node is the scalar
- * `run`, however the key is spelled (plain, quoted, `run :`, `? run`, with a
- * tag or an anchor). `text` is the value node's string (a scalar of any style;
- * a non-string scalar as its string), `style` "literal" (`|`), "folded" (`>`)
- * or "inline" (plain or quoted, one line or several), `keyIndent` the column
- * of the step mapping's keys (from the node's own position). Not read: a
- * `run` given by an alias (`run: *cmd`) or through a merge key (`<<`), an
- * empty `run`, a step that is not a mapping, a job without a `steps`
- * sequence. Refused, by line: a step written as a flow mapping
+ * top-level `jobs` mapping (every key as the parser reads it: quoted, spaced
+ * or followed by a comment); its `run` is the pair whose key node is the
+ * scalar `run`, however the key is spelled (plain, quoted, `run :`, `? run`,
+ * with a tag or an anchor). `text` is the value node's string (a scalar of any
+ * style; a non-string scalar as its string), `style` "literal" (`|`),
+ * "folded" (`>`) or "inline" (plain or quoted, one line or several); `step`
+ * and `job` are the parsed nodes the step's and the job's other keys are read
+ * from. Not read: a `run` given by an alias (`run: *cmd`) or through a merge
+ * key (`<<`), an empty `run`, a step that is not a mapping, a job without a
+ * `steps` sequence. Refused, by line: a step written as a flow mapping
  * (`- { run: x }`) and a `run` whose value is a sequence or a mapping. Throws
  * on a file the parser reports as invalid YAML (a duplicate key included).
  */
@@ -737,93 +744,62 @@ export function parsedRunPositions(yamlText) {
       if (!isScalar(pair.value)) throw new Error(`line ${line}: a step \`run\` whose value is not a scalar is not read`);
       if (pair.value.value === null || pair.value.value === undefined) continue;
       const style = pair.value.type === "BLOCK_LITERAL" ? "literal" : pair.value.type === "BLOCK_FOLDED" ? "folded" : "inline";
-      const keyIndent = lineCounter.linePos(step.range[0]).col - 1;
-      out.set(line, { text: String(pair.value.value), style, keyIndent });
+      out.set(line, { text: String(pair.value.value), style, step, job: job.value });
     }
   }
   return out;
 }
 
-// Every step `run` of a workflow (parsedRunPositions), with what the line walk
-// reads around its line: the step's folder, flags and shell.
+/** A key's value on a parsed mapping node as text: undefined when absent, "" when empty; a list or mapping as its scalar words joined by spaces. */
+function nodeText(map, key) {
+  if (!map.has(key)) return undefined;
+  const node = map.get(key, true);
+  const words = (n) => (isScalar(n) ? (n.value === null || n.value === undefined ? [] : [String(n.value)]) : isSeq(n) ? n.items.flatMap(words) : isMap(n) ? n.items.flatMap((p) => words(p.value)) : []);
+  return words(node).join(" ");
+}
+
+// Every step `run` of a workflow (parsedRunPositions), with the step's and the
+// job's other keys, read from the same parsed nodes: its folder, flags and
+// shell.
 export function extractRunBlocks(yamlText) {
-  const lines = yamlText.split("\n");
   const blocks = [];
-  for (const [line, { text, style, keyIndent }] of [...parsedRunPositions(yamlText)].sort((x, y) => x[0] - y[0])) {
-    const i = line - 1;
+  for (const [line, { text, style, step, job }] of [...parsedRunPositions(yamlText)].sort((x, y) => x[0] - y[0])) {
     // A step DISABLED with a literal-false `if:` never runs, so the runner it
     // holds proves nothing. Non-trivial `if:` expressions are NOT evaluated —
     // they depend on run context this gate cannot see — and are treated as
     // executing (documented residual, same class as the branch-protection
     // limitation on findRootSuiteInvocations).
-    if (stepIsLiterallyDisabled(lines, i, keyIndent) || jobIsLiterallyDisabled(lines, i)) {
-      continue;
-    }
-    const { dir: baseCwd, unknown: baseCwdUnknown } = stepWorkingDirectory(lines, i, keyIndent);
-    // `continue-on-error: true` (step or job) means a failure here does NOT
-    // fail the check. Reported, not enforced — so direction 3 must not credit a
-    // runner living inside one. Directions 1 and 2 ignore the flag: an
-    // existence check does not care whether the step blocks, and the audit
-    // direction's own `node --test` pins are all in enforcing steps.
-    const nonBlocking = stepContinuesOnError(lines, i, keyIndent) || jobContinuesOnError(lines, i);
+    const stepIf = nodeText(step, "if");
+    const jobIf = nodeText(job, "if");
+    if ((stepIf !== undefined && isLiterallyFalse(stepIf)) || (jobIf !== undefined && isLiterallyFalse(jobIf))) continue;
+    // The step's `working-directory`: a pinned path is relative to it. An
+    // expansion (`${{ env.WD }}`) names a directory this walk cannot know:
+    // `unknown` is distinct from "" (the repo root, also for an empty value).
+    const wd = (nodeText(step, "working-directory") ?? "").trim();
+    const baseCwdUnknown = hasUnquotedExpansion(wd);
+    const baseCwd = baseCwdUnknown ? "" : wd.replace(/^\.\//, "").replace(/\/$/, "");
+    // `continue-on-error` (step or job) that is not literally false means a
+    // failure here does NOT fail the check. Reported, not enforced — so
+    // direction 3 must not credit a runner living inside one. Directions 1 and
+    // 2 ignore the flag.
+    const stepCoe = nodeText(step, "continue-on-error");
+    const jobCoe = nodeText(job, "continue-on-error");
+    const nonBlocking = (stepCoe !== undefined && stepCoe !== "" && !isLiterallyFalse(stepCoe)) || (jobCoe !== undefined && jobCoe !== "" && !isLiterallyFalse(jobCoe));
     // A job's `runs-on` decides the DEFAULT shell: Linux gets `bash -e`, Windows
     // gets PowerShell, whose failure semantics this walk does not model at all.
     // Anything not demonstrably a Linux runner is refused.
-    const linuxRunner = jobRunsOnLinux(lines, i);
+    const runsOn = nodeText(job, "runs-on");
+    const linuxRunner = runsOn !== undefined && runsOnValueIsLinux(runsOn);
     // A step-level `shell:` replaces GitHub's default `bash -e {0}`, and with it
     // the failure semantics direction 3's walk reasons about. Carried so that
     // walk can refuse a shell it does not model (see isErrexitBashShell).
-    const shell = stepShell(lines, i, keyIndent);
-    // Every position the parser gives is a step's `run` (parsedRunPositions);
-    // runKeyIsStep stays as the line walk's own reading of the same fact.
-    const isStep = runKeyIsStep(lines, i, keyIndent);
-    blocks.push({ body: text, fold: style, baseCwd, baseCwdUnknown, nonBlocking, shell, isStep, linuxRunner, startLine: line });
+    const shell = nodeText(step, "shell") ?? "";
+    blocks.push({ body: text, fold: style, baseCwd, baseCwdUnknown, nonBlocking, shell, isStep: true, linuxRunner, startLine: line });
   }
   return blocks;
 }
 
-// The line range of the step owning the `run:`/key at `runIdx`, bounded by its
-// list marker at `keyIndent - 2` and the next sibling marker (or a dedent past
-// it). Shared by the `working-directory:` and `if:` lookups so both read the
-// same step.
-export function stepBounds(lines, runIdx, keyIndent) {
-  const markerIndent = keyIndent - 2;
-  let start = 0;
-  for (let k = runIdx; k >= 0; k--) {
-    const ln = lines[k];
-    if (ln.trim() === "") continue;
-    const ind = ln.length - ln.trimStart().length;
-    if (ind === markerIndent && /^\s*- /.test(ln)) { start = k; break; }
-    if (ind < markerIndent) { start = k + 1; break; }
-  }
-  let end = lines.length;
-  for (let k = start + 1; k < lines.length; k++) {
-    const ln = lines[k];
-    if (ln.trim() === "") continue;
-    const ind = ln.length - ln.trimStart().length;
-    if (ind <= markerIndent) { end = k; break; }
-  }
-  return { start, end };
-}
 
-// Is the step holding the `run:` at `runIdx` switched OFF by a literal-false
-// `if:`? Only the unambiguous forms count — `if: false`, `if: ${{ false }}`,
-// `if: 'false'`. Anything expression-shaped is left alone: this gate cannot
-// evaluate run context, and guessing would either credit a skipped step or
-// discredit a real one.
-export function stepIsLiterallyDisabled(lines, runIdx, keyIndent) {
-  const { start, end } = stepBounds(lines, runIdx, keyIndent);
-  for (let k = start; k < end; k++) {
-    const ln = lines[k];
-    const m = ln.match(/^\s*(?:- )?["']?if["']?:\s*(.+?)\s*$/);
-    if (!m) continue;
-    const ind = ln.length - ln.trimStart().length;
-    const keyCol = /^\s*- /.test(ln) ? ind + 2 : ind;
-    if (keyCol !== keyIndent) continue;
-    if (isLiterallyFalse(m[1])) return true;
-  }
-  return false;
-}
 
 // A job disabled with a literal-false `if:` takes every step with it. Jobs are
 // mapping keys under `jobs:` at indent 2, so walk BACK from the run line to the
@@ -850,54 +826,7 @@ export function jobIsLiterallyDisabled(lines, runIdx) {
   return false;
 }
 
-// Is the step holding the `run:` at `runIdx` marked `continue-on-error: true`?
-// Same step-bounded, column-anchored lookup as the `if:` check above. Only the
-// literal-true forms count (`true`, `'true'`, `${{ true }}`); an expression is
-// left alone for the same reason a non-trivial `if:` is — this gate cannot
-// evaluate run context, and guessing either way would be wrong.
-export function stepContinuesOnError(lines, runIdx, keyIndent) {
-  const { start, end } = stepBounds(lines, runIdx, keyIndent);
-  for (let k = start; k < end; k++) {
-    const ln = lines[k];
-    const m = ln.match(/^\s*(?:- )?["']?continue-on-error["']?:\s*(.+?)\s*$/);
-    if (!m) continue;
-    const ind = ln.length - ln.trimStart().length;
-    const keyCol = /^\s*- /.test(ln) ? ind + 2 : ind;
-    if (keyCol !== keyIndent) continue;
-    // Literal `false` is the only value that keeps the step blocking. A literal
-    // `true` obviously does not — and neither does an EXPRESSION, because this
-    // gate cannot evaluate one and `continue-on-error: ${{ 1 == 1 }}` is a
-    // perfectly ordinary way to write "true". Unlike the `if:` residual, no
-    // workflow here writes an expression for continue-on-error, so reading an
-    // unevaluable one as non-blocking costs nothing and closes the hole.
-    if (!isLiterallyFalse(m[1])) return true;
-  }
-  return false;
-}
 
-// …and the job-level form, which covers every step it holds. Walks back to the
-// nearest `jobs:` child key exactly as jobIsLiterallyDisabled does.
-export function jobContinuesOnError(lines, runIdx) {
-  let jobStart = -1;
-  for (let k = runIdx; k >= 0; k--) {
-    const ln = lines[k];
-    if (ln.trim() === "" || /^\s*#/.test(ln)) continue;
-    const ind = ln.length - ln.trimStart().length;
-    if (ind === 2 && /^\s{2}["']?[A-Za-z_][\w-]*["']?:/.test(ln)) { jobStart = k; break; }
-    if (ind === 0) return false;
-  }
-  if (jobStart === -1) return false;
-  for (let k = jobStart + 1; k < lines.length; k++) {
-    const ln = lines[k];
-    if (ln.trim() === "") continue;
-    const ind = ln.length - ln.trimStart().length;
-    if (ind <= 2) break;
-    if (ind !== 4) continue;
-    const m = ln.match(/^\s*["']?continue-on-error["']?:\s*(.+?)\s*$/);
-    if (m && !isLiterallyFalse(m[1])) return true;
-  }
-  return false;
-}
 
 // `true`, `${{ true }}`, `'true'`, with an optional trailing YAML comment.
 export function isLiterallyTrue(raw) {
@@ -914,33 +843,6 @@ export function isLiterallyFalse(raw) {
   return expr.toLowerCase() === "false";
 }
 
-// Find a step-level `working-directory:` for the `run:` at `runIdx`. GitHub
-// Actions runs the step's commands from that dir, so a pinned path is relative to
-// it. The key can appear BEFORE or AFTER `run` and may be the step's first key
-// (`- working-directory: …`), so scan the WHOLE step — bounded by its list
-// marker at `keyIndent - 2` — for a `working-directory:` whose KEY column equals
-// `keyIndent`. Returns "" (repo root) if none.
-function stepWorkingDirectory(lines, runIdx, keyIndent) {
-  const { start, end } = stepBounds(lines, runIdx, keyIndent);
-  for (let k = start; k < end; k++) {
-    const ln = lines[k];
-    const key = ln.match(/^\s*(?:- )?["']?working-directory["']?:\s*(.+?)\s*$/);
-    if (!key) continue;
-    const ind = ln.length - ln.trimStart().length;
-    const keyCol = /^\s*- /.test(ln) ? ind + 2 : ind; // `- working-directory:` → key sits 2 past the dash
-    if (keyCol !== keyIndent) continue;
-    // Strip a trailing YAML comment BEFORE reading the value. Without this,
-    // `working-directory: packages/a2a # note` fails the value match and falls
-    // back to "" — the REPO ROOT — which is how a package-local run could be
-    // credited as the wholesale root suite.
-    const raw = key[1].replace(/\s#.*$/, "").trim();
-    // An expansion (`${{ env.WD }}`) names a directory this walk cannot know.
-    // `unknown` is distinct from "" and disables every cwd-based judgement.
-    if (hasUnquotedExpansion(raw) || raw === "") return { dir: "", unknown: true };
-    return { dir: raw.replace(/^["']|["']$/g, "").replace(/^\.\//, "").replace(/\/$/, ""), unknown: false };
-  }
-  return { dir: "", unknown: false };
-}
 
 // Is the `run:` at `runIdx` a real STEP command? It must sit in a list item
 // (a `- ` marker at `keyIndent - 2`) whose enclosing mapping key is `steps:`.
@@ -1052,33 +954,24 @@ export function jobRunsOnLinux(lines, runIdx) {
     // spellings of one runner cannot disagree about the shell. What a SET
     // routing variable resolves to is outside what this file can show — see the
     // residual on runsOnExpressionDefaultLabels.
-    const defaults = runsOnExpressionDefaultLabels(value);
-    if (defaults) return defaults.some(labelNamesLinux);
-    // Any OTHER `${{ … }}` — `${{ vars.RUNNER || 'ubuntu-latest' }}`,
-    // `${{ inputs.runner }}` — can resolve to anything, so an expansion with no
-    // readable default is not a demonstrable Linux runner.
-    if (hasUnquotedExpansion(value)) return false;
-    return /ubuntu|linux/i.test(value);
+    return runsOnValueIsLinux(value);
   }
   return false;
 }
 
-// The step-level `shell:` for the `run:` at `runIdx`, or "" when absent (the
-// GitHub default). Same step-bounded, column-anchored lookup as
-// `working-directory:` beside it.
-export function stepShell(lines, runIdx, keyIndent) {
-  const { start, end } = stepBounds(lines, runIdx, keyIndent);
-  for (let k = start; k < end; k++) {
-    const ln = lines[k];
-    const m = ln.match(/^\s*(?:- )?["']?shell["']?:\s*(.+?)\s*$/);
-    if (!m) continue;
-    const ind = ln.length - ln.trimStart().length;
-    const keyCol = /^\s*- /.test(ln) ? ind + 2 : ind;
-    if (keyCol !== keyIndent) continue;
-    return m[1].replace(/\s#.*$/, "").trim().replace(/^["']|["']$/g, "");
-  }
-  return "";
+// A `runs-on` value (its text; a list or a mapping as its words joined by
+// spaces) names a Linux runner: the default label of a `fromJSON(vars.X ||
+// '…')` expression, else no unquoted expansion and a word `ubuntu` or `linux`.
+export function runsOnValueIsLinux(value) {
+  const defaults = runsOnExpressionDefaultLabels(value);
+  if (defaults) return defaults.some(labelNamesLinux);
+  // Any OTHER `${{ … }}` — `${{ vars.RUNNER || 'ubuntu-latest' }}`,
+  // `${{ inputs.runner }}` — can resolve to anything, so an expansion with no
+  // readable default is not a demonstrable Linux runner.
+  if (hasUnquotedExpansion(value)) return false;
+  return /ubuntu|linux/i.test(value);
 }
+
 
 // Map of workspace package name → repo-relative dir (from each tracked
 // package.json `name`). Lets `pnpm --filter <name> exec vitest …` resolve to the

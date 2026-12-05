@@ -6,18 +6,19 @@
 // scripts/audit/ci-pinned-tests-exist.mjs) on made-up workflows: a test command
 // written in a `name`, an `env` value, a YAML comment, a `with` input or inside
 // another key's block scalar is not read; the same command as a step's `run`
-// (block scalar, folded scalar, one line) is. On the real workflows, against
-// the `run:` key lines the earlier line walk read: the parser adds no
-// position, and each position only the walk read is one its own step reading
-// (runKeyIsStep) does not take as a step (today one: a job `outputs: run:`
-// expression in works-after-proof.yml).
+// (block scalar, folded scalar, one line) is; `jobs` and `steps` keys however
+// spelled carry their steps to the enforcing reading. On the real workflows:
+// the positions the checker reports are exactly the step `run` values of the
+// parsed documents (walked here with the `yaml` API alone), and no documented
+// refusal occurs.
 
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
+import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument } from "yaml";
 
 import * as checker from "../ci-pinned-tests-exist.mjs";
 
@@ -137,32 +138,79 @@ describe("every spelling of a step's `run` the parser accepts (cinatra#5528)", (
   });
 });
 
-describe("the real workflows: the parser drops no step `run` (cinatra#5528)", () => {
-  it("the parser adds no position to the earlier line walk's, and drops only positions that are not steps", () => {
-    expect(typeof checker.parsedRunPositions, "parsedRunPositions is exported").toBe("function");
-    const dir = join(REPO_ROOT, ".github", "workflows");
-    let total = 0;
-    for (const file of readdirSync(dir).filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))) {
-      const text = readFileSync(join(dir, file), "utf8");
-      const lines = text.split("\n");
-      // The earlier walk: a `run:` key line, and when it opens a block scalar,
-      // the deeper-indented lines after it skipped.
-      const walked = [];
-      const notStep = new Set();
-      for (let i = 0; i < lines.length; i++) {
-        const m = lines[i].match(/^(\s*)(- )?["']?run["']?:\s?(.*)$/);
-        if (!m) continue;
-        walked.push(i + 1);
-        if (!checker.runKeyIsStep(lines, i, m[1].length + (m[2] ? 2 : 0))) notStep.add(i + 1);
-        if (m[3].trim() && !/^[|>][+-]?\d*\s*$/.test(m[3].trim())) continue;
-        const keyIndent = m[1].length + (m[2] ? 2 : 0);
-        while (i + 1 < lines.length && (lines[i + 1].trim() === "" || lines[i + 1].length - lines[i + 1].trimStart().length > keyIndent)) i++;
-      }
-      const parsed = [...checker.parsedRunPositions(text).keys()];
-      expect(parsed.filter((l) => !walked.includes(l)), `${file}: positions the walk did not read`).toEqual([]);
-      expect(walked.filter((l) => !parsed.includes(l) && !notStep.has(l)), `${file}: step positions the parser dropped`).toEqual([]);
-      total += parsed.length;
+describe("`jobs` and `steps` keys however spelled carry their steps to the enforcing reading (cinatra#5528)", () => {
+  const seg = "pnpm exec vitest run src/run-line.test.ts";
+  /** The enforcing segments (the checker's direction 3 reading) of one made-up workflow. */
+  const enforced = (yamlText) => {
+    const dir = join(mkdtempSync(join(tmpdir(), "run-positions-")), ".github", "workflows");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "w.yml"), yamlText);
+    return [...checker.enforcingRunnerSegments(dir)].map((x) => x.seg);
+  };
+  const wf = ({ jobsKey = "jobs:", jobKey = "j:", stepsKey = "steps:" } = {}) =>
+    `on: [pull_request]\n${jobsKey}\n  ${jobKey}\n    runs-on: ubuntu-latest\n    ${stepsKey}\n      - run: ${seg}\n`;
+
+  it("counts an enforcing runner under `steps: # comment`", () => {
+    expect(enforced(wf({ stepsKey: "steps: # the steps" }))).toEqual([seg]);
+  });
+
+  it("counts it under `steps :`, `\"steps\":`, `jobs: # comment` and a job key that needs quoting", () => {
+    expect(enforced(wf({ stepsKey: "steps :" }))).toEqual([seg]);
+    expect(enforced(wf({ stepsKey: '"steps":' }))).toEqual([seg]);
+    expect(enforced(wf({ jobsKey: "jobs: # the jobs" }))).toEqual([seg]);
+    expect(enforced(wf({ jobKey: '"job.one":' }))).toEqual([seg]);
+  });
+
+  it("reads the step's and the job's keys from the parsed nodes: a quoted `if: 'false'`, a `continue-on-error` job, a Windows job", () => {
+    expect(enforced(wf().replace(`      - run: ${seg}`, `      - if: 'false'\n        run: ${seg}`))).toEqual([]);
+    expect(enforced(wf().replace("    runs-on: ubuntu-latest", "    runs-on: ubuntu-latest\n    continue-on-error: true"))).toEqual([]);
+    expect(enforced(wf().replace("runs-on: ubuntu-latest", "runs-on: windows-latest"))).toEqual([]);
+  });
+});
+
+/** The step `run` lines of one workflow text, walked with the `yaml` API alone (no source pattern). */
+function stepRunLines(text) {
+  const lineCounter = new LineCounter();
+  const doc = parseDocument(text, { lineCounter });
+  const jobs = isMap(doc.contents) ? doc.contents.get("jobs", true) : null;
+  const out = [];
+  for (const job of isMap(jobs) ? jobs.items : []) {
+    const steps = isMap(job.value) ? job.value.get("steps", true) : null;
+    for (const step of isSeq(steps) ? steps.items : []) {
+      const pair = isMap(step) ? step.items.find((p) => isScalar(p.key) && p.key.value === "run") : null;
+      if (pair && isScalar(pair.value) && !isAlias(pair.value) && pair.value.value != null) out.push(lineCounter.linePos(pair.key.range[0]).line);
     }
-    expect(total).toBeGreaterThan(0);
+  }
+  return out.sort((a, b) => a - b);
+}
+
+/** For every workflow in `dir`: the checker's positions are exactly the parsed step `run` lines, and no refusal is thrown. */
+function positionsHold(dir) {
+  let total = 0;
+  for (const file of readdirSync(dir).filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))) {
+    const text = readFileSync(join(dir, file), "utf8");
+    expect(() => checker.extractRunBlocks(text), file).not.toThrow();
+    expect([...checker.parsedRunPositions(text).keys()].sort((a, b) => a - b), file).toEqual(stepRunLines(text));
+    total += stepRunLines(text).length;
+  }
+  return total;
+}
+
+describe("the real workflows (cinatra#5528)", () => {
+  it("the checker's positions are exactly the step `run` values of the parsed documents, and no refusal occurs", () => {
+    expect(typeof checker.parsedRunPositions, "parsedRunPositions is exported").toBe("function");
+    expect(positionsHold(join(REPO_ROOT, ".github", "workflows"))).toBeGreaterThan(0);
+  });
+
+  it("stays green when a real step's key is rewritten as `run : …` (a copy in a made-up tree)", () => {
+    const dir = join(mkdtempSync(join(tmpdir(), "run-positions-real-")), "workflows");
+    mkdirSync(dir);
+    copyFileSync(join(REPO_ROOT, ".github", "workflows", "build-image.yml"), join(dir, "build-image.yml"));
+    const text = readFileSync(join(dir, "build-image.yml"), "utf8");
+    const key = "\n        run: ";
+    const at = text.indexOf(key);
+    expect(at, "build-image.yml holds a step `run: `").toBeGreaterThan(0);
+    writeFileSync(join(dir, "build-image.yml"), `${text.slice(0, at)}\n        run : ${text.slice(at + key.length)}`);
+    expect(positionsHold(dir)).toBe(stepRunLines(text).length);
   });
 });
