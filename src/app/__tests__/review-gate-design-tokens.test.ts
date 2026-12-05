@@ -29,7 +29,15 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const ROOT = process.cwd();
-const GLOBALS_CSS = readFileSync(join(ROOT, "src/app/globals.css"), "utf8");
+/** The stylesheet as the app composes it: the one token source
+ *  (the design package, cinatra#4726), then the host's own rules. */
+const GLOBALS_CSS = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+  "src/app/globals.css",
+]
+  .map((rel) => readFileSync(join(ROOT, rel), "utf8"))
+  .join("\n");
 
 const REVIEW_GATE_SOURCES = [
   "packages/agents/src/review-gate-card.tsx",
@@ -87,11 +95,13 @@ function block(selector: string): Map<string, string> {
   const out = new Map<string, string>();
   let seen = 0;
   for (const rule of RULES) {
-    if (rule.selector !== selector) continue;
+    // A pack block lists its selectors (cinatra#4728): the retro blocks keep
+    // `.cinatra` and `.dark` as one part of the list.
+    if (!rule.selector.split(",").map((part) => part.trim()).includes(selector)) continue;
     seen += 1;
     for (const [k, v] of declarations(rule.body)) out.set(k, v);
   }
-  if (seen === 0) throw new Error(`no \`${selector}\` block in globals.css`);
+  if (seen === 0) throw new Error(`no \`${selector}\` block in the stylesheet`);
   return out;
 }
 

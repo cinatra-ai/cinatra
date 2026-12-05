@@ -16,7 +16,7 @@ for (const palette of ["cinatra", "dark"] as const) {
     // came in CI (cinatra#4188). The theme class, the fonts and the
     // auto-waiting locators below are this test's readiness reading.
     await page.reload({ waitUntil: "load" });
-    await expect(page.locator("html")).toHaveClass(new RegExp(`(?:^|\\s)${palette}(?:\\s|$)`));
+    await expect(page.locator("html")).toHaveAttribute("data-mode", palette === "dark" ? "dark" : "light");
     await page.evaluate(() => document.fonts.ready);
 
     const row = page.locator("div.grid").filter({ has: page.getByRole("heading", { name: "Separator", exact: true }) });

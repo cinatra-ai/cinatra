@@ -21,16 +21,17 @@ const PARITY_TOLERANCE = 1.5;
 /** The floor a mark that carries meaning but is not text may never fall under. */
 const NON_TEXT_FLOOR = 3;
 
+/** The one token source (cinatra#4726); src/app/globals.css imports it and
+ *  declares no palette of its own. */
 const SOURCES = {
-  "src/app/globals.css": readFileSync(
-    path.join(process.cwd(), "src/app/globals.css"),
-    "utf8",
-  ),
   "packages/design/src/tokens.css": readFileSync(
     path.join(process.cwd(), "packages/design/src/tokens.css"),
     "utf8",
   ),
 } as const;
+
+/** The host stylesheet, read where an APPLICATION rule is inspected. */
+const HOST_CSS = readFileSync(path.join(process.cwd(), "src/app/globals.css"), "utf8");
 
 /** The declaration body of a top-level block, by its selector. */
 function block(css: string, selector: string): string {
@@ -139,7 +140,7 @@ describe("the etched rule is visible in dark", () => {
 
 describe("the fix is the token, never a second divider style", () => {
   it("`.divider-etched` still paints the drawing's paired 1px lines with a 5px gap", () => {
-    const css = SOURCES["src/app/globals.css"];
+    const css = HOST_CSS;
     const start = css.indexOf(".divider-etched {");
     expect(start, "the etched-rule utility must still exist").toBeGreaterThan(-1);
     const body = css.slice(start, css.indexOf("}", start));

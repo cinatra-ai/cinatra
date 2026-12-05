@@ -2930,3 +2930,27 @@ describe("ci-pinned-tests-exist — exception files compared with the base", () 
     expect(res.stderr).toMatch(/cannot be compared with the base: the base "origin\/no-such-base-3832" did not resolve/);
   });
 });
+
+// cinatra#5528: `pnpm -C <package> exec vitest run <files>` (a form the
+// workflows use) runs in that package, so its pins resolve there, not root-wide.
+describe("a pin under `pnpm -C <package>` resolves in that package (cinatra#5528)", () => {
+  const fixture = (run) => {
+    const root = mkdtempSync(join(tmpdir(), "pin-c-"));
+    const workflowDir = join(root, ".github", "workflows");
+    mkdirSync(workflowDir, { recursive: true });
+    writeFileSync(join(workflowDir, "w.yml"), `on: [pull_request]\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ${run}\n`);
+    return { root, workflowDir };
+  };
+  const tracked = ["packages/q/src/live.test.ts", "packages/r/src/stale.test.ts"];
+
+  it("reports a stale pin that only another package's file would satisfy", () => {
+    const { root, workflowDir } = fixture("pnpm -C packages/q exec vitest run src/stale.test.ts src/live.test.ts --no-coverage");
+    expect(findMissingPinnedTests(root, workflowDir, tracked, new Map()).map((m) => m.resolved)).toEqual(["packages/q/src/stale.test.ts"]);
+  });
+
+  it("credits only the package's own file as run", () => {
+    const { root, workflowDir } = fixture("pnpm -C packages/q exec vitest run src/stale.test.ts src/live.test.ts --no-coverage");
+    expect([...resolveWorkflowPins(root, workflowDir, tracked, new Map()).resolved]).toEqual(["packages/q/src/live.test.ts"]);
+    expect([...resolveEnforcedPins(root, workflowDir, tracked, new Map()).resolved]).toEqual(["packages/q/src/live.test.ts"]);
+  });
+});

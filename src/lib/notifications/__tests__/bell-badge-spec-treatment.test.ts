@@ -48,10 +48,15 @@ const fixtureSrc = readFileSync(
   "utf8",
 );
 
-const globalsSrc = readFileSync(
-  path.join(__dirname, "../../../app/globals.css"),
-  "utf8",
-);
+/** The stylesheet as the app composes it: the one token source
+ *  (the design package, cinatra#4726), then the host's own rules. */
+const globalsSrc = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+  "src/app/globals.css",
+]
+  .map((rel) => readFileSync(path.join(__dirname, "../../../..", rel), "utf8"))
+  .join("\n");
 
 const BELL_BADGE_CALL = /<Badge className="([^"]+)">/;
 
@@ -97,8 +102,8 @@ describe("`--attention-foreground` token — always white in BOTH themes (PR #24
   it("is defined exactly once (:root only — no .cinatra/.dark theme override may exist)", () => {
     // The digit on the solid red pill must NEVER flip with the theme. The
     // token is theme-invariant by CONSTRUCTION: a single :root definition and
-    // zero per-theme overrides. A second definition anywhere in globals.css
-    // (e.g. inside `.dark`) would reintroduce the flip this pins against.
+    // zero per-theme overrides. A second definition anywhere in the token
+    // source (e.g. inside `.dark`) would reintroduce the flip this pins against.
     const definitions = globalsSrc.match(/^\s*--attention-foreground:/gm) ?? [];
     expect(definitions).toHaveLength(1);
   });
@@ -113,18 +118,33 @@ describe("`--attention-foreground` token — always white in BOTH themes (PR #24
     );
   });
 
-  it("the red fill it sits on is itself theme-invariant (--destructive = --cinatra-red in every theme block)", () => {
-    // Every block that defines --destructive must map it to the invariant
-    // brand red — never a per-theme red variant.
+  it("the red fill it sits on does not change with the mode, and the white digit holds 4.5:1 on it (cinatra#4728)", () => {
+    // The bell draws `bg-destructive` under the always-white digit. Each pack
+    // keeps that fill the same in light and dark, so the digit never needs to
+    // flip: retro maps --destructive to the brand red --cinatra-red in every
+    // block; the neutral pack writes one literal red in both of its blocks.
     const fills = globalsSrc.match(/^\s*--destructive:\s*(.+);/gm) ?? [];
     expect(fills.length).toBeGreaterThan(0);
+    const literals = new Set<string>();
     for (const line of fills) {
-      expect(line).toContain("var(--cinatra-red)");
+      const value = /--destructive:\s*(.+);/.exec(line)![1]!.trim();
+      if (value !== "var(--cinatra-red)") literals.add(value);
     }
+    // At most one literal: the neutral pack's filled bad, the same in both modes.
+    expect([...literals].length).toBeLessThanOrEqual(1);
+    const channel = (hex: string, i: number) => {
+      const v = parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16) / 255;
+      return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    };
+    const luminance = (hex: string) => 0.2126 * channel(hex, 0) + 0.7152 * channel(hex, 1) + 0.0722 * channel(hex, 2);
     const reds = globalsSrc.match(/^\s*--cinatra-red:\s*(.+);/gm) ?? [];
     expect(reds.length).toBeGreaterThan(0);
     for (const line of reds) {
       expect(line).toContain("#a6384f");
+    }
+    for (const red of ["#a6384f", ...literals]) {
+      expect(red, "the fill is a six-digit hex").toMatch(/^#[0-9a-f]{6}$/i);
+      expect((1.05 / (luminance(red) + 0.05)), `white on ${red}`).toBeGreaterThanOrEqual(4.5);
     }
   });
 });

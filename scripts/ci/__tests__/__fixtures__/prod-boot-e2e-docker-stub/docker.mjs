@@ -51,6 +51,12 @@
 // The `psql`, `sh -c` and `node -e` checks are not run: an exact call gets a fixed
 // answer. The anchor-count query answers `2 2 2 0`, or `2 2 2 1` (one anchor without
 // a digest, which drives the script's digest query) when STUB_DIGESTLESS=1.
+// The row dump (cinatra#5362) is the one `exec -i`: its SQL comes on stdin and must
+// equal `rowsSql`; it answers one installed_extension row per package of the real
+// required lock, plus one row per place the committed list records (the value at the
+// key's JSON Pointer is the package the key names), so the list is neither grown nor stale.
+// The catalog dump (`catalogSql`, stage 2) answers the schema and the tables of those
+// rows, plus one object per catalog place the list records (as often as its count).
 //
 // Env: STUB_STATE (state file), STUB_IMAGE (the IMAGE the script boots),
 // STUB_SOFT_ENV and STUB_HARD_ENV (comma-separated SOFT_ and HARD_REQUIRED_ENV names),
@@ -244,10 +250,61 @@ function execApp(c, cmd) {
   die("unknown exec node code");
 }
 
+/** The keys of the committed boot-row list. */
+function listedKeys() {
+  return Object.keys(JSON.parse(readFileSync(path.join(here, "..", "..", "..", "boot-rows-absent-extensions.list.json"), "utf8")).findings);
+}
+
+/** A catalog key starts with an object kind; a row key with `<schema>.<table>`. */
+function isCatalogKey(key) {
+  return !key.split(" ")[0].includes(".");
+}
+
 /** Answer an exec in the postgres container; the argv must equal one the script sends. */
-function execPg(cmd) {
+function execPg(cmd, stdin) {
   const base = ["psql", "-U", "postgres", "-d", "postgres"];
+  if (stdin !== null) {
+    if (!equal(cmd, [...base, "-tA", "-v", "ON_ERROR_STOP=1"]) || stdin !== CALLS.rowsSql) die("unknown exec -i in postgres");
+    record("rowsSql");
+    const lock = JSON.parse(readFileSync(path.join(here, "..", "..", "..", "..", "..", "cinatra-required-extensions.lock.json"), "utf8"));
+    for (const { packageName } of lock.packages) {
+      process.stdout.write(`cinatra.installed_extension\t${JSON.stringify({ package_name: packageName, required_in_prod: true })}\n`);
+    }
+    for (const key of listedKeys().filter((k) => !isCatalogKey(k))) {
+      const [, table, pointer, pkg] = key.match(/^(\S+) (\S+) -> (.+)$/);
+      const row = {};
+      let at = row;
+      const segs = pointer.split("/").slice(1);
+      segs.forEach((seg, i) => {
+        // A not-installed key names the package itself as the value; a leaf key a text that holds it.
+        at[seg] = i === segs.length - 1 ? (pkg.endsWith(" (not installed)") ? pkg.slice(0, -" (not installed)".length) : `see ${pkg}`) : {};
+        at = at[seg];
+      });
+      process.stdout.write(`${table}\t${JSON.stringify(row)}\n`);
+    }
+    process.exit(0);
+  }
   if (equal(cmd, ["pg_isready", "-U", "postgres", "-q"])) process.exit(0);
+  if (equal(cmd, [...base, "-tA", "-v", "ON_ERROR_STOP=1", "-c", CALLS.catalogSql])) {
+    record("catalogSql");
+    const line = (kind, schema, table, name) => `catalog\t${kind}\t${schema}\t${table}\t${name}\t`;
+    const tables = new Set([line("schema", "", "", "cinatra"), line("table", "cinatra", "", "installed_extension")]);
+    const out = [];
+    for (const key of listedKeys()) {
+      if (!isCatalogKey(key)) {
+        const [schema, table] = key.split(" ")[0].split(".");
+        tables.add(line("table", schema, "", table));
+        continue;
+      }
+      const [, kind, place, count] = key.match(/^(\S+) (\S+) -> .+?(?: \(x(\d+)\))?$/);
+      const parts = place.split(".");
+      const name = parts.pop();
+      for (let i = 0; i < Number(count ?? 1); i += 1) out.push(line(kind, parts[0] ?? "", parts[1] ?? "", name));
+    }
+    // The real query prints one line per object (no DISTINCT): n overloads are n equal lines.
+    process.stdout.write(`${[...tables, ...out].join("\n")}\n`);
+    process.exit(0);
+  }
   if (equal(cmd, [...base, "-tA", "-F", " ", "-c", CALLS.anchorCountsSql])) {
     record("anchorCountsSql");
     process.stdout.write(process.env.STUB_DIGESTLESS === "1" ? "2 2 2 1\n" : "2 2 2 0\n");
@@ -393,10 +450,16 @@ switch (verb) {
     break;
   }
   case "exec": {
-    const [name, ...cmd] = rest;
+    let [name, ...cmd] = rest;
+    let stdin = null;
+    if (name === "-i") {
+      [name, ...cmd] = cmd;
+      stdin = readFileSync(0, "utf8");
+    }
     const c = known(name);
     if (!c.running) refuse(1, `Error response from daemon: container ${name} is not running`);
-    if (c.image === "postgres:18") execPg(cmd);
+    if (c.image === "postgres:18") execPg(cmd, stdin);
+    if (stdin !== null) die("unknown exec -i");
     if (c.image === "redis:8" && equal(cmd, ["redis-cli", "ping"])) {
       process.stdout.write("PONG\n");
       process.exit(0);

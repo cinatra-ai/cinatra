@@ -21,9 +21,15 @@
 // nothing but a bare `node` — the per-repo reusable workflow (cinatra#979
 // enforcement point 2) has NO `tsx`/TypeScript toolchain guaranteed, only a
 // pinned-SHA checkout of this script family plus the handful of SDK files
-// that own the constants it reads.
+// that own the constants it reads. The one exception is the UI imports role
+// rule at the end of this file (cinatra#5331): it reads code with the
+// TypeScript parser, which it loads on demand, only when it judges an agent,
+// a skill or a workflow; both workflows that run the checker install that one
+// package at a pinned version. A missing parser is an error of the check
+// (exit 2), never a pass.
 
 import { readFileSync, existsSync } from "node:fs";
+import { createRequire } from "node:module";
 
 /**
  * Extract a `export const NAME = [ "a", "b", ... ] as const;`-shaped string
@@ -448,7 +454,7 @@ export const CONNECTOR_ARTIFACT_BORDER_FLOOR = Object.freeze({
  *
  * WHY A FLOOR AND NOT THE BASELINE: a connector repository runs this checker
  * through the reusable workflow, whose sparse checkout holds no
- * `conformance-gate.baseline.json`, so that run reads an empty baseline. This
+ * `scripts/audit/extension-conformance-known-findings.json`, so that run reads an empty baseline. This
  * file is in the checkout, so the floor reaches both enforcement points.
  *
  * For a package of kind connector only, a finding whose key is here is
@@ -535,7 +541,12 @@ export const CONNECTOR_ONLY_EXPORT_SUBPATHS = Object.freeze(["./setup-page", "./
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const kindOf = (pkg) => pkg?.cinatra?.kind;
 const kindLabel = (pkg) => JSON.stringify(kindOf(pkg) ?? null);
-const finding = (rule, file, detail) => ({ rule, file, detail });
+/**
+ * A finding. `item` (cinatra#5424) names the one crossing inside `file` when a
+ * rule can report several crossings in the same file: the known-findings key
+ * is then `rule::file::item`, so a recorded crossing never covers another one.
+ */
+const finding = (rule, file, detail, item) => (item === undefined ? { rule, file, detail } : { rule, file, detail, item });
 
 /** Only an artifact declares a display: `cinatra.artifact` that carries `ui`. */
 export function artifactDisplayFindings(pkg) {
@@ -608,8 +619,10 @@ export function setupPageExportFindings(pkg) {
   // A string, an array or null is no subpath map: it declares neither key (the
   // product's runtime loader reads such a value as "no subpath map").
   if (value === undefined || value === null || typeof value === "string" || Array.isArray(value)) return [];
+  // cinatra#5424: the item of a finding is the export subpath it names (`exports["./setup-page"]`),
+  // or `exports` for a form not read yet (that form is the package's only finding of this rule).
   const notYet = (what) => [
-    finding(ROLE_RULES.setupPageExports, "package.json", `package.json \`exports\`${what}, a form not read yet (never a pass) for a package of kind ${kindLabel(pkg)}; only a connector package exports ${CONNECTOR_ONLY_EXPORT_SUBPATHS.join(" or ")}.`),
+    finding(ROLE_RULES.setupPageExports, "package.json", `package.json \`exports\`${what}, a form not read yet (never a pass) for a package of kind ${kindLabel(pkg)}; only a connector package exports ${CONNECTOR_ONLY_EXPORT_SUBPATHS.join(" or ")}.`, "exports"),
   ];
   if (!isPlainObject(value)) return notYet(` is a ${typeof value}`);
   const keys = Object.keys(value);
@@ -635,7 +648,7 @@ export function setupPageExportFindings(pkg) {
     }
   }
   return items.sort().map((item) =>
-    finding(ROLE_RULES.setupPageExports, "package.json", `a package of kind ${kindLabel(pkg)} declares the setup page export ${item}; only a connector package exports a setup or settings page.`),
+    finding(ROLE_RULES.setupPageExports, "package.json", `a package of kind ${kindLabel(pkg)} declares the setup page export ${item}; only a connector package exports a setup or settings page.`, item),
   );
 }
 
@@ -668,13 +681,34 @@ export function checkKindRoles(pkg, publishedFiles) {
 //     `runStaticBundleActivation`), whatever its kind;
 //   - `cinatra.fieldRenderers[].component`: a renderer component the generator
 //     turns into a literal import (`GENERATED_FIELD_RENDERER_COMPONENTS`);
-//   - `cinatra.views`: a chat view component, same generator, every kind.
+//   - `cinatra.views`: a chat view component, same generator, every kind;
+//   - `cinatra.migrationsDir` (cinatra#3828, next stage): a directory of
+//     migration modules the host imports and runs at a trusted-signed install
+//     (`src/lib/extension-install-pipeline.ts`, `src/lib/extension-migration-host.ts`),
+//     with no kind filter. Here the decision is "the key holds any value":
+//     the product counts every present value as a declaration
+//     (`packages/sdk-extensions/src/runtime-loader.ts`, `!== undefined`) and
+//     refuses a malformed one at install, so `null` and `""` are findings too.
+//     Its findings carry the rule `roles.migrations-dir-declared-in-agent`
+//     (key `roles.migrations-dir-declared-in-agent::package.json`).
+// KEYS (cinatra#5424): each crossing has a key of its own in the known-findings
+// list, `roles.host-run-code-declared-in-agent::package.json::<item>`, where
+// <item> is `cinatra.tools["<declared name>"]` per tool entry,
+// `cinatra.serverEntry`, `cinatra.fieldRenderers["<declared id>"]` per renderer
+// entry with a component, and `cinatra.views` (the field). An entry without a
+// string name or id is named by its JSON value; a value of `tools` or
+// `fieldRenderers` that is not an array is the item `cinatra.tools` or
+// `cinatra.fieldRenderers`. No item holds an index or a list, so removing one
+// crossing leaves the keys of the others as they are.
 // Fields the host does not read for an agent, or reads only under a condition
 // the manifest cannot show, are not in the rule (see the pull request text).
 // ---------------------------------------------------------------------------
 
 export const AGENT_ROLE_RULES = Object.freeze({
   hostRunCode: "roles.host-run-code-declared-in-agent",
+  // A rule of its own, so its key (`rule::file`) differs from the other fields': a package recorded
+  // in the known-findings list for another field of this rule is not covered for this one.
+  migrationsDir: "roles.migrations-dir-declared-in-agent",
 });
 
 const AGENT_KIND = "agent";
@@ -686,13 +720,16 @@ function toolDeclarationFindings(pkg, block) {
   const tools = hasOwn(block, "tools") ? block.tools : null;
   if (absent(tools)) return [];
   if (!Array.isArray(tools)) {
-    return [finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `cinatra.tools of a package of kind ${kindLabel(pkg)} is not an array (a form not read yet, never a pass); an agent declares no tool module.`)];
+    return [finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `cinatra.tools of a package of kind ${kindLabel(pkg)} is not an array (a form not read yet, never a pass); an agent declares no tool module.`, "cinatra.tools")];
   }
   return tools.map((t, i) => {
     const what = isPlainObject(t) && typeof t.name === "string"
       ? `the tool ${JSON.stringify(t.name)}${typeof t.module === "string" ? ` (module ${JSON.stringify(t.module)})` : ""}`
       : `the entry cinatra.tools[${i}]`;
-    return finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares ${what}: a tool module is program code the host runs. An agent declares no host-run code; a tool belongs in a skill or a connector.`);
+    // The item is the tool's declared name (the product refuses a name declared twice); an entry
+    // without a string name is named by its own declared value. Never its index.
+    const item = `cinatra.tools[${isPlainObject(t) && typeof t.name === "string" ? JSON.stringify(t.name) : JSON.stringify(t)}]`;
+    return finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares ${what}: a tool module is program code the host runs. An agent declares no host-run code; a tool belongs in a skill or a connector.`, item);
   });
 }
 
@@ -700,7 +737,7 @@ function toolDeclarationFindings(pkg, block) {
 function serverEntryFindings(pkg, block) {
   const entry = hasOwn(block, "serverEntry") ? block.serverEntry : null;
   if (absent(entry) || entry === "") return [];
-  return [finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares cinatra.serverEntry ${JSON.stringify(entry)}: the host imports and runs a declared server entry. An agent declares no host-run code.`)];
+  return [finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares cinatra.serverEntry ${JSON.stringify(entry)}: the host imports and runs a declared server entry. An agent declares no host-run code.`, "cinatra.serverEntry")];
 }
 
 /** `cinatra.fieldRenderers`: an entry that carries the key `component` (the product's own test is `component !== undefined`). A value that is not an array is a finding. */
@@ -708,13 +745,16 @@ function rendererComponentFindings(pkg, block) {
   const declared = hasOwn(block, "fieldRenderers") ? block.fieldRenderers : null;
   if (absent(declared)) return [];
   if (!Array.isArray(declared)) {
-    return [finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `cinatra.fieldRenderers of a package of kind ${kindLabel(pkg)} is not an array (a form not read yet, never a pass); an agent declares no renderer component.`)];
+    return [finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `cinatra.fieldRenderers of a package of kind ${kindLabel(pkg)} is not an array (a form not read yet, never a pass); an agent declares no renderer component.`, "cinatra.fieldRenderers")];
   }
   const found = [];
   declared.forEach((e, i) => {
     if (!isPlainObject(e) || e.component === undefined) return;
     const what = typeof e.id === "string" ? `the renderer ${JSON.stringify(e.id)}` : `the entry cinatra.fieldRenderers[${i}]`;
-    found.push(finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares a renderer component for ${what}: the host loads the component it names. An agent declares no host-run code; the host draws a HITL step with its one generic gate.`));
+    // The item is the renderer's declared id (the host keys its components by id); an entry without
+    // a string id is named by its own declared value. Never its index.
+    const item = `cinatra.fieldRenderers[${typeof e.id === "string" ? JSON.stringify(e.id) : JSON.stringify(e)}]`;
+    found.push(finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares a renderer component for ${what}: the host loads the component it names. An agent declares no host-run code; the host draws a HITL step with its one generic gate.`, item));
   });
   return found;
 }
@@ -723,13 +763,20 @@ function rendererComponentFindings(pkg, block) {
 function chatViewFindings(pkg, block) {
   const views = hasOwn(block, "views") ? block.views : null;
   if (absent(views)) return [];
-  return [finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares cinatra.views: the host loads each entry as a chat view component. An agent declares no host-run code.`)];
+  return [finding(AGENT_ROLE_RULES.hostRunCode, "package.json", `a package of kind ${kindLabel(pkg)} declares cinatra.views: the host loads each entry as a chat view component. An agent declares no host-run code.`, "cinatra.views")];
+}
+
+/** `cinatra.migrationsDir`: the key with any value is a finding (the product's own test is `!== undefined`). */
+function migrationsDirFindings(pkg, block) {
+  if (!hasOwn(block, "migrationsDir") || block.migrationsDir === undefined) return [];
+  return [finding(AGENT_ROLE_RULES.migrationsDir, "package.json", `a package of kind ${kindLabel(pkg)} declares cinatra.migrationsDir ${JSON.stringify(block.migrationsDir)}: the host imports and runs the migration modules of a declared directory at install. An agent declares no host-run code.`)];
 }
 
 /**
  * RULE: a package of kind `agent` declares no host-run code in its manifest:
  * no `cinatra.tools`, no `cinatra.serverEntry`, no `cinatra.fieldRenderers`
- * entry with a `component`, no `cinatra.views`. Reads the manifest only.
+ * entry with a `component`, no `cinatra.views`, no `cinatra.migrationsDir`.
+ * Reads the manifest only.
  */
 export function hostRunCodeInAgentFindings(pkg) {
   if (kindOf(pkg) !== AGENT_KIND || !isPlainObject(pkg.cinatra)) return [];
@@ -739,10 +786,259 @@ export function hostRunCodeInAgentFindings(pkg) {
     ...serverEntryFindings(pkg, block),
     ...rendererComponentFindings(pkg, block),
     ...chatViewFindings(pkg, block),
+    ...migrationsDirFindings(pkg, block),
   ];
 }
 
 /** The agent role rules over one package: its manifest. */
 export function checkAgentKindRoles(pkg) {
   return hostRunCodeInAgentFindings(pkg);
+}
+
+// ---------------------------------------------------------------------------
+// UI imports role rule (cinatra#5331, after cinatra#4532): an agent, a skill
+// or a workflow has no screen of its own (core draws an agent's HITL step with
+// its one generic gate from the declaration), so a code file of such a package
+// imports and re-exports no UI package. This is the ONE reading: core's own
+// checks over the pinned packs (scripts/audit/agent-extension-ui-imports-gate.mjs
+// and the dependency class of scripts/audit/agent-extension-code-gate.mjs)
+// import the list, the role-pack decision, the file test and the parse from
+// here, so an extension's own repository and core decide alike.
+//
+// The reading parses with the TypeScript parser (never as text: a type-only
+// import counts, JSX parses by file kind, an import inside a string or a
+// comment is no import, a file that does not parse fails closed). The parser
+// is loaded on demand by `loadTypeScriptParser`; when it cannot be loaded the
+// rule throws a ScannerError, which the checker turns into exit 2.
+// ---------------------------------------------------------------------------
+
+/** An error of a check (exit 2), never a finding and never a pass. */
+export class ScannerError extends Error {}
+
+/** The UI packages: a code file of an agent, a skill or a workflow imports none of them, nor a subpath of one. */
+export const UI_PACKAGES = Object.freeze(["react", "react-dom", "@cinatra-ai/sdk-ui", "@cinatra-ai/design-primitives"]);
+/** The manifest kinds that are judged as role packs besides an agent. */
+export const ROLE_KINDS = Object.freeze(["skill", "workflow"]);
+/** The one agent definition file the product's discovery reads (see agent-extension-code-gate.mjs, THE AGENT RULE). */
+export const AGENT_DEFINITION_PATHS = Object.freeze(["cinatra/oas.json"]);
+
+/** Does one of `entries` (`{ rel }`) lie at, or below, the path `p`? */
+export function holdsPath(entries, p) {
+  return entries.some((e) => e.rel === p || e.rel.startsWith(`${p}/`));
+}
+/** An agent: manifest kind `agent`, or a tree that holds `cinatra/oas.json`. */
+export function isAgentPack(kind, entries) {
+  return kind === "agent" || AGENT_DEFINITION_PATHS.some((p) => holdsPath(entries, p));
+}
+/** An agent, a skill or a workflow. */
+export function isRolePack(kind, entries) {
+  return ROLE_KINDS.includes(kind) || isAgentPack(kind, entries);
+}
+/** True when the BASE NAME of `rel` is `*.test.<ext>` or `*.spec.<ext>`; a folder never decides (a `test/` folder holds helpers and runtime code too). */
+export function isTestFile(rel) {
+  return /\.(?:test|spec)\.[^./]+$/.test(rel.slice(rel.lastIndexOf("/") + 1));
+}
+
+export const CODE_FILE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
+export const DECLARATION_FILE_RE = /\.d\.(?:[^./]+\.)?[mc]?ts$/i;
+
+/** Is `rel` a code file the rule reads (a code kind, no declaration file, no test file)? */
+export function isUiImportFile(rel) {
+  const name = rel.slice(rel.lastIndexOf("/") + 1);
+  return CODE_FILE_RE.test(name) && !DECLARATION_FILE_RE.test(name) && !isTestFile(rel);
+}
+
+/** Is `spec` a UI package, or a subpath of one? The spelling is exact. */
+export function isUiSpecifier(spec) {
+  return UI_PACKAGES.some((p) => spec === p || spec.startsWith(`${p}/`));
+}
+
+const PARSER_PACKAGE = "typescript";
+let parserCache = null;
+
+/**
+ * The TypeScript parser, loaded once on demand from the place this file lies
+ * in (core's own install, or the package the workflows install next to the
+ * checker). `load` replaces the loader in a test. Throws a ScannerError that
+ * names the package when it cannot be loaded.
+ */
+export function loadTypeScriptParser(load = () => createRequire(import.meta.url)(PARSER_PACKAGE)) {
+  if (parserCache) return parserCache;
+  let ts;
+  try {
+    ts = load();
+  } catch (err) {
+    throw new ScannerError(
+      `the UI imports rule cannot load the TypeScript parser (the package "${PARSER_PACKAGE}": ${err?.code ?? err?.message ?? err}); ` +
+        "the workflow that runs this check installs it at a pinned version. The check fails closed.",
+    );
+  }
+  if (typeof ts?.createSourceFile !== "function") throw new ScannerError(`the package "${PARSER_PACKAGE}" carries no createSourceFile; the check fails closed.`);
+  parserCache = ts;
+  return ts;
+}
+
+function scriptKindOf(ts, rel) {
+  const ext = rel.slice(rel.lastIndexOf(".") + 1).toLowerCase();
+  if (ext === "tsx") return ts.ScriptKind.TSX;
+  if (ext === "jsx") return ts.ScriptKind.JSX;
+  if (ext === "js" || ext === "mjs" || ext === "cjs") return ts.ScriptKind.JS;
+  return ts.ScriptKind.TS;
+}
+
+/** `text` parsed as the code file `rel`; a file that does not parse is a ScannerError naming `label`. */
+function parseCodeFile(ts, rel, text, label) {
+  const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKindOf(ts, rel));
+  const diag = sf.parseDiagnostics ?? [];
+  if (diag.length) {
+    const d = diag[0];
+    const { line, character } = sf.getLineAndCharacterOfPosition(d.start ?? 0);
+    throw new ScannerError(`${label} does not parse (${ts.flattenDiagnosticMessageText(d.messageText, " ")} at ${line + 1}:${character + 1}); the check fails closed`);
+  }
+  return sf;
+}
+
+/**
+ * The UI specifiers of the static import and re-export declarations of `text`
+ * (the file `rel`), sorted, each once. A file that does not parse is a
+ * ScannerError naming `label`.
+ */
+export function uiImportSpecifiers(rel, text, label = rel) {
+  const ts = loadTypeScriptParser();
+  const sf = parseCodeFile(ts, rel, text, label);
+  const found = new Set();
+  const visit = (node) => {
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
+      if (isUiSpecifier(node.moduleSpecifier.text)) found.add(node.moduleSpecifier.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return [...found].sort();
+}
+
+export const UI_IMPORT_RULES = Object.freeze({
+  uiImport: "roles.ui-import-in-agent-skill-or-workflow",
+});
+
+/**
+ * RULE: a code file of an agent, a skill or a workflow imports and re-exports
+ * no UI package. `files` are the package's files (relative paths, regular
+ * files only), `readText(rel)` reads one. A package of another kind is not
+ * read and needs no parser. One finding per file and UI specifier, the item
+ * `<path> -> <specifier>` of core's check. Throws a ScannerError (exit 2) on
+ * a missing parser or a file that does not parse.
+ */
+export function uiImportFindings(pkg, files, readText) {
+  const kind = kindOf(pkg);
+  if (!isRolePack(kind, files.map((rel) => ({ rel })))) return [];
+  loadTypeScriptParser();
+  const found = [];
+  for (const rel of files.filter(isUiImportFile).sort()) {
+    for (const spec of uiImportSpecifiers(rel, readText(rel))) {
+      // cinatra#5424: the item is the imported specifier as a JSON string (`imports[<specifier>]`); one finding per file and specifier.
+      found.push(finding(UI_IMPORT_RULES.uiImport, rel, `a package of kind ${kindLabel(pkg)} imports or re-exports the UI package ${JSON.stringify(spec)} (${rel} -> ${spec}). An agent, a skill or a workflow ships no screen: core draws an agent's HITL step from its declaration.`, `imports[${JSON.stringify(spec)}]`));
+    }
+  }
+  return found;
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#3968: an extension package does not import the sharing panels.
+//
+// The application draws a connector's Sharing tab; a package of any kind draws
+// no Sharing page of its own. The panels live in the application
+// (cinatra#5336) and the SDK no longer exports them, so the rule forbids two
+// FIXED specifiers: the SDK path the panels had (no SDK export answers it any
+// more), and the panels' module in the application in its `@/` alias form. The
+// rule stays although the SDK path is gone: an extension must never draw
+// Sharing, and this reader also reads the files and forms the general import
+// rules do not (built output, `module.require()`, `import x = require()`, a type
+// `import()`).
+// ---------------------------------------------------------------------------
+
+/** The SDK path the panels had until cinatra#5336; the SDK no longer exports it. */
+export const SHARING_PANELS_SDK_SPECIFIER = "@cinatra-ai/sdk-ui/connector-sharing-panels";
+/** The panels' module in the application, in its `@/` alias form. */
+export const SHARING_PANELS_APP_SPECIFIER = "@/components/extensions/connector-sharing-panels";
+/** The specifiers the rule forbids. */
+export const SHARING_PANELS_SPECIFIERS = Object.freeze([SHARING_PANELS_SDK_SPECIFIER, SHARING_PANELS_APP_SPECIFIER]);
+
+/**
+ * The source extensions the product resolves for an import (tsconfig.json:5
+ * `allowJs`: .js .jsx .mjs .cjs; tsconfig.json:15 `allowImportingTsExtensions`:
+ * .ts .tsx .mts .cts).
+ */
+const SOURCE_EXTENSION_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
+
+/**
+ * `spec` as the product's resolver reads it, for a comparison with a fixed
+ * specifier: a query or hash after the path is dropped (the bundler's resource
+ * query and fragment; a leading `#` is a package `imports` alias and stays), a
+ * source extension is dropped, and then a trailing `/index` (tsconfig.json:12
+ * `moduleResolution: "bundler"` resolves a folder to its index).
+ */
+export function normalizedModuleSpecifier(spec) {
+  let s = String(spec);
+  const cut = s.slice(1).search(/[?#]/);
+  if (cut >= 0) s = s.slice(0, cut + 1);
+  return s.replace(SOURCE_EXTENSION_RE, "").replace(/\/index$/, "");
+}
+
+export const SHARING_PANELS_RULES = Object.freeze({
+  sharingPanelsImport: "imports.sharing-panels-in-extension",
+});
+
+/**
+ * The module specifiers `text` (the code file `rel`) loads or names, sorted,
+ * each once: a static import (type-only included) and `import x = require()`,
+ * an export-from, a dynamic `import()`, a `require()` or `module.require()` and
+ * a type `import()` whose argument is a string literal (a template without a
+ * substitution included). A string elsewhere is no specifier. A file that does
+ * not parse is a ScannerError naming `label`.
+ */
+export function moduleSpecifiers(rel, text, label = rel) {
+  const ts = loadTypeScriptParser();
+  const sf = parseCodeFile(ts, rel, text, label);
+  const found = new Set();
+  const take = (node) => {
+    if (node && ts.isStringLiteralLike(node)) found.add(node.text);
+  };
+  const isRequire = (callee) =>
+    (ts.isIdentifier(callee) && callee.text === "require") ||
+    (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "module" && callee.name.text === "require");
+  const visit = (node) => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) take(node.moduleSpecifier);
+    else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) take(node.moduleReference.expression);
+    else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || isRequire(node.expression))) take(node.arguments[0]);
+    else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) take(node.argument.literal);
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return [...found].sort();
+}
+
+/**
+ * RULE (cinatra#3968): a code file of an extension package of any kind does
+ * not import the sharing panels under any of `specifiers`
+ * (`SHARING_PANELS_SPECIFIERS`). `files` and `readText` as for
+ * `uiImportFindings`. A file whose text holds none of the specifiers is not
+ * parsed; one that holds one is parsed, and only a parsed specifier is a
+ * finding, compared after `normalizedModuleSpecifier`. One finding per file
+ * and specifier, its `file` `<path> -> <specifier>` (the specifier as written),
+ * so each crossing has a key of its own in the known-findings list.
+ */
+export function sharingPanelsImportFindings(pkg, files, readText, specifiers) {
+  if (!Array.isArray(specifiers) || specifiers.length === 0) return [];
+  const wanted = new Set(specifiers);
+  const found = [];
+  for (const rel of files.filter(isUiImportFile).sort()) {
+    const text = readText(rel);
+    if (!specifiers.some((s) => text.includes(s))) continue;
+    for (const spec of moduleSpecifiers(rel, text)) {
+      if (!wanted.has(normalizedModuleSpecifier(spec))) continue;
+      found.push(finding(SHARING_PANELS_RULES.sharingPanelsImport, `${rel} -> ${spec}`, `a package of kind ${kindLabel(pkg)} imports the sharing panels ${JSON.stringify(spec)} (${rel}). The application draws a connector's Sharing tab; an extension package draws no Sharing page of its own.`));
+    }
+  }
+  return found;
 }

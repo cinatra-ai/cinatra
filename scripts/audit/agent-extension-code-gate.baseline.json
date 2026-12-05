@@ -322,6 +322,35 @@
     }
   },
   "hitlDeclarations": {},
+  "stepRendererComponents": {
+    "@cinatra-ai/blog-pipeline-agent": {
+      "count": 1,
+      "items": [
+        "@cinatra-ai/blog-pipeline-agent:idea-selection -> ./src/renderers/idea-selection.ts (asks: true)"
+      ]
+    },
+    "@cinatra-ai/email-artifacts": {
+      "count": 9,
+      "items": [
+        "@cinatra-ai/email-delivery-agent:output -> ./src/renderers/send-confirmation.tsx (asks: false)",
+        "@cinatra-ai/email-delivery-agent:send-confirmation -> ./src/renderers/send-confirmation.tsx (asks: true)",
+        "@cinatra-ai/email-drafting-agent:email-drafts-review -> ./src/renderers/email-drafts-review.tsx (asks: true)",
+        "@cinatra-ai/email-drafting-agent:follow-up-cadence -> ./src/renderers/follow-up-cadence.tsx (asks: false)",
+        "@cinatra-ai/email-follow-up-agent:email-drafts-review -> ./src/renderers/email-drafts-review.tsx (asks: false)",
+        "@cinatra-ai/email-follow-up-agent:follow-up-cadence -> ./src/renderers/follow-up-cadence.tsx (asks: true)",
+        "@cinatra-ai/email-outreach-agent:gmail-sender -> ./src/renderers/gmail-sender.tsx (asks: true)",
+        "@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review -> ./src/renderers/campaign-recipients-review.tsx (asks: true)",
+        "@cinatra-ai/email-test-delivery-agent:input -> ./src/renderers/test-delivery-input.tsx (asks: true)"
+      ]
+    },
+    "@cinatra-ai/list-curator-agent": {
+      "count": 2,
+      "items": [
+        "@cinatra-ai/list-curator-agent:final-list-review -> ./src/list-curator-final-list-renderer.tsx (asks: true)",
+        "@cinatra-ai/list-curator-agent:scrape-schema-review -> ./src/list-curator-scrape-schema-renderer.tsx (asks: true)"
+      ]
+    }
+  },
   "jsxFiles": {
     "@cinatra-ai/list-curator-agent": {
       "count": 3,

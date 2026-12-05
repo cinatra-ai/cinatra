@@ -1366,3 +1366,91 @@ Correction-for: 652de6894ecf4bed457a6de86b3b09bfbb64050c
 ```
 
 ---
+
+## Correction for `bb3c626eb19793009341cae879fb4da366c76cd0`
+
+```
+correction: verification record for bb3c626eb (Merge pull request #5518 from cinatra-ai/test/4728-neutral-baselines)
+
+The record on bb3c626eb ("Merge pull request #5518 from cinatra-ai/test/4728-neutral-baselines") is invalid under the record grammar: the
+merge commit carries no trailer block, no Assisted-by and no verification arm.
+The merge landed the reviewed head 643d6e15a of pull request #5518 exactly
+(merged with --match-head-commit); every required context concluded success at
+that head. The change touches no high-risk path (two pixel baselines under tests/e2e/design/__screenshots__), so the corrected
+record carries the gate arm. The change itself is untouched; this repairs the
+RECORD only.
+
+Gate-suite: cinatra-core@2026.12.1
+Accountable: Sandro Groganz <sandro@cinatra.ai> (@groganz)
+Assisted-by: claude-code (claude-fable-5-1)
+Correction-for: bb3c626eb19793009341cae879fb4da366c76cd0
+Claude-Session: https://claude.ai/code/session_01Mn2sc5sFxEnCD39LKd5qTj
+```
+
+---
+
+## Correction for `beacc4d726c15b08a6cac25e6be278cce22bc3c6`
+
+```
+correction: verification record for beacc4d72 (Merge pull request #5552 from cinatra-ai/test/4728-manifest-pack-shape)
+
+The record on beacc4d72 ("Merge pull request #5552 from cinatra-ai/test/4728-manifest-pack-shape") is invalid under the record grammar: the
+merge commit carries no trailer block, no Assisted-by and no verification arm.
+The merge landed the reviewed head 343879723 of pull request #5552 exactly
+(merged with --match-head-commit); every required context concluded success at
+that head. The change touches no high-risk path (the design-pin-drift job and its fixtures under scripts/ci, scripts/design/check-conformance-testids.mjs and one design spec), so the corrected
+record carries the gate arm. The change itself is untouched; this repairs the
+RECORD only.
+
+Gate-suite: cinatra-core@2026.12.1
+Accountable: Sandro Groganz <sandro@cinatra.ai> (@groganz)
+Assisted-by: claude-code (claude-fable-5-1)
+Correction-for: beacc4d726c15b08a6cac25e6be278cce22bc3c6
+Claude-Session: https://claude.ai/code/session_01Mn2sc5sFxEnCD39LKd5qTj
+```
+
+---
+
+## Correction for `96c728167edd42b8f973505edceddee9fae99941`
+
+```
+correction: verification record for 96c728167 (Merge pull request #5594 from cinatra-ai/pin/4728-neutral-manifest)
+
+The record on 96c728167 ("Merge pull request #5594 from cinatra-ai/pin/4728-neutral-manifest") is invalid under the record grammar: the
+merge commit carries no trailer block, no Assisted-by and no verification arm.
+The merge landed the reviewed head 961e2d425 of pull request #5594 exactly
+(merged with --match-head-commit); every required context concluded success at
+that head. The change touches no high-risk path (the design conformance manifest loader, a staged neutral manifest and their tests under tests/e2e/design and scripts/design), so the corrected
+record carries the gate arm. The change itself is untouched; this repairs the
+RECORD only.
+
+Gate-suite: cinatra-core@2026.12.1
+Accountable: Sandro Groganz <sandro@cinatra.ai> (@groganz)
+Assisted-by: claude-code (claude-fable-5-1)
+Correction-for: 96c728167edd42b8f973505edceddee9fae99941
+Claude-Session: https://claude.ai/code/session_01Mn2sc5sFxEnCD39LKd5qTj
+```
+
+---
+
+## Correction for `986ee0fafd14aa1a67c47bc9381d0b8b4a6a5c30`
+
+```
+correction: verification record for 986ee0faf (Merge pull request #5615 from cinatra-ai/gate/5614-theme-core-separation)
+
+The record on 986ee0faf ("Merge pull request #5615 from cinatra-ai/gate/5614-theme-core-separation") is invalid under the record grammar: the
+merge commit carries no trailer block, no Assisted-by and no verification arm.
+The merge landed the reviewed head 8acace519 of pull request #5615 exactly
+(merged with --match-head-commit); every required context concluded success at
+that head. The change touches no high-risk path (the design scanners and their tests under scripts/design, a baseline, package.json scripts and one comment in src/lib/extension-accent.ts), so the corrected
+record carries the gate arm. The change itself is untouched; this repairs the
+RECORD only.
+
+Gate-suite: cinatra-core@2026.12.1
+Accountable: Sandro Groganz <sandro@cinatra.ai> (@groganz)
+Assisted-by: claude-code (claude-fable-5-1)
+Correction-for: 986ee0fafd14aa1a67c47bc9381d0b8b4a6a5c30
+Claude-Session: https://claude.ai/code/session_01Mn2sc5sFxEnCD39LKd5qTj
+```
+
+---

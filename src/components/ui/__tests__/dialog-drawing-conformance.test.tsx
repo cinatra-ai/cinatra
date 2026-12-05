@@ -139,6 +139,12 @@ let paletteRadius: Record<"cinatra" | "dark", number>;
 beforeAll(async () => {
   const stylesheet = resolve(process.cwd(), "src/app/globals.css");
   const globals = await readFile(stylesheet, "utf8");
+  // The palettes as the app composes them: the one token source
+  // (the design package, cinatra#4726), then the host's own rules.
+  const paletteSheet = [
+    await readFile(resolve(process.cwd(), "packages/design/src/tokens.css"), "utf8"),
+    globals,
+  ].join("\n");
   const require = createRequire(resolve(process.cwd(), "package.json"));
   const compiled = await compile(globals, {
     base: dirname(stylesheet),
@@ -163,7 +169,7 @@ beforeAll(async () => {
   });
   paletteRadius = { cinatra: 0, dark: 0 };
   for (const palette of ["cinatra", "dark"] as const) {
-    const block = globals.match(new RegExp(`\\.${palette}\\s*\\{([^}]+)\\}`))?.[1];
+    const block = paletteSheet.match(new RegExp(`\\.${palette}\\s*\\{([^}]+)\\}`))?.[1];
     const rem = block?.match(/--radius:\s*([\d.]+)rem;/)?.[1];
     if (!rem) throw new Error(`Missing actual ${palette} radius`);
     paletteRadius[palette] = Number(rem) * 16;

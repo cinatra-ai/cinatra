@@ -6,7 +6,14 @@
 // So in a pinned package of such a kind, a code file imports and re-exports no
 // UI package. The dependency side of the same rule is the class
 // `uiDependencies` of scripts/audit/agent-extension-code-gate.mjs; this gate is
-// the import side. Both use that gate's one list `UI_PACKAGES`.
+// the import side. Both use the one list `UI_PACKAGES`.
+//
+// ONE READING (cinatra#5331). The list, the role-pack decision, the file test
+// and the parse (`isUiImportFile`, `isUiSpecifier`, `uiImportSpecifiers`) live
+// in the shared conformance rules (scripts/extensions/lib/conformance-rules.mjs,
+// rule `roles.ui-import-in-agent-skill-or-workflow`), which every extension
+// repository runs on itself through the reusable workflow; this gate imports
+// them, so both give the same items for the same package.
 //
 // WHERE IT RUNS. The rule parses code with the TypeScript parser, so it needs
 // the dependencies installed. The agent extension code gate runs before the
@@ -21,14 +28,14 @@
 // PINNED COMMIT in its own git checkout at `extensions/<scope>/<name>` (the
 // code gate's `packCheckout`, `packFiles`, `readPinnedJson`), never the
 // working tree or the index.
-//   - The pack: one that is an agent, a skill or a workflow by the code gate's
+//   - The pack: one that is an agent, a skill or a workflow by the shared
 //     `isRolePack` (manifest kind `skill` or `workflow`, kind `agent`, or a
 //     pinned tree with `cinatra/oas.json`). Packs of another kind (connector,
 //     artifact) are not read.
 //   - The file: a regular file of the pinned tree whose base name ends in
 //     `.ts .tsx .mts .cts .js .jsx .mjs .cjs` (the case of the extension
 //     aside), that is no declaration file (`.d.ts`, `.d.mts`, `.d.cts`,
-//     `.d.<ext>.ts`) and no test file by the code gate's `isTestFile` (a base
+//     `.d.<ext>.ts`) and no test file by the shared `isTestFile` (a base
 //     name `*.test.<ext>` or `*.spec.<ext>`; no folder name decides):
 //     `isUiImportFile`. A link or gitlink entry is not read (its target, when
 //     it is a tracked file of the pack, is read as itself).
@@ -83,21 +90,18 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import tsDefault from "typescript";
+import { missingItems, packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./agent-extension-code-gate.mjs";
 import {
+  CODE_FILE_RE,
+  DECLARATION_FILE_RE,
   isRolePack,
-  isTestFile,
-  missingItems,
-  packCheckout,
-  packFiles,
-  pinnedPacks,
-  readPinnedJson,
+  isUiImportFile,
+  isUiSpecifier,
   ScannerError,
-  UI_PACKAGES,
-} from "./agent-extension-code-gate.mjs";
+  uiImportSpecifiers,
+} from "../extensions/lib/conformance-rules.mjs";
 import { compareFloorWithBase, readFileAtBase, reportFloorGuard } from "./lib/floor-base-guard.mjs";
 
-const ts = tsDefault;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(__dirname, "..", "..");
 export const LIST_REL = "scripts/audit/agent-extension-ui-imports-gate.baseline.json";
@@ -109,53 +113,7 @@ const NOTE =
   "package it imports or re-exports (`<path> -> <specifier>`), a multiset that may only shrink. Shrink it with " +
   "`node scripts/audit/agent-extension-ui-imports-gate.mjs --write-baseline` once an import leaves the package.";
 
-export { ScannerError };
-
-export const CODE_FILE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
-export const DECLARATION_FILE_RE = /\.d\.(?:[^./]+\.)?[mc]?ts$/i;
-
-/** Is `rel` a code file this gate reads (a code kind, no declaration file, no test file)? */
-export function isUiImportFile(rel) {
-  const name = rel.slice(rel.lastIndexOf("/") + 1);
-  return CODE_FILE_RE.test(name) && !DECLARATION_FILE_RE.test(name) && !isTestFile(rel);
-}
-
-/** Is `spec` a UI package of the dependency rule's list, or a subpath of one? */
-export function isUiSpecifier(spec) {
-  return UI_PACKAGES.some((p) => spec === p || spec.startsWith(`${p}/`));
-}
-
-function scriptKindOf(rel) {
-  const ext = rel.slice(rel.lastIndexOf(".") + 1).toLowerCase();
-  if (ext === "tsx") return ts.ScriptKind.TSX;
-  if (ext === "jsx") return ts.ScriptKind.JSX;
-  if (ext === "js" || ext === "mjs" || ext === "cjs") return ts.ScriptKind.JS;
-  return ts.ScriptKind.TS;
-}
-
-/**
- * The UI specifiers of the static import and re-export declarations of `text`
- * (the file `rel`), sorted, each once. A file that does not parse is a
- * scanner error naming `label`.
- */
-export function uiImportSpecifiers(rel, text, label = rel) {
-  const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKindOf(rel));
-  const diag = sf.parseDiagnostics ?? [];
-  if (diag.length) {
-    const d = diag[0];
-    const { line, character } = sf.getLineAndCharacterOfPosition(d.start ?? 0);
-    throw new ScannerError(`${label} does not parse (${ts.flattenDiagnosticMessageText(d.messageText, " ")} at ${line + 1}:${character + 1}); the check fails closed`);
-  }
-  const found = new Set();
-  const visit = (node) => {
-    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
-      if (isUiSpecifier(node.moduleSpecifier.text)) found.add(node.moduleSpecifier.text);
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
-  return [...found].sort();
-}
+export { CODE_FILE_RE, DECLARATION_FILE_RE, isUiImportFile, isUiSpecifier, ScannerError, uiImportSpecifiers };
 
 // The pack's own git only: no inherited GIT_* variable redirects the repository, no replace ref swaps an object, no lazy fetch completes a partial clone.
 const GIT_ENV = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))), GIT_NO_LAZY_FETCH: "1" };

@@ -3,6 +3,10 @@
  * Binds the semantic CSS custom properties from `tokens.css` to Tailwind v4
  * utility classes (`bg-foreground`, `text-primary`, `border-line`, etc.).
  *
+ * THE ONE MAPPING (cinatra#4726): the application imports this file from
+ * `src/app/globals.css` and carries no `@theme inline` block of its own. The
+ * registered names are pinned in `scripts/design/baselines/token-names.json`.
+ *
  * Consumer usage (Next.js / Tailwind v4):
  *   @import "@cinatra-ai/design/tokens.css";
  *   @import "@cinatra-ai/design/theme.css";
@@ -24,6 +28,9 @@
   --color-toolbar-l3: var(--toolbar-l3);
   --color-line: var(--line);
   --color-line-strong: var(--line-strong);
+  /* Controls keep their own boundary strength in each palette, separate from
+     the section rule's full-strength text ink. */
+  --color-line-control: var(--line-control);
   --color-accent-soft: var(--accent-soft);
   /* Fabric stripe utility tokens. */
   --color-stripe-mid: var(--stripe-mid);
@@ -56,6 +63,23 @@
      border-brand-mustard. Separate from --warning so page-title display and
      wordmark do not collide with status semantics. */
   --color-brand-mustard: var(--brand-mustard);
+  /* Mustard INK utility: text-mustard-ink / bg-mustard-ink / border-mustard-ink.
+     The drawing names this colour by itself and it has no counterpart among the
+     status tokens — `--warning` is the TINT it is read on, never the reading. */
+  --color-mustard-ink: var(--mustard-ink);
+  /* INDIGO INK utility: border-indigo-ink / bg-indigo-ink / text-indigo-ink.
+     The drawing names this colour by itself for the chosen row's edge, dot and
+     tint, and it holds in BOTH palettes — `--primary` is the palette's action
+     colour, which the dark palette moves, and this one does not move. */
+  --color-indigo-ink: var(--indigo-ink);
+  /* Attention-counter digit utility (spec §IV bell badge): always-white text
+     on the solid red attention pill, theme-invariant by construction. */
+  --color-attention-foreground: var(--attention-foreground);
+  /* Marketplace review-star utilities (design spec §V): text-rating-star /
+     bg-rating-star (filled + histogram fill) and text-rating-star-muted
+     (empty star). */
+  --color-rating-star: var(--rating-star);
+  --color-rating-star-muted: var(--rating-star-muted);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-input-fill: var(--input-fill);
@@ -103,7 +127,8 @@
 
 
   /* Type / tracking / badge scale — utilities `text-page-title-{sm,md,lg}`,
-     `text-listing-title`, `text-badge-xs`, `text-badge-2xs`,
+     `text-listing-title`, `text-modal-title`, `text-rating-average`,
+     `text-badge-xs`, `text-badge-2xs`,
      `tracking-title-tight`, `tracking-kicker`, `tracking-kicker-wide`,
      `tracking-page-label`, `tracking-picker-prefix`. Sizes carry their paired
      line-height / letter-spacing, so consumers drop the bracket literals
@@ -120,6 +145,10 @@
   --text-listing-title: var(--listing-title-size);
   --text-listing-title--line-height: var(--listing-title-line-height);
   --text-listing-title--letter-spacing: var(--listing-title-tracking);
+  --text-modal-title: var(--modal-title-size);
+  --text-modal-title--line-height: var(--page-title-line-height);
+  --text-rating-average: var(--rating-average-size);
+  --text-rating-average--line-height: 1;
   --text-badge-xs: var(--badge-text-xs);
   --text-badge-2xs: var(--badge-text-2xs);
   --text-badge-2xs--letter-spacing: var(--badge-tracking);
@@ -129,6 +158,14 @@
      bracket literal. */
   --text-scope-caption: 13px;
   --text-scope-caption--line-height: 1.5;
+  /* The Dashboards tab's own empty reading — the load-states drawing sets its
+     headline at 12.5px/600 over its helper at 11px/1.5, a real step between the
+     two lines. Named here (cinatra#2807 fix leg 5) for the same reason the
+     caption above is: the site carries a token, never a bracket literal. */
+  --text-scope-empty-title: 12.5px;
+  --text-scope-empty-title--line-height: 1.4;
+  --text-scope-empty-help: 11px;
+  --text-scope-empty-help--line-height: 1.5;
   /* Three ROLES the scale had no name for, named at the ratified drawing's own
      sizes (cinatra#3029). Named by the ROLE, never by the surface that first
      needed them, so the scale carries them anywhere the role appears -- the

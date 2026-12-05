@@ -5,8 +5,9 @@
 // Three checks, all against the working tree:
 //
 //   1. TOKEN DRIFT — the toolbar ground tokens must carry the spec values in
-//      the light theme blocks (`:root` and `.cinatra`) of BOTH token homes
-//      (src/app/globals.css and packages/design/src/tokens.css):
+//      the light theme blocks (`:root` and `.cinatra`) of the one token home
+//      (packages/design/src/tokens.css; src/app/globals.css imports it and
+//      declares no token of its own since cinatra#4726):
 //        --toolbar:    #dcddd5   (primary ground)
 //        --toolbar-l2: #e3e4dc   (child level 2, ~6L lighter)
 //        --toolbar-l3: #e9eae2   (child level 3, ~6L lighter again)
@@ -22,8 +23,8 @@
 //      are skipped (test markup is not product DOM).
 //
 //   3. GROUND-HEX LEAKS — the spec hexes may not be re-hardcoded outside the
-//      two token files; consumers must go through var(--toolbar*) /
-//      bg-toolbar* so a future retune stays a two-file change. Scope is
+//      token file; consumers must go through var(--toolbar*) /
+//      bg-toolbar* so a future retune stays a one-file change. Scope is
 //      src/** and packages/**/src/** (committed snapshots/baselines under
 //      scripts/ legitimately embed token VALUES and are out of scope).
 //
@@ -68,9 +69,9 @@ export const SPEC_TOOLBAR_TOKENS = Object.freeze({
   "--toolbar-l3": "#e9eae2",
 });
 
-// Both token homes; each must declare the spec values in BOTH light blocks.
+// The one token home; it must declare the spec values in BOTH light blocks.
+// (Until cinatra#4726 src/app/globals.css was a second home and was listed here.)
 export const TOKEN_FILES = Object.freeze({
-  "src/app/globals.css": [":root", ".cinatra"],
   "packages/design/src/tokens.css": [":root", ".cinatra"],
 });
 
@@ -118,12 +119,14 @@ export function stripComments(source) {
 // the token files (same approach as scripts/design/snapshot-tokens.mjs: the
 // selector must sit directly before `{`, anchored at start-of-rule so
 // `.dark .cinatra { … }` never counts as the standalone `.cinatra` block).
+// Since cinatra#4728 a pack block lists its selectors (`:root[data-theme="retro"]…,
+// .cinatra {`): the selector may also be the last part of such a list.
 export function extractBlocks(cssText, selectors) {
   const stripped = stripComments(cssText);
   const found = new Map();
   for (const selector of selectors) {
     const escaped = selector.replace(/[-[\]/{}()*+?.\\^$|]/g, "\\$&");
-    const re = new RegExp(`(?:^|[};])\\s*${escaped}\\s*\\{([^}]*)\\}`, "g");
+    const re = new RegExp(`(?:^|[};])\\s*(?:[^{};]*,\\s*)?${escaped}\\s*\\{([^}]*)\\}`, "g");
     let m;
     while ((m = re.exec(stripped)) !== null) {
       const body = found.get(selector) ?? [];

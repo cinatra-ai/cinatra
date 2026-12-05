@@ -2,7 +2,7 @@
 // CI gate: CORE TALKS TO NO OUTSIDE SYSTEM ITSELF (cinatra#5059, part of cinatra#5056).
 // Two rules: core depends on no vendor SDK (the dependency rule), and core writes no
 // fixed outside URL into a network call (the host rule, `fixed-outside-host-in-call`,
-// stage 2).
+// stage 3).
 //
 // THE DEPENDENCY RULE. Talking to an outside system is connector work. Core may depend
 // only on the packages its committed allow list holds; everything else fails. The check
@@ -92,6 +92,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import tsDefault from "typescript";
 
+import { appDirWalk, appEntryReading } from "./lib/app-entry-file.mjs";
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 
 const ts = tsDefault;
@@ -283,7 +284,7 @@ export function recordedGrowth(base, head) {
 
 export const HOST_RULE = "fixed-outside-host-in-call";
 /** The stage of the host rule this script reads; the recorded list names it under HOST_STAGE_KEY. */
-export const HOST_RULE_STAGE = 2;
+export const HOST_RULE_STAGE = 3;
 export const HOST_STAGE_KEY = "fixed-outside-host-in-call-stage";
 export const ENDPOINT_FILES_KEY = "first-party-endpoint-files";
 
@@ -296,13 +297,16 @@ const TRANSPORT = "StreamableHTTPClientTransport";
 
 /** Is `rel` a file the host rule reads (before the `"use client"` test)? */
 export function isHostScanFile(rel) {
+  const entry = appEntryReading(rel);
+  if (entry) return entry === "read";
   if (!HOST_CODE_FILE_RE.test(rel) || /\.d\.[mc]?ts$/.test(rel)) return false;
   if (!(rel.startsWith("src/") || /^packages\/[^/]+\/src\//.test(rel))) return false;
   if (rel.startsWith("src/lib/generated/")) return false;
   return !HOST_TEST_PATH_RE.test(rel);
 }
 
-function walkFiles(dir, acc) {
+// `rel` is the repo-relative path of `dir`; the shared folder rule decides under src/app (cinatra#5363).
+function walkFiles(dir, acc, rel, entriesOnly = false) {
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
@@ -310,10 +314,15 @@ function walkFiles(dir, acc) {
     return acc;
   }
   for (const e of entries) {
-    if (e.name === "node_modules" || e.name === ".next" || e.name === "dist") continue;
+    const pruned = e.name === "node_modules" || e.name === ".next" || e.name === "dist";
     const full = join(dir, e.name);
-    if (e.isDirectory()) walkFiles(full, acc);
-    else if (e.isFile()) acc.push(full);
+    const relPath = `${rel}/${e.name}`;
+    if (e.isDirectory()) {
+      const how = appDirWalk(relPath, pruned);
+      if (how !== "skip") walkFiles(full, acc, relPath, entriesOnly || how === "entries-only");
+    } else if (e.isFile() && !pruned && (!entriesOnly || appEntryReading(relPath) === "read")) {
+      acc.push(full);
+    }
   }
   return acc;
 }
@@ -332,7 +341,7 @@ export function listHostScanFiles(repoRoot) {
   } else {
     files = [];
     for (const top of ["src", "packages"]) {
-      for (const abs of walkFiles(join(repoRoot, top), [])) files.push(relative(repoRoot, abs).split("\\").join("/"));
+      for (const abs of walkFiles(join(repoRoot, top), [], top)) files.push(relative(repoRoot, abs).split("\\").join("/"));
     }
   }
   return files.filter(isHostScanFile).filter((rel) => existsSync(join(repoRoot, rel))).sort();
@@ -340,6 +349,7 @@ export function listHostScanFiles(repoRoot) {
 
 function scriptKind(rel) {
   if (rel.endsWith(".tsx")) return ts.ScriptKind.TSX;
+  if (rel.endsWith(".jsx")) return ts.ScriptKind.JSX;
   if (/\.m?js$/.test(rel)) return ts.ScriptKind.JS;
   return ts.ScriptKind.TS;
 }

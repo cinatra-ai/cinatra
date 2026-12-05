@@ -63,8 +63,13 @@ export const SHELL_SURFACES = [
   },
   {
     id: "globals-css",
-    doc: "src/app/globals.css — global tokens/utilities that restyle the chrome",
+    doc: "src/app/globals.css — global utilities that restyle the chrome",
     test: (p) => p === "src/app/globals.css",
+  },
+  {
+    id: "design-tokens",
+    doc: "packages/design/src/{tokens,theme}.css: the one token source globals.css imports (cinatra#4726)",
+    test: (p) => p === "packages/design/src/tokens.css" || p === "packages/design/src/theme.css",
   },
   {
     // Top-level RENDERABLE files directly under src/app/design-fixtures/ ONLY:

@@ -27,7 +27,15 @@ import { contrastAgainst } from "@/lib/color-contrast";
 /** The WCAG floor for a boundary that carries meaning but is not text. */
 const NON_TEXT_FLOOR = 3;
 
-const CSS = readFileSync(path.join(process.cwd(), "src/app/globals.css"), "utf8");
+/** The stylesheet as the app composes it: the one token source
+ *  (the design package, cinatra#4726), then the host's own rules. */
+const CSS = [
+  "packages/design/src/tokens.css",
+  "packages/design/src/theme.css",
+  "src/app/globals.css",
+]
+  .map((rel) => readFileSync(path.join(process.cwd(), rel), "utf8"))
+  .join("\n");
 const SURFACE = readFileSync(
   path.join(process.cwd(), "packages/agents/src/run-made-step-surface.tsx"),
   "utf8",
@@ -35,7 +43,7 @@ const SURFACE = readFileSync(
 
 function block(selector: string): string {
   const open = CSS.indexOf(`\n${selector} {\n`);
-  if (open === -1) throw new Error(`no \`${selector}\` block in globals.css`);
+  if (open === -1) throw new Error(`no \`${selector}\` block in the token source`);
   const start = open + `\n${selector} {\n`.length;
   const end = CSS.indexOf("\n}\n", start);
   if (end === -1) throw new Error(`unterminated \`${selector}\` block`);

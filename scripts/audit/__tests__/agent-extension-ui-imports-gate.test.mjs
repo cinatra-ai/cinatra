@@ -21,6 +21,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REAL_ROOT = resolve(HERE, "..", "..", "..");
 const GATE_SOURCE = join(HERE, "..", "agent-extension-ui-imports-gate.mjs");
 const CODE_GATE_SOURCE = join(HERE, "..", "agent-extension-code-gate.mjs");
+const RULES_SOURCE = join(HERE, "..", "..", "extensions", "lib", "conformance-rules.mjs");
 const RECORD_TIMEOUT = 120_000;
 const FIXTURE_TIMEOUT = 60_000;
 
@@ -196,23 +197,28 @@ describe("the rule", () => {
     expect(specs('import R = require("react");\nexport = R;\n', "src/a.ts")).toEqual([]);
   });
 
-  it("uses the one list of the dependency rule: UI_PACKAGES of the agent extension code gate, typed once there and never in this gate", async () => {
+  it("uses the one list of the dependency rule: UI_PACKAGES of the shared conformance rules, typed once there and never in this gate or the code gate", async () => {
     const m = await gate();
     expect(m.isUiSpecifier, "the gate has no isUiSpecifier").toBeTypeOf("function");
     const code = await import("../agent-extension-code-gate.mjs");
-    for (const name of code.UI_PACKAGES) {
+    const rules = await import("../../extensions/lib/conformance-rules.mjs");
+    expect(code.UI_PACKAGES).toBe(rules.UI_PACKAGES);
+    for (const name of rules.UI_PACKAGES) {
       expect(m.isUiSpecifier(name), name).toBe(true);
       expect(m.isUiSpecifier(`${name}/sub/path`), name).toBe(true);
       expect(m.isUiSpecifier(`${name}-x`), name).toBe(false);
     }
     const source = readFileSync(GATE_SOURCE, "utf8");
     const codeSource = readFileSync(CODE_GATE_SOURCE, "utf8");
-    for (const name of code.UI_PACKAGES) {
+    const rulesSource = readFileSync(RULES_SOURCE, "utf8");
+    for (const name of rules.UI_PACKAGES) {
       expect(source.includes(`"${name}"`), `${name} is typed in the UI imports gate`).toBe(false);
-      expect(codeSource.split(`"${name}"`).length - 1, `${name} is typed more than once in the code gate`).toBe(1);
+      expect(codeSource.includes(`"${name}"`), `${name} is typed in the code gate`).toBe(false);
+      expect(rulesSource.split(`"${name}"`).length - 1, `${name} is typed more than once in the shared rules`).toBe(1);
     }
-    // The role-pack decision, the test-file predicate and the pinned-tree reading come from the code gate too.
-    expect(source).toMatch(/import \{[^}]*\bisRolePack\b[^}]*\bisTestFile\b[^}]*\} from "\.\/agent-extension-code-gate\.mjs"/s);
+    // The role-pack decision, the test-file predicate and the parse come from the shared rules; the pinned-tree reading from the code gate.
+    expect(source).toMatch(/import \{[^}]*\bisRolePack\b[^}]*\buiImportSpecifiers\b[^}]*\} from "\.\.\/extensions\/lib\/conformance-rules\.mjs"/s);
+    expect(m.uiImportSpecifiers).toBe(rules.uiImportSpecifiers);
   });
 
   it("parses by the file kind, and a file that does not parse is a scanner error naming it", async () => {

@@ -79,3 +79,10 @@ export function readConnectorConfigFromDatabase<T>(connectorId: string, fallback
 export function writeConnectorConfigToDatabase(connectorId: string, value: unknown): void {
   connectorConfigStore.set(connectorId, value);
 }
+
+// cinatra#4730: the operator-theme store (src/lib/theme/operator-theme-store.ts)
+// STATICALLY imports the delete arm of the connector-config pair. ADD — never
+// replace the helpers above. Same module-local map as the read/write pair.
+export function deleteConnectorConfig(connectorId: string): void {
+  connectorConfigStore.delete(connectorId);
+}

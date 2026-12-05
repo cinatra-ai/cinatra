@@ -7,15 +7,15 @@
 // that declares a ceiling, or only recommends a scope).
 //
 // WHAT IS REAL: every rendered element is the shipped implementation of the
-// surface — the SDK's own `ConnectorSharingPanels` (which OWNS the three
-// conformance ids), the sdk-ui `ConnectionsStatusCard` and
-// `ConnectionsList` / `ConnectionRow` beneath it, and the SDK's own
+// surface — the application's own `ConnectorSharingPanels` (which OWNS the
+// three conformance ids; cinatra#5336), the sdk-ui `ConnectionsStatusCard` and
+// `ConnectionsList` / `ConnectionRow` beneath it, and the sdk-ui
 // `PermissionsPanel` the panels component draws itself: the SAME access
 // picker and ownership card the permissions surface draws, never a
 // connector-specific copy. NO host permissions component is mounted here: the
-// fixture drives the export the way a connector pack does, with data and
-// callbacks only, so the drivers grade the parts the SDK draws. The product
-// route mounts exactly this component tree; only the panels' DATA differs.
+// fixture drives the component with data and callbacks only, so the drivers
+// grade the parts the component draws. The product route mounts exactly this
+// component tree; only the panels' DATA differs.
 //
 // WHAT IS SUBSTITUTED (and why): the four server-action bindings
 // (`savePolicy`, `searchCandidates`, `addCoOwner`, `removeCoOwner`). They
@@ -46,7 +46,7 @@ import type { AvailableScopes } from "@cinatra-ai/sdk-ui/access/scope";
 import {
   ConnectorSharingPanels,
   type ConnectorSharingPanelView,
-} from "@cinatra-ai/sdk-ui/connector-sharing-panels";
+} from "@/components/extensions/connector-sharing-panels";
 
 import {
   CONNECTOR_SHARING_ACCESS_HELPER,

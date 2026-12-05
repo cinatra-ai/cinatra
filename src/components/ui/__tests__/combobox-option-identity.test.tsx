@@ -270,7 +270,10 @@ describe("the trigger's popup contract and its keyboard road", () => {
 it("maps the drawn check and six-percent tint to the palette-invariant indigo", () => {
   // app-components.html Combobox: --blue=#364e81, active rgba(54,78,129,0.06).
   // Primary is near-white in dark, so primary-to-primary assertions miss this bug.
-  const css = readFileSync(path.join(process.cwd(), "src/app/globals.css"), "utf8")
+  // The one token source (the design package, cinatra#4726), then the host's own rules.
+  const css = ["packages/design/src/tokens.css", "packages/design/src/theme.css", "src/app/globals.css"]
+    .map(rel => readFileSync(path.join(process.cwd(), rel), "utf8"))
+    .join("\n")
   expect([...css.matchAll(/^\s*--indigo-ink:\s*([^;]+);/gm)].map(match => match[1])).toEqual(["#364e81"])
   expect(css).toContain("--color-indigo-ink: var(--indigo-ink)")
   const { list } = open(SHARED_LABEL, "America/Santiago")
