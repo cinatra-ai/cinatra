@@ -450,10 +450,10 @@ describe("the alternate-row band in the DARK palette", () => {
 // ---------------------------------------------------------------------------
 describe("the alternate-row band in the LIGHT palette", () => {
   it("keeps the fabric stripe literal in every light block of both token layers (media placeholders)", () => {
+    // `:root` declares no colour since cinatra#5613; the retro light block is
+    // the one light declaration in each layer.
     for (const [where, tokens] of [
-      ["globals.css :root", ROOT_TOKENS],
       ["globals.css .cinatra", PALETTE.light],
-      ["tokens.css :root", TOKENS_ROOT],
       ["tokens.css .cinatra", TOKENS_PALETTE.light],
     ] as const) {
       expect(tokens.get("--stripe-light")?.toLowerCase(), where).toBe("#e3e8ee");
