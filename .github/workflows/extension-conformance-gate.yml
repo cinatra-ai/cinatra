@@ -57,6 +57,11 @@ on:
       - 'packages/sdk-extensions/src/artifact-client-bundle.ts'
       - 'packages/sdk-extensions/package.json'
       - 'packages/sdk-ui/package.json'
+      # cinatra#3968: the clone set (`cinatra.devExtensions` of the root
+      # package.json) and the two modules that clone it
+      - 'package.json'
+      - 'packages/cli/src/cinatra-dev-extensions.mjs'
+      - 'packages/cli/src/dev-repo-sync.mjs'
       - '.github/workflows/extension-conformance-gate.yml'
   pull_request:
     branches: [main]
@@ -90,7 +95,20 @@ on:
       - 'packages/sdk-extensions/src/artifact-client-bundle.ts'
       - 'packages/sdk-extensions/package.json'
       - 'packages/sdk-ui/package.json'
+      # cinatra#3968: the clone set (`cinatra.devExtensions` of the root
+      # package.json) and the two modules that clone it
+      - 'package.json'
+      - 'packages/cli/src/cinatra-dev-extensions.mjs'
+      - 'packages/cli/src/dev-repo-sync.mjs'
       - '.github/workflows/extension-conformance-gate.yml'
+  # THE QUEUE EVENT CARRIES NO `paths:` FILTER (cinatra#3968, as in
+  # execution-plane-e2e.yml). GitHub fires a merge_group-triggered workflow on
+  # every queue candidate, so the `select` job below answers the path question
+  # over the group's own base..head range, against the pull_request list above
+  # (scripts/ci/merge-group-path-select.mjs reads it out of this file). The
+  # trigger makes the scan an expected check of the merge road
+  # (.github/merge-readiness.json, scripts/ci/merge-readiness-inventory.mjs).
+  merge_group:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -100,9 +118,40 @@ permissions:
   contents: read
 
 jobs:
+  # select — the path question for a merge-queue candidate. On every other
+  # event the `paths:` filters above already decided, and it says so.
+  select:
+    name: Extension conformance queue path selection
+    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'merge-queue/') || startsWith(github.head_ref, 'merge-batch/'))) }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
+    timeout-minutes: 5
+    outputs:
+      applies: ${{ steps.select.outputs.applies }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - id: select
+        name: Does this group touch what the scan reads?
+        env:
+          MERGE_GROUP_SELECT_WORKFLOW: .github/workflows/extension-conformance-gate.yml
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MERGE_GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: node scripts/ci/merge-group-path-select.mjs
+
   extension-conformance-gate:
     name: Extension conformance gate (materialized tree)
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'merge-queue/') || startsWith(github.head_ref, 'merge-batch/'))) }}
+    needs: [select]
+    # A queue candidate that touches none of the paths above skips the scan;
+    # the merge road accepts `skipped` for this context (skippable).
+    if: ${{ (needs.select.outputs.applies == 'true') && !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'merge-queue/') || startsWith(github.head_ref, 'merge-batch/'))) }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
     timeout-minutes: 20
     # POSTURE: enforcing; a finding the list does not record fails the job

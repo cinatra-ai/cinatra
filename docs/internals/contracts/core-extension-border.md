@@ -236,9 +236,7 @@ comment place are not read; an object key `[]` and an array index have the same 
 leaf rule, the package part of a type id (`@scope/<leaf>:x`, split at `:`) is a leaf and is reported;
 the declared type id and namespace readings of `pack-type-id-in-core` do not run on these files.
 The gates workflow starts the check on a pull request through its path filter, which names
-`config/**/*.json` and `migrations/core/**` but not `migrations/manifest.d/`; a new fragment always
-comes with its module under `migrations/core/` (the schema-migration gate refuses it otherwise, and
-refuses an edit of a shipped fragment), so an ordinary change runs the check.
+`config/**/*.json`, `migrations/core/**` and `migrations/manifest.d/**`.
 
 YAML (cinatra#5360, stage 3, rule `pack-slug-in-core-yaml`). The leaf reading reads every regular file
 named `*.yml` or `*.yaml` directly at the repository root, except `pnpm-lock.yaml`, and every such file
@@ -290,9 +288,8 @@ matches. The key is the package name, and a repeat in the file is an occurrence,
 moves no key. The rule landed with 14 entries, all in the tests of the wayflow image under
 `docker/wayflow/tests/`, which name real agent packs as fixtures; each names cinatra#4853, which gives
 those fixtures made-up names. One comment in `docker/wayflow/agent_loader.py` that pointed at a file
-inside the OpenAI connector's source now names the provider connector's adapter instead. Stated limits:
-the gates workflow's path filter does not name these files yet, so a pull request that changes only
-such files does not start the check; the check reads them whenever it runs. Not read: a bare name
+inside the OpenAI connector's source now names the provider connector's adapter instead. The gates
+workflow's path filter names these files. Stated limits, not read: a bare name
 without its scope (62 places in these files today, mostly fixture ids in `docker/wayflow/tests/`); the
 PHP under `docker/wordpress/` and `docker/drupal/` (plugins and seed content of the development
 WordPress and Drupal sites the connectors are tried against, not core's build or boot); shell scripts;

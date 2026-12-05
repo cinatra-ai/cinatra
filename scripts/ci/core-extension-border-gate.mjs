@@ -201,9 +201,8 @@
 // an occurrence of one of them as the lock declares it, `@<scope>/<name>`, or the same without its `@`
 // (`<scope>/<name>`, the form of a path `extensions/<scope>/<name>`), as a literal string whose
 // neighbours on both sides are no letter, digit, `.`, `_` or `-`. The key is the package name with an
-// occurrence number in file order. Stated limits: the gates workflow's path filter does not name these
-// files yet, so a pull request that changes only such files does not start the check; the check reads
-// them whenever it runs. A bare name without its scope (62 places in these files today, mostly fixture
+// occurrence number in file order. The gates workflow's path filter names these files (its test holds
+// buildTextFiles against the filter lines both ways). Stated limits: a bare name without its scope (62 places in these files today, mostly fixture
 // ids in docker/wayflow/tests) is not read; the PHP under docker/wordpress and docker/drupal (plugins and
 // seed content of the development WordPress and Drupal sites, not core's build or boot), shell scripts,
 // .env.example (an example the build does not load), patches/ (a patch of a third-party package), SQL
@@ -2638,7 +2637,8 @@ export function yamlFiles(repoRoot) {
 
 /** Every file the reading rules read outside PRODUCT_ROOTS, repo-relative and sorted: the root and
  *  config/ JSON files (stages 5 and 6), the files outside the roots (cinatra#5360, stage 1), the two
- *  manifests (stage 2) and the YAML files (stage 3). The workflow's path filter must match each of them
+ *  manifests (stage 2), the YAML files (stage 3) and the build and boot text files (stage 4). The
+ *  workflow's path filter must match each of them
  *  (scripts/ci/__tests__/border-floors-base-guard.test.mjs), so a new reading cannot forget its filter. */
 export function readFilesOutsideProductRoots(repoRoot) {
   return [
@@ -2647,6 +2647,7 @@ export function readFilesOutsideProductRoots(repoRoot) {
     ...outsideRootsFiles(repoRoot).map(({ file }) => file),
     ...manifestJsonFiles(repoRoot),
     ...yamlFiles(repoRoot),
+    ...buildTextFiles(repoRoot),
   ].sort();
 }
 

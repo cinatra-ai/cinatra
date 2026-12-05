@@ -36,8 +36,9 @@ names a base; a run that names none compares nothing.
 Which jobs are required. Branch protection on main requires the jobs `gates`
 and `gates-pnpm` of the jobs named below. Every other job named below is
 listed as an expected check in `.github/merge-readiness.json`, which the merge
-road reads. It is not in the branch protection list. The job of
-`.github/workflows/extension-conformance-gate.yml` is in neither.
+road reads. It is not in the branch protection list. That includes the job
+"Extension conformance gate (materialized tree)" of
+`.github/workflows/extension-conformance-gate.yml` (cinatra#3968).
 
 Where the two checks of cinatra#3968 run (read on main at bde721622):
 
@@ -52,13 +53,18 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
   `imports.sharing-panels-in-extension`) scans the pinned extensions in the job
   "Extension conformance gate (materialized tree)" of
   `.github/workflows/extension-conformance-gate.yml`. That workflow triggers
-  on `push` and `pull_request` with a `paths` list (no `merge_group`
-  trigger), so it is neither required nor an expected check of the merge
-  road. Its paths lists do not name the root `package.json` (its
-  `cinatra.devExtensions` list is the set of repositories that are cloned,
-  `packages/cli/src/cinatra-dev-extensions.mjs`), nor
+  on `push` and `pull_request` with a `paths` list and on `merge_group`. The
+  lists name the root `package.json` (its `cinatra.devExtensions` list is the
+  set of repositories that are cloned) and
   `packages/cli/src/cinatra-dev-extensions.mjs` and
-  `packages/cli/src/dev-repo-sync.mjs`, which clone them. The rule's own tests
+  `packages/cli/src/dev-repo-sync.mjs`, which clone them. GitHub applies no
+  `paths` filter to `merge_group`, so the job "Extension conformance queue
+  path selection" (`scripts/ci/merge-group-path-select.mjs`) answers the path
+  question for a queue candidate against the `pull_request` list. The scan is
+  an expected check of the merge road, marked `skippable`: a red or missing
+  scan on a pull request whose paths match holds the merge, and a pull
+  request whose paths do not match does not wait for it. It is not in the
+  branch protection list. The rule's own tests
   (`scripts/extensions/__tests__/conformance-role-rules.test.mjs`) run in the
   job "Perpetual core invariants (loops, ratchets, unit tiers)", an expected
   check of the merge road.
@@ -1614,8 +1620,7 @@ aliases, 169 targets, 20 transpile entries): the 11 artifact packs name
 cinatra#5318, the rest cinatra#5367. Stated limits: the frozen
 `migrations/manifest.json`, a subfolder or non-JSON file of `manifest.d`, and
 the limits of the JSON leaf reading. The pull request path filter of the gates
-workflow does not name `migrations/manifest.d/`; a new fragment always comes
-with its module under `migrations/core/`, which the filter names.
+workflow names `migrations/manifest.d/**`.
 
 **YAML (cinatra#5360, stage 3).** The rule `pack-slug-in-core-yaml` runs the
 leaf reading over every `*.yml` and `*.yaml` file at the repository root
@@ -1642,10 +1647,8 @@ workspace package) and nothing added from the recorded list; it calls none of
 the check's shared name helpers. Its reader throws an error naming the rule
 and the lock for a missing or unparsable lock (in a full run the pack universe
 reading, which runs first, already refuses such a tree). It landed with 14 entries, all in
-`docker/wayflow/tests/`, each naming cinatra#4853. Stated limits: the gates
-workflow's path filter does not name these files yet, so a pull request that
-changes only such files does not start the check; the check reads them
-whenever it runs. Not read: a bare name without its scope (62 places today),
+`docker/wayflow/tests/`, each naming cinatra#4853. The gates workflow's path
+filter names these files. Stated limits, not read: a bare name without its scope (62 places today),
 the dev-site PHP under `docker/wordpress/` and `docker/drupal/`, shell
 scripts, `.env.example`, `patches/`, SQL migration bodies, code under
 `scripts/` (63 findings in 11 of 273 files, mostly the gates' own data), YAML
