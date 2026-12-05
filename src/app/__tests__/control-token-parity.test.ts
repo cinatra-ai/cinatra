@@ -72,14 +72,14 @@ describe("the control fill keeps its pre-#3107 value while the boundary rises", 
     it(`${label}: --input-fill is the value --input carried before the fix, in every palette`, () => {
       // Light: the full navy, exactly as before. Dark: the 10% hairline the
       // fills were always tinted from.
-      for (const selector of [":root", ".cinatra"]) {
+      for (const selector of [".cinatra"]) {
         expect(declarations(block(css, selector)).get("--input-fill")).toBe("var(--line-strong)");
       }
       expect(declarations(block(css, ".dark")).get("--input-fill")).toBe("var(--line)");
     });
 
     it(`${label}: --input is the strengthened control token in every palette`, () => {
-      for (const selector of [":root", ".cinatra", ".dark"]) {
+      for (const selector of [".cinatra", ".dark"]) {
         expect(declarations(block(css, selector)).get("--input")).toBe("var(--line-control)");
       }
     });

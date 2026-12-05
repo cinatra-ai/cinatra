@@ -82,7 +82,7 @@ describe("`--line-strong` has a dark value", () => {
     });
 
     it(`${label}: it resolves to a different parsed value under dark than under light`, () => {
-      const light = parseCssColor(resolve(css, ":root", "--line-strong"));
+      const light = parseCssColor(resolve(css, ".cinatra", "--line-strong"));
       const dark = parseCssColor(resolve(css, ".dark", "--line-strong"));
       expect(light, "the light --line-strong must parse").not.toBeNull();
       expect(dark, "the dark --line-strong must parse").not.toBeNull();
@@ -116,8 +116,8 @@ describe("the etched rule is visible in dark", () => {
     for (const ground of GROUND_TOKENS) {
       it(`${label}: on ${ground}, the dark reading holds parity with the light one`, () => {
         const lightRatio = contrastAgainst(
-          resolve(css, ":root", "--line-strong"),
-          resolve(css, ":root", ground),
+          resolve(css, ".cinatra", "--line-strong"),
+          resolve(css, ".cinatra", ground),
         );
         const darkRatio = contrastAgainst(
           resolve(css, ".dark", "--line-strong"),
@@ -181,7 +181,7 @@ describe("the section rule is the palette's own ink, never a neutral", () => {
    * at, and it also breaks the identity the light palette states.
    */
   for (const [label, css] of Object.entries(SOURCES)) {
-    for (const selector of [":root", ".dark"] as const) {
+    for (const selector of [".cinatra", ".dark"] as const) {
       it(`${label} ${selector}: the section rule is the palette's own ink token`, () => {
         const rule = parseCssColor(resolve(css, selector, "--line-strong"));
         const ink = parseCssColor(resolve(css, selector, "--foreground"));

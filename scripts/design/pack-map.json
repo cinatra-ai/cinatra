@@ -111,9 +111,9 @@
 
     "--cinatra-red": { "kind": "kept", "value": "#a6384f", "rule": "brand red of the attention counter; not a pack token" },
     "--brand-mustard": { "kind": "kept", "value": "#c79545", "rule": "brand chrome; the brand gold values are cinatra#5160" },
-    "--indigo-ink": { "kind": "kept", "inherit": true, "rule": "theme-invariant by its own rule (cinatra#3279); declared in :root only" },
-    "--rating-star": { "kind": "kept", "inherit": true, "rule": "storefront rating chrome, outside the palette; :root only" },
-    "--rating-star-muted": { "kind": "kept", "inherit": true, "rule": "storefront rating chrome, outside the palette; :root only" },
-    "--attention-foreground": { "kind": "kept", "inherit": true, "rule": "always white on the brand red; :root only" }
+    "--indigo-ink": { "kind": "kept", "value": "#364e81", "rule": "theme-invariant by its own rule (cinatra#3279); declared in every pack block at one value (cinatra#5613)" },
+    "--rating-star": { "kind": "kept", "value": "#f5a623", "rule": "storefront rating chrome, outside the palette; declared in every pack block at one value (cinatra#5613)" },
+    "--rating-star-muted": { "kind": "kept", "value": "#d0cbbd", "rule": "storefront rating chrome, outside the palette; declared in every pack block at one value (cinatra#5613)" },
+    "--attention-foreground": { "kind": "kept", "value": "#ffffff", "rule": "always white on the brand red; declared in every pack block at one value (cinatra#5613)" }
   }
 }
