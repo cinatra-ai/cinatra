@@ -1,5 +1,61 @@
 {
   "note": "Workspace packages whose unit suite runs with only the required extensions present (cinatra#5058, cinatra#5310), each with the test files of that package that cannot pass there, each with the issue that moves its proof into the extension. Shrink-only: no file is added against the base to a package the base lists, no package the base lists leaves the run, and a file that passes without the optional extensions must leave the list.",
+  "countsNothingAnywhere": {
+    "packages/a2a/src/__tests__/event-log.test.ts": {
+      "event-log (Redis Streams) MAXLEN ~ 1000 caps stream at approximately 1000 entries": "returns early when no Redis server is reachable, and no unit job runs one in either tree",
+      "event-log (Redis Streams) Two-phase cursor catches events published between XRANGE and SUBSCRIBE": "returns early when no Redis server is reachable, and no unit job runs one in either tree",
+      "event-log (Redis Streams) expireRunStream sets EXPIRE on the stream key": "returns early when no Redis server is reachable, and no unit job runs one in either tree",
+      "event-log (Redis Streams) readRunEvents live-tails via notify channel after catch-up": "returns early when no Redis server is reachable, and no unit job runs one in either tree",
+      "event-log (Redis Streams) readRunEvents yields historical entries starting from fromId (exclusive)": "returns early when no Redis server is reachable, and no unit job runs one in either tree",
+      "event-log (Redis Streams) xaddRunEvent appends and returns a monotonic Redis Streams ID": "returns early when no Redis server is reachable, and no unit job runs one in either tree"
+    },
+    "packages/a2a/src/__tests__/resubscribe-integration.test.ts": {
+      "CinatraResubscribeHandler — real Redis cursor replay replays only post-cursor events from Redis Streams when lastEventId is provided": "returns early when no Redis server is reachable, and no unit job runs one in either tree",
+      "CinatraResubscribeHandler — real Redis cursor replay with no lastEventId, replays all events from the beginning": "returns early when no Redis server is reachable, and no unit job runs one in either tree"
+    },
+    "packages/a2a/src/__tests__/streaming-bridge.test.ts": {
+      "streaming-bridge (Redis pub/sub prototype) abort signal closes the generator cleanly": "returns early when no Redis server is reachable, and no unit job runs one in either tree",
+      "streaming-bridge (Redis pub/sub prototype) inactivity timeout yields done and closes": "returns early when no Redis server is reachable, and no unit job runs one in either tree",
+      "streaming-bridge (Redis pub/sub prototype) pub/sub round-trip delivers 5 events in publish order": "returns early when no Redis server is reachable, and no unit job runs one in either tree",
+      "streaming-bridge (Redis pub/sub prototype) subscriber connection is closed after generator return": "returns early when no Redis server is reachable, and no unit job runs one in either tree"
+    },
+    "packages/chat/src/__tests__/held-turn-transcript-contract.test.tsx": {
+      "the production mount points, read from the import graph the agents barrels do not re-export an owed card, so the module scan cannot be routed around": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
+    },
+    "packages/llm/src/__tests__/stream-capability-requirement.contract.test.ts": {
+      "StreamInput.capabilityRequired (cinatra#2776 item 1) OrchestrateStreamInput inherits it (no cast at the entry point)": "a type-level check (expectTypeOf), no runtime assertion",
+      "StreamInput.capabilityRequired (cinatra#2776 item 1) declares the same optional vocabulary as GenerateInput": "a type-level check (expectTypeOf), no runtime assertion"
+    },
+    "packages/objects/src/__tests__/object-history-handlers-orgless.test.ts": {
+      "object-history MCP handlers — orgless actor rejection change_set_eligibility_get allows orgless actor when A2A_DEV_BYPASS === \"true\"": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions",
+      "object-history MCP handlers — orgless actor rejection change_set_get allows orgless actor when A2A_DEV_BYPASS === \"true\"": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions",
+      "object-history MCP handlers — orgless actor rejection change_set_list allows orgless actor when A2A_DEV_BYPASS === \"true\"": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions",
+      "object-history MCP handlers — orgless actor rejection change_set_undo allows orgless actor when A2A_DEV_BYPASS === \"true\"": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions",
+      "object-history MCP handlers — orgless actor rejection object_history_list allows orgless actor when A2A_DEV_BYPASS === \"true\"": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions",
+      "object-history MCP handlers — orgless actor rejection object_version_restore allows orgless actor when A2A_DEV_BYPASS === \"true\"": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
+    },
+    "packages/sdk-extensions/src/__tests__/capability-contract-map.test.ts": {
+      "CapabilityContractMap (typed capability-id -> contract surface) HostCapabilitiesPort.resolveProviders: known id -> typed impl; open string -> unknown; register stays open": "a type-level check (expectTypeOf), no runtime assertion",
+      "CapabilityContractMap (typed capability-id -> contract surface) KnownCapabilityId is the union of the mapped first-party ids (open string is NOT collapsed into it)": "a type-level check (expectTypeOf), no runtime assertion",
+      "CapabilityContractMap (typed capability-id -> contract surface) ResolvedCapabilityProvider narrows impl for known ids and stays unknown otherwise": "a type-level check (expectTypeOf), no runtime assertion",
+      "CapabilityContractMap (typed capability-id -> contract surface) maps known capability ids to their contract surface types": "a type-level check (expectTypeOf), no runtime assertion"
+    },
+    "packages/sdk-extensions/src/__tests__/connector-vendor-key.test.ts": {
+      "ConnectorVendorKey (open vendor-key shape + branded cast) a bare string is NOT a ConnectorVendorKey without the cast (the brand narrows one direction)": "a type-level check (expectTypeOf), no runtime assertion"
+    },
+    "packages/sdk-extensions/src/__tests__/dev-setup.test.ts": {
+      "isExtensionDevSetupModule narrows the type for a passing module": "a type-level check (expectTypeOf), no runtime assertion"
+    },
+    "packages/skills/src/__tests__/skills-store-agent-identity.test.ts": {
+      "getSkillDiskDir agent-case — fail-closed disk path (cinatra#537) never produces a path containing an '@'- or '..'-prefixed segment": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
+    },
+    "packages/skills/src/llm-matching/__tests__/golden-fixture-schema.test.ts": {
+      "golden-matches.jsonl -- schema validation (offline, runs every CI) every line is valid JSON": "asserts by throwing its own error, no expect call",
+      "golden-matches.jsonl -- schema validation (offline, runs every CI) every row matches the GoldenMatchRow Zod schema": "asserts by throwing its own error, no expect call",
+      "golden-matches.jsonl -- schema validation (offline, runs every CI) rule-short-circuit rows have a non-empty matchWhenRaw": "asserts by throwing its own error, no expect call",
+      "golden-matches.jsonl -- schema validation (offline, runs every CI) rule-short-circuit rows have expectedSource='rule'; everything else has expectedSource='llm'": "asserts by throwing its own error, no expect call"
+    }
+  },
   "skippedInBothTrees": {
     "packages/marketplace-mcp-client": {
       "packages/marketplace-mcp-client/tests/marketplace-wire-negotiation.manual.test.ts": "manual: needs RUN_MARKETPLACE_WIRE_PROOF=1 and the live marketplace"

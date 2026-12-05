@@ -4691,7 +4691,7 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       singleFamilyKinds?: Map<string, string[]>;
       coreToolRegistrations?: { primitiveName: string; file: string; road: string; line: number }[];
       vendorShortNames?: Map<string, Vendor> | null;
-    }) => { findings: Finding[]; violations: Finding[] };
+    }) => { findings: Finding[]; violations: Finding[]; stale: string[] };
   };
   const vgate = gate as unknown as VendorGate;
   // The rule is called with the pinned packages it is given; by default the four made-up ones below.
@@ -5188,17 +5188,6 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       expect(got).toEqual([VENDOR_PAGE_FINDING]);
     });
 
-    // Stated limit: an import through a workspace package's `exports` map is not read; only a
-    // relative or tsconfig-aliased specifier is.
-    it("stated limit: a page importing a package subpath that only the package's `exports` map resolves is no finding", () => {
-      const got = pageFindings({
-        "packages/made/package.json": JSON.stringify({ name: "@made/pkg", exports: { "./sub": "./src/zorblax-bridge.ts" } }),
-        "packages/made/src/zorblax-bridge.ts": "export const z = 1;\n",
-        "src/app/pkg/page.tsx": 'import { z } from "@made/pkg/sub";\nexport default function P() { return z; }\n',
-      });
-      expect(got).toEqual([VENDOR_PAGE_FINDING]);
-    });
-
     it("is a rule of its own, and on the real tree every finding is recorded with its removing issue, and nothing else is", () => {
       expect(gate.KNOWN_RULES.has(PAGE_RULE)).toBe(true);
       const r = vgate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
@@ -5210,6 +5199,196 @@ describe("core/extension border — vendor-short-name-in-core-name", () => {
       expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
       expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
     }, 120_000);
+
+    // cinatra#5361, stage 2 (rule `core-page-imports-vendor-named-package-export`): a bare import of a
+    // made-up workspace package with an `exports` map. Two export forms are read, under an exact key:
+    // a string target, and a one-level conditions object of strings up to and including `default`.
+    // Every other form is not judged: no finding. Each tree also holds a control page that reaches a vendor-named file
+    // through the map, so a check without this reading fails by assertion.
+    describe("core-page-imports-vendor-named-package-export", () => {
+      const EXPORTS_RULE = "core-page-imports-vendor-named-package-export";
+      const PKG_FILES = {
+        "packages/x/src/zorblax-bridge.ts": "export const z = 1;\n",
+        "packages/x/src/zorblax-types.d.ts": "export type T = number;\n",
+        "packages/x/src/zorblax-theme.css": ".a { color: red; }\n",
+        "packages/x/src/plain.ts": "export const p = 1;\n",
+        "packages/x/src/plain.d.ts": "export type T = number;\n",
+        "src/app/ctl/page.tsx": 'import "@example-org/x/ctl";\nexport default function P() { return null; }\n',
+      };
+      const STAGE_ONE = `${PAGE_RULE} ${VENDOR_PAGE_FINDING}`;
+      const CONTROL = `${EXPORTS_RULE} src/app/ctl/page.tsx imports packages/x/src/zorblax-bridge.ts (file zorblax-bridge carries zorblax)`;
+      const X = (target: string, name: string) => `${EXPORTS_RULE} src/app/x/page.tsx imports packages/x/src/${target} (file ${name} carries zorblax)`;
+      const BRIDGE = X("zorblax-bridge.ts", "zorblax-bridge");
+      // The findings of both page rules as `rule file detail`, sorted, or the message the check fails
+      // with. `exportsValue` is the package's `exports` (the control key is added to a subpath map);
+      // `pages` maps a page folder under src/app to the specifier it imports.
+      const run = (exportsValue: unknown, pages: Record<string, string>, extra: Record<string, string> = {}): string[] => {
+        const isMap = exportsValue !== null && typeof exportsValue === "object" && !Array.isArray(exportsValue) && Object.keys(exportsValue as object).some((k) => k.startsWith("."));
+        const value = isMap ? { "./ctl": "./src/zorblax-bridge.ts", ...(exportsValue as object) } : exportsValue;
+        const files: Record<string, string> = {
+          ...PKG_FILES,
+          ...extra,
+          "packages/x/package.json": JSON.stringify({ name: "@example-org/x", exports: value }),
+        };
+        // A sugar `exports` value exports only the root: the control page then imports a second package.
+        if (!isMap) {
+          files["packages/ctl/package.json"] = JSON.stringify({ name: "@example-org/ctl", exports: { ".": "./src/zorblax-bridge.ts" } });
+          files["packages/ctl/src/zorblax-bridge.ts"] = "export const z = 1;\n";
+          files["src/app/ctl/page.tsx"] = 'import "@example-org/ctl";\nexport default function P() { return null; }\n';
+        }
+        for (const [page, spec] of Object.entries(pages)) files[`src/app/${page}/page.tsx`] = `import "${spec}";\nexport default function P() { return null; }\n`;
+        try {
+          return withTree({ ...TSCONFIG, ...VENDOR_PAGE, ...files }, (root) => {
+            const baselinePath = path.join(root, "ledger.json");
+            writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+            const r = vgate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map(), vendorShortNames: derive(root) });
+            return r.violations
+              .filter((f) => f.rule === PAGE_RULE || f.rule === EXPORTS_RULE)
+              .map((f) => `${f.rule} ${f.file} ${f.detail}`)
+              .sort();
+          });
+        } catch (err) {
+          return [`threw: ${(err as Error).message}`];
+        }
+      };
+      const SUGAR_CONTROL = `${EXPORTS_RULE} src/app/ctl/page.tsx imports packages/ctl/src/zorblax-bridge.ts (file zorblax-bridge carries zorblax)`;
+
+      // Read form 1: an exact key with a string target.
+      it("1. a plain string target that is vendor-named is a finding", () => {
+        expect(run({ "./a": "./src/zorblax-bridge.ts" }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
+      });
+
+      // Read form 2: an exact key with a one-level conditions object of strings, up to `default`.
+      it("2. a neutral `types` declaration beside a vendor-named `import` target is a finding", () => {
+        expect(run({ "./a": { types: "./src/plain.d.ts", import: "./src/zorblax-bridge.ts" } }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
+      });
+
+      it("3. a vendor-named `types` declaration beside a neutral `import` target is a finding", () => {
+        expect(run({ "./a": { types: "./src/zorblax-types.d.ts", import: "./src/plain.ts" } }, { x: "@example-org/x/a" })).toEqual([
+          STAGE_ONE,
+          CONTROL,
+          X("zorblax-types.d.ts", "zorblax-types.d"),
+        ]);
+      });
+
+      it("3b. a neutral `types` declaration beside a vendor-named `default` target is a finding", () => {
+        expect(run({ "./a": { types: "./src/plain.d.ts", default: "./src/zorblax-bridge.ts" } }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
+      });
+
+      it("10. an entry whose every target is neutral is no finding", () => {
+        expect(run({ "./a": { types: "./src/plain.d.ts", default: "./src/plain.ts" } }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL]);
+      });
+
+      it("11. an asset target (a stylesheet) is judged by its path like any other target", () => {
+        expect(run({ "./theme.css": "./src/zorblax-theme.css" }, { x: "@example-org/x/theme.css" })).toEqual([STAGE_ONE, CONTROL, X("zorblax-theme.css", "zorblax-theme")]);
+      });
+
+      it("12. the root through an exact `.` key is read", () => {
+        expect(run({ ".": "./src/zorblax-bridge.ts" }, { x: "@example-org/x" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
+      });
+
+      it("13. the same file imported by a relative path is a finding of the stage 1 rule only, so an import is reported once", () => {
+        expect(run({ "./a": "./src/zorblax-bridge.ts" }, { x: "@example-org/x/a" }, {
+          "src/app/direct/page.tsx": 'import "../../../packages/x/src/zorblax-bridge";\nexport default function P() { return null; }\n',
+        })).toEqual([STAGE_ONE, `${PAGE_RULE} src/app/direct/page.tsx imports packages/x/src/zorblax-bridge.ts (file zorblax-bridge carries zorblax)`, CONTROL, BRIDGE].sort());
+      });
+
+      it("17. a key after `default` is never reached: a vendor-named target there is no finding", () => {
+        expect(run({ "./a": { import: "./src/plain.ts", default: "./src/plain.ts", later: "./src/zorblax-bridge.ts" } }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL]);
+      });
+
+      it("18. a vendor-named `import` target between a neutral `types` and a neutral `default` is a finding", () => {
+        expect(run({ "./a": { types: "./src/plain.d.ts", import: "./src/zorblax-bridge.ts", default: "./src/plain.ts" } }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
+      });
+
+      it("22. condition names are not interpreted: a vendor-named target under a key \"4294967296\" before a neutral `default` is a finding", () => {
+        expect(run({ "./a": { "4294967296": "./src/zorblax-bridge.ts", default: "./src/plain.ts" } }, { x: "@example-org/x/a" })).toEqual([STAGE_ONE, CONTROL, BRIDGE]);
+      });
+
+      // Every other form is not judged: no finding.
+      it.each([
+        ["a nested conditions object", { "./a": { node: { import: "./src/zorblax-bridge.ts" }, default: "./src/plain.ts" } }, "@example-org/x/a"],
+        ["an array target", { "./a": ["./src/zorblax-bridge.ts", "./src/plain.ts"] }, "@example-org/x/a"],
+        ["an array whose first member is a conditions object", { "./a": [{ import: "./src/plain.ts" }, "./src/zorblax-bridge.ts"] }, "@example-org/x/a"],
+        ["an array with an invalid member", { "./a": ["../outside.ts", "./src/zorblax-bridge.ts"] }, "@example-org/x/a"],
+        ["the review's array under `default`", { "./a": { default: ["../invalid.ts", { import: "./src/zorblax-bridge.ts" }] } }, "@example-org/x/a"],
+        ["a `null` target", { "./a": null }, "@example-org/x/a"],
+        ["a `null` condition branch", { "./a": { types: null, default: "./src/zorblax-bridge.ts" } }, "@example-org/x/a"],
+        ["a value that is not a string", { "./a": { import: "./src/zorblax-bridge.ts", default: 7 } }, "@example-org/x/a"],
+        ["a `./*` pattern key", { "./w/*": "./src/*.ts" }, "@example-org/x/w/zorblax-bridge"],
+        // The file the capture reaches exists, so a reading of patterns would report it.
+        ["the review's pattern capture with a slash", { "./feature*": "./src/feature*.ts" }, "@example-org/x/feature/zorblax-bridge", { "packages/x/src/feature/zorblax-bridge.ts": "export const z = 1;\n" }],
+        ["a folder key", { "./w/": "./src/" }, "@example-org/x/w/zorblax-bridge.ts"],
+        ["a subpath no key matches", { "./a": "./src/zorblax-bridge.ts" }, "@example-org/x/missing"],
+        ["a target that does not start with ./", { "./a": "src/zorblax-bridge.ts" }, "@example-org/x/a"],
+      ])("not judged: %s gives no finding", (_form, map, spec, extra?: Record<string, string>) => {
+        expect(run(map, { x: spec }, extra ?? {})).toEqual([STAGE_ONE, CONTROL]);
+      });
+
+      it.each([
+        ["a string", "./src/zorblax-bridge.ts"],
+        ["an array", ["./src/zorblax-bridge.ts"]],
+        ["a conditions object", { import: "./src/zorblax-bridge.ts", default: "./src/plain.ts" }],
+      ])("not judged: an exports value that is %s (the root sugar) gives no finding", (_form, value) => {
+        expect(run(value, { x: "@example-org/x" })).toEqual([STAGE_ONE, SUGAR_CONTROL]);
+      });
+
+      // The recorded list follows the check's ordinary rule: a recorded entry whose import no longer
+      // yields a finding, here because the package's entry changed to a form that is not judged, is
+      // stale and must be removed.
+      it("23. a recorded entry whose export entry changes to a form that is not judged is stale; after its removal the check passes", () => {
+        const KEY_ONE = `${PAGE_RULE}::src/app/dash/page.tsx::imports src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)`;
+        const KEY_CTL = `${EXPORTS_RULE}::src/app/ctl/page.tsx::imports packages/x/src/zorblax-bridge.ts (file zorblax-bridge carries zorblax)`;
+        const KEY_X = `${EXPORTS_RULE}::src/app/x/page.tsx::imports packages/x/src/zorblax-bridge.ts (file zorblax-bridge carries zorblax)`;
+        const entry = (k: string) => {
+          const [rule, ...rest] = k.split("::");
+          return { rule, key: rest.join("::"), reason: "A made-up crossing. cinatra#1 removes it." };
+        };
+        const check = (target: unknown, keys: string[]) => {
+          try {
+            return withTree(
+              {
+                ...TSCONFIG,
+                ...VENDOR_PAGE,
+                ...PKG_FILES,
+                "packages/x/package.json": JSON.stringify({ name: "@example-org/x", exports: { "./ctl": "./src/zorblax-bridge.ts", "./a": target } }),
+                "src/app/x/page.tsx": 'import "@example-org/x/a";\nexport default function P() { return null; }\n',
+              },
+              (root) => {
+                const baselinePath = path.join(root, "ledger.json");
+                writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: keys.map(entry) }));
+                const r = vgate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map(), vendorShortNames: derive(root) });
+                const page = r.violations.filter((f) => f.rule === PAGE_RULE || f.rule === EXPORTS_RULE).map((f) => `${f.rule} ${f.file} ${f.detail}`);
+                return { violations: page, verdict: gate.staleVerdict(r.stale) };
+              },
+            );
+          } catch (err) {
+            return { threw: (err as Error).message };
+          }
+        };
+        // Recorded and found: the check passes.
+        expect(check("./src/zorblax-bridge.ts", [KEY_ONE, KEY_CTL, KEY_X])).toEqual({ violations: [], verdict: { ok: true, lines: [] } });
+        // The entry becomes an array, a form that is not judged: the recorded entry is stale, the check fails.
+        expect(check(["./src/zorblax-bridge.ts"], [KEY_ONE, KEY_CTL, KEY_X])).toEqual({
+          violations: [],
+          verdict: { ok: false, lines: ["[core-extension-border] FAIL — 1 baseline entry is gone; run --write-baseline to shrink the ratchet:", `  - ${KEY_X}`] },
+        });
+        // The entry removed: the check passes with no finding.
+        expect(check(["./src/zorblax-bridge.ts"], [KEY_ONE, KEY_CTL])).toEqual({ violations: [], verdict: { ok: true, lines: [] } });
+      });
+
+      it("14. is a rule of its own, and on the real tree every finding is recorded with its removing issue, and nothing else is", () => {
+        expect(gate.KNOWN_RULES.has(EXPORTS_RULE)).toBe(true);
+        const r = vgate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+        const found = r.findings.filter((f) => f.rule === EXPORTS_RULE).map((f) => `${f.file}::${f.detail}`).sort();
+        const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+        expect(doc.rules).toContain(EXPORTS_RULE);
+        const recorded = doc.entries.filter((x: { rule: string }) => x.rule === EXPORTS_RULE);
+        expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
+        expect(found).not.toEqual([]);
+        expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
+      }, 120_000);
+    });
   });
 });
 
@@ -5422,6 +5601,200 @@ describe("core/extension border — pack-identity-outside-product-roots", () => 
       expect(doc.rules).toContain(RULE);
       expect(found.length).toBeGreaterThan(0);
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
+    }, 60_000);
+  });
+});
+
+// cinatra#5360, stage 2: `pack-slug-in-core-manifest-json`. The JSON leaf reading also reads the build
+// config manifest (config/build-config.manifest.json) and the migration ledger fragments
+// (migrations/manifest.d/*.json), minus their comment places; an array index is `[]` in the key. On a
+// tree without the reading every case fails by assertion.
+describe("core/extension border — pack-slug-in-core-manifest-json", () => {
+  const RULE = "pack-slug-in-core-manifest-json";
+  const SCOPED = "@example-org/quill-ledger-connector";
+  const QUILL = "quill-ledger-connector (@example-org/quill-ledger-connector)";
+  const MANIFEST = "config/build-config.manifest.json";
+  const FRAGMENT = "migrations/manifest.d/core__9101_made-up.json";
+  const e = (key: string, rule = RULE) => ({ rule, key, reason: "a standing leaf recorded in a fixture ledger" });
+
+  // A fixture tree with the pack named in a lock, a kind table (the gate fails closed without one)
+  // and the given files; returns the rule's findings as `file detail`, sorted.
+  const manifestFindings = (files: Record<string, string>): string[] => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-manifest-json-"));
+    const put = (f: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    };
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const lock = JSON.stringify({ packages: [{ packageName: SCOPED }] });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      put(
+        "packages/agents/src/synthetic-kind-table.ts",
+        'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+      );
+      for (const [f, text] of Object.entries(files)) put(f, text);
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
+      return r.violations.filter((f) => f.rule === RULE).map((f) => `${f.file} ${f.detail}`).sort();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const TARGET = "./extensions/example-org/quill-ledger-connector/src/index.ts";
+  const manifest = (aliases: { alias: string; target: string }[]) =>
+    JSON.stringify({
+      "//": [`${SCOPED} is generated into tsconfig.json`],
+      tsconfigPaths: aliases,
+      nextServerExternalPackages: [{ comment: `${SCOPED} stays external` }, { package: "made-up-native-lib" }],
+      nextTranspilePackages: [{ comment: SCOPED }, { package: SCOPED }],
+    });
+  const fragment = (tables: string[]) =>
+    JSON.stringify({
+      seq: "9101",
+      file: "core/core__9101_made-up.mjs",
+      summary: `Drops the rows ${SCOPED} left behind.`,
+      destructive: true,
+      tables,
+    });
+
+  it("reports a pack in the manifest's aliases, targets and package entries and in a ledger fragment's tables, not in their comment places", () => {
+    const got = manifestFindings({
+      [MANIFEST]: manifest([
+        { alias: "@/*", target: "./src/*" },
+        { alias: SCOPED, target: TARGET },
+      ]),
+      [FRAGMENT]: fragment(["core_rows", "quill-ledger-connector"]),
+    });
+    expect(got).toEqual(
+      [
+        `${MANIFEST} ${QUILL} at /tsconfigPaths/[]/alias`,
+        `${MANIFEST} ${QUILL} at /tsconfigPaths/[]/target`,
+        `${MANIFEST} ${QUILL} at /nextTranspilePackages/[]/package`,
+        `${FRAGMENT} ${QUILL} at /tables/[]`,
+      ].sort(),
+    );
+  });
+
+  it("keeps a recorded key when a neutral line is inserted above it, and numbers a second pack line as a new occurrence", () => {
+    const one = manifestFindings({ [MANIFEST]: manifest([{ alias: SCOPED, target: TARGET }]) });
+    const shifted = manifestFindings({
+      [MANIFEST]: manifest([
+        { alias: "@/*", target: "./src/*" },
+        { alias: "@made-up/core-lib", target: "./packages/core-lib/src/index.ts" },
+        { alias: SCOPED, target: TARGET },
+      ]),
+    });
+    expect(shifted).toEqual(one);
+    const two = manifestFindings({
+      [MANIFEST]: manifest([
+        { alias: SCOPED, target: TARGET },
+        { alias: `${SCOPED}/sub`, target: TARGET },
+      ]),
+    });
+    expect(two.filter((x) => x.includes("(occurrence 2)"))).toEqual([
+      `${MANIFEST} ${QUILL} at /tsconfigPaths/[]/alias (occurrence 2)`,
+      `${MANIFEST} ${QUILL} at /tsconfigPaths/[]/target (occurrence 2)`,
+    ]);
+  });
+
+  it("reports a manifest or a ledger fragment that does not parse", () => {
+    const got = manifestFindings({ [MANIFEST]: "{ not json", [FRAGMENT]: "[" });
+    expect(got.length).toBe(2);
+    expect(got[0]).toMatch(/^config\/build-config\.manifest\.json form not read yet \(the file does not parse as JSON: /);
+    expect(got[1]).toMatch(/^migrations\/manifest\.d\/core__9101_made-up\.json form not read yet \(the file does not parse as JSON: /);
+  });
+
+  it("does not read the same name outside the stated files: the frozen legacy ledger, a subfolder or a non-JSON file of manifest.d, a manifest of the same name elsewhere", () => {
+    const pinned = fragment([`${SCOPED}`]);
+    const got = manifestFindings({
+      "migrations/manifest.json": JSON.stringify({ migrations: [JSON.parse(pinned)] }),
+      "migrations/manifest.d/nested/core__9102_made-up.json": pinned,
+      "migrations/manifest.d/core__9103_made-up.txt": pinned,
+      "config/other/build-config.manifest.json": manifest([{ alias: SCOPED, target: TARGET }]),
+      [FRAGMENT]: pinned,
+    });
+    expect(got).toEqual([`${FRAGMENT} ${QUILL} at /tables/[]`]);
+  });
+
+  // The manifest rule judges a value as the config JSON rule (`pack-slug-in-core-config-json`) does: a
+  // type id's package part, a URL, a path and a version range are reported by both; a leaf joined to
+  // other characters, a number and a boolean by neither.
+  it("judges each kind of value as the config JSON rule does, a whole type id included", () => {
+    const values: unknown[] = [
+      `${SCOPED}:invoice`,
+      SCOPED,
+      "https://example.invalid/quill-ledger-connector/run",
+      "./extensions/example-org/quill-ledger-connector/src/index.ts",
+      `${SCOPED}@^1.0.0`,
+      "quill-ledger-connector_rows",
+      "core-lib",
+      7,
+      true,
+    ];
+    const both = (value: unknown) => {
+      const doc = JSON.stringify({ tsconfigPaths: [{ alias: value, target: "./src/x.ts" }] });
+      const root = mkdtempSync(path.join(tmpdir(), "border-manifest-parity-"));
+      const put = (f: string, text: string) => {
+        mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+        writeFileSync(path.join(root, f), text);
+      };
+      try {
+        spawnSync("git", ["init", "-q"], { cwd: root });
+        const lock = JSON.stringify({ packages: [{ packageName: SCOPED }] });
+        put("cinatra-required-extensions.lock.json", lock);
+        put("cinatra-dev-extensions.lock.json", lock);
+        put(
+          "packages/agents/src/synthetic-kind-table.ts",
+          'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+        );
+        put(MANIFEST, doc);
+        put("config/made-up.json", doc);
+        const baselinePath = path.join(root, "ledger.json");
+        writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+        const r = gate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map() });
+        const count = (rule: string) => r.violations.filter((f) => f.rule === rule).length;
+        return [count(RULE), count("pack-slug-in-core-config-json")];
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    };
+    expect(values.map(both)).toEqual([[1, 1], [1, 1], [1, 1], [1, 1], [1, 1], [0, 0], [0, 0], [0, 0], [0, 0]]);
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = `${MANIFEST}::${QUILL} at /tsconfigPaths/[]/alias`;
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then shrink-only", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [e(KEY)], [e(KEY), e(`${KEY} (occurrence 2)`)]);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY} (occurrence 2)`]);
+    });
+
+    it("the real tree: every finding of the rule is recorded with the issue that removes it, nothing else is", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
+      expect(doc.rules).toContain(RULE);
+      expect(found.length).toBeGreaterThan(0);
+      expect(entries.map((x) => x.key).sort()).toEqual(found);
+      expect(entries.filter((x) => !/cinatra#(5367|5318) removes it/.test(x.reason)).map((x) => x.key)).toEqual([]);
     }, 60_000);
   });
 });
@@ -6126,4 +6499,157 @@ describe("core/extension border — vendor-short-name-in-core-table and vendor-s
       ]);
     });
   });
+});
+
+// cinatra#5361, stage 3 (rule `core-app-file-imports-vendor-named-module`): a product code file under
+// src/app that is no route entry file is read as the two page rules read a route entry file. Each
+// made-up tree holds one locked extension whose code calls a host that carries its short name
+// (`zorblax`), a vendor-named core module, a workspace package whose `exports` entry names a
+// vendor-named file, and the files of the test. The findings of the two page rules and of this rule
+// are compared together, so a report under the wrong rule fails by assertion.
+describe("core/extension border — core-app-file-imports-vendor-named-module", () => {
+  const APP_RULE = "core-app-file-imports-vendor-named-module";
+  const PAGE_RULE = "core-page-imports-vendor-named-module";
+  const EXPORTS_RULE = "core-page-imports-vendor-named-package-export";
+  type Vendor = { packages: string[]; host: string };
+  type AppGate = {
+    deriveVendorShortNames: (repoRoot: string, pinnedPacks: Iterable<string>) => Map<string, Vendor>;
+    scanRepository: (input: {
+      repoRoot: string;
+      baselinePath?: string;
+      ports?: boolean;
+      declaredTypeIds?: Map<string, string[]>;
+      singleFamilyKinds?: Map<string, string[]>;
+      coreToolRegistrations?: { primitiveName: string; file: string; road: string; line: number }[];
+      vendorShortNames?: Map<string, Vendor> | null;
+    }) => { findings: Finding[]; violations: Finding[] };
+  };
+  const agate = gate as unknown as AppGate;
+  const PACKAGE = "@example-org/zorblax-connector";
+  const BASE: Record<string, string> = {
+    "cinatra-required-extensions.lock.json": JSON.stringify({ packages: [{ packageName: PACKAGE }] }),
+    "cinatra-dev-extensions.lock.json": JSON.stringify({ packages: [{ packageName: PACKAGE }] }),
+    "extensions/example-org/zorblax-connector/src/client.ts": 'export const call = (p: string) => fetch("https://api.zorblax.dev/x/" + p);\n',
+    "packages/agents/src/synthetic-kind-table.ts":
+      'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = {\n  "list-picker": { renderer: "x" },\n};\n',
+    "tsconfig.json": JSON.stringify({ compilerOptions: { paths: { "@/*": ["./src/*"] } } }),
+    "src/lib/zorblax-sync.ts": "export const a = 1;\n",
+    "src/lib/plain-utils.ts": "export const b = 1;\n",
+    "packages/x/package.json": JSON.stringify({ name: "@example-org/x", exports: { "./a": "./src/zorblax-bridge.ts" } }),
+    "packages/x/src/zorblax-bridge.ts": "export const z = 1;\n",
+    "src/app/page.tsx": "export default function P() { return null; }\n",
+  };
+  // The findings of the three rules as `rule file detail`, sorted.
+  const run = (files: Record<string, string>): string[] => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-app-files-"));
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      for (const [f, text] of Object.entries({ ...BASE, ...files })) {
+        mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+        writeFileSync(path.join(root, f), text);
+      }
+      const baselinePath = path.join(root, "ledger.json");
+      writeFileSync(baselinePath, JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }));
+      const vendors = agate.deriveVendorShortNames(root, [PACKAGE]);
+      const r = agate.scanRepository({ repoRoot: root, baselinePath, ports: false, coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map(), vendorShortNames: vendors });
+      return r.violations
+        .filter((f) => [APP_RULE, PAGE_RULE, EXPORTS_RULE].includes(f.rule))
+        .map((f) => `${f.rule} ${f.file} ${f.detail}`)
+        .sort();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const SYNC = "src/lib/zorblax-sync.ts (file zorblax-sync carries zorblax)";
+  const BRIDGE = "packages/x/src/zorblax-bridge.ts (file zorblax-bridge carries zorblax)";
+  // A helper that imports the vendor-named module: the control finding of the trees below.
+  const CONTROL = { "src/app/ctl/panel.tsx": 'import { a } from "../../lib/zorblax-sync";\nexport const Panel = () => a;\n' };
+  const CONTROL_FINDING = `${APP_RULE} src/app/ctl/panel.tsx imports ${SYNC}`;
+
+  it("a helper beside a page that imports a vendor-named module by a relative specifier is a finding", () => {
+    expect(run({ "src/app/dash/panel.tsx": 'import { a } from "../../lib/zorblax-sync";\nexport const Panel = () => a;\n' })).toEqual([
+      `${APP_RULE} src/app/dash/panel.tsx imports ${SYNC}`,
+    ]);
+  });
+
+  it('a server action file ("use server") that imports a vendor-named module by a tsconfig alias is a finding', () => {
+    expect(run({ "src/app/dash/actions.ts": '"use server";\nimport { a } from "@/lib/zorblax-sync";\nexport async function save() { return a; }\n' })).toEqual([
+      `${APP_RULE} src/app/dash/actions.ts imports ${SYNC}`,
+    ]);
+  });
+
+  it("a helper that imports a vendor-named file through a workspace package's `exports` entry is a finding of this rule", () => {
+    expect(run({ "src/app/dash/apis.tsx": 'import { z } from "@example-org/x/a";\nexport const Apis = () => z;\n' })).toEqual([
+      `${APP_RULE} src/app/dash/apis.tsx imports ${BRIDGE}`,
+    ]);
+  });
+
+  it("one import, one report: a page entry stays with the two page rules, a file that is no page entry is reported under this rule only", () => {
+    expect(
+      run({
+        "src/app/dash/page.tsx": 'import { a } from "@/lib/zorblax-sync";\nimport { z } from "@example-org/x/a";\nexport default function P() { return a + z; }\n',
+        "src/app/dash/view.tsx": 'import { a } from "@/lib/zorblax-sync";\nimport { z } from "@example-org/x/a";\nexport const V = () => a + z;\n',
+      }),
+    ).toEqual([
+      `${APP_RULE} src/app/dash/view.tsx imports ${BRIDGE}`,
+      `${APP_RULE} src/app/dash/view.tsx imports ${SYNC}`,
+      `${PAGE_RULE} src/app/dash/page.tsx imports ${SYNC}`,
+      `${EXPORTS_RULE} src/app/dash/page.tsx imports ${BRIDGE}`,
+    ]);
+  });
+
+  it("a helper that imports a core module whose name carries no vendor name is no finding", () => {
+    expect(run({ ...CONTROL, "src/app/dash/panel.tsx": 'import { b } from "@/lib/plain-utils";\nexport const Panel = () => b;\n' })).toEqual([CONTROL_FINDING]);
+  });
+
+  it.each([
+    ["a type-only import", 'import type { a } from "@/lib/zorblax-sync";\nexport const h = (x: typeof a) => x;\n'],
+    ["an export … from", 'export { a } from "@/lib/zorblax-sync";\n'],
+    ["a dynamic import() of a string literal", 'export const h = async () => (await import("@/lib/zorblax-sync")).a;\n'],
+  ])("reads %s in a file that is no page entry", (_form, text) => {
+    expect(run({ "src/app/form/helper.ts": text })).toEqual([`${APP_RULE} src/app/form/helper.ts imports ${SYNC}`]);
+  });
+
+  it("does not read a file under `__tests__` or under a test double folder", () => {
+    expect(
+      run({
+        ...CONTROL,
+        "src/app/dash/__tests__/helper.ts": 'import { a } from "@/lib/zorblax-sync";\nexport const h = a;\n',
+        "src/app/dash/__mocks__/helper.ts": 'import { a } from "@/lib/zorblax-sync";\nexport const h = a;\n',
+      }),
+    ).toEqual([CONTROL_FINDING]);
+  });
+
+  it("stated limit: one hop, so a helper that imports a neutral module re-exporting a vendor-named one is no finding", () => {
+    expect(
+      run({
+        ...CONTROL,
+        "src/lib/neutral-index.ts": 'export * from "./zorblax-sync";\n',
+        "src/app/hop/panel.tsx": 'import { a } from "@/lib/neutral-index";\nexport const Panel = () => a;\n',
+      }),
+    ).toEqual([CONTROL_FINDING]);
+  });
+
+  it("stated limit: a folder the file itself stands in is left to the vendor-name rule, so a helper importing its neighbour there is no finding", () => {
+    expect(
+      run({
+        ...CONTROL,
+        "src/app/zorblax/neighbour.ts": "export const n = 1;\n",
+        "src/app/zorblax/panel.tsx": 'import { n } from "./neighbour";\nexport const Panel = () => n;\n',
+      }),
+    ).toEqual([CONTROL_FINDING]);
+  });
+
+  it("is a rule of its own, and on the real tree every finding is recorded with its removing issue, and nothing else is", () => {
+    expect(gate.KNOWN_RULES.has(APP_RULE)).toBe(true);
+    const r = agate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+    const found = r.findings.filter((f) => f.rule === APP_RULE).map((f) => `${f.file}::${f.detail}`).sort();
+    expect(found).toContain("src/app/setup/model/actions.ts::imports src/lib/nango-system.ts (file nango-system carries nango)");
+    expect(found).toContain("src/app/configuration/llm/apis-page.tsx::imports packages/sdk-ui/src/nango.ts (file nango carries nango)");
+    const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    expect(doc.rules).toContain(APP_RULE);
+    const recorded = doc.entries.filter((x: { rule: string }) => x.rule === APP_RULE);
+    expect(recorded.map((x: { key: string }) => x.key).sort()).toEqual(found);
+    expect(recorded.filter((x: { reason: string }) => !/cinatra#\d+ removes it\.$/.test(x.reason))).toEqual([]);
+  }, 120_000);
 });
