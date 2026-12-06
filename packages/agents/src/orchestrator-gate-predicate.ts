@@ -17,6 +17,8 @@
 // the stepper (instance-screens.tsx) stay in lockstep. #824 excludes context
 // gates at RUNTIME by payload shape; this excludes phantom gateSteps at COMPILE
 // time by the same "only real runtime pauses consume a slot" invariant.
+import { z } from "zod";
+
 export interface RendererGateStepShape {
   xRenderer?: string;
   firesRendererGate?: boolean;
@@ -94,4 +96,41 @@ export function stepForVerifiedPause(input: {
   const picked = input.positionalStepNumber;
   if (picked !== null && input.nodeSteps.some((s) => s.stepNumber === picked)) return { kind: "mispicked" };
   return { kind: "positional" };
+}
+
+// cinatra#5666: `metadata.cinatra.choice` on an InputMessageNode declares that
+// the gate asks a person to pick one or several rows. `rowsFrom` names one of
+// the gate's own declared inputs (its title); the flow fills that input from
+// the run's data like any gate input, and the value is the list of rows
+// (`{ id, title, detail? }`). Every text is the declaration's own.
+export const choiceDeclarationSchema = z
+  .object({
+    rowsFrom: z.string().min(1),
+    selection: z.enum(["one", "several"]),
+    minSelected: z.number().int().min(0),
+    question: z.string().min(1),
+    submitLabel: z.string().min(1),
+    emptyText: z.string().min(1),
+    errorText: z.string().min(1),
+  })
+  .strict();
+
+export type CompiledChoiceDeclaration = z.infer<typeof choiceDeclarationSchema>;
+
+/**
+ * cinatra#5666: the choice declaration of the compiled step a pause resolved
+ * to (by its step number). Read again with the compiler's own schema, so a
+ * stored step that does not hold a valid declaration gives none.
+ */
+export function readPausedStepChoice(
+  steps: unknown,
+  stepNumber: number | null,
+): CompiledChoiceDeclaration | undefined {
+  if (stepNumber === null || !Array.isArray(steps)) return undefined;
+  const step = steps.find((s) => (s as { stepNumber?: unknown } | null)?.stepNumber === stepNumber) as
+    | { choice?: unknown }
+    | undefined;
+  if (step?.choice === undefined) return undefined;
+  const parsed = choiceDeclarationSchema.safeParse(step.choice);
+  return parsed.success ? parsed.data : undefined;
 }

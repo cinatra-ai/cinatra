@@ -4,6 +4,7 @@ import { xaddRunEvent } from "@cinatra-ai/a2a";
 import type { AgentUIAdapter } from "./adapter";
 import type { A2UiMessage } from "./a2ui-messages";
 import type { MidRunTranslator } from "./a2ui-translator";
+import { translateChoiceStepToA2Ui, type ChoiceStepDeclaration } from "./a2ui-choice-translator";
 import {
   translateHintToA2UiMessages,
   translateSetupGroupToA2UiMessages,
@@ -165,6 +166,8 @@ export class A2UiAdapter implements AgentUIAdapter {
     xRenderer: string,
     values: Record<string, unknown>,
     reviewTaskId: string,
+    _fieldName?: string,
+    choice?: ChoiceStepDeclaration,
   ): void {
     // The translator emits `createSurface` on every invocation. If this adapter
     // is asked to emit for the same (runId, reviewTaskId) pair twice (resume
@@ -172,6 +175,20 @@ export class A2UiAdapter implements AgentUIAdapter {
     // the idempotency contract in translateSetupGroupToA2UiMessages docstring.
     // The adapter itself does not dedupe: fire-and-forget is intentional.
     const surfaceId = `${this.runId}${HITL_SURFACE_PREFIX}${reviewTaskId}`;
+
+    // cinatra#5666: a step that declares a choice gets the choice surface over
+    // the rows of the input it names, published in order. A declaration the
+    // translator refuses publishes nothing; a step without one goes on below.
+    if (choice) {
+      void (async () => {
+        for (const msg of translateChoiceStepToA2Ui(surfaceId, choice, values)) {
+          await this.publish(msg);
+        }
+      })().catch((err) => {
+        console.error("[a2ui-adapter] choice surface publish failed", err instanceof Error ? err.message : String(err));
+      });
+      return;
+    }
 
     // ---------------------------------------------------------------------------
     // Presentation-first dispatch.

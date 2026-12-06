@@ -3,6 +3,8 @@
 // No server-only constraint — safe to import on client for typing purposes.
 // ---------------------------------------------------------------------------
 
+import type { ChoiceStepDeclaration } from "./a2ui-choice-translator";
+
 export type AgentUIAdapter = {
   onRunStarted(): void;
   onRunFinished(status: "completed" | "failed" | "stopped", error?: string): void;
@@ -21,6 +23,11 @@ export type AgentUIAdapter = {
      * resume payload without re-reading `planned_action.provenance`.
      */
     fieldName?: string,
+    /**
+     * The choice the paused step declares (cinatra#5666), when it declares
+     * one. The A2UI adapter publishes the choice surface for it.
+     */
+    choice?: ChoiceStepDeclaration,
   ): void;
   /** Signals that a HITL step was resumed so the client clears interruptContext. */
   onResume(): void;

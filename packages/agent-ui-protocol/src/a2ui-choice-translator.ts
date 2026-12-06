@@ -223,3 +223,65 @@ export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[]
     { version: VERSION, updateDataModel: { surfaceId: input.surfaceId, path: "/", value: dataModel } },
   ];
 }
+
+/**
+ * The choice a flow step declares (cinatra#5666): which of the step's inputs
+ * holds the rows, one or several, the minimum and every text. The compiler
+ * checks it and carries it on the compiled step.
+ */
+export type ChoiceStepDeclaration = {
+  rowsFrom: string;
+  selection: "one" | "several";
+  minSelected: number;
+  question: string;
+  submitLabel: string;
+  emptyText: string;
+  errorText: string;
+};
+
+/** Event name of the submit button on a step's choice surface. */
+export const CHOICE_SUBMIT_EVENT = "submit";
+
+/**
+ * The rows of a step input, or null when the value is not a list of rows
+ * (`{ id, title, detail? }` with string fields and distinct ids): the read
+ * that should have produced them failed.
+ */
+function readStepRows(value: unknown): ChoiceRow[] | null {
+  if (!Array.isArray(value)) return null;
+  const rows: ChoiceRow[] = [];
+  const ids = new Set<string>();
+  for (const item of value) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) return null;
+    const { id, title, detail } = item as Record<string, unknown>;
+    if (typeof id !== "string" || typeof title !== "string" || ids.has(id)) return null;
+    if (detail !== undefined && typeof detail !== "string") return null;
+    ids.add(id);
+    rows.push(detail === undefined ? { id, title } : { id, title, detail });
+  }
+  return rows;
+}
+
+/**
+ * Translate a paused step's choice declaration and its input values into the
+ * choice surface: the rows are the value of the input the declaration names.
+ * A value that is no list of rows is a failed read.
+ */
+export function translateChoiceStepToA2Ui(
+  surfaceId: string,
+  declaration: ChoiceStepDeclaration,
+  values: Record<string, unknown>,
+): A2UiMessage[] {
+  const rows = readStepRows(values[declaration.rowsFrom]);
+  return translateChoiceGateToA2Ui({
+    surfaceId,
+    question: declaration.question,
+    rows: rows ?? [],
+    selection: declaration.selection,
+    minSelected: declaration.minSelected,
+    emptyText: declaration.emptyText,
+    errorText: declaration.errorText,
+    read: rows === null ? "failed" : "ok",
+    submitAction: { name: CHOICE_SUBMIT_EVENT, label: declaration.submitLabel },
+  });
+}

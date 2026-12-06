@@ -62,6 +62,7 @@ import {
 } from "./artifact-binding";
 import type { PersistedArtifactBindingDeclaration } from "./artifact-binding";
 import { readKeyList } from "./gate-keys-not-from-run-inputs";
+import { choiceDeclarationSchema, type CompiledChoiceDeclaration } from "./orchestrator-gate-predicate";
 import {
   PUBLISH_ROW_COLUMNS_MAX,
   PUBLISH_ROW_FIELD_MAX,
@@ -228,6 +229,28 @@ const inputMessageNodeStepSchema = z.object({
     })
     .optional(),
 }).passthrough();
+
+/** The checked choice declaration of one gate, or the key that is wrong. */
+function readChoiceDeclaration(
+  raw: unknown,
+  inputTitles: readonly unknown[],
+): { ok: true; value: CompiledChoiceDeclaration } | { ok: false; key: string; reason: string } {
+  const parsed = choiceDeclarationSchema.safeParse(raw);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const unknownKey = issue?.code === "unrecognized_keys" ? (issue.keys as string[])[0] : undefined;
+    const key = unknownKey ?? (issue?.path ?? []).map(String).join(".");
+    return { ok: false, key, reason: unknownKey !== undefined ? "is not a key of a choice" : (issue?.message ?? "is not valid") };
+  }
+  const value = parsed.data;
+  if (value.selection === "one" && value.minSelected > 1) {
+    return { ok: false, key: "minSelected", reason: `is more than one for a single choice: ${value.minSelected}` };
+  }
+  if (!inputTitles.includes(value.rowsFrom)) {
+    return { ok: false, key: "rowsFrom", reason: `names no declared input of this step: "${value.rowsFrom}"` };
+  }
+  return { ok: true, value };
+}
 
 // Exported (private) to silence "unused" if we end up not referencing them directly.
 // These are currently used via the flowSchema composition inline; kept as individual
@@ -1251,6 +1274,11 @@ export type CompiledAgentOasStep = {
   // values (gate-keys-not-from-run-inputs.ts). Absent (the default) leaves
   // every other gate byte-identical.
   surfaceGateInputKeys?: string[];
+  // cinatra#5666: set ONLY on an InputMessageNode gate that declares
+  // `metadata.cinatra.choice` (checked at compile time). On a pause of this
+  // step the A2UI adapter publishes a choice surface over the rows of the
+  // named input. Absent (the default) leaves the gate byte-identical.
+  choice?: CompiledChoiceDeclaration;
 };
 
 export type CompiledAgentOas = {
@@ -2092,6 +2120,22 @@ export async function compileOasAgentJson(opts: {
       };
     }
   }
+  // cinatra#5666: check every gate's choice declaration before any step is built.
+  const choiceByNode = new Map<string, CompiledChoiceDeclaration>();
+  for (const id of inputMessageNodeIds) {
+    const comp = localRefs[id] as { inputs?: unknown; metadata?: { cinatra?: { choice?: unknown } } } | undefined;
+    const raw = comp?.metadata?.cinatra?.choice;
+    if (raw === undefined) continue;
+    const titles = Array.isArray(comp?.inputs) ? comp.inputs.map((i) => (i as { title?: unknown } | null)?.title) : [];
+    const read = readChoiceDeclaration(raw, titles);
+    if (!read.ok) {
+      return {
+        ok: false,
+        error: `INVALID_CHOICE_DECLARATION: InputMessageNode "${id}" metadata.cinatra.choice${read.key ? `.${read.key}` : ""} ${read.reason}`,
+      };
+    }
+    choiceByNode.set(id, read.value);
+  }
 
   // Pre-expand steppableNodeIds so FlowNodes that declare gateSteps produce one
   // logical entry per gate rather than one per node. The inner map below stays
@@ -2152,6 +2196,7 @@ export async function compileOasAgentJson(opts: {
         ime.metadata?.cinatra?.surfaceGateInputs === true
           ? readKeyList(Array.isArray(ime.inputs) ? ime.inputs.map((i) => i?.title) : [])
           : [];
+      const choice = choiceByNode.get(id);
       return {
         nodeType: "input_message",
         stepNumber,
@@ -2166,6 +2211,7 @@ export async function compileOasAgentJson(opts: {
         inputMessageSchema: inputSchema,
         ...(artifactReviewTargetsInput ? { artifactReviewTargetsInput } : {}),
         ...(surfaceGateInputKeys.length > 0 ? { surfaceGateInputKeys } : {}),
+        ...(choice ? { choice } : {}),
       };
     }
 
