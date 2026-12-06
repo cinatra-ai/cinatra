@@ -41,6 +41,39 @@ export type ComponentDefinition = {
 };
 
 // ---------------------------------------------------------------------------
+// ChoicePicker — mirrored from the spec 0.9 basic catalog, "ChoicePicker"
+// (@a2ui/web_core src/v0_9/schemas/catalogs/basic/catalog.json). Its properties
+// there: id (ComponentCommon), weight (the catalog's CatalogComponentCommon,
+// so `weight` IS part of spec 0.9), component, label, variant, options, value,
+// displayStyle, filterable; required: id, component, options, value. A test
+// compares this type's property names with the installed schema.
+// Deliberately not modelled: `accessibility` (ComponentCommon) and `checks`
+// (Checkable), and the function-call form of the dynamic values; they need the
+// FunctionCall / DynamicBoolean types this package does not mirror, and no
+// translator emits them. Bindings are the spec's DataBinding `{ path }`.
+// ---------------------------------------------------------------------------
+
+export type A2UiDynamicString = string | { path: string };
+
+export type ChoicePickerOption = { label: A2UiDynamicString; value: string };
+
+// A closed type alias of its own (no index signature, not an intersection with
+// the open ComponentDefinition); a type alias stays assignable to that open
+// type where a components list needs it.
+export type ChoicePickerComponent = {
+  id: string;
+  component: "ChoicePicker";
+  label?: A2UiDynamicString;
+  variant?: "multipleSelection" | "mutuallyExclusive";
+  options: ChoicePickerOption[];
+  value: string[] | { path: string };
+  displayStyle?: "checkbox" | "chips";
+  filterable?: boolean;
+  /** Relative weight inside a Row or Column (CatalogComponentCommon). */
+  weight?: number;
+};
+
+// ---------------------------------------------------------------------------
 // Message variants
 // ---------------------------------------------------------------------------
 
