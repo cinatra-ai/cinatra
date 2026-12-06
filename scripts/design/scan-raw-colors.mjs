@@ -24,7 +24,8 @@
 //     `color-mix(in srgb, var(--accent) 12%, transparent)` derives from a
 //     token and does not count; a hex inside it still counts as a hex), or a
 //     Tailwind utility on the raw palette (`bg-slate-100`, `text-white`,
-//     `border-red-500/40`);
+//     `border-red-500/40`; in a stylesheet an escaped selector such as
+//     `.dc\:bg-black\/50` reads as the utility it names, `bg-black/50`);
 //   - a literal listed under `values` in the allowlist (white, black,
 //     transparent, currentColor and the like) does not count anywhere.
 //
@@ -108,7 +109,7 @@ export function lineOf(text, index) {
 
 /** A Tailwind utility on the raw palette instead of a semantic token. */
 export const TAILWIND_PALETTE_RE = new RegExp(
-  String.raw`(?<![\w-])(?:bg|text|border|ring|fill|stroke|from|to|via|caret|decoration|outline|placeholder|shadow|accent|divide)-(?:white|black|gray|slate|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)(?:-\d{2,3})?(?:\/\d{1,3})?(?![\w-])`,
+  String.raw`(?<![\w-])(?:bg|text|border|ring|fill|stroke|from|to|via|caret|decoration|outline|placeholder|shadow|accent|divide)-(?:white|black|gray|slate|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)(?:-\d{2,3})?(?:\\?\/\d{1,3}(?:\\?\.\d+)?)?(?![\w-])`,
   "g",
 );
 
@@ -164,9 +165,14 @@ export function findRawColors(source, allowlist, options = {}) {
   const findings = [];
   const lines = text.split(/\r?\n/);
   let offset = 0;
+  // A stylesheet selector escapes the slash and the dot of a utility
+  // (`.dc\:bg-black\/50`, `.bg-black\/50\.5`): unescape them so the literal
+  // reads as the complete utility it names, opacity included, and the
+  // allowlist can match it (Codex round, cinatra#5613 item 3).
+  const unescape = (literal) => (options.stylesheet === true ? literal.replace(/\\([/.])/g, "$1") : literal);
   const collect = (lineNo, line, re, kind) => {
     for (const m of line.matchAll(re)) {
-      const literal = m[0];
+      const literal = unescape(m[0]);
       if (allowlist.values.has(literal)) continue;
       if (kind === "hex" && isIssueNumber(literal, options.stylesheet === true)) continue;
       findings.push({ index: offset + m.index, line: lineNo, kind, literal });

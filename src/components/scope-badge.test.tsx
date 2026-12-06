@@ -31,28 +31,28 @@ describe("ScopeBadge component contract", () => {
     expect(src).toMatch(/\bcn\(/);
   });
 
-  it("includes the user level palette (sky-200/sky-50/sky-700)", () => {
-    expect(src).toMatch(/border-sky-200/);
-    expect(src).toMatch(/bg-sky-50/);
-    expect(src).toMatch(/text-sky-700/);
+  it("draws the user level in the action colour (primary/30, primary/10, primary)", () => {
+    expect(src).toMatch(/border-primary\/30/);
+    expect(src).toMatch(/bg-primary\/10/);
+    expect(src).toMatch(/text-primary/);
   });
 
-  it("includes the team level palette (emerald-200/emerald-50/emerald-700)", () => {
-    expect(src).toMatch(/border-emerald-200/);
-    expect(src).toMatch(/bg-emerald-50/);
-    expect(src).toMatch(/text-emerald-700/);
+  it("draws the team level in the success tint (success/30, success/10, success)", () => {
+    expect(src).toMatch(/border-success\/30/);
+    expect(src).toMatch(/bg-success\/10/);
+    expect(src).toMatch(/text-success/);
   });
 
-  it("includes the organization level palette (violet-200/violet-50/violet-700)", () => {
-    expect(src).toMatch(/border-violet-200/);
-    expect(src).toMatch(/bg-violet-50/);
-    expect(src).toMatch(/text-violet-700/);
+  it("draws the organization level in the fourth chart colour (chart-4/30, chart-4/10, chart-4)", () => {
+    expect(src).toMatch(/border-chart-4\/30/);
+    expect(src).toMatch(/bg-chart-4\/10/);
+    expect(src).toMatch(/text-chart-4/);
   });
 
-  it("includes the workspace level palette (amber-200/amber-50/amber-700)", () => {
-    expect(src).toMatch(/border-amber-200/);
-    expect(src).toMatch(/bg-amber-50/);
-    expect(src).toMatch(/text-amber-700/);
+  it("draws the workspace level in the warning tint with its ink (warning/40, warning/15, mustard-ink)", () => {
+    expect(src).toMatch(/border-warning\/40/);
+    expect(src).toMatch(/bg-warning\/15/);
+    expect(src).toMatch(/text-mustard-ink/);
   });
 
   it("includes the project level using semantic tokens (border-line + bg-surface-strong)", () => {

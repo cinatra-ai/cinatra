@@ -362,7 +362,7 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
               <FieldLabel htmlFor="appearance-value">Value</FieldLabel>
               <Input
                 id="appearance-value"
-                placeholder="#2559c9, rgb(37, 89, 201), oklch(0.5 0.15 260) or 14px"
+                placeholder="#rrggbb, an rgb or oklch colour, or a length such as 14px"
                 value={newValue}
                 onChange={(event) => setNewValue(event.target.value)}
               />

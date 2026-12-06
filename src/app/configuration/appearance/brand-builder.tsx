@@ -130,7 +130,7 @@ export function BrandBuilder({ onApply, pack }: Props) {
             onChange={setAccent}
             hint="Buttons, links, the focus ring, the running state."
             notes={notes.accent}
-            placeholder="#2559c9"
+            placeholder="#rrggbb"
           />
           <ColourField
             id="brand-secondary"
