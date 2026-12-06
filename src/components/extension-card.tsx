@@ -235,7 +235,7 @@ function ExtensionCardChip({
           />
         ) : null}
       </div>
-      <div className="font-display text-[20px] font-extrabold italic leading-tight tracking-tight">
+      <div className="font-display text-page-title-sm font-extrabold italic leading-tight tracking-tight">
         {name}
       </div>
     </div>

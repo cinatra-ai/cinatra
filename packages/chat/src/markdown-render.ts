@@ -78,7 +78,7 @@ function createMarkedInstance(theme: ThemeName = "github-light") {
       // Cache miss — emit fallback pre+code block and mark for async hydration.
       // URL-encode the raw source as the data attribute value (UTF-safe, no btoa needed).
       const encodedCode = encodeURIComponent(text);
-      return `<div class="chat-code-block relative group my-3 rounded-lg overflow-hidden border border-line" data-shiki-code="${encodedCode}" data-shiki-lang="${safeLang}" data-shiki-theme="${theme}"><pre class="overflow-x-auto whitespace-pre bg-surface-muted p-4 text-[0.8rem] leading-relaxed font-mono text-foreground"><code>${escaped}</code></pre>${copyBtn}</div>`;
+      return `<div class="chat-code-block relative group my-3 rounded-lg overflow-hidden border border-line" data-shiki-code="${encodedCode}" data-shiki-lang="${safeLang}" data-shiki-theme="${theme}"><pre class="overflow-x-auto whitespace-pre bg-surface-muted p-4 text-reading leading-relaxed font-mono text-foreground"><code>${escaped}</code></pre>${copyBtn}</div>`;
     },
     // /chat pages a long table and listens for these buttons; the run window
     // draws neither, which is why the page size is surface-supplied and not

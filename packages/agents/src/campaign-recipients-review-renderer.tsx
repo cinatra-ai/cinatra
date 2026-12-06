@@ -533,7 +533,7 @@ export function CampaignRecipientsReviewRenderer({
               )}
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-[15px] font-medium leading-6 text-foreground">{step.label}</div>
+              <div className="text-confirm-title font-medium leading-6 text-foreground">{step.label}</div>
               {step.detail && <p className="mt-0.5 text-sm leading-6 text-muted-foreground">{step.detail}</p>}
             </div>
           </div>

@@ -1404,7 +1404,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
           <Card className="border-line bg-surface backdrop-blur-none">
             <CardContent className="grid gap-5 p-6 sm:p-8">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.28em] text-muted-foreground">MCP Access</p>
+              <p className="text-xs font-semibold uppercase tracking-page-label text-muted-foreground">MCP Access</p>
               <h1 className="mt-3 text-2xl font-semibold tracking-tight text-foreground">
                 {path === "sign-up" ? "Create your account" : path === "sign-out" ? "Sign out" : "Sign in"}
               </h1>
