@@ -57,6 +57,8 @@ describe("the zero-tolerance flip (#36) fail-closed --check + the shared generat
       // declares `cinatra.views` (the chart migration).
       "src/lib/generated/chat-views.ts",
       "src/lib/generated/connector-setup-pages.ts",
+      // The short names of the catalogued extensions by kind (cinatra#4519).
+      "src/lib/generated/extension-short-names.ts",
       "src/lib/generated/extensions.client.tsx",
       "src/lib/generated/extensions.server.ts",
       // Field-renderer component dispatch spine (cinatra#1625, epic #1620 S8 —
