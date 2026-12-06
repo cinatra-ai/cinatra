@@ -281,11 +281,11 @@ export function ImportPackageFromGitHubForm({
                   {preview.version}
                 </span>
               </div>
-              <p className="font-mono text-[11px] text-muted-foreground" data-testid="upload-pinned-sha">
+              <p className="font-mono text-micro text-muted-foreground" data-testid="upload-pinned-sha">
                 {preview.repo} pinned at {preview.resolvedSha}
               </p>
               <p
-                className="break-all font-mono text-[11px] text-muted-foreground"
+                className="break-all font-mono text-micro text-muted-foreground"
                 data-testid="upload-resolved-source"
               >
                 {preview.repo} · {preview.ref} · {preview.archiveUrl}

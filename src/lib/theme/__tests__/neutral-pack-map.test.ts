@@ -4,7 +4,7 @@
  *
  *   pnpm exec vitest run src/lib/theme/__tests__/neutral-pack-map.test.ts
  *
- * The neutral contract names 39 tokens; the application pins 202 names. The
+ * The neutral contract names 39 tokens; the application pins 209 names. The
  * map `scripts/design/pack-map.json` gives every colour, radius and shadow
  * name of the application its neutral value: mapped from one contract token,
  * derived by a stated rule, or kept at its brand or retro value on purpose.

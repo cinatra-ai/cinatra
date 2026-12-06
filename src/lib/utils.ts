@@ -24,12 +24,17 @@ export const TYPE_TOKEN_CLASS_GROUPS = {
     "text-listing-title",
     "text-badge-xs",
     "text-badge-2xs",
+    "text-hero-title",
+    "text-message",
+    "text-micro",
+    "text-code-inline",
   ],
   tracking: [
     "tracking-title-tight",
     "tracking-kicker",
     "tracking-kicker-wide",
     "tracking-page-label",
+    "tracking-badge",
   ],
 };
 
