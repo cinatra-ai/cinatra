@@ -178,7 +178,7 @@ const TOOL_META = {
   // Chat-driven authoring primitives.
   artifact_extension_search: {
     description:
-      "Search installed semantic artifact extensions by intent words (e.g. \"ICP\", \"brand voice\", \"blog post\"). Returns a score-ranked list of candidates with `{packageName, label, acceptedMimes, authorableMimes, hasAuthoringSkill, score}`. `authorableMimes` is the SUBSET of `acceptedMimes` you may pass as `declaredMime` to `artifact_authoring_emit` (text/markdown, text/plain, text/html, application/json, application/xml). Binary MIMEs in `acceptedMimes` are for the upload route only — passing them to emit returns `mime-not-text-authorable`. Use this BEFORE `artifact_authoring_emit` to pick the right extension. Read-only.",
+      "Search installed semantic artifact extensions by intent words (the words a person uses for the content they want). Returns a score-ranked list of candidates with `{packageName, label, acceptedMimes, authorableMimes, hasAuthoringSkill, score}`. `authorableMimes` is the SUBSET of `acceptedMimes` you may pass as `declaredMime` to `artifact_authoring_emit` (text/markdown, text/plain, text/html, application/json, application/xml). Binary MIMEs in `acceptedMimes` are for the upload route only — passing them to emit returns `mime-not-text-authorable`. Use this BEFORE `artifact_authoring_emit` to pick the right extension. Read-only.",
     inputSchema: artifactExtensionSearchSchema,
   },
   artifact_extension_get: {
