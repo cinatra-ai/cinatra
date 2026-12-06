@@ -1,6 +1,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
+import { parseCssColor } from "../../../../src/lib/color-contrast";
 
 /**
  * Contract (cinatra#4641): in dark mode a dashboard paints the application's
@@ -25,6 +26,46 @@ const THEME = readFileSync(
 );
 const DC_ROOT = realpathSync(join(HERE, "..", "..", "node_modules", "drizzle-cube"));
 const DC_CSS = readFileSync(join(DC_ROOT, "dist", "client", "styles.css"), "utf-8");
+/** The one token source (cinatra#4726): the pack blocks that declare `--primary`. */
+const TOKENS_CSS = readFileSync(
+  join(HERE, "..", "..", "..", "design", "src", "tokens.css"),
+  "utf-8",
+);
+
+type Rule = { selectors: string[]; declarations: Record<string, string> };
+
+function stripComments(css: string): string {
+  return css.replace(/\/\*[\s\S]*?\*\//g, "");
+}
+
+/** Every flat `selectors { declarations }` rule of a stylesheet, in order. */
+function rulesOf(css: string): Rule[] {
+  return [...stripComments(css).matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, sel, body]) => ({
+    selectors: sel.split(",").map((x) => x.trim()).filter(Boolean),
+    declarations: Object.fromEntries(
+      [...body.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]),
+    ),
+  }));
+}
+
+/** Follow `var(--x)` inside one declaration table (the block on top of `:root`). */
+function resolveVar(values: Record<string, string>, token: string, depth = 0): string | null {
+  const raw = values[token];
+  if (raw === undefined || depth > 12) return null;
+  const ref = raw.match(/^var\(\s*(--[a-z0-9-]+)\s*\)$/);
+  return ref ? resolveVar(values, ref[1], depth + 1) : raw;
+}
+
+/** The RGB triple drizzle-cube expects for the `--primary` a pack block declares. */
+function primaryTripleOf(block: Rule): string {
+  const root = rulesOf(TOKENS_CSS).find((r) => r.selectors.length === 1 && r.selectors[0] === ":root");
+  const values = { ...(root?.declarations ?? {}), ...block.declarations };
+  const primary = resolveVar(values, "--primary");
+  expect(primary, `--primary of ${block.selectors.join(", ")}`).not.toBeNull();
+  const rgb = parseCssColor(primary!);
+  expect(rgb, `--primary ${primary} must parse`).not.toBeNull();
+  return [rgb!.r, rgb!.g, rgb!.b].map((c) => Math.round(c)).join(", ");
+}
 
 function tokensOf(block: string): Set<string> {
   return new Set(block.match(/--dc-[a-z0-9-]+(?=\s*:)/g) ?? []);
@@ -68,17 +109,24 @@ describe("dashboard-theme.css wins over drizzle-cube's dark block (cinatra#4641)
     ]);
   });
 
-  it("declares the RGB triple per mode, outside the token block, and its dark rule carries the same root selectors", () => {
-    expect(themeTokenBlock().tokens.has("--dc-primary-rgb"), "the token block must not carry --dc-primary-rgb: its root selectors would beat the dark rule").toBe(false);
-    const rgbRules = [...THEME.matchAll(/([^{}]+)\{([^{}]*--dc-primary-rgb\s*:[^{}]*)\}/g)].map(([, sel, body]) => ({
-      selectors: sel.replace(/\/\*[\s\S]*?\*\//g, "").split(",").map((x) => x.trim()).filter(Boolean),
-      value: body.match(/--dc-primary-rgb\s*:\s*([^;]+);/)![1].trim(),
-    }));
-    expect(rgbRules).toHaveLength(2);
-    const [light, dark] = rgbRules;
-    expect(light.selectors).toEqual([":root", ".light", '[data-mode="light"]']);
-    expect(dark.selectors).toEqual([":root.dark", ':root[data-mode="dark"]', ".dark", '[data-mode="dark"]']);
-    expect(light.value).not.toEqual(dark.value);
+  it("declares the RGB triple of --primary once per pack and mode, under the pack block's own selector list", () => {
+    expect(themeTokenBlock().tokens.has("--dc-primary-rgb"), "the token block must not carry --dc-primary-rgb: its root selectors would beat the pack rules' class forms").toBe(false);
+    const rgbRules = rulesOf(THEME).filter((r) => "--dc-primary-rgb" in r.declarations);
+    // retro light, retro dark, neutral light, neutral dark
+    expect(rgbRules).toHaveLength(4);
+    const packBlocks = rulesOf(TOKENS_CSS).filter((r) => "--primary" in r.declarations);
+    expect(packBlocks).toHaveLength(4);
+    for (const rule of rgbRules) {
+      const block = packBlocks.find((b) => b.selectors.join(",") === rule.selectors.join(","));
+      expect(block, `no pack block in tokens.css declares --primary under exactly: ${rule.selectors.join(", ")}`).toBeDefined();
+      expect(rule.declarations["--dc-primary-rgb"], `triple of ${rule.selectors[0]}`).toBe(primaryTripleOf(block!));
+    }
+    const triples = new Set(rgbRules.map((r) => r.declarations["--dc-primary-rgb"]));
+    expect(triples.size, "the four pack values differ").toBe(4);
+    // Every pack block that declares --primary has its triple.
+    for (const block of packBlocks) {
+      expect(rgbRules.some((r) => r.selectors.join(",") === block.selectors.join(",")), `no triple for ${block.selectors[0]}`).toBe(true);
+    }
   });
 
   it("redeclares every token of the installed drizzle-cube dark block", () => {

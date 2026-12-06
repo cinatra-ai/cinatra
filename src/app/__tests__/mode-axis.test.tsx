@@ -291,6 +291,7 @@ describe("the dark variant reads the mode", () => {
     expect(css).toMatch(
       /:root,\s*:root\.dark,\s*:root\[data-mode="dark"\],\s*\.light,\s*\.dark,\s*\[data-mode="light"\],\s*\[data-mode="dark"\]\s*\{/,
     );
-    expect(css).toMatch(/:root\.dark,\s*:root\[data-mode="dark"\],\s*\.dark,\s*\[data-mode="dark"\]\s*\{\s*--dc-primary-rgb:/);
+    expect(css).toMatch(/:root\[data-theme="retro"\]\[data-mode="dark"\],\s*\[data-theme="retro"\] \[data-mode="dark"\],\s*\.dark\s*\{\s*--dc-primary-rgb:/);
+    expect(css).toMatch(/:root\[data-theme="neutral"\]\[data-mode="dark"\],\s*:root:not\(\[data-theme="retro"\]\)\[data-mode="dark"\],\s*:root:not\(\[data-theme="retro"\]\) \[data-mode="dark"\]\s*\{\s*--dc-primary-rgb:/);
   });
 });
