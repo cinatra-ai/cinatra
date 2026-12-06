@@ -17,7 +17,10 @@
 //     package name (record keys, literal import specifiers) nor the bare
 //     slug as a quoted map key. A leftover reference means the regeneration
 //     did not presence-filter the entry — exactly the #109/#110 fresh-clone
-//     build-failure class this check pins.
+//     build-failure class this check pins. The scope-free short-name file
+//     (extension-short-names.ts) is the one exception for the bare slug: there
+//     it is a leftover only under a kind that no present package of that
+//     short name has (another scope may rightly keep the same short name).
 //     PLUS survivor assertions (anti-vacuity — an empty or gutted emission
 //     must fail, not pass):
 //       * every root `cinatra.systemExtensions` package still appears in
@@ -89,13 +92,94 @@ if (expectPresent) {
 }
 
 let failed = false;
+// The PRESENT extension package set, read from the extensions/ tree (manifest
+// `name` and `cinatra.kind` fields; FAIL-CLOSED on unreadable/nameless
+// manifests and on a missing tree). The regime check below reads the names;
+// the scope-free short-name file reads the short names by kind.
+const presentShortNamesByKind = new Map();
+const presentNames = [];
+const extRoot = join(REPO_ROOT, "extensions");
+if (!existsSync(extRoot)) {
+  console.error(
+    "[assert-generated-maps-omit] FAIL: extensions/ tree is missing — regime detection cannot run " +
+      "(this check must execute against the pruned-but-present universe, never an empty checkout).",
+  );
+  failed = true;
+} else {
+  for (const scope of readdirSync(extRoot, { withFileTypes: true })) {
+    if (!scope.isDirectory()) continue;
+    for (const ext of readdirSync(join(extRoot, scope.name), { withFileTypes: true })) {
+      if (!ext.isDirectory()) continue;
+      const pkgPath = join(extRoot, scope.name, ext.name, "package.json");
+      if (!existsSync(pkgPath)) {
+        console.error(
+          `[assert-generated-maps-omit] FAIL: extensions/${scope.name}/${ext.name} has no package.json — ` +
+            `cannot classify the present universe (fail-closed).`,
+        );
+        failed = true;
+        continue;
+      }
+      let name;
+      let kind;
+      try {
+        const manifest = JSON.parse(readFileSync(pkgPath, "utf8"));
+        name = manifest?.name;
+        kind = manifest?.cinatra?.kind;
+      } catch {
+        name = undefined;
+      }
+      if (typeof name !== "string" || name.length === 0) {
+        console.error(
+          `[assert-generated-maps-omit] FAIL: extensions/${scope.name}/${ext.name}/package.json has an ` +
+            `unreadable or missing "name" — cannot classify the present universe (fail-closed).`,
+        );
+        failed = true;
+        continue;
+      }
+      presentNames.push(name);
+      if (typeof kind === "string" && name.includes("/")) {
+        if (!presentShortNamesByKind.has(kind)) presentShortNamesByKind.set(kind, new Set());
+        presentShortNamesByKind.get(kind).add(name.slice(name.indexOf("/") + 1));
+      }
+    }
+  }
+}
+
+// The scope-free short-name file (cinatra#4519) lists each short name once per
+// kind, so a short name that a PRESENT package of the same kind also carries
+// (`@vendor-a/x` kept, `@vendor-b/x` absent) rightly stays. There a short name
+// is a leftover only under a kind with no present package of that short name.
+const SHORT_NAMES_FILE = "src/lib/generated/extension-short-names.ts";
+function shortNameListsOf(text) {
+  const start = text.indexOf("= {");
+  const end = text.lastIndexOf("};");
+  if (start < 0 || end < start) return null;
+  try {
+    return JSON.parse(text.slice(start + 2, end + 1).replace(/,(\s*[\]}])/g, "$1"));
+  } catch {
+    return null;
+  }
+}
+
 for (const rel of GENERATED_MANIFEST_FILES) {
   const text = read(rel);
+  const shortNameLists = rel === SHORT_NAMES_FILE ? shortNameListsOf(text) : undefined;
+  if (shortNameLists === null) {
+    console.error(`[assert-generated-maps-omit] FAIL: ${rel} cannot be read as a map of short-name lists.`);
+    failed = true;
+    continue;
+  }
   for (const pkg of pkgs) {
     const slugKey = slugKeyOf(pkg);
     const hits = [];
     if (text.includes(pkg)) hits.push(`package name "${pkg}"`);
-    if (text.includes(slugKey)) hits.push(`slug key ${slugKey}`);
+    if (shortNameLists) {
+      const slug = pkg.split("/")[1];
+      const orphanKinds = Object.entries(shortNameLists)
+        .filter(([kind, names]) => Array.isArray(names) && names.includes(slug) && !presentShortNamesByKind.get(kind)?.has(slug))
+        .map(([kind]) => kind);
+      if (orphanKinds.length > 0) hits.push(`short name ${slugKey} under ${orphanKinds.join(", ")} with no present owner`);
+    } else if (text.includes(slugKey)) hits.push(`slug key ${slugKey}`);
     if (hits.length > 0) {
       console.error(
         `[assert-generated-maps-omit] FAIL: ${rel} still references the absent package (${hits.join(", ")}).`,
@@ -134,46 +218,6 @@ for (const name of systemExtensions) {
 // loaders is the correct emission and any guarded loader fails; any present
 // non-system package ⇒ at least one guarded survivor must exist, as before.
 const systemSet = new Set(systemExtensions);
-const presentNames = [];
-const extRoot = join(REPO_ROOT, "extensions");
-if (!existsSync(extRoot)) {
-  console.error(
-    "[assert-generated-maps-omit] FAIL: extensions/ tree is missing — regime detection cannot run " +
-      "(this check must execute against the pruned-but-present universe, never an empty checkout).",
-  );
-  failed = true;
-} else {
-  for (const scope of readdirSync(extRoot, { withFileTypes: true })) {
-    if (!scope.isDirectory()) continue;
-    for (const ext of readdirSync(join(extRoot, scope.name), { withFileTypes: true })) {
-      if (!ext.isDirectory()) continue;
-      const pkgPath = join(extRoot, scope.name, ext.name, "package.json");
-      if (!existsSync(pkgPath)) {
-        console.error(
-          `[assert-generated-maps-omit] FAIL: extensions/${scope.name}/${ext.name} has no package.json — ` +
-            `cannot classify the present universe (fail-closed).`,
-        );
-        failed = true;
-        continue;
-      }
-      let name;
-      try {
-        name = JSON.parse(readFileSync(pkgPath, "utf8"))?.name;
-      } catch {
-        name = undefined;
-      }
-      if (typeof name !== "string" || name.length === 0) {
-        console.error(
-          `[assert-generated-maps-omit] FAIL: extensions/${scope.name}/${ext.name}/package.json has an ` +
-            `unreadable or missing "name" — cannot classify the present universe (fail-closed).`,
-        );
-        failed = true;
-        continue;
-      }
-      presentNames.push(name);
-    }
-  }
-}
 const nonSystemPresent = presentNames.filter((n) => !systemSet.has(n));
 const systemOnlyRegime = presentNames.length > 0 && nonSystemPresent.length === 0;
 const hasGuardedLoader = serverText.includes("guardedExtensionImport(");
