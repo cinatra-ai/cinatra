@@ -21,6 +21,14 @@ import { carriesZodMarker } from "@/lib/passthrough-refusal";
 /** The one sentence a refused run tool call is answered with. */
 export const RUN_ACTION_REFUSED = "The run's tool call was refused.";
 
+/**
+ * The most bytes the JSON of one run tool call's whole argument object may take.
+ * The host's argument preparation (`immutableActionJson`) refuses a larger call
+ * with `action_json_limit` before any tool runs; a tool that states a size limit
+ * of its own derives it from this one.
+ */
+export const ACTION_JSON_MAX_BYTES = 262144;
+
 const REFUSAL_CLASS_NAMES: ReadonlySet<string> = new Set([
   "OutwardActionRefusal", "ArtifactActionCheckRefusal", "RunStepToolPolicyRefusal",
 ]);

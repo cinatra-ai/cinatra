@@ -31,9 +31,9 @@ import {
   resolveArtifactDependencyAdmission,
   type ArtifactDependencyAdmission,
 } from "@/lib/artifacts/extension-artifact-admission";
+import { ACTION_JSON_MAX_BYTES } from "@/lib/run-action-refusal";
 import {
   EXTENSION_ARTIFACT_BATCH_MAX_REFERENCES,
-  EXTENSION_ARTIFACT_BATCH_MAX_TOTAL_BYTES,
   EXTENSION_ARTIFACT_CONTENT_MAX_BYTES,
 } from "@/lib/artifacts/extension-artifact-reads";
 import {
@@ -543,11 +543,6 @@ function buildExtensionObjectsPort(input: ExtensionObjectsPortInput, deps: Exten
         } catch {
           throw new ExtensionToolRefusal(`objects_save_many: item ${i}: the record is no plain data`);
         }
-        if (size > EXTENSION_ARTIFACT_CONTENT_MAX_BYTES) {
-          throw new ExtensionToolRefusal(
-            `objects_save_many: item ${i}: the record is larger than the ${EXTENSION_ARTIFACT_CONTENT_MAX_BYTES}-byte cap`,
-          );
-        }
         bytes += size;
       }
       if (bytes > EXTENSION_OBJECTS_SAVE_MANY_MAX_TOTAL_BYTES) {
@@ -575,15 +570,22 @@ function buildExtensionObjectsPort(input: ExtensionObjectsPortInput, deps: Exten
         throw e;
       }
     }
+    // A repeat is told by the identity the host save itself stores under, in its
+    // canonical form (`hashIdentity`): keys that differ only in case or in
+    // surrounding spaces are one record, and the first of them is written.
+    // Loaded here, not at the top: the objects package's root is large, and only
+    // this call needs it.
+    const { hashIdentity } = await import("@cinatra-ai/objects");
     const written = new Set<string>();
     const saved: { objectId: unknown; isNew: unknown }[] = [];
     let skipped = 0;
     for (const item of prepared) {
-      if (written.has(item.identity)) {
+      const identity = hashIdentity(item.type, item.identity);
+      if (written.has(identity)) {
         skipped += 1;
         continue;
       }
-      written.add(item.identity);
+      written.add(identity);
       const one = await commitSave(item);
       saved.push({ objectId: one.objectId, isNew: one.isNew });
     }
@@ -595,8 +597,14 @@ function buildExtensionObjectsPort(input: ExtensionObjectsPortInput, deps: Exten
 
 /** The most records one `objects_save_many` call takes: as many as one batch content read. */
 export const EXTENSION_OBJECTS_SAVE_MANY_MAX_ITEMS = EXTENSION_ARTIFACT_BATCH_MAX_REFERENCES;
-/** The most bytes all records of one call take together: the batch content read's total. */
-export const EXTENSION_OBJECTS_SAVE_MANY_MAX_TOTAL_BYTES = EXTENSION_ARTIFACT_BATCH_MAX_TOTAL_BYTES;
+/**
+ * The most bytes all records of one call take together, one record included:
+ * what the argument preparation of every run tool call admits for the whole
+ * argument object. On the passthrough that preparation runs first and refuses
+ * a larger call with `action_json_limit`, so this check is reached only by a
+ * direct caller and never states a limit the route does not keep.
+ */
+export const EXTENSION_OBJECTS_SAVE_MANY_MAX_TOTAL_BYTES = ACTION_JSON_MAX_BYTES;
 
 /** What one `objects_save_many` call answers. */
 export type ExtensionObjectsSaveManyResult = {

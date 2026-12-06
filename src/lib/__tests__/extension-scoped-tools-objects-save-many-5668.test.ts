@@ -53,8 +53,8 @@ const claim = (objectTypeId: string, extensionPackage: string) => ({
   extensionVersion: "1.0.0",
   generation: 1,
 });
-const keyOf = (data: Record<string, unknown>) =>
-  typeof data.key === "string" && data.key !== "" ? `${String(data.cinatraAgentRunId)}:${data.key}` : null;
+/** The made-up type's natural key: the record's own `key`, as the host save canonicalises it. */
+const keyOf = (data: Record<string, unknown>) => (typeof data.key === "string" ? data.key : null);
 
 const context = vi.fn();
 const handler = vi.fn();
@@ -110,8 +110,12 @@ beforeEach(() => {
   handler.mockReset();
   context.mockReturnValue(agentContext());
   const stored = new Set<string>();
-  handler.mockImplementation((request: { input: { rawData: Record<string, unknown> } }) => {
-    const objectId = `obj-${String(request.input.rawData.key)}`;
+  // The handler double stores under the identity the real save computes: the
+  // real `resolveIdentity` over the registered key, so case and surrounding
+  // spaces fold as they do in production.
+  handler.mockImplementation(async (request: { input: { typeHint: string; rawData: Record<string, unknown> } }) => {
+    const { resolveIdentity } = await import("@cinatra-ai/objects");
+    const objectId = `obj-${String(resolveIdentity(request.input.typeHint, request.input.rawData))}`;
     const isNew = !stored.has(objectId);
     stored.add(objectId);
     return { objectId, type: TYPE, isNew };
@@ -136,6 +140,11 @@ async function saveMany(input: Record<string, unknown>, actor: unknown = ACTOR) 
 
 type HandlerCall = { input: { typeHint: string; rawData: Record<string, unknown> }; actor: { runId?: string } };
 const calls = () => handler.mock.calls.map((c) => c[0] as HandlerCall);
+/** The object id the handler double gives a record with this key. */
+async function idOf(key: string): Promise<string> {
+  const { hashIdentity } = await import("@cinatra-ai/objects");
+  return `obj-${hashIdentity(TYPE, key)}`;
+}
 
 describe("objects_save_many saves several items in order, bound to the run", () => {
   it("writes every item in order under the bound run and names what it saved", async () => {
@@ -152,9 +161,9 @@ describe("objects_save_many saves several items in order, bound to the run", () 
       result: {
         type: TYPE,
         saved: [
-          { objectId: "obj-a", isNew: true },
-          { objectId: "obj-b", isNew: true },
-          { objectId: "obj-c", isNew: true },
+          { objectId: await idOf("a"), isNew: true },
+          { objectId: await idOf("b"), isNew: true },
+          { objectId: await idOf("c"), isNew: true },
         ],
         skipped: 0,
       },
@@ -176,8 +185,8 @@ describe("objects_save_many saves several items in order, bound to the run", () 
       result: {
         type: TYPE,
         saved: [
-          { objectId: "obj-a", isNew: false },
-          { objectId: "obj-b", isNew: true },
+          { objectId: await idOf("a"), isNew: false },
+          { objectId: await idOf("b"), isNew: true },
         ],
         skipped: 0,
       },
@@ -209,12 +218,15 @@ describe("objects_save_many: one item failing a check leaves nothing saved", () 
     expect(handler).not.toHaveBeenCalled();
   });
 
-  it("refuses an item over the size of one record, and writes no item", async () => {
-    const outcome = await saveMany({ type: TYPE, items: [{ key: "a" }, { key: "b", text: "x".repeat(300 * 1024) }] });
-    expect(outcome.ok).toBe(false);
-    if (outcome.ok) return;
-    expect(outcome.status).toBe(403);
-    expect(outcome.error).toMatch(/^objects_save_many: item 1: the record is larger than the \d+-byte cap$/);
+  it("refuses records over the argument bound of a run tool call in all, and writes no item", async () => {
+    const { ACTION_JSON_MAX_BYTES } = await import("@/lib/run-action-refusal");
+    const half = "x".repeat(ACTION_JSON_MAX_BYTES / 2);
+    const outcome = await saveMany({ type: TYPE, items: [{ key: "a", text: half }, { key: "b", text: half }] });
+    expect(outcome).toEqual({
+      ok: false,
+      status: 403,
+      error: `objects_save_many: the records are larger than the ${ACTION_JSON_MAX_BYTES}-byte cap in all`,
+    });
     expect(handler).not.toHaveBeenCalled();
   });
 });
@@ -230,14 +242,48 @@ describe("objects_save_many: a repeated identity is skipped, and the host maximu
       result: {
         type: TYPE,
         saved: [
-          { objectId: "obj-a", isNew: true },
-          { objectId: "obj-b", isNew: true },
+          { objectId: await idOf("a"), isNew: true },
+          { objectId: await idOf("b"), isNew: true },
         ],
         skipped: 1,
       },
     });
     expect(calls().map((c) => [c.input.rawData.key, c.input.rawData.note])).toEqual([
       ["a", "1"],
+      ["b", undefined],
+    ]);
+  });
+
+  it("skips a key that differs only in case, as the host save stores both under one identity; the first wins", async () => {
+    const outcome = await saveMany({
+      type: TYPE,
+      items: [{ key: "ABC", note: "first" }, { key: "abc", note: "second" }, { key: "Abc", note: "third" }],
+    });
+    expect(outcome).toEqual({
+      ok: true,
+      result: { type: TYPE, saved: [{ objectId: await idOf("abc"), isNew: true }], skipped: 2 },
+    });
+    expect(calls().map((c) => [c.input.rawData.key, c.input.rawData.note])).toEqual([["ABC", "first"]]);
+  });
+
+  it("skips a key that differs only in surrounding spaces; the first wins", async () => {
+    const outcome = await saveMany({
+      type: TYPE,
+      items: [{ key: "abc", note: "first" }, { key: "  abc ", note: "second" }, { key: "b" }],
+    });
+    expect(outcome).toEqual({
+      ok: true,
+      result: {
+        type: TYPE,
+        saved: [
+          { objectId: await idOf("abc"), isNew: true },
+          { objectId: await idOf("b"), isNew: true },
+        ],
+        skipped: 1,
+      },
+    });
+    expect(calls().map((c) => [c.input.rawData.key, c.input.rawData.note])).toEqual([
+      ["abc", "first"],
       ["b", undefined],
     ]);
   });

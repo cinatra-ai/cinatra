@@ -1942,6 +1942,7 @@ import { assertRunStepToolAllowed, consumeRunActionDecision, readBoundRunActionV
   from "@cinatra-ai/agents/store";
 import { HOST_PRIMITIVE_OWNER_PACKAGE, type PlannedOutwardDeclaration } from "@cinatra-ai/mcp-server/capability-plan";
 import { isProxy } from "node:util/types";
+import { ACTION_JSON_MAX_BYTES } from "@/lib/run-action-refusal";
 
 export class ArtifactActionCheckRefusal extends Error {
   constructor(readonly code: string) { super(code); this.name = "ArtifactActionCheckRefusal"; }
@@ -1988,7 +1989,7 @@ export function immutableActionJson(value: unknown): ActionJson {
     } finally { active.delete(v); }
   }
   const result = copy(value, 0);
-  if (Buffer.byteLength(JSON.stringify(result)) > 262144) throw new ArtifactActionCheckRefusal("action_json_limit");
+  if (Buffer.byteLength(JSON.stringify(result)) > ACTION_JSON_MAX_BYTES) throw new ArtifactActionCheckRefusal("action_json_limit");
   return result;
 }
 export class OutwardActionRefusal extends Error {
