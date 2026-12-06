@@ -56,6 +56,10 @@ entry so it does not grow the graph of routes that import that entry):
 
 - `translateChoiceGateToA2Ui`, `CHOICE_SELECTED_PATH`, `CHOICE_ROWS_PATH`, `ChoiceGateInput`, `ChoiceRow`, `ChoiceAction` — build one A2UI `ChoicePicker` surface over a list of rows
 
+Surface reader, exported from the dedicated `@cinatra-ai/agent-ui-protocol/surface-reader` subpath (imported by nothing yet):
+
+- `readA2UiSurface`, `resolveA2UiAction`, `A2UI_SURFACE_BOUNDS` — check the unchecked frames of one surface into a model (or "cannot be shown" with a reason) and resolve a button's action against it
+
 ## Usage
 
 ```ts
