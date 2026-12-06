@@ -131,6 +131,6 @@ export function readPausedStepChoice(
     | { choice?: unknown }
     | undefined;
   if (step?.choice === undefined) return undefined;
-  const parsed = choiceDeclarationSchema.safeParse(step.choice);
-  return parsed.success ? parsed.data : undefined;
+  const storedChoice = choiceDeclarationSchema.safeParse(step.choice);
+  return storedChoice.success ? storedChoice.data : undefined;
 }

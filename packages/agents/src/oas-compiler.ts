@@ -235,21 +235,21 @@ function readChoiceDeclaration(
   raw: unknown,
   inputTitles: readonly unknown[],
 ): { ok: true; value: CompiledChoiceDeclaration } | { ok: false; key: string; reason: string } {
-  const parsed = choiceDeclarationSchema.safeParse(raw);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    const unknownKey = issue?.code === "unrecognized_keys" ? (issue.keys as string[])[0] : undefined;
-    const key = unknownKey ?? (issue?.path ?? []).map(String).join(".");
-    return { ok: false, key, reason: unknownKey !== undefined ? "is not a key of a choice" : (issue?.message ?? "is not valid") };
+  const choiceCheck = choiceDeclarationSchema.safeParse(raw);
+  if (!choiceCheck.success) {
+    const choiceIssue = choiceCheck.error.issues.at(0);
+    const unknownKey = choiceIssue?.code === "unrecognized_keys" ? (choiceIssue.keys as string[]).at(0) : undefined;
+    const key = unknownKey ?? (choiceIssue?.path ?? []).map(String).join(".");
+    return { ok: false, key, reason: unknownKey !== undefined ? "is not a key of a choice" : (choiceIssue?.message ?? "is not valid") };
   }
-  const value = parsed.data;
-  if (value.selection === "one" && value.minSelected > 1) {
-    return { ok: false, key: "minSelected", reason: `is more than one for a single choice: ${value.minSelected}` };
+  const checkedChoice = choiceCheck.data;
+  if (checkedChoice.selection === "one" && checkedChoice.minSelected > 1) {
+    return { ok: false, key: "minSelected", reason: `is more than one for a single choice: ${checkedChoice.minSelected}` };
   }
-  if (!inputTitles.includes(value.rowsFrom)) {
-    return { ok: false, key: "rowsFrom", reason: `names no declared input of this step: "${value.rowsFrom}"` };
+  if (!inputTitles.includes(checkedChoice.rowsFrom)) {
+    return { ok: false, key: "rowsFrom", reason: `names no declared input of this step: "${checkedChoice.rowsFrom}"` };
   }
-  return { ok: true, value };
+  return { ok: true, value: checkedChoice };
 }
 
 // cinatra#5666: every InputMessageNode object in a part of the document, at
