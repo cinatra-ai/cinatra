@@ -240,6 +240,23 @@ export function resolveArtifactPreviewDispatch(args: {
   return resolveRepresentationDispatch(args.orgId, args.mime, "preview");
 }
 
+// The forms that can RUN SCRIPT, which the host never serves inline, whoever
+// declares them (cinatra#4847). The safe-transport profile knows one such class:
+// HTML, which `PREVIEW_INLINE_MIME_ALLOWLIST` (artifact-read.ts) keeps out because
+// it "would execute scripts even under the preview sandbox", in its two
+// registered spellings (`text/html` and XHTML). SVG is not in the class: the
+// profile serves `image/svg+xml` inline under the sandbox CSP and `nosniff`, as
+// the image base's form. A form here stays downloadable through the `/content`
+// route, which always answers `attachment`.
+const SCRIPT_CAPABLE_FORMS: ReadonlySet<string> = new Set(["text/html", "application/xhtml+xml"]);
+
+/** True iff `mime` (parameters, case and surrounding space ignored) is a form
+ * that can run script, so the preview route never serves it inline. */
+export function isScriptCapableForm(mime: string): boolean {
+  const essence = (mime.split(";", 1)[0] ?? "").trim().toLowerCase();
+  return SCRIPT_CAPABLE_FORMS.has(essence);
+}
+
 /**
  * The preview BYTE route's inline-serve eligibility (cinatra#1630 AC-2) — resolves
  * through the effective representation-provider CAPABILITY, never a concrete MIME
@@ -262,8 +279,15 @@ export function resolveArtifactPreviewDispatch(args: {
  * via the `/content` route; nothing is a NEW disclosure. The host applies its
  * safe-transport POLICY (byte-class caps, sandbox CSP, disposition, range) to
  * whatever the capability admits, without naming concrete MIMEs.
+ *
+ * ONE RULE ABOVE EVERY CAPABILITY (cinatra#4847): a form that can run script
+ * (`isScriptCapableForm`) is never eligible, whichever package declares a
+ * provider for it. This is the byte route's only gate, so the rule holds for a
+ * system base, a build-bundled pack and a run-time admission alike, and the
+ * sandbox CSP is no longer the only guard. The form stays downloadable.
  */
 export function isInlineTransportEligible(orgId: string, mime: string): boolean {
+  if (isScriptCapableForm(mime)) return false;
   ensureFirstPartyRepresentationDefaults();
   reconcileSystemRepresentationProviders(orgId);
   // `preview`-slot capability (extension provider OR the first-party markdown/text
