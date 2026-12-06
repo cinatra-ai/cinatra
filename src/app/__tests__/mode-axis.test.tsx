@@ -283,8 +283,15 @@ describe("the dark variant reads the mode", () => {
     expect(m![1]).toContain(".dark *");
   });
 
-  it("the dashboards' dark token block keys on the mode too", () => {
+  it("the dashboards' token block and its dark RGB rule key on the mode too", () => {
+    // cinatra#4641: the colour tokens are declared once for both modes under
+    // selectors that out-rank drizzle-cube's `html.dark`; only the RGB triple
+    // keeps a dark rule. Both carry the mode attribute next to the class form.
     const css = readFileSync(path.join(ROOT, "packages/dashboards/src/components/dashboard-theme.css"), "utf8");
-    expect(css).toMatch(/\.dark,\s*html\.dark,\s*\[data-mode="dark"\],\s*html\[data-mode="dark"\]\s*\{/);
+    expect(css).toMatch(
+      /:root,\s*:root\.dark,\s*:root\[data-mode="dark"\],\s*\.light,\s*\.dark,\s*\[data-mode="light"\],\s*\[data-mode="dark"\]\s*\{/,
+    );
+    expect(css).toMatch(/:root\[data-theme="retro"\]\[data-mode="dark"\],\s*\[data-theme="retro"\] \[data-mode="dark"\],\s*\.dark\s*\{\s*--dc-primary-rgb:/);
+    expect(css).toMatch(/:root\[data-theme="neutral"\]\[data-mode="dark"\],\s*:root:not\(\[data-theme="retro"\]\)\[data-mode="dark"\],\s*:root:not\(\[data-theme="retro"\]\) \[data-mode="dark"\]\s*\{\s*--dc-primary-rgb:/);
   });
 });
