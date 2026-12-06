@@ -1,8 +1,9 @@
 // cinatra#4519 — the omission check (assert-generated-maps-omit.mjs) and the
-// scope-free short-name file. A short name kept by a PRESENT package of the
-// same kind in another scope is no leftover; a short name with no present
-// owner still is; every other generated file keeps the bare-slug reading.
-// Runs the real script in a scratch tree of made-up packs.
+// scope-free short-name file. A short name that the generator still catalogues
+// for another package of the same kind is no leftover; a short name with no
+// catalogued owner still is, also when an undeclared stale checkout on disk
+// carries it; every other generated file keeps the bare-slug reading. Runs the
+// real script, with the generator modules it imports, in a scratch tree.
 import { describe, it, expect, afterEach } from "vitest";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -17,6 +18,18 @@ const SETUP_PAGES = "src/lib/generated/connector-setup-pages.ts";
 const KEPT = "@example-org/foo-agent";
 const PRUNED_SAME_SHORT_NAME = "@example-org-pruned/foo-agent";
 const PRUNED_ORPHAN = "@example-org-pruned/gone-agent";
+const STALE_UNDECLARED = "@example-org-stale/foo-agent";
+const COPIED = [
+  "scripts/ci/assert-generated-maps-omit.mjs",
+  "scripts/extensions/generated-manifest-files.mjs",
+  "scripts/extensions/generate-extension-manifest.mjs",
+  "scripts/extensions/inventory.mjs",
+  "scripts/extensions/agent-binding-kinds.mjs",
+  "scripts/extensions/artifact-objecttypes-claims.mjs",
+  "scripts/extensions/build-client-renderer-bundle.mjs",
+  "scripts/audit/connector-access-config-gate.mjs",
+  "packages/connectors-catalog/src/descriptors.mjs",
+];
 
 const roots = [];
 afterEach(() => {
@@ -28,17 +41,25 @@ function write(root, rel, text) {
   writeFileSync(path.join(root, rel), text);
 }
 
-/** A scratch tree: one system agent, one kept non-system agent, the generated files. */
-function scratchTree({ shortNames, setupPages = "export {};\n" }) {
+/**
+ * A scratch tree: one system agent and one other agent, both declared in the
+ * root manifest, plus any undeclared checkouts on disk and the generated files.
+ */
+function scratchTree({ shortNames, setupPages = "export {};\n", undeclared = [] }) {
   const root = mkdtempSync(path.join(tmpdir(), "omit-short-names-"));
   roots.push(root);
-  for (const rel of ["scripts/ci/assert-generated-maps-omit.mjs", "scripts/extensions/generated-manifest-files.mjs"]) {
+  for (const rel of COPIED) {
     mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
     copyFileSync(path.join(REPO_ROOT, rel), path.join(root, rel));
   }
-  write(root, "package.json", JSON.stringify({ cinatra: { systemExtensions: ["@example-org/sys-agent"] } }));
-  for (const name of ["@example-org/sys-agent", KEPT]) {
-    write(root, `extensions/${name.slice(1)}/package.json`, JSON.stringify({ name, cinatra: { kind: "agent" } }));
+  write(
+    root,
+    "package.json",
+    JSON.stringify({ cinatra: { systemExtensions: ["@example-org/sys-agent"], extensions: ["@example-org/sys-agent", KEPT] } }),
+  );
+  write(root, "tsconfig.json", JSON.stringify({ compilerOptions: { paths: {} } }));
+  for (const name of ["@example-org/sys-agent", KEPT, ...undeclared]) {
+    write(root, `extensions/${name.slice(1)}/package.json`, JSON.stringify({ name, version: "0.1.0", cinatra: { kind: "agent" } }));
   }
   for (const rel of GENERATED_MANIFEST_FILES) write(root, rel, "export {};\n");
   write(root, "src/lib/generated/extensions.server.ts", `const a = "@example-org/sys-agent"; guardedExtensionImport(() => null);\n`);
@@ -64,20 +85,31 @@ function runCheck(root, ...pkgs) {
 }
 
 describe("assert-generated-maps-omit — the scope-free short-name file", () => {
-  it("passes when a present package of the same kind in another scope keeps the short name", () => {
+  it("passes when a declared package of the same kind in another scope keeps the short name", () => {
     const root = scratchTree({ shortNames: { agent: ["foo-agent", "sys-agent"] } });
     const { status, failLines } = runCheck(root, PRUNED_SAME_SHORT_NAME);
     expect(failLines).toEqual([]);
     expect(status).toBe(0);
   });
 
-  it("still fails for a short name that no present package of that kind carries", () => {
+  it("fails when only an undeclared stale checkout on disk carries the short name", () => {
+    const root = scratchTree({ shortNames: { agent: ["foo-agent", "sys-agent"] }, undeclared: [STALE_UNDECLARED] });
+    // Here the declared KEPT owner is gone too: the only `foo-agent` on disk is the stale one.
+    rmSync(path.join(root, "extensions", KEPT.slice(1)), { recursive: true, force: true });
+    const { status, failLines } = runCheck(root, PRUNED_SAME_SHORT_NAME);
+    expect(status).toBe(1);
+    expect(failLines).toHaveLength(1);
+    expect(failLines[0]).toContain(SHORT_NAMES);
+    expect(failLines[0]).toContain('short name "foo-agent" under agent with no catalogued owner');
+  });
+
+  it("still fails for a short name that no catalogued package of that kind carries", () => {
     const root = scratchTree({ shortNames: { agent: ["foo-agent", "gone-agent", "sys-agent"] } });
     const { status, failLines } = runCheck(root, PRUNED_ORPHAN);
     expect(status).toBe(1);
     expect(failLines).toHaveLength(1);
     expect(failLines[0]).toContain(SHORT_NAMES);
-    expect(failLines[0]).toContain('short name "gone-agent" under agent with no present owner');
+    expect(failLines[0]).toContain('short name "gone-agent" under agent with no catalogued owner');
   });
 
   it("keeps the bare-slug reading for every other generated file", () => {
