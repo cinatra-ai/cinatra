@@ -1454,3 +1454,28 @@ Claude-Session: https://claude.ai/code/session_01Mn2sc5sFxEnCD39LKd5qTj
 ```
 
 ---
+
+## Correction for `22d5442c613e817dae25a9946f5a2655839f3500`
+
+```
+correction: verification record for 22d5442c6 (design(tokens): :root carries no colour; every pack block declares every colour and shadow name (#5647))
+
+The record on 22d5442c6 is invalid under the record grammar: the squash body
+carries Assisted-by and Claude-Session but no verification arm. The change
+touches high-risk paths (**/*token*.ts), so the human arm is required and the
+gate arm alone is rejected. The merge landed the reviewed head 1e2a03f13 of
+pull request #5647 exactly (--match-head-commit). Sandro Groganz (@groganz,
+maintainer) approved that head on 2026-12-06 at 09:32Z and 09:33Z; every
+required context concluded success at that head, the attribution gate after
+its rerun on the approval. The change itself is untouched; this repairs the
+RECORD only. The approval of this correction asserts the record below.
+
+Gate-suite: cinatra-core@2026.12.1
+Accountable: Sandro Groganz <sandro@cinatra.ai> (@groganz)
+Reviewed-by: Sandro Groganz <sandro@cinatra.ai> (@groganz, tier=maintainer)
+Assisted-by: claude-code (claude-fable-5-1)
+Correction-for: 22d5442c613e817dae25a9946f5a2655839f3500
+Claude-Session: https://claude.ai/code/session_01Mn2sc5sFxEnCD39LKd5qTj
+```
+
+---
