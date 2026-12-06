@@ -330,7 +330,7 @@ export function ReviewDecisionBar({
             <p
               role="status"
               data-review-outcome="annotated"
-              className="border-t border-line px-4 py-2.5 text-xs text-green"
+              className="border-t border-line px-4 py-2.5 text-xs text-success"
             >
               Comment recorded. The gate stays open — nothing has resumed.
             </p>
@@ -375,7 +375,7 @@ function ReviewDecidedNotice({
       data-review-disposition={outcome.disposition}
       className="flex items-center gap-2 border-t border-line px-4 py-3 text-xs text-foreground"
     >
-      <CheckCheck aria-hidden="true" className="size-4 text-green" />
+      <CheckCheck aria-hidden="true" className="size-4 text-success" />
       Continued. The gate is resolved and the run has been released to continue.
       {outcome.idempotent ? " (This decision had already been recorded.)" : ""}
     </p>

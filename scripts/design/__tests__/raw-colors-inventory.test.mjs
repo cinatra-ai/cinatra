@@ -100,6 +100,18 @@ describe("the counting method", () => {
     const list = { files: [], values: new Set(["#fff", "bg-black/5"]) };
     expect(findRawColors(`"#fff" "bg-black/5" "bg-black/20"`, list).map((f) => f.literal)).toEqual(["bg-black/20"]);
   });
+  it("reads an escaped utility in a stylesheet selector as the utility it names (cinatra#5613 item 3)", () => {
+    const allow = { files: [], values: new Set(["bg-black/50"]) };
+    expect(findRawColors(String.raw`.x > .dc\:absolute.dc\:bg-black\/50 { opacity: 1 }`, allow, { stylesheet: true })).toEqual([]);
+    expect(findRawColors(String.raw`.dc\:bg-slate-100\/40 { opacity: 1 }`, allow, { stylesheet: true })).toEqual([
+      { line: 1, kind: "tailwind-palette", literal: "bg-slate-100/40" },
+    ]);
+  });
+  it("consumes a decimal opacity, escaped or not, so an allowlisted prefix hides nothing (Codex round)", () => {
+    const allow = { files: [], values: new Set(["bg-black/50"]) };
+    expect(findRawColors(String.raw`.bg-black\/50\.5 { opacity: 1 }`, allow, { stylesheet: true }).map((f) => f.literal)).toEqual(["bg-black/50.5"]);
+    expect(findRawColors(`"bg-black/50.5 bg-black/50"`, allow).map((f) => f.literal)).toEqual(["bg-black/50.5"]);
+  });
   it("does not count a semantic utility that happens to carry a palette word", () => {
     expect(findRawColors(`cn("bg-indigo-ink", "text-cinatra-red", "border-line-strong")`, none)).toEqual([]);
   });

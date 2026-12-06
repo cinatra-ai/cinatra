@@ -1,8 +1,7 @@
-/* --fedora tracks the brand mustard so the hat matches the logo + wordmark. */
-.dancing-robot { --ink: #0a0a0a; --paper: #ffffff; --fedora: var(--brand-mustard, #c79545); }
-/* In dark mode, defer to the project's semantic tokens so the robot
-   adapts automatically if those tokens ever change. */
-:is(.dark, :where([data-mode="dark"])) .dancing-robot { --ink: var(--foreground); --paper: var(--background); }
+/* The robot draws in the ink and on the paper of the active pack and mode;
+   --fedora tracks the brand mustard so the hat matches the logo + wordmark.
+   Every pack block declares the three tokens (cinatra#5613 item 3). */
+.dancing-robot { --ink: var(--foreground); --paper: var(--background); --fedora: var(--brand-mustard); }
 .dancing-robot * { transform-box: fill-box; }
 .dancing-robot .g-needle, .dancing-robot .g-needle line { transform-box: view-box; transform-origin: 0 0; }
 /* The dance moves sweep limbs (spins, high kicks, raised arms, the float drift)
