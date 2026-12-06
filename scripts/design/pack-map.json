@@ -1,5 +1,5 @@
 {
-  "_doc": "The neutral pack, written in the application's token names (cinatra#4728). The design package's neutral contract names 39 tokens (contract.values); the application pins 198 names (baselines/token-names.json). Every colour, radius and shadow name of the application gets its neutral value here: 'mapped' takes one contract token, 'derived' follows the rule it states (an alias the application keeps, or a contract token used for a role the contract does not name), 'kept' keeps the brand or retro value on purpose. A 'kept' entry with inherit: true is not declared in the neutral blocks and resolves to the :root value. The type scale is not here: it is one declaration for every pack (decided 2026-11-17). packages/design/src/tokens.css declares the neutral blocks; src/lib/theme/__tests__/neutral-pack-map.test.ts holds the two in step and resolves every name in both modes.",
+  "_doc": "The neutral pack, written in the application's token names (cinatra#4728). The design package's neutral contract names 39 tokens (contract.values); the application pins 202 names (baselines/token-names.json). Every colour, radius and shadow name of the application gets its neutral value here: 'mapped' takes one contract token, 'derived' follows the rule it states (an alias the application keeps, or a contract token used for a role the contract does not name), 'kept' keeps the brand or retro value on purpose. A 'kept' entry with inherit: true is not declared in the neutral blocks and resolves to the :root value. The type scale is not here: it is one declaration for every pack (decided 2026-11-17). packages/design/src/tokens.css declares the neutral blocks; src/lib/theme/__tests__/neutral-pack-map.test.ts holds the two in step and resolves every name in both modes.",
   "contract": {
     "pack": "neutral",
     "version": "0.1.0 with the light floor corrections of cinatra#4728",
@@ -116,6 +116,8 @@
     "--indigo-ink": { "kind": "kept", "value": "#364e81", "rule": "theme-invariant by its own rule (cinatra#3279); declared in every pack block at one value (cinatra#5613)" },
     "--rating-star": { "kind": "kept", "value": "#f5a623", "rule": "storefront rating chrome, outside the palette; declared in every pack block at one value (cinatra#5613)" },
     "--rating-star-muted": { "kind": "kept", "value": "#d0cbbd", "rule": "storefront rating chrome, outside the palette; declared in every pack block at one value (cinatra#5613)" },
-    "--attention-foreground": { "kind": "kept", "value": "#ffffff", "rule": "always white on the brand red; declared in every pack block at one value (cinatra#5613)" }
+    "--attention-foreground": { "kind": "kept", "value": "#ffffff", "rule": "always white on the brand red; declared in every pack block at one value (cinatra#5613)" },
+    "--indigo-ink-foreground": { "kind": "kept", "value": "#ffffff", "rule": "always white on the indigo, as the scheduling step draws a pressed half; declared in every pack block at one value (cinatra#5613)" },
+    "--brand-navy": { "kind": "kept", "value": "#15213a", "rule": "the retro light ink held in both palettes for the extension card's hover wash (app-extensions §IV.3, cinatra#2851); declared in every pack block at one value (cinatra#5613)" }
   }
 }

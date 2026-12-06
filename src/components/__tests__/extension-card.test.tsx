@@ -294,7 +294,7 @@ beforeAll(async () => {
       return { path, base: dirname(path), content: await readFile(path, "utf8") };
     },
   });
-  accentCss = compiled.build(["bg-foreground/5", "bg-[#15213a]/5", "duration-150", "opacity-0", "group-hover/accent:opacity-100", "pointer-events-none"]);
+  accentCss = compiled.build(["bg-foreground/5", "bg-brand-navy/5", "duration-150", "opacity-0", "group-hover/accent:opacity-100", "pointer-events-none"]);
 });
 
 function declaredWash(element: Element, palette: "cinatra" | "dark") {
@@ -317,12 +317,15 @@ function declaredWash(element: Element, palette: "cinatra" | "dark") {
   }
   expect(matches.length).toBeGreaterThan(0);
   const declaration = matches[matches.length - 1];
-  const mix = declaration.match(/^color-mix\(in oklab, (#[0-9a-f]+|var\(--foreground\)) ([\d.]+)%, transparent\)$/i);
+  const mix = declaration.match(/^color-mix\(in oklab, (#[0-9a-f]+|var\(--[a-z-]+\)) ([\d.]+)%, transparent\)$/i);
   if (!mix) throw new Error(`Unsupported generated wash: ${declaration}`);
   const theme = accentGlobals.match(new RegExp(`\\.${palette}\\s*\\{([\\s\\S]*?)\\n\\}`))?.[1];
-  const token = theme?.match(/--foreground:\s*([^;]+);/)?.[1];
-  const color = parseCssColor(mix[1].startsWith("var(") ? token! : mix[1]);
-  if (!color) throw new Error("Missing shipped palette foreground");
+  // A `var(--name)` wash reads the pack block of the palette under test
+  // (`@theme inline` has already inlined the utility's `--color-*` binding).
+  const named = mix[1].startsWith("var(") ? mix[1].slice(4, -1) : null;
+  const token = named ? theme?.match(new RegExp(`(?:^|[\\s{;])${named}:\\s*([^;]+);`))?.[1] : null;
+  const color = parseCssColor(named ? token! : mix[1]);
+  if (!color) throw new Error(`Missing shipped palette value for ${named ?? mix[1]}`);
   return { ...color, a: Number(mix[2]) / 100 };
 }
 

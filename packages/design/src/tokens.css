@@ -197,11 +197,15 @@
   --chart-4: #7a2e3a;
   --chart-5: #a6384f;
 
-  /* THE THEME-INVARIANT NAMES (cinatra#5613). These five carry the same value
+  /* THE THEME-INVARIANT NAMES (cinatra#5613). These carry the same value
      in every pack and mode, by their own rules: the drawing's indigo marks a
-     chosen row in both palettes (cinatra#3279); the storefront rating stars
-     mirror the public commerce chrome, not the status palette; the attention
-     digit is always white on the brand red that never flips (cinatra#2460).
+     chosen row in both palettes (cinatra#3279), and the ink on that indigo is
+     white, as the scheduling step draws a pressed half; the storefront rating
+     stars mirror the public commerce chrome, not the status palette; the
+     attention digit is always white on the brand red that never flips
+     (cinatra#2460); the brand navy, the retro light ink, washes an extension
+     card on hover at five percent in BOTH palettes (app-extensions §IV.3,
+     cinatra#2851), so it cannot follow `--foreground`.
      They are declared in each pack block, never in `:root`, so the core holds
      no colour; `src/lib/notifications/__tests__/bell-badge-spec-treatment.test.ts`
      and `packages/agents/src/__tests__/schedule-card-chosen-row-indigo-3279.test.tsx`
@@ -210,6 +214,8 @@
   --rating-star: #f5a623;
   --rating-star-muted: #d0cbbd;
   --attention-foreground: #ffffff;
+  --indigo-ink-foreground: #ffffff;
+  --brand-navy: #15213a;
   --accent-foreground: var(--foreground);
 }
 
@@ -338,11 +344,15 @@
   --chart-4: oklch(0.627 0.265 303.9);
   --chart-5: oklch(0.645 0.246 16.439);
 
-  /* THE THEME-INVARIANT NAMES (cinatra#5613). These five carry the same value
+  /* THE THEME-INVARIANT NAMES (cinatra#5613). These carry the same value
      in every pack and mode, by their own rules: the drawing's indigo marks a
-     chosen row in both palettes (cinatra#3279); the storefront rating stars
-     mirror the public commerce chrome, not the status palette; the attention
-     digit is always white on the brand red that never flips (cinatra#2460).
+     chosen row in both palettes (cinatra#3279), and the ink on that indigo is
+     white, as the scheduling step draws a pressed half; the storefront rating
+     stars mirror the public commerce chrome, not the status palette; the
+     attention digit is always white on the brand red that never flips
+     (cinatra#2460); the brand navy, the retro light ink, washes an extension
+     card on hover at five percent in BOTH palettes (app-extensions §IV.3,
+     cinatra#2851), so it cannot follow `--foreground`.
      They are declared in each pack block, never in `:root`, so the core holds
      no colour; `src/lib/notifications/__tests__/bell-badge-spec-treatment.test.ts`
      and `packages/agents/src/__tests__/schedule-card-chosen-row-indigo-3279.test.tsx`
@@ -351,6 +361,8 @@
   --rating-star: #f5a623;
   --rating-star-muted: #d0cbbd;
   --attention-foreground: #ffffff;
+  --indigo-ink-foreground: #ffffff;
+  --brand-navy: #15213a;
   /* Brand chrome, the same in both modes (cinatra#5160 owns the gold). */
   --brand-mustard: #c79545;
   /* The mid stripe is drawn by no utility in the product (see --stripe-light
@@ -364,8 +376,9 @@
    Written from scripts/design/pack-map.json. The second selector paints a
    root with no pack or an unknown one; the third a nested light frame.
    Every colour, radius and shadow name is declared, so no retro default
-   leaks through; the names the map keeps (`--indigo-ink`, the rating stars,
-   `--attention-foreground`) are written here at their one value.
+   leaks through; the names the map keeps (`--indigo-ink` and its ink, the
+   rating stars, `--attention-foreground`, `--brand-navy`) are written here
+   at their one value.
    ===================================================================== */
 :root[data-theme="neutral"]:not([data-mode="dark"]),
 :root:not([data-theme="retro"]):not([data-mode="dark"]),
@@ -436,11 +449,15 @@
   --cinatra-red: #a6384f;
   --brand-mustard: #c79545;
 
-  /* THE THEME-INVARIANT NAMES (cinatra#5613). These five carry the same value
+  /* THE THEME-INVARIANT NAMES (cinatra#5613). These carry the same value
      in every pack and mode, by their own rules: the drawing's indigo marks a
-     chosen row in both palettes (cinatra#3279); the storefront rating stars
-     mirror the public commerce chrome, not the status palette; the attention
-     digit is always white on the brand red that never flips (cinatra#2460).
+     chosen row in both palettes (cinatra#3279), and the ink on that indigo is
+     white, as the scheduling step draws a pressed half; the storefront rating
+     stars mirror the public commerce chrome, not the status palette; the
+     attention digit is always white on the brand red that never flips
+     (cinatra#2460); the brand navy, the retro light ink, washes an extension
+     card on hover at five percent in BOTH palettes (app-extensions §IV.3,
+     cinatra#2851), so it cannot follow `--foreground`.
      They are declared in each pack block, never in `:root`, so the core holds
      no colour; `src/lib/notifications/__tests__/bell-badge-spec-treatment.test.ts`
      and `packages/agents/src/__tests__/schedule-card-chosen-row-indigo-3279.test.tsx`
@@ -449,6 +466,8 @@
   --rating-star: #f5a623;
   --rating-star-muted: #d0cbbd;
   --attention-foreground: #ffffff;
+  --indigo-ink-foreground: #ffffff;
+  --brand-navy: #15213a;
 }
 
 /* =====================================================================
@@ -523,11 +542,15 @@
   --cinatra-red: #a6384f;
   --brand-mustard: #c79545;
 
-  /* THE THEME-INVARIANT NAMES (cinatra#5613). These five carry the same value
+  /* THE THEME-INVARIANT NAMES (cinatra#5613). These carry the same value
      in every pack and mode, by their own rules: the drawing's indigo marks a
-     chosen row in both palettes (cinatra#3279); the storefront rating stars
-     mirror the public commerce chrome, not the status palette; the attention
-     digit is always white on the brand red that never flips (cinatra#2460).
+     chosen row in both palettes (cinatra#3279), and the ink on that indigo is
+     white, as the scheduling step draws a pressed half; the storefront rating
+     stars mirror the public commerce chrome, not the status palette; the
+     attention digit is always white on the brand red that never flips
+     (cinatra#2460); the brand navy, the retro light ink, washes an extension
+     card on hover at five percent in BOTH palettes (app-extensions §IV.3,
+     cinatra#2851), so it cannot follow `--foreground`.
      They are declared in each pack block, never in `:root`, so the core holds
      no colour; `src/lib/notifications/__tests__/bell-badge-spec-treatment.test.ts`
      and `packages/agents/src/__tests__/schedule-card-chosen-row-indigo-3279.test.tsx`
@@ -536,4 +559,6 @@
   --rating-star: #f5a623;
   --rating-star-muted: #d0cbbd;
   --attention-foreground: #ffffff;
+  --indigo-ink-foreground: #ffffff;
+  --brand-navy: #15213a;
 }
