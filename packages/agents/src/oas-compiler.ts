@@ -62,6 +62,7 @@ import {
 } from "./artifact-binding";
 import type { PersistedArtifactBindingDeclaration } from "./artifact-binding";
 import { readKeyList } from "./gate-keys-not-from-run-inputs";
+import { choiceDeclarationSchema, type CompiledChoiceDeclaration } from "./orchestrator-gate-predicate";
 import {
   PUBLISH_ROW_COLUMNS_MAX,
   PUBLISH_ROW_FIELD_MAX,
@@ -228,6 +229,57 @@ const inputMessageNodeStepSchema = z.object({
     })
     .optional(),
 }).passthrough();
+
+/** The checked choice declaration of one gate, or the key that is wrong. */
+function readChoiceDeclaration(
+  raw: unknown,
+  inputTitles: readonly unknown[],
+): { ok: true; value: CompiledChoiceDeclaration } | { ok: false; key: string; reason: string } {
+  const choiceCheck = choiceDeclarationSchema.safeParse(raw);
+  if (!choiceCheck.success) {
+    const choiceIssue = choiceCheck.error.issues.at(0);
+    const unknownKey = choiceIssue?.code === "unrecognized_keys" ? (choiceIssue.keys as string[]).at(0) : undefined;
+    const key = unknownKey ?? (choiceIssue?.path ?? []).map(String).join(".");
+    return { ok: false, key, reason: unknownKey !== undefined ? "is not a key of a choice" : (choiceIssue?.message ?? "is not valid") };
+  }
+  const checkedChoice = choiceCheck.data;
+  if (!inputTitles.includes(checkedChoice.rowsFrom)) {
+    return { ok: false, key: "rowsFrom", reason: `names no declared input of this step: "${checkedChoice.rowsFrom}"` };
+  }
+  return { ok: true, value: checkedChoice };
+}
+
+/**
+ * cinatra#5666: every InputMessageNode that declares a choice, found in every
+ * object of the document at any depth (referenced components, subflows
+ * embedded in a FlowNode, nested flows and their own references), and the
+ * `$component_ref` names used inside a nested flow (any Flow other than the
+ * root, and any FlowNode `subflow`). Follows no ref.
+ */
+function collectChoiceGates(root: Record<string, unknown>): {
+  gates: Array<Record<string, unknown>>;
+  nestedRefs: Set<string>;
+} {
+  const gates: Array<Record<string, unknown>> = [];
+  const nestedRefs = new Set<string>();
+  const seen = new Set<unknown>();
+  const visit = (o: unknown, nested: boolean): void => {
+    if (o === null || typeof o !== "object" || seen.has(o)) return;
+    seen.add(o);
+    if (Array.isArray(o)) {
+      for (const v of o) visit(v, nested);
+      return;
+    }
+    const node = o as Record<string, unknown>;
+    const inNested = nested || (node !== root && node["component_type"] === "Flow");
+    if (inNested && typeof node["$component_ref"] === "string") nestedRefs.add(node["$component_ref"]);
+    const cinatraMeta = (node["metadata"] as { cinatra?: { choice?: unknown } } | undefined)?.cinatra;
+    if (node["component_type"] === "InputMessageNode" && cinatraMeta?.choice !== undefined) gates.push(node);
+    for (const [k, v] of Object.entries(node)) visit(v, inNested || k === "subflow");
+  };
+  visit(root, false);
+  return { gates, nestedRefs };
+}
 
 // Exported (private) to silence "unused" if we end up not referencing them directly.
 // These are currently used via the flowSchema composition inline; kept as individual
@@ -1251,6 +1303,11 @@ export type CompiledAgentOasStep = {
   // values (gate-keys-not-from-run-inputs.ts). Absent (the default) leaves
   // every other gate byte-identical.
   surfaceGateInputKeys?: string[];
+  // cinatra#5666: ONLY on a root gate that declares `metadata.cinatra.choice`,
+  // with that gate's node id (a pause reads the rows from the message the
+  // runtime signed as that node's own). Absent leaves the gate byte-identical.
+  choice?: CompiledChoiceDeclaration;
+  choiceGateNode?: string;
 };
 
 export type CompiledAgentOas = {
@@ -2092,6 +2149,34 @@ export async function compileOasAgentJson(opts: {
       };
     }
   }
+  // cinatra#5666: a choice is checked on every gate of the document. Only a
+  // gate of this flow's own nodes (one no nested flow also references) can
+  // declare one for now; any other is a compile error, never a dropped choice.
+  const choiceByNode = new Map<string, { choice: CompiledChoiceDeclaration; gateNode: string }>();
+  {
+    const rootGateKeys = new Map<unknown, string>();
+    for (const id of inputMessageNodeIds) rootGateKeys.set(localRefs[id], id);
+    const found = collectChoiceGates(parsed);
+    for (const gateNode of found.gates) {
+      const key = rootGateKeys.get(gateNode);
+      const gateId = typeof gateNode["id"] === "string" && gateNode["id"] !== "" ? gateNode["id"] : key;
+      const where = `INVALID_CHOICE_DECLARATION: InputMessageNode "${String(gateId ?? "")}" metadata.cinatra.choice`;
+      if (key === undefined || gateId === undefined || found.nestedRefs.has(key)) {
+        return { ok: false, error: `${where} is on a nested gate: only a gate of the flow's own nodes can declare a choice yet` };
+      }
+      const gateCinatra = (gateNode["metadata"] as { cinatra?: { choice?: unknown; surfaceGateInputs?: unknown } }).cinatra;
+      const inputs = gateNode["inputs"];
+      const titles = Array.isArray(inputs) ? inputs.map((i) => (i as { title?: unknown } | null)?.title) : [];
+      const read = readChoiceDeclaration(gateCinatra?.choice, titles);
+      if (!read.ok) return { ok: false, error: `${where}${read.key ? `.${read.key}` : ""} ${read.reason}` };
+      if (gateCinatra?.surfaceGateInputs !== true) {
+        // The runtime hands a gate's input values to the host only in the
+        // gate's own message, which it renders only for a gate with this flag.
+        return { ok: false, error: `${where} needs metadata.cinatra.surfaceGateInputs to be true (the gate's inputs reach the host only in its own message)` };
+      }
+      choiceByNode.set(key, { choice: read.value, gateNode: gateId });
+    }
+  }
 
   // Pre-expand steppableNodeIds so FlowNodes that declare gateSteps produce one
   // logical entry per gate rather than one per node. The inner map below stays
@@ -2152,6 +2237,7 @@ export async function compileOasAgentJson(opts: {
         ime.metadata?.cinatra?.surfaceGateInputs === true
           ? readKeyList(Array.isArray(ime.inputs) ? ime.inputs.map((i) => i?.title) : [])
           : [];
+      const choice = choiceByNode.get(id);
       return {
         nodeType: "input_message",
         stepNumber,
@@ -2166,6 +2252,7 @@ export async function compileOasAgentJson(opts: {
         inputMessageSchema: inputSchema,
         ...(artifactReviewTargetsInput ? { artifactReviewTargetsInput } : {}),
         ...(surfaceGateInputKeys.length > 0 ? { surfaceGateInputKeys } : {}),
+        ...(choice ? { choice: choice.choice, choiceGateNode: choice.gateNode } : {}),
       };
     }
 
