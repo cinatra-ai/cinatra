@@ -113,13 +113,6 @@
       "post-iteration tracked drift refuses a pass and further calls": "asserts through node:assert, no expect call",
       "head movement after binding but before tests refuses without starting a proof": "asserts through node:assert, no expect call"
     },
-    "scripts/extensions/__tests__/vendor-agent-primitives-channel.test.mjs": {
-      "primitives vendoring channel — agent applicability the VENDOR_MANIFEST shape is kind-neutral (a plain {extensionDir, uiItems} list)": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
-    },
-    "scripts/extensions/__tests__/vendor-extension-primitives.test.mjs": {
-      "provenance — vendored files match registry source modulo rewrite every planned vendored file on disk equals transform(source)": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions",
-      "the vendored lib source stays free of app-shell geometry no planned vendored file is the overlay-collision module": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
-    },
     "src/__tests__/llm-usage-ledger-chokepoint.test.ts": {
       "known-open paths are recorded, not hidden every registered open path still exists and still does what it claims": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions",
       "known-open paths are recorded, not hidden names the issue that owns each still-uncounted path": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"

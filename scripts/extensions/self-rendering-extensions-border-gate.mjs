@@ -58,10 +58,9 @@
 // kind:agent packages are OUT OF SCOPE here — the agent border has its own gate
 // (cinatra-ai/cinatra#3470).
 //
-// The baseline is the ONLY record of the remaining copies: the vendoring
-// manifest in scripts/extensions/vendor-extension-primitives.mjs no longer
-// carries connector or artifact packages (decision 407 A), so a primitive
-// change no longer forces a release of the copying packages.
+// The baseline is the ONLY record of the remaining copies: the vendoring script
+// that once copied primitives into these packages is retired (decision 407 A),
+// so a primitive change no longer forces a release of the copying packages.
 //
 // Usage:
 //   node scripts/extensions/self-rendering-extensions-border-gate.mjs                  # --check (default)
