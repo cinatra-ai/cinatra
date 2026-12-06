@@ -252,6 +252,62 @@ function readChoiceDeclaration(
   return { ok: true, value };
 }
 
+// cinatra#5666: every InputMessageNode object in a part of the document, at
+// any depth (the root flow's own gates and those in the subflows its FlowNodes
+// inline, however deeply nested). Walks the objects as written; follows no ref.
+function collectGateNodes(root: unknown): Array<Record<string, unknown>> {
+  const found: Array<Record<string, unknown>> = [];
+  const seen = new Set<unknown>();
+  const visit = (o: unknown): void => {
+    if (o === null || typeof o !== "object" || seen.has(o)) return;
+    seen.add(o);
+    if (Array.isArray(o)) {
+      for (const v of o) visit(v);
+      return;
+    }
+    const node = o as Record<string, unknown>;
+    if (node["component_type"] === "InputMessageNode") found.push(node);
+    for (const v of Object.values(node)) visit(v);
+  };
+  visit(root);
+  return found;
+}
+
+/**
+ * cinatra#5666: the choice a FlowNode step carries for its inlined subflow.
+ * A pause inside the subflow is matched to the FlowNode's step, not to a gate,
+ * so the choice can be carried only when the subflow pauses at one gate alone
+ * (one gate with `requiresApproval: true` that is no context gate, as
+ * subflowFiresNonContextRuntimeGate reads it), that gate declares the choice,
+ * and the FlowNode gives one compiled step. Otherwise the reason it cannot.
+ */
+function subflowChoice(
+  subflowRef: string | undefined,
+  localRefs: Record<string, unknown>,
+  stepCount: number,
+  choiceOf: Map<Record<string, unknown>, CompiledChoiceDeclaration>,
+): { choice?: CompiledChoiceDeclaration; refusal?: { gateId: string; reason: string } } {
+  const subflow = subflowRef ? localRefs[subflowRef] : undefined;
+  if (!subflow || typeof subflow !== "object") return {};
+  const gates = collectGateNodes(subflow);
+  const choiceGates = gates.filter((g) => choiceOf.has(g));
+  if (choiceGates.length === 0) return {};
+  const gateId = String(choiceGates[0]!["id"] ?? "");
+  const pausing = gates.filter((g) => {
+    const cin = (g["metadata"] as { cinatra?: Record<string, unknown> } | undefined)?.cinatra ?? {};
+    const renderer = typeof cin["renderer"] === "string" ? cin["renderer"] : "";
+    const id = typeof g["id"] === "string" ? g["id"] : "";
+    return cin["requiresApproval"] === true && !renderer.endsWith(":context-selector") && !id.startsWith("ctx-");
+  });
+  if (pausing.length !== 1 || choiceGates.length !== 1 || pausing[0] !== choiceGates[0]) {
+    return { refusal: { gateId, reason: "cannot be placed: a choice in a subflow must be on the one gate at which that subflow pauses (requiresApproval true, no context gate)" } };
+  }
+  if (stepCount !== 1) {
+    return { refusal: { gateId, reason: "cannot be placed: the FlowNode that holds it declares more than one gate step" } };
+  }
+  return { choice: choiceOf.get(choiceGates[0]!) };
+}
+
 // Exported (private) to silence "unused" if we end up not referencing them directly.
 // These are currently used via the flowSchema composition inline; kept as individual
 // declarations for readability and future per-node validation expansion.
@@ -1275,9 +1331,11 @@ export type CompiledAgentOasStep = {
   // every other gate byte-identical.
   surfaceGateInputKeys?: string[];
   // cinatra#5666: set ONLY on an InputMessageNode gate that declares
-  // `metadata.cinatra.choice` (checked at compile time). On a pause of this
-  // step the A2UI adapter publishes a choice surface over the rows of the
-  // named input. Absent (the default) leaves the gate byte-identical.
+  // `metadata.cinatra.choice` (checked at compile time), and on a FlowNode step
+  // whose inlined subflow pauses at one gate alone that declares it
+  // (subflowChoice). On a pause of this step the A2UI adapter publishes a
+  // choice surface over the rows of the named input. Absent (the default)
+  // leaves the gate byte-identical.
   choice?: CompiledChoiceDeclaration;
 };
 
@@ -2120,21 +2178,42 @@ export async function compileOasAgentJson(opts: {
       };
     }
   }
-  // cinatra#5666: check every gate's choice declaration before any step is built.
-  const choiceByNode = new Map<string, CompiledChoiceDeclaration>();
-  for (const id of inputMessageNodeIds) {
-    const comp = localRefs[id] as { inputs?: unknown; metadata?: { cinatra?: { choice?: unknown } } } | undefined;
-    const raw = comp?.metadata?.cinatra?.choice;
+  // cinatra#5666: check every gate's choice declaration before any step is
+  // built, at any depth: the root flow's gates and those in inlined subflows.
+  const choiceOf = new Map<Record<string, unknown>, CompiledChoiceDeclaration>();
+  for (const gateNode of collectGateNodes(localRefs)) {
+    const raw = (gateNode["metadata"] as { cinatra?: { choice?: unknown } } | undefined)?.cinatra?.choice;
     if (raw === undefined) continue;
-    const titles = Array.isArray(comp?.inputs) ? comp.inputs.map((i) => (i as { title?: unknown } | null)?.title) : [];
+    const inputs = gateNode["inputs"];
+    const titles = Array.isArray(inputs) ? inputs.map((i) => (i as { title?: unknown } | null)?.title) : [];
     const read = readChoiceDeclaration(raw, titles);
     if (!read.ok) {
       return {
         ok: false,
-        error: `INVALID_CHOICE_DECLARATION: InputMessageNode "${id}" metadata.cinatra.choice${read.key ? `.${read.key}` : ""} ${read.reason}`,
+        error: `INVALID_CHOICE_DECLARATION: InputMessageNode "${String(gateNode["id"] ?? "")}" metadata.cinatra.choice${read.key ? `.${read.key}` : ""} ${read.reason}`,
       };
     }
-    choiceByNode.set(id, read.value);
+    choiceOf.set(gateNode, read.value);
+  }
+  const choiceByNode = new Map<string, CompiledChoiceDeclaration>();
+  for (const id of inputMessageNodeIds) {
+    const decl = choiceOf.get(localRefs[id] as Record<string, unknown>);
+    if (decl) choiceByNode.set(id, decl);
+  }
+  // A FlowNode step carries the choice of its inlined subflow's one pausing gate.
+  for (const id of steppableNodeIds) {
+    const comp = localRefs[id] as { component_type?: string; subflow?: { $component_ref?: string }; metadata?: { cinatra?: { gateSteps?: unknown } } } | undefined;
+    if (comp?.component_type !== "FlowNode") continue;
+    const gateSteps = comp.metadata?.cinatra?.gateSteps;
+    const stepCount = Array.isArray(gateSteps) && gateSteps.length > 0 ? gateSteps.length : 1;
+    const placed = subflowChoice(comp.subflow?.$component_ref, localRefs, stepCount, choiceOf);
+    if (placed.refusal) {
+      return {
+        ok: false,
+        error: `INVALID_CHOICE_DECLARATION: InputMessageNode "${placed.refusal.gateId}" metadata.cinatra.choice ${placed.refusal.reason} (FlowNode "${id}")`,
+      };
+    }
+    if (placed.choice) choiceByNode.set(id, placed.choice);
   }
 
   // Pre-expand steppableNodeIds so FlowNodes that declare gateSteps produce one
@@ -2379,6 +2458,8 @@ export async function compileOasAgentJson(opts: {
           step.firesRendererGate = false;
         }
         if (nestedGateKeys.length > 0) step.surfaceGateInputKeys = nestedGateKeys;
+        const flowChoice = choiceByNode.get(id);
+        if (flowChoice) step.choice = flowChoice;
         return step;
       }
 
@@ -2397,6 +2478,8 @@ export async function compileOasAgentJson(opts: {
         if (derived?.riskClass && step.riskClass === undefined) step.riskClass = derived.riskClass;
       }
       if (nestedGateKeys.length > 0) step.surfaceGateInputKeys = nestedGateKeys;
+      const flowChoice = choiceByNode.get(id);
+      if (flowChoice) step.choice = flowChoice;
 
       return step;
     }

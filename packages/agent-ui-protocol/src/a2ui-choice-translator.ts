@@ -239,6 +239,16 @@ export type ChoiceStepDeclaration = {
   errorText: string;
 };
 
+/**
+ * A paused choice step: its declaration and the value of the input the
+ * declaration names, exactly as the step received that input (never a value
+ * taken from other run data).
+ */
+export type ChoiceStepPause = {
+  declaration: ChoiceStepDeclaration;
+  rows: unknown;
+};
+
 /** Event name of the submit button on a step's choice surface. */
 export const CHOICE_SUBMIT_EVENT = "submit";
 
@@ -263,16 +273,13 @@ function readStepRows(value: unknown): ChoiceRow[] | null {
 }
 
 /**
- * Translate a paused step's choice declaration and its input values into the
- * choice surface: the rows are the value of the input the declaration names.
- * A value that is no list of rows is a failed read.
+ * Translate a paused choice step into the choice surface: the rows are the
+ * value of the input its declaration names. A value that is no list of rows
+ * (an absent input included) is a failed read.
  */
-export function translateChoiceStepToA2Ui(
-  surfaceId: string,
-  declaration: ChoiceStepDeclaration,
-  values: Record<string, unknown>,
-): A2UiMessage[] {
-  const rows = readStepRows(values[declaration.rowsFrom]);
+export function translateChoiceStepToA2Ui(surfaceId: string, pause: ChoiceStepPause): A2UiMessage[] {
+  const { declaration } = pause;
+  const rows = readStepRows(pause.rows);
   return translateChoiceGateToA2Ui({
     surfaceId,
     question: declaration.question,

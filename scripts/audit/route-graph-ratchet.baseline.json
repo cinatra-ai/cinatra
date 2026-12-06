@@ -30,7 +30,7 @@
       "from": 1442,
       "to": 1443,
       "reason": "Issue 5666 (a flow step declares a choice, and core publishes it as an A2UI choice surface) adds exactly one core module to this route: packages/agent-ui-protocol/src/a2ui-choice-translator.ts. The A2UI adapter (packages/agent-ui-protocol/src/a2ui-adapter.ts), which the route already reaches through the run execution, builds the choice surface with it when a step that declares a choice pauses. The route graph follows static and dynamic imports alike, so no import form keeps it off this route; with that import made type-only the route equals main, so nothing else in the change grows it. /api/mcp, /api/a2a and /api/llm-bridge reach the same module but stay within their existing ceilings (main measures one below each). Measured by scripts/audit/route-graph-ratchet.mjs with the extensions cloned pinned on this change against origin/main: +1 over the main ceiling of 1442.",
-      "pr": 0
+      "pr": 5675
     },
     "/sign-in": {
       "from": 165,

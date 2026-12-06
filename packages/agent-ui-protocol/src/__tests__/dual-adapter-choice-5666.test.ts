@@ -39,7 +39,7 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 describe("cinatra#5666 — a paused choice step publishes its surface through the dual adapter", () => {
   it("publishes createSurface, components and data in order, on the gate's surface id", async () => {
     const { messages, agUiCalls, interrupt } = setup();
-    interrupt({}, "@example-org/plinth-agent:pick", { rowsIn: [{ id: "p-1", title: "Plinth" }] }, "wayflow-t9", undefined, choice);
+    interrupt({}, "@example-org/plinth-agent:pick", { rowsIn: [{ id: "p-1", title: "Plinth" }] }, "wayflow-t9", undefined, { declaration: choice, rows: [{ id: "p-1", title: "Plinth" }] });
     await flush();
     expect(messages.map((m) => Object.keys(m).find((k) => k !== "version"))).toEqual([
       "createSurface", "updateComponents", "updateDataModel",
@@ -52,13 +52,13 @@ describe("cinatra#5666 — a paused choice step publishes its surface through th
 
   it("no rows gives the empty state; a failed read gives the error state", async () => {
     const empty = setup();
-    empty.interrupt({}, "x", { rowsIn: [] }, "t1", undefined, choice);
+    empty.interrupt({}, "x", { rowsIn: [] }, "t1", undefined, { declaration: choice, rows: [] });
     await flush();
     expect(empty.messages).toHaveLength(3);
     expect((empty.messages[2] as { updateDataModel: { value: unknown } }).updateDataModel.value).toEqual({ read: "ok", rows: [] });
 
     const failed = setup();
-    failed.interrupt({}, "x", { rowsIn: { not: "a list" } }, "t2", undefined, choice);
+    failed.interrupt({}, "x", { rowsIn: { not: "a list" } }, "t2", undefined, { declaration: choice, rows: { not: "a list" } });
     await flush();
     expect(failed.messages).toHaveLength(3);
     expect((failed.messages[2] as { updateDataModel: { value: unknown } }).updateDataModel.value).toEqual({ read: "failed", rows: [] });
@@ -68,7 +68,7 @@ describe("cinatra#5666 — a paused choice step publishes its surface through th
 
   it("a declaration the translator refuses publishes nothing", async () => {
     const { messages, interrupt } = setup();
-    interrupt({}, "x", { rowsIn: [{ id: "p-1", title: "Plinth" }] }, "t3", undefined, { ...choice, minSelected: 2 });
+    interrupt({}, "x", { rowsIn: [{ id: "p-1", title: "Plinth" }] }, "t3", undefined, { declaration: { ...choice, minSelected: 2 }, rows: [{ id: "p-1", title: "Plinth" }] });
     await flush();
     expect(messages).toEqual([]);
   });

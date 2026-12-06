@@ -3183,7 +3183,13 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       emitInterrupt: (artifact) => {
         if (pauseChoice) {
           // cinatra#5666: a step that declares a choice also gets its surface.
-          adapter.onInterrupt(artifact.schema, artifact.xRenderer, artifact.values, artifact.reviewTaskId, undefined, pauseChoice);
+          // Its rows are ONLY the step's own declared input as the flow sent it
+          // (pendingApproval), never the merged values, where a JSON key of the
+          // preceding message would replace them; an absent input is a failed read.
+          const rows = Object.prototype.hasOwnProperty.call(interruptPayload, pauseChoice.rowsFrom)
+            ? interruptPayload[pauseChoice.rowsFrom]
+            : undefined;
+          adapter.onInterrupt(artifact.schema, artifact.xRenderer, artifact.values, artifact.reviewTaskId, undefined, { declaration: pauseChoice, rows });
           return;
         }
         adapter.onInterrupt(

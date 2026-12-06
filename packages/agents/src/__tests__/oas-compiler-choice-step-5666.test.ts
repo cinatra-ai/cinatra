@@ -115,7 +115,8 @@ async function pause(steps: unknown, step: CompiledAgentOasStep, values: Record<
   const messages: A2UiMessage[] = [];
   const adapter = new A2UiAdapter("run-z", "tpl-z", async (m) => { messages.push(m); });
   (adapter.onInterrupt as (...args: unknown[]) => void)(
-    step.inputMessageSchema ?? {}, step.xRenderer ?? "", values, "wayflow-t1", undefined, choice,
+    step.inputMessageSchema ?? {}, step.xRenderer ?? "", values, "wayflow-t1", undefined,
+    choice ? { declaration: choice, rows: values[choice.rowsFrom as string] } : undefined,
   );
   await new Promise((r) => setTimeout(r, 0));
   return messages;
