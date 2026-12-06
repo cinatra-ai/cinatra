@@ -2696,6 +2696,36 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // cinatra#5666 — the choice the step this pause resolved to declares, if
     // any; none for a context ask or a pause that resolved to no step.
     const pauseChoice = readPausedStepChoice(pauseTemplate?.approvalPolicy?.steps, wayflowStepNumber);
+    // The choice's rows come ONLY from the gate's own message. The runtime
+    // hands a gate's inputs to the host only by rendering them into the gate's
+    // message (a JSON object, for a gate with surfaceGateInputs: the compiler
+    // requires it for a choice) and signs the pausing node's id on the last new
+    // agent message, which at a gate's pause is that message
+    // (docker/wayflow/agent_loader.py: _attach_gate_node_claim). So the last
+    // agent message is the gate's own only when its claim verifies for this
+    // task and names the choice's gate node; any other message (model text that
+    // looks alike included) gives no rows: the failed-read state. The template
+    // renders an empty list as null, so null is no rows.
+    const pauseChoiceRows: unknown = (() => {
+      if (!pauseChoice || historyText === undefined) return undefined;
+      const signedNode = verifyGateNodeClaim({
+        key: process.env.CINATRA_CONTEXT_ATTEST_KEY,
+        contextId: task.contextId ?? run.a2aContextId,
+        taskId: task.id,
+        claim: gateNodeClaim,
+      });
+      if (signedNode === null || signedNode !== pauseChoice.gateNode) return undefined;
+      let gateMessage: unknown;
+      try {
+        gateMessage = JSON.parse(historyText);
+      } catch {
+        return undefined;
+      }
+      if (gateMessage === null || typeof gateMessage !== "object" || Array.isArray(gateMessage)) return undefined;
+      if (!Object.prototype.hasOwnProperty.call(gateMessage, pauseChoice.declaration.rowsFrom)) return undefined;
+      const value = (gateMessage as Record<string, unknown>)[pauseChoice.declaration.rowsFrom];
+      return value === null ? [] : value;
+    })();
     // ------------------------------------------------------------------------
     // cinatra#1796 (epic #1620 S13) — MARKED artifact-review gate: pin + route.
     //
@@ -3182,14 +3212,9 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       }),
       emitInterrupt: (artifact) => {
         if (pauseChoice) {
-          // cinatra#5666: a step that declares a choice also gets its surface.
-          // Its rows are ONLY the step's own declared input as the flow sent it
-          // (pendingApproval), never the merged values, where a JSON key of the
-          // preceding message would replace them; an absent input is a failed read.
-          const rows = Object.prototype.hasOwnProperty.call(interruptPayload, pauseChoice.rowsFrom)
-            ? interruptPayload[pauseChoice.rowsFrom]
-            : undefined;
-          adapter.onInterrupt(artifact.schema, artifact.xRenderer, artifact.values, artifact.reviewTaskId, undefined, { declaration: pauseChoice, rows });
+          // cinatra#5666: a step that declares a choice also gets its surface,
+          // with the rows of the gate's own signed message (pauseChoiceRows).
+          adapter.onInterrupt(artifact.schema, artifact.xRenderer, artifact.values, artifact.reviewTaskId, undefined, { declaration: pauseChoice.declaration, rows: pauseChoiceRows });
           return;
         }
         adapter.onInterrupt(

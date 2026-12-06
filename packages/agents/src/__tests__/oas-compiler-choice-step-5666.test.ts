@@ -31,7 +31,7 @@ function gate(cinatra: Record<string, unknown>): Record<string, unknown> {
     id: "pick_gate",
     name: "pick_gate",
     inputs: [{ title: "candidates", type: "array" }],
-    metadata: { cinatra: { renderer: `${PACKAGE}:pick`, ...cinatra } },
+    metadata: { cinatra: { renderer: `${PACKAGE}:pick`, surfaceGateInputs: true, ...cinatra } },
     outputs: [{ title: "picked", type: "string" }],
   };
 }
@@ -100,7 +100,7 @@ async function gateStepOf(gateNode: Record<string, unknown>): Promise<{ steps: C
 
 // The pause's own lookup (execution.ts reads the paused step's choice with
 // it), loaded inside the tests so this file still loads where it is missing.
-type ReadChoice = (steps: unknown, stepNumber: number | null) => Record<string, unknown> | undefined;
+type ReadChoice = (steps: unknown, stepNumber: number | null) => { declaration: Record<string, unknown>; gateNode: string } | undefined;
 async function loadReadChoice(): Promise<ReadChoice> {
   const modulePath = "../orchestrator-gate-predicate";
   const mod = (await import(/* @vite-ignore */ modulePath)) as { readPausedStepChoice?: ReadChoice };
@@ -116,7 +116,7 @@ async function pause(steps: unknown, step: CompiledAgentOasStep, values: Record<
   const adapter = new A2UiAdapter("run-z", "tpl-z", async (m) => { messages.push(m); });
   (adapter.onInterrupt as (...args: unknown[]) => void)(
     step.inputMessageSchema ?? {}, step.xRenderer ?? "", values, "wayflow-t1", undefined,
-    choice ? { declaration: choice, rows: values[choice.rowsFrom as string] } : undefined,
+    choice ? { declaration: choice.declaration, rows: values[choice.declaration.rowsFrom as string] } : undefined,
   );
   await new Promise((r) => setTimeout(r, 0));
   return messages;
@@ -140,6 +140,7 @@ describe("cinatra#5666 — a flow step declares a choice", () => {
   it("the compiled step carries the declaration, and pausing it publishes a choice surface with the step's rows", async () => {
     const { steps, step } = await gateStepOf(gate({ choice: declaration }));
     expect(step.choice).toEqual(declaration);
+    expect(step.choiceGateNode).toBe("pick_gate");
 
     const rows = [
       { id: "z-1", title: "First zorbel", detail: "Plinth" },
@@ -183,6 +184,9 @@ describe("cinatra#5666 — a flow step declares a choice", () => {
     const withoutEmptyText: Record<string, unknown> = { ...declaration };
     delete withoutEmptyText.emptyText;
     cases.push([withoutEmptyText, 'InputMessageNode "pick_gate" metadata.cinatra.choice.emptyText']);
+    const noSurfacing = await compile(gate({ choice: declaration, surfaceGateInputs: false }));
+    expect(noSurfacing.ok).toBe(false);
+    if (!noSurfacing.ok) expect(noSurfacing.error).toContain('InputMessageNode "pick_gate" metadata.cinatra.choice needs metadata.cinatra.surfaceGateInputs to be true');
     for (const [choice, expected] of cases) {
       const res = await compile(gate({ choice }));
       expect(res.ok, JSON.stringify(choice)).toBe(false);

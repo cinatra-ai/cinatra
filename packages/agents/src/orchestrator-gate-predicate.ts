@@ -118,19 +118,20 @@ export const choiceDeclarationSchema = z
 export type CompiledChoiceDeclaration = z.infer<typeof choiceDeclarationSchema>;
 
 /**
- * cinatra#5666: the choice declaration of the compiled step a pause resolved
- * to (by its step number). Read again with the compiler's own schema, so a
- * stored step that does not hold a valid declaration gives none.
+ * cinatra#5666: the choice of the compiled step a pause resolved to (by its
+ * step number), with the id of the gate node that declares it. Read again with
+ * the compiler's own schema, so a stored step that does not hold a valid
+ * declaration and its gate node gives none.
  */
 export function readPausedStepChoice(
   steps: unknown,
   stepNumber: number | null,
-): CompiledChoiceDeclaration | undefined {
+): { declaration: CompiledChoiceDeclaration; gateNode: string } | undefined {
   if (stepNumber === null || !Array.isArray(steps)) return undefined;
   const step = steps.find((s) => (s as { stepNumber?: unknown } | null)?.stepNumber === stepNumber) as
-    | { choice?: unknown }
+    | { choice?: unknown; choiceGateNode?: unknown }
     | undefined;
-  if (step?.choice === undefined) return undefined;
+  if (step?.choice === undefined || typeof step.choiceGateNode !== "string" || step.choiceGateNode === "") return undefined;
   const storedChoice = choiceDeclarationSchema.safeParse(step.choice);
-  return storedChoice.success ? storedChoice.data : undefined;
+  return storedChoice.success ? { declaration: storedChoice.data, gateNode: step.choiceGateNode } : undefined;
 }

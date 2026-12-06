@@ -1,14 +1,19 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { createHmac } from "node:crypto";
 import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 // cinatra#5666: (1) a choice on a gate inside an inlined
 // subflow is checked and carried on the FlowNode step that projects it;
-// (2) at a pause the rows come ONLY from the step's own declared input
-// (pendingApproval), never from a JSON key of the preceding message. The pause
-// tests drive the real handleWayflowTaskState and feed the exact arguments it
-// hands the adapter to the real A2UI adapter. A made-up agent and step.
+// (2) at a pause the rows come ONLY from the gate's own message, the last agent
+// message whose signed pause claim names the gate's node, never from other
+// assistant JSON with the same key. The pause tests drive the real
+// handleWayflowTaskState with the task in the runtime's shape (no task metadata;
+// the gate's inputs rendered as its JSON message; the claim on the last new agent
+// message: docker/wayflow/agent_loader.py _reconcile_input_message_gates,
+// _sign_gate_node_claim, _attach_gate_node_claim) and feed the exact arguments
+// it hands the adapter to the real A2UI adapter. A made-up agent and step.
 
 const { enrichSpy, onInterruptSpy } = vi.hoisted(() => {
   const enrichSpy = vi.fn(async (schema: unknown) => ({ ...(schema as object) }));
@@ -105,7 +110,8 @@ const policy = {
   steps: [{
     nodeType: "input_message", stepNumber: 1, requiresApproval: true, riskClass: "read_only", hitlOwnedBy: "self",
     skipLlm: true, name: "pick_gate", description: "pick_gate", xRenderer: RENDERER, inputMessageField: "picked",
-    inputMessageSchema: { type: "object" }, choice: declaration,
+    inputMessageSchema: { type: "object" }, surfaceGateInputKeys: ["candidates"], choice: declaration,
+    choiceGateNode: "pick_gate",
   }],
 };
 
@@ -122,20 +128,30 @@ function bindPolicy(): void {
 const listA = [{ id: "a-1", title: "Plinth A1" }, { id: "a-2", title: "Plinth A2" }];
 const listB = [{ id: "b-1", title: "Plinth B1" }];
 
-function pauseTask(pendingApproval: Record<string, unknown>) {
-  return {
-    id: "task-p-1",
-    contextId: "ctx-p-1",
-    status: { state: "input-required", message: { parts: [] } },
-    metadata: { pendingApproval },
-    history: [{ role: "agent", parts: [{ kind: "text", text: JSON.stringify({ candidates: listB }) }] }],
-  };
+const KEY = "attest-key-under-test";
+const CTX = "ctx-p-1";
+const TASK = "task-p-1";
+
+function signedClaim(node: string, key = KEY) {
+  const sig = createHmac("sha256", key).update(`g1\n${CTX}\n${TASK}\n${node}`).digest("hex");
+  return { node, attestation: `g1:${sig}` };
+}
+
+type HistoryEntry = { role: string; parts: Array<{ kind: string; text: string }>; metadata?: Record<string, unknown> };
+const agentText = (text: string, claim?: { node: string; attestation: string }): HistoryEntry => ({
+  role: "agent",
+  parts: [{ kind: "text", text }],
+  ...(claim ? { metadata: { cinatra_gate_node: claim } } : {}),
+});
+
+function pauseTask(history: HistoryEntry[]) {
+  return { id: TASK, contextId: CTX, status: { state: "input-required", message: { parts: [] } }, history };
 }
 
 /** Pause the run, then hand the adapter arguments to the real A2UI adapter. */
-async function publishedSurface(pendingApproval: Record<string, unknown>) {
+async function publishedSurface(history: HistoryEntry[]) {
   const run = makeRun();
-  await handleWayflowTaskState({ authority: TEST_AUTHORITY, runId: run.id, run, fromStatus: "running", task: pauseTask(pendingApproval) });
+  await handleWayflowTaskState({ authority: TEST_AUTHORITY, runId: run.id, run, fromStatus: "running", task: pauseTask(history) });
   expect(onInterruptSpy).toHaveBeenCalledTimes(1);
   const messages: A2UiMessage[] = [];
   const adapter = new A2UiAdapter(run.id, "tmpl-1", async (m) => { messages.push(m); });
@@ -145,22 +161,44 @@ async function publishedSurface(pendingApproval: Record<string, unknown>) {
   return (messages[2] as { updateDataModel: { value: Record<string, unknown> } }).updateDataModel.value;
 }
 
-describe("cinatra#5666 — a choice's rows come only from the step's own input", () => {
+const gateMessage = (rows: unknown) => JSON.stringify({ candidates: rows });
+
+describe("cinatra#5666 — a choice's rows come only from the gate's own signed message", () => {
+  const savedKey = process.env.CINATRA_CONTEXT_ATTEST_KEY;
   beforeEach(() => {
     vi.clearAllMocks();
     enrichSpy.mockImplementation(async (schema: unknown) => ({ ...(schema as object) }));
     bindPolicy();
+    process.env.CINATRA_CONTEXT_ATTEST_KEY = KEY;
+  });
+  afterEach(() => {
+    if (savedKey === undefined) delete process.env.CINATRA_CONTEXT_ATTEST_KEY;
+    else process.env.CINATRA_CONTEXT_ATTEST_KEY = savedKey;
   });
 
-  it("publishes the step input's list A, not list B from the preceding message's JSON", async () => {
-    const data = await publishedSurface({ candidates: listA });
+  it("publishes the gate message's list A, not list B from an earlier assistant message", async () => {
+    const data = await publishedSurface([agentText(gateMessage(listB)), agentText(gateMessage(listA), signedClaim("pick_gate"))]);
     expect(data.rows).toEqual(listA);
     expect(data.read).toBe("ok");
   });
 
-  it("with the declared input absent, the surface is the error state, not list B", async () => {
-    const data = await publishedSurface({});
+  it("with no gate message (a look-alike last message without a claim), the surface is the error state", async () => {
+    const data = await publishedSurface([agentText(gateMessage(listB))]);
     expect(data).toEqual({ read: "failed", rows: [] });
+  });
+
+  it("a claim for another node, or one that does not verify, gives the error state", async () => {
+    const other = await publishedSurface([agentText(gateMessage(listB), signedClaim("other_gate"))]);
+    expect(other).toEqual({ read: "failed", rows: [] });
+    vi.clearAllMocks();
+    bindPolicy();
+    const forged = await publishedSurface([agentText(gateMessage(listB), signedClaim("pick_gate", "not-the-key"))]);
+    expect(forged).toEqual({ read: "failed", rows: [] });
+  });
+
+  it("the runtime's null for an empty list is the empty state", async () => {
+    const data = await publishedSurface([agentText(gateMessage(null), signedClaim("pick_gate"))]);
+    expect(data).toEqual({ read: "ok", rows: [] });
   });
 });
 
@@ -171,7 +209,7 @@ function nestedDoc(choice: unknown, opts: { inputs?: string[]; second?: boolean 
     component_type: "InputMessageNode",
     id,
     name: id,
-    metadata: { cinatra: { requiresApproval: true, renderer: RENDERER, ...(withChoice ? { choice } : {}) } },
+    metadata: { cinatra: { requiresApproval: true, renderer: RENDERER, surfaceGateInputs: true, ...(withChoice ? { choice } : {}) } },
     inputs: (opts.inputs ?? ["candidates"]).map((title) => ({ title, type: "array" })),
     outputs: [{ title: "picked", type: "string" }],
   });
@@ -244,6 +282,7 @@ describe("cinatra#5666 — a choice on a gate inside an inlined subflow", () => 
     if (!res.ok) return;
     const step = res.value.approvalPolicy.steps.find((s) => s.name === "Pick flow");
     expect(step?.choice).toEqual(declaration);
+    expect(step?.choiceGateNode).toBe("pick_gate");
   });
 
   it("an invalid nested declaration is the compile error", async () => {

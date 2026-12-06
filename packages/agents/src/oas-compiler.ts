@@ -286,7 +286,7 @@ function subflowChoice(
   localRefs: Record<string, unknown>,
   stepCount: number,
   choiceOf: Map<Record<string, unknown>, CompiledChoiceDeclaration>,
-): { choice?: CompiledChoiceDeclaration; refusal?: { gateId: string; reason: string } } {
+): { choice?: CompiledChoiceDeclaration; gateNode?: string; refusal?: { gateId: string; reason: string } } {
   const subflow = subflowRef ? localRefs[subflowRef] : undefined;
   if (!subflow || typeof subflow !== "object") return {};
   const gates = collectGateNodes(subflow);
@@ -305,7 +305,7 @@ function subflowChoice(
   if (stepCount !== 1) {
     return { refusal: { gateId, reason: "cannot be placed: the FlowNode that holds it declares more than one gate step" } };
   }
-  return { choice: choiceOf.get(choiceGates[0]!) };
+  return { choice: choiceOf.get(choiceGates[0]!), gateNode: gateId };
 }
 
 // Exported (private) to silence "unused" if we end up not referencing them directly.
@@ -1337,6 +1337,10 @@ export type CompiledAgentOasStep = {
   // choice surface over the rows of the named input. Absent (the default)
   // leaves the gate byte-identical.
   choice?: CompiledChoiceDeclaration;
+  // cinatra#5666: with `choice`, the id of the gate node that declares it. A
+  // pause takes the choice's rows only from the message the runtime signed as
+  // that node's own (see readPausedStepChoice and execution.ts).
+  choiceGateNode?: string;
 };
 
 export type CompiledAgentOas = {
@@ -2187,6 +2191,14 @@ export async function compileOasAgentJson(opts: {
     const inputs = gateNode["inputs"];
     const titles = Array.isArray(inputs) ? inputs.map((i) => (i as { title?: unknown } | null)?.title) : [];
     const read = readChoiceDeclaration(raw, titles);
+    if (read.ok && (gateNode["metadata"] as { cinatra?: { surfaceGateInputs?: unknown } } | undefined)?.cinatra?.surfaceGateInputs !== true) {
+      // The runtime hands a gate's input values to the host only in the gate's
+      // own message, which it renders only for a gate with this flag.
+      return {
+        ok: false,
+        error: `INVALID_CHOICE_DECLARATION: InputMessageNode "${String(gateNode["id"] ?? "")}" metadata.cinatra.choice needs metadata.cinatra.surfaceGateInputs to be true (the gate's inputs reach the host only in its own message)`,
+      };
+    }
     if (!read.ok) {
       return {
         ok: false,
@@ -2195,10 +2207,10 @@ export async function compileOasAgentJson(opts: {
     }
     choiceOf.set(gateNode, read.value);
   }
-  const choiceByNode = new Map<string, CompiledChoiceDeclaration>();
+  const choiceByNode = new Map<string, { choice: CompiledChoiceDeclaration; gateNode: string }>();
   for (const id of inputMessageNodeIds) {
     const decl = choiceOf.get(localRefs[id] as Record<string, unknown>);
-    if (decl) choiceByNode.set(id, decl);
+    if (decl) choiceByNode.set(id, { choice: decl, gateNode: id });
   }
   // A FlowNode step carries the choice of its inlined subflow's one pausing gate.
   for (const id of steppableNodeIds) {
@@ -2213,7 +2225,7 @@ export async function compileOasAgentJson(opts: {
         error: `INVALID_CHOICE_DECLARATION: InputMessageNode "${placed.refusal.gateId}" metadata.cinatra.choice ${placed.refusal.reason} (FlowNode "${id}")`,
       };
     }
-    if (placed.choice) choiceByNode.set(id, placed.choice);
+    if (placed.choice && placed.gateNode) choiceByNode.set(id, { choice: placed.choice, gateNode: placed.gateNode });
   }
 
   // Pre-expand steppableNodeIds so FlowNodes that declare gateSteps produce one
@@ -2290,7 +2302,7 @@ export async function compileOasAgentJson(opts: {
         inputMessageSchema: inputSchema,
         ...(artifactReviewTargetsInput ? { artifactReviewTargetsInput } : {}),
         ...(surfaceGateInputKeys.length > 0 ? { surfaceGateInputKeys } : {}),
-        ...(choice ? { choice } : {}),
+        ...(choice ? { choice: choice.choice, choiceGateNode: choice.gateNode } : {}),
       };
     }
 
@@ -2459,7 +2471,10 @@ export async function compileOasAgentJson(opts: {
         }
         if (nestedGateKeys.length > 0) step.surfaceGateInputKeys = nestedGateKeys;
         const flowChoice = choiceByNode.get(id);
-        if (flowChoice) step.choice = flowChoice;
+        if (flowChoice) {
+          step.choice = flowChoice.choice;
+          step.choiceGateNode = flowChoice.gateNode;
+        }
         return step;
       }
 
@@ -2479,7 +2494,10 @@ export async function compileOasAgentJson(opts: {
       }
       if (nestedGateKeys.length > 0) step.surfaceGateInputKeys = nestedGateKeys;
       const flowChoice = choiceByNode.get(id);
-      if (flowChoice) step.choice = flowChoice;
+      if (flowChoice) {
+        step.choice = flowChoice.choice;
+        step.choiceGateNode = flowChoice.gateNode;
+      }
 
       return step;
     }
