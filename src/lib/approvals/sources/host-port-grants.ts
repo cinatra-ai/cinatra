@@ -239,7 +239,7 @@ export const hostPortGrantsSource: ApprovalSource = {
       createElement("span", { className: "font-medium text-foreground truncate" }, row.title),
       createElement(Badge, { variant: statusVariant(row.status), className: "capitalize" }, row.status),
       raw.stale
-        ? createElement(Badge, { variant: "outline", className: "text-amber-600" }, "changed since viewed")
+        ? createElement(Badge, { variant: "outline", className: "text-warning" }, "changed since viewed")
         : null,
     );
 
