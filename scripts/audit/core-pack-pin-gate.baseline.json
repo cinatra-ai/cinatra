@@ -30,6 +30,7 @@
     "packages/agent-ui-protocol/src/__tests__/a2ui-adapter.test.ts": {
       "@cinatra-ai/email-delivery-agent": 3,
       "@cinatra-ai/email-drafting-agent": 5,
+      "@cinatra-ai/email-follow-up-agent": 1,
       "@cinatra-ai/email-recipient-selection-agent": 8
     },
     "packages/agent-ui-protocol/src/__tests__/schema-enricher.test.ts": {
