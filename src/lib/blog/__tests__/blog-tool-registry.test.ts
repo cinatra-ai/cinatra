@@ -1,7 +1,8 @@
 /**
- * cinatra#4862: core offers only the five blog tools that a core caller still
- * names. The seventeen tools no caller used (the publish, generate, cancel,
- * media, personal-skill and transcript tools) are not registered.
+ * cinatra#4862: core offers only the two blog tools that a core caller still
+ * names: the dashboard's reference swap and the WordPress draft job's content
+ * conversion. The twenty tools no caller used (the publish, generate, cancel,
+ * media, personal-skill, transcript and blog project tools) are not registered.
  *
  * The names are read from the real registry: `registerBlogContentPrimitives`
  * registers on a recording server, and the primitive handler map is read as
@@ -24,13 +25,7 @@ import { registerBlogContentPrimitives } from "../mcp/registry";
 import { createBlogContentPrimitiveHandlers } from "../mcp/handlers";
 import { createDeterministicBlogContentClient } from "../mcp/client/deterministic-client";
 
-const KEPT = [
-  "blog_post_update",
-  "blog_project_create",
-  "blog_project_get",
-  "blog_project_list",
-  "blog_wordpress_content_convert",
-];
+const KEPT = ["blog_post_update", "blog_wordpress_content_convert"];
 
 const REMOVED = [
   "blog_media_image_save",
@@ -49,6 +44,9 @@ const REMOVED = [
   "blog_post_publish_wordpress_delete",
   "blog_post_publish_wordpress_start",
   "blog_post_publish_wordpress_status",
+  "blog_project_create",
+  "blog_project_get",
+  "blog_project_list",
   "blog_transcripts_list",
 ];
 
@@ -63,16 +61,16 @@ function registeredToolNames(): string[] {
 }
 
 describe("core's blog tool registry", () => {
-  it("offers exactly the five tools a core caller still names", () => {
+  it("offers exactly the two tools a core caller still names", () => {
     expect(registeredToolNames().sort()).toEqual(KEPT);
   });
 
-  it("does not offer any of the seventeen unused tools", () => {
+  it("does not offer any of the twenty unused tools", () => {
     const offered = new Set(registeredToolNames());
     for (const name of REMOVED) {
       expect(offered.has(name), name).toBe(false);
     }
-    expect(REMOVED).toHaveLength(17);
+    expect(REMOVED).toHaveLength(20);
   });
 
   it("holds no handler for an unused tool in the primitive handler map", () => {
@@ -82,12 +80,12 @@ describe("core's blog tool registry", () => {
     }
   });
 
-  it("the deterministic client keeps only the calls of the five tools", () => {
+  it("the deterministic client keeps only the calls of the two tools", () => {
     const client = createDeterministicBlogContentClient({
       actor: { actorType: "human", source: "ui" },
       transport: { invoke: async () => ({ ok: true, output: {} }) } as never,
     });
-    expect(Object.keys(client).sort()).toEqual(["post", "project", "wordpress"]);
+    expect(Object.keys(client).sort()).toEqual(["post", "wordpress"]);
     expect(Object.keys(client.wordpress)).toEqual(["convertContent"]);
     expect(Object.keys(client.post)).toEqual(["update"]);
   });

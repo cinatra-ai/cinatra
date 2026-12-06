@@ -133,7 +133,7 @@ export async function startWordPressDraftCreation(input: {
   // Idempotent no-op: if a prior WordPress draft already exists
   // for this {projectId,postId,wordpressInstanceId}, do NOT enqueue a new job.
   // Surface a succeeded envelope carrying the prior draft's refs so the
-  // publish-agent's `blog_project_get` poll resolves on the existing state.
+  // publish agent's read of the project resolves on the existing state.
   const existingDraft = post.wordpressDrafts?.find(
     (d) => d.wordpressInstanceId === input.wordpressInstanceId && d.status !== "deleted",
   );

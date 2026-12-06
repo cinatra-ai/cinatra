@@ -87,8 +87,6 @@ describe("the core delegated-chat surface", () => {
       "campaigns_get",
       "email_outreach_campaign_list",
       "email_outreach_campaign_get",
-      "blog_project_list",
-      "blog_project_get",
       "dashboards_cube_discover",
       "dashboards_cube_validate",
       "dashboards_cube_load",
@@ -110,6 +108,11 @@ describe("the core delegated-chat surface", () => {
     ]) {
       expect(isCoreDelegatedChatAdmitted(name), name).toBe(true);
     }
+  });
+
+  it("admits neither of the two blog project reads core deleted (cinatra#4862)", () => {
+    expect(isCoreDelegatedChatAdmitted("blog_project_list")).toBe(false);
+    expect(isCoreDelegatedChatAdmitted("blog_project_get")).toBe(false);
   });
 
   it("allows the WordPress governed-invoker primitives, denies the retired narrow reads they replaced (cinatra#2022 S7 PR-δ)", () => {

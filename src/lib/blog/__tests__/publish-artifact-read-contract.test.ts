@@ -34,6 +34,9 @@ describe("the publish-side schemas of the removed blog tools are gone (cinatra#4
     "updateLinkedInDraftSchema",
     "publishLinkedInDraftSchema",
     "saveImageToMediaSchema",
+    "listProjectsSchema",
+    "projectIdSchema",
+    "createProjectSchema",
   ];
 
   it.each(REMOVED_SCHEMAS)("the schema module no longer exports %s", async (name) => {
@@ -41,12 +44,9 @@ describe("the publish-side schemas of the removed blog tools are gone (cinatra#4
     expect(schemas[name]).toBeUndefined();
   });
 
-  it("the schema module still exports the inputs of the five remaining tools", async () => {
+  it("the schema module still exports the inputs of the two remaining tools", async () => {
     const schemas = (await import("../mcp/schemas")) as Record<string, unknown>;
     for (const name of [
-      "listProjectsSchema",
-      "projectIdSchema",
-      "createProjectSchema",
       "updateDraftContentSchema",
       "updateDraftRefsSchema",
       "blogPostUpdateToolSchema",

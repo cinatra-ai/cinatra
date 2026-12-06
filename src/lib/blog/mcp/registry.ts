@@ -22,18 +22,6 @@ function buildActorFromRequestCtx(): Record<string, unknown> {
 }
 
 const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny }> = {
-  "blog_project_list": {
-    description: "List all blog projects with metadata only (id, name, companyUrl, createdAt, updatedAt). Call blog_project_get to retrieve ideas, posts, and generation state for a specific project. Uses cursor-based pagination: If nextCursor is present, call again with cursor=<nextCursor> to retrieve the next page.",
-    inputSchema: schemas.listProjectsSchema,
-  },
-  "blog_project_get": {
-    description: "Get a blog project with its posts and generation state.",
-    inputSchema: schemas.projectIdSchema,
-  },
-  "blog_project_create": {
-    description: "Retired: returns a not_supported result. Use the blog pipeline agent's idea_flow to create a project and generate ideas.",
-    inputSchema: schemas.createProjectSchema,
-  },
   "blog_post_update": {
     description:
       "Update a blog post: EITHER raw { title, excerpt, content } (re-materialized) OR artifact refs { postArtifactId, postRepresentationRevisionId, imageArtifactId?, imageRepresentationRevisionId? } to swap (refs-only, no re-materialization). The two shapes are mutually exclusive.",

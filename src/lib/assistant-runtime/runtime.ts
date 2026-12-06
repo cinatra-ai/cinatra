@@ -314,7 +314,6 @@ const TOOL_ACTION_LABELS: Record<string, string> = {
   "campaigns_create": "Campaign created",
   "campaigns_update": "Campaign updated",
   "campaigns_delete": "Campaign deleted",
-  "blog_project_create": "Blog project created",
   "drupal_content_editor_run":     "Drupal node edited",
   "wordpress_content_editor_run":  "WordPress post edited",
 };
