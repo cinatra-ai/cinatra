@@ -62,7 +62,7 @@ import {
 } from "./artifact-binding";
 import type { PersistedArtifactBindingDeclaration } from "./artifact-binding";
 import { readKeyList } from "./gate-keys-not-from-run-inputs";
-import { choiceDeclarationSchema, type CompiledChoiceDeclaration } from "./orchestrator-gate-predicate";
+import { choiceDeclarationSchema, CONTEXT_SELECTOR_SIGNATURE_KEYS, type CompiledChoiceDeclaration } from "./orchestrator-gate-predicate";
 import {
   PUBLISH_ROW_COLUMNS_MAX,
   PUBLISH_ROW_FIELD_MAX,
@@ -253,32 +253,37 @@ function readChoiceDeclaration(
  * cinatra#5666: every InputMessageNode that declares a choice, found in every
  * object of the document at any depth (referenced components, subflows
  * embedded in a FlowNode, nested flows and their own references), and the
- * `$component_ref` names used inside a nested flow (any Flow other than the
- * root, and any FlowNode `subflow`). Follows no ref.
+ * objects that a `$component_ref` inside a nested flow (any Flow other than the
+ * root, and any FlowNode `subflow`) resolves to, in its own scope: the nearest
+ * enclosing `$referenced_components` first, as checkPublishingCallRoutes reads it.
  */
 function collectChoiceGates(root: Record<string, unknown>): {
   gates: Array<Record<string, unknown>>;
-  nestedRefs: Set<string>;
+  nestedTargets: Set<unknown>;
 } {
+  type Scope = Record<string, unknown>;
   const gates: Array<Record<string, unknown>> = [];
-  const nestedRefs = new Set<string>();
+  const nestedTargets = new Set<unknown>();
   const seen = new Set<unknown>();
-  const visit = (o: unknown, nested: boolean): void => {
+  const visit = (o: unknown, nested: boolean, outer: Scope[]): void => {
     if (o === null || typeof o !== "object" || seen.has(o)) return;
     seen.add(o);
     if (Array.isArray(o)) {
-      for (const v of o) visit(v, nested);
+      for (const v of o) visit(v, nested, outer);
       return;
     }
     const node = o as Record<string, unknown>;
+    const own = node["$referenced_components"];
+    const scopes = own && typeof own === "object" && !Array.isArray(own) ? [own as Scope, ...outer] : outer;
     const inNested = nested || (node !== root && node["component_type"] === "Flow");
-    if (inNested && typeof node["$component_ref"] === "string") nestedRefs.add(node["$component_ref"]);
+    const ref = node["$component_ref"];
+    if (inNested && typeof ref === "string") nestedTargets.add(scopes.find((sc) => hasOwn(sc, ref))?.[ref]);
     const cinatraMeta = (node["metadata"] as { cinatra?: { choice?: unknown } } | undefined)?.cinatra;
     if (node["component_type"] === "InputMessageNode" && cinatraMeta?.choice !== undefined) gates.push(node);
-    for (const [k, v] of Object.entries(node)) visit(v, inNested || k === "subflow");
+    for (const [k, v] of Object.entries(node)) visit(v, inNested || k === "subflow", scopes);
   };
-  visit(root, false);
-  return { gates, nestedRefs };
+  visit(root, false, []);
+  return { gates, nestedTargets };
 }
 
 // Exported (private) to silence "unused" if we end up not referencing them directly.
@@ -2161,7 +2166,7 @@ export async function compileOasAgentJson(opts: {
       const key = rootGateKeys.get(gateNode);
       const gateId = typeof gateNode["id"] === "string" && gateNode["id"] !== "" ? gateNode["id"] : key;
       const where = `INVALID_CHOICE_DECLARATION: InputMessageNode "${String(gateId ?? "")}" metadata.cinatra.choice`;
-      if (key === undefined || gateId === undefined || found.nestedRefs.has(key)) {
+      if (key === undefined || gateId === undefined || found.nestedTargets.has(gateNode)) {
         return { ok: false, error: `${where} is on a nested gate: only a gate of the flow's own nodes can declare a choice yet` };
       }
       const gateCinatra = (gateNode["metadata"] as { cinatra?: { choice?: unknown; surfaceGateInputs?: unknown } }).cinatra;
@@ -2169,6 +2174,13 @@ export async function compileOasAgentJson(opts: {
       const titles = Array.isArray(inputs) ? inputs.map((i) => (i as { title?: unknown } | null)?.title) : [];
       const read = readChoiceDeclaration(gateCinatra?.choice, titles);
       if (!read.ok) return { ok: false, error: `${where}${read.key ? `.${read.key}` : ""} ${read.reason}` };
+      // A pause of these gates takes its own branch, where no choice is read.
+      if (CONTEXT_SELECTOR_SIGNATURE_KEYS.every((k) => titles.includes(k))) {
+        return { ok: false, error: `${where} cannot be on a gate whose inputs carry the context-selector signature (${CONTEXT_SELECTOR_SIGNATURE_KEYS.join(", ")})` };
+      }
+      if (readArtifactReviewTargetsInput(gateNode) !== undefined) {
+        return { ok: false, error: `${where} cannot be on a gate that declares metadata.cinatra.artifactReview` };
+      }
       if (gateCinatra?.surfaceGateInputs !== true) {
         // The runtime hands a gate's input values to the host only in the
         // gate's own message, which it renders only for a gate with this flag.

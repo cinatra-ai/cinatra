@@ -98,11 +98,32 @@ export function stepForVerifiedPause(input: {
   return { kind: "positional" };
 }
 
+// #824: the keys of the context-selector signature. A pause whose message
+// carries slotMeta.{slotId,resolutionMode}, candidates[] and selectedRefs[] is
+// a context ask (execution.ts takes its own branch for it); the compiler
+// refuses a choice on a gate whose inputs could send that message.
+export const CONTEXT_SELECTOR_SIGNATURE_KEYS = ["slotMeta", "candidates", "selectedRefs"] as const;
+
+export function isContextSelectorInterruptPayload(parsed: Record<string, unknown>): boolean {
+  const [slotMetaKey, candidatesKey, selectedRefsKey] = CONTEXT_SELECTOR_SIGNATURE_KEYS;
+  const slotMeta = parsed[slotMetaKey] as { slotId?: unknown; resolutionMode?: unknown } | undefined;
+  return (
+    !!slotMeta &&
+    typeof slotMeta === "object" &&
+    typeof slotMeta.slotId === "string" &&
+    typeof slotMeta.resolutionMode === "string" &&
+    Array.isArray(parsed[candidatesKey]) &&
+    Array.isArray(parsed[selectedRefsKey])
+  );
+}
+
 // cinatra#5666: `metadata.cinatra.choice` on an InputMessageNode declares that
 // the gate asks a person to pick one or several rows. `rowsFrom` names one of
 // the gate's own declared inputs (its title); the flow fills that input from
 // the run's data like any gate input, and the value is the list of rows
-// (`{ id, title, detail? }`). Every text is the declaration's own.
+// (`{ id, title, detail? }`). Every text is the declaration's own. The runtime
+// renders every falsy value of that input (an empty list, null, false, 0, ""
+// and {}) as null, so each of them reads as no rows: the empty state.
 export const choiceDeclarationSchema = z
   .object({
     rowsFrom: z.string().min(1),
@@ -122,19 +143,21 @@ export const choiceDeclarationSchema = z
 export type CompiledChoiceDeclaration = z.infer<typeof choiceDeclarationSchema>;
 
 /**
- * cinatra#5666: the choice of the compiled step a pause resolved to (by its
- * step number), with the id of the gate node that declares it. Read again with
- * the compiler's own schema, so a stored step that does not hold a valid
+ * cinatra#5666: the choice of the paused step, with the id of the gate node
+ * that declares it: the step whose gate is the pause's verified node when there
+ * is one, else the step the pause resolved to by its step number. Read again
+ * with the compiler's own schema, so a stored step that does not hold a valid
  * declaration and its gate node gives none.
  */
 export function readPausedStepChoice(
   steps: unknown,
-  stepNumber: number | null,
+  at: { node: string } | { stepNumber: number | null },
 ): { declaration: CompiledChoiceDeclaration; gateNode: string } | undefined {
-  if (stepNumber === null || !Array.isArray(steps)) return undefined;
-  const step = steps.find((s) => (s as { stepNumber?: unknown } | null)?.stepNumber === stepNumber) as
-    | { choice?: unknown; choiceGateNode?: unknown }
-    | undefined;
+  if (!Array.isArray(steps)) return undefined;
+  const step = steps.find((s) => {
+    const stored = s as { stepNumber?: unknown; choiceGateNode?: unknown } | null;
+    return "node" in at ? stored?.choiceGateNode === at.node : at.stepNumber !== null && stored?.stepNumber === at.stepNumber;
+  }) as { choice?: unknown; choiceGateNode?: unknown } | undefined;
   if (step?.choice === undefined || typeof step.choiceGateNode !== "string" || step.choiceGateNode === "") return undefined;
   const storedChoice = choiceDeclarationSchema.safeParse(step.choice);
   return storedChoice.success ? { declaration: storedChoice.data, gateNode: step.choiceGateNode } : undefined;

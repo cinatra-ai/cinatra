@@ -100,7 +100,7 @@ async function gateStepOf(gateNode: Record<string, unknown>): Promise<{ steps: C
 
 // The pause's own lookup (execution.ts reads the paused step's choice with
 // it), loaded inside the tests so this file still loads where it is missing.
-type ReadChoice = (steps: unknown, stepNumber: number | null) => { declaration: Record<string, unknown>; gateNode: string } | undefined;
+type ReadChoice = (steps: unknown, at: { stepNumber: number | null } | { node: string }) => { declaration: Record<string, unknown>; gateNode: string } | undefined;
 async function loadReadChoice(): Promise<ReadChoice> {
   const modulePath = "../orchestrator-gate-predicate";
   const mod = (await import(/* @vite-ignore */ modulePath)) as { readPausedStepChoice?: ReadChoice };
@@ -111,7 +111,7 @@ async function loadReadChoice(): Promise<ReadChoice> {
 /** Pause the step: the real A2UI adapter with the choice the pause resolves. */
 async function pause(steps: unknown, step: CompiledAgentOasStep, values: Record<string, unknown>): Promise<A2UiMessage[]> {
   const readChoice = await loadReadChoice();
-  const choice = readChoice(steps, step.stepNumber);
+  const choice = readChoice(steps, { stepNumber: step.stepNumber });
   const messages: A2UiMessage[] = [];
   const adapter = new A2UiAdapter("run-z", "tpl-z", async (m) => { messages.push(m); });
   (adapter.onInterrupt as (...args: unknown[]) => void)(
@@ -208,7 +208,7 @@ describe("cinatra#5666 — a flow step declares a choice", () => {
     const { steps, step } = await gateStepOf(gate({ renderer: `${PACKAGE}:pick` }));
     expect("choice" in step).toBe(false);
     const readChoice = await loadReadChoice();
-    expect(readChoice(steps, step.stepNumber)).toBeUndefined();
+    expect(readChoice(steps, { stepNumber: step.stepNumber })).toBeUndefined();
     const messages: A2UiMessage[] = [];
     const adapter = new A2UiAdapter("run-z", "tpl-z", async (m) => { messages.push(m); });
     adapter.onInterrupt(step.inputMessageSchema ?? {}, step.xRenderer ?? "", { candidates: [{ id: "z-1", title: "x" }] }, "wayflow-t1");

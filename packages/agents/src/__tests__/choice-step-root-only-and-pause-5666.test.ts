@@ -110,13 +110,13 @@ const edge = (name: string, from: string, to: string) => ({
 });
 
 /** A gate as an author writes it: no renderer of its own. */
-function gate(id: string, choice: unknown): Record<string, unknown> {
+function gate(id: string, choice: unknown, opts: { inputs?: string[]; cinatra?: Record<string, unknown> } = {}): Record<string, unknown> {
   return {
     component_type: "InputMessageNode",
     id,
     name: id,
-    inputs: [{ title: "candidates", type: "array" }],
-    metadata: { cinatra: { requiresApproval: true, surfaceGateInputs: true, ...(choice === undefined ? {} : { choice }) } },
+    inputs: (opts.inputs ?? ["candidates"]).map((title) => ({ title, type: "array" })),
+    metadata: { cinatra: { requiresApproval: true, surfaceGateInputs: true, ...opts.cinatra, ...(choice === undefined ? {} : { choice }) } },
     outputs: [{ title: "picked", type: "string" }],
   };
 }
@@ -242,13 +242,19 @@ describe("cinatra#5666 — a root gate's choice, published at its pause", () => 
     expect(data).toEqual({ read: "failed", rows: [] });
   });
 
-  it("a claim for another node, or one that does not verify, gives the error state", async () => {
+  it("a claim that does not verify gives the error state; a verified claim for another node is no pause of the choice step", async () => {
     const policy = await compiledPolicy(declaration);
-    expect(await publishedSurface(policy, [agentText(gateMessage(listB), signedClaim("other_gate"))])).toEqual({ read: "failed", rows: [] });
     expect(await publishedSurface(policy, [agentText(gateMessage(listB), signedClaim("pick_gate", "not-the-key"))])).toEqual({ read: "failed", rows: [] });
+    vi.clearAllMocks();
+    enrichSpy.mockImplementation(async (schema: unknown) => ({ ...(schema as object) }));
+    bindPolicy(policy);
+    const run = makeRun();
+    await handleWayflowTaskState({ authority: TEST_AUTHORITY, runId: run.id, run, fromStatus: "running", task: pauseTask([agentText(gateMessage(listB), signedClaim("other_gate"))]) });
+    expect(onInterruptSpy).toHaveBeenCalledTimes(1);
+    expect(onInterruptSpy.mock.calls[0]![5]).toBeUndefined();
   });
 
-  it("the runtime's null for an empty list is the empty state", async () => {
+  it("the runtime renders every falsy value (an empty list, null, false, 0, \"\", {}) as null, which reads as no rows: the empty state", async () => {
     const data = await publishedSurface(await compiledPolicy(declaration), [agentText(gateMessage(null), signedClaim("pick_gate"))]);
     expect(data).toEqual({ read: "ok", rows: [] });
   });
@@ -257,6 +263,21 @@ describe("cinatra#5666 — a root gate's choice, published at its pause", () => 
     const policy = await compiledPolicy({ ...declaration, selection: "several", minSelected: 2 });
     const data = await publishedSurface(policy, [agentText(gateMessage([listA[0]]), signedClaim("pick_gate"))]);
     expect(data).toEqual({ read: "failed", rows: [] });
+  });
+
+  it("in a flow of two gates, where the position names no step, the verified node still picks the choice step", async () => {
+    const res = await compile({
+      ...flow("plinth-flow", "first_gate", {
+        first_gate: gate("first_gate", undefined),
+        pick_gate: gate("pick_gate", declaration),
+      }),
+      nodes: [{ $component_ref: "plinth-flow-start" }, { $component_ref: "first_gate" }, { $component_ref: "pick_gate" }, { $component_ref: "plinth-flow-end" }],
+      control_flow_connections: [edge("e1", "plinth-flow-start", "first_gate"), edge("e2", "first_gate", "pick_gate"), edge("e3", "pick_gate", "plinth-flow-end")],
+    });
+    expect(res.ok, res.ok ? "" : res.error).toBe(true);
+    if (!res.ok) return;
+    const data = await publishedSurface(res.value.approvalPolicy, [agentText(gateMessage(listA), signedClaim("pick_gate"))]);
+    expect(data.rows).toEqual(listA);
   });
 
   it("rows that are no list of rows (a repeated id) are the error state", async () => {
@@ -302,10 +323,38 @@ describe("cinatra#5666 — a choice on a nested gate is a compile error in every
     });
   }
 
+  it("a nested flow's own component named like the root gate does not refuse the root gate", async () => {
+    const res = await compile(flow("root", "pick_gate", {
+      pick_gate: gate("pick_gate", declaration),
+      other_flow: flowNode("other_flow", flow("other_sub", "pick_gate", { pick_gate: gate("pick_gate", undefined) })),
+    }));
+    expect(res.ok, res.ok ? "" : res.error).toBe(true);
+  });
+
   it("a nested gate without a choice still compiles", async () => {
     const res = await compile(flow("root", "pick_flow", {
       pick_flow: flowNode("pick_flow", flow("pick_sub", "pick_gate", { pick_gate: gate("pick_gate", undefined) })),
     }));
     expect(res.ok, res.ok ? "" : res.error).toBe(true);
+  });
+});
+
+describe("cinatra#5666 — a choice only on a gate whose pause takes the plain branch", () => {
+  const where = 'INVALID_CHOICE_DECLARATION: InputMessageNode "pick_gate" metadata.cinatra.choice';
+  it("a gate whose inputs carry the context-selector signature is refused", async () => {
+    const res = await compile(flow("root", "pick_gate", { pick_gate: gate("pick_gate", declaration, { inputs: ["candidates", "slotMeta", "selectedRefs"] }) }));
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toContain(`${where} cannot be on a gate whose inputs carry the context-selector signature (slotMeta, candidates, selectedRefs)`);
+  });
+
+  it("a gate with only part of that signature is not caught", async () => {
+    const res = await compile(flow("root", "pick_gate", { pick_gate: gate("pick_gate", declaration, { inputs: ["candidates", "slotMeta"] }) }));
+    expect(res.ok, res.ok ? "" : res.error).toBe(true);
+  });
+
+  it("a gate that declares an artifact review is refused", async () => {
+    const res = await compile(flow("root", "pick_gate", { pick_gate: gate("pick_gate", declaration, { cinatra: { artifactReview: { targetsInput: "candidates" } } }) }));
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toContain(`${where} cannot be on a gate that declares metadata.cinatra.artifactReview`);
   });
 });
