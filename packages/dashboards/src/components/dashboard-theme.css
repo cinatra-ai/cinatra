@@ -25,9 +25,31 @@
  * Dark --accent oklch(0.929 0.013 255.508) ≈ #e2e8f0 → 226, 232, 240.
  */
 
+/* The token block must out-rank drizzle-cube's own dark block, which it
+   declares under `[data-theme=dark], .dark, html.dark` for 63 tokens; the
+   root form `html.dark` has specificity 0,1,1, the other two 0,1,0. Import
+   order alone cannot win: a plain `:root` (0,1,0) loses to `html.dark` on a
+   dark root whatever the order, and the dashboard
+   then paints drizzle-cube's slate (`#1e293b` cards) instead of the
+   application's dark tokens (cinatra#4641). So the block is declared once
+   for both modes under selectors that win in every dark case:
+     - `:root.dark` and `:root[data-mode="dark"]` (0,2,0) beat `html.dark`
+       on the root (the application sets `data-mode` on the root, see
+       cinatra#4727; the class form is the review island's);
+     - `.dark` and `[data-mode="dark"]` tie drizzle-cube's `.dark` (0,1,0)
+       on an inner dark island and win by order, since this file is
+       imported after `drizzle-cube/client/styles.css`.
+   The `var(--...)` chain itself is mode-neutral: every shadcn token it reads
+   inverts in the pack's dark block. The test
+   `dashboard-theme-dark-precedence.test.ts` pins the selector list and that
+   every token of the installed drizzle-cube dark block is redeclared here. */
 :root,
+:root.dark,
+:root[data-mode="dark"],
 .light,
-html.light {
+.dark,
+[data-mode="light"],
+[data-mode="dark"] {
   /* Surface family */
   --dc-surface: var(--card);
   --dc-surface-secondary: var(--surface);
@@ -50,7 +72,8 @@ html.light {
   --dc-primary-hover: color-mix(in srgb, var(--primary) 85%, var(--foreground));
   --dc-primary-content: var(--primary-foreground);
   --dc-primary-bg: color-mix(in srgb, var(--primary) 12%, var(--card));
-  --dc-primary-rgb: 45, 74, 138;
+  /* `--dc-primary-rgb` is declared per mode below, not here: the root
+     selectors of this block (0,2,0) would beat the dark override. */
 
   /* Accent family */
   --dc-accent: var(--accent);
@@ -115,22 +138,35 @@ html.light {
   --dc-radius-md: var(--radius-lg, 0.5rem);
   --dc-radius-lg: var(--radius-xl, 0.75rem);
   --dc-shadow-sm: var(--shadow-soft);
+  --dc-shadow: var(--shadow-soft);
   --dc-shadow-md: var(--shadow-strong);
   --dc-shadow-lg: var(--shadow-strong);
+  --dc-shadow-xl: var(--shadow-strong);
+  --dc-shadow-2xl: var(--shadow-strong);
 }
 
-/* The dark block keys on the MODE axis, `data-mode="dark"` (cinatra#4727).
-   The application no longer sets the `.dark` class on the root (cinatra#4728);
-   the class form stays for the review island's dark frame, which still
-   carries it. The dark token defects behind this block are #4641's. */
+/* `--dc-primary-rgb` is the one value drizzle-cube needs as an RGB triple
+   (inside `rgba(var(--dc-primary-rgb), <alpha>)`), so it cannot read a
+   token and is declared per mode. The dark rule keys on the MODE axis,
+   `data-mode="dark"` (cinatra#4727); the application no longer sets the
+   `.dark` class on the root (cinatra#4728), the class form stays for the
+   review island's dark frame. The dark rule carries the same root selectors
+   as the token block (0,2,0), so it beats the light rule on a dark root and
+   ties-and-wins on a dark island. The colour tokens themselves need no dark
+   rule: the token block above wins in both modes and its `var(--...)` chain
+   inverts with the pack (cinatra#4641). The dark value is the retro pack's
+   dark accent; the neutral pack's dark accent (#8fb0cc) is not represented
+   here, see cinatra#4641. */
+:root,
+.light,
+[data-mode="light"] {
+  --dc-primary-rgb: 45, 74, 138; /* light --accent #2d4a8a */
+}
+
+:root.dark,
+:root[data-mode="dark"],
 .dark,
-html.dark,
-[data-mode="dark"],
-html[data-mode="dark"] {
-  /* All shadcn semantic tokens already invert via .dark, so the var(--…)
-     chain above is correct in dark mode. Only the literal RGB needs a
-     dark override — drizzle-cube uses it inside rgba(var(--dc-primary-rgb),
-     <alpha>) constructs which cannot accept a CSS color. */
+[data-mode="dark"] {
   --dc-primary-rgb: 226, 232, 240; /* dark --accent oklch(0.929 0.013 255.508) ≈ #e2e8f0 */
 }
 
