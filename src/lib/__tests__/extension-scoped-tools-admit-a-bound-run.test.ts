@@ -130,6 +130,7 @@ describe("the names the passthrough admits", () => {
       "extension_data",
       "extension_tool",
       "objects_read",
+      "objects_save_many",
       "run_decision_items_used",
       "run_refuse",
     ]);

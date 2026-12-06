@@ -1167,6 +1167,12 @@
       "line": 97
     },
     {
+      "primitiveName": "objects_save_many",
+      "file": "src/lib/extension-scoped-tools.ts",
+      "road": "passthrough",
+      "line": 82
+    },
+    {
       "primitiveName": "objects_types_list",
       "file": "packages/objects/src/mcp/registry.ts",
       "road": "mcp",
@@ -1368,7 +1374,7 @@
       "primitiveName": "run_decision_items_used",
       "file": "src/lib/extension-scoped-tools.ts",
       "road": "passthrough",
-      "line": 87
+      "line": 90
     },
     {
       "primitiveName": "run_folder_list",
@@ -1392,7 +1398,7 @@
       "primitiveName": "run_refuse",
       "file": "src/lib/extension-scoped-tools.ts",
       "road": "passthrough",
-      "line": 82
+      "line": 85
     },
     {
       "primitiveName": "schedule_proposal_render",

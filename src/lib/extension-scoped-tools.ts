@@ -39,7 +39,7 @@ import {
 import { ExtensionToolModuleRefusal } from "@/lib/extension-tool-module-loader";
 import { ExtensionToolOriginRefusal, ORIGIN_CODES, resolveExtensionToolOrigin } from "@/lib/extension-tool-origin";
 import { INSTALL_BINDING_CODES } from "@/lib/extension-tool-install-binding";
-import { createExtensionObjectsPort } from "@/lib/extension-objects-port";
+import { EXTENSION_OBJECTS_SAVE_MANY_MAX_TOTAL_BYTES, createExtensionObjectsPort, createExtensionObjectsSaveMany } from "@/lib/extension-objects-port";
 import { attributionFields, type ExtensionToolAttribution } from "@/lib/extension-tool-attribution";
 import type { AuditEventInput } from "@/lib/authz/audit";
 import {
@@ -77,6 +77,9 @@ export const EXTENSION_SCOPED_TOOLS = new Set<string>([
   // step reads exactly what a module of the run's package reads: one object of
   // the run's organisation whose run is this run or an ancestor of it.
   "objects_read",
+  // THE OBJECT SAVE OF A FLOW STEP (cinatra#5668): many records of one declared
+  // type, each checked by the objects port's own save before any is written.
+  "objects_save_many",
   // A flow step's stated refusal (cinatra#5107): the run fails with the step's
   // one sentence, answered exactly as a module's named refusal is.
   "run_refuse",
@@ -375,6 +378,10 @@ async function dispatchScopedTool(
       trail.branched = true;
       return { ok: true, result: await runObjectsRead(context, input) };
     }
+    if (seenTool(trail, input.tool) === "objects_save_many") {
+      trail.branched = true;
+      return { ok: true, result: await runObjectsSaveMany(context, input) };
+    }
     if (seenTool(trail, input.tool) === "run_refuse") {
       trail.branched = true;
       // The run package's own step refuses: its code is the run package's.
@@ -645,6 +652,51 @@ async function runObjectsRead(
     );
   }
   return { objectId: read.objectId, type: read.type, data: read.data };
+}
+
+/**
+ * MANY RECORDS OF ONE DECLARED TYPE, saved for a flow step (cinatra#5668).
+ *
+ * The save is the objects port's own, created exactly as `runObjectsRead`
+ * creates its read: so the caller must be an agent package whose declared
+ * artifact dependencies own the type, the run must carry an actor, and every
+ * record is bound to this run and checked by the single save's own rules
+ * before any record is written (see `saveMany` in extension-objects-port.ts).
+ *
+ * The request takes `type` and `items` and nothing else; another key is
+ * refused, never dropped. A flow fills placeholders only inside text values,
+ * so `items` may arrive as the JSON text of the list, bounded before parsing.
+ */
+async function runObjectsSaveMany(
+  context: Awaited<ReturnType<typeof resolveRunExtensionContext>> & object,
+  input: { input: Record<string, unknown>; run: ExtensionScopedToolRun; actor?: ActorContext },
+): Promise<unknown> {
+  const raw = isPlainObject(input.input) ? input.input : {};
+  const extra = Object.keys(raw).filter((key) => key !== "type" && key !== "items");
+  if (extra.length > 0) {
+    throw new ExtensionToolRefusal(`objects_save_many: takes only \`type\` and \`items\`, not \`${extra[0]}\``);
+  }
+  let items: unknown = raw.items;
+  if (typeof items === "string") {
+    if (items.length > EXTENSION_OBJECTS_SAVE_MANY_MAX_TOTAL_BYTES) {
+      throw new ExtensionToolRefusal(
+        `objects_save_many: \`items\` as text may be at most ${EXTENSION_OBJECTS_SAVE_MANY_MAX_TOTAL_BYTES} characters`,
+      );
+    }
+    try {
+      items = JSON.parse(items);
+    } catch {
+      throw new ExtensionToolRefusal("objects_save_many: `items` as text is no JSON list");
+    }
+  }
+  const saveMany = createExtensionObjectsSaveMany({
+    packageName: context.packageName,
+    packageVersion: context.packageVersion,
+    cinatra: context.cinatra,
+    run: input.run,
+    actor: input.actor,
+  });
+  return saveMany({ type: raw.type, items });
 }
 
 /**

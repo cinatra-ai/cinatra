@@ -31,7 +31,11 @@ import {
   resolveArtifactDependencyAdmission,
   type ArtifactDependencyAdmission,
 } from "@/lib/artifacts/extension-artifact-admission";
-import { EXTENSION_ARTIFACT_CONTENT_MAX_BYTES } from "@/lib/artifacts/extension-artifact-reads";
+import {
+  EXTENSION_ARTIFACT_BATCH_MAX_REFERENCES,
+  EXTENSION_ARTIFACT_BATCH_MAX_TOTAL_BYTES,
+  EXTENSION_ARTIFACT_CONTENT_MAX_BYTES,
+} from "@/lib/artifacts/extension-artifact-reads";
 import {
   EXTENSION_TOOL_RUN_IDENTITY_KEYS,
   ExtensionToolRefusal,
@@ -254,6 +258,11 @@ export function createExtensionObjectsPort(
   input: ExtensionObjectsPortInput,
   deps: ExtensionObjectsPortDeps = {},
 ): ExtensionToolObjectsPort {
+  const { read, save } = buildExtensionObjectsPort(input, deps);
+  return { read, save };
+}
+
+function buildExtensionObjectsPort(input: ExtensionObjectsPortInput, deps: ExtensionObjectsPortDeps) {
   const resolveType = deps.resolveType ?? ((typeId: string) => objectTypeRegistry.resolve(typeId));
   const readObject = deps.readObject ?? defaultReadObject;
   const readRun = deps.readRun ?? defaultReadRun;
@@ -371,7 +380,17 @@ export function createExtensionObjectsPort(
     return { objectId: row.id, type: row.type, data: row.data };
   }
 
-  async function save(request: Record<string, unknown>): Promise<unknown> {
+  /** One record that passed every check of the save, ready to be written. */
+  type PreparedSave = {
+    type: string;
+    actor: ActorContext;
+    admission: ArtifactDependencyAdmission;
+    rawData: Record<string, unknown>;
+    identity: string;
+  };
+
+  /** Every check of the save, (a) to (e); writes nothing but a denied audit row. */
+  async function prepareSave(request: Record<string, unknown>): Promise<PreparedSave> {
     let type = "";
     let actor: ActorContext;
     let admission: ArtifactDependencyAdmission | undefined;
@@ -448,6 +467,7 @@ export function createExtensionObjectsPort(
           `extension_tool: objects.save: the identity key of "${type}" gives this record no identity`,
         );
       }
+      return { type, actor, admission, rawData, identity: key };
     } catch (e) {
       await auditRow(
         "objects_save",
@@ -458,7 +478,11 @@ export function createExtensionObjectsPort(
       );
       throw e;
     }
+  }
 
+  /** The write of one prepared record. */
+  async function commitSave(prepared: PreparedSave): Promise<{ objectId: unknown; type: unknown; isNew: unknown }> {
+    const { type, actor, admission, rawData } = prepared;
     // (f) THE SAVE — the generic branch's own handler, under the run's actor
     // with the bound run; whatever it throws reaches the module unchanged.
     const handlers = await collectHandlers();
@@ -487,5 +511,108 @@ export function createExtensionObjectsPort(
     return { objectId: saved.objectId, type: saved.type, isNew: saved.isNew };
   }
 
-  return { read, save };
+  async function save(request: Record<string, unknown>): Promise<unknown> {
+    return commitSave(await prepareSave(request));
+  }
+
+  /**
+   * MANY RECORDS OF ONE TYPE (cinatra#5668). Every item is prepared by the
+   * single save's own checks before anything is written; one refusal refuses the
+   * whole call, naming the item, and nothing is written. Then the items are
+   * written in order, each by the single save's own write. An item whose
+   * identity repeats one written earlier in the call is skipped and counted.
+   *
+   * The writes are not one transaction: each is the host save's own atomic
+   * upsert. A write that fails in the middle leaves the items before it saved;
+   * a retry of the same call is safe, because a save of the same identity is the
+   * same record.
+   */
+  async function saveMany(request: { type: unknown; items: unknown }): Promise<ExtensionObjectsSaveManyResult> {
+    const items = request.items;
+    let bytes = 0;
+    try {
+      if (!Array.isArray(items) || items.length < 1 || items.length > EXTENSION_OBJECTS_SAVE_MANY_MAX_ITEMS) {
+        throw new ExtensionToolRefusal(
+          `objects_save_many: \`items\` must be a list of 1 to ${EXTENSION_OBJECTS_SAVE_MANY_MAX_ITEMS} records`,
+        );
+      }
+      for (let i = 0; i < items.length; i++) {
+        let size: number;
+        try {
+          size = Buffer.byteLength(JSON.stringify(items[i]) ?? "", "utf8");
+        } catch {
+          throw new ExtensionToolRefusal(`objects_save_many: item ${i}: the record is no plain data`);
+        }
+        if (size > EXTENSION_ARTIFACT_CONTENT_MAX_BYTES) {
+          throw new ExtensionToolRefusal(
+            `objects_save_many: item ${i}: the record is larger than the ${EXTENSION_ARTIFACT_CONTENT_MAX_BYTES}-byte cap`,
+          );
+        }
+        bytes += size;
+      }
+      if (bytes > EXTENSION_OBJECTS_SAVE_MANY_MAX_TOTAL_BYTES) {
+        throw new ExtensionToolRefusal(
+          `objects_save_many: the records are larger than the ${EXTENSION_OBJECTS_SAVE_MANY_MAX_TOTAL_BYTES}-byte cap in all`,
+        );
+      }
+    } catch (e) {
+      await auditRow("objects_save", "denied", typeof request.type === "string" ? request.type : undefined, {
+        reason: deniedReason(e),
+      });
+      throw e;
+    }
+    const list = items as unknown[];
+    const prepared: PreparedSave[] = [];
+    for (let i = 0; i < list.length; i++) {
+      try {
+        prepared.push(await prepareSave({ type: request.type, data: list[i] }));
+      } catch (e) {
+        if (e instanceof ExtensionToolRefusal) {
+          throw new ExtensionToolRefusal(
+            `objects_save_many: item ${i}: ${e.message.replace(/^extension_tool: objects\.save: /, "")}`,
+          );
+        }
+        throw e;
+      }
+    }
+    const written = new Set<string>();
+    const saved: { objectId: unknown; isNew: unknown }[] = [];
+    let skipped = 0;
+    for (const item of prepared) {
+      if (written.has(item.identity)) {
+        skipped += 1;
+        continue;
+      }
+      written.add(item.identity);
+      const one = await commitSave(item);
+      saved.push({ objectId: one.objectId, isNew: one.isNew });
+    }
+    return { type: prepared[0]!.type, saved, skipped };
+  }
+
+  return { read, save, saveMany };
+}
+
+/** The most records one `objects_save_many` call takes: as many as one batch content read. */
+export const EXTENSION_OBJECTS_SAVE_MANY_MAX_ITEMS = EXTENSION_ARTIFACT_BATCH_MAX_REFERENCES;
+/** The most bytes all records of one call take together: the batch content read's total. */
+export const EXTENSION_OBJECTS_SAVE_MANY_MAX_TOTAL_BYTES = EXTENSION_ARTIFACT_BATCH_MAX_TOTAL_BYTES;
+
+/** What one `objects_save_many` call answers. */
+export type ExtensionObjectsSaveManyResult = {
+  type: string;
+  saved: { objectId: unknown; isNew: unknown }[];
+  skipped: number;
+};
+
+/**
+ * The objects port's save of many records of one type, for a flow step
+ * (cinatra#5668). It is built exactly as the module's port is, and is not
+ * handed to a module.
+ */
+export function createExtensionObjectsSaveMany(
+  input: ExtensionObjectsPortInput,
+  deps: ExtensionObjectsPortDeps = {},
+): (request: { type: unknown; items: unknown }) => Promise<ExtensionObjectsSaveManyResult> {
+  return buildExtensionObjectsPort(input, deps).saveMany;
 }

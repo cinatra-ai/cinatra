@@ -649,6 +649,9 @@ export const PASSTHROUGH_TOOL_CLASSIFICATIONS: Record<string, PassthroughToolCla
   // one object of the proven run's lineage, as a module's objects port reads it.
   objects_read:            { resourceType: "object",    action: "read",    status: "passthrough_route" },
   objects_save: viaHostHandler("objects_save"),
+  // The route's own scoped save (extension-scoped-tools.ts → extension-objects-port.ts):
+  // records of a declared type bound to the proven run, as a module's objects port saves them.
+  objects_save_many:       { resourceType: "object",    action: "create",  status: "passthrough_route" },
   objects_update: viaHostHandler("objects_update"),
   // Which items of the bound run's released decision were used (extension-scoped-tools.ts):
   // a read of the run's own decision and consumption rows; it writes nothing.
