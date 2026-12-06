@@ -1593,11 +1593,10 @@ END $$`,
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS source_id text` },
     { text: `CREATE INDEX IF NOT EXISTS agent_runs_source_lookup_idx ON "${schemaName.replaceAll('"', '""')}"."agent_runs" (source_type, source_id, created_at DESC)` },
     { text: `UPDATE "${schemaName.replaceAll('"', '""')}"."agent_runs" SET title = input_params::jsonb ->> '__agent_run_name' WHERE title IS NULL AND input_params::jsonb ? '__agent_run_name'` },
-    // Insert synthetic system:* templates for scrape, research, enrichment.
-    // execution_mode column omitted; it is retired by the DROP later in this chain.
-    // package_name NOT NULL is set by a later migration; seed valid placeholders here so this INSERT does not fail on fresh-schema bootstrap. These rows are DELETEd by the next cleanup in this chain.
-    { text: `INSERT INTO "${schemaName.replaceAll('"', '""')}"."agent_templates" (id, name, description, source_nl, compiled_plan, input_schema, approval_policy, status, package_name) VALUES ('system:scrape', 'Scrape Agent', 'System template for scrape agent runs', '', '[]', '{}', '{"steps":[]}', 'published', '@cinatra/system-scrape'), ('system:research', 'Research Agent', 'System template for research agent runs', '', '[]', '{}', '{"steps":[]}', 'published', '@cinatra/system-research'), ('system:enrichment', 'Enrichment Agent', 'System template for enrichment agent runs', '', '[]', '{}', '{"steps":[]}', 'published', '@cinatra/system-enrichment') ON CONFLICT DO NOTHING` },
-    // Remove system:* agent templates (scrape/research/enrichment packages archived).
+    // Remove the system:* agent templates (scrape/research/enrichment packages
+    // archived) that older builds seeded. Nothing seeds them any more: a seed
+    // INSERT runs after every structural statement (see the end of this
+    // function), so a seed here would come back after this DELETE.
     { text: `DELETE FROM "${schemaName.replaceAll('"', '""')}"."agent_templates" WHERE id IN ('system:scrape', 'system:research', 'system:enrichment')` },
     // agent_template_versions: immutable per-save snapshots with semver + diff support
     { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."agent_template_versions" (
