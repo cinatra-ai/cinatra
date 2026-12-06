@@ -106,7 +106,7 @@ function PairedConnectorLogo({ brand, icon }: { brand: string; icon: ReactNode }
     <div
       role="img"
       aria-label={`${brand} connects to Cinatra`}
-      className="inline-flex h-10 items-center gap-1.5 rounded-control border border-line bg-white px-2.5 text-foreground"
+      className="inline-flex h-10 items-center gap-1.5 rounded-control border border-line bg-surface-strong px-2.5 text-foreground"
     >
       {icon}
       <ArrowLeftRight className="size-4 text-muted-foreground" aria-hidden="true" />
@@ -493,7 +493,7 @@ export function ConnectorsClient({
                 {paired ? (
                   <PairedConnectorLogo brand={paired.brand} icon={paired.icon} />
                 ) : (
-                  <div className="flex h-10 w-10 items-center justify-center rounded-control border border-line bg-white text-foreground">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-control border border-line bg-surface-strong text-foreground">
                     {connector.logo ? (
                       // eslint-disable-next-line @next/next/no-img-element -- bounded, sanitized inline-SVG data URI (no remote fetch); Next <Image> is unnecessary
                       // cinatra#1482: `object-contain` makes the aspect-ratio

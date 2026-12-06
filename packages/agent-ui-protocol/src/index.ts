@@ -38,6 +38,7 @@ export { channelFor } from "./channel";
 // ---------------------------------------------------------------------------
 
 export type {
+  A2UiFrame,
   A2UiMessage,
   A2UiMessageType,
   CreateSurfaceMessage,
@@ -45,9 +46,15 @@ export type {
   UpdateDataModelMessage,
   DeleteSurfaceMessage,
   ComponentDefinition,
+  A2UiDynamicString,
+  ChoicePickerOption,
+  ChoicePickerComponent,
 } from "./a2ui-messages";
 
-export { A2UI_MESSAGE_TYPES } from "./a2ui-messages";
+export {
+  A2UI_MESSAGE_TYPES,
+  readA2UiFrame,
+} from "./a2ui-messages";
 
 // ---------------------------------------------------------------------------
 // Email sender field whitelist (tier-neutral, provider-neutral)

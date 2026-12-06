@@ -411,10 +411,13 @@ const TYPE_BANS = TYPE_BAN_SPECS.flatMap(({ pattern, message }) => [
 
 // Shrink-only allowlist (cinatra#886): files that still carry PRE-EXISTING
 // arbitrary type values. They keep every other JSX-layer ban but skip
-// TYPE_BANS until migrated — migration is tracked in cinatra#886 (it needs
-// the app-cn tailwind-merge extension, which needs the vendored-primitive
-// re-vendor cascade, plus per-site normalization decisions). NEVER add a
-// file for new code — migrate to the named tokens instead.
+// TYPE_BANS until migrated; the migration is tracked in cinatra#886. The app
+// `cn` (src/lib/utils.ts) registers the type tokens with tailwind-merge, so
+// a token survives next to a color class; what remains is the per-site
+// decision (an existing token, or a new one that waits for the ratified type
+// scale). No re-vendor step: the vendored-primitive manifest emptied with
+// decision 407 A (scripts/extensions/vendor-extension-primitives.mjs). NEVER
+// add a file for new code; migrate to the named tokens instead.
 // The list lives in scripts/audit/type-arbitrary-allowlist.baseline.json (its
 // `files`, with a note per moved file) and may not grow against the base
 // branch (cinatra#3832; checked by scripts/audit/toolbar-tokens.mjs).

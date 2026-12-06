@@ -7,15 +7,14 @@ name: Extension Conformance Gate
 # pinned-lock bump that regresses a companion repo's conformance is caught
 # here, not just in that repo's own CI.
 #
-# POSTURE: detection/report on this first rollout, same posture
-# extension-ioc-gate.yml shipped with for the closely related IoC gate. This
-# checker's OWN fleet spot-check (see scripts/extensions/lib/
-# conformance-rules.mjs's NODE_FS_ALLOWLIST/PROCESS_ENV_ALLOWLIST comments)
-# found real, previously-untracked node:fs/process.env violations in MORE
-# connectors than #981/#982's text names — enforcing hard on day one would
-# block on remediation this PR does not own. Set CONFORMANCE_ENFORCE=1 once
-# the fleet re-scan (this job, run for real against all 82 repos) is clean or
-# every remaining finding is triaged into the baseline.
+# POSTURE: enforcing (cinatra#3828). A package with a blocking finding fails
+# this job. Each finding that is known today is recorded in
+# scripts/audit/extension-conformance-known-findings.json with the issue that
+# removes it; the checker reports a recorded finding as KNOWN, and fails on a
+# recorded entry whose finding is gone (remove the entry in the change that
+# cures it). The list only shrinks: the "Border floors — base guard" step of
+# gates.yml compares it with the base branch's copy. An extension
+# repository's own run reads no list.
 #
 # The "a seeded violation fails the build" acceptance proof lives in the
 # deterministic unit-test fixtures (scripts/extensions/__tests__/
@@ -36,6 +35,10 @@ on:
       - 'extensions/**/*.cjs'
       - 'extensions/**/*.mts'
       - 'extensions/**/*.cts'
+      - 'extensions/**/*.js'
+      - 'extensions/**/*.jsx'
+      - 'extensions/**/*.md'
+      - 'extensions/**/*.json'
       - 'extensions/**/cinatra/**'
       - 'cinatra-required-extensions.lock.json'
       - 'cinatra-dev-extensions.lock.json'
@@ -43,11 +46,26 @@ on:
       - 'scripts/ci/sync-dev-extensions.mjs'
       - 'scripts/extensions/conformance-gate.mjs'
       - 'scripts/extensions/lib/conformance-rules.mjs'
-      - 'scripts/extensions/conformance-gate.baseline.json'
+      - 'scripts/audit/lib/strip-comments.mjs'
+      - 'scripts/audit/connector-access-config-gate.mjs'
+      - 'scripts/audit/extension-conformance-known-findings.json'
       - 'packages/sdk-extensions/src/host-context.ts'
       - 'packages/sdk-extensions/src/artifact-contract.ts'
       - 'packages/sdk-extensions/src/access-config.ts'
+      - 'packages/sdk-extensions/src/chat-views-contract.ts'
+      - 'packages/sdk-extensions/src/llm-provider-contract.ts'
+      - 'packages/sdk-extensions/src/artifact-client-bundle.ts'
       - 'packages/sdk-extensions/package.json'
+      - 'packages/sdk-ui/package.json'
+      # cinatra#3968: the clone set (`cinatra.devExtensions` of the root
+      # package.json) and the two modules that clone it
+      - 'package.json'
+      - 'packages/cli/src/cinatra-dev-extensions.mjs'
+      - 'packages/cli/src/dev-repo-sync.mjs'
+      # the product's reader of the required lock, which the scan set reads
+      - 'packages/cli/src/prod-extension-acquisition.mjs'
+      # the queue path selector the `select` job runs
+      - 'scripts/ci/merge-group-path-select.mjs'
       - '.github/workflows/extension-conformance-gate.yml'
   pull_request:
     branches: [main]
@@ -59,6 +77,10 @@ on:
       - 'extensions/**/*.cjs'
       - 'extensions/**/*.mts'
       - 'extensions/**/*.cts'
+      - 'extensions/**/*.js'
+      - 'extensions/**/*.jsx'
+      - 'extensions/**/*.md'
+      - 'extensions/**/*.json'
       - 'extensions/**/cinatra/**'
       - 'cinatra-required-extensions.lock.json'
       - 'cinatra-dev-extensions.lock.json'
@@ -66,12 +88,35 @@ on:
       - 'scripts/ci/sync-dev-extensions.mjs'
       - 'scripts/extensions/conformance-gate.mjs'
       - 'scripts/extensions/lib/conformance-rules.mjs'
-      - 'scripts/extensions/conformance-gate.baseline.json'
+      - 'scripts/audit/lib/strip-comments.mjs'
+      - 'scripts/audit/connector-access-config-gate.mjs'
+      - 'scripts/audit/extension-conformance-known-findings.json'
       - 'packages/sdk-extensions/src/host-context.ts'
       - 'packages/sdk-extensions/src/artifact-contract.ts'
       - 'packages/sdk-extensions/src/access-config.ts'
+      - 'packages/sdk-extensions/src/chat-views-contract.ts'
+      - 'packages/sdk-extensions/src/llm-provider-contract.ts'
+      - 'packages/sdk-extensions/src/artifact-client-bundle.ts'
       - 'packages/sdk-extensions/package.json'
+      - 'packages/sdk-ui/package.json'
+      # cinatra#3968: the clone set (`cinatra.devExtensions` of the root
+      # package.json) and the two modules that clone it
+      - 'package.json'
+      - 'packages/cli/src/cinatra-dev-extensions.mjs'
+      - 'packages/cli/src/dev-repo-sync.mjs'
+      # the product's reader of the required lock, which the scan set reads
+      - 'packages/cli/src/prod-extension-acquisition.mjs'
+      # the queue path selector the `select` job runs
+      - 'scripts/ci/merge-group-path-select.mjs'
       - '.github/workflows/extension-conformance-gate.yml'
+  # THE QUEUE EVENT CARRIES NO `paths:` FILTER (cinatra#3968, as in
+  # execution-plane-e2e.yml). GitHub fires a merge_group-triggered workflow on
+  # every queue candidate, so the `select` job below answers the path question
+  # over the group's own base..head range, against the pull_request list above
+  # (scripts/ci/merge-group-path-select.mjs reads it out of this file). The
+  # trigger makes the scan an expected check of the merge road
+  # (.github/merge-readiness.json, scripts/ci/merge-readiness-inventory.mjs).
+  merge_group:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -81,15 +126,46 @@ permissions:
   contents: read
 
 jobs:
-  extension-conformance-gate:
-    name: Extension conformance gate (materialized tree)
+  # select — the path question for a merge-queue candidate. On every other
+  # event the `paths:` filters above already decided, and it says so.
+  select:
+    name: Extension conformance queue path selection
     if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'merge-queue/') || startsWith(github.head_ref, 'merge-batch/'))) }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
+    timeout-minutes: 5
+    outputs:
+      applies: ${{ steps.select.outputs.applies }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - id: select
+        name: Does this group touch what the scan reads?
+        env:
+          MERGE_GROUP_SELECT_WORKFLOW: .github/workflows/extension-conformance-gate.yml
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MERGE_GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: node scripts/ci/merge-group-path-select.mjs
+
+  extension-conformance-gate:
+    name: Extension conformance gate (materialized tree)
+    needs: [select]
+    # A queue candidate that touches none of the paths above skips the scan;
+    # the merge road accepts `skipped` for this context (skippable).
+    if: ${{ (needs.select.outputs.applies == 'true') && !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'merge-queue/') || startsWith(github.head_ref, 'merge-batch/'))) }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
     timeout-minutes: 20
-    # POSTURE: report-only for the initial rollout. Set CONFORMANCE_ENFORCE=1
-    # to block once the fleet is clean or fully triaged (see header comment).
+    # POSTURE: enforcing; a finding the list does not record fails the job
+    # (see header comment).
     env:
-      CONFORMANCE_ENFORCE: "0"
+      CONFORMANCE_ENFORCE: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -102,6 +178,9 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Install the TypeScript parser (the UI-imports role rule reads code with it)
+        run: npm install --prefix scripts/extensions --no-save --no-package-lock --ignore-scripts --no-audit --no-fund typescript@6.0.3
+
       - name: Clone companion extension repos
         uses: ./.github/actions/clone-extensions
 
@@ -113,12 +192,32 @@ jobs:
             echo "::error::extension-conformance-gate: gate script not found at $GATE"
             exit 1
           fi
+          # The folders to scan (cinatra#3968): every package the required lock
+          # pins and every declared dev extension, where the product clones it.
+          # The sync script writes them to a file and prints their count; it
+          # fails, naming each, when one cannot be scanned (a required package
+          # with no dev mapping is not materialized here). A second call counts
+          # the scan set on its own, so a short or stale file cannot pass.
+          dests="$(mktemp)"
+          if ! written="$(node scripts/ci/sync-dev-extensions.mjs --destinations-file "$dests")"; then
+            echo "::error::extension-conformance-gate: an extension of the scan set cannot be scanned (see the lines above)."
+            exit 1
+          fi
+          if ! expected="$(node scripts/ci/sync-dev-extensions.mjs --count-scan-set)"; then
+            echo "::error::extension-conformance-gate: the scan set could not be counted."
+            exit 1
+          fi
+          lines="$(grep -c . "$dests" || true)"
+          if [ "$lines" != "$written" ] || [ "$written" != "$expected" ]; then
+            echo "::error::extension-conformance-gate: the list holds $lines folder(s), the sync wrote $written and the scan set has $expected."
+            exit 1
+          fi
           fail=0
           broke=0
           count=0
-          shopt -s nullglob
-          for pkg in extensions/cinatra-ai/*/package.json; do
-            dir="$(dirname "$pkg")"
+          # The list is read on fd 3, so no gate run can read from it.
+          while IFS= read -r dir <&3; do
+            [ -n "$dir" ] || continue
             count=$((count + 1))
             echo "::group::conformance-gate $dir"
             rc=0
@@ -133,10 +232,10 @@ jobs:
               echo "::error title=extension-conformance-gate::gate errored (exit $rc) on an extension package"
             fi
             echo "::endgroup::"
-          done
-          echo "extension-conformance-gate: scanned $count package(s), $fail with finding(s), $broke gate-error(s)."
-          if [ "$count" -eq 0 ]; then
-            echo "::error::no extension packages materialized under extensions/cinatra-ai/ (clone-back failed?)"
+          done 3< "$dests"
+          echo "extension-conformance-gate: scanned $count of $expected declared package(s), $fail with finding(s), $broke gate-error(s)."
+          if [ "$count" -eq 0 ] || [ "$count" -ne "$expected" ]; then
+            echo "::error::extension-conformance-gate: scanned $count of $expected package(s) of the scan set."
             exit 1
           fi
           if [ "$broke" -gt 0 ]; then

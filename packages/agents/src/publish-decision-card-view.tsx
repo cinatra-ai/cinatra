@@ -14,7 +14,7 @@
 // server host passes the session action itself. A card given no door draws them disabled.
 // ---------------------------------------------------------------------------
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement } from "react";
 
 import { reviewIslandAddressCredential } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 
@@ -288,12 +288,30 @@ const MARKERS = {
   expired: ["publish-card-expired", "idle", "Expired"],
 } as const;
 
+/** What one items row tells the card about its items (cinatra#5203, XV.1 "Allow waits for the items"): still loading,
+ * all drawn, or one of the three readings that show the line (no address or no ref, an empty panel, a panel that did not
+ * load). `null` withdraws the row's reading when it unmounts. */
+type ItemsReading = "loading" | "shown" | "refused" | "empty" | "failed";
+type ItemsReadingSink = (key: string, reading: ItemsReading | null) => void;
+
+const ALLOW_WAITS = "Allow waits until the items are shown.";
+
 /** One read-only row (cinatra#4150 W4): its label over its value, as the design draws it (XV.1). Each kind carries its own
  * conformance anchor on the row (publish-row-text, publish-row-list, publish-row-items; an artifacts row that could not be
  * shown carries publish-row-items-refused), so a capture can count what the page drew. The value is a text row's value, a
  * list row's compact table with a line that says how many records it does not draw (every cell is plain text), or an
  * artifacts row's review-target island (C1b). */
-function PublishRow({ row, onRetry }: { row: PublishDecisionCardRow; onRetry: () => void }): ReactElement | null {
+function PublishRow({
+  row,
+  onRetry,
+  readingKey,
+  onReading,
+}: {
+  row: PublishDecisionCardRow;
+  onRetry: () => void;
+  readingKey: string;
+  onReading: ItemsReadingSink;
+}): ReactElement | null {
   // Dispatch on the row's OWN kind, every value named: the parse admits only text, list and artifacts, and any other kind draws
   // nothing here (never the text drawing). A kind added to publishRowKind fails the typecheck below until it is drawn.
   const kind = publishRowKind(row);
@@ -313,7 +331,7 @@ function PublishRow({ row, onRetry }: { row: PublishDecisionCardRow; onRetry: ()
         </div>
       );
     case "artifacts":
-      return <ArtifactsRow row={row as PublishDecisionCardArtifactsRow} onRetry={onRetry} />;
+      return <ArtifactsRow row={row as PublishDecisionCardArtifactsRow} onRetry={onRetry} readingKey={readingKey} onReading={onReading} />;
     case null:
       return null;
     default: {
@@ -455,7 +473,17 @@ function useHeldArtifactsAddress(
  * the panel's frame with nothing in it, under the empty anchor on this page; it never learns why the island is empty.
  * A frame that never answers still draws the review card's failed state with its retry.
  */
-function ArtifactsRow({ row, onRetry }: { row: PublishDecisionCardArtifactsRow; onRetry: () => void }): ReactElement {
+function ArtifactsRow({
+  row,
+  onRetry,
+  readingKey,
+  onReading,
+}: {
+  row: PublishDecisionCardArtifactsRow;
+  onRetry: () => void;
+  readingKey: string;
+  onReading: ItemsReadingSink;
+}): ReactElement {
   const frame = useLifecycleCardFrame();
   const colorScheme = useLifecycleCardColorScheme();
   const held = useHeldArtifactsAddress(row, colorScheme, onRetry);
@@ -473,6 +501,24 @@ function ArtifactsRow({ row, onRetry }: { row: PublishDecisionCardArtifactsRow; 
     askFresh();
     onRetry();
   }, [askFresh, onRetry]);
+  // THE CARD'S ALLOW WAITS FOR THESE ITEMS (cinatra#5203): the row tells the card what its panel stands at. A row with no
+  // address draws no panel, so it reads "refused" whatever a panel it drew before had reported.
+  const refused = row.ref === null || src === null;
+  const [frameState, setFrameState] = useState<"loading" | "loaded" | "timed-out" | "empty">("loading");
+  if (refused && frameState !== "loading") setFrameState("loading");
+  const reading: ItemsReading = refused
+    ? "refused"
+    : frameState === "loaded"
+      ? "shown"
+      : frameState === "empty"
+        ? "empty"
+        : frameState === "timed-out"
+          ? "failed"
+          : "loading";
+  useEffect(() => {
+    onReading(readingKey, reading);
+  }, [onReading, readingKey, reading]);
+  useEffect(() => () => onReading(readingKey, null), [onReading, readingKey]);
   if (row.ref === null || src === null) {
     return (
       <div className="min-w-0" data-conformance-id="publish-row-items-refused">
@@ -493,6 +539,7 @@ function ArtifactsRow({ row, onRetry }: { row: PublishDecisionCardArtifactsRow; 
           islandCredentialed={reviewIslandAddressCredential(held.islandSrc, row.ref) !== null}
           onRetryResolve={retry}
           onSettledEmpty={onSettledEmpty}
+          onLoadState={setFrameState}
         />
       </dd>
     </div>
@@ -558,6 +605,19 @@ export function PublishDecisionCard({
   // The same decision in another phase (another person allowed it, but the run did not go on) starts over as well: a
   // reading recorded for the open request ("no longer open", "failed") never covers the Allow again it now offers.
   const shownResumeOnly = state?.state === "pending" && state.resumeOnly === true;
+  const [itemsReadings, setItemsReadings] = useState<Record<string, ItemsReading>>({});
+  const reportReading = useCallback<ItemsReadingSink>((key, reading) => {
+    setItemsReadings((now) => {
+      if (reading === null) {
+        if (!(key in now)) return now;
+        const rest = { ...now };
+        delete rest[key];
+        return rest;
+      }
+      return now[key] === reading ? now : { ...now, [key]: reading };
+    });
+  }, []);
+  const waitsLineId = useId();
   const [local, setLocal] = useState<DecisionLocal>(() => blankLocal(shownId, shownResumeOnly));
   if (shownId !== null && (shownId !== local.decisionId || shownResumeOnly !== local.resumeOnly)) {
     setLocal(blankLocal(shownId, shownResumeOnly));
@@ -582,8 +642,25 @@ export function PublishDecisionCard({
   // No host declaration, no authorized answer yet, or no open decision: NO DOM at all.
   if (host === null || state === null || state.state === "none") return null;
 
+  // ALLOW WAITS FOR THE ITEMS (cinatra#5203, XV.1). On an open decision a person may decide on, Allow is live only when
+  // every items row has drawn all its items; a row that has not reported yet counts as still loading. A row with no
+  // address, a panel that stayed empty and a panel that did not load also say why. Do not allow is never held.
+  const itemsKeys =
+    state.state === "pending" && state.mayDecide
+      ? state.rows.flatMap((row, i) => (publishRowKind(row) === "artifacts" ? [`${i}-${row.label}`] : []))
+      : [];
+  const itemsReads = itemsKeys.map((key) => itemsReadings[key] ?? "loading");
+  const itemsWait = itemsReads.some((reading) => reading !== "shown");
+  const itemsWaitLine = itemsReads.some((reading) => reading !== "shown" && reading !== "loading");
+  const itemsWaitAnchor = itemsReads.includes("refused")
+    ? "publish-allow-waits-refused"
+    : itemsReads.includes("empty")
+      ? "publish-allow-waits-empty"
+      : "publish-allow-waits-failed";
+
   const send = async (answer: "approve" | "decline") => {
     if (!decide || sending || state.state !== "pending") return;
+    if (answer === "approve" && itemsWait) return;
     const decisionId = state.decisionId;
     const phase = shownResumeOnly;
     onDecision(decisionId, { sending: true, failed: false }, phase);
@@ -647,7 +724,7 @@ export function PublishDecisionCard({
         {state.rows.length > 0 ? (
           <dl className="grid grid-cols-[minmax(0,1fr)] gap-2 px-3.5 py-3">
             {state.rows.map((row, i) => (
-              <PublishRow key={`${i}-${row.label}`} row={row} onRetry={reload} />
+              <PublishRow key={`${i}-${row.label}`} readingKey={`${i}-${row.label}`} onReading={reportReading} row={row} onRetry={reload} />
             ))}
           </dl>
         ) : null}
@@ -675,10 +752,18 @@ export function PublishDecisionCard({
                 </Button>
               )}
               <Button type="button" size="sm" data-action="approve-publish -> released"
-                disabled={disabled} onClick={() => void send("approve")}>
+                disabled={disabled || itemsWait} aria-describedby={itemsWait ? waitsLineId : undefined}
+                onClick={() => void send("approve")}>
                 Allow
               </Button>
             </div>
+            {itemsWaitLine ? (
+              <p id={waitsLineId} data-conformance-id={itemsWaitAnchor} className="mt-2.5 text-right text-xs text-muted-foreground">
+                {ALLOW_WAITS}
+              </p>
+            ) : itemsWait ? (
+              <span id={waitsLineId} className="sr-only">{ALLOW_WAITS}</span>
+            ) : null}
             {resumeOnly && !restricted ? (
               <p className="mt-2.5 text-xs text-muted-foreground">
                 This change was allowed, but the run did not go on. Allow again to let it go on.

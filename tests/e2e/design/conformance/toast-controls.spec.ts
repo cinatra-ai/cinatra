@@ -8,7 +8,7 @@ for (const palette of ["cinatra", "dark"] as const) {
     test.beforeEach(async ({ page }) => {
       await page.addInitScript((theme) => localStorage.setItem("theme", theme), palette);
       await page.goto(TOAST_DRIVER.path, { waitUntil: "domcontentloaded" });
-      await expect(page.locator("html")).toHaveClass(new RegExp(`\\b${palette}\\b`));
+      await expect(page.locator("html")).toHaveAttribute("data-mode", palette === "dark" ? "dark" : "light");
     });
 
     test("both controls retain ghost paint at rest, under the pointer and at keyboard focus", async ({ page }) => {

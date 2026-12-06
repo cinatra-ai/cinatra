@@ -400,7 +400,7 @@ function PermissionChips({
             <TooltipTrigger asChild>
               <span
                 aria-label={`${right.label}: ${stateLabel}`}
-                className={`inline-flex min-w-0 items-center gap-1 rounded-chip border px-1.5 py-0.5 text-[10px] font-medium leading-4 ${chipClassName}`}
+                className={`inline-flex min-w-0 items-center gap-1 rounded-chip border px-1.5 py-0.5 text-badge-xs font-medium leading-4 ${chipClassName}`}
               >
                 <Icon className="size-2.5 shrink-0" />
                 <span className="truncate">{right.label}</span>

@@ -31,9 +31,12 @@ export {
 export {
   subscribeToAgUiEvents,
   subscribeToAgUiEventsWithId,
+  subscribeToRunStreamWithId,
   readLatestAgUiInterrupt,
   type AgUiSubscribeOptions,
   type LatestAgUiInterrupt,
+  type RunStreamItem,
+  type RunStreamSubscribeOptions,
 } from "./ag-ui-subscriber";
 
 export {

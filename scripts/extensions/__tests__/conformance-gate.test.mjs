@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, copyFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, copyFileSync, symlinkSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -2033,6 +2033,17 @@ function sdkRootFrom(transform = (files) => files, workflowText = REUSABLE_WORKF
   return writeFixture(transform(files));
 }
 
+// cinatra#5331: the reusable workflow installs the TypeScript parser next to
+// the checker (`npm install --prefix <checkout>/scripts/extensions`); a test
+// copy gets core's own installed package at the same place.
+function installParser(sdkRoot) {
+  mkdirSync(join(sdkRoot, "scripts", "extensions", "node_modules"), { recursive: true });
+  symlinkSync(join(REPO_ROOT, "node_modules", "typescript"), join(sdkRoot, "scripts", "extensions", "node_modules", "typescript"), "dir");
+  return sdkRoot;
+}
+const runSparse = (sdkRoot, pkgDir) =>
+  spawnSync(process.execPath, [join(sdkRoot, "scripts", "extensions", "conformance-gate.mjs"), "--package", pkgDir, "--sdk-root", sdkRoot, "--json"], { encoding: "utf8", cwd: sdkRoot });
+
 const HOST_MODULE = clientBundle.HOST_DESIGN_PRIMITIVES_MODULE;
 const importOf = (spec) => `import { Button } from "${spec}";\nexport const B = Button;\n`;
 
@@ -2057,7 +2068,7 @@ describe("cinatra#4920 — the checker loads from the reusable workflow's sparse
 
   it("runs from a directory that holds only the sparse-checkout files", () => {
     // realpath: the script runs main() only when argv[1] equals its own resolved URL.
-    const sdkRoot = realpathSync(sdkRootFrom());
+    const sdkRoot = installParser(realpathSync(sdkRootFrom()));
     const pkgDir = writeFixture({
       "package.json": JSON.stringify({
         name: "@example-org/fixture-assistant",
@@ -2079,6 +2090,54 @@ describe("cinatra#4920 — the checker loads from the reusable workflow's sparse
     expect(run.stderr).not.toMatch(/ERR_MODULE_NOT_FOUND|Cannot find module/);
     expect(run.status).toBe(1);
     expect(JSON.parse(run.stdout).blocking.map((f) => f.rule)).toContain("manifest.agent-assistant-config-invalid");
+  });
+});
+
+// cinatra#5331: the UI imports role rule needs the TypeScript parser. Both
+// workflows that run the checker install it at the version core's own install
+// resolves; without it an agent, a skill or a workflow fails closed (exit 2)
+// and a connector never loads it.
+describe("cinatra#5331 — the parser the UI imports rule reads with", () => {
+  const SCREEN = 'import React from "react";\nexport const V = () => <div />;\n';
+  const fixture = (kind) =>
+    writeFixture({
+      "package.json": JSON.stringify({ name: `@example-org/made-up-${kind}`, version: "0.0.1", license: "Apache-2.0", files: ["src"], cinatra: { kind, apiVersion: "cinatra.ai/v1", dependencies: [] } }),
+      "README.md": "# Made up\n",
+      "src/view.tsx": SCREEN,
+    });
+  const sparseRun = (kind, withParser) => {
+    const sdkRoot = realpathSync(sdkRootFrom());
+    if (withParser) installParser(sdkRoot);
+    const pkgDir = fixture(kind);
+    try {
+      return runSparse(sdkRoot, pkgDir);
+    } finally {
+      rmSync(sdkRoot, { recursive: true, force: true });
+      rmSync(pkgDir, { recursive: true, force: true });
+    }
+  };
+
+  it("an agent fails closed with exit 2 and names the missing parser package when the parser is not installed", () => {
+    const run = sparseRun("agent", false);
+    expect(run.status, run.stderr).toBe(2);
+    expect(run.stderr).toMatch(/cannot load the TypeScript parser \(the package "typescript": MODULE_NOT_FOUND\).*fails closed/);
+  });
+  it("with the parser installed as the workflow installs it, the agent's UI import is a finding (exit 1)", () => {
+    const run = sparseRun("agent", true);
+    expect(run.status, run.stderr).toBe(1);
+    expect(JSON.parse(run.stdout).blocking.filter((f) => f.rule === "roles.ui-import-in-agent-skill-or-workflow").map((f) => f.file)).toEqual(["src/view.tsx"]);
+  });
+  // red-first-pin: a connector runs without the parser package
+  it("a connector runs without the parser package", () => {
+    const run = sparseRun("connector", false);
+    expect(run.status, run.stderr).not.toBe(2);
+  });
+  it("both workflows install the parser next to the checker, at the version core's own install resolves", () => {
+    const version = JSON.parse(readFileSync(join(REPO_ROOT, "node_modules", "typescript", "package.json"), "utf8")).version;
+    const own = readFileSync(join(REPO_ROOT, ".github", "workflows", "extension-conformance-gate.yml"), "utf8");
+    const step = (prefix) => `npm install --prefix ${prefix} --no-save --no-package-lock --ignore-scripts --no-audit --no-fund typescript@${version}`;
+    expect(REUSABLE_WORKFLOW_TEXT).toContain(step("cinatra-conformance-gate/scripts/extensions"));
+    expect(own).toContain(step("scripts/extensions"));
   });
 });
 

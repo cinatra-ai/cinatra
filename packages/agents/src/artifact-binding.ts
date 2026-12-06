@@ -82,6 +82,8 @@ import { readArtifactMaterializeForm } from "./artifact-materialize-list-form";
 // module's own entry, so the runtime shaper and the list filing read the
 // same function the collector below calls.
 export {
+  MAX_MATERIALIZE_ECHO_FIELDS,
+  MAX_MATERIALIZE_ECHO_STRING_LENGTH,
   MAX_MATERIALIZE_LIST_MEMBERS,
   materializeListMemberOutputId,
   readArtifactMaterializeForm,

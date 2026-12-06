@@ -359,3 +359,54 @@ describe("POST /api/agents/passthrough — the list form of artifact_materialize
     expect(materializeToolArtifactMock).not.toHaveBeenCalled();
   });
 });
+
+describe("POST /api/agents/passthrough — the list form echoes member fields (cinatra#5278)", () => {
+  const echoBody = (items: unknown[]) =>
+    materializeBody({
+      title: undefined,
+      content: JSON.stringify(items),
+      memberContentField: "text",
+      memberTitleField: "heading",
+      memberEchoFields: ["code", "label"],
+    });
+
+  it("answers each artifact with its member's fields and leaves reviewTargets as ids only", async () => {
+    let n = 0;
+    materializeToolArtifactMock.mockImplementation(async () => {
+      n += 1;
+      return { ok: true, artifactId: `art-${n}`, representationRevisionId: `rep-${n}`, deduped: false };
+    });
+    const res = await POST(
+      post(
+        echoBody([
+          { text: "# One", heading: "First", code: "c-1", label: "Alpha" },
+          { text: "# Two", heading: "Second", code: "c-2", label: "Beta" },
+        ]),
+      ),
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.artifacts).toEqual([
+      { artifactId: "art-1", representationRevisionId: "rep-1", deduped: false, code: "c-1", label: "Alpha" },
+      { artifactId: "art-2", representationRevisionId: "rep-2", deduped: false, code: "c-2", label: "Beta" },
+    ]);
+    expect(JSON.parse(body.reviewTargets)).toEqual([
+      { artifactId: "art-1", representationRevisionId: "rep-1" },
+      { artifactId: "art-2", representationRevisionId: "rep-2" },
+    ]);
+  });
+
+  it("refuses a nested echoed value with its index and field before filing any member", async () => {
+    const res = await POST(
+      post(
+        echoBody([
+          { text: "# One", heading: "First", code: "c-1", label: "Alpha" },
+          { text: "# Two", heading: "Second", code: "c-2", label: { nested: "Beta" } },
+        ]),
+      ),
+    );
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toContain('list member 1: echoed field "label"');
+    expect(materializeToolArtifactMock).not.toHaveBeenCalled();
+  });
+});
