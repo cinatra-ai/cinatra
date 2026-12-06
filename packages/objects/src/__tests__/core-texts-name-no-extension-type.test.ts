@@ -5,6 +5,7 @@
  * and the classifier's missing-provider error names no provider vendor.
  */
 import { describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 
 vi.mock("server-only", () => ({}));
 
@@ -38,6 +39,16 @@ import { registerObjectsPrimitives } from "../mcp/registry";
 /** A namespaced type id as the registry writes it: `@scope/package:type`. */
 const TYPE_ID = /@[a-z0-9][\w.-]*\/[a-z0-9][\w.-]*:[a-z0-9][\w.-]*/gi;
 
+/** Every string value and key inside a JSON value, walked recursively. */
+function strings(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(strings);
+  if (value && typeof value === "object") {
+    return Object.entries(value).flatMap(([k, v]) => [k, ...strings(v)]);
+  }
+  return [];
+}
+
 describe("cinatra#5375: the objects texts name no extension type", () => {
   it("the classifier prompt names only the type ids of its own catalog", () => {
     const catalog = [
@@ -48,18 +59,25 @@ describe("cinatra#5375: the objects texts name no extension type", () => {
     expect(named).toEqual(["@example-org/notes:note"]);
   });
 
-  it("the objects_save description names no type id", () => {
-    const registered: Array<{ name: string; meta: { description: string } }> = [];
+  it("no tool of the registry names a type id in anything a list read emits", () => {
+    const registered: Array<{ name: string; meta: { description: string; inputSchema: z.ZodType } }> = [];
     registerObjectsPrimitives({
-      registerTool: (name: string, meta: { description: string }) => registered.push({ name, meta }),
+      registerTool: (name: string, meta: { description: string; inputSchema: z.ZodType }) =>
+        registered.push({ name, meta }),
       registerResource: vi.fn(),
       registerPrompt: vi.fn(),
       registerScreen: vi.fn(),
     } as never);
-    const save = registered.find((t) => t.name === "objects_save");
-    expect(save).toBeDefined();
-    expect(save!.meta.description.match(TYPE_ID)).toBeNull();
-    expect(save!.meta.description).toContain("'@<scope>/<package>:<type>'");
+    expect(registered.map((t) => t.name)).toContain("objects_save");
+    const named: string[] = [];
+    for (const tool of registered) {
+      // The description and the input schema as JSON Schema, every string in it walked.
+      const emitted = [tool.meta.description, ...strings(z.toJSONSchema(tool.meta.inputSchema, { unrepresentable: "any" }))];
+      for (const text of emitted) for (const id of text.match(TYPE_ID) ?? []) named.push(`${tool.name}: ${id}`);
+    }
+    expect(named).toEqual([]);
+    const save = registered.find((t) => t.name === "objects_save")!;
+    expect(save.meta.description).toContain("'@<scope>/<package>:<type>'");
   });
 
   it("the missing-provider error names no vendor", async () => {
