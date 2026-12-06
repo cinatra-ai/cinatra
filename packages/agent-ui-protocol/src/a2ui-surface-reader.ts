@@ -9,8 +9,15 @@
 // and nothing more: Column, Text, ChoicePicker and Button with only the
 // properties checked below, data model updates of the whole model (path "/"),
 // and action contexts of bindings. Anything else makes the whole surface
-// "cannot be shown", never a partial model. Every bound is checked before the
-// work it bounds.
+// "cannot be shown", never a partial model.
+//
+// The reader takes values the transport has already parsed. It bounds what it
+// copies and keeps (lists by their length before any entry is read, the data
+// model by a count of values, strings by length) and how deep it recurses; it
+// lists the own keys of each object it walks once, which is one pass over a
+// value the transport has already built in memory. It does not bound the size
+// of a parsed value: that bound is on the serialised event, before it is
+// parsed, where the transport parses it.
 //
 // Public entry: `@cinatra-ai/agent-ui-protocol/surface-reader`.
 // ---------------------------------------------------------------------------
@@ -114,7 +121,7 @@ function list(v: unknown, what: string, max: number = A2UI_SURFACE_BOUNDS.items)
   return out;
 }
 
-/** The own keys of an object, read one at a time: refused at the first key past `max`, never all listed first. */
+/** The own keys of an object, from one listing of its keys: refused at the first own key past `max`. */
 function ownKeys(o: Obj, max: number, what: string): string[] {
   const keys: string[] = [];
   for (const k in o) {
@@ -163,7 +170,7 @@ function binding(v: unknown, what: string): string | null {
   return str(v.path, what, A2UI_SURFACE_BOUNDS.pathLength);
 }
 
-/** A copy of a JSON value, each value counted against the budget before it is read. */
+/** A copy of a JSON value: each value is counted against the budget before it is read, and no value past the budget is read. */
 function json(v: unknown, depth: number, budget: { left: number }): A2UiJsonValue {
   if (--budget.left < 0) refuse(`the data model holds more than ${A2UI_SURFACE_BOUNDS.dataValues} values`);
   if (depth > A2UI_SURFACE_BOUNDS.depth) refuse("the data model is nested too deeply");

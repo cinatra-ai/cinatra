@@ -297,17 +297,24 @@ describe("a sender-sized value is bounded before it is read", () => {
     await expectRead(surface((_c, d) => (d.big = new Array(1e6))), false);
   });
 
-  it("a data object with more keys than the budget is refused after at most budget + 1 reads", async () => {
+  // The Proxy only counts what the reader does to the object; it is no input the transport can deliver.
+  it("a data object with more keys than the budget: one listing of its keys and no value read past the budget", async () => {
     const target: Record<string, number> = {};
     for (let i = 0; i < 20000; i++) target[`k${i}`] = i;
-    const counter = { reads: 0 };
+    const counter = { reads: 0, listings: 0 };
     const big = new Proxy(target, {
       get(t, key, receiver) {
         counter.reads++;
         return Reflect.get(t, key, receiver);
       },
+      ownKeys(t) {
+        counter.listings++;
+        return Reflect.ownKeys(t);
+      },
     });
     await expectRead(surface((_c, d) => (d.big = big)), false);
+    expect(counter.listings).toBe(1);
+    expect(counter.reads).toBeGreaterThan(0);
     expect(counter.reads).toBeLessThanOrEqual(B.dataValues + 1);
   });
 
