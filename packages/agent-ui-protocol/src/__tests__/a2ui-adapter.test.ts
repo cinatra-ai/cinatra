@@ -14,7 +14,6 @@ import type { A2UiMessage } from "../a2ui-messages";
 const TEST_MID_RUN_BINDINGS: Record<string, string> = {
   "@cinatra-ai/email-recipient-selection-agent:output": "recipients-output",
   "@cinatra-ai/email-drafting-agent:output": "drafts-output",
-  "@cinatra-ai/email-follow-up-agent:output": "followups-output",
   "@cinatra-ai/email-delivery-agent:output": "send-output",
 };
 const testMidRunResolver = (xRenderer: string) => {
