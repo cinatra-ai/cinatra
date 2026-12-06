@@ -228,6 +228,32 @@ describe("objects_save_many's limits hold through the passthrough's argument pre
     expect(h.objectsSave).not.toHaveBeenCalled();
   });
 
+  it("saves a batch given as the JSON text a flow fills in", async () => {
+    const res = await POST(saveManyReq({ type: TYPE, items: JSON.stringify([{ key: "a" }, { key: "b", n: 1.5 }]) }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      saved: [{ objectId: "obj-a", isNew: true }, { objectId: "obj-b", isNew: true }],
+      skipped: 0,
+    });
+    expect(h.objectsSave.mock.calls[1]![0].input.rawData.n).toBe(1.5);
+  });
+
+  it("refuses a text batch whose number is not finite once parsed, with the preparation's own code", async () => {
+    const res = await POST(saveManyReq({ type: TYPE, items: '[{"key":"a"},{"key":"b","n":1e400}]' }));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "The run's tool call was refused.", code: "action_json_invalid" });
+    expect(h.objectsSave).not.toHaveBeenCalled();
+  });
+
+  it("refuses a text batch deeper than the preparation admits, with its own code", async () => {
+    let deep: unknown = { leaf: true };
+    for (let i = 0; i < 40; i++) deep = { child: deep };
+    const res = await POST(saveManyReq({ type: TYPE, items: JSON.stringify([{ key: "a", deep }]) }));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "The run's tool call was refused.", code: "action_json_limit" });
+    expect(h.objectsSave).not.toHaveBeenCalled();
+  });
+
   it("keeps the item maximum reachable: 101 small records pass the preparation and meet the step's sentence", async () => {
     const items = Array.from({ length: 101 }, (_, i) => ({ key: `k${i}` }));
     const res = await POST(saveManyReq({ type: TYPE, items }));

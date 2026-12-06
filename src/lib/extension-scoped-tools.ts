@@ -665,7 +665,8 @@ async function runObjectsRead(
  *
  * The request takes `type` and `items` and nothing else; another key is
  * refused, never dropped. A flow fills placeholders only inside text values,
- * so `items` may arrive as the JSON text of the list, bounded before parsing.
+ * so `items` may arrive as the JSON text of the list, bounded before parsing and
+ * held after it to the argument rules of every run tool call.
  */
 async function runObjectsSaveMany(
   context: Awaited<ReturnType<typeof resolveRunExtensionContext>> & object,
@@ -688,6 +689,11 @@ async function runObjectsSaveMany(
     } catch {
       throw new ExtensionToolRefusal("objects_save_many: `items` as text is no JSON list");
     }
+    // The parsed list is held to the rules every run tool call's arguments
+    // already met before the step ran (finite numbers, depth, value count, size),
+    // applied to the whole argument object as the call would have carried it.
+    const { immutableActionJson } = await import("@/lib/extension-host-context");
+    items = (immutableActionJson({ type: raw.type, items }) as { items: unknown }).items;
   }
   const saveMany = createExtensionObjectsSaveMany({
     packageName: context.packageName,

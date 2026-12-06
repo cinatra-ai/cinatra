@@ -2096,6 +2096,8 @@ function walkPropertyDescriptors(
  */
 const ARTIFACT_PARITY_WRITE_TOOLS: ReadonlySet<string> = new Set([
   "objects_save",
+  // cinatra#5668: many records of one declared type in one call — a write.
+  "objects_save_many",
   "objects_update",
   ARTIFACT_MATERIALIZE_TOOL,
   // cinatra#4223: the page capture files an artifact — a write.
