@@ -99,13 +99,18 @@ describe("NotificationsBellTrigger badge — steady-state count (spec §IV)", ()
 });
 
 describe("`--attention-foreground` token — always white in BOTH themes (PR #2472 review)", () => {
-  it("is defined exactly once (:root only — no .cinatra/.dark theme override may exist)", () => {
+  it("is declared in every pack block at the one value, and never in :root (cinatra#5613)", () => {
     // The digit on the solid red pill must NEVER flip with the theme. The
-    // token is theme-invariant by CONSTRUCTION: a single :root definition and
-    // zero per-theme overrides. A second definition anywhere in the token
-    // source (e.g. inside `.dark`) would reintroduce the flip this pins against.
-    const definitions = globalsSrc.match(/^\s*--attention-foreground:/gm) ?? [];
-    expect(definitions).toHaveLength(1);
+    // token is theme-invariant by CONSTRUCTION: `:root` carries no colour, so
+    // each of the four pack blocks (retro light and dark, neutral light and
+    // dark) declares it, and every declaration is the same white. A block
+    // that declared another value would reintroduce the flip this pins against.
+    const definitions = globalsSrc.match(/^\s*--attention-foreground:\s*([^;]+);/gm) ?? [];
+    expect(definitions).toHaveLength(4);
+    const values = new Set(definitions.map((line) => line.replace(/^\s*--attention-foreground:\s*/, "").replace(/;$/, "").trim()));
+    expect([...values]).toEqual(["#ffffff"]);
+    const rootBlock = /(^|\n):root\s*\{([\s\S]*?)\n\}/.exec(globalsSrc)?.[2] ?? "";
+    expect(rootBlock).not.toMatch(/--attention-foreground:/);
   });
 
   it("is white", () => {

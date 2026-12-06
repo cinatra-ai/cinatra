@@ -195,6 +195,39 @@ describe("the neutral pack map covers every colour, radius and shadow name", () 
     }
   });
 
+  it("`:root` declares no colour: the core carries no palette (cinatra#5613)", () => {
+    // A default colour in `:root` is a pack value in disguise: under a pack
+    // that forgets a name, the retro value leaks through. So `:root` holds the
+    // names every pack shares and no pack re-colours, the radius and the type
+    // scale, and nothing else.
+    const strays = Object.keys(block(":root")).filter((name) => !["radius", "type"].includes(tokenKind(name)));
+    expect(strays, "`:root` declares colour or shadow names").toEqual([]);
+  });
+
+  it("no kept name inherits a `:root` value: each is written in the neutral blocks (cinatra#5613)", () => {
+    const map = readMap();
+    const inheriting = Object.entries(map.tokens)
+      .filter(([, entry]) => entry.kind === "kept" && entry.inherit)
+      .map(([name]) => name);
+    expect(inheriting, `${MAP} keeps these names by inheritance`).toEqual([]);
+  });
+
+  it("every pack block declares every colour and shadow name, so no pack inherits another pack's value", () => {
+    // Two retro dark gaps predate cinatra#5613 and are not this change's to
+    // close: `--logo-color` (the retro logo is drawn burgundy in light only) and
+    // `--sidebar-muted` (the retro dark sidebar reads `--muted` through the
+    // alias layer). They are listed here so a third gap cannot hide behind them.
+    const knownGaps: Record<string, string[]> = { ".dark": ["--logo-color", "--sidebar-muted"] };
+    const names = Object.values(readPin().scopes)
+      .flat()
+      .filter((name) => ["colour", "shadow"].includes(tokenKind(name)));
+    for (const scope of [".cinatra", ".dark", NEUTRAL_LIGHT, NEUTRAL_DARK]) {
+      const declared = block(scope);
+      const missing = names.filter((name) => !(name in declared) && !(knownGaps[scope] ?? []).includes(name));
+      expect(missing, `${scope} does not declare`).toEqual([]);
+    }
+  });
+
   it("the neutral blocks declare pinned names only", () => {
     const pinned = new Set(Object.values(readPin().scopes).flat());
     for (const scope of [NEUTRAL_LIGHT, NEUTRAL_DARK]) {

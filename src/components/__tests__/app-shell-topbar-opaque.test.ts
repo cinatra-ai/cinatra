@@ -93,7 +93,7 @@ describe("the shell's sticky header band is an opaque ground", () => {
     expect(headerClasses()).toContain("sticky");
   });
 
-  for (const palette of [":root", ".cinatra", ".dark"]) {
+  for (const palette of [".cinatra", ".dark"]) {
     it(`the ground token the band draws from is fully opaque in the ${palette} palette`, () => {
       const raw = declaration(GLOBALS, palette, "--background");
       const parsed = parseCssColor(raw);

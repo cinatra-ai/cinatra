@@ -16,8 +16,8 @@
  * declares the same token names in both modes; a component reads tokens only
  * and never tests a pack name.
  *
- *   :root           the defaults and the type scale. The type scale is one
- *                   declaration for every pack (decided 2026-11-17).
+ *   :root           the radius scale and the type scale only, one declaration
+ *                   for every pack (decided 2026-11-17); no colour (cinatra#5613).
  *   retro           the earlier look: the etched lines, the kicker, the soft
  *                   panel, the ink button and the flat alternate-row band.
  *                   Light: `:root[data-theme="retro"]` outside dark mode.
@@ -53,51 +53,19 @@
  */
 
 :root {
-  /* Brand palette */
-  --cinatra-red: #a6384f;
-  --background: #f1f1ed;
-  --foreground: #15213a;
-  --surface: #f7f7f3;
-  --surface-strong: #ffffff;
-  --surface-muted: #e8e8e3;
-  /* Toolbar ground (design-system.html §Toolbar) — spec chrome #dcddd5,
-     darker than --surface-muted on purpose: embedded controls are
-     borderless, so the ground itself must read as the container.
-     §Nested toolbar: child levels lighten ~6L toward the page, stopping
-     short of the paper. Spec values are enforced by
-     scripts/audit/toolbar-tokens.mjs in the host repo. */
-  --toolbar: #dcddd5;
-  --toolbar-l2: #e3e4dc;
-  --toolbar-l3: #e9eae2;
-  --muted: #5a6477;
-  /* Accent is canonical desaturated indigo. */
-  --accent: #364e81;
-  --accent-soft: #e6ede7;
-  /* Hairlines are navy at low alpha, never grey. */
-  --line: rgba(21, 33, 58, 0.14);
-  --line-strong: #15213a;
-  /* Fabric stripe tokens: fill of empty media frames and placeholders,
-     never table rows. */
-  --stripe-mid: #b8c4d4;
-  --stripe-light: #e3e8ee;
-  --cinatra-shadow-soft: 0 1px 3px rgba(0, 0, 0, 0.07);
-  --cinatra-shadow-strong: 0 4px 8px rgba(0, 0, 0, 0.08);
-
-  /* Sidebar tokens (shadcn compatibility) */
-  --sidebar: #eceeea;
-  --sidebar-foreground: var(--foreground);
-  --sidebar-primary: var(--accent);
-  --sidebar-primary-foreground: var(--primary-foreground);
-  --sidebar-accent: var(--surface-muted);
-  --sidebar-accent-foreground: var(--foreground);
-  --sidebar-border: var(--line);
-  --sidebar-ring: var(--accent);
+  /* THE CORE CARRIES NO PALETTE (cinatra#5613). This block declares the names
+     every pack shares and no pack re-colours: the radius scale and the type
+     scale. Every colour name, the shadows included, is declared in each of the
+     four pack blocks below, once per pack and mode, so no pack value hides
+     here as a "default". A root with no pack or an unknown pack resolves to
+     the neutral pack through its `:not([data-theme="retro"])` selectors. */
 
   /* App radius scale */
   --r-card: 1rem;
   --r-panel: 0.875rem;
   --r-control: 0.625rem;
   --r-chip: 0.5rem;
+  --radius: 0.625rem;
 
   /* Type scale — theme-invariant (no .cinatra/.dark overrides; :root only).
      Page-title display ramp (design spec, Page header brief): the h1 scale
@@ -133,96 +101,6 @@
   --badge-text-xs: 10px;
   --badge-text-2xs: 9.5px;
   --badge-tracking: 0.14em;
-
-  /* shadcn/ui compatibility — mapped from cinatra design tokens */
-  --card: var(--surface);
-  --card-foreground: var(--foreground);
-  --popover: var(--surface-strong);
-  --popover-foreground: var(--foreground);
-  --primary: var(--accent);
-  --primary-foreground: #ffffff;
-  --secondary: var(--surface-muted);
-  --secondary-foreground: var(--foreground);
-  --muted-foreground: var(--muted);
-  --destructive: var(--cinatra-red);
-  --destructive-foreground: #ffffff;
-  /* Status palette — sea-green, mustard, indigo */
-  --success: #3f6e6b;
-  --success-foreground: #ffffff;
-  --warning: #c79545;
-  --warning-foreground: #15213a;
-  --info: #364e81;
-  --info-foreground: #ffffff;
-  /* Dedicated brand mustard for page-title display and wordmark on light
-     surfaces. Shares the hex value of --warning but stays separate so status
-     semantics are not hijacked by brand chrome. Consumed through the @theme
-     inline binding in theme.css as `text-brand-mustard`. */
-  --brand-mustard: #c79545;
-  /* The drawing's MUSTARD INK (`--mustard-ink`, specs/app-artifact-review.html)
-     — the darkened mustard the drawing writes text and glyphs in when they sit
-     on a warm mustard tint: the review gate's header glyph inside its tile, the
-     awaiting-your-decision pill, and the `· pinned` marker that is the one
-     highlighted fact on an otherwise muted mono line. It is an INK, not a
-     ground: `--warning` / `--brand-mustard` is the tint it is read on, and at
-     that tint's own value text would not clear the contrast floor. Consumed as
-     `text-mustard-ink` through the @theme inline binding in theme.css. */
-  --mustard-ink: #7a5a1f;
-  /* THE DRAWING'S INDIGO, THEME-INVARIANT (cinatra#3279). The ratified
-     lifecycle-cards drawing §VI draws the chosen option row "taking the indigo
-     edge and tint", and the scheduling step's own drawing writes that edge
-     literally — `1px solid var(--blue)` over
-     `linear-gradient(rgba(54,78,129,0.05), rgba(54,78,129,0.05))`. Both
-     palettes draw the SAME indigo there: the colour MARKS THE CHOICE, it is
-     not the palette's own action colour, so it cannot be carried by a token a
-     palette re-declares. `--accent` is re-declared near-white below in `.dark`
-     and `--primary` aliases it, which is exactly how the chosen row lost the
-     drawn colour in the dark palette.
-     DECLARED HERE ONLY — like the type scale above, no `.cinatra` and no
-     `.dark` override — so the literal inherits into every palette unchanged.
-     Consumed as `border-indigo-ink` / `bg-indigo-ink/5` through the @theme
-     inline binding in theme.css. */
-  --indigo-ink: #364e81;
-  /* Marketplace review stars (design spec §V reviews drawing): the storefront
-     rating amber + its empty-star warm grey. Deliberately OUTSIDE the status
-     palette — star ratings mirror the public storefront's commerce chrome,
-     not app status semantics. Consumed via `text-rating-star` /
-     `bg-rating-star` / `text-rating-star-muted` through @theme inline. */
-  --rating-star: #f5a623;
-  --rating-star-muted: #d0cbbd;
-  /* Attention-counter digit (notifications spec §IV bell badge, cinatra#2460):
-     ALWAYS white, in BOTH themes — the pill's solid red fill (--cinatra-red)
-     never flips with the theme, so neither may its text. Deliberately NOT
-     --destructive-foreground (that token is theme-varying by construction:
-     #ffffff light / oklch(0.984 …) dark). :root only, no .cinatra/.dark
-     overrides — theme-invariant like the type scale and --brand-mustard.
-     Consumed via `text-attention-foreground` through @theme inline. */
-  --attention-foreground: #ffffff;
-  --border: var(--line);
-  /* Input chrome carries the strong navy line, not the low-alpha hairline.
-     Cascades through every shadcn primitive that uses `border-input`. */
-  /* Control chrome (cinatra#3107) — a control BOUNDARY is its own line token,
-     held at or above the 3:1 non-text contrast floor against the grounds a
-     control sits on. In the light palette that is the full navy, unchanged;
-     the dark palette declares its own value. */
-  --line-control: var(--line-strong);
-  --input: var(--line-control);
-  /* Control FILL (cinatra#3107). shadcn reuses the boundary token as a tinted
-     control ground (`dark:bg-input/30`, `/50`, `/80`). Strengthening the
-     BOUNDARY must not restyle those fills, so the fill keeps its own token,
-     pinned to the value `--input` carried before the boundary was raised.
-     Consumed via `bg-input-fill` through the theme layer. */
-  --input-fill: var(--line-strong);
-  --ring: var(--accent);
-  --radius: 0.625rem;
-
-  /* Accent-foreground + chart tokens.
-     Chart palette uses indigo / sea-green / mustard / burgundy / red. */
-  --accent-foreground: var(--foreground);
-  --chart-1: #364e81;
-  --chart-2: #3f6e6b;
-  --chart-3: #c79545;
-  --chart-4: #7a2e3a;
-  --chart-5: #a6384f;
 }
 
 /* =====================================================================
@@ -237,6 +115,11 @@
   --surface: #f7f7f3;
   --surface-strong: #ffffff;
   --surface-muted: #e8e8e3;
+  /* Toolbar ground (design-system.html §Toolbar): spec chrome #dcddd5, darker
+     than --surface-muted on purpose: embedded controls are borderless, so the
+     ground itself must read as the container. §Nested toolbar: child levels
+     lighten ~6L toward the page, stopping short of the paper. Spec values are
+     enforced by scripts/audit/toolbar-tokens.mjs. */
   --toolbar: #dcddd5;
   --toolbar-l2: #e3e4dc;
   --toolbar-l3: #e9eae2;
@@ -271,9 +154,17 @@
   --warning-foreground: #15213a;
   --info: #364e81;
   --info-foreground: #ffffff;
+  /* Dedicated brand mustard for page-title display and wordmark on light
+     surfaces. Shares the hex value of --warning but stays separate so status
+     semantics are not hijacked by brand chrome (`text-brand-mustard`). */
   --brand-mustard: #c79545;
-  /* The drawing's mustard INK, re-declared so the palette resolves wherever
-     the class lands (see `:root` for the reading). */
+  /* The drawing's MUSTARD INK (`--mustard-ink`, specs/app-artifact-review.html):
+     the darkened mustard the drawing writes text and glyphs in when they sit
+     on a warm mustard tint (the review gate's header glyph, the
+     awaiting-your-decision pill, the `· pinned` marker). It is an INK, not a
+     ground: `--warning` / `--brand-mustard` is the tint it is read on, and at
+     that tint's own value text would not clear the contrast floor. Consumed as
+     `text-mustard-ink` through the @theme inline binding in theme.css. */
   --mustard-ink: #7a5a1f;
   --border: var(--line);
   /* Control chrome (cinatra#3107) — a control BOUNDARY is its own line token,
@@ -305,6 +196,21 @@
   --chart-3: #c79545;
   --chart-4: #7a2e3a;
   --chart-5: #a6384f;
+
+  /* THE THEME-INVARIANT NAMES (cinatra#5613). These five carry the same value
+     in every pack and mode, by their own rules: the drawing's indigo marks a
+     chosen row in both palettes (cinatra#3279); the storefront rating stars
+     mirror the public commerce chrome, not the status palette; the attention
+     digit is always white on the brand red that never flips (cinatra#2460).
+     They are declared in each pack block, never in `:root`, so the core holds
+     no colour; `src/lib/notifications/__tests__/bell-badge-spec-treatment.test.ts`
+     and `packages/agents/src/__tests__/schedule-card-chosen-row-indigo-3279.test.tsx`
+     hold the four blocks to one value. */
+  --indigo-ink: #364e81;
+  --rating-star: #f5a623;
+  --rating-star-muted: #d0cbbd;
+  --attention-foreground: #ffffff;
+  --accent-foreground: var(--foreground);
 }
 
 /* =====================================================================
@@ -431,15 +337,35 @@
   --chart-3: oklch(0.769 0.188 70.08);
   --chart-4: oklch(0.627 0.265 303.9);
   --chart-5: oklch(0.645 0.246 16.439);
+
+  /* THE THEME-INVARIANT NAMES (cinatra#5613). These five carry the same value
+     in every pack and mode, by their own rules: the drawing's indigo marks a
+     chosen row in both palettes (cinatra#3279); the storefront rating stars
+     mirror the public commerce chrome, not the status palette; the attention
+     digit is always white on the brand red that never flips (cinatra#2460).
+     They are declared in each pack block, never in `:root`, so the core holds
+     no colour; `src/lib/notifications/__tests__/bell-badge-spec-treatment.test.ts`
+     and `packages/agents/src/__tests__/schedule-card-chosen-row-indigo-3279.test.tsx`
+     hold the four blocks to one value. */
+  --indigo-ink: #364e81;
+  --rating-star: #f5a623;
+  --rating-star-muted: #d0cbbd;
+  --attention-foreground: #ffffff;
+  /* Brand chrome, the same in both modes (cinatra#5160 owns the gold). */
+  --brand-mustard: #c79545;
+  /* The mid stripe is drawn by no utility in the product (see --stripe-light
+     above); it carries the light literal so the name resolves in a nested
+     dark frame too. */
+  --stripe-mid: #b8c4d4;
 }
 
 /* =====================================================================
    neutral, light mode: the default pack
    Written from scripts/design/pack-map.json. The second selector paints a
    root with no pack or an unknown one; the third a nested light frame.
-   Every colour, radius and shadow name is declared, so no retro default of
-   `:root` leaks through; the names the map keeps (`--indigo-ink`, the rating
-   stars, `--attention-foreground`) stay at their `:root` value.
+   Every colour, radius and shadow name is declared, so no retro default
+   leaks through; the names the map keeps (`--indigo-ink`, the rating stars,
+   `--attention-foreground`) are written here at their one value.
    ===================================================================== */
 :root[data-theme="neutral"]:not([data-mode="dark"]),
 :root:not([data-theme="retro"]):not([data-mode="dark"]),
@@ -509,6 +435,20 @@
   --logo-color: #15213a;
   --cinatra-red: #a6384f;
   --brand-mustard: #c79545;
+
+  /* THE THEME-INVARIANT NAMES (cinatra#5613). These five carry the same value
+     in every pack and mode, by their own rules: the drawing's indigo marks a
+     chosen row in both palettes (cinatra#3279); the storefront rating stars
+     mirror the public commerce chrome, not the status palette; the attention
+     digit is always white on the brand red that never flips (cinatra#2460).
+     They are declared in each pack block, never in `:root`, so the core holds
+     no colour; `src/lib/notifications/__tests__/bell-badge-spec-treatment.test.ts`
+     and `packages/agents/src/__tests__/schedule-card-chosen-row-indigo-3279.test.tsx`
+     hold the four blocks to one value. */
+  --indigo-ink: #364e81;
+  --rating-star: #f5a623;
+  --rating-star-muted: #d0cbbd;
+  --attention-foreground: #ffffff;
 }
 
 /* =====================================================================
@@ -582,4 +522,18 @@
   --logo-color: #eef1f7;
   --cinatra-red: #a6384f;
   --brand-mustard: #c79545;
+
+  /* THE THEME-INVARIANT NAMES (cinatra#5613). These five carry the same value
+     in every pack and mode, by their own rules: the drawing's indigo marks a
+     chosen row in both palettes (cinatra#3279); the storefront rating stars
+     mirror the public commerce chrome, not the status palette; the attention
+     digit is always white on the brand red that never flips (cinatra#2460).
+     They are declared in each pack block, never in `:root`, so the core holds
+     no colour; `src/lib/notifications/__tests__/bell-badge-spec-treatment.test.ts`
+     and `packages/agents/src/__tests__/schedule-card-chosen-row-indigo-3279.test.tsx`
+     hold the four blocks to one value. */
+  --indigo-ink: #364e81;
+  --rating-star: #f5a623;
+  --rating-star-muted: #d0cbbd;
+  --attention-foreground: #ffffff;
 }

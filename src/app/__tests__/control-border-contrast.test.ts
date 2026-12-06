@@ -66,7 +66,8 @@ const DARK = declarations(block(".dark"));
 
 /**
  * Resolve a token through its `var()` chain within a theme, falling back to
- * `:root` for anything the theme does not re-declare — the cascade's own rule.
+ * `:root` for the radius and type names the pack blocks share (cinatra#5613:
+ * `:root` declares no colour, so every palette reading comes from a pack block).
  */
 function resolve(theme: Map<string, string>, token: string, seen = new Set<string>()): string {
   if (seen.has(token)) throw new Error(`cyclic token chain at ${token}`);
@@ -87,7 +88,6 @@ function grounds(theme: Map<string, string>) {
 }
 
 const THEMES: Array<[string, Map<string, string>]> = [
-  ["light (:root)", ROOT],
   ["light (.cinatra)", CINATRA],
   ["dark (.dark)", DARK],
 ];
@@ -108,10 +108,9 @@ describe("--input, the resting outline of every form control", () => {
   }
 
   it("keeps the light reading at the full-navy value it always had", () => {
-    expect(resolve(ROOT, "--input")).toBe("#15213a");
     expect(resolve(CINATRA, "--input")).toBe("#15213a");
     expect(
-      contrastAgainst(resolve(ROOT, "--input"), resolve(ROOT, "--background")),
+      contrastAgainst(resolve(CINATRA, "--input"), resolve(CINATRA, "--background")),
     ).toBeGreaterThan(12);
   });
 
@@ -126,13 +125,13 @@ describe("--input, the resting outline of every form control", () => {
 
 describe("the tokens that must NOT move with it", () => {
   it("leaves the section-divider hairline untouched in both themes", () => {
-    expect(ROOT.get("--line")).toBe("rgba(21, 33, 58, 0.14)");
+    expect(ROOT.has("--line"), ":root carries no colour (cinatra#5613)").toBe(false);
     expect(CINATRA.get("--line")).toBe("rgba(21, 33, 58, 0.14)");
     expect(DARK.get("--line")).toBe("oklch(1 0 0 / 10%)");
   });
 
   it("keeps the light section rule and uses the approved dark palette ink", () => {
-    expect(ROOT.get("--line-strong")).toBe("#15213a");
+    expect(ROOT.has("--line-strong"), ":root carries no colour (cinatra#5613)").toBe(false);
     expect(CINATRA.get("--line-strong")).toBe("#15213a");
     expect(
       DARK.get("--line-strong"),
