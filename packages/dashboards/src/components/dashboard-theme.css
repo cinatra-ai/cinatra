@@ -20,9 +20,11 @@
  * for contrast). Animation/font tokens keep DC defaults.
  *
  * `--dc-primary-rgb` is the one variable that cannot use `var(--…)` (DC
- * uses it inside `rgba(var(--dc-primary-rgb), <alpha>)`) so we hardcode
- * the RGB equivalents per theme. Light --accent #2d4a8a → 45, 74, 138.
- * Dark --accent oklch(0.929 0.013 255.508) ≈ #e2e8f0 → 226, 232, 240.
+ * uses it inside `rgba(var(--dc-primary-rgb), <alpha>)`), so it is written
+ * as the RGB triple of `--primary` once per pack and mode, under the same
+ * selector list as the pack block that declares `--primary` (see the
+ * section at the end of the token map). A test pins each triple to the
+ * pack's value.
  */
 
 /* The token block must out-rank drizzle-cube's own dark block, which it
@@ -72,8 +74,9 @@
   --dc-primary-hover: color-mix(in srgb, var(--primary) 85%, var(--foreground));
   --dc-primary-content: var(--primary-foreground);
   --dc-primary-bg: color-mix(in srgb, var(--primary) 12%, var(--card));
-  /* `--dc-primary-rgb` is declared per mode below, not here: the root
-     selectors of this block (0,2,0) would beat the dark override. */
+  /* `--dc-primary-rgb` is declared per pack and mode below, not here: the
+     root selectors of this block (0,2,0) would beat the pack rules' class
+     forms (`.cinatra`, `.dark`). */
 
   /* Accent family */
   --dc-accent: var(--accent);
@@ -147,27 +150,46 @@
 
 /* `--dc-primary-rgb` is the one value drizzle-cube needs as an RGB triple
    (inside `rgba(var(--dc-primary-rgb), <alpha>)`), so it cannot read a
-   token and is declared per mode. The dark rule keys on the MODE axis,
-   `data-mode="dark"` (cinatra#4727); the application no longer sets the
-   `.dark` class on the root (cinatra#4728), the class form stays for the
-   review island's dark frame. The dark rule carries the same root selectors
-   as the token block (0,2,0), so it beats the light rule on a dark root and
-   ties-and-wins on a dark island. The colour tokens themselves need no dark
-   rule: the token block above wins in both modes and its `var(--...)` chain
-   inverts with the pack (cinatra#4641). The dark value is the retro pack's
-   dark accent; the neutral pack's dark accent (#8fb0cc) is not represented
-   here, see cinatra#4641. */
-:root,
-.light,
-[data-mode="light"] {
-  --dc-primary-rgb: 45, 74, 138; /* light --accent #2d4a8a */
+   token. It is the triple of `--primary`, written once per pack and mode
+   under the SAME selector list as the block in packages/design/src/tokens.css
+   that declares `--primary` for that pack and mode. Equal selector lists
+   give equal specificity and the same relative rule order, so the cascade
+   picks the same pack block for the triple as for `--primary` on every
+   element: the root (pack on
+   `data-theme`, mode on `data-mode`, cinatra#4727/#4728), a mode island
+   inside the root, and the `.cinatra` / `.dark` class forms the retro
+   blocks keep for the review island. It is not declared in the token block
+   above: that block's root selectors (0,2,0) would beat the pack rules'
+   class forms. `dashboard-theme-dark-precedence.test.ts` pins each triple
+   to the pack value and each selector list to the pack block
+   (cinatra#4641). */
+
+/* retro, light: `--primary` #364e81 */
+:root[data-theme="retro"]:not([data-mode="dark"]),
+[data-theme="retro"] [data-mode="light"],
+.cinatra {
+  --dc-primary-rgb: 54, 78, 129;
 }
 
-:root.dark,
-:root[data-mode="dark"],
-.dark,
-[data-mode="dark"] {
-  --dc-primary-rgb: 226, 232, 240; /* dark --accent oklch(0.929 0.013 255.508) ≈ #e2e8f0 */
+/* retro, dark: `--primary` → `--accent` oklch(0.929 0.013 255.508) */
+:root[data-theme="retro"][data-mode="dark"],
+[data-theme="retro"] [data-mode="dark"],
+.dark {
+  --dc-primary-rgb: 226, 232, 240;
+}
+
+/* neutral, light: `--primary` → `--accent` #44657f */
+:root[data-theme="neutral"]:not([data-mode="dark"]),
+:root:not([data-theme="retro"]):not([data-mode="dark"]),
+:root:not([data-theme="retro"]) [data-mode="light"] {
+  --dc-primary-rgb: 68, 101, 127;
+}
+
+/* neutral, dark: `--primary` → `--accent` #8fb0cc */
+:root[data-theme="neutral"][data-mode="dark"],
+:root:not([data-theme="retro"])[data-mode="dark"],
+:root:not([data-theme="retro"]) [data-mode="dark"] {
+  --dc-primary-rgb: 143, 176, 204;
 }
 
 /* Dashboard toolbar
