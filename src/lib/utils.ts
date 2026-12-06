@@ -28,6 +28,16 @@ export const TYPE_TOKEN_CLASS_GROUPS = {
     "text-message",
     "text-micro",
     "text-code-inline",
+    "text-row-title",
+    "text-reading",
+    "text-fact-line",
+    "text-confirm-title",
+    "text-confirm-body",
+    "text-modal-title",
+    "text-rating-average",
+    "text-scope-caption",
+    "text-scope-empty-title",
+    "text-scope-empty-help",
   ],
   tracking: [
     "tracking-title-tight",
@@ -35,6 +45,7 @@ export const TYPE_TOKEN_CLASS_GROUPS = {
     "tracking-kicker-wide",
     "tracking-page-label",
     "tracking-badge",
+    "tracking-picker-prefix",
   ],
 };
 
