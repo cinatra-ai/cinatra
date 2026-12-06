@@ -1,24 +1,36 @@
 {
-  "_doc": "Raw-colour allowlist (cinatra#5614). `files`: a repo-relative path or glob the inventory never counts, with the reason it may carry a colour literal. `values`: a literal that does not count anywhere. Everything else is counted by scripts/design/scan-raw-colors.mjs and ratcheted by scripts/design/baselines/raw-colors.json; the cleanup of that debt is cinatra#5613. A new entry here needs a reason a reviewer can check; debt goes into the baseline, not here.",
+  "_doc": "Raw-colour allowlist (cinatra#5614). `files`: a repo-relative path or glob the inventory never counts, with the reason it may carry a colour literal. `values`: a literal that does not count anywhere (white, black and the black overlays: the neutral literals). A keyword the scanner never reports (transparent, currentColor, inherit, none) needs no entry. Everything else is counted by scripts/design/scan-raw-colors.mjs and ratcheted by scripts/design/baselines/raw-colors.json; the cleanup of that debt is cinatra#5613. A new entry here needs a reason a reviewer can check, and an entry stays only while it hides a literal in a production file (raw-colors-inventory.test.mjs checks both); debt goes into the baseline, not here.",
   "files": [
-    { "path": "packages/design/src/tokens.css", "reason": "the one token source: every pack value is declared here" },
-    { "path": "packages/design/src/theme.css", "reason": "the Tailwind @theme binding of the tokens" },
-    { "path": "packages/design/src/brand/**", "reason": "the brand marks and the generated brand colours (tokens/brand.json)" },
-    { "path": "src/lib/cinatra-brand.ts", "reason": "the brand constants of the mark and the wordmark" },
-    { "path": "src/components/cinatra-logo.tsx", "reason": "the brand mark" },
-    { "path": "src/components/brand-mark.tsx", "reason": "the brand mark" },
-    { "path": "src/components/svg-icons/**", "reason": "third-party brand icons carry their owner's colours" },
-    { "path": "src/components/connector-brand-icons.tsx", "reason": "third-party brand icons carry their owner's colours" },
-    { "path": "src/app/global-error.tsx", "reason": "the crash page renders without a stylesheet (cinatra#4729 gives it generated defaults)" },
-    { "path": "src/lib/color-contrast.ts", "reason": "colour maths: parses and measures colours, paints nothing" },
-    { "path": "src/lib/theme/**", "reason": "the theme library: colour maths, the validator and the builder parse colours, paint nothing" },
-    { "path": "src/app/design-fixtures/**", "reason": "fixtures the design suite photographs; they show tokens and reference values" }
+    {
+      "path": "packages/design/src/tokens.css",
+      "reason": "the one token source: every pack value is declared here"
+    },
+    {
+      "path": "packages/design/src/brand/**",
+      "reason": "the brand marks and the generated brand colours (tokens/brand.json)"
+    },
+    {
+      "path": "src/components/brand-mark.tsx",
+      "reason": "the brand mark"
+    },
+    {
+      "path": "src/components/connector-brand-icons.tsx",
+      "reason": "third-party connector brand marks carry their owner's colours (Apollo, LinkedIn); a host mark reads tokens"
+    },
+    {
+      "path": "src/app/global-error.tsx",
+      "reason": "the crash page renders without a stylesheet (cinatra#4729 gives it generated defaults)"
+    },
+    {
+      "path": "src/lib/theme/**",
+      "reason": "the theme library: colour maths, the validator and the builder parse colours, paint nothing; its prose names rgb(a) and color-mix()"
+    },
+    {
+      "path": "src/app/design-fixtures/**",
+      "reason": "fixtures the design suite photographs; the swatch notes name a reference value in prose"
+    }
   ],
   "values": [
-    "currentColor",
-    "inherit",
-    "transparent",
-    "none",
     "#fff",
     "#FFF",
     "#ffffff",
