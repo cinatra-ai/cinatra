@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-06T00:03:41.201Z",
+  "generatedAt": "2026-12-06T06:15:18.572Z",
   "source": [
     "packages/design/src/tokens.css",
     "packages/design/src/theme.css"
@@ -94,6 +94,8 @@
       "--rating-star": "#f5a623",
       "--rating-star-muted": "#d0cbbd",
       "--attention-foreground": "#ffffff",
+      "--indigo-ink-foreground": "#ffffff",
+      "--brand-navy": "#15213a",
       "--accent-foreground": "var(--foreground)"
     },
     ".dark": {
@@ -162,6 +164,8 @@
       "--rating-star": "#f5a623",
       "--rating-star-muted": "#d0cbbd",
       "--attention-foreground": "#ffffff",
+      "--indigo-ink-foreground": "#ffffff",
+      "--brand-navy": "#15213a",
       "--brand-mustard": "#c79545",
       "--stripe-mid": "#b8c4d4"
     },
@@ -234,7 +238,9 @@
       "--indigo-ink": "#364e81",
       "--rating-star": "#f5a623",
       "--rating-star-muted": "#d0cbbd",
-      "--attention-foreground": "#ffffff"
+      "--attention-foreground": "#ffffff",
+      "--indigo-ink-foreground": "#ffffff",
+      "--brand-navy": "#15213a"
     },
     ":root[data-theme=\"neutral\"][data-mode=\"dark\"]": {
       "--background": "#0b0e14",
@@ -305,7 +311,9 @@
       "--indigo-ink": "#364e81",
       "--rating-star": "#f5a623",
       "--rating-star-muted": "#d0cbbd",
-      "--attention-foreground": "#ffffff"
+      "--attention-foreground": "#ffffff",
+      "--indigo-ink-foreground": "#ffffff",
+      "--brand-navy": "#15213a"
     },
     "@theme inline": {
       "--color-cinatra-red": "var(--cinatra-red)",
@@ -345,8 +353,10 @@
       "--color-info": "var(--info)",
       "--color-info-foreground": "var(--info-foreground)",
       "--color-brand-mustard": "var(--brand-mustard)",
+      "--color-brand-navy": "var(--brand-navy)",
       "--color-mustard-ink": "var(--mustard-ink)",
       "--color-indigo-ink": "var(--indigo-ink)",
+      "--color-indigo-ink-foreground": "var(--indigo-ink-foreground)",
       "--color-attention-foreground": "var(--attention-foreground)",
       "--color-rating-star": "var(--rating-star)",
       "--color-rating-star-muted": "var(--rating-star-muted)",

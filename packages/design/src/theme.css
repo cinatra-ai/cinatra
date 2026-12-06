@@ -63,6 +63,11 @@
      border-brand-mustard. Separate from --warning so page-title display and
      wordmark do not collide with status semantics. */
   --color-brand-mustard: var(--brand-mustard);
+  /* Brand navy utility: bg-brand-navy / text-brand-navy. The retro light ink
+     held in both palettes, for the extension card's five-percent hover wash
+     (app-extensions §IV.3); `--foreground` flips in the dark palette and
+     this one does not. */
+  --color-brand-navy: var(--brand-navy);
   /* Mustard INK utility: text-mustard-ink / bg-mustard-ink / border-mustard-ink.
      The drawing names this colour by itself and it has no counterpart among the
      status tokens — `--warning` is the TINT it is read on, never the reading. */
@@ -72,6 +77,10 @@
      tint, and it holds in BOTH palettes — `--primary` is the palette's action
      colour, which the dark palette moves, and this one does not move. */
   --color-indigo-ink: var(--indigo-ink);
+  /* Ink on the indigo: text-indigo-ink-foreground. White in both palettes,
+     as the scheduling step draws a pressed half (`text-white` named the
+     colour by itself until cinatra#5613). */
+  --color-indigo-ink-foreground: var(--indigo-ink-foreground);
   /* Attention-counter digit utility (spec §IV bell badge): always-white text
      on the solid red attention pill, theme-invariant by construction. */
   --color-attention-foreground: var(--attention-foreground);
