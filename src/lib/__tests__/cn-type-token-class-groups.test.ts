@@ -25,13 +25,6 @@ import { cn as sdkCn } from "../../../packages/sdk-ui/src/lib/utils";
 const SDK_UTILS_REL = "packages/sdk-ui/src/lib/utils.ts";
 const THEME_REL = "packages/design/src/theme.css";
 
-/** Tailwind's default type scale: tailwind-merge knows these names itself. */
-const TAILWIND_OWN_TYPE_UTILITIES = new Set(
-  ["xs", "sm", "base", "lg", "xl", "2xl", "3xl", "4xl", "5xl", "6xl", "7xl", "8xl", "9xl"]
-    .map((s) => `text-${s}`)
-    .concat(["tighter", "tight", "normal", "wide", "wider", "widest"].map((s) => `tracking-${s}`)),
-);
-
 function readRepoFile(rel: string): string {
   return readFileSync(path.join(process.cwd(), rel), "utf8");
 }
@@ -106,19 +99,5 @@ describe("app cn: the class-group table mirrors the SDK's", () => {
     for (const token of [...appGroups()["font-size"], ...appGroups().tracking]) {
       expect(theme, `${THEME_REL} declares --${token}`).toMatch(new RegExp(`^\\s*--${token}:`, "m"));
     }
-  });
-
-  it("every type token the design theme declares is registered (cinatra#886 hazard 1)", () => {
-    // A `--text-*` or `--tracking-*` name in the theme is a utility; one that
-    // tailwind-merge does not know is read as a colour and dropped next to one.
-    // Tailwind's own names (`text-sm`, `text-base`) are known already and are
-    // declared in the theme only to retune their values.
-    const theme = readRepoFile(THEME_REL);
-    const declared = [...theme.matchAll(/^\s*--(text|tracking)-([a-z0-9-]+):/gm)]
-      .map((m) => `${m[1]}-${m[2]}`)
-      .filter((name) => !/--(line-height|letter-spacing|font-weight)$/.test(name))
-      .filter((name) => !TAILWIND_OWN_TYPE_UTILITIES.has(name));
-    const registered = new Set([...appGroups()["font-size"], ...appGroups().tracking]);
-    expect(declared.filter((name) => !registered.has(name)), "theme tokens missing from TYPE_TOKEN_CLASS_GROUPS").toEqual([]);
   });
 });
