@@ -1123,7 +1123,6 @@ describe("self-rendering-extensions border gate — the statements of an empty f
     bundle: "packages/sdk-extensions/src/artifact-client-bundle.ts",
     contractTest: "packages/sdk-extensions/src/__tests__/design-primitives-contract.test.ts",
     contractDoc: "docs/internals/contracts/host-shared-primitives-contract.md",
-    vendor: "scripts/extensions/vendor-extension-primitives.mjs",
     baseline: FLOOR_FILE,
   };
   const OLD_CLAIMS = [
@@ -1152,9 +1151,15 @@ describe("self-rendering-extensions border gate — the statements of an empty f
     ["H7", "contractDoc", "Remove the package's pairs from the border floor and move its dev-lock pin. (Only a kind:agent package also has a VENDOR_MANIFEST entry to drop; see #3470.)"],
     ["H8", "contractDoc", "## What this slice did not do"],
     ["H8", "contractDoc", "Migrated since: #3509, #3510 and #3471; the border floor is empty."],
-    ["H9", "vendor", "The copies those packages carried were recorded by the shrink-only baseline of scripts/extensions/self-rendering-extensions-border-gate.mjs until #3471 emptied it; that gate now refuses any copy in either kind outright."],
     ["H10", "baseline", "The floor emptied with #3471 and stays empty: a design-primitive copy under src/components/ui/ of a synced kind:connector / kind:artifact package fails the gate."],
   ];
+
+  it("the vendoring script is retired: no file of it and no workflow step runs it", () => {
+    expect(realFs.existsSync(join(REPO_ROOT, "scripts/extensions/vendor-extension-primitives.mjs"))).toBe(false);
+    expect(readFileSync(join(REPO_ROOT, ".github/workflows/build-image.yml"), "utf8")).not.toContain(
+      "vendor-extension-primitives",
+    );
+  });
 
   it("holds only while the committed floor is empty", () => {
     expect(JSON.parse(readFileSync(join(REPO_ROOT, FLOOR_FILE), "utf8")).copies).toEqual({});

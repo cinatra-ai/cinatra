@@ -19,10 +19,10 @@ import { Badge } from "@/components/ui/badge";
 // `success` / `destructive` variants with a SOLID override: `bg-success` /
 // `bg-destructive` (replacing the variant's default soft `/10` tint) plus the
 // matching white `-foreground` text/icon token — via `className`, so the
-// shared `ui/badge.tsx` primitive (vendored verbatim into five extension
+// shared `ui/badge.tsx` primitive (once vendored verbatim into five extension
 // repos — drupal-assistant-connector, tailscale-connector,
-// wordpress-mcp-connector, drupal-mcp-connector, wordpress-assistant-connector
-// — see scripts/extensions/vendor-extension-primitives.mjs) is untouched.
+// wordpress-mcp-connector, drupal-mcp-connector, wordpress-assistant-connector;
+// the vendoring script is retired) is untouched.
 // `dark:bg-success` / `dark:bg-destructive` explicitly override the variant's
 // own `dark:bg-success/20` soft tint (tailwind-merge drops the conflicting
 // class; the `--success`/`--destructive` CSS custom properties themselves
