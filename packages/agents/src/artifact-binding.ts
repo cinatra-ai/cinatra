@@ -737,8 +737,52 @@ const FILING_TOOL_REQUIRED_TEXT = new Map<string, readonly string[]>([
   [ARTIFACT_PAGE_CAPTURE_TOOL, ["title", "url"]],
 ]);
 
-/** URL marker identifying the deterministic passthrough route. */
-export const AGENTS_PASSTHROUGH_URL_MARKER = "/api/agents/passthrough";
+/** cinatra#5542: the one form of a step `url` that calls the host's passthrough route. */
+export const HOST_PASSTHROUGH_URL = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
+
+/** True when a step's `url` calls the host's passthrough route: the exact string, compared whole. The publish check,
+ *  the artifact collectors and the runtime lint all read a step through this one function. */
+export function isHostPassthroughUrl(url: unknown): boolean {
+  return url === HOST_PASSTHROUGH_URL;
+}
+
+/** True when a `url` names the passthrough path in any other form. The flow service sends the run's token to every
+ *  call on the base host and the passthrough headers to every such call whose URL contains `/agents/passthrough`
+ *  (docker/wayflow/agent_loader.py), so this reads wider than that: case-folded, percent-decoded, backslashes and
+ *  repeated or `./` path segments folded. The compile refuses such a step (PASSTHROUGH_URL_FORM_REFUSED). */
+export function isOtherPassthroughUrlForm(url: unknown): boolean {
+  if (typeof url !== "string" || isHostPassthroughUrl(url)) return false;
+  let text = url;
+  for (let i = 0; i < 3; i++) {
+    try {
+      text = decodeURIComponent(text);
+    } catch {
+      break;
+    }
+  }
+  text = text.toLowerCase().replace(/\\/g, "/").replace(/\/(?:\.?\/)+/g, "/");
+  return text.includes("/agents/passthrough");
+}
+
+/** The ids of the components (any depth, any `component_type`) whose `url` is another passthrough form, each once. */
+export function findOtherPassthroughUrlForms(document: unknown): string[] {
+  const ids = new Set<string>();
+  const seen = new Set<object>();
+  const visit = (value: unknown, owner: string): void => {
+    if (!value || typeof value !== "object" || seen.has(value)) return;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, owner);
+      return;
+    }
+    const comp = value as Record<string, unknown>;
+    const id = typeof comp.id === "string" ? comp.id : owner;
+    if (typeof comp.component_type === "string" && isOtherPassthroughUrlForm(comp.url)) ids.add(id);
+    for (const child of Object.values(comp)) visit(child, id);
+  };
+  visit(document, "$");
+  return [...ids];
+}
 
 export type CollectedArtifactMaterializeNode = {
   /** The calling ApiNode's component id — the ledger `output_id` identity. */
@@ -771,7 +815,7 @@ function walkPassthroughApiNodes(
     if (!isPlainObject(value)) return;
     if (value.component_type === "ApiNode") {
       const url = value.url;
-      if (typeof url === "string" && url.includes(AGENTS_PASSTHROUGH_URL_MARKER)) {
+      if (isHostPassthroughUrl(url)) {
         visit(value, refKey, path);
       }
     }

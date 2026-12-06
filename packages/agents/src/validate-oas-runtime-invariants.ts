@@ -128,7 +128,7 @@ import {
   collectArtifactMaterializeNodesFromOasDocument,
   ARTIFACT_MATERIALIZE_TOOL,
   ARTIFACT_PAGE_CAPTURE_TOOL,
-  AGENTS_PASSTHROUGH_URL_MARKER,
+  isHostPassthroughUrl,
   readArtifactReviewTargetsInput,
   describeRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholdersInDocument,
@@ -2231,7 +2231,7 @@ export function scanOasForArtifactParityFindings(
 function scanPassthroughWriteDataflow(flow: FlowComponent): ReviewFinding[] {
   const findings: ReviewFinding[] = [];
   for (const node of flow.apiNodes) {
-    if (node.url === null || !node.url.includes(AGENTS_PASSTHROUGH_URL_MARKER)) continue;
+    if (!isHostPassthroughUrl(node.url)) continue;
     if (node.tool === null || !ARTIFACT_PARITY_WRITE_TOOLS.has(node.tool)) continue;
     // Parity only meaningful when inputs[] is explicitly declared; an absent
     // inputs[] means pyagentspec auto-infers, and there is no declared input to
@@ -2455,7 +2455,7 @@ export function scanOasForUndeclaredTypeSaves(
   const findings: ReviewFinding[] = [];
   for (const flow of iterFlowComponents(parsed)) {
     for (const node of flow.apiNodes) {
-      if (node.url === null || !node.url.includes(AGENTS_PASSTHROUGH_URL_MARKER)) continue;
+      if (!isHostPassthroughUrl(node.url)) continue;
       if (node.tool === null || !ARTIFACT_PARITY_WRITE_TOOLS.has(node.tool)) continue;
 
       const haystacks = [node.placeholderSourceText];
