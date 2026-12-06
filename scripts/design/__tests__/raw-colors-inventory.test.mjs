@@ -17,7 +17,7 @@ let compareWithBaseline;
 let findRawColors;
 let inventory;
 let isAllowlistedFile;
-let isExcludedFromInventory;
+let isExcludedFromInventory, isStylesheetPath;
 let listSourceFiles;
 let matchGlob;
 let readAllowlist;
@@ -37,6 +37,7 @@ beforeAll(async () => {
       inventory,
       isAllowlistedFile,
       isExcludedFromInventory,
+      isStylesheetPath,
       listSourceFiles,
       matchGlob,
       readAllowlist,
@@ -146,6 +147,29 @@ describe("the allowlist", () => {
       expect(isAllowlistedFile(rel, allowlist), rel).toBe(true);
     }
     expect(isAllowlistedFile("src/app/globals.css", allowlist)).toBe(false);
+  });
+  it("keeps a file entry only while it hides a literal in a production file (cinatra#5613 item 4)", () => {
+    const everything = listSourceFiles(REPO_ROOT, { files: [], values: allowlist.values });
+    for (const entry of allowlist.files) {
+      const matched = everything.filter((rel) => isAllowlistedFile(rel, { files: [entry] }));
+      expect(matched.length, `${entry.path} matches no production file`).toBeGreaterThan(0);
+      const hidden = matched.reduce(
+        (n, rel) =>
+          n +
+          findRawColors(readFileSync(join(REPO_ROOT, rel), "utf8"), { files: [], values: allowlist.values }, {
+            stylesheet: isStylesheetPath(rel),
+          }).length,
+        0,
+      );
+      expect(hidden, `${entry.path} hides no literal`).toBeGreaterThan(0);
+    }
+  });
+  it("lists only values the scanner can report: a hex, a colour function or a palette utility", () => {
+    // `#000` reads as an issue number in a script and as a colour in a stylesheet.
+    for (const value of allowlist.values) {
+      const asStylesheet = findRawColors(`.x { color: ${value}; }`, none, { stylesheet: true }).map((f) => f.literal);
+      expect(asStylesheet, value).toEqual([value]);
+    }
   });
 });
 
