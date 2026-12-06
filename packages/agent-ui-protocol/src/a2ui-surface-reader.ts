@@ -106,13 +106,27 @@ function id(v: unknown, what: string): string {
   return s;
 }
 
-function list(v: unknown, what: string): unknown[] {
-  if (!Array.isArray(v) || v.length > A2UI_SURFACE_BOUNDS.items) refuse(`${what} is not a list of at most ${A2UI_SURFACE_BOUNDS.items}`);
-  return v;
+/** A dense copy of a list, its length checked before any entry is read (a hole reads as undefined and is then refused). */
+function list(v: unknown, what: string, max: number = A2UI_SURFACE_BOUNDS.items): unknown[] {
+  if (!Array.isArray(v) || v.length > max) refuse(`${what} is not a list of at most ${max}`);
+  const out: unknown[] = [];
+  for (let i = 0; i < v.length; i++) out.push(v[i]);
+  return out;
+}
+
+/** The own keys of an object, read one at a time: refused at the first key past `max`, never all listed first. */
+function ownKeys(o: Obj, max: number, what: string): string[] {
+  const keys: string[] = [];
+  for (const k in o) {
+    if (!Object.hasOwn(o, k)) continue;
+    if (keys.length === max) refuse(`${what} has more than ${max} keys`);
+    keys.push(k);
+  }
+  return keys;
 }
 
 function onlyKeys(o: Obj, allowed: readonly string[], what: string): void {
-  for (const k of Object.keys(o)) if (!allowed.includes(k)) refuse(`${what} has a property this stage does not read`);
+  for (const k in o) if (Object.hasOwn(o, k) && !allowed.includes(k)) refuse(`${what} has a property this stage does not read`);
 }
 
 /**
@@ -156,12 +170,19 @@ function json(v: unknown, depth: number, budget: { left: number }): A2UiJsonValu
   if (v === null || typeof v === "boolean") return v;
   if (typeof v === "number") return Number.isFinite(v) ? v : refuse("the data model holds a number that is not finite");
   if (typeof v === "string") return str(v, "a data model string", A2UI_SURFACE_BOUNDS.textLength);
-  if (Array.isArray(v)) return v.map((x) => json(x, depth + 1, budget));
+  if (Array.isArray(v)) {
+    // Each entry is at least one value: a list longer than the budget left is refused before any entry is read.
+    if (v.length > budget.left) refuse(`the data model holds more than ${A2UI_SURFACE_BOUNDS.dataValues} values`);
+    const items: A2UiJsonValue[] = [];
+    for (let i = 0; i < v.length; i++) items.push(json(v[i], depth + 1, budget));
+    return items;
+  }
   if (!isObj(v) || ![Object.prototype, null].includes(Object.getPrototypeOf(v))) refuse("the data model holds a value that is not JSON");
   const out: A2UiJsonObject = {};
-  for (const [k, x] of Object.entries(v)) {
+  for (const k in v) {
+    if (!Object.hasOwn(v, k)) continue;
     if (FORBIDDEN_KEYS.has(k)) refuse("the data model holds a prototype key");
-    out[k] = json(x, depth + 1, budget);
+    out[k] = json(v[k], depth + 1, budget);
   }
   return out;
 }
@@ -215,11 +236,10 @@ function checkComponent(c: unknown): Checked {
       if (!isObj(action) || !isObj(action.event)) refuse(`${what} has no event action`);
       onlyKeys(action, ["event"], `the action of ${what}`);
       onlyKeys(action.event, ["name", "context"], `the action of ${what}`);
-      const raw = action.event.context ?? {};
+      // An absent context is an empty one (the spec makes it optional); a present one must be an object.
+      const raw = Object.hasOwn(action.event, "context") ? action.event.context : {};
       if (!isObj(raw)) refuse(`the context of ${what} is not an object`);
-      const keys = Object.keys(raw);
-      if (keys.length > A2UI_SURFACE_BOUNDS.items) refuse(`the context of ${what} has more than ${A2UI_SURFACE_BOUNDS.items} keys`);
-      const context = keys.map((key) => {
+      const context = ownKeys(raw, A2UI_SURFACE_BOUNDS.items, `the context of ${what}`).map((key) => {
         if (FORBIDDEN_KEYS.has(key)) refuse(`the context of ${what} has a prototype key`);
         const path = binding(raw[key], `a context value of ${what}`);
         if (path === null) refuse(`a context value of ${what} is not a binding`);
@@ -253,7 +273,10 @@ function build(components: Map<string, Checked>, data: A2UiJsonObject): A2UiSurf
       if (at === start || steps > components.size) refuse(`component ${start} is part of a cycle`);
     }
   }
-  const min = resolve(data, A2UI_MIN_SELECTED_PATH) ?? 0;
+  // A generic ChoicePicker has no minimum, so an absent key means none (0); the choice translator always writes it
+  // with a picker. A present value that is not a whole number in range is refused, null included.
+  const minRaw = resolve(data, A2UI_MIN_SELECTED_PATH);
+  const min = minRaw === undefined ? 0 : minRaw;
   const valuePaths: string[] = [];
   const contextPaths: string[] = [];
 
@@ -332,9 +355,8 @@ export function readA2UiSurface(frames: unknown): A2UiSurfaceRead {
       } else if (kind === "updateComponents") {
         onlyKeys(body, ["surfaceId", "components"], what);
         const raw = body.components;
-        if (!Array.isArray(raw) || raw.length > A2UI_SURFACE_BOUNDS.components) refuse(`${what} has no list of at most ${A2UI_SURFACE_BOUNDS.components} components`);
         const seen = new Set<string>();
-        for (const c of raw.map(checkComponent)) {
+        for (const c of list(raw, `the components of ${what}`, A2UI_SURFACE_BOUNDS.components).map(checkComponent)) {
           if (seen.has(c.id)) refuse(`${what} repeats a component id`);
           seen.add(c.id);
           components.set(c.id, c);
@@ -342,7 +364,8 @@ export function readA2UiSurface(frames: unknown): A2UiSurfaceRead {
         if (components.size > A2UI_SURFACE_BOUNDS.components) refuse(`the surface has more than ${A2UI_SURFACE_BOUNDS.components} components`);
       } else if (kind === "updateDataModel") {
         onlyKeys(body, ["surfaceId", "path", "value"], what);
-        if ((body.path ?? "/") !== "/") refuse(`${what} sets a part of the data model, which this stage does not read`);
+        // The message contract requires a string path; the choice translator always sends "/".
+        if (body.path !== "/") refuse(`${what} does not set the whole data model at the path "/"`);
         const value = json(body.value, 0, { left: A2UI_SURFACE_BOUNDS.dataValues });
         if (!isObj(value)) refuse(`${what} does not set the data model to an object`);
         data = value;
@@ -379,14 +402,16 @@ export function resolveA2UiAction(
     const pickers = nodes.flatMap((n) => (n.component === "ChoicePicker" && n.valuePath !== null ? [n] : []));
     const read = new Set(button.action.context.map((e) => e.path));
     const given = new Map<string, string[]>();
-    for (const s of selections) {
-      const picker = pickers.find((p) => p.valuePath === s.path);
-      if (picker === undefined || !read.has(s.path)) refuse("a selection is given that the action does not read");
-      if (given.has(s.path)) refuse("a selection is given twice");
+    for (const s of list(selections, "the selections")) {
+      if (!isObj(s)) refuse("a selection is not an object");
+      const path = str(s.path, "a selection path", A2UI_SURFACE_BOUNDS.pathLength);
+      const picker = pickers.find((p) => p.valuePath === path);
+      if (picker === undefined || !read.has(path)) refuse("a selection is given that the action does not read");
+      if (given.has(path)) refuse("a selection is given twice");
       const picks = list(s.selected, "a selection").map((v) => str(v, "a pick", A2UI_SURFACE_BOUNDS.idLength));
       if (new Set(picks).size !== picks.length || picks.some((v) => !picker.options.some((o) => o.value === v))) refuse("a selection holds a pick that is no option, or one twice");
       if (picks.length < picker.minSelected || (!picker.multiple && picks.length > 1)) refuse("a selection breaks its picker's minimum or single pick");
-      given.set(s.path, picks);
+      given.set(path, picks);
     }
     const context = button.action.context.map(({ key, path }) => {
       const isSelection = pickers.some((p) => p.valuePath === path);

@@ -49,9 +49,15 @@ const byId = (c: Any[], id: string) => c.find((x) => x.id === id)!;
 async function expectRead(frames: unknown, ok: boolean) {
   const { readA2UiSurface } = await load();
   expect(typeof readA2UiSurface).toBe("function");
-  const call = () => readA2UiSurface!(frames);
-  expect(call).not.toThrow();
-  const read = call();
+  // One call only, so a test that counts the reader's reads counts one reading.
+  let thrown: unknown = null;
+  let read: Reader.A2UiSurfaceRead = { ok: false, reason: "not read" };
+  try {
+    read = readA2UiSurface!(frames);
+  } catch (e) {
+    thrown = e;
+  }
+  expect(thrown).toBeNull();
   expect(read.ok, read.ok ? "accepted" : read.reason).toBe(ok);
   if (!read.ok) expect(read.reason).toMatch(/\S/);
   return read;
@@ -234,5 +240,86 @@ describe("an action that cannot be resolved is refused, never thrown", () => {
         { key: "rows", value: baseData().rows },
       ],
     });
+  });
+});
+
+describe("a present malformed value never takes a default", () => {
+  const cases: [string, () => unknown][] = [
+    ["a null minimum", () => surface((_c, d) => (d.minSelected = null))],
+    ["a data update without a path", () => [...surface(), frame("updateDataModel", { value: baseData() })]],
+    ["a data update with a null path", () => [...surface(), frame("updateDataModel", { path: null, value: baseData() })]],
+    ["a data update with a numeric path", () => [...surface(), frame("updateDataModel", { path: 1, value: baseData() })]],
+    ["a null action context", () => surface((c) => (byId(c, "submit").action.event.context = null))],
+    ["a children list with a hole", () => surface((c) => (byId(c, "root").children = new Array(3)))],
+    ["an options list with a hole", () => surface((c) => (byId(c, "choice").options.length = 3))],
+  ];
+  for (const [name, make] of cases) {
+    it(`${name} is refused`, async () => {
+      await expectRead(make(), false);
+    });
+  }
+
+  it("a list of selections that is no list is refused", async () => {
+    const { readA2UiSurface, resolveA2UiAction } = await load();
+    expect(typeof resolveA2UiAction).toBe("function");
+    const read = readA2UiSurface!(surface());
+    if (!read.ok) expect.fail(read.reason);
+    const selections: unknown = { path: "/selected", selected: ["a"] };
+    const call = () => Reflect.apply(resolveA2UiAction!, undefined, [read.model, "submit", selections]);
+    expect(call).not.toThrow();
+    expect(call()).toMatchObject({ ok: false });
+  });
+});
+
+// A list whose entries are counted as they are read: `length` is the sender's, the reads are the reader's work.
+function countedList(length: number, entry: (i: number) => unknown) {
+  const counter = { reads: 0 };
+  const isIndex = (key: string | symbol) => typeof key === "string" && /^\d+$/.test(key);
+  const list = new Proxy(new Array(length), {
+    get(target, key, receiver) {
+      if (!isIndex(key)) return Reflect.get(target, key, receiver);
+      counter.reads++;
+      return entry(Number(String(key)));
+    },
+    has: (target, key) => (isIndex(key) ? Number(String(key)) < length : Reflect.has(target, key)),
+  });
+  return { list, counter };
+}
+
+describe("a sender-sized value is bounded before it is read", () => {
+  it("a data list longer than the budget is refused without reading an entry", async () => {
+    const { list, counter } = countedList(1e6, () => 0);
+    await expectRead(surface((_c, d) => (d.big = list)), false);
+    expect(counter.reads).toBe(0);
+  });
+
+  it("a sparse data list of a million holes is refused", async () => {
+    await expectRead(surface((_c, d) => (d.big = new Array(1e6))), false);
+  });
+
+  it("a data object with more keys than the budget is refused after at most budget + 1 reads", async () => {
+    const target: Record<string, number> = {};
+    for (let i = 0; i < 20000; i++) target[`k${i}`] = i;
+    const counter = { reads: 0 };
+    const big = new Proxy(target, {
+      get(t, key, receiver) {
+        counter.reads++;
+        return Reflect.get(t, key, receiver);
+      },
+    });
+    await expectRead(surface((_c, d) => (d.big = big)), false);
+    expect(counter.reads).toBeLessThanOrEqual(B.dataValues + 1);
+  });
+
+  it("a frames list longer than its bound is refused without reading a frame", async () => {
+    const { list, counter } = countedList(B.frames + 1, () => create());
+    await expectRead(list, false);
+    expect(counter.reads).toBe(0);
+  });
+
+  it("a components list longer than its bound is refused without reading a component", async () => {
+    const { list, counter } = countedList(B.components + 1, (i) => ({ id: `t${i}`, component: "Text", text: "x" }));
+    await expectRead([create(), frame("updateComponents", { components: list })], false);
+    expect(counter.reads).toBe(0);
   });
 });
