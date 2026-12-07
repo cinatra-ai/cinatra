@@ -107,6 +107,12 @@ export type FieldRendererEntry = {
   drawsOwnSubmit?: boolean;
   /** cinatra#3035: this kind's component commits a pick as `userResponse`, and a gate drawn by it holds the card's Continue until a pick is made. */
   holdsContinueUntilPicked?: boolean;
+  /**
+   * cinatra#5445: the binding's declared kind is the setup form of a flow step
+   * (`wayflow-setup-form`). The run panel finds that step by this declaration,
+   * never by the end of its renderer id. Every binding of the kind inherits it.
+   */
+  setupForm?: boolean;
 };
 
 class FieldRendererRegistryImpl {
@@ -147,6 +153,17 @@ class FieldRendererRegistryImpl {
 }
 
 export const fieldRendererRegistry = new FieldRendererRegistryImpl();
+
+/**
+ * Whether a registered binding declares this exact renderer id a setup form
+ * (cinatra#5445). Strict id equality, like the mid-run lookup: a bare alias and
+ * an id that only ends like a declared one do not count.
+ */
+export function hasSetupFormBinding(xRenderer: string): boolean {
+  return fieldRendererRegistry
+    .list()
+    .some((e) => e.setupForm === true && e.id === xRenderer);
+}
 
 /** Whether a gate's Continue still waits for a pick: its entry declares the hold and the buffered `userResponse` is not a non-empty string (cinatra#3035). */
 export function continueAwaitsAPick(

@@ -52,7 +52,10 @@ describe("classifyMidRunHitl — strict-equality renderer IDs", () => {
     expect(classifyMidRunHitl("@cinatra/whatever:list-picker")).toBe(true);
     expect(classifyMidRunHitl("@cinatra/whatever:scrape-schema-review")).toBe(true);
     expect(classifyMidRunHitl("@cinatra/whatever:final-list-review")).toBe(true);
-    expect(classifyMidRunHitl("@cinatra/whatever:setup-form")).toBe(true);
+    // The setup form step is found by its declared kind, not by the id's end
+    // (cinatra#5445): the pinned outreach agent declares it, a look-alike does not.
+    expect(classifyMidRunHitl("@cinatra/whatever:setup-form")).toBe(false);
+    expect(classifyMidRunHitl("@cinatra-ai/email-outreach-agent:setup-form")).toBe(true);
   });
 
   it("non-HITL renderer ids return false", () => {

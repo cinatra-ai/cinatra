@@ -105,6 +105,8 @@ const RENDERER_KIND_TABLE: Readonly<Record<
     drawsOwnSubmit?: true;
     /** A component of this kind commits a pick, so its gate's Continue waits for one; see `FieldRendererEntry.holdsContinueUntilPicked` (cinatra#3035). The schema floor commits none, so a binding the floor draws never holds. */
     holdsContinueUntilPicked?: true;
+    /** A binding of this kind is a flow step's setup form; see `FieldRendererEntry.setupForm` (cinatra#5445). */
+    setupForm?: true;
     /**
      * Optional custom condition factory for kinds whose match logic goes
      * beyond strict ID equality (e.g. gmail-sender's context gating +
@@ -232,7 +234,7 @@ const RENDERER_KIND_TABLE: Readonly<Record<
   // degrades to the SchemaFieldRenderer floor here (AC4 never-blank). Same shape
   // as final-list-review above.
   "test-delivery-input": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
-  "wayflow-setup-form": { renderer: GroupedSetupFormRenderer, drawsOwnSubmit: true },
+  "wayflow-setup-form": { renderer: GroupedSetupFormRenderer, drawsOwnSubmit: true, setupForm: true },
   // MIGRATED (cinatra#1625 S8/M3): the blog-wordpress draft-confirm component
   // moved into @cinatra-ai/blog-wordpress-publish-agent. The pinned pack no
   // longer declares this binding (cinatra#3650, #4150: the host's review and
@@ -334,6 +336,8 @@ export function registerFieldRendererBindings(
         // The kind's hold travels with the binding whoever draws the step (cinatra#3035).
         // A wrapper instance that settles on the floor tells its own host (RendererFloorReportContext).
         holdsContinueUntilPicked: RENDERER_KIND_TABLE[b.kind]?.holdsContinueUntilPicked === true,
+        // The declared kind says the step is a setup form, whoever draws it (cinatra#5445).
+        setupForm: RENDERER_KIND_TABLE[b.kind]?.setupForm === true,
         midRunHitl: b.midRunHitl === true,
       });
       continue;
@@ -364,6 +368,7 @@ export function registerFieldRendererBindings(
       // The KIND's answer once more (cinatra#3035): a kind whose component commits a pick holds its gate's Continue until one is made.
       // The schema floor commits no pick, so a kind drawn by the floor never holds.
       holdsContinueUntilPicked: kindEntry.holdsContinueUntilPicked === true && kindEntry.renderer !== SchemaOnlyFloorRenderer,
+      setupForm: kindEntry.setupForm === true,
       midRunHitl: b.midRunHitl === true,
     });
   }

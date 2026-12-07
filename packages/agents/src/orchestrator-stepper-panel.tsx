@@ -1578,8 +1578,8 @@ function HitlApprovalCard({
                           approvedAt: new Date().toISOString(),
                         };
                         // Renderer approvalNote lift — for the grouped-setup
-                        // path only the `:setup-form` suffix matches (the
-                        // other lifted renderers are never grouped-setup).
+                        // path only a declared setup form binding matches
+                        // (the other lifted renderers are never grouped-setup).
                         const groupedLift = liftRendererApprovalNote(
                           interruptContext.xRenderer,
                           nextBuffered,

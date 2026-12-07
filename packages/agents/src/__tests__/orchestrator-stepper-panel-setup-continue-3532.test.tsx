@@ -170,9 +170,10 @@ vi.mock("../use-ag-ui-run-stream", () => ({
 const CONTROL_LESS_RENDERER_ID = "@cinatra-test/pack-agent:cta-like";
 /** The same, reached on a gate the panel classifies as MID-RUN (`:output`). */
 const MID_RUN_RENDERER_ID = "@cinatra-test/pack-agent:output";
-/** The same, on a GROUPED-SETUP gate (`:setup-form`) — it draws its own one
- *  submit for the whole form, and the product must add nothing beside it. */
-const GROUPED_SETUP_RENDERER_ID = "@cinatra-test/pack-agent:setup-form";
+/** The same, on a GROUPED-SETUP gate — it draws its own one submit for the
+ *  whole form, and the product must add nothing beside it. Its binding declares
+ *  the setup form; its id does not end in `:setup-form` (cinatra#5445). */
+const GROUPED_SETUP_RENDERER_ID = "@example-org/pack-agent:intake";
 
 function ControlLessRenderer({ fieldName, value, onChange }: FieldRendererProps) {
   const current = typeof value === "string" ? value : "";
@@ -417,6 +418,7 @@ beforeEach(() => {
     condition: (_fieldName, schema) =>
       (schema as { "x-renderer"?: unknown })["x-renderer"] === GROUPED_SETUP_RENDERER_ID,
     renderer: GroupedFormRenderer,
+    setupForm: true,
   });
 });
 
@@ -1389,7 +1391,7 @@ function holdRunNameCheck(): () => Promise<void> {
 
 describe("OrchestratorStepperPanel — every send of a held gate sends nothing (cinatra#3562)", () => {
   const OWN_SUBMIT_ID = "@cinatra-test/pack-agent:own-submit";
-  const GROUPED_TICKING_ID = "@cinatra-test/pack-agent-ticking:setup-form";
+  const GROUPED_TICKING_ID = "@example-org/pack-agent-ticking:intake";
 
   beforeEach(() => {
     fieldRendererRegistry.register({
@@ -1406,6 +1408,7 @@ describe("OrchestratorStepperPanel — every send of a held gate sends nothing (
       condition: (_fieldName, schema) =>
         (schema as { "x-renderer"?: unknown })["x-renderer"] === GROUPED_TICKING_ID,
       renderer: OwnSubmitRenderer,
+      setupForm: true,
     });
     for (const id of [TICKING_RENDERER_ID, MID_RUN_TICKING_RENDERER_ID]) {
       fieldRendererRegistry.register({

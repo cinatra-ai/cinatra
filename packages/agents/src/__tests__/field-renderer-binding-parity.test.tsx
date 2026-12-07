@@ -432,7 +432,9 @@ describe("mid-run HITL classification parity", () => {
 
   it("suffix fallbacks are preserved (endsWith :output et al.)", () => {
     expect(classifyMidRunHitl("@cinatra-ai/anything:output")).toBe(true);
-    expect(classifyMidRunHitl("@cinatra-ai/anything:setup-form")).toBe(true);
+    // The setup form step is found by its declared kind, not by the id's end (cinatra#5445).
+    expect(classifyMidRunHitl("@cinatra-ai/anything:setup-form")).toBe(false);
+    expect(classifyMidRunHitl("@cinatra-ai/email-outreach-agent:setup-form")).toBe(true);
     expect(classifyMidRunHitl("@cinatra-ai/anything:unrelated")).toBe(false);
   });
 });
