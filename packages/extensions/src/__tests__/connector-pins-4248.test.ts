@@ -1,4 +1,6 @@
 // cinatra#4248: the three LinkedIn/Nango connector pins track their merged commits.
+// cinatra#4515: the linkedin-connector pin moves to a later commit whose
+// linkedin_post_publish registration declares that it acts outward.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -24,7 +26,7 @@ describe("connector pins for the Community Management change (cinatra#4248)", ()
 
   it("pins linkedin-connector in the dev lock to its merged commit", () => {
     expect(shaOf(readLock("cinatra-dev-extensions.lock.json"), "@cinatra-ai/linkedin-connector")).toBe(
-      "43469ef082b3548e6b58285cbcfef3841d6244ff",
+      "09be4c778fd42c929cc2b0483c0c245948a71342",
     );
   });
 
