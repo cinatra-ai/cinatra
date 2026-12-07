@@ -610,7 +610,7 @@ function RightsTab() {
               <p className="text-sm font-semibold text-foreground">{CATEGORY_LABELS[category]}</p>
               <div className="mt-3 flex flex-wrap gap-2">
                 {PERMISSIONS_BY_CATEGORY[category].map((permission) => (
-                  <Badge key={permission} variant="outline" className="gap-1.5 text-[11px]">
+                  <Badge key={permission} variant="outline" className="gap-1.5 text-micro">
                     {(() => {
                       const Icon = PERMISSION_ICONS[permission];
                       return <Icon className="size-3" />;

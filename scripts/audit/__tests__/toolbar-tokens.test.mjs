@@ -247,7 +247,7 @@ describe("toolbar-tokens — the type allow list may not grow against the base",
     expect(toolbarGate.TYPE_ALLOWLIST_REL).toBe(LIST);
     expect(existsSync(resolve(REPO_ROOT, LIST)), `${LIST} exists`).toBe(true);
     const files = JSON.parse(readFileSync(resolve(REPO_ROOT, LIST), "utf8")).files;
-    expect(files.length).toBeGreaterThan(0);
+    expect(Array.isArray(files), "the list is an array (empty since cinatra#886 closed)").toBe(true);
     const config = readFileSync(resolve(REPO_ROOT, "eslint.config.mjs"), "utf8");
     expect(config).toContain(LIST);
     expect(config).not.toMatch(/TYPE_ARBITRARY_MIGRATION_ALLOWLIST = \[/);
