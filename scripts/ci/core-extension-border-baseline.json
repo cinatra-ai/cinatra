@@ -39,7 +39,8 @@
     "vendor-short-name-in-core-export",
     "pack-slug-in-core-manifest-json",
     "pack-slug-in-core-yaml",
-    "pack-slug-in-core-build-text"
+    "pack-slug-in-core-build-text",
+    "vendor-short-name-decision-in-core-screen"
   ],
   "entries": [
     {
@@ -599,103 +600,13 @@
     },
     {
       "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/anthropic-connector",
-      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/crm-connector",
-      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/gemini-connector",
-      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/gmail-connector",
-      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/google-appointment-schedules-connector",
-      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/google-calendar-connector",
-      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/nango-connector",
-      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/openai-connector",
-      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-package-name-branch: @cinatra-ai/wordpress-mcp-connector",
-      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: anthropic-connector (@cinatra-ai/anthropic-connector)",
-      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: crm-connector (@cinatra-ai/crm-connector)",
-      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
       "key": "next.config.ts::pack-slug-in-core: drupal-mcp-connector (@cinatra-ai/drupal-mcp-connector)",
       "reason": "A permanent redirect in next.config.ts maps a connector's old short name to its new one. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
     },
     {
       "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: gemini-connector (@cinatra-ai/gemini-connector)",
-      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: gmail-connector (@cinatra-ai/gmail-connector)",
-      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: google-appointment-schedules-connector (@cinatra-ai/google-appointment-schedules-connector)",
-      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: google-calendar-connector (@cinatra-ai/google-calendar-connector)",
-      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: nango-connector (@cinatra-ai/nango-connector)",
-      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: openai-connector (@cinatra-ai/openai-connector)",
-      "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
       "key": "next.config.ts::pack-slug-in-core: wordpress-mcp-connector (@cinatra-ai/wordpress-mcp-connector)",
       "reason": "The build's transpile list in next.config.ts names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-identity-outside-product-roots",
-      "key": "next.config.ts::pack-slug-in-core: wordpress-mcp-connector (@cinatra-ai/wordpress-mcp-connector) (occurrence 2)",
-      "reason": "A permanent redirect in next.config.ts maps a connector's old short name to its new one. It stood in core when this reading landed (cinatra#5360, stage 1). cinatra#5367 removes it."
     },
     {
       "rule": "pack-identity-outside-product-roots",
@@ -1098,11 +1009,6 @@
     },
     {
       "rule": "pack-short-name-set-in-core",
-      "key": "packages/metric-cost-api/src/store.ts::anthropic, apollo, gemini, openai (array literal)",
-      "reason": "standing debt: a closed set of cost sources named by extension; cinatra#5066 removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
       "key": "packages/sdk-extensions/src/access-config.ts::anthropic, gemini, openai (object keys)",
       "reason": "standing debt: a closed set of extensions in an SDK contract; cinatra#5128 removes it."
     },
@@ -1375,26 +1281,6 @@
       "rule": "pack-skill-name-set-in-core",
       "key": "src/lib/assistant-runtime/cinatra-assistant-sidecar.ts::blog-content, chat-assistant-core, chat-extension-authoring, company-research (array literal)",
       "reason": "standing debt: skills named in core's assistant bundles; cinatra#4524 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/agents/src/agent-source-dirs.ts::drupal-agent (@cinatra-ai/drupal-agent)",
-      "reason": "The agent source-directory map keys the content-editor agents by their unscoped package names. It stood in core when this rule landed. cinatra#4516 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/agents/src/agent-source-dirs.ts::wordpress-agent (@cinatra-ai/wordpress-agent)",
-      "reason": "The agent source-directory map keys the content-editor agents by their unscoped package names. It stood in core when this rule landed. cinatra#4516 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/agents/src/oas-compiler.ts::drupal-agent (@cinatra-ai/drupal-agent)",
-      "reason": "The OAS compiler keys the content-editor agents by their unscoped package names. It stood in core when this rule landed. cinatra#4516 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "packages/agents/src/oas-compiler.ts::wordpress-agent (@cinatra-ai/wordpress-agent)",
-      "reason": "The OAS compiler keys the content-editor agents by their unscoped package names. It stood in core when this rule landed. cinatra#4516 removes it."
     },
     {
       "rule": "pack-slug-in-core",
@@ -2253,11 +2139,6 @@
     },
     {
       "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::anthropic-connector (@cinatra-ai/anthropic-connector) at /nextTranspilePackages/[]/package",
-      "reason": "The build config manifest's transpile list (written into next.config.ts) names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::anthropic-connector (@cinatra-ai/anthropic-connector) at /tsconfigPaths/[]/alias",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
     },
@@ -2525,11 +2406,6 @@
       "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::chart-artifact (@cinatra-ai/chart-artifact) at /tsconfigPaths/[]/target",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::crm-connector (@cinatra-ai/crm-connector) at /nextTranspilePackages/[]/package",
-      "reason": "The build config manifest's transpile list (written into next.config.ts) names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it."
     },
     {
       "rule": "pack-slug-in-core-manifest-json",
@@ -2833,11 +2709,6 @@
     },
     {
       "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::gemini-connector (@cinatra-ai/gemini-connector) at /nextTranspilePackages/[]/package",
-      "reason": "The build config manifest's transpile list (written into next.config.ts) names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::gemini-connector (@cinatra-ai/gemini-connector) at /tsconfigPaths/[]/alias",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
     },
@@ -2948,11 +2819,6 @@
     },
     {
       "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::gmail-connector (@cinatra-ai/gmail-connector) at /nextTranspilePackages/[]/package",
-      "reason": "The build config manifest's transpile list (written into next.config.ts) names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::gmail-connector (@cinatra-ai/gmail-connector) at /tsconfigPaths/[]/alias",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
     },
@@ -3003,11 +2869,6 @@
     },
     {
       "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::google-appointment-schedules-connector (@cinatra-ai/google-appointment-schedules-connector) at /nextTranspilePackages/[]/package",
-      "reason": "The build config manifest's transpile list (written into next.config.ts) names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::google-appointment-schedules-connector (@cinatra-ai/google-appointment-schedules-connector) at /tsconfigPaths/[]/alias",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
     },
@@ -3045,11 +2906,6 @@
       "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::google-appointment-schedules-connector (@cinatra-ai/google-appointment-schedules-connector) at /tsconfigPaths/[]/target (occurrence 4)",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::google-calendar-connector (@cinatra-ai/google-calendar-connector) at /nextTranspilePackages/[]/package",
-      "reason": "The build config manifest's transpile list (written into next.config.ts) names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it."
     },
     {
       "rule": "pack-slug-in-core-manifest-json",
@@ -3353,11 +3209,6 @@
     },
     {
       "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::nango-connector (@cinatra-ai/nango-connector) at /nextTranspilePackages/[]/package",
-      "reason": "The build config manifest's transpile list (written into next.config.ts) names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::nango-connector (@cinatra-ai/nango-connector) at /tsconfigPaths/[]/alias",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
     },
@@ -3375,11 +3226,6 @@
       "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::nango-connector (@cinatra-ai/nango-connector) at /tsconfigPaths/[]/target (occurrence 2)",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::openai-connector (@cinatra-ai/openai-connector) at /nextTranspilePackages/[]/package",
-      "reason": "The build config manifest's transpile list (written into next.config.ts) names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it."
     },
     {
       "rule": "pack-slug-in-core-manifest-json",
@@ -3680,11 +3526,6 @@
       "rule": "pack-slug-in-core-manifest-json",
       "key": "config/build-config.manifest.json::wordpress-assistant-connector (@cinatra-ai/wordpress-assistant-connector) at /tsconfigPaths/[]/target (occurrence 5)",
       "reason": "The build config manifest, the hand-written input of scripts/config/generate-build-config.mjs, holds a path alias (or its target) for an extension package; an agent's renderer component cannot build without such a line (scripts/extensions/generate-extension-manifest.mjs). It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it, by generating the extension entries from the extension manifests."
-    },
-    {
-      "rule": "pack-slug-in-core-manifest-json",
-      "key": "config/build-config.manifest.json::wordpress-mcp-connector (@cinatra-ai/wordpress-mcp-connector) at /nextTranspilePackages/[]/package",
-      "reason": "The build config manifest's transpile list (written into next.config.ts) names a connector pack that is resolved from node_modules. It stood in core when this reading landed (cinatra#5360, stage 2). cinatra#5367 removes it."
     },
     {
       "rule": "pack-slug-in-core-manifest-json",
@@ -4287,6 +4128,51 @@
       "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
     },
     {
+      "rule": "vendor-short-name-decision-in-core-screen",
+      "key": "src/app/configuration/llm/_default-llm-select.tsx::anthropic vs v (comparison)",
+      "reason": "A core screen branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-screen",
+      "key": "src/app/configuration/llm/apis-page.tsx::anthropic vs modal (comparison)",
+      "reason": "A core screen opens the settings dialog of one connector by its short name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-screen",
+      "key": "src/app/configuration/llm/apis-page.tsx::linkedin vs modal (comparison)",
+      "reason": "A core screen opens the settings dialog of one connector by its short name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-screen",
+      "key": "src/app/configuration/llm/apis-page.tsx::openai vs modal (comparison)",
+      "reason": "A core screen opens the settings dialog of one connector by its short name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-screen",
+      "key": "src/app/setup/model/page.tsx::anthropic vs selected (comparison)",
+      "reason": "A core screen branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-screen",
+      "key": "src/app/setup/model/page.tsx::anthropic vs selected (comparison) (occurrence 2)",
+      "reason": "A core screen branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-screen",
+      "key": "src/app/setup/model/page.tsx::anthropic vs selected (comparison) (occurrence 3)",
+      "reason": "A core screen branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-screen",
+      "key": "src/app/setup/model/page.tsx::openai vs selected (comparison)",
+      "reason": "A core screen branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-screen",
+      "key": "src/app/setup/model/page.tsx::openai vs selected (comparison) (occurrence 2)",
+      "reason": "A core screen branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/agents/src/agent-error-display.ts::export isOpenAiKeyError carries openai",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5114 removes it."
@@ -4859,11 +4745,6 @@
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/metric-contracts/src/index.ts::export ApolloUsageEvent carries apollo",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/metric-cost-api/src/index.ts::export computeApolloCostUsd carries apollo",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
     },
     {
