@@ -57,7 +57,7 @@ import {
   appendDiagnosticReference,
   buildMarketplaceFailureCopy,
   installAccessStageFailureCopy,
-  type MarketplaceInstallActionResult,
+  type MarketplaceInstallFormActionResult,
   marketplaceFailureCopy,
   type MarketplaceInstallFailureResult,
 } from "./marketplace-failure-copy";
@@ -71,7 +71,7 @@ export type ExtensionScopedInstallAction = (input: {
   packageName: string;
   packageVersion: string;
   accessTarget: { level: InstallTargetLevel; id: string };
-}) => Promise<MarketplaceInstallActionResult | void>;
+}) => Promise<MarketplaceInstallFormActionResult | void>;
 
 /**
  * The CARD-INVARIANT half of the panel's inputs (cinatra#2539).
@@ -281,7 +281,21 @@ export function ExtensionInstallScopePanel({
       if (result && result.ok === false) {
         reportFailure(failureMessageForResult(result));
       }
-      // Success returns nothing (the action redirect()s, which throws below).
+      // cinatra#5586: the install succeeded, but the flow runtime has not
+      // loaded an agent it installed. The action answers instead of
+      // redirecting so its warnings reach the person: the success toast, one
+      // warning toast per warning (the runtime's reason, escaped by React),
+      // and the card returns to idle.
+      if (result && result.ok === true) {
+        toast.success(
+          `Installed ${name} for ${audienceLabelFor(target, value, ownerEntityNames)}`,
+        );
+        for (const warning of result.warnings) toast.warning(warning);
+        closePanel();
+        return;
+      }
+      // Any other success returns nothing (the action redirect()s, which
+      // throws below).
     } catch (error) {
       if (isRedirectError(error)) {
         // SUCCESS — toast, return the card to idle, re-throw so Next navigates.

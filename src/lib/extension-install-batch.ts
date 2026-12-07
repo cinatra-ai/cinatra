@@ -51,6 +51,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { Actor } from "@cinatra-ai/extension-types";
+import type { ReloadResult } from "@cinatra-ai/agents";
 import type {
   GatekeptInstallResolution,
   GatekeptGrantRefresh,
@@ -95,6 +96,13 @@ export type BatchInstallResult = {
   /** Closure members that were already present at the pin and were skipped. */
   alreadyInstalled: string[];
   batchId: string | null; // null = root-only fast path (no ledger row)
+  /**
+   * cinatra#5586 — one sentence per agent this call installed that the flow
+   * runtime has not loaded, with the runtime's reason (or once, when the
+   * reload itself was not delivered). The install stands; absent when every
+   * agent is loaded or no agent was installed.
+   */
+  warnings?: string[];
 };
 
 export class BatchMemberInstallError extends Error {
@@ -332,7 +340,17 @@ export type InstallBatchSagaDeps = {
    * fatal (the durable DB + disk writes already succeeded). Defaults to the
    * real `triggerWayflowReload` from @cinatra-ai/agents.
    */
-  triggerAgentRuntimeReload: () => Promise<{ ok: boolean; reason?: string; detail?: string }>;
+  triggerAgentRuntimeReload: () => Promise<ReloadResult>;
+  /**
+   * cinatra#5586 — read the reload's report for ONE installed agent: null when
+   * the runtime serves it, otherwise the log reason and the person's warning.
+   * Defaults to the shared reading `agentRuntimeNotLoaded` from
+   * @cinatra-ai/agents, the one the Upload Extension road uses.
+   */
+  agentRuntimeNotLoaded: (
+    reload: ReloadResult,
+    packageName: string,
+  ) => Promise<{ reason: string; warning: string } | null>;
   /** Pre-state reads (canonical row + install-op journal). */
   readLiveRowVersion: (packageName: string, orgId: string | null) => Promise<{ present: boolean; version?: string }>;
   readInstallOp: (packageName: string, orgId: string | null) => Promise<{ installOpId: string; phase: string } | null>;
@@ -786,6 +804,10 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
       const { triggerWayflowReload } = await import("@cinatra-ai/agents");
       return triggerWayflowReload();
     },
+    agentRuntimeNotLoaded: async (reload, packageName) => {
+      const { agentRuntimeNotLoaded } = await import("@cinatra-ai/agents");
+      return agentRuntimeNotLoaded(reload, packageName);
+    },
     plan: (input) => planDependencyInstall(input, planDeps),
     installMember: async (member, actor) => {
       const { extensionRegistry } = await import("@cinatra-ai/extensions");
@@ -1005,38 +1027,57 @@ export async function installExtensionWithDependencies(
     // installs root-only under the saga and never reloads on its own).
     const maybeReloadAgentRuntime = async (
       installed: { typeId: string; packageName: string }[],
-    ): Promise<void> => {
-      if (!installed.some((m) => m.typeId === "agent")) return;
+    ): Promise<string[]> => {
+      const agents = installed.filter((m) => m.typeId === "agent");
+      if (agents.length === 0) return [];
       // STRICTLY best-effort: the durable DB + disk writes already landed and
       // the batch is finalized. A reload that returns ok:false OR THROWS (a
       // rejected dynamic import, a network error) must NOT fail the completed
-      // install — both are logged identically and swallowed.
+      // install. It is logged and becomes a warning, as on the Upload Extension
+      // road.
+      let reload: ReloadResult;
       try {
-        const reload = await deps.triggerAgentRuntimeReload();
-        if (!reload.ok) {
-          // Dynamic values (package name, broker-derived reason/detail) are
-          // passed as console SUBSTITUTION ARGUMENTS, never spliced into the
-          // format-string position — a format string built from
-          // externally-influenced input is a CodeQL js/tainted-format-string
-          // hazard, and these values are not trusted to be %-clean.
-          console.warn(
-            "[extension-install-batch] agent runtime reload returned ok:false " +
-              "reason=%s detail=%s (root %s is installed but the runtime may need " +
-              "a restart or another reload trigger)",
-            reload.reason ?? "—",
-            reload.detail ?? "—",
-            input.packageName,
-          );
-        }
+        reload = await deps.triggerAgentRuntimeReload();
       } catch (err) {
-        console.warn(
-          "[extension-install-batch] agent runtime reload threw (best-effort, " +
-            "swallowed): root %s is installed but the runtime may need a restart " +
-            "or another reload trigger:",
-          input.packageName,
-          err instanceof Error ? err.message : err,
-        );
+        reload = {
+          ok: false,
+          reason: "network",
+          detail: err instanceof Error ? err.message : String(err),
+        };
       }
+      // cinatra#5586 — read the runtime's report for EACH agent installed here,
+      // with the shared reading. One warning per distinct sentence: a reload
+      // that was not delivered gives the same sentence for every agent. A read
+      // that throws is a warning too, never a failed install.
+      const warnings = new Set<string>();
+      for (const agent of agents) {
+        let notLoaded: { reason: string; warning: string } | null;
+        try {
+          notLoaded = await deps.agentRuntimeNotLoaded(reload, agent.packageName);
+        } catch (err) {
+          notLoaded = {
+            reason: `the runtime's report could not be read: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+            warning:
+              "The agent is installed, but the flow runtime's report on it could not be read, so it may not run until the runtime reloads or restarts.",
+          };
+        }
+        if (!notLoaded) continue;
+        // Dynamic values (package name, runtime-derived reason) are passed as
+        // console SUBSTITUTION ARGUMENTS, never spliced into the format-string
+        // position — a format string built from externally-influenced input is
+        // a CodeQL js/tainted-format-string hazard.
+        console.warn(
+          "[extension-install-batch] %s is installed (root %s), but the flow " +
+            "runtime has not loaded it: %s",
+          agent.packageName,
+          input.packageName,
+          notLoaded.reason,
+        );
+        warnings.add(notLoaded.warning);
+      }
+      return [...warnings];
     };
 
     const sideBySideScopeOf = (m: { sideBySideScopeOrgId?: string | null }): string | null =>
@@ -1196,7 +1237,7 @@ export async function installExtensionWithDependencies(
             deps.updateMemberPackage(root, input.actor, input.expectedRootInstalledVersion)
           : deps.installMember(root, input.actor),
       );
-      await maybeReloadAgentRuntime([root]);
+      const runtimeWarnings = await maybeReloadAgentRuntime([root]);
       const rootEntry = { packageName: root.packageName, version: root.version };
       return {
         rootPackage: input.packageName,
@@ -1211,6 +1252,7 @@ export async function installExtensionWithDependencies(
         installedSideBySide: [],
         alreadyInstalled,
         batchId: null,
+        ...(runtimeWarnings.length > 0 ? { warnings: runtimeWarnings } : {}),
       };
     }
 
@@ -1516,7 +1558,7 @@ export async function installExtensionWithDependencies(
     // canonical single-shot reload. Fires ONCE for the whole batch iff an agent
     // member was installed this run; best-effort (durable writes already
     // landed). After `finalized` so a reload failure never un-finalizes a batch.
-    await maybeReloadAgentRuntime(installedThisBatch);
+    const runtimeWarnings = await maybeReloadAgentRuntime(installedThisBatch);
     return {
       rootPackage: input.packageName,
       // The PLANNED root version — concrete on both paths (gatekept authorize
@@ -1540,6 +1582,7 @@ export async function installExtensionWithDependencies(
         }),
       alreadyInstalled,
       batchId: batch.batchId,
+      ...(runtimeWarnings.length > 0 ? { warnings: runtimeWarnings } : {}),
     };
 
     // -- 4. abort + inverse-order compensation -----------------------------

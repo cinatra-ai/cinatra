@@ -38,6 +38,7 @@ import {
   extractHttpStatus,
   type MarketplaceFailureCategory,
   type MarketplaceInstallActionResult,
+  type MarketplaceInstallFormActionResult,
 } from "./screens/marketplace-failure-copy";
 // NOTE (cinatra#1041): the §II modal-footer DRY-RUN action deliberately does
 // NOT live here — it is screens-only (screens/update-plan-action.ts). This
@@ -391,6 +392,9 @@ export async function installExtensionPackage(
   error?: string;
   failureCategory?: MarketplaceFailureCategory;
   reference?: string;
+  /** cinatra#5586 — the batch's warnings for an installed agent the flow
+   *  runtime has not loaded. Only on success; the install stands. */
+  warnings?: string[];
 }> {
   "use server";
   await requireAdminSession();
@@ -418,7 +422,7 @@ export async function installExtensionPackage(
     const { installExtensionWithDependencies } = await import(
       "@/lib/extension-install-batch"
     );
-    await installExtensionWithDependencies({
+    const batch = await installExtensionWithDependencies({
       packageName,
       version: packageVersion,
       actor,
@@ -426,7 +430,9 @@ export async function installExtensionPackage(
       // the batch derives its established default (byte-identical plan).
       ...(rowOwnership ? { rowOwnership } : {}),
     });
-    return { success: true };
+    return batch.warnings && batch.warnings.length > 0
+      ? { success: true, warnings: batch.warnings }
+      : { success: true };
   } catch (err) {
     // Classify from the REAL error object here, BEFORE it is stringified — this
     // is the only place that still has the `cause` chain / MarketplaceMcpError
@@ -843,7 +849,7 @@ export async function installExtensionPackageFormAction(input: {
     level: "organization" | "team" | "project" | "workspace" | "admin";
     id: string;
   };
-}): Promise<MarketplaceInstallActionResult | void> {
+}): Promise<MarketplaceInstallFormActionResult | void> {
   "use server";
   const session = await requireAdminSession();
   // Standing-free envelope by design — this actor is threaded into the
@@ -917,6 +923,10 @@ export async function installExtensionPackageFormAction(input: {
     }
   }
 
+  // cinatra#5586 — the batch's warnings for an installed agent the flow
+  // runtime has not loaded. Kept from the install call and shown only when the
+  // whole action succeeds.
+  let runtimeWarnings: string[] = [];
   if (accessTarget && orgId) {
     // -------------------------------------------------------------------------
     // Install + install-time access as ONE unit under the per-package install
@@ -980,6 +990,7 @@ export async function installExtensionPackageFormAction(input: {
           // cinatra#2696: the write path installs AT the chosen anchor.
           rowOwnership,
         );
+        runtimeWarnings = result.warnings ?? [];
         if (!result.success) {
           // cinatra#685: RETURN the classified category (see legacy path note).
           const category = result.failureCategory ?? "unrecoverable";
@@ -1154,6 +1165,7 @@ export async function installExtensionPackageFormAction(input: {
           input.packageVersion,
           actor,
         );
+        runtimeWarnings = result.warnings ?? [];
         if (!result.success) {
           // cinatra#685: RETURN the classified category instead of throwing. A
           // thrown server-action message is masked in production (digest only) so
@@ -1287,6 +1299,15 @@ export async function installExtensionPackageFormAction(input: {
     }
   }
 
+  if (runtimeWarnings.length > 0) {
+    // The install succeeded, but an agent it installed is not loaded by the
+    // flow runtime. A redirect would drop the warning, so the action answers
+    // with it instead and the screen shows it as a warning toast; the screen
+    // the install was started from is rendered again, as installed.
+    const { revalidatePath } = await import("next/cache");
+    revalidatePath("/configuration/marketplace");
+    return { ok: true, warnings: runtimeWarnings };
+  }
   redirect("/configuration/extensions");
 }
 

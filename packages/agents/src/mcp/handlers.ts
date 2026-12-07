@@ -11,7 +11,7 @@ import {
   createWayflowFetch,
   resolveWayflowUrl,
 } from "../wayflow-url";
-import { preflightWayflowAgent } from "../wayflow-preflight";
+import { agentRuntimeNotLoaded, preflightWayflowAgent } from "../wayflow-preflight";
 import {
   createAgentVersion,
   readAgentVersionsByTemplate,
@@ -4493,6 +4493,35 @@ async function handleAgentBuilderGitPublish(
       }
     }
 
+    // cinatra#5586 — read the runtime's report for THIS agent with the reading
+    // the Upload Extension road uses (`agentRuntimeNotLoaded`). An agent the
+    // runtime could not mount is reported as a warning with the runtime's
+    // reason; the publish stays durable. A read that throws is a warning too,
+    // never a failed publish.
+    const runtimeWarnings: string[] = [];
+    if (wayflowReload) {
+      let notLoaded: { reason: string; warning: string } | null;
+      try {
+        notLoaded = await agentRuntimeNotLoaded(wayflowReload, result.packageName);
+      } catch (readErr) {
+        // The detail goes to the server log only.
+        const message = readErr instanceof Error ? readErr.message : String(readErr);
+        notLoaded = {
+          reason: `the runtime's report could not be read: ${message}`,
+          warning:
+            "The agent is installed, but the flow runtime's report on it could not be read, so it may not run until the runtime reloads or restarts.",
+        };
+      }
+      if (notLoaded) {
+        console.warn(
+          "[agent_source_publish] %s is published, but the flow runtime has not loaded it: %s",
+          result.packageName,
+          notLoaded.reason,
+        );
+        runtimeWarnings.push(notLoaded.warning);
+      }
+    }
+
     return {
       packageSlug,
       packageName: result.packageName,
@@ -4510,6 +4539,7 @@ async function handleAgentBuilderGitPublish(
               wayflowReload: { ok: false, reason: wayflowReload.reason, detail: wayflowReload.detail },
             }
         : {}),
+      ...(runtimeWarnings.length > 0 ? { warnings: runtimeWarnings } : {}),
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : "Publish failed.";

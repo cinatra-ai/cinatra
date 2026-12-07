@@ -91,7 +91,8 @@ function makeHarness(opts: {
     withGrantContext: async (_c, fn) => fn(),
     withGlobalLifecycleLock: async (fn) => fn(),
     withSagaOwnedFanout: async (_r, fn) => fn(),
-    triggerAgentRuntimeReload: vi.fn(async () => ({ ok: true as const })),
+    triggerAgentRuntimeReload: vi.fn(async () => ({ ok: false as const, reason: "no_base_url" as const })),
+    agentRuntimeNotLoaded: vi.fn(async () => null),
     plan: async (input): Promise<DependencyInstallPlan> => {
       events.push(`plan:rootAnchor=${input.rowOwnership?.organizationId ?? "(platform)"}`);
       return {
