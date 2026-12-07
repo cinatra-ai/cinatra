@@ -28,12 +28,6 @@ export function createDeterministicBlogContentClient(input: {
   }
 
   return {
-    project: {
-      list: (cursor?: string) => invoke<{ items: Array<{ id: string; name: string; companyUrl: string; createdAt: string; updatedAt: string }>; total: number; nextCursor?: string }>("blog_project_list", { cursor }),
-      get: (projectId: string) => invoke("blog_project_get", { projectId }),
-      create: (input: { name: string; companyUrl: string; ideasPerTranscript?: number; transcriptIds?: string[] }) =>
-        invoke("blog_project_create", input),
-    },
     post: {
       update: (
         input:

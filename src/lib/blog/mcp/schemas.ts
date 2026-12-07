@@ -1,21 +1,5 @@
 import { z } from "zod";
 
-export const listProjectsSchema = z.object({
-  cursor: z.string().optional(),
-  limit: z.number().int().min(1).max(200).optional(),
-});
-
-export const projectIdSchema = z.object({
-  projectId: z.string().min(1),
-});
-
-export const createProjectSchema = z.object({
-  name: z.string().min(1),
-  companyUrl: z.string().min(1),
-  ideasPerTranscript: z.number().int().positive().default(1),
-  transcriptIds: z.array(z.string()).default([]),
-});
-
 export const updateDraftContentSchema = z.object({
   projectId: z.string().min(1),
   postId: z.string().min(1),
