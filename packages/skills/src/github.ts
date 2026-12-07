@@ -618,7 +618,7 @@ async function cloneGitHubRepoToDirectory(input: {
     // sanitizer output makes the mkdir/writeFile/chmod sinks below tracked as
     // confined (js/path-injection).
     const destinationPath = path.join(targetDirectory, entry.path);
-    // Per-entry realpath containment (#300), mirroring the ZIP-install loop's
+    // Per-entry realpath containment (#300) for this tree-entry loop, through
     // `isEntryContainedInBase`. Git tree paths cannot contain `..`, but a tree
     // CAN carry a symlink blob (mode 120000) pointing outside; an earlier
     // symlink entry would then let a later `mkdir`/`writeFile` traverse OUT of
