@@ -691,6 +691,35 @@ test("the on-disk scan names every artifact pack dir, typed or not", (t) => {
   assert.ok(names.size >= discoverArtifactPacks(shipped).length);
 });
 
+// cinatra#5466: discovery reads each pack's kind from its manifest, never from
+// the ending of its name or directory.
+test("discovery takes a made-up pack by the kind its manifest declares, whatever its name ends in", () => {
+  const root = mkdtempSync(join(tmpdir(), "floor-gate-kind-"));
+  const pack = (dir, name, kind) => {
+    mkdirSync(join(root, "example-org", dir), { recursive: true });
+    writeFileSync(
+      join(root, "example-org", dir, "package.json"),
+      JSON.stringify({
+        name,
+        cinatra: {
+          kind,
+          artifact: { accepts: { file: { mimeTypes: ["text/markdown"] } }, objectTypes: [{ type: `${name}:note`, claim: "dedicated" }] },
+        },
+      }),
+    );
+  };
+  pack("vellith", "@example-org/vellith", "artifact");
+  pack("vellith-connector", "@example-org/vellith-connector", "artifact");
+  pack("vellith-artifact", "@example-org/vellith-artifact", "connector");
+  try {
+    const expected = ["@example-org/vellith", "@example-org/vellith-connector"];
+    assert.deepEqual([...discoverArtifactPackNames(root)].sort(), expected);
+    assert.deepEqual(discoverArtifactPacks(root).map((p) => p.packageName), expected);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Remaining parser fail-closed pins.
 // ---------------------------------------------------------------------------
