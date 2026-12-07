@@ -61,7 +61,6 @@ beforeEach(() => {
 
 describe("editArtifactTextAction — gate before effect + server-derived refs", () => {
   it("authors then ref-swaps the configured field through the generic object update", async () => {
-    // red-first-expect: readObjectsByType
     const res = await editArtifactTextAction({
       parentObjectId: "obj1",
       parentObjectField: "body",

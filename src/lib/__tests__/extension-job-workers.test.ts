@@ -1,4 +1,3 @@
-// red-first-expect: Cannot find module
 // cinatra#5075 — a package's job worker. A made-up package registers a worker
 // through its real jobs port (`ctx.jobs.registerWorker`); the real outer job
 // dispatcher (`__dispatchBackgroundJobForS2Tests`) hands a job queued under the
