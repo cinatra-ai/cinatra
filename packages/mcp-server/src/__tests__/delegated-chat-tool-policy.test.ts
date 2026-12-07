@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 import {
   carriesDeniedDelegatedChatVerbToken,
@@ -382,5 +385,21 @@ describe("coreDelegatedChatAdmittedNames", () => {
     expect(names.length).toBeGreaterThan(50);
     expect([...names]).toEqual([...names].sort());
     expect(new Set(names).size).toBe(names.length);
+  });
+});
+
+// The job-control family is denied as the whole `_jobs_` family, by substring.
+// The deny list names no connector in front of that family: such an entry
+// would deny nothing the family rule does not already deny.
+describe("the job-control family deny names no connector", () => {
+  it("holds no connector-prefixed entry and still refuses every jobs-family name", () => {
+    const source = readFileSync(
+      path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "delegated-chat-tool-policy.ts"),
+      "utf8",
+    );
+    expect(source).not.toContain("apollo_jobs_");
+    for (const name of ["example_jobs_run", "apollo_jobs_start", "APOLLO_JOBS_START"]) {
+      expect(isHardDeniedDelegatedChatFamily(name), name).toBe(true);
+    }
   });
 });
