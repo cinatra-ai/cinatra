@@ -49,6 +49,33 @@
 // FLOOR_BASE_FETCH=0 switches the fetch off (a missing base then fails closed
 // as before); the tests that run a gate in the real checkout use it.
 //
+// A BASE THAT MOVED (cinatra#5743). The floor is first compared with the base's
+// head. When that shows growth, the guard asks whether the growth is this
+// change's or the base's own shrink after the change branched off, by the
+// merge base of HEAD with the base:
+//   - the base's head IS the merge base: the strict verdict stands;
+//   - the checkout's floor file is byte-identical to the file at the merge base
+//     (the change does not touch the floor): the floor is compared with the
+//     merge base instead (with the record road against the merge base's
+//     records). The checkout's tree and its floor are one snapshot: on a pull
+//     request the checkout is the platform's merge of the change onto the base
+//     at the time of the run, and the merge base is that base; the gate's own
+//     check judges that tree against that floor. On the real merge git keeps
+//     the base's newer copy of the untouched file, so no entry the base removed
+//     comes back;
+//   - the change edits the floor and the base moved: the strict verdict stands,
+//     with a line that asks for a forward onto the base;
+//   - the merge base cannot be read: the strict verdict stands with a FAIL line
+//     that names what to fetch. When the base was fetched by the guard and the
+//     history is shallow, the guard first deepens it once by DEEPEN_COMMITS
+//     commits (`git fetch --deepen=500`, same anonymous call, its own time limit).
+// The guard never passes a floor that grew against the merge base.
+// STATED LIMIT: the base's head can hold a fix that removed an occurrence, and a
+// change cut before that fix can add an occurrence with the same key in another
+// line; the run of the change cannot see that, the run on the base after the
+// merge does. Required checks do not require a branch that is up to date with
+// the base, so that limit holds for every check, not only for this guard.
+//
 // Node builtins only; the one external program is `git`.
 
 import { execFileSync } from "node:child_process";
@@ -82,6 +109,12 @@ export const FETCH_ATTEMPTS = 2;
 
 /** "0" switches the fetch off; a missing base then fails closed. */
 export const FETCH_SWITCH_VAR = "FLOOR_BASE_FETCH";
+
+/** The commits one bounded deepen adds to a shallow history, to reach the merge base. */
+export const DEEPEN_COMMITS = 500;
+
+/** One deepen attempt's time limit, in milliseconds. */
+export const DEEPEN_TIMEOUT_MS = 120_000;
 
 /**
  * True when `name` has the form of a branch name: letters, digits, dot, dash,
@@ -177,11 +210,13 @@ function gitSaid(err, remote) {
 /**
  * Fetch `branch` one commit deep from `remote` into the guard's own reference
  * under `refs/floor-base-guard/` (`refs/floor-base-guard/main` for `main`).
- * The name is checked before git is called.
+ * The name is checked before git is called. `depthArg` is `--depth=1` by
+ * default; the merge base search passes `--deepen=N` (DEEPEN_COMMITS) to
+ * extend that shallow history by a bounded number of commits.
  * One attempt with a timeout, one more after a failure.
  * Returns `{ ok: true, ref, attempts }` or `{ ok: false, reason, attempts }`.
  */
-export function fetchBaseBranch({ repoRoot, remote = BASE_REMOTE, branch, timeoutMs = FETCH_TIMEOUT_MS }) {
+export function fetchBaseBranch({ repoRoot, remote = BASE_REMOTE, branch, timeoutMs = FETCH_TIMEOUT_MS, depthArg = "--depth=1" }) {
   if (!isBranchName(branch)) {
     return { ok: false, attempts: 0, reason: `the base branch "${branch}" is not a branch name` };
   }
@@ -204,7 +239,7 @@ export function fetchBaseBranch({ repoRoot, remote = BASE_REMOTE, branch, timeou
         [
           ...anonymous,
           "fetch",
-          "--depth=1",
+          depthArg,
           "--no-tags",
           "--no-write-fetch-head",
           "--quiet",
@@ -245,6 +280,77 @@ function refResolves(repoRoot, ref) {
       stdio: ["ignore", "ignore", "ignore"],
     });
     return true;
+  } catch {
+    return false;
+  }
+}
+
+function commitOf(repoRoot, ref) {
+  try {
+    return execFileSync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return undefined;
+  }
+}
+
+/** True when the checkout's history is shallow (a checkout of few commits). */
+export function isShallowRepository(repoRoot) {
+  try {
+    return (
+      execFileSync("git", ["rev-parse", "--is-shallow-repository"], {
+        cwd: repoRoot,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim() === "true"
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The merge base of the checkout's HEAD with `ref`.
+ * Returns `{ ok: true, sha }` or `{ ok: false, reason }`.
+ */
+export function mergeBaseWith(repoRoot, ref) {
+  try {
+    const sha = execFileSync("git", ["merge-base", "HEAD", ref], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (/^[0-9a-f]{40,64}$/.test(sha)) return { ok: true, sha };
+    return { ok: false, reason: `git merge-base gave no commit for HEAD and "${ref}"` };
+  } catch {
+    return {
+      ok: false,
+      reason: `HEAD and "${ref}" have no merge base in the checkout${isShallowRepository(repoRoot) ? " (a shallow history)" : ""}`,
+    };
+  }
+}
+
+/**
+ * True when the checkout's file at `path` is byte-identical to the file at
+ * `commit`; false when either is missing or they differ.
+ */
+export function sameBytesAtCommit(repoRoot, commit, path) {
+  let head;
+  try {
+    head = readFileSync(join(repoRoot, path));
+  } catch {
+    return false;
+  }
+  try {
+    const atCommit = execFileSync("git", ["show", `${commit}:${path}`], {
+      cwd: repoRoot,
+      stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    return Buffer.compare(head, atCommit) === 0;
   } catch {
     return false;
   }
@@ -361,47 +467,122 @@ export function compareFloorWithBase({ gate, envVar, floorPath, headFloor, parse
     said = `the base "${where.ref}" (fetched one commit deep from the remote "${BASE_REMOTE}")`;
   }
 
-  let read = readFileAtBase(repoRoot, ref, floorPath);
-  if (!read.ok && baseFallbackPath && baseFallbackPath !== floorPath) {
-    const older = readFileAtBase(repoRoot, ref, baseFallbackPath);
-    if (older.ok) read = older;
+  const strict = judgeAt(ref, said);
+  if (strict.status !== "grew") return strict;
+  return settleByMergeBase();
+
+  // The growth seen against the base's head may be the base's own shrink after
+  // this change branched off. The merge base decides: an untouched floor is
+  // judged against the merge base; a changed one keeps the strict verdict.
+  function settleByMergeBase() {
+    const failWith = (line, extra = {}) => ({ ...strict, ...extra, lines: [...strict.lines, line] });
+    let mb = mergeBaseWith(repoRoot, ref);
+    if (!mb.ok && fetched && env[FETCH_SWITCH_VAR] !== "0" && isShallowRepository(repoRoot)) {
+      const deep = fetchBaseBranch({
+        repoRoot,
+        remote: BASE_REMOTE,
+        branch: fetched.branch,
+        depthArg: `--deepen=${DEEPEN_COMMITS}`,
+        timeoutMs: DEEPEN_TIMEOUT_MS,
+      });
+      mb = deep.ok ? mergeBaseWith(repoRoot, ref) : { ok: false, reason: `${mb.reason}; deepening it by ${DEEPEN_COMMITS} commits failed (${deep.reason})` };
+      if (!mb.ok && deep.ok) mb.reason += ` after deepening the history by ${DEEPEN_COMMITS} commits`;
+    }
+    if (!mb.ok) {
+      return failWith(
+        `[${gate}] FAIL — the merge base of this change with ${said} cannot be read (${mb.reason}), so a floor this ` +
+          `change does not touch cannot be told from a raised one: fetch the base branch's history down to the merge base ` +
+          `(a checkout with fetch-depth: 0, or git fetch --deepen=<commits> origin ${where.ref.replace(/^origin\//, "")}), ` +
+          `or forward the branch onto ${where.ref}. Failing closed.`,
+        { mergeBaseUnreadable: mb.reason },
+      );
+    }
+    const baseSha = commitOf(repoRoot, ref);
+    if (baseSha === mb.sha) return strict; // the base has not moved: the strict verdict is the merge base's
+    const short = mb.sha.slice(0, 12);
+    if (!sameBytesAtCommit(repoRoot, mb.sha, floorPath)) {
+      return failWith(
+        `[${gate}] this change edits ${floorPath} and ${where.ref} moved since the merge base ${short}: ` +
+          `forward the branch onto ${where.ref}, so the floor is judged against the base's current copy.`,
+        { mergeBase: mb.sha },
+      );
+    }
+    const r = judgeAt(
+      mb.sha,
+      `the merge base ${short} of this change with ${said} (the change does not touch ${floorPath}; ` +
+        `the base changed it since, and the merge keeps the base's copy)`,
+    );
+    return { ...r, mergeBase: mb.sha };
   }
-  if (!read.ok) return { ...unreadable(read.reason, ref), ...(fetched ? { fetched } : {}) };
-  let baseFloor;
-  try {
-    baseFloor = parse(read.text, { ref, repoRoot });
-  } catch (err) {
-    return {
-      ...unreadable(`the copy on "${ref}" is not a readable floor (${err?.message ?? err})`, ref),
-      ...(fetched ? { fetched } : {}),
-    };
-  }
-  let growth = grown(baseFloor, headFloor);
-  if (permits) {
-    const road = applyPermits({ permits, growth, headFloor, repoRoot, ref });
-    if (!road.ok) return { ...unreadable(road.reason, ref), ...(fetched ? { fetched } : {}) };
-    const extra = { absorbed: road.absorbed, permitProblems: road.problems };
-    if (road.remaining.length > 0 || road.problems.length > 0) {
+
+  function judgeAt(ref, said) {
+    let read = readFileAtBase(repoRoot, ref, floorPath);
+    if (!read.ok && baseFallbackPath && baseFallbackPath !== floorPath) {
+      const older = readFileAtBase(repoRoot, ref, baseFallbackPath);
+      if (older.ok) read = older;
+    }
+    if (!read.ok) return { ...unreadable(read.reason, ref), ...(fetched ? { fetched } : {}) };
+    let baseFloor;
+    try {
+      baseFloor = parse(read.text, { ref, repoRoot });
+    } catch (err) {
+      return {
+        ...unreadable(`the copy on "${ref}" is not a readable floor (${err?.message ?? err})`, ref),
+        ...(fetched ? { fetched } : {}),
+      };
+    }
+    let growth = grown(baseFloor, headFloor);
+    if (permits) {
+      const road = applyPermits({ permits, growth, headFloor, repoRoot, ref });
+      if (!road.ok) return { ...unreadable(road.reason, ref), ...(fetched ? { fetched } : {}) };
+      const extra = { absorbed: road.absorbed, permitProblems: road.problems };
+      if (road.remaining.length > 0 || road.problems.length > 0) {
+        return {
+          status: "grew",
+          ok: false,
+          ref,
+          ...(fetched ? { fetched } : {}),
+          baseFloor,
+          growth: road.remaining,
+          ...extra,
+          lines: [
+            ...(road.remaining.length > 0
+              ? [
+                  `[${gate}] FAIL — the register ${floorPath} GREW against ${said} ` +
+                    `without a record for each added row in ${permits.path}:`,
+                  ...road.remaining.map((g) => `  + ${g}`),
+                ]
+              : []),
+            ...(road.problems.length > 0
+              ? [`[${gate}] FAIL — the records in ${permits.path} do not hold against ${said}:`, ...road.problems.map((p) => `  ! ${p}`)]
+              : []),
+            `[${gate}] ${permits.road}`,
+          ],
+        };
+      }
+      return {
+        status: "held",
+        ok: true,
+        ref,
+        ...(fetched ? { fetched } : {}),
+        baseFloor,
+        growth: [],
+        ...extra,
+        lines: [`[${gate}] floor base guard: ${floorPath} does not grow against ${said}.`, ...road.notices.map((n) => `[${gate}] NOTICE — ${n}`)],
+      };
+    }
+    if (growth.length > 0) {
       return {
         status: "grew",
         ok: false,
         ref,
         ...(fetched ? { fetched } : {}),
         baseFloor,
-        growth: road.remaining,
-        ...extra,
+        growth,
         lines: [
-          ...(road.remaining.length > 0
-            ? [
-                `[${gate}] FAIL — the register ${floorPath} GREW against ${said} ` +
-                  `without a record for each added row in ${permits.path}:`,
-                ...road.remaining.map((g) => `  + ${g}`),
-              ]
-            : []),
-          ...(road.problems.length > 0
-            ? [`[${gate}] FAIL — the records in ${permits.path} do not hold against ${said}:`, ...road.problems.map((p) => `  ! ${p}`)]
-            : []),
-          `[${gate}] ${permits.road}`,
+          `[${gate}] FAIL — the floor ${floorPath} GREW against ${said} ` +
+            `(a floor only shrinks; no pull request raises it in its own change):`,
+          ...growth.map((g) => `  + ${g}`),
         ],
       };
     }
@@ -411,35 +592,10 @@ export function compareFloorWithBase({ gate, envVar, floorPath, headFloor, parse
       ref,
       ...(fetched ? { fetched } : {}),
       baseFloor,
-      growth: [],
-      ...extra,
-      lines: [`[${gate}] floor base guard: ${floorPath} does not grow against ${said}.`, ...road.notices.map((n) => `[${gate}] NOTICE — ${n}`)],
-    };
-  }
-  if (growth.length > 0) {
-    return {
-      status: "grew",
-      ok: false,
-      ref,
-      ...(fetched ? { fetched } : {}),
-      baseFloor,
       growth,
-      lines: [
-        `[${gate}] FAIL — the floor ${floorPath} GREW against ${said} ` +
-          `(a floor only shrinks; no pull request raises it in its own change):`,
-        ...growth.map((g) => `  + ${g}`),
-      ],
+      lines: [`[${gate}] floor base guard: ${floorPath} does not grow against ${said}.`],
     };
   }
-  return {
-    status: "held",
-    ok: true,
-    ref,
-    ...(fetched ? { fetched } : {}),
-    baseFloor,
-    growth,
-    lines: [`[${gate}] floor base guard: ${floorPath} does not grow against ${said}.`],
-  };
 }
 
 /**

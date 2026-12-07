@@ -243,10 +243,15 @@ describe("the base fetched in a checkout of one commit", () => {
         '(fetched one commit deep from the remote "origin") ' +
         "(a floor only shrinks; no pull request raises it in its own change):",
     );
+    // The growth sends the guard to the merge base: the shallow history is
+    // deepened once, and the merge base is the base itself, so the strict
+    // verdict stands.
     const fetches = fetchCalls(calls);
-    expect(fetches).toHaveLength(1);
+    expect(fetches).toHaveLength(2);
     expect(fetches[0]).toMatch(/ fetch --depth=1 --no-tags /);
     expect(fetches[0]).toContain(`origin +refs/heads/main:${FETCHED_REF_PREFIX}main`);
+    expect(fetches[1]).toMatch(/ fetch --deepen=500 --no-tags /);
+    expect(r.lines).toHaveLength(2);
     // No branch of the checkout was written; only the guard's own reference.
     expect(refsOf(f.root)).toEqual(before);
     expect(fixtureGit(f.root, ["for-each-ref", "--format=%(refname)", FETCHED_REF_PREFIX]).trim()).toBe(

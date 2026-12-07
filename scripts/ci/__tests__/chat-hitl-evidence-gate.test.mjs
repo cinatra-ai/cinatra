@@ -573,8 +573,12 @@ describe("chat-hitl-evidence-gate — the comparison takes the event's own base"
     const { root, pinned } = fixture({ pinnedList: ["old-entry"], liveList: [], headList: ["old-entry"] });
     const pinnedRun = { ...PULL_REQUEST_RUN, CHAT_HITL_EVIDENCE_BASE: pinned };
     expect(call(root, pinnedRun)).toMatchObject({ ok: true, status: "held" });
-    // Without the event's base the live tip is read: the unchanged entry looks like growth.
-    expect(call(root, PULL_REQUEST_RUN)).toMatchObject({ ok: false, status: "grew" });
+    // Without the event's base the live tip is read: the floor is unchanged since
+    // the merge base, so it is judged against the merge base and passes (cinatra#5743).
+    expect(call(root, PULL_REQUEST_RUN)).toMatchObject({ ok: true, status: "held", ref: pinned, mergeBase: pinned });
+    // An entry the change adds still fails against the live tip.
+    const added = fixture({ pinnedList: ["old-entry"], liveList: [], headList: ["old-entry", "new-entry"] });
+    expect(call(added.root, PULL_REQUEST_RUN)).toMatchObject({ ok: false, status: "grew" });
   });
 
   it("pull request: growth against the pinned base still fails, naming the entry", () => {

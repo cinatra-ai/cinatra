@@ -1,0 +1,192 @@
+// Tests for the floor base guard when the base moved (cinatra#5743): a pull
+// request that does not touch a floor is not failed by the base's own shrink
+// after the branch point, and a pull request that raises a floor still fails.
+//
+// Every case runs against a real git fixture in a temporary folder: a branch
+// point, the base branch `main` moved on after it, and the change's HEAD.
+
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { FETCHED_REF_PREFIX, compareFloorWithBase, raisedCounts } from "../lib/floor-base-guard.mjs";
+import { PULL_REQUEST_RUN, fixtureGit, withGitSpy } from "./floor-base-fixture.mjs";
+
+const FLOOR = "scripts/audit/demo.floor.json";
+const OTHER = "src/other.txt";
+
+const tops = [];
+afterEach(() => {
+  while (tops.length) rmSync(tops.pop(), { recursive: true, force: true });
+});
+
+function write(root, files) {
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = join(root, rel);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, typeof content === "string" ? content : JSON.stringify(content, null, 2) + "\n");
+  }
+}
+
+function commit(root, files, message) {
+  write(root, files);
+  fixtureGit(root, ["add", "-A"]);
+  fixtureGit(root, ["commit", "-q", "--allow-empty", "-m", message]);
+  return fixtureGit(root, ["rev-parse", "HEAD"]).trim();
+}
+
+const floorFile = (counts) => ({ [FLOOR]: { counts } });
+
+/**
+ * A repository with a branch point (`point` floor), `main` moved on to the
+ * `main` floor (when given) and the change's commit on the branch (`head`
+ * files over the branch point). `main` is published as origin/main. With
+ * `merge: true` the checkout is the platform's merge of the change onto the
+ * branch point (two parents, the first the branch point), the way a pull
+ * request's run checks it out. Returns `{ root, point }`.
+ */
+function moved({ point, main, head, merge = false }) {
+  const root = mkdtempSync(join(tmpdir(), "floor-base-moved-"));
+  tops.push(root);
+  fixtureGit(root, ["init", "-q"]);
+  const pointSha = commit(root, { ...floorFile(point), [OTHER]: "0\n" }, "branch point");
+  if (main) {
+    commit(root, { ...floorFile(main), [OTHER]: "main\n" }, "main moves on");
+  }
+  fixtureGit(root, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+  fixtureGit(root, ["checkout", "-q", "-b", "change", pointSha]);
+  commit(root, head, "the change");
+  if (merge) {
+    fixtureGit(root, ["checkout", "-q", "--detach", pointSha]);
+    fixtureGit(root, ["merge", "-q", "--no-ff", "-m", "merge of the change", "change"]);
+  }
+  return { root, point: pointSha };
+}
+
+const compare = (root, headCounts, env = PULL_REQUEST_RUN) =>
+  compareFloorWithBase({
+    gate: "demo-gate",
+    floorPath: FLOOR,
+    headFloor: headCounts,
+    parse: (text) => JSON.parse(text).counts,
+    grown: raisedCounts,
+    repoRoot: root,
+    env,
+  });
+
+describe("a base that shrank the floor after the branch point", () => {
+  it("(a) a change that does not touch the floor PASSES against the merge base", () => {
+    const { root, point } = moved({ point: { a: 2, b: 1 }, main: { a: 2 }, head: { [OTHER]: "change\n" } });
+    const r = compare(root, { a: 2, b: 1 });
+    expect(r.ok).toBe(true);
+    expect(r.status).toBe("held");
+    expect(r.ref).toBe(point);
+    expect(r.mergeBase).toBe(point);
+    expect(r.baseFloor).toEqual({ a: 2, b: 1 });
+    expect(r.lines).toEqual([
+      `[demo-gate] floor base guard: ${FLOOR} does not grow against the merge base ${point.slice(0, 12)} of this change ` +
+        `with the base "origin/main" (the change does not touch ${FLOOR}; the base changed it since, and the merge keeps the base's copy).`,
+    ]);
+  });
+
+  it("(a) the same holds for the platform's merge checkout of the change onto the branch point", () => {
+    const { root, point } = moved({ point: { a: 2, b: 1 }, main: { a: 2 }, head: { [OTHER]: "change\n" }, merge: true });
+    const r = compare(root, { a: 2, b: 1 });
+    expect(r).toMatchObject({ ok: true, status: "held", ref: point, mergeBase: point });
+  });
+
+  it("(a) an untouched floor file does not excuse a floor read as larger than the merge base's", () => {
+    const { root, point } = moved({ point: { a: 2, b: 1 }, main: { a: 2 }, head: { [OTHER]: "change\n" } });
+    const r = compare(root, { a: 2, b: 1, c: 1 });
+    expect(r.ok).toBe(false);
+    expect(r.status).toBe("grew");
+    expect(r.ref).toBe(point);
+    expect(r.growth).toEqual(["c (0 -> 1)"]);
+    expect(r.lines[0]).toMatch(/GREW against the merge base/);
+  });
+
+  it("(b) a change that adds an entry FAILS, also when main shrank meanwhile", () => {
+    const { root } = moved({ point: { a: 2, b: 1 }, main: { a: 2 }, head: floorFile({ a: 2, b: 1, c: 1 }) });
+    const r = compare(root, { a: 2, b: 1, c: 1 });
+    expect(r.ok).toBe(false);
+    expect(r.status).toBe("grew");
+    expect(r.ref).toBe("origin/main");
+    expect(r.growth).toContain("c (0 -> 1)");
+  });
+
+  it("(b) a change that adds an entry FAILS on a current branch", () => {
+    const { root } = moved({ point: { a: 2 }, head: floorFile({ a: 2, c: 1 }) });
+    const r = compare(root, { a: 2, c: 1 });
+    expect(r).toMatchObject({ ok: false, status: "grew", ref: "origin/main", growth: ["c (0 -> 1)"] });
+    expect(r.lines).toHaveLength(2);
+  });
+
+  it("(c) a change that shrinks the floor on a current branch PASSES", () => {
+    const { root } = moved({ point: { a: 2, b: 1 }, head: floorFile({ a: 2 }) });
+    const r = compare(root, { a: 2 });
+    expect(r).toMatchObject({ ok: true, status: "held", ref: "origin/main" });
+    expect(r.mergeBase).toBeUndefined();
+  });
+
+  it("(d) a change that edits the floor on a branch behind a shrunk main FAILS and asks for a forward", () => {
+    const { root, point } = moved({ point: { a: 2, b: 1 }, main: { a: 2 }, head: floorFile({ a: 1, b: 1 }) });
+    const r = compare(root, { a: 1, b: 1 });
+    expect(r.ok).toBe(false);
+    expect(r.status).toBe("grew");
+    expect(r.ref).toBe("origin/main");
+    expect(r.growth).toEqual(["b (0 -> 1)"]);
+    expect(r.lines.at(-1)).toBe(
+      `[demo-gate] this change edits ${FLOOR} and origin/main moved since the merge base ${point.slice(0, 12)}: ` +
+        "forward the branch onto origin/main, so the floor is judged against the base's current copy.",
+    );
+  });
+
+  it("(e) a merge base that cannot be read FAILS closed and says what to fetch", () => {
+    const { root } = moved({ point: { a: 2, b: 1 }, head: { [OTHER]: "change\n" } });
+    // The base branch is a history of its own: no merge base with HEAD.
+    fixtureGit(root, ["checkout", "-q", "--orphan", "elsewhere"]);
+    commit(root, floorFile({ a: 2 }), "unrelated base");
+    fixtureGit(root, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    fixtureGit(root, ["checkout", "-q", "change"]);
+    const r = compare(root, { a: 2, b: 1 });
+    expect(r.ok).toBe(false);
+    expect(r.status).toBe("grew");
+    expect(r.mergeBaseUnreadable).toMatch(/have no merge base/);
+    expect(r.lines.at(-1)).toMatch(/FAIL — the merge base of this change with the base "origin\/main" cannot be read/);
+    expect(r.lines.at(-1)).toMatch(/fetch-depth: 0, or git fetch --deepen=<commits> origin main/);
+    expect(r.lines.at(-1)).toMatch(/Failing closed\.$/);
+  });
+});
+
+describe("a checkout of one commit whose base moved", () => {
+  function shallowCheckout() {
+    const top = mkdtempSync(join(tmpdir(), "floor-base-moved-remote-"));
+    tops.push(top);
+    const work = join(top, "work");
+    const bare = join(top, "remote.git");
+    const root = join(top, "checkout");
+    mkdirSync(work);
+    fixtureGit(work, ["init", "-q"]);
+    const point = commit(work, { ...floorFile({ a: 2, b: 1 }), [OTHER]: "0\n" }, "branch point");
+    fixtureGit(work, ["checkout", "-q", "-b", "pr"]);
+    commit(work, { [OTHER]: "change\n" }, "the change");
+    fixtureGit(work, ["checkout", "-q", "main"]);
+    commit(work, floorFile({ a: 2 }), "main moves on");
+    fixtureGit(top, ["init", "-q", "--bare", bare]);
+    fixtureGit(work, ["push", "-q", bare, "main", "pr"]);
+    fixtureGit(top, ["clone", "-q", "--depth=1", "--single-branch", "--branch", "pr", pathToFileURL(bare).href, root]);
+    return { root, point };
+  }
+
+  it("deepens the fetched base once, finds the merge base and PASSES an untouched floor", () => {
+    const { root, point } = shallowCheckout();
+    const { result: r, calls } = withGitSpy(() => compare(root, { a: 2, b: 1 }));
+    expect(r).toMatchObject({ ok: true, status: "held", ref: point, mergeBase: point });
+    const fetches = calls.filter((c) => /(^| )fetch /.test(c));
+    expect(fetches).toHaveLength(2);
+    expect(fetches[0]).toMatch(/ fetch --depth=1 --no-tags /);
+    expect(fetches[1]).toMatch(/ fetch --deepen=500 --no-tags /);
+    expect(fetches[1]).toContain(`origin +refs/heads/main:${FETCHED_REF_PREFIX}main`);
+  });
+});
