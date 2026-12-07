@@ -1,8 +1,8 @@
 // Agent UI binding kinds + shared fail-closed validation (cinatra#151 Stage 5).
 //
 // The SINGLE definition of the neutral renderer/translator KIND vocabulary and
-// the validator for the `cinatra.fieldRenderers` / `cinatra.roles` manifest
-// metadata. Consumed by:
+// the validator for the `cinatra.fieldRenderers` / `cinatra.roles` /
+// `cinatra.newAgentReview` manifest metadata. Consumed by:
 //   - scripts/extensions/generate-extension-manifest.mjs (build-time: validates
 //     every on-disk manifest FAIL-CLOSED before emitting
 //     src/lib/generated/agent-bindings.ts — an invalid declaration fails
@@ -291,6 +291,65 @@ export function mergeRoleDeclarations(declarations) {
     [...claims.entries()].sort(([a], [b]) => a.localeCompare(b)),
   );
   return { roles, errors };
+}
+
+// A new-agent review lane id (cinatra#5378): kebab-case, chosen by the
+// declaring agent, at most 64 characters. A lane id is not a package name.
+export const NEW_AGENT_REVIEW_LANE_RE = /^[a-z][a-z0-9-]{0,63}$/;
+
+/**
+ * Validate + merge `cinatra.newAgentReview` declarations (cinatra#5378): an
+ * agent package states that it takes part in the review of a newly created
+ * agent, in the form `{ lane: <lane id>, skipOneStepFlow?: <boolean> }`.
+ * Input: array of { packageName, kind, newAgentReview } (raw). Output:
+ * `{ reviewers: [{ lane, packageName, skipOneStepFlow }] (sorted by lane),
+ * errors }`. Only a `kind:"agent"` package may declare it, unknown keys are
+ * refused, and a lane declared by two packages is an ERROR (each lane has one
+ * declarer).
+ */
+export function mergeNewAgentReviewDeclarations(declarations) {
+  const errors = [];
+  const byLane = new Map();
+  for (const { packageName, kind, newAgentReview } of declarations) {
+    if (newAgentReview === undefined) continue;
+    const where = `${packageName} cinatra.newAgentReview`;
+    if (kind !== "agent") {
+      errors.push(
+        `${where}: only a package of kind "agent" may declare it (this package is of kind ${JSON.stringify(kind)})`,
+      );
+      continue;
+    }
+    if (!isPlainObject(newAgentReview)) {
+      errors.push(`${where}: must be an object { lane, skipOneStepFlow? }`);
+      continue;
+    }
+    const { lane, skipOneStepFlow, ...rest } = newAgentReview;
+    const unknownKeys = Object.keys(rest);
+    if (unknownKeys.length > 0) {
+      errors.push(`${where}: unknown key(s) ${unknownKeys.join(", ")}`);
+      continue;
+    }
+    if (typeof lane !== "string" || !NEW_AGENT_REVIEW_LANE_RE.test(lane)) {
+      errors.push(
+        `${where}: lane must be kebab-case, 1 to 64 characters, starting with a letter (got ${JSON.stringify(lane)})`,
+      );
+      continue;
+    }
+    if (skipOneStepFlow !== undefined && typeof skipOneStepFlow !== "boolean") {
+      errors.push(`${where}: skipOneStepFlow must be a boolean when present`);
+      continue;
+    }
+    const prev = byLane.get(lane);
+    if (prev && prev.packageName !== packageName) {
+      errors.push(
+        `new-agent review lane "${lane}" declared by BOTH ${prev.packageName} and ${packageName} (a lane has exactly one declarer)`,
+      );
+      continue;
+    }
+    byLane.set(lane, { lane, packageName, skipOneStepFlow: skipOneStepFlow === true });
+  }
+  const reviewers = [...byLane.values()].sort((a, b) => a.lane.localeCompare(b.lane));
+  return { reviewers, errors };
 }
 
 /**

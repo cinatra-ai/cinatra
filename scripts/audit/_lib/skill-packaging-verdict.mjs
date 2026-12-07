@@ -39,7 +39,7 @@
 // ---------------------------------------------------------------------------
 
 /** Bumped whenever a RULE changes. Reported by every consumer. */
-export const VERDICT_CONTRACT_VERSION = 1;
+export const VERDICT_CONTRACT_VERSION = 2;
 
 // ---------------------------------------------------------------------------
 // Constants — each mirrors an authority elsewhere in the tree and is pinned to
@@ -91,8 +91,12 @@ export const SKILL_ROUTER_MAX_LINES = 500;
  */
 export const SKILL_BUNDLE_MAX_BYTES = 31_457_280;
 
-/** A `kind:"skill"` package name is SINGULAR: `@<scope>/<slug>-skill`. */
-export const SKILL_PACKAGE_NAME_RE = /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*-skill$/;
+/**
+ * A `kind:"skill"` package name is a well-formed scoped name `@<scope>/<slug>`.
+ * The shape says nothing about the kind: the kind is the manifest's
+ * `cinatra.kind` (cinatra#5466), and the ending of the name decides nothing.
+ */
+export const SKILL_PACKAGE_NAME_RE = /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
 
 /**
  * The manifest-carried skill ROLE (the cinatra semantics that used to sit in
@@ -110,7 +114,8 @@ export const VIOLATION_CODES = Object.freeze([
   "router-too-long",
   "dangling-reference",
   "bundle-oversize",
-  "package-suffix",
+  "package-name",
+  "manifest-kind",
   "not-exactly-one-bundle",
   "stray-skill-md",
   "invalid-skill-role",
@@ -575,9 +580,19 @@ export function validateSkillExtensionPackage(input) {
   if (typeof packageName !== "string" || !SKILL_PACKAGE_NAME_RE.test(packageName)) {
     out.push(
       violation(
-        "package-suffix",
-        `package name must be SINGULAR \`@<scope>/<slug>-skill\` (got ${JSON.stringify(packageName)}). ` +
-          `One extension ships one skill bundle, so the plural \`-skills\` name is retired.`,
+        "package-name",
+        `package name must be a well-formed scoped name \`@<scope>/<slug>\` (got ${JSON.stringify(packageName)}).`,
+      ),
+    );
+  }
+
+  const kind = manifest && typeof manifest === "object" ? manifest.kind : undefined;
+  if (kind !== "skill") {
+    out.push(
+      violation(
+        "manifest-kind",
+        `package.json must declare \`cinatra.kind: "skill"\` (got ${JSON.stringify(kind)}). ` +
+          `The kind comes from the manifest, never from the ending of the package name.`,
       ),
     );
   }
