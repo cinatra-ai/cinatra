@@ -20,6 +20,8 @@ import {
   validateSuppliedPackageForKind,
 } from "@/lib/archive-supplied-install";
 import { makeTestSuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline-deps";
+import { createConnectorExtensionHandler } from "@cinatra-ai/extensions/connector-handler";
+import { createArtifactExtensionHandler } from "@cinatra-ai/extensions/artifact-handler";
 
 const OAS = JSON.stringify({ component_type: "Flow", agentspec_version: "26.1.0", name: "A" });
 
@@ -135,6 +137,63 @@ describe("the kind's own validator runs before any mutation (criterion 4)", () =
       },
     });
     expect(seen).toEqual([{ name: "@acme/x-connector", cinatra: { kind: "connector" } }]);
+  });
+});
+
+describe("the kind comes from the archive's manifest, never from the name ending (cinatra#5466)", () => {
+  // The real kind handlers' validators, as the product's resolver hands them out.
+  const realValidator = async (kind: string) => {
+    const handler =
+      kind === "connector" ? createConnectorExtensionHandler() : kind === "artifact" ? createArtifactExtensionHandler() : null;
+    if (!handler?.validate) return null;
+    const validate = handler.validate.bind(handler);
+    return async (spec: unknown) => (await validate(spec)) as { valid: boolean; errors?: string[] };
+  };
+  const madeUp = {
+    connector: { cinatra: { kind: "connector", serverEntry: "dist/server.js" } },
+    artifact: { cinatra: { kind: "artifact", artifact: { accepts: { file: { mimeTypes: ["text/markdown"] } } } } },
+  } as const;
+
+  for (const kind of ["connector", "artifact"] as const) {
+    for (const name of [`@example-org/vellith-${kind === "connector" ? "artifact" : "connector"}`, "@example-org/vellith"]) {
+      it(`reads ${name} as the ${kind} its manifest declares and passes the ${kind} validator`, async () => {
+        const preview = await previewSuppliedArchive(
+          zipWith({ name, version: "1.0.0", ...madeUp[kind] }, [{ name: "dist/server.js", content: "export function register() {}" }]),
+        );
+        expect({ kind: preview.kind, packageName: preview.packageName }).toEqual({ kind, packageName: name });
+        // A refusal is kept as its message, so a refused name shows the
+        // validator's own reason in the comparison below.
+        const outcome = await validateSuppliedPackageForKind({
+          kind: preview.kind,
+          packageJson: preview.packageJson,
+          resolveValidator: realValidator,
+        }).then(
+          (verdict) => verdict,
+          (error: unknown) => ({ refused: error instanceof Error ? error.message : String(error) }),
+        );
+        expect(outcome).toEqual({ ran: true });
+      });
+    }
+  }
+
+  it("still refuses a hostile entry of a made-up package before its manifest is read", async () => {
+    const manifest = { name: "@example-org/vellith", version: "1.0.0", ...madeUp.connector };
+    await expect(
+      previewSuppliedArchive(zipWith(manifest, [{ name: "../evil.js", content: "x" }])),
+    ).rejects.toThrow(/traverses out of the archive root/);
+    await expect(
+      previewSuppliedArchive(zipWith(manifest, [{ name: "/etc/passwd", content: "x" }])),
+    ).rejects.toThrow(/is an absolute path/);
+  });
+
+  it("refuses a made-up package whose manifest declares another kind than the validator serves", async () => {
+    await expect(
+      validateSuppliedPackageForKind({
+        kind: "connector",
+        packageJson: JSON.stringify({ name: "@example-org/vellith-connector", cinatra: { kind: "artifact" } }),
+        resolveValidator: realValidator,
+      }),
+    ).rejects.toThrow(/did not pass the connector validator: package\.json must declare `cinatra\.kind: "connector"`/);
   });
 });
 
