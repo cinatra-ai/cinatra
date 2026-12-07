@@ -68,7 +68,11 @@
 //   - the merge base cannot be read: the strict verdict stands with a FAIL line
 //     that names what to fetch. When the base was fetched by the guard and the
 //     history is shallow, the guard first deepens it once by DEEPEN_COMMITS
-//     commits (`git fetch --deepen=500`, same anonymous call, its own time limit).
+//     commits (`git fetch --deepen=500`, same anonymous call, its own time limit),
+//     the base branch first and then HEAD's own history by its object name
+//     (`git fetch --deepen=500 origin <HEAD>`): a server that deepens a
+//     relative fetch from the commits asked for leaves HEAD's shallow boundary
+//     in place when only the base branch is deepened.
 // The guard never passes a floor that grew against the merge base.
 // STATED LIMIT: the base's head can hold a fix that removed an occurrence, and a
 // change cut before that fix can add an occurrence with the same key in another
@@ -227,32 +231,71 @@ export function fetchBaseBranch({ repoRoot, remote = BASE_REMOTE, branch, timeou
   if (url === undefined) {
     return { ok: false, attempts: 0, reason: `the checkout has no remote "${remote}" to fetch the base branch from` };
   }
-  const named = { name: remote, url };
   const ref = `${FETCHED_REF_PREFIX}${branch}`;
+  const got = anonymousFetch({
+    repoRoot,
+    remote,
+    url,
+    args: [depthArg, `+refs/heads/${branch}:${ref}`],
+    timeoutMs,
+    check: () =>
+      execFileSync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
+        cwd: repoRoot,
+        stdio: ["ignore", "ignore", "ignore"],
+      }),
+  });
+  if (got.ok) return { ok: true, ref, attempts: got.attempts };
+  return { ok: false, attempts: got.attempts, reason: failedFetchReason(`the branch "${branch}"`, remote, url, got.reasons) };
+}
+
+/**
+ * Deepen the history behind the commit `commit` (the checkout's HEAD) by
+ * `depthArg` (`--deepen=N`), fetched from `remote` by its object name, with no
+ * reference written. A shallow checkout's HEAD keeps its own shallow boundary
+ * when only the base branch is deepened: a server that deepens a relative
+ * fetch from the commits the client asks for, not from every shallow commit of
+ * the client that a server reference reaches, leaves the history of a HEAD
+ * that the base branch does not reach cut. Same anonymous call,
+ * attempts and time limit as `fetchBaseBranch`.
+ * Returns `{ ok: true, attempts }` or `{ ok: false, reason, attempts }`.
+ */
+export function fetchCommitHistory({ repoRoot, remote = BASE_REMOTE, commit, timeoutMs = DEEPEN_TIMEOUT_MS, depthArg = `--deepen=${DEEPEN_COMMITS}` }) {
+  if (typeof commit !== "string" || !/^[0-9a-f]{40,64}$/.test(commit)) {
+    return { ok: false, attempts: 0, reason: `"${commit}" is not a commit's object name` };
+  }
+  if (!/^[A-Za-z0-9._-]+$/.test(remote) || remote.startsWith("-")) {
+    return { ok: false, attempts: 0, reason: `the remote "${remote}" is not a remote name` };
+  }
+  const url = remoteUrl(repoRoot, remote);
+  if (url === undefined) {
+    return { ok: false, attempts: 0, reason: `the checkout has no remote "${remote}" to fetch the history of ${commit} from` };
+  }
+  const got = anonymousFetch({ repoRoot, remote, url, args: [depthArg, commit], timeoutMs });
+  if (got.ok) return { ok: true, attempts: got.attempts };
+  return { ok: false, attempts: got.attempts, reason: failedFetchReason(`the history of ${commit}`, remote, url, got.reasons) };
+}
+
+/**
+ * One anonymous `git fetch --no-tags --no-write-fetch-head --quiet REMOTE
+ * ...args`, one attempt with a timeout and one more after a failure; `check`
+ * runs after a fetch and throws when its result is not there.
+ * Returns `{ ok, attempts, reasons }`.
+ */
+function anonymousFetch({ repoRoot, remote, url, args, timeoutMs, check = () => {} }) {
+  const named = { name: remote, url };
   const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "" };
   const anonymous = anonymousFetchArgs(repoRoot);
+  const [depthArg, ...rest] = args;
   const reasons = [];
   for (let attempt = 1; attempt <= FETCH_ATTEMPTS; attempt += 1) {
     try {
       execFileSync(
         "git",
-        [
-          ...anonymous,
-          "fetch",
-          depthArg,
-          "--no-tags",
-          "--no-write-fetch-head",
-          "--quiet",
-          remote,
-          `+refs/heads/${branch}:${ref}`,
-        ],
+        [...anonymous, "fetch", depthArg, "--no-tags", "--no-write-fetch-head", "--quiet", remote, ...rest],
         { cwd: repoRoot, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: timeoutMs, killSignal: "SIGKILL" },
       );
-      execFileSync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
-        cwd: repoRoot,
-        stdio: ["ignore", "ignore", "ignore"],
-      });
-      return { ok: true, ref, attempts: attempt };
+      check();
+      return { ok: true, attempts: attempt, reasons };
     } catch (err) {
       reasons.push(
         err?.code === "ETIMEDOUT" || (err?.signal && err?.status === null)
@@ -261,16 +304,15 @@ export function fetchBaseBranch({ repoRoot, remote = BASE_REMOTE, branch, timeou
       );
     }
   }
-  return {
-    ok: false,
-    attempts: FETCH_ATTEMPTS,
-    reason:
-      `fetching the branch "${branch}" from the remote "${remote}" failed after ${FETCH_ATTEMPTS} attempts ` +
-      `(${reasons.join("; ")}; ` +
-      (remoteAddressHoldsUserPart(url)
-        ? "the remote's address holds a user part and is not printed)"
-        : `the remote's address is ${url})`),
-  };
+  return { ok: false, attempts: FETCH_ATTEMPTS, reasons };
+}
+
+function failedFetchReason(what, remote, url, reasons) {
+  return (
+    `fetching ${what} from the remote "${remote}" failed after ${FETCH_ATTEMPTS} attempts ` +
+    `(${reasons.join("; ")}; ` +
+    (remoteAddressHoldsUserPart(url) ? "the remote's address holds a user part and is not printed)" : `the remote's address is ${url})`)
+  );
 }
 
 function refResolves(repoRoot, ref) {
@@ -485,8 +527,16 @@ export function compareFloorWithBase({ gate, envVar, floorPath, headFloor, parse
         depthArg: `--deepen=${DEEPEN_COMMITS}`,
         timeoutMs: DEEPEN_TIMEOUT_MS,
       });
+      // HEAD's own shallow boundary is deepened as well (see fetchCommitHistory).
+      const head = commitOf(repoRoot, "HEAD");
+      const headDeep = deep.ok
+        ? fetchCommitHistory({ repoRoot, remote: BASE_REMOTE, commit: head, timeoutMs: DEEPEN_TIMEOUT_MS })
+        : undefined;
       mb = deep.ok ? mergeBaseWith(repoRoot, ref) : { ok: false, reason: `${mb.reason}; deepening it by ${DEEPEN_COMMITS} commits failed (${deep.reason})` };
-      if (!mb.ok && deep.ok) mb.reason += ` after deepening the history by ${DEEPEN_COMMITS} commits`;
+      if (!mb.ok && deep.ok) {
+        mb.reason += ` after deepening the history by ${DEEPEN_COMMITS} commits`;
+        if (!headDeep.ok) mb.reason += `; deepening the history of HEAD failed (${headDeep.reason})`;
+      }
     }
     if (!mb.ok) {
       return failWith(

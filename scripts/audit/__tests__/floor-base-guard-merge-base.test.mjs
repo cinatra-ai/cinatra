@@ -179,14 +179,21 @@ describe("a checkout of one commit whose base moved", () => {
     return { root, point };
   }
 
+  // With git 2.54 and later the server deepens a relative fetch from the
+  // commits asked for only: deepening the base branch alone leaves HEAD's
+  // shallow boundary in place and no merge base is found, so HEAD's own
+  // history is deepened as well.
   it("deepens the fetched base once, finds the merge base and PASSES an untouched floor", () => {
     const { root, point } = shallowCheckout();
+    const head = fixtureGit(root, ["rev-parse", "HEAD"]).trim();
     const { result: r, calls } = withGitSpy(() => compare(root, { a: 2, b: 1 }));
     expect(r).toMatchObject({ ok: true, status: "held", ref: point, mergeBase: point });
     const fetches = calls.filter((c) => /(^| )fetch /.test(c));
-    expect(fetches).toHaveLength(2);
+    expect(fetches).toHaveLength(3);
     expect(fetches[0]).toMatch(/ fetch --depth=1 --no-tags /);
     expect(fetches[1]).toMatch(/ fetch --deepen=500 --no-tags /);
     expect(fetches[1]).toContain(`origin +refs/heads/main:${FETCHED_REF_PREFIX}main`);
+    expect(fetches[2]).toMatch(new RegExp(` fetch --deepen=500 --no-tags --no-write-fetch-head --quiet origin ${head}$`));
+    expect(fixtureGit(root, ["rev-parse", "--is-shallow-repository"]).trim()).toBe("false");
   });
 });
