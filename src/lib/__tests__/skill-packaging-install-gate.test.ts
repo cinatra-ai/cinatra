@@ -61,9 +61,28 @@ describe("computeSkillPackagingSignals — kind:\"skill\"", () => {
     }
   });
 
-  it("refuses the retired plural suffix, two bundles, a name mismatch and a dangling reference", async () => {
+  it("reads the kind from the manifest: a declared skill named with another ending or none passes (cinatra#5466)", async () => {
+    for (const name of ["@example-org/vellith-connector", "@example-org/vellith"]) {
+      const dir = makePackage({
+        "package.json": manifest(name, { kind: "skill" }),
+        "skills/vellith/SKILL.md": ROUTER("vellith"),
+      });
+      try {
+        const signals = await computeSkillPackagingSignals(dir, EMPTY_POLICIES);
+        expect({ name, kind: signals.kind, violations: signals.violations }).toEqual({
+          name,
+          kind: "skill",
+          violations: [],
+        });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("refuses a malformed name, two bundles, a name mismatch and a dangling reference", async () => {
     const dir = makePackage({
-      "package.json": manifest("@cinatra-ai/my-skills", { kind: "skill" }),
+      "package.json": manifest("@cinatra-ai/My-Skills", { kind: "skill" }),
       // directory name != frontmatter name, and the router dead-ends
       "skills/wrong-dir/SKILL.md": ROUTER("my-skill", "Read [more](references/missing.md)."),
       "skills/other/SKILL.md": ROUTER("other"),
@@ -74,7 +93,7 @@ describe("computeSkillPackagingSignals — kind:\"skill\"", () => {
         "bundle-name-mismatch",
         "dangling-reference",
         "not-exactly-one-bundle",
-        "package-suffix",
+        "package-name",
       ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -83,7 +102,7 @@ describe("computeSkillPackagingSignals — kind:\"skill\"", () => {
 
   it("WAIVES exactly what the enumerated ledger records — and nothing more", async () => {
     const dir = makePackage({
-      "package.json": manifest("@cinatra-ai/legacy-skills", { kind: "skill" }),
+      "package.json": manifest("@cinatra-ai/Legacy-Skills", { kind: "skill" }),
       "skills/a/SKILL.md": ROUTER("a"),
       "skills/b/SKILL.md": ROUTER("b"),
     });
@@ -92,11 +111,11 @@ describe("computeSkillPackagingSignals — kind:\"skill\"", () => {
         ...EMPTY_POLICIES,
         ledger: {
           exceptions: [
-            { packageName: "@cinatra-ai/legacy-skills", codes: ["package-suffix"], migratedBy: "cinatra#2090" },
+            { packageName: "@cinatra-ai/Legacy-Skills", codes: ["package-name"], migratedBy: "cinatra#2090" },
           ],
         },
       });
-      expect(signals.waived.map((v) => v.code)).toEqual(["package-suffix"]);
+      expect(signals.waived.map((v) => v.code)).toEqual(["package-name"]);
       // the multi-bundle violation is NOT waived → the install still refuses
       expect(signals.violations.map((v) => v.code)).toEqual(["not-exactly-one-bundle"]);
     } finally {
@@ -214,7 +233,7 @@ describe("enforceSkillPackagingGateInertly", () => {
       enforceSkillPackagingGateInertly(
         {
           readSkillPackagingSignals: async () =>
-            signals({ violations: [{ code: "package-suffix", message: "plural name" }] }),
+            signals({ violations: [{ code: "package-name", message: "malformed name" }] }),
           gcStoreDir,
         },
         { storeDir: "/tmp/pkg", packageName: "@cinatra-ai/x-skills", isLiveDigest: () => false },
@@ -229,7 +248,7 @@ describe("enforceSkillPackagingGateInertly", () => {
       enforceSkillPackagingGateInertly(
         {
           readSkillPackagingSignals: async () =>
-            signals({ violations: [{ code: "package-suffix", message: "plural name" }] }),
+            signals({ violations: [{ code: "package-name", message: "malformed name" }] }),
           gcStoreDir,
         },
         { storeDir: "/tmp/pkg", packageName: "@cinatra-ai/x-skills", isLiveDigest: () => true },
@@ -244,7 +263,7 @@ describe("enforceSkillPackagingGateInertly", () => {
       await enforceSkillPackagingGateInertly(
         {
           readSkillPackagingSignals: async () =>
-            signals({ waived: [{ code: "package-suffix", message: "plural name" }] }),
+            signals({ waived: [{ code: "package-name", message: "malformed name" }] }),
         },
         { storeDir: "/tmp/pkg", packageName: "@cinatra-ai/x-skills", isLiveDigest: () => false },
       );

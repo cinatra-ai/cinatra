@@ -23,10 +23,7 @@ import path from "node:path";
 // A
 // connector package whose name↔realpath doesn't match, or that escapes
 // the extensions root via symlink, is refused recognition.
-import {
-  checkConnectorRealpathMatch,
-  GENERIC_VENDOR_CONNECTOR_NAME_RE,
-} from "@cinatra-ai/extensions/connector-handler";
+import { checkConnectorRealpathMatch } from "@cinatra-ai/extensions/connector-handler";
 // Re-run the object-registry descriptor bridge when a kind:"artifact"
 // extension changes, so a new/edited artifact type
 // is picked up live (boot registration is done by registerAllObjectTypes).
@@ -388,11 +385,12 @@ async function loadOnePackage(
   //     so the watcher can log a truthful "no-op, restart to apply" instead
   //     of a misleading "reloaded".
   if (pkgJson.cinatra?.kind === "connector") {
-    // Enforce the generic-vendor policy boundary at the load path. pkgDir is
-    // `<extensionsRoot>/<vendor>/<slug>`; the package name must be a
-    // well-formed `@<vendor>/<slug>-connector` AND its realpath must
-    // resolve to exactly that location under realpath(extensionsRoot)
-    // (rejects symlink-escape + name↔path mismatch). A failing connector
+    // Enforce the generic-vendor policy boundary at the load path. The kind
+    // is the manifest's `cinatra.kind` (checked just above); the ending of
+    // the name decides nothing. pkgDir is `<extensionsRoot>/<vendor>/<slug>`;
+    // the package name must be a well-formed `@<vendor>/<slug>` AND its
+    // realpath must resolve to exactly that location under
+    // realpath(extensionsRoot) (rejects symlink-escape + name↔path mismatch). A failing connector
     // is refused recognition (logged + treated as "unknown") so a
     // mis-placed / symlinked package can never be wired as a live
     // connector. Default visibility is `admin` unless the package
@@ -407,16 +405,11 @@ async function loadOnePackage(
         path.dirname(path.dirname(pkgDir)),
       );
       const packageRealpath = realpathSync(pkgDir);
-      f1 = !GENERIC_VENDOR_CONNECTOR_NAME_RE.test(pkgName)
-        ? {
-            valid: false,
-            reason: `package name "${pkgName}" fails the generic-vendor regex`,
-          }
-        : checkConnectorRealpathMatch({
-            packageName: pkgName,
-            packageRealpath,
-            extensionsRootRealpath,
-          });
+      f1 = checkConnectorRealpathMatch({
+        packageName: pkgName,
+        packageRealpath,
+        extensionsRootRealpath,
+      });
     } catch (err) {
       f1 = {
         valid: false,

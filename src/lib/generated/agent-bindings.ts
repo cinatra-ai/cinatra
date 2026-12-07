@@ -82,3 +82,17 @@ export const GENERATED_ROLE_ARTIFACT_TYPES: Readonly<Record<string, string>> = {
   "artifact-blog-post-body": "@cinatra-ai/blog-post-artifact:post",
   "artifact-dashboard-twin": "@cinatra-ai/dashboard-artifact:dashboard",
 };
+
+// The agents that review a newly created agent (cinatra#5378): each
+// PRESENT agent package that declares `cinatra.newAgentReview`, with
+// its lane id and whether it is skipped for a one-step flow, sorted by
+// lane. Validated fail-closed at generation (one declarer per lane, agent
+// packages only). Read through packages/agents/src/agent-roles.ts.
+export type GeneratedNewAgentReviewer = {
+  readonly lane: string;
+  readonly packageName: string;
+  readonly skipOneStepFlow: boolean;
+};
+
+export const GENERATED_NEW_AGENT_REVIEWERS: ReadonlyArray<GeneratedNewAgentReviewer> = [
+];
