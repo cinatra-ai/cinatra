@@ -1,45 +1,21 @@
-// Typed PROJECT-TEMPLATE contract — the authoritative task graph a "project
-// agent" (EPIC #1030) materializes into a PM store. Types + PURE derivations
-// only; NO runtime code, NO I/O (mirrors pm-work-store-contract.ts /
-// pm-connector-contract.ts). Lives in the SDK so the author-facing kind gate,
-// the host, and a project-manager agent share ONE contract without importing
-// each other by name.
+// Typed PROJECT-TEMPLATE contract — the task graph a project agent ships as
+// `cinatra/project-template.json` and the host materializes into a work store.
+// NO I/O. Lives in the SDK so the author-facing kind gate, the host and a
+// project-manager agent share ONE shape without importing each other by name.
 //
-// EPIC #1030 replaces install-compiled BPMN workflow extensions with ordinary
-// agent-kind extensions whose orchestration value lives in a typed template +
-// skills, with tasks/status/dates in a PM tool (Plane, GitHub). A "specific
-// project agent" ships a `cinatra/project-template.json` conforming to this
-// contract; a generic project-MANAGER agent (cinatra#1032, plane first) reads it
-// to instantiate work items, pick ready ones, dispatch worker agents, and
-// escalate approvals.
+// RELATION TO `PmWorkStore` (pm-work-store-contract.ts): this contract is the
+// SOURCE the store is materialized FROM; a materialized item carries a
+// `PmWorkItemDraft` (this file's only structural coupling to the store).
 //
-// RELATION TO W1 (merged, cinatra#1031): `PmWorkStore` (pm-work-store-contract.ts)
-// is the typed work-item CRUD store. This contract is the SOURCE the store is
-// materialized FROM: `materializeProjectTemplate` emits `PmWorkItemDraft`-shaped
-// items (this file's only structural coupling to W1).
-//
-// SCOPE OF THIS MODULE (cinatra#1032 slice a — OBO-independent, migration-free):
-// the typed template + the DETERMINISTIC, outside-the-LLM derivations from it —
-// schema validation, the worker-ref "one truth source" rule, the worker
-// allowlist, deterministic date materialization, and the deterministic
-// ready-item PICK validator (the "ready = deps done + due + unclaimed" predicate,
-// resolved once here so the host and the agent share ONE truth). The RUNTIME
-// pieces that consume these — the dynamic dispatch primitive (reuses the
-// workflow-agent executor gates + `createAgentRun` idempotency + the OBO
-// ceiling-chain composition), the dispatch-attempt ledger + project lease, and
-// the `plane-project-manager-agent` extension — are SEPARATE follow-on slices.
-// This module deliberately holds NO ceiling/dispatch RUNTIME state: dispatch
-// context (parent-run id, composed OBO ceiling chain) is attached by the
-// dispatch primitive at tick time, never authored into a template.
-//
-// ENFORCEMENT CALL SITE (deferred, documented so the seam is unambiguous): the
-// exact-match "one truth source" rule (`checkTemplateWorkerRefsAgainstDependencies`)
-// and `validateProjectTemplate` are meant to REJECT at install. The canonical
-// author-facing kind gate lives in the separate `cinatra-cli` repo (build/publish
-// time); an in-repo install-path hook — `packages/agents/src/install-from-package.ts`,
-// beside the existing `parseManifestDependencyEdges` handling — is the host-side
-// fallback seam. Both are follow-on wiring; this slice ships the pure predicates
-// they call, not the wiring.
+// The host-side derivations — deterministic date materialization and the
+// ready-item predicate — live in the host (`@cinatra-ai/agents/project-work-items`);
+// this file keeps only the types they take and return (cinatra#5373). The
+// structural validation, the worker-ref "one truth source" rule
+// (`checkTemplateWorkerRefsAgainstDependencies`) and the worker allowlist are
+// still here; the host install gate (`packages/agents/src/project-template-install-gate.ts`)
+// and the dispatch primitive call them. Dispatch context (parent-run id,
+// composed OBO ceiling chain) is attached by the dispatch primitive at tick
+// time, never authored into a template.
 
 import type { ExtensionDependency, VersionConstraint } from "./dependencies";
 import type { PmWorkItem, PmWorkItemDraft } from "./pm-work-store-contract";
@@ -479,28 +455,9 @@ export function templateWorkerAllowlist(template: ProjectTemplate): WorkerAgentR
 }
 
 // ---------------------------------------------------------------------------
-// Deterministic materialization (template -> PmWorkStore drafts)
+// Materialization types (template -> PmWorkStore drafts). The materializing
+// function is host logic: `@cinatra-ai/agents/project-work-items`.
 // ---------------------------------------------------------------------------
-
-const YMD = /^\d{4}-\d{2}-\d{2}$/;
-
-/** Compose the immutable work-item natural key `<projectRef>/<taskId>`. The key
- *  is ANCHOR-INDEPENDENT — it never encodes a date — so re-materializing after
- *  an anchor-date change lands on the SAME item (find-or-create), which is the
- *  explicit repair rule (see `materializeProjectTemplate`). */
-export function composeWorkItemNaturalKey(projectRef: string, taskId: string): string {
-  return `${projectRef}${PROJECT_TEMPLATE_NATURAL_KEY_SEPARATOR}${taskId}`;
-}
-
-/** Add an integer number of days to a `YYYY-MM-DD` date, returning `YYYY-MM-DD`.
- *  UTC-based so there is no timezone/DST drift; deterministic. Throws on a
- *  malformed anchor date (a caller-supplied contract, validated up front). */
-export function computeAbsoluteDate(anchorDate: string, offsetDays: number): string {
-  if (!YMD.test(anchorDate)) throw new Error(`anchorDate must be YYYY-MM-DD, got "${anchorDate}"`);
-  const base = Date.parse(`${anchorDate}T00:00:00Z`);
-  if (Number.isNaN(base)) throw new Error(`anchorDate is not a real date: "${anchorDate}"`);
-  return new Date(base + offsetDays * 86_400_000).toISOString().slice(0, 10);
-}
 
 /** A materialized item = the `PmWorkStore` draft PLUS template provenance the
  *  dispatch slice needs (taskId, worker) WITHOUT re-parsing the natural key. */
@@ -522,50 +479,9 @@ export type MaterializeOptions = {
   anchorDate: string;
 };
 
-/**
- * Deterministically materialize a template into work-item drafts. PURE and
- * total over a VALID template (validate first): identical `(template, options)`
- * always yields byte-identical output, so it is safe to re-run.
- *
- * REPAIR RULE (Acceptance #1 — anchor-date change): the natural key is
- * anchor-independent, so changing `anchorDate` recomputes each item's
- * start/dueDate while re-materializing onto the SAME item. The consumer (the
- * project-manager agent, a follow-on slice) reconciles by find-or-create per
- * `naturalKey` and PATCHES only the template-derived fields (title, body,
- * startDate, dueDate, dependsOn); runtime-owned fields (status, assignees,
- * comments) are NOT clobbered. No item is orphaned or duplicated.
- *
- * Initial `status` is `"backlog"` for every item (a pure snapshot); promotion
- * through the status vocabulary is the runtime tick's job, never this function's.
- */
-export function materializeProjectTemplate(
-  template: ProjectTemplate,
-  options: MaterializeOptions,
-): MaterializedWorkItem[] {
-  const { projectRef, anchorDate } = options;
-  return template.tasks.map((task) => {
-    const s = task.schedule?.startOffsetDays;
-    const d = task.schedule?.dueOffsetDays;
-    const draft: PmWorkItemDraft = {
-      naturalKey: composeWorkItemNaturalKey(projectRef, task.id),
-      title: task.title,
-      body: task.body ?? null,
-      status: "backlog",
-      startDate: s === undefined || s === null ? null : computeAbsoluteDate(anchorDate, s),
-      dueDate: d === undefined || d === null ? null : computeAbsoluteDate(anchorDate, d),
-      dependsOn: (task.dependsOn ?? []).map((depId) => composeWorkItemNaturalKey(projectRef, depId)),
-    };
-    return {
-      taskId: task.id,
-      worker: task.worker ?? null,
-      requiresApproval: task.approval != null,
-      draft,
-    };
-  });
-}
-
 // ---------------------------------------------------------------------------
-// Deterministic READY-ITEM validator — the outside-the-LLM pick predicate
+// Ready-item types. The ready predicate itself is host logic:
+// `@cinatra-ai/agents/project-work-items`.
 // ---------------------------------------------------------------------------
 
 /**
@@ -595,12 +511,6 @@ export type NotReadyReason =
   | "deps_unmet"
   | "not_yet_started";
 
-/** Statuses an item may be picked FROM (a worker may begin it). */
-const PICKABLE_STATUSES: ReadonlySet<PmWorkItem["status"]> = new Set<PmWorkItem["status"]>([
-  "backlog",
-  "todo",
-]);
-
 /** Inputs the ready predicate resolves an item against. */
 export type ReadyContext = {
   /** The tick day, `YYYY-MM-DD`. A `startDate` strictly after this is
@@ -611,54 +521,3 @@ export type ReadyContext = {
    *  blocker ABSENT from this index is treated as UNMET. */
   statusByKey: ReadonlyMap<string, PmWorkItem["status"]>;
 };
-
-/**
- * The deterministic ready-item validator — the SINGLE source of truth for
- * "ready", shared by the host dynamic-dispatch primitive (which validates an
- * LLM-proposed pick BEFORE `createAgentRun`, so the LLM can never act on a
- * not-ready item — cinatra#1032 Acceptance 3) and the project-manager agent's
- * pick-next skill. PURE and total over a valid `asOf`.
- *
- * Ready := status ∈ {backlog, todo} AND unclaimed (no assignees) AND every
- * `dependsOn` blocker resolves to `done` AND the planned `startDate` is not
- * after `asOf`. START-gates readiness: the `dueDate` is a DEADLINE that drives
- * urgency/escalation, NOT pickability — future-due work is ready, and past-due
- * work stays ready (just more urgent). Dates are day-granularity `YYYY-MM-DD`
- * (W1 `PmWorkItem`), compared as calendar days with no timezone (ISO
- * `YYYY-MM-DD` sorts chronologically); a `startDate` carrying a time suffix is
- * truncated to its day.
- */
-export function itemNotReadyReason(item: ReadyItemView, ctx: ReadyContext): NotReadyReason | null {
-  if (!YMD.test(ctx.asOf)) throw new Error(`asOf must be YYYY-MM-DD, got "${ctx.asOf}"`);
-  if (!PICKABLE_STATUSES.has(item.status)) return "not_pickable_status";
-  if ((item.assigneeIds?.length ?? 0) > 0) return "claimed";
-  for (const dep of item.dependsOn ?? []) {
-    if (ctx.statusByKey.get(dep) !== "done") return "deps_unmet";
-  }
-  if (item.startDate != null && item.startDate.slice(0, 10) > ctx.asOf) return "not_yet_started";
-  return null;
-}
-
-/** `itemNotReadyReason(item, ctx) === null`. */
-export function isItemReady(item: ReadyItemView, ctx: ReadyContext): boolean {
-  return itemNotReadyReason(item, ctx) === null;
-}
-
-/** Index a set of items by `naturalKey` -> `status` for the ready predicate. A
- *  later duplicate key overwrites an earlier one (the store's find-or-create by
- *  natural key guarantees one item per key in practice). */
-export function indexItemStatusByKey(items: readonly ReadyItemView[]): Map<string, PmWorkItem["status"]> {
-  const m = new Map<string, PmWorkItem["status"]>();
-  for (const it of items) m.set(it.naturalKey, it.status);
-  return m;
-}
-
-/**
- * The deterministic ready SET: every item that passes `isItemReady` against the
- * whole `items` set at `asOf`, INPUT ORDER preserved (stable, so a tick's
- * candidate list is reproducible). Builds the status index from `items` itself.
- */
-export function readyItems<T extends ReadyItemView>(items: readonly T[], asOf: string): T[] {
-  const ctx: ReadyContext = { asOf, statusByKey: indexItemStatusByKey(items) };
-  return items.filter((it) => isItemReady(it, ctx));
-}
