@@ -12,7 +12,7 @@ import {
   isItemReady,
   indexItemStatusByKey,
   readyItems,
-} from "../project-work-items";
+} from "@/lib/project-dispatch";
 
 // The host-side work-item derivations of a project template (cinatra#5373):
 // deterministic materialization and the ready-item predicate.
@@ -59,16 +59,19 @@ function template(): ProjectTemplate {
 
 describe("date helpers", () => {
   it("composes the natural key", () => {
+    // red-first-expect: is not a function
     expect(composeWorkItemNaturalKey("proj-42", "draft")).toBe("proj-42/draft");
   });
   it("adds days in UTC across month/negative boundaries", () => {
+    // red-first-expect: is not a function
     expect(computeAbsoluteDate("2026-03-01", -1)).toBe("2026-02-28");
     expect(computeAbsoluteDate("2026-01-31", 1)).toBe("2026-02-01");
     expect(computeAbsoluteDate("2026-07-08", 0)).toBe("2026-07-08");
   });
   it("throws on a malformed anchor date", () => {
-    expect(() => computeAbsoluteDate("07/08/2026", 0)).toThrow();
-    expect(() => computeAbsoluteDate("2026-13-40", 0)).toThrow();
+    // red-first-expect: is not a function
+    expect(() => computeAbsoluteDate("07/08/2026", 0)).toThrow(/anchorDate/);
+    expect(() => computeAbsoluteDate("2026-13-40", 0)).toThrow(/anchorDate/);
   });
 });
 
@@ -76,10 +79,12 @@ describe("materializeProjectTemplate", () => {
   const opts = { projectRef: "proj-42", anchorDate: "2026-07-10" };
 
   it("is deterministic (identical output on repeat)", () => {
+    // red-first-expect: is not a function
     expect(materializeProjectTemplate(template(), opts)).toEqual(materializeProjectTemplate(template(), opts));
   });
 
   it("computes keys, dates, dependsOn, status, and provenance", () => {
+    // red-first-expect: is not a function
     const items = materializeProjectTemplate(template(), opts);
     const draft = items[0];
     expect(draft.taskId).toBe("draft");
@@ -101,6 +106,7 @@ describe("materializeProjectTemplate", () => {
   });
 
   it("repair rule: an anchor-date change recomputes dates but preserves identity", () => {
+    // red-first-expect: is not a function
     const before = materializeProjectTemplate(template(), opts);
     const after = materializeProjectTemplate(template(), { ...opts, anchorDate: "2026-08-10" });
     expect(after.map((i) => i.draft.naturalKey)).toEqual(before.map((i) => i.draft.naturalKey));
@@ -122,6 +128,7 @@ describe("ready-item predicate", () => {
   const ctxOf = (items: ReadyItemView[]) => ({ asOf, statusByKey: indexItemStatusByKey(items) });
 
   it("only the started, dep-free, unclaimed item is ready initially", () => {
+    // red-first-expect: is not a function
     const items = board();
     expect(readyItems(items, asOf).map((i) => i.naturalKey)).toEqual(["p/a"]);
     const ctx = ctxOf(items);
@@ -131,11 +138,13 @@ describe("ready-item predicate", () => {
   });
 
   it("a completed dependency unblocks the next item", () => {
+    // red-first-expect: is not a function
     const items = board({ a: { status: "done" } });
     expect(readyItems(items, asOf).map((i) => i.naturalKey)).toEqual(["p/b"]);
   });
 
   it("a cancelled or missing blocker does NOT satisfy the edge", () => {
+    // red-first-expect: is not a function
     const cancelled = board({ a: { status: "cancelled" } });
     expect(itemNotReadyReason(cancelled[1], ctxOf(cancelled))).toBe("deps_unmet");
     const orphan: ReadyItemView[] = [{ naturalKey: "p/b", status: "backlog", dependsOn: ["p/a"] }];
@@ -143,11 +152,13 @@ describe("ready-item predicate", () => {
   });
 
   it("a claim (assignee) makes an otherwise-ready item not ready", () => {
+    // red-first-expect: is not a function
     const items = board({ a: { assigneeIds: ["u1"] } });
     expect(itemNotReadyReason(items[0], ctxOf(items))).toBe("claimed");
   });
 
   it("non-pickable statuses are never ready", () => {
+    // red-first-expect: is not a function
     for (const status of ["in_progress", "blocked", "done", "cancelled"] as const) {
       const items = board({ a: { status } });
       expect(itemNotReadyReason(items[0], ctxOf(items))).toBe("not_pickable_status");
@@ -155,6 +166,7 @@ describe("ready-item predicate", () => {
   });
 
   it("START-gates readiness; a future start date is not-yet-started, null start is eligible", () => {
+    // red-first-expect: is not a function
     const future = board({ a: { startDate: "2026-07-11" } });
     expect(itemNotReadyReason(future[0], ctxOf(future))).toBe("not_yet_started");
     const onDay = board({ a: { startDate: asOf } });
@@ -164,12 +176,14 @@ describe("ready-item predicate", () => {
   });
 
   it("dueDate does NOT gate readiness", () => {
+    // red-first-expect: is not a function
     const live = { naturalKey: "p/x", status: "todo" as const, startDate: "2026-01-01", dueDate: "2999-12-31" };
     const item: ReadyItemView = live;
     expect(isItemReady(item, { asOf, statusByKey: indexItemStatusByKey([item]) })).toBe(true);
   });
 
   it("checks gates in a fixed priority: status > claimed > deps > start", () => {
+    // red-first-expect: is not a function
     const items = board({
       a: { status: "done", assigneeIds: ["u1"], dependsOn: ["p/z"], startDate: "2999-01-01" },
     });
@@ -179,13 +193,15 @@ describe("ready-item predicate", () => {
   });
 
   it("readyItems preserves input order and is a pure filter", () => {
+    // red-first-expect: is not a function
     const items = board({ a: { status: "done" }, b: { status: "todo" }, c: { status: "todo", dependsOn: ["p/b"] } });
     expect(readyItems(items, asOf).map((i) => i.naturalKey)).toEqual(["p/b"]);
     expect(readyItems(items, asOf)).not.toBe(items);
   });
 
   it("throws on a malformed asOf", () => {
+    // red-first-expect: is not a function
     const items = board();
-    expect(() => itemNotReadyReason(items[0], { asOf: "07/10/2026", statusByKey: indexItemStatusByKey(items) })).toThrow();
+    expect(() => itemNotReadyReason(items[0], { asOf: "07/10/2026", statusByKey: indexItemStatusByKey(items) })).toThrow(/asOf/);
   });
 });

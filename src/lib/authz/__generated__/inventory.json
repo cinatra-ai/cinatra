@@ -1284,19 +1284,19 @@
       "primitiveName": "project_dispatch_worker",
       "file": "src/lib/project-seam-mcp.ts",
       "road": "mcp",
-      "line": 646
+      "line": 642
     },
     {
       "primitiveName": "project_instantiate",
       "file": "src/lib/project-seam-mcp.ts",
       "road": "mcp",
-      "line": 636
+      "line": 632
     },
     {
       "primitiveName": "project_tick_context",
       "file": "src/lib/project-seam-mcp.ts",
       "road": "mcp",
-      "line": 641
+      "line": 637
     },
     {
       "primitiveName": "projects_archive",

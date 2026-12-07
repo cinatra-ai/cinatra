@@ -106,7 +106,6 @@
     "./project-lease-store": "./src/project-lease-store.ts",
     "./project-instance-store": "./src/project-instance-store.ts",
     "./project-template-install-gate": "./src/project-template-install-gate.ts",
-    "./project-work-items": "./src/project-work-items.ts",
     "./trigger-store": "./src/trigger-store.ts",
     "./hitl-context": "./src/hitl-context.ts",
     "./trigger-schedule-proposal-service": "./src/trigger-schedule-proposal-service.ts",
