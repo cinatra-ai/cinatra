@@ -459,7 +459,9 @@ export function translateDraftsOutputToA2Ui(
 
 /**
  * Translate email-followups interrupt payload into A2UI v0.9 messages.
- * xRenderer: "@cinatra-ai/email-follow-up-agent:output"
+ * Bound by an `a2uiTranslator: "followups-output"` declaration. No pinned
+ * extension declares one since the follow-up agent removed its unused
+ * `:output` binding (cinatra#5444).
  *
  * Component tree mirrors email-drafts: title + draft list (subject/body/recipient) + Approve/Reject.
  */

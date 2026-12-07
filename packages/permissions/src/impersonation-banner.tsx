@@ -59,7 +59,7 @@ export function ImpersonationBanner() {
       style={{ height: BANNER_HEIGHT }}
       className="fixed inset-x-0 top-0 z-[150] flex w-full items-center justify-between gap-2 border-b border-warning/30 bg-warning/10 px-4 sm:px-6"
     >
-      <div className="flex items-center gap-1.5 text-[11px] font-medium leading-none text-warning">
+      <div className="flex items-center gap-1.5 text-micro font-medium leading-none text-warning">
         <UserCheck className="h-2.5 w-2.5 shrink-0" />
         <span>
           <Link href="/accounts" className="font-semibold underline-offset-2 hover:underline">{displayName}</Link>
@@ -70,7 +70,7 @@ export function ImpersonationBanner() {
         variant="outline"
         onClick={stopImpersonating}
         disabled={isStopping}
-        className="h-[18px] shrink-0 rounded-full border border-warning/40 bg-warning/15 px-2 text-[9px] font-semibold leading-none text-warning transition hover:bg-warning/25 hover:text-warning disabled:cursor-not-allowed disabled:opacity-60"
+        className="h-[18px] shrink-0 rounded-full border border-warning/40 bg-warning/15 px-2 text-badge-xs font-semibold leading-none text-warning transition hover:bg-warning/25 hover:text-warning disabled:cursor-not-allowed disabled:opacity-60"
       >
         {isStopping ? "Stopping…" : "Stop impersonating"}
       </Button>

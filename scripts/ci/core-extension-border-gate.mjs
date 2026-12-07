@@ -2390,6 +2390,62 @@ export function scanVendorIdentityDecisions({ file, text, vendors }) {
   return out;
 }
 
+/** `vendor-short-name-decision-in-core-screen` (cinatra#5481, stage 1): one vendor short name
+ *  compared with ANY value in a core screen file. Its own rule id, because the base guard never lets
+ *  a rule it already ratchets gain an entry: `vendor-short-name-decision-in-core` stays shrink-only,
+ *  and this reading is seeded once. */
+export const VENDOR_SCREEN_DECISION_RULE = "vendor-short-name-decision-in-core-screen";
+
+/** One vendor short name used as a decision key in a core screen file (cinatra#5481, stage 1). The
+ *  value compared needs no declaration and no name: what is read is the literal. Read with the
+ *  TypeScript parser, in the files the leaf rule reads whose name ends in `.tsx`: an equality
+ *  comparison (`===`, `==`, `!==`, `!=`) whose one side is a string literal or a template without a
+ *  substitution (after unwrap) equal to a short name of `vendors` (deriveVendorShortNames), whatever
+ *  the other side is (a local, a property, a call, an optional chain); and such a `case` label of a
+ *  `switch` over any expression. A place that `vendor-short-name-decision-in-core` reports (its other
+ *  side is an identity operand) is left to that rule.
+ *
+ *  NOT READ in this stage: the same comparisons in `.ts` files, where core compares the short name
+ *  `github` with the source kind of an installed package (where a package came from, a value of
+ *  core's own), which the literal alone cannot tell from a branch on the extension; `.includes(...)`
+ *  calls, element access (`x["name"]`) and object keys. */
+export function scanVendorScreenDecisions({ file, text, vendors }) {
+  if (!file.endsWith(".tsx")) return [];
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const out = [];
+  const counts = new Map();
+  const report = (name, operand, node, position) => {
+    const v = vendors.get(name);
+    out.push(
+      finding(
+        VENDOR_SCREEN_DECISION_RULE,
+        file,
+        sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+        occurrenceDetail(counts, VENDOR_SCREEN_DECISION_RULE, `${name} vs ${operand.split(/\s+/).join("")} (${position})`),
+        `a core screen decides on the vendor extension ${v.packages.join(", ")} by its short name; behaviour follows a declaration, never one extension's name`,
+      ),
+    );
+  };
+  walk(sf, (n) => {
+    if (isEquality(n)) {
+      for (const [lit, other] of [[n.left, n.right], [n.right, n.left]]) {
+        const name = stringValue(lit);
+        if (name === null || !vendors.has(name) || identityOperandText(other, sf)) continue;
+        report(name, unwrap(other).getText(sf), n, "comparison");
+      }
+    } else if (ts.isSwitchStatement(n)) {
+      if (identityOperandText(n.expression, sf)) return;
+      for (const c of n.caseBlock.clauses) {
+        if (!ts.isCaseClause(c)) continue;
+        const name = stringValue(c.expression);
+        if (name !== null && vendors.has(name)) report(name, unwrap(n.expression).getText(sf), c, "switch case");
+      }
+    }
+  });
+  return out;
+}
+
 /** `pack-skill-name-set-in-core` (cinatra#5512): a closed set, read as `pack-short-name-set-in-core`
  *  reads it, that the rule above did not report and whose names, with the capability skill names added
  *  (manifestSkillNames) and each name's owning packs, are two or more and belong to two or more
@@ -4474,6 +4530,8 @@ export const KNOWN_RULES = new Set([
   "pack-slug-in-core-yaml",
   // cinatra#5360, stage 4: the Dockerfiles, the Python under docker/ and the root Makefile.
   "pack-slug-in-core-build-text",
+  // cinatra#5481, stage 1: one vendor short name compared with any value in a core screen file.
+  "vendor-short-name-decision-in-core-screen",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -4727,6 +4785,7 @@ export function scanRepository({
       findings.push(...scanPackShortNameSets({ file, text, packs, declaredNames, skillNames }));
       findings.push(...scanSinglePackageDeclarationReaders({ file, text, workspaceDirs, aliases }));
       if (vendors) findings.push(...scanVendorIdentityDecisions({ file, text, vendors }));
+      if (vendors) findings.push(...scanVendorScreenDecisions({ file, text, vendors }));
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
       findings.push(...scanHandCatalogReaders({ file, text, workspaceDirs, aliases }));
       const kinds = scanStepScreenKindTables({ file, text, packs, singleFamilyKinds: families });
