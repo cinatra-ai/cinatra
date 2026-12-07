@@ -26,6 +26,7 @@ import {
   renderTsconfig,
   renderNextConfig,
   checkExitCode,
+  withGeneratedTsconfigPaths,
 } from "../generate-build-config.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -34,12 +35,13 @@ const GENERATOR = join(REPO_ROOT, "scripts", "config", "generate-build-config.mj
 const MANIFEST_PATH = join(REPO_ROOT, "config", "build-config.manifest.json");
 const TSCONFIG_PATH = join(REPO_ROOT, "tsconfig.json");
 const NEXT_CONFIG_PATH = join(REPO_ROOT, "next.config.ts");
+const GENERATED_PATHS_REL = join("src", "lib", "generated", "artifact-renderer-aliases.json");
 
 // No suite in this file may mutate REPO_ROOT/tsconfig.json or next.config.ts.
 // This file shares one `vitest run` invocation with
 // scripts/extensions/__tests__/generate-extension-manifest.test.mjs, whose
-// buildManifest() reads REPO_ROOT/tsconfig.json fresh and requires a path alias
-// for every artifact renderer subpath that has no root dependency edge.
+// buildManifest() reads REPO_ROOT/tsconfig.json fresh (the path alias of an
+// agent renderer component).
 // writeFileSync truncates before it writes, so rewriting the real file here
 // left a window in which that parallel worker read a TORN tsconfig.json and
 // failed with "has no resolution road" — a cross-file race, not a packaging
@@ -51,7 +53,7 @@ const REPO_MTIMES_AT_LOAD = {
 };
 
 /**
- * Copy the four files the generator touches into a throwaway root. The
+ * Copy the five files the generator reads into a throwaway root. The
  * generator resolves its own REPO_ROOT from import.meta.url and imports nothing
  * repo-local, so the copy is a self-contained generator tree that drift tests
  * can mutate freely without any parallel worker observing it.
@@ -64,6 +66,8 @@ function makeIsolatedRoot() {
   copyFileSync(MANIFEST_PATH, join(root, "config", "build-config.manifest.json"));
   copyFileSync(TSCONFIG_PATH, join(root, "tsconfig.json"));
   copyFileSync(NEXT_CONFIG_PATH, join(root, "next.config.ts"));
+  mkdirSync(join(root, "src", "lib", "generated"), { recursive: true });
+  copyFileSync(join(REPO_ROOT, GENERATED_PATHS_REL), join(root, GENERATED_PATHS_REL));
   return root;
 }
 
@@ -72,6 +76,14 @@ const isolatedGenerator = (root) =>
 
 function loadManifest() {
   return JSON.parse(readFileSync(MANIFEST_PATH, "utf8"));
+}
+
+/** The manifest as the generator renders it: with the generated aliases appended. */
+function loadRenderedManifest() {
+  return withGeneratedTsconfigPaths(
+    loadManifest(),
+    JSON.parse(readFileSync(join(REPO_ROOT, GENERATED_PATHS_REL), "utf8")),
+  );
 }
 
 describe("manifest", () => {
@@ -96,7 +108,7 @@ describe("manifest", () => {
 
 describe("generate == committed (byte-exact)", () => {
   it("renders the committed tsconfig.json identically from the manifest", () => {
-    const manifest = loadManifest();
+    const manifest = loadRenderedManifest();
     const current = readFileSync(TSCONFIG_PATH, "utf8");
     expect(renderTsconfig(current, manifest)).toBe(current);
   });
