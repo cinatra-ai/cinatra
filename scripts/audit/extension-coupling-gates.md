@@ -451,13 +451,14 @@ Permanently exempt are ONLY:
 1. **The generator-emitted file list** — the exact files
    `scripts/extensions/generate-extension-manifest.mjs` emits (the shared
    `GENERATED_MANIFEST_FILES` list in
-   `scripts/extensions/generated-manifest-files.mjs`, today 15 files:
+   `scripts/extensions/generated-manifest-files.mjs`, today 16 files:
    `extensions.server.ts`, `connector-setup-pages.ts`,
    `extensions.client.tsx`, `agent-bindings.ts`,
    `widget-stream-public-paths.ts`, `webhooks.server.ts`,
    `webhook-public-paths.ts`, `webhook-registry-meta.ts`,
    `streams.server.ts`, `stream-public-paths.ts`, `artifact-renderers.ts`,
-   `artifact-kind-labels.ts`, `field-renderer-components.ts` and
+   `artifact-kind-labels.ts`, `extension-short-names.ts`,
+   `field-renderer-components.ts` and
    `chat-views.ts` under `src/lib/generated/`, and the generated test
    `src/lib/generated/__tests__/guarded-optional-loaders.test.ts`; the
    exempt class is the EMITTED LIST, not a directory). Names there
