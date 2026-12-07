@@ -983,12 +983,16 @@ const eslintConfig = defineConfig([
   // above (all entries are L1-zone files — .tsx and the one .ts HTML
   // builder, where the raw-JSX selectors simply never match; tracked in
   // cinatra#886).
-  {
-    files: TYPE_ARBITRARY_MIGRATION_ALLOWLIST,
-    rules: {
-      "no-restricted-syntax": ["error", ...RAW_JSX_RESTRICTIONS, ...DYNAMIC_BANS_L1],
-    },
-  },
+  ...(TYPE_ARBITRARY_MIGRATION_ALLOWLIST.length === 0
+    ? [] // the list is empty (cinatra#886 closed): a flat-config block needs at least one file pattern
+    : [
+        {
+          files: TYPE_ARBITRARY_MIGRATION_ALLOWLIST,
+          rules: {
+            "no-restricted-syntax": ["error", ...RAW_JSX_RESTRICTIONS, ...DYNAMIC_BANS_L1],
+          },
+        },
+      ]),
 
   // Non-JSX twins of the carve-outs above (the TYPE_BANS also ride the
   // non-JSX layers): sdk-ui, tests, extensions, and this config file itself
