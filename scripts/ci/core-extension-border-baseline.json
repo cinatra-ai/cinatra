@@ -805,21 +805,6 @@
     },
     {
       "rule": "pack-named-tool-name-set",
-      "key": "src/lib/assistant-runtime/runtime.ts::email_outreach_async_operation_status",
-      "reason": "The assistant hides this campaign tool name of the email outreach family from its tool list. Nobody registers this name. cinatra#5102 removes it."
-    },
-    {
-      "rule": "pack-named-tool-name-set",
-      "key": "src/lib/assistant-runtime/runtime.ts::email_outreach_campaign_async_operation_status",
-      "reason": "The assistant hides this campaign tool name of the email outreach family from its tool list. No road registers it; only an in-process transport of the stage actions answers it. cinatra#5102 removes it."
-    },
-    {
-      "rule": "pack-named-tool-name-set",
-      "key": "src/lib/assistant-runtime/runtime.ts::email_outreach_campaign_get_workflow_state",
-      "reason": "The assistant hides this campaign tool name of the email outreach family from its tool list. Nobody registers this name. cinatra#5102 removes it."
-    },
-    {
-      "rule": "pack-named-tool-name-set",
       "key": "src/lib/authz/mcp-boundary.ts::email_outreach_send_initial_cancel",
       "reason": "The outward-effect set holds this tool name of one family's domain so that a call of it needs a recorded decision. Nobody registers this name. cinatra#4515 removes it."
     },
