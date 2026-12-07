@@ -296,7 +296,7 @@
       "@cinatra-ai/context-selection-agent": 2,
       "@cinatra-ai/email-delivery-agent": 4,
       "@cinatra-ai/email-drafting-agent": 5,
-      "@cinatra-ai/email-follow-up-agent": 5,
+      "@cinatra-ai/email-follow-up-agent": 4,
       "@cinatra-ai/email-outreach-agent": 9,
       "@cinatra-ai/email-recipient-selection-agent": 5,
       "@cinatra-ai/email-test-delivery-agent": 1,

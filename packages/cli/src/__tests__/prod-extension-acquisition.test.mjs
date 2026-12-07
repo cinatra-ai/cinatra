@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import path from "node:path";
 import os from "node:os";
 import { gzipSync } from "node:zlib";
@@ -923,5 +924,153 @@ describe("acquireProdRequiredExtensions download tries", () => {
     ).rejects.toThrow(/gunzip failed/);
     expect(n).toBe(1);
     expect(sleepImpl.pauses).toEqual([]);
+  });
+});
+
+// --- pinned skill folder (cinatra#5320) ---------------------------------------
+
+describe("a skillFolder lock entry", () => {
+  const ROOT = `example-skills-${SHA_A}`;
+  const FOLDER = "skills/sample-guide";
+  const SKILL_BODY = "---\nname: sample-guide\n---\nGuide body.\n";
+  const NOTE_BODY = "a note\n";
+  const sha256 = (s) => createHash("sha256").update(s).digest("hex");
+  // The digest of exactly the folder's files, computed here by hand.
+  const FOLDER_TREE = foldTreeHash([
+    { relPath: "SKILL.md", executable: false, sha256: sha256(SKILL_BODY) },
+    { relPath: "notes/a.md", executable: false, sha256: sha256(NOTE_BODY) },
+  ]);
+  const folderEntry = (over = {}) => ({
+    packageName: "@example-org/sample-guide-skill",
+    repo: "example-org/example-skills",
+    resolvedSha: SHA_A,
+    packageVersion: "1.0.0",
+    skillFolder: FOLDER,
+    treeSha256: FOLDER_TREE,
+    ...over,
+  });
+  // A third-party repository: no manifest of ours, other folders beside the
+  // pinned one (one holding a symlink, which is outside the folder and ignored).
+  const repoArchive = (extra = [], { folder = true } = {}) =>
+    packArchive([
+      { path: `${ROOT}/`, type: "Directory" },
+      { path: `${ROOT}/package.json`, body: JSON.stringify({ name: "example-skills", private: true }) },
+      { path: `${ROOT}/README.md`, body: "# skills\n" },
+      { path: `${ROOT}/skills/`, type: "Directory" },
+      { path: `${ROOT}/skills/other/`, type: "Directory" },
+      { path: `${ROOT}/skills/other/SKILL.md`, body: "other\n" },
+      { path: `${ROOT}/skills/other/link`, type: "SymbolicLink", linkpath: "../../README.md" },
+      ...(folder
+        ? [
+            { path: `${ROOT}/${FOLDER}/`, type: "Directory" },
+            { path: `${ROOT}/${FOLDER}/SKILL.md`, body: SKILL_BODY },
+            { path: `${ROOT}/${FOLDER}/notes/`, type: "Directory" },
+            { path: `${ROOT}/${FOLDER}/notes/a.md`, body: NOTE_BODY },
+          ]
+        : []),
+      ...extra,
+    ]);
+  function folderWorkspace(entry = folderEntry()) {
+    const root = scratch("acq-folder-");
+    writeFileSync(path.join(root, "pnpm-workspace.yaml"), "packages: []\n");
+    writeLock(root, { schemaVersion: 1, packages: [entry] });
+    return root;
+  }
+  const acquire = (root, gz) => acquireProdRequiredExtensions({ repoRoot: root, fetchImpl: fetchFor(gz), log: () => {} });
+  const dest = (root) => path.join(root, "extensions/example-org/sample-guide-skill");
+
+  it("acquires only the folder into skills/<slug>/ with a manifest derived from the lock entry; a re-run verifies in place", async () => {
+    // red-first-expect: promise rejected "Error: [prod-extension-acquisition]
+    const gz = await repoArchive();
+    const root = folderWorkspace();
+    await expect(acquire(root, gz)).resolves.toMatchObject({
+      results: [{ pkgName: "@example-org/sample-guide-skill", action: "downloaded", changed: true }],
+    });
+    const d = dest(root);
+    expect(readdirSync(d).sort()).toEqual([ACQUISITION_MARKER_FILENAME, "package.json", "skills"]);
+    expect(readdirSync(path.join(d, "skills"))).toEqual(["sample-guide"]);
+    expect(readFileSync(path.join(d, "skills/sample-guide/SKILL.md"), "utf8")).toBe(SKILL_BODY);
+    expect(readFileSync(path.join(d, "skills/sample-guide/notes/a.md"), "utf8")).toBe(NOTE_BODY);
+    expect(JSON.parse(readFileSync(path.join(d, "package.json"), "utf8"))).toEqual({
+      name: "@example-org/sample-guide-skill",
+      version: "1.0.0",
+      cinatra: { apiVersion: "cinatra.ai/v1", kind: "skill", dependencies: [] },
+    });
+    await expect(acquire(root, gz)).resolves.toMatchObject({ results: [{ action: "verified-existing", changed: false }] });
+  });
+
+  it.each([
+    ["a `..` segment", "skills/../outside"],
+    ["an absolute path", "/etc/sample"],
+    ["a leading-dot segment", ".github/sample"],
+    ["an empty string", ""],
+  ])("the lock reader refuses a skillFolder with %s", (_label, skillFolder) => {
+    const p = writeLock(scratch(), { schemaVersion: 1, packages: [folderEntry({ skillFolder })] });
+    expect(() => readRequiredExtensionsLock(p)).toThrow(/skillFolder must/);
+  });
+
+  it("refuses a folder that is missing from the repository", async () => {
+    const root = folderWorkspace();
+    await expect(acquire(root, await repoArchive([], { folder: false }))).rejects.toThrow(
+      /skill folder "skills\/sample-guide" is missing/,
+    );
+    expect(existsSync(dest(root))).toBe(false);
+  });
+
+  it("refuses a folder without SKILL.md", async () => {
+    const root = folderWorkspace();
+    const gz = await packArchive([
+      { path: `${ROOT}/`, type: "Directory" },
+      { path: `${ROOT}/${FOLDER}/notes/a.md`, body: NOTE_BODY },
+    ]);
+    await expect(acquire(root, gz)).rejects.toThrow(/carries no SKILL\.md/);
+    expect(existsSync(dest(root))).toBe(false);
+  });
+
+  it("refuses when the folder path itself is a symlink out of the repository", async () => {
+    const root = folderWorkspace();
+    const gz = await packArchive([
+      { path: `${ROOT}/`, type: "Directory" },
+      { path: `${ROOT}/skills/`, type: "Directory" },
+      { path: `${ROOT}/${FOLDER}`, type: "SymbolicLink", linkpath: "/etc" },
+    ]);
+    await expect(acquire(root, gz)).rejects.toThrow(/skill folder path must be plain directories/);
+    expect(existsSync(dest(root))).toBe(false);
+  });
+
+  it("refuses a symlink inside the folder", async () => {
+    const root = folderWorkspace();
+    const gz = await repoArchive([{ path: `${ROOT}/${FOLDER}/escape`, type: "SymbolicLink", linkpath: "../../../.." }]);
+    await expect(acquire(root, gz)).rejects.toThrow(
+      /:skills\/sample-guide\): unsafe archive[^]*sample-guide\/escape: forbidden entry type "SymbolicLink"/,
+    );
+    expect(existsSync(dest(root))).toBe(false);
+  });
+
+  it("refuses a digest mismatch of the folder", async () => {
+    const root = folderWorkspace();
+    const gz = await repoArchive([{ path: `${ROOT}/${FOLDER}/smuggled.md`, body: "extra\n" }]);
+    await expect(acquire(root, gz)).rejects.toThrow(/\(example-org\/example-skills#aaaaaaaaaaaa:skills\/sample-guide\): tree hash mismatch/);
+    expect(existsSync(dest(root))).toBe(false);
+  });
+
+  it("refuses a repository that carries a package manifest of ours", async () => {
+    const root = folderWorkspace();
+    const gz = await packArchive([
+      { path: `${ROOT}/`, type: "Directory" },
+      { path: `${ROOT}/package.json`, body: JSON.stringify({ name: "@example-org/x", cinatra: { kind: "connector" } }) },
+      { path: `${ROOT}/${FOLDER}/SKILL.md`, body: SKILL_BODY },
+      { path: `${ROOT}/${FOLDER}/notes/a.md`, body: NOTE_BODY },
+    ]);
+    await expect(acquire(root, gz)).rejects.toThrow(/carries a package manifest of ours/);
+  });
+
+  it("refuses an acquired slot that holds more than the pinned folder", async () => {
+    // red-first-expect: promise rejected "Error: [prod-extension-acquisition]
+    const gz = await repoArchive();
+    const root = folderWorkspace();
+    await expect(acquire(root, gz)).resolves.toBeTruthy();
+    writeFileSync(path.join(dest(root), "index.js"), "export default 1;\n");
+    await expect(acquire(root, gz)).rejects.toThrow(/holds more than the pinned skill folder/);
   });
 });

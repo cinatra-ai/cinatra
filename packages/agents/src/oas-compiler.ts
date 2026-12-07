@@ -57,6 +57,9 @@ import {
   describeRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholdersInDocument,
+  findOtherPassthroughUrlForms,
+  HOST_PASSTHROUGH_URL,
+  isHostPassthroughUrl,
   readArtifactReviewTargetsInput,
   readFlowControlTopology,
 } from "./artifact-binding";
@@ -674,12 +677,6 @@ function mergeParentLeafCinatra(
 // Path resolution for the OAS source file (traversal guard)
 // ---------------------------------------------------------------------------
 
-// Legacy slug map for the two slugs whose older directory names differ from the slug.
-const OAS_COMPILER_LEGACY_SLUG_MAP: Record<string, string> = {
-  "drupal-agent": "drupal-content-editor",
-  "wordpress-agent": "wordpress-content-editor",
-};
-
 // Derive renderer and riskClass from a child agent's own OAS so parent FlowNodes
 // don't need to redeclare metadata that belongs to the child.
 // Scans the child's $referenced_components for the first InputMessageNode that
@@ -732,7 +729,6 @@ function resolveAgentJsonPath(packageName: string): Parameters<typeof findAgentD
     root: resolveDevExtensionSourceRoot(),
     vendors: compilerVendorDirCandidates(),
     slug,
-    legacySlug: OAS_COMPILER_LEGACY_SLUG_MAP[slug] ?? slug,
   };
 }
 
@@ -1751,12 +1747,13 @@ export function collectPublishRows(
 // released and the review fence still holds). WayFlow calls any other URL itself, with no check, so a call made by a
 // publishing step must go to one of these. Only the exact template form counts: the loader sends the run's token and
 // the step's signature only to the CINATRA_BASE_URL host, and a host route outside this list does not check the call.
-const PUBLISH_CALL_ROUTES = new Set(["{{CINATRA_BASE_URL}}/api/llm-bridge", "{{CINATRA_BASE_URL}}/api/agents/passthrough"]);
+// The passthrough form is read through isHostPassthroughUrl (cinatra#5542), the rule every reader of a step shares.
+const PUBLISH_LLM_BRIDGE_ROUTE = "{{CINATRA_BASE_URL}}/api/llm-bridge";
 const PUBLISH_ADDRESS_KEY = /(?:url|uri|endpoint)$/i;
 
 /** Every component of a publishing step that carries a `url` (the step itself, and each component inside it, a subflow
- *  or agent its `$component_ref` names included) must name a PUBLISH_CALL_ROUTES route; any other value refuses the
- *  compile. A reference resolves where the compile later resolves it: the nearest enclosing `$referenced_components`
+ *  or agent its `$component_ref` names included) must name the model bridge or the passthrough route; any other value
+ *  refuses the compile. A reference resolves where the compile later resolves it: the nearest enclosing `$referenced_components`
  *  first, then the global registry. A reference that resolves nowhere refuses the compile too, because the component
  *  it names cannot be checked. The error names the node id only, never the URL. */
 export function checkPublishingCallRoutes(
@@ -1784,7 +1781,7 @@ export function checkPublishingCallRoutes(
       const who = typeof comp.component_type === "string" && typeof comp.id === "string" ? comp.id : owner;
       const fail = (what: string) => ({ ok: false as const, error: `PUBLISH_CALL_UNCHECKED: node ${quoteNodeId(who)} of publishing step ${quoteNodeId(step)} ${what}, so its call would skip the publish check` });
       if (typeof comp.component_type === "string") {
-        if (hasOwn(comp, "url") && !PUBLISH_CALL_ROUTES.has(comp.url as string)) {
+        if (hasOwn(comp, "url") && comp.url !== PUBLISH_LLM_BRIDGE_ROUTE && !isHostPassthroughUrl(comp.url)) {
           return fail("calls a URL that is not the host's model bridge or passthrough");
         }
         // An A2AAgent's calls go straight to its agent_url (agent card and send_message), never through ApiCallStep or a
@@ -1971,6 +1968,15 @@ export async function compileOasAgentJson(opts: {
   const publishRoutes = checkPublishingCallRoutes(parsed, publishing.steps, globalRegistry);
   if (!publishRoutes.ok) {
     return { ok: false, error: publishRoutes.error };
+  }
+  // cinatra#5542: a step that names the passthrough path in any other form is refused, so every reader of a step
+  // (this publish check, the artifact collectors, the runtime lint) gives the same answer for every compiled flow.
+  const otherPassthroughForms = findOtherPassthroughUrlForms(parsed);
+  if (otherPassthroughForms.length > 0) {
+    return {
+      ok: false,
+      error: `PASSTHROUGH_URL_FORM_REFUSED: ${opts.packageName}: node ${otherPassthroughForms.map(quoteNodeId).join(", ")} calls the passthrough path in a form other than ${HOST_PASSTHROUGH_URL}; write that exact URL.`,
+    };
   }
 
   // Fan out `metadata.cinatra.llm` to every

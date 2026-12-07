@@ -5455,6 +5455,100 @@ describe("core/extension border — vendor-short-name-decision-in-core", () => {
   }, 60_000);
 });
 
+// cinatra#5481, stage 1: `vendor-short-name-decision-in-core-screen`. In a core `.tsx` file, a vendor
+// short name compared with ANY value, or a `case` label of one in a switch over any expression. A
+// made-up vendor only; a missing function shows as a line of the compared list, so on a tree without
+// the reading every case fails by assertion.
+describe("core/extension border — vendor-short-name-decision-in-core-screen", () => {
+  const RULE = "vendor-short-name-decision-in-core-screen";
+  type Vendor = { packages: string[]; host: string };
+  type Scan = (input: { file: string; text: string; vendors: Map<string, Vendor> }) => Finding[];
+  const scan = (gate as unknown as { scanVendorScreenDecisions?: Scan }).scanVendorScreenDecisions;
+  const identity = (gate as unknown as { scanVendorIdentityDecisions: Scan }).scanVendorIdentityDecisions;
+  const VENDORS = new Map<string, Vendor>([["quill", { packages: ["@example-org/quill-connector"], host: "api.quill.dev" }]]);
+  const read = (text: string, file = "src/app/x/page.tsx"): string[] => {
+    if (!scan) return ["not a function"];
+    return scan({ file, text, vendors: VENDORS }).map((f) => `${f.rule} ${f.line} ${f.detail}`);
+  };
+
+  it("reads a vendor short name compared with any value, and a case label of a switch over any expression", () => {
+    const text = [
+      'export const a = (selected: string) => selected === "quill";',
+      'export const b = (event: { source: string }) => "quill" !== event.source;',
+      'export const c = (read: (k: string) => string) => read("provider") == "quill";',
+      'export const d = (x?: { modal: string }) => x?.modal != ("quill" as const);',
+      "export function e(v: string) {",
+      "  switch (v) {",
+      '    case "quill":',
+      "      return 1;",
+      "  }",
+      "  return 0;",
+      "}",
+    ].join("\n");
+    expect(read(text)).toEqual([
+      `${RULE} 1 quill vs selected (comparison)`,
+      `${RULE} 2 quill vs event.source (comparison)`,
+      `${RULE} 3 quill vs read("provider") (comparison)`,
+      `${RULE} 4 quill vs x?.modal (comparison)`,
+      `${RULE} 7 quill vs v (switch case)`,
+    ]);
+  });
+
+  it("does not read a name outside the vendor set, a .ts file, .includes, element access, object keys or a place of the identity rule", () => {
+    const outside = 'export const a = (selected: string) => selected === "notes";';
+    expect(read(outside)).toEqual([]);
+    const tsFile = 'export const a = (source: { type: string }) => source.type === "quill";';
+    expect(read(tsFile, "src/lib/x.ts")).toEqual([]);
+    const forms = [
+      'export const a = (list: string[]) => list.includes("quill");',
+      'export const b = (table: Record<string, number>) => table["quill"];',
+      "export const c = { quill: 1 };",
+      'export const d = "quill";',
+    ].join("\n");
+    expect(read(forms)).toEqual([]);
+    const identityPlace = 'export const a = (provider: string) => provider === "quill";';
+    expect(read(identityPlace)).toEqual([]);
+    expect(identity({ file: "src/app/x/page.tsx", text: identityPlace, vendors: VENDORS }).map((f) => f.rule)).toEqual([
+      "vendor-short-name-decision-in-core",
+    ]);
+  });
+
+  describe("the ledger of this rule", () => {
+    const KEY = "src/app/x/page.tsx::quill vs selected (comparison)";
+    const e = (key: string) => ({ rule: RULE, key, reason: "a standing comparison recorded in a fixture ledger" });
+    const growth = (baseRules: string[], base: unknown[], head: unknown[]) => {
+      const f = floorFixture.makeFloorRepo({
+        base: { [gate.FLOOR_FILE]: { rules: baseRules, entries: base } },
+        head: { [gate.FLOOR_FILE]: { rules: [...gate.KNOWN_RULES], entries: head } },
+      });
+      try {
+        return gate.checkFloorAgainstBase({ repoRoot: f.root, env: floorFixture.PULL_REQUEST_RUN });
+      } finally {
+        f.cleanup();
+      }
+    };
+
+    it("is a rule of its own: seeded once against a base that does not list it, then shrink-only", () => {
+      expect(gate.KNOWN_RULES.has(RULE)).toBe(true);
+      const withoutRule = [...gate.KNOWN_RULES].filter((r) => r !== RULE);
+      expect(growth(withoutRule, [], [e(KEY)]).ok).toBe(true);
+      const grew = growth([...gate.KNOWN_RULES], [e(KEY)], [e(KEY), e(`${KEY} (occurrence 2)`)]);
+      expect(grew.growth).toEqual([`new entry: ${RULE}::${KEY} (occurrence 2)`]);
+    });
+
+    it("the real tree: every finding is recorded with the issue that removes it, and nothing else is", () => {
+      const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
+      const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+      const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+      const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string; reason: string }[];
+      expect(doc.rules).toContain(RULE);
+      expect(found.length).toBeGreaterThan(0);
+      expect(entries.map((x) => x.key).sort()).toEqual(found);
+      expect(entries.filter((x) => !/cinatra#\d+/.test(x.reason) || x.reason.includes("cinatra#5481")).map((x) => x.key)).toEqual([]);
+    }, 60_000);
+  });
+});
+
 // cinatra#5360, stage 1: `pack-identity-outside-product-roots`. The identity readings, unchanged, also
 // read the root code files (next.config.*, vitest.config.* and the rest), the code files under
 // migrations/core/ and the JSON files under docker/. On a tree without the reading every case fails by

@@ -95,7 +95,7 @@ export async function classifyObject(
   const runtime = await resolveConfiguredLlmRuntime();
   if (!runtime) {
     throw new Error(
-      "[objects:classifier] No LLM provider configured. Configure OpenAI, Anthropic, or Gemini in settings.",
+      "[objects:classifier] No LLM provider configured. Configure a model provider in settings.",
     );
   }
 
