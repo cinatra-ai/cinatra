@@ -39,7 +39,8 @@
     "vendor-short-name-in-core-export",
     "pack-slug-in-core-manifest-json",
     "pack-slug-in-core-yaml",
-    "pack-slug-in-core-build-text"
+    "pack-slug-in-core-build-text",
+    "vendor-short-name-decision-in-core-screen"
   ],
   "entries": [
     {
@@ -4635,6 +4636,51 @@
       "rule": "vendor-short-name-decision-in-core",
       "key": "src/lib/setup-readiness-saga.ts::anthropic vs provider (comparison) (occurrence 3)",
       "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-screen",
+      "key": "src/app/configuration/llm/_default-llm-select.tsx::anthropic vs v (comparison)",
+      "reason": "A core screen branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-screen",
+      "key": "src/app/configuration/llm/apis-page.tsx::anthropic vs modal (comparison)",
+      "reason": "A core screen opens the settings dialog of one connector by its short name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-screen",
+      "key": "src/app/configuration/llm/apis-page.tsx::linkedin vs modal (comparison)",
+      "reason": "A core screen opens the settings dialog of one connector by its short name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-screen",
+      "key": "src/app/configuration/llm/apis-page.tsx::openai vs modal (comparison)",
+      "reason": "A core screen opens the settings dialog of one connector by its short name. cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-screen",
+      "key": "src/app/setup/model/page.tsx::anthropic vs selected (comparison)",
+      "reason": "A core screen branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-screen",
+      "key": "src/app/setup/model/page.tsx::anthropic vs selected (comparison) (occurrence 2)",
+      "reason": "A core screen branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-screen",
+      "key": "src/app/setup/model/page.tsx::anthropic vs selected (comparison) (occurrence 3)",
+      "reason": "A core screen branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-screen",
+      "key": "src/app/setup/model/page.tsx::openai vs selected (comparison)",
+      "reason": "A core screen branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
+    },
+    {
+      "rule": "vendor-short-name-decision-in-core-screen",
+      "key": "src/app/setup/model/page.tsx::openai vs selected (comparison) (occurrence 2)",
+      "reason": "A core screen branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
