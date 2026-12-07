@@ -58,8 +58,6 @@ vi.mock("@cinatra-ai/skills", async () => {
     registerColocatedWorkspaceSkills: real.registerColocatedWorkspaceSkills,
   };
 });
-// The lookup reads the session for its actor; these cases run signed out.
-vi.mock("@/lib/auth-session", () => ({ getAuthSession: async () => null }));
 vi.mock("@cinatra-ai/skills/mcp-handlers", () => ({
   createSkillsPrimitiveHandlers: () => ({}),
 }));
