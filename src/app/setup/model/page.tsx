@@ -55,11 +55,11 @@ import { readAnthropicMcpMode } from "@/lib/setup-readiness-saga";
 // committed = the provider LOCK; any pending claim renders the generic
 // read-only state (identifier-free view).
 import { deriveSetupAiStepState } from "@/lib/setup-provider-commit";
-// The connector's own declared logo (cinatra#4517), read from the generated
-// manifest by the package name of the provider's LIVE capability registration,
-// so core never names a concrete extension package (the coupling ban).
-import { connectorDeclaredIcon } from "@/components/connector-brand-icons";
-import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
+// The EXISTING host brand-icon map (cinatra#1325) — no new logo mechanism.
+// The map is keyed by connector slug (scoped npm name minus its scope); the
+// slug is derived from the provider's LIVE capability registration, so core
+// never names a concrete extension package (the coupling ban).
+import { connectorBrandIcon } from "@/components/connector-brand-icons";
 import {
   SETUP_CREDENTIAL_SAVE_STEP_ID,
   readSetupProviderSelection,
@@ -100,15 +100,18 @@ const PROVIDER_COPY: Record<string, { label: string }> = {
 };
 
 /**
- * The provider's brand mark: the logo its connector declares, resolved through
- * the LIVE `llm-provider-surface` capability registration (package name →
- * manifest). Null when the connector is absent or has no mark — the card
+ * The provider's brand mark from the host icon map, resolved through the LIVE
+ * `llm-provider-surface` capability registration (package name → slug → map).
+ * Null when the connector is absent or its slug has no mapped mark — the card
  * simply renders without a logo (never a foreign fallback emblem).
  */
 function providerBrandIcon(provider: string): ReactNode | null {
   const packageName = getLlmProviderSurfacePackageName(provider);
   if (!packageName) return null;
-  return connectorDeclaredIcon(packageName, STATIC_EXTENSION_MANIFEST);
+  const slug = packageName.includes("/")
+    ? packageName.slice(packageName.lastIndexOf("/") + 1)
+    : packageName;
+  return connectorBrandIcon(slug);
 }
 
 export default async function SetupAiPage({ searchParams }: SetupAiPageProps) {
