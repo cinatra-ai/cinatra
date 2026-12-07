@@ -8,7 +8,6 @@ import * as tar from "tar";
 import { computeTreeSha256FromDir } from "../prod-extension-acquisition.mjs";
 
 import {
-  deriveKindFromName,
   destDirForExtension,
   parseDevExtensionFlags,
   selectEntries,
@@ -24,21 +23,80 @@ import * as devExtensions from "../cinatra-dev-extensions.mjs";
 
 const pruneToDeclaredCheckouts = (args) => devExtensions.pruneToDeclaredCheckouts(args);
 
-describe("deriveKindFromName", () => {
-  it("derives kind from the package-name suffix (no clone needed)", () => {
-    expect(deriveKindFromName("@cinatra-ai/email-outreach-agent")).toBe("agent");
-    expect(deriveKindFromName("@cinatra-ai/resend-connector")).toBe("connector");
-    expect(deriveKindFromName("@cinatra-ai/default-artifact")).toBe("artifact");
-    expect(deriveKindFromName("@cinatra-ai/chat-assistant-core-skill")).toBe("skill");
-    // The retired plural `-skills` suffix no longer derives a kind
-    // (cinatra#2090 consolidated the last plural pack).
-    expect(deriveKindFromName("@cinatra-ai/assistant-skills")).toBe(null);
-    expect(deriveKindFromName("@cinatra-ai/blog-content-workflow")).toBe("workflow");
-    expect(deriveKindFromName("@example-vendor/blog-connector")).toBe("connector");
+// cinatra#5466: the kind is the one the config entry, the lock entry or the
+// checkout's manifest declares, never the ending of the package name.
+describe("the kind of a dev extension comes from its declaration or its manifest", () => {
+  const gitOk = () => "";
+  const manifestDeps = (config, manifests) => ({
+    readFile: (p) => {
+      for (const [dir, manifest] of Object.entries(manifests)) {
+        if (p === path.join(path.resolve("/repo/extensions", dir), "package.json")) return JSON.stringify(manifest);
+      }
+      if (p.endsWith(".lock.json")) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      if (p === path.join("/repo", "package.json")) return JSON.stringify({ cinatra: { devExtensions: config } });
+      throw Object.assign(new Error(`ENOENT: ${p}`), { code: "ENOENT" });
+    },
+    exists: () => false,
+    readdir: () => [],
+    mkdirp: () => {},
+    git: gitOk,
   });
-  it("honors a declared kind over the suffix; null when unknown", () => {
-    expect(deriveKindFromName("@cinatra-ai/weird", "agent")).toBe("agent");
-    expect(deriveKindFromName("@cinatra-ai/weird")).toBe(null);
+  const sync = (config, manifests, argv = []) =>
+    syncCinatraDevExtensions({ repoRoot: "/repo", targetRoot: "/repo", argv, env: {}, log: () => {}, deps: manifestDeps(config, manifests) });
+
+  it("a package named without any kind ending gets its kind from its manifest", async () => {
+    const r = await sync({ "@example-org/reporter": { url: "/x/reporter.git" } }, { "example-org/reporter": { cinatra: { kind: "agent" } } });
+    expect(r.results.map((x) => `${x.pkgName} ${x.kind}`)).toEqual(["@example-org/reporter agent"]);
+  });
+
+  it("a package whose name ends in -connector but whose manifest says agent is an agent", async () => {
+    const r = await sync(
+      { "@example-org/reporter-connector": { url: "/x/reporter-connector.git" } },
+      { "example-org/reporter-connector": { cinatra: { kind: "agent" } } },
+    );
+    expect(r.results.map((x) => `${x.pkgName} ${x.kind}`)).toEqual(["@example-org/reporter-connector agent"]);
+  });
+
+  it("a manifest without a kind fails with the package and the manifest named", async () => {
+    await expect(
+      sync({ "@example-org/reporter": { url: "/x/reporter.git" } }, { "example-org/reporter": { name: "@example-org/reporter" } }),
+    ).rejects.toThrow(/"@example-org\/reporter": the cinatra\.kind of .*package\.json declares no kind; expected one of agent, connector, artifact, skill, workflow\. The kind is never read from the package name\./);
+  });
+
+  it("a manifest with an unknown kind fails with the kind named", async () => {
+    await expect(
+      sync({ "@example-org/reporter": { url: "/x/reporter.git" } }, { "example-org/reporter": { cinatra: { kind: "agents" } } }),
+    ).rejects.toThrow(/declares the unknown kind "agents"/);
+  });
+
+  it("--kind reads the manifest of an existing checkout, never the name ending", () => {
+    const config = {
+      "@example-org/reporter": { url: "u1" },
+      "@example-org/reporter-connector": { url: "u2" },
+    };
+    const { readFile } = manifestDeps(config, {
+      "example-org/reporter": { cinatra: { kind: "agent" } },
+      "example-org/reporter-connector": { cinatra: { kind: "agent" } },
+    });
+    const sel = selectEntries(config, parseDevExtensionFlags(["--kind", "agent"]), { targetRoot: "/repo", readFile });
+    expect(sel.map((e) => e.pkgName)).toEqual(["@example-org/reporter", "@example-org/reporter-connector"]);
+  });
+
+  it("--kind on an entry that declares no kind and has no checkout fails with the package named", () => {
+    const config = { "@example-org/reporter": { url: "u1" } };
+    const { readFile } = manifestDeps(config, {});
+    expect(() => selectEntries(config, parseDevExtensionFlags(["--kind", "agent"]), { targetRoot: "/repo", readFile })).toThrow(
+      /"@example-org\/reporter": its kind is read from .*package\.json, which has no checkout with a package\.json there yet/,
+    );
+  });
+
+  it("a kind the lock entry declares is used before any checkout exists", () => {
+    const config = { "@example-org/reporter": { url: "u1" } };
+    const pins = new Map([["@example-org/reporter", { source: "cinatra-dev-extensions.lock.json", kind: "artifact" }]]);
+    const sel = selectEntries(config, parseDevExtensionFlags(["--kind", "artifact"]), { targetRoot: "/repo", pins, readFile: () => {
+      throw new Error("no manifest read is needed");
+    } });
+    expect(sel.map((e) => `${e.pkgName} ${e.kind}`)).toEqual(["@example-org/reporter artifact"]);
   });
 });
 
@@ -87,7 +145,9 @@ describe("parseDevExtensionFlags + selectEntries", () => {
   };
   it("--kind filters by derived kind", () => {
     const flags = parseDevExtensionFlags(["--kind", "connector,artifact"]);
-    const sel = selectEntries(config, flags).map((e) => e.pkgName);
+    const kinds = { "resend-connector": "connector", "email-outreach-agent": "agent", "default-artifact": "artifact" };
+    const readFile = (p) => JSON.stringify({ cinatra: { kind: kinds[path.basename(path.dirname(p))] } });
+    const sel = selectEntries(config, flags, { targetRoot: "/repo", readFile }).map((e) => e.pkgName);
     expect(sel.sort()).toEqual(["@cinatra-ai/default-artifact", "@cinatra-ai/resend-connector"]);
   });
   it("--select matches full OR short name", () => {
@@ -125,8 +185,10 @@ describe("dirty-tree remediation points at the extension force flag", () => {
     const dest = path.resolve("/repo/extensions/cinatra-ai/resend-connector");
     const logs = [];
     const deps = {
-      readFile: () =>
-        JSON.stringify({ cinatra: { devExtensions: { "@cinatra-ai/resend-connector": { url: "https://github.com/cinatra-ai/resend-connector.git", branch: "main" } } } }),
+      readFile: (p) =>
+        p === path.join(dest, "package.json")
+          ? JSON.stringify({ cinatra: { kind: "connector" } })
+          : JSON.stringify({ cinatra: { devExtensions: { "@cinatra-ai/resend-connector": { url: "https://github.com/cinatra-ai/resend-connector.git", branch: "main" } } } }),
       exists: (p) => p === dest || p === path.join(dest, ".git"),
       readdir: () => ["x"],
       mkdirp: () => {},
@@ -157,8 +219,10 @@ describe("partial deps injection merges with defaultRepoSyncDeps (regression)", 
     const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "cinatra-merge-"));
     const gitCalls = [];
     const deps = {
-      readFile: () =>
-        JSON.stringify({ cinatra: { devExtensions: { "@cinatra-ai/resend-connector": { url: "/nonexistent/repo.git", branch: "main" } } } }),
+      readFile: (p) =>
+        p.endsWith(path.join("extensions", "cinatra-ai", "resend-connector", "package.json"))
+          ? JSON.stringify({ cinatra: { kind: "connector" } })
+          : JSON.stringify({ cinatra: { devExtensions: { "@cinatra-ai/resend-connector": { url: "/nonexistent/repo.git", branch: "main" } } } }),
       git: (args) => {
         gitCalls.push(args.join(" "));
         return "";
@@ -187,7 +251,7 @@ describe("syncCinatraDevExtensions — real bare-git clone + ff-only pull", () =
     git(["init", "-q", "-b", "main"], upstream);
     git(["config", "user.email", "t@t"], upstream);
     git(["config", "user.name", "t"], upstream);
-    writeFileSync(path.join(upstream, "package.json"), JSON.stringify({ name: "@cinatra-ai/resend-connector" }));
+    writeFileSync(path.join(upstream, "package.json"), JSON.stringify({ name: "@cinatra-ai/resend-connector", cinatra: { kind: "connector" } }));
     git(["add", "-A"], upstream);
     git(["commit", "-q", "-m", "v0.1.0"], upstream);
     const bare = path.join(tmp, "origin.git");
@@ -349,6 +413,9 @@ describe("syncCinatraDevExtensions --pinned — sha plumbing + override semantic
     readFile: (p) => {
       if (p.endsWith("cinatra-required-extensions.lock.json")) return JSON.stringify(required);
       if (p.endsWith("cinatra-dev-extensions.lock.json")) return JSON.stringify(dev);
+      if (p.endsWith(path.join("extensions", "example-vendor", "resend-connector", "package.json"))) {
+        return JSON.stringify({ cinatra: { kind: "connector" } });
+      }
       return JSON.stringify({ cinatra: { devExtensions: config } });
     },
     exists: () => false, // absent slot → clone path
