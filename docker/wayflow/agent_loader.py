@@ -5033,6 +5033,16 @@ def _mount_one_sync(
     # cinatra#3089: the mounted file's own text (sha256 = fingerprint), sent to
     # the host with the binding: it compiles the run's pause steps from it.
     mounted_text = raw_text
+    # cinatra#5630: the package manifest beside it (`<slug>/package.json`), read
+    # once at mount and sent with the mounted text: the host checks the source's
+    # artifact bindings against its `produces`. Absent or unreadable: not sent.
+    mounted_manifest: Optional[str] = None
+    try:
+        mounted_manifest = (oas_path.parent.parent / "package.json").read_text(
+            encoding="utf-8"
+        ) or None
+    except (OSError, UnicodeDecodeError):
+        mounted_manifest = None
 
     # cinatra#1194 — loader-owned context-subflow injection. Runs on the
     # parsed PRE-substitution document (the template carries {{CINATRA_BASE_URL}}
@@ -5151,6 +5161,7 @@ def _mount_one_sync(
             if mounted_text == raw_text
             else {"mountedSource": mounted_text}
         ),
+        **({"mountedManifest": mounted_manifest} if mounted_manifest else {}),
     })
     # Frozen host-only selection snapshot; a failed attachment
     # refuses the mount rather than minting step-only authority.

@@ -786,6 +786,8 @@ export async function readSiblingCinatraJson(
 
 async function readSiblingPackageJson(
   oasSourcePath: string,
+  /** cinatra#5630: the manifest text, read in place of the file beside the source. */
+  manifestText?: string,
 ): Promise<{
   packageName: string | null;
   packageVersion: string | null;
@@ -818,7 +820,7 @@ async function readSiblingPackageJson(
   // (cinatra#4920: a flat `<slug>/agent.json` layout is not loaded).
   const pkgPath = join(dirname(oasSourcePath), "..", "package.json");
   try {
-    const raw = await readFile(pkgPath, "utf8");
+    const raw = manifestText ?? (await readFile(pkgPath, "utf8"));
     const parsed = JSON.parse(raw) as {
       name?: unknown;
       version?: unknown;
@@ -1870,6 +1872,11 @@ export async function compileOasAgentJson(opts: {
   // regenerate check read. Off by default: every other caller's result is
   // unchanged.
   reportSiblingLifecycle?: boolean;
+  // cinatra#5630: the package manifest's text, read as the sibling package.json
+  // instead of the file beside `oasSourcePath`. The run dispatch passes the
+  // manifest the runtime mounted with the source, so the compile of that source
+  // checks and keeps its artifact bindings as the install compile does.
+  packageManifest?: string;
 }): Promise<CompileOasResult> {
   if (!opts.packageName) {
     return { ok: false, error: "packageName is required" };
@@ -2733,7 +2740,7 @@ export async function compileOasAgentJson(opts: {
   }
 
   // 10. Load sibling package.json
-  const sibling = await readSiblingPackageJson(oasSourcePath);
+  const sibling = await readSiblingPackageJson(oasSourcePath, opts.packageManifest);
   const cinatraConfig = await readSiblingCinatraJson(oasSourcePath);
 
   // 10a. The produces MIRROR may not disagree with the manifest (cinatra#3095).
