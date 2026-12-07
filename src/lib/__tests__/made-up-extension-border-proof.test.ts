@@ -684,6 +684,9 @@ vi.mock("@/lib/auth-session", async (importOriginal) => {
 vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   readOrgsWithTeamsForUser: async () => [],
+  // The skill lookup reads as the signed-in user (cinatra#5313), so its actor
+  // adapter reads that user's teams.
+  readTeamsForUser: async () => [],
   readProjectGrantsForUser: async () => [],
   readUserIsPlatformAdmin: async () => false,
 }));
