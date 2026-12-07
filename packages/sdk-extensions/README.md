@@ -80,8 +80,11 @@ The ABI is semantic-versioned independently of the npm package version (see
   the next MAJOR (cinatra#5111, cinatra#5128).
 - **`2.8.0`** — added optional `readConfigurationPresence()` on the host
   Google OAuth service (`HostGoogleOAuthService`): `present`, `absent` or
-  `unknown` for the application's Google OAuth client, presence only, the same
-  answer the host's connection preflight reads (cinatra#5319).
+  `unknown` for the application's Google OAuth client, as a new object with
+  the one key `state` (any other answer of the source reads as `unknown`), read
+  the way the host's connection preflight reads it. From this version the host
+  context's `ctx.abiVersion` reports this ABI, the value the loader admits
+  `sdkAbiRange` against; it had stayed at `2.4.0` since 2.5.0 (cinatra#5319).
 
 ### ABI-evolution policy
 

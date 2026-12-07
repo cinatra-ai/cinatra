@@ -40,6 +40,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import { AuthzError } from "@/lib/authz";
+import { readConfigurationPresenceState } from "@/lib/connection-configuration-presence";
 import type { ActorContext } from "@/lib/authz";
 import {
   logAuditEvent,
@@ -593,15 +594,8 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
         // Resolve the live owning reader on each call. Never import its vendor
         // implementation or treat an unwired/invalid provider as a known miss.
         const result: unknown = await (impl as { readPresence(): Promise<unknown> }).readPresence();
-        if (!result || typeof result !== "object" || Array.isArray(result)) {
-          throw new ConnectionAvailabilityUnknownError();
-        }
-        const keys = Reflect.ownKeys(result);
-        if (keys.length !== 1 || keys[0] !== "state") {
-          throw new ConnectionAvailabilityUnknownError();
-        }
-        const observed = (result as { state: unknown }).state;
-        if (observed !== "present" && observed !== "absent") {
+        const observed = readConfigurationPresenceState(result);
+        if (observed === "unknown") {
           throw new ConnectionAvailabilityUnknownError();
         }
         state = observed;

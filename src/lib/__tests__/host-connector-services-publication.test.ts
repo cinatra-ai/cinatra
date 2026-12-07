@@ -358,6 +358,8 @@ import {
   type HostGoogleOAuthService,
   type HostPortName,
   runStaticBundleActivation,
+  isSdkAbiRangeSatisfied,
+  SDK_EXTENSIONS_ABI_VERSION,
 } from "@cinatra-ai/sdk-extensions";
 import { createExtensionHostContext } from "@/lib/extension-host-context";
 import { readGoogleOAuthConfigurationPresenceForPreflight } from "@cinatra-ai/google-oauth-connection";
@@ -2048,13 +2050,22 @@ describe("google OAuth configuration presence through the host context (cinatra#
   const PRESENCE = "connection-configuration-presence";
   const presenceReader = vi.mocked(readGoogleOAuthConfigurationPresenceForPreflight);
 
+  // What the made-up connector saw inside its own register(ctx).
+  const seen: { abiVersion?: string; hasPresenceMember?: boolean } = {};
+
   const exampleModule = {
     register(ctx: {
+      abiVersion: string;
       capabilities: {
         registerProvider(capability: string, provider: { packageName: string; impl: unknown }): void;
         resolveProviders(capability: string): Array<{ packageName: string; impl: unknown }>;
       };
     }) {
+      seen.abiVersion = ctx.abiVersion;
+      const host = ctx.capabilities
+        .resolveProviders(HOST_CONNECTOR_SERVICE_CAPABILITIES.googleOAuth)
+        .find((p) => p.packageName === "@cinatra-ai/host")?.impl as HostGoogleOAuthService | undefined;
+      seen.hasPresenceMember = typeof host?.readConfigurationPresence === "function";
       ctx.capabilities.registerProvider(PRESENCE, {
         // A claimed identity is ignored: the host binds the package name.
         packageName: "@example-org/claimed-owner",
@@ -2076,7 +2087,8 @@ describe("google OAuth configuration presence through the host context (cinatra#
       {
         importServerEntry: async () => exampleModule,
         makeContext: (name, granted) => createExtensionHostContext(name, granted),
-        abiCompatible: () => true,
+        // The static loader's own admission rule.
+        abiCompatible: (rec) => isSdkAbiRangeSatisfied(SDK_EXTENSIONS_ABI_VERSION, rec.sdkAbiRange),
       },
     );
   }
@@ -2088,6 +2100,16 @@ describe("google OAuth configuration presence through the host context (cinatra#
   afterEach(() => {
     invalidateProvidersForPackage(EXAMPLE_PKG);
     presenceReader.mockReset();
+    delete seen.abiVersion;
+    delete seen.hasPresenceMember;
+  });
+
+  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.8.0 and the new member", async () => {
+    const results = await activate(["capabilities"]);
+    expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).toContain("registered");
+    expect(seen.abiVersion).toBe("2.8.0");
+    expect(seen.abiVersion).toBe(SDK_EXTENSIONS_ABI_VERSION);
+    expect(seen.hasPresenceMember).toBe(true);
   });
 
   it("publishes readConfigurationPresence on the host Google OAuth service", () => {
@@ -2122,15 +2144,44 @@ describe("google OAuth configuration presence through the host context (cinatra#
     expect(exampleReaders()).toHaveLength(0);
   });
 
-  it("the answer carries presence only, never a stored value", async () => {
-    presenceReader.mockImplementation(async () => {
-      const stored = { clientId: "CLIENT_ID_SENTINEL", clientSecret: "CLIENT_SECRET_SENTINEL" };
-      return { state: stored.clientId && stored.clientSecret ? "present" : "absent" };
-    });
+  async function readThroughHost() {
     const svc = resolveSingle<HostGoogleOAuthService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.googleOAuth);
     expect(typeof svc.readConfigurationPresence).toBe("function");
-    const result = await svc.readConfigurationPresence!();
-    expect(JSON.stringify(result)).toBe(JSON.stringify({ state: "present" }));
+    return svc.readConfigurationPresence!();
+  }
+
+  it("an extra field from the reader never passes: the answer has the one key state", async () => {
+    presenceReader.mockResolvedValue({ state: "present", clientSecret: "CLIENT_SECRET_SENTINEL" } as never);
+    const result = await readThroughHost();
+    expect(Reflect.ownKeys(result)).toEqual(["state"]);
     expect(JSON.stringify(result)).not.toMatch(/SENTINEL/);
+    expect(result).toEqual({ state: "unknown" });
+  });
+
+  it("a value outside present, absent and unknown becomes unknown", async () => {
+    presenceReader.mockResolvedValue({ state: "configured" } as never);
+    expect(await readThroughHost()).toEqual({ state: "unknown" });
+  });
+
+  it("a non-object answer becomes unknown", async () => {
+    presenceReader.mockResolvedValue("present" as never);
+    expect(await readThroughHost()).toEqual({ state: "unknown" });
+    presenceReader.mockResolvedValue([{ state: "present" }] as never);
+    expect(await readThroughHost()).toEqual({ state: "unknown" });
+  });
+
+  it("a throw becomes unknown and carries no error text", async () => {
+    presenceReader.mockRejectedValue(new Error("ROW_SECRET_SENTINEL"));
+    const result = await readThroughHost().catch((error: unknown) => ({ thrown: String(error) }));
+    expect(result).toEqual({ state: "unknown" });
+    expect(JSON.stringify(result)).not.toMatch(/SENTINEL/);
+  });
+
+  it("a valid answer is a new object, not the reader's own", async () => {
+    const own = { state: "present" as const };
+    presenceReader.mockResolvedValue(own);
+    const result = await readThroughHost();
+    expect(result).toEqual({ state: "present" });
+    expect(result).not.toBe(own);
   });
 });

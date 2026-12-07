@@ -129,6 +129,7 @@ import {
 // a connector's own manifest, never hardcoded in core.
 import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
 import { computeConnectorConfigEnvOverrides } from "@/lib/connector-config-env-overrides";
+import { projectConfigurationPresence } from "@/lib/connection-configuration-presence";
 import {
   getGoogleOAuthStatus,
   googleApiFetch,
@@ -1096,11 +1097,14 @@ export function registerHostConnectorServices(): void {
     getStatus: getGoogleOAuthStatus,
     apiFetch: googleApiFetch,
     refreshAccessTokenIfNeeded: refreshGoogleOAuthAccessTokenIfNeeded,
-    // The same reader the connection preflight uses today, so a connector that
-    // registers it as its own `connection-configuration-presence` reader cannot
-    // answer differently (cinatra#5319). No argument, presence only. Looked up
-    // when called, never when this module loads.
-    readConfigurationPresence: () => readGoogleOAuthConfigurationPresenceForPreflight(),
+    // The same reader the connection preflight uses today, read the way the
+    // preflight reads it, so a connector that registers it as its own
+    // `connection-configuration-presence` reader cannot answer differently
+    // (cinatra#5319). The answer is a new object with the one key `state`; any
+    // other field, value, shape or a throw becomes `unknown`. Looked up when
+    // called, never when this module loads.
+    readConfigurationPresence: () =>
+      projectConfigurationPresence(() => readGoogleOAuthConfigurationPresenceForPreflight()),
   });
 
   register(svc.secretsCodec, { encryptSecret, decryptSecret });
