@@ -129,7 +129,6 @@ import {
 // a connector's own manifest, never hardcoded in core.
 import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
 import { computeConnectorConfigEnvOverrides } from "@/lib/connector-config-env-overrides";
-import { projectConfigurationPresence } from "@/lib/connection-use-gate";
 import {
   getGoogleOAuthStatus,
   googleApiFetch,
@@ -1102,9 +1101,17 @@ export function registerHostConnectorServices(): void {
     // `connection-configuration-presence` reader cannot answer differently
     // (cinatra#5319). The answer is a new object with the one key `state`; any
     // other field, value, shape or a throw becomes `unknown`. Looked up when
-    // called, never when this module loads.
-    readConfigurationPresence: () =>
-      projectConfigurationPresence(() => readGoogleOAuthConfigurationPresenceForPreflight()),
+    // called, never when this module loads: the use-gate module and its
+    // authz/store graph load lazily here, as the seam imports above do.
+    readConfigurationPresence: async () => {
+      let project: typeof import("@/lib/connection-use-gate").projectConfigurationPresence;
+      try {
+        ({ projectConfigurationPresence: project } = await import("@/lib/connection-use-gate"));
+      } catch {
+        return { state: "unknown" as const };
+      }
+      return project(() => readGoogleOAuthConfigurationPresenceForPreflight());
+    },
   });
 
   register(svc.secretsCodec, { encryptSecret, decryptSecret });
