@@ -196,3 +196,66 @@ describe("what the reader refuses", () => {
     expect(container.textContent).toBe("This view could not be rendered");
   });
 });
+
+describe("component ids that are names of an object's own machinery", () => {
+  // The translator's own surface, with its component ids renamed as given.
+  const renamed = (input: ChoiceGateInput, ids: Record<string, string>) => {
+    const rename = (v: unknown): unknown => (typeof v === "string" && Object.hasOwn(ids, v) ? ids[v] : v);
+    return translateChoiceGateToA2Ui(input).map((m) => {
+      if (!("updateComponents" in m)) return readA2UiFrame(m, RUN);
+      const body = m.updateComponents;
+      const components = body.components.map((c) => {
+        const own = c as Record<string, unknown>;
+        const out: Record<string, unknown> = { ...own, id: rename(own.id) };
+        if (Array.isArray(own.children)) out.children = own.children.map(rename);
+        return out;
+      });
+      return readA2UiFrame({ ...m, updateComponents: { ...body, components } } as typeof m, RUN);
+    });
+  };
+  const drawSafely = async (frames: unknown) => {
+    let error: unknown;
+    let drawn: Awaited<ReturnType<typeof draw>> | undefined;
+    try {
+      drawn = await draw(frames);
+    } catch (e) {
+      error = e;
+    }
+    expect(String(error ?? "")).toBe("");
+    return drawn!;
+  };
+
+  for (const pickerId of ["constructor", "__proto__", "toString"]) {
+    it(`a several-pick picker with the id ${pickerId}: nothing ticked, a pick taken, the button reports exactly that pick`, async () => {
+      const { onAction } = await drawSafely(renamed({ ...base, minSelected: 1 }, { choice: pickerId }));
+      const boxes = screen.queryAllByRole("checkbox");
+      expect(boxes).toHaveLength(3);
+      expect(boxes.map(isChecked)).toEqual([false, false, false]);
+      const submit = screen.getByRole("button", { name: "Go on" });
+      expect(isDisabled(submit)).toBe(true);
+      fireEvent.click(screen.getByRole("checkbox", { name: "Zorbel two" }));
+      expect(screen.queryAllByRole("checkbox").map(isChecked)).toEqual([false, true, false]);
+      expect(isDisabled(submit)).toBe(false);
+      fireEvent.click(submit);
+      expect(onAction).toHaveBeenCalledTimes(1);
+      expect(onAction).toHaveBeenCalledWith({ name: "evt-go", context: { selected: ["q-2"], rows } });
+    });
+  }
+
+  it("a one-pick picker with the id __proto__: nothing picked, a pick taken, the button reports exactly that pick", async () => {
+    const { onAction } = await drawSafely(renamed({ ...base, selection: "one", minSelected: 1 }, { choice: "__proto__" }));
+    const radios = screen.queryAllByRole("radio");
+    expect(radios).toHaveLength(3);
+    expect(radios.map(isChecked)).toEqual([false, false, false]);
+    fireEvent.click(screen.getByRole("radio", { name: "Zorbel three" }));
+    fireEvent.click(screen.getByRole("button", { name: "Go on" }));
+    expect(onAction).toHaveBeenCalledWith({ name: "evt-go", context: { selected: ["q-3"], rows } });
+  });
+
+  it("a text whose id continues a picker's id shares no element id with the picker's options", async () => {
+    const { container } = await drawSafely(renamed(base, { choice: "p", question: "p-0" }));
+    const ids = [...container.querySelectorAll("[id]")].map((el) => el.getAttribute("id"));
+    expect(ids.length).toBeGreaterThan(4);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+});

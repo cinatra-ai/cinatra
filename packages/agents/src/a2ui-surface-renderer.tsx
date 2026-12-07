@@ -69,7 +69,8 @@ function Unavailable() {
 export function A2UiSurfaceRenderer({ frames, onAction, disabled }: A2UiSurfaceRendererProps) {
   const read = useMemo(() => readA2UiSurface(frames), [frames]);
   // The person's picks per picker id; until a first pick, the model's selection.
-  const [picks, setPicks] = useState<Record<string, string[]>>({});
+  // A Map, so that an id such as `constructor` or `__proto__` reads nothing inherited.
+  const [picks, setPicks] = useState<ReadonlyMap<string, string[]>>(() => new Map());
   // The frames whose action the reader refused; new frames draw again.
   const [refusedFrames, setRefusedFrames] = useState<unknown>(undefined);
   const domId = useId();
@@ -78,11 +79,13 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled }: A2UiSurfaceR
   const model = read.model;
   const pickers = pickersOf(model.root);
   // Picks no longer among the options (the rows changed) are dropped.
-  const selectionOf = (p: Picker) => (picks[p.id] ?? p.selected).filter((v) => p.options.some((o) => o.value === v));
-  const pick = (p: Picker, next: string[]) => setPicks((prev) => ({ ...prev, [p.id]: next }));
+  const selectionOf = (p: Picker) => (picks.get(p.id) ?? p.selected).filter((v) => p.options.some((o) => o.value === v));
+  const pick = (p: Picker, next: string[]) => setPicks((prev) => new Map(prev).set(p.id, next));
 
   const draw = (node: A2UiSurfaceNode, inline: boolean): ReactNode => {
-    const elementId = `${domId}-${node.id}`;
+    // The component id is encoded and every part is joined with "/", which the
+    // encoding never leaves, so no two components or options share an element id.
+    const elementId = `${domId}/${encodeURIComponent(node.id)}`;
     switch (node.component) {
       case "Column":
         return (
@@ -119,8 +122,8 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled }: A2UiSurfaceR
       }
       case "ChoicePicker": {
         const selected = selectionOf(node);
-        const optionId = (i: number) => `${elementId}-${i}`;
-        const detailId = (i: number) => `${optionId(i)}-detail`;
+        const optionId = (i: number) => `${elementId}/option-${i}`;
+        const detailId = (i: number) => `${optionId(i)}/detail`;
         const option = (o: Picker["options"][number], i: number, control: ReactNode) => (
           <div key={o.value} className="flex items-start gap-2">
             {control}
