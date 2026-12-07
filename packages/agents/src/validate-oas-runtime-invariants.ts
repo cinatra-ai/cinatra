@@ -128,7 +128,9 @@ import {
   collectArtifactMaterializeNodesFromOasDocument,
   ARTIFACT_MATERIALIZE_TOOL,
   ARTIFACT_PAGE_CAPTURE_TOOL,
-  AGENTS_PASSTHROUGH_URL_MARKER,
+  isHostPassthroughUrl,
+  forEachNestedObject,
+  NESTING_KEYS,
   readArtifactReviewTargetsInput,
   describeRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholdersInDocument,
@@ -564,37 +566,6 @@ function walkFlowComponents(
 // keys and one walk of the references, each component once.
 // ---------------------------------------------------------------------------
 
-/**
- * The keys through which a component holds other components (Agent Spec: a
- * flow's start node, nodes and edges with their end nodes, an AgentNode's agent,
- * an agent's tools and toolboxes, a FlowNode's subflow, a ParallelFlowNode's
- * subflows, a ToolNode's tool, a tool's flow, a multi-agent pattern's agents)
- * and `$referenced_components`. Every other key is payload.
- */
-const NESTING_KEYS = [
-  "$referenced_components",
-  "start_node",
-  "nodes",
-  "control_flow_connections",
-  "data_flow_connections",
-  "from_node",
-  "to_node",
-  "source_node",
-  "destination_node",
-  "subflow",
-  "subflows",
-  "flow",
-  "agent",
-  "agents",
-  "tools",
-  "toolboxes",
-  "tool",
-  "workers",
-  "group_manager",
-  "first_agent",
-  "relationships",
-] as const;
-
 function scanModelStepsOutsideRunSteps(parsed: Record<string, unknown>): ReviewFinding[] {
   const read = new Set<object>();
   const readIds = new Map<string, string>();
@@ -608,31 +579,11 @@ function scanModelStepsOutsideRunSteps(parsed: Record<string, unknown>): ReviewF
   // with where it is written.
   const registry = new Map<string, Record<string, unknown>[]>();
   const unread: Array<{ node: Record<string, unknown>; path: string; holder: string }> = [];
-  function collect(value: unknown, path: string, holder: string): void {
-    if (Array.isArray(value)) {
-      value.forEach((v, i) => collect(v, `${path}[${i}]`, holder));
-      return;
-    }
-    if (!isPlainObject(value)) return;
+  forEachNestedObject(parsed, (value, path, holder, refName) => {
+    // A map of components: each entry sits in the map.
+    if (refName !== undefined) registry.set(refName, [...(registry.get(refName) ?? []), value]);
     if (isModelBridgeApiNode(value) && !read.has(value)) unread.push({ node: value, path, holder });
-    for (const key of NESTING_KEYS) {
-      if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
-      const child = value[key];
-      const childPath = `${path}.${key}`;
-      if (key === "$referenced_components") {
-        // A map of components: each entry sits in the map.
-        if (isPlainObject(child)) {
-          for (const [name, entry] of Object.entries(child)) {
-            if (isPlainObject(entry)) registry.set(name, [...(registry.get(name) ?? []), entry]);
-            collect(entry, `${childPath}.${name}`, childPath);
-          }
-        }
-      } else {
-        collect(child, childPath, childPath);
-      }
-    }
-  }
-  collect(parsed, "$", "$");
+  });
   if (unread.length === 0) return [];
 
   // One walk of the references: from the root, through the nesting keys, and
@@ -2231,7 +2182,7 @@ export function scanOasForArtifactParityFindings(
 function scanPassthroughWriteDataflow(flow: FlowComponent): ReviewFinding[] {
   const findings: ReviewFinding[] = [];
   for (const node of flow.apiNodes) {
-    if (node.url === null || !node.url.includes(AGENTS_PASSTHROUGH_URL_MARKER)) continue;
+    if (!isHostPassthroughUrl(node.url)) continue;
     if (node.tool === null || !ARTIFACT_PARITY_WRITE_TOOLS.has(node.tool)) continue;
     // Parity only meaningful when inputs[] is explicitly declared; an absent
     // inputs[] means pyagentspec auto-infers, and there is no declared input to
@@ -2455,7 +2406,7 @@ export function scanOasForUndeclaredTypeSaves(
   const findings: ReviewFinding[] = [];
   for (const flow of iterFlowComponents(parsed)) {
     for (const node of flow.apiNodes) {
-      if (node.url === null || !node.url.includes(AGENTS_PASSTHROUGH_URL_MARKER)) continue;
+      if (!isHostPassthroughUrl(node.url)) continue;
       if (node.tool === null || !ARTIFACT_PARITY_WRITE_TOOLS.has(node.tool)) continue;
 
       const haystacks = [node.placeholderSourceText];
