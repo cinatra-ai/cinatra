@@ -156,9 +156,8 @@ _WAYFLOW_RUN_TOKEN: contextvars.ContextVar[str] = contextvars.ContextVar(
 )
 
 #: cinatra#5686: True while the patched ApiCallStep._execute_request sends a
-#: call to the passthrough path from a step whose written `url` is not the
-#: exact passthrough form. The httpx.AsyncClient.send patch then adds no bridge
-#: token to that call either.
+#: call it gave no bridge token. The httpx.AsyncClient.send patch then adds no
+#: bridge token to that call either.
 _WAYFLOW_BRIDGE_TOKEN_WITHHELD: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "_WAYFLOW_BRIDGE_TOKEN_WITHHELD", default=False
 )
@@ -822,6 +821,32 @@ _PLACEHOLDER_FORM = re.compile(r"\{\{([A-Z_][A-Z0-9_]*)\}\}")
 #: scripts/ci/lib/passthrough-steps.mjs; a test there compares this copy).
 HOST_PASSTHROUGH_URL = "{{CINATRA_BASE_URL}}/api/agents/passthrough"
 
+#: cinatra#5686: the host routes this service sends run credentials to, each by
+#: the one `url` a flow writes for it, compared whole with the text of the flow
+#: before the base URL fill. A step whose written `url` is not one of these keys
+#: has no route here: it gets no context id, run token or signed header, and no
+#: bridge token on a call whose path resolves to one of these routes.
+_HOST_ROUTE_WRITTEN_URLS: Dict[str, str] = {
+    HOST_PASSTHROUGH_URL: "passthrough",
+    "{{CINATRA_BASE_URL}}/api/llm-bridge": "llm-bridge",
+    "{{CINATRA_BASE_URL}}/api/context-resolve": "context",
+    "{{CINATRA_BASE_URL}}/api/context-finalize": "context",
+    "{{CINATRA_BASE_URL}}/api/auditor/run-skills": "auditor",
+    "{{CINATRA_BASE_URL}}/api/auditor/apply": "auditor",
+}
+
+#: The paths of those routes, lower case, for `_resolved_path`.
+_HOST_ROUTE_PATHS = frozenset(
+    url.replace("{{CINATRA_BASE_URL}}", "").lower() for url in _HOST_ROUTE_WRITTEN_URLS
+)
+
+#: The written `url` of each ApiNode id of the flow text being loaded (set by
+#: `_load_flow_text` around the load only). An id whose nodes write different
+#: urls, or no string, is left out.
+_WRITTEN_API_NODE_URLS: contextvars.ContextVar[Optional[Dict[str, str]]] = (
+    contextvars.ContextVar("_WRITTEN_API_NODE_URLS", default=None)
+)
+
 #: A refusal names at most this many placeholders, then the count of the rest.
 _MAX_LISTED_NAMES = 10
 
@@ -907,6 +932,110 @@ def _effective_host_port(url: str) -> Tuple[Optional[str], Optional[int]]:
     if port is None:
         port = 443 if (parsed.scheme or "").lower() == "https" else 80
     return (host.lower(), port)
+
+
+# ---------------------------------------------------------------------------
+# cinatra#5686: which host route a step calls is read from the step's `url` as
+# the flow WROTE it, before the base URL fill, never from the rendered request
+# url. The loader records that text on each ApiCallStep it builds
+# (`_load_flow_text`); `_step_host_route` is the one decision every attach site
+# of the ApiCallStep patch reads.
+# ---------------------------------------------------------------------------
+
+
+def _written_api_node_urls(raw_text: str) -> Dict[str, str]:
+    """The written `url` of each ApiNode id in flow text, before any fill."""
+    seen: Dict[str, set] = {}
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            if node.get("component_type") == "ApiNode" and isinstance(node.get("id"), str):
+                url = node.get("url")
+                seen.setdefault(node["id"], set()).add(url if isinstance(url, str) else None)
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    try:
+        walk(json.loads(raw_text))
+    except ValueError:
+        return {}
+    return {
+        node_id: next(iter(urls))
+        for node_id, urls in seen.items()
+        if len(urls) == 1 and isinstance(next(iter(urls)), str)
+    }
+
+
+def _record_written_url(step: Any, written: Optional[str]) -> None:
+    """Record on `step` the url its node wrote, when the step's `url` is that
+    text with the one base URL fill; otherwise record that it has none."""
+    base_url = os.environ.get("CINATRA_BASE_URL", "http://host.docker.internal:3000")
+    filled = (
+        written.replace("{{" + _ALLOWED_PLACEHOLDER + "}}", base_url)
+        if isinstance(written, str)
+        else None
+    )
+    try:
+        step._cinatra_written_url = (
+            written if filled is not None and getattr(step, "url", None) == filled else None
+        )
+    except Exception:  # a step that takes no attribute keeps no route
+        pass
+
+
+def _load_flow_text(loader: Any, raw_text: str) -> Tuple[Any, str]:
+    """Fill the base URL in flow text and load it; return (flow, filled text).
+
+    Every ApiCallStep the load builds records the url its node wrote in
+    `raw_text` (the patched ApiCallStep constructor reads the map set here).
+    """
+    substituted = _substitute_placeholders(raw_text)
+    mark = _WRITTEN_API_NODE_URLS.set(_written_api_node_urls(raw_text))
+    try:
+        return loader.load_json(substituted), substituted
+    finally:
+        _WRITTEN_API_NODE_URLS.reset(mark)
+
+
+def _resolved_path(url: str) -> Optional[str]:
+    """The path a server resolves `url` to, lower case: percent escapes decoded,
+    backslashes as slashes, empty and dot segments resolved, no trailing slash.
+    None when the url does not parse."""
+    try:
+        path = _urlparse.urlsplit(re.sub(r"[\t\r\n]", "", url)).path
+    except ValueError:
+        return None
+    for _ in range(8):
+        decoded = _urlparse.unquote(path)
+        if decoded == path:
+            break
+        path = decoded
+    segments: List[str] = []
+    for segment in path.replace("\\", "/").split("/"):
+        if segment in ("", "."):
+            continue
+        if segment == "..":
+            if segments:
+                segments.pop()
+            continue
+        segments.append(segment)
+    return ("/" + "/".join(segments)).lower()
+
+
+def _step_host_route(step: Any, request_url: str, base_url: str) -> Optional[str]:
+    """The host route of this call (a value of `_HOST_ROUTE_WRITTEN_URLS`), or
+    None. A route only when the step's recorded written `url` is that route's
+    exact form and the request is that form with the one base URL fill."""
+    written = getattr(step, "_cinatra_written_url", None)
+    route = _HOST_ROUTE_WRITTEN_URLS.get(written) if isinstance(written, str) else None
+    if route is None:
+        return None
+    if request_url != written.replace("{{" + _ALLOWED_PLACEHOLDER + "}}", base_url):
+        return None
+    return route
 
 
 # ---------------------------------------------------------------------------
@@ -1181,20 +1310,26 @@ def _patch_api_call_step_bridge_token() -> None:
             "— host-anchored ApiNode credential/attestation injection will match NO "
             "host; internal callbacks will 403. Fix CINATRA_BASE_URL."
         )
-    # cinatra#5686: the written `url` of a passthrough step as the compiled step
-    # holds it. The loader fills `{{CINATRA_BASE_URL}}` in the flow text before
-    # it loads the flow (_substitute_placeholders), so the step's `url` is the
-    # exact form with that one fill; a run-time value of the flow is only put in
-    # when the step renders its request, never in `self.url`.
-    passthrough_step_url = HOST_PASSTHROUGH_URL.replace(
-        "{{" + _ALLOWED_PLACEHOLDER + "}}", base_url
-    )
-
     try:
         from wayflowcore.steps import ApiCallStep  # type: ignore[import-not-found]
     except Exception as exc:  # pragma: no cover
         print(f"[agent_loader] WARNING: bridge token patch import failed: {exc}")
         return
+
+    # cinatra#5686: an ApiCallStep built while `_load_flow_text` loads flow text
+    # records the url its node wrote there, before the base URL fill.
+    _init = ApiCallStep.__init__
+    if not getattr(_init, "__cinatra_patched__", False):
+
+        def _init_recording_written_url(self: Any, *args: Any, **kwargs: Any) -> None:
+            _init(self, *args, **kwargs)
+            written = _WRITTEN_API_NODE_URLS.get()
+            if written is not None:
+                _record_written_url(self, written.get(getattr(self, "id", None)))
+
+        _init_recording_written_url.__cinatra_patched__ = True  # type: ignore[attr-defined]
+        _init_recording_written_url.__wrapped__ = _init  # type: ignore[attr-defined]
+        ApiCallStep.__init__ = _init_recording_written_url  # type: ignore[method-assign]
 
     _current = ApiCallStep._execute_request
     if getattr(_current, "__cinatra_patched__", False):
@@ -1220,21 +1355,20 @@ def _patch_api_call_step_bridge_token() -> None:
         # internal → nothing injected (fail closed). Mirrors the sibling
         # httpx.AsyncClient.send patch's host gate.
         _req_host, _req_port = _effective_host_port(_ctx_url)
-        # cinatra#5686: only a step whose WRITTEN url is the exact passthrough
-        # form is a passthrough step. A step whose url reaches the passthrough
-        # path in any other way (a run-time value, another written form) gets
-        # no bridge token, no context id and no step proof, whatever its url
-        # resolves to; it is sent as a call to another host is.
-        _passthrough_step = getattr(self, "url", None) == passthrough_step_url
-        _withheld = "/agents/passthrough" in _ctx_url and not _passthrough_step
+        # cinatra#5686: the host route of this call, read from the step's url
+        # as its flow wrote it (`_step_host_route`); every header below that is
+        # tied to a route is attached on that decision only. A step with no
+        # route gets no bridge token on a call whose path resolves to one of the
+        # routes; it is sent as a call to another host is.
+        _route = _step_host_route(self, _ctx_url, base_url)
         # An unset token adds no header at all (token is None: never internal).
         _is_internal = (
             token is not None
-            and not _withheld
             and proxy_host is not None
             and _req_host is not None
             and _req_host == proxy_host
             and _req_port == proxy_port
+            and (_route is not None or _resolved_path(_ctx_url) not in _HOST_ROUTE_PATHS | {None})
         )
         if _is_internal:
             request["headers"]["X-Cinatra-Bridge-Token"] = token
@@ -1245,21 +1379,13 @@ def _patch_api_call_step_bridge_token() -> None:
             # for every in-conversation internal call keeps them context-bound
             # (not body-trusting).
             _ctx_id = _WAYFLOW_CONTEXT_ID.get()
-            if _ctx_id and (
-                "llm-bridge" in _ctx_url
-                or "context-resolve" in _ctx_url
-                or "context-finalize" in _ctx_url
-                # The bridge callbacks below derive actor authority from a
-                # body-selected agent_run_id. Inject the auth-path context id so
-                # the server can bind that id to the run actually executing this
-                # callback (it fails closed when the header is absent). The
-                # header is set from a per-task ContextVar and is NOT writable by
-                # the OAS author, so it is a trustworthy "which run is running"
-                # statement.
-                or _passthrough_step
-                or "/auditor/run-skills" in _ctx_url
-                or "/auditor/apply" in _ctx_url
-            ):
+            # The passthrough and auditor callbacks derive actor authority from
+            # a body-selected agent_run_id. Inject the auth-path context id so
+            # the server can bind that id to the run actually executing this
+            # callback (it fails closed when the header is absent). The header
+            # is set from a per-task ContextVar and is NOT writable by the OAS
+            # author, so it is a trustworthy "which run is running" statement.
+            if _ctx_id and _route is not None:
                 request["headers"]["X-Cinatra-A2A-Context-Id"] = _ctx_id
             # #1193 run-token spine: attach the RAW per-run token on the
             # host-anchored first-party callbacks so the server resolves "which
@@ -1277,11 +1403,7 @@ def _patch_api_call_step_bridge_token() -> None:
             # before reaching it. Read from a ContextVar the OAS author cannot
             # write, and only ever sent to the internal host (_is_internal above).
             _run_tok = _WAYFLOW_RUN_TOKEN.get()
-            if _run_tok and (
-                "context-resolve" in _ctx_url
-                or "context-finalize" in _ctx_url
-                or "llm-bridge" in _ctx_url
-            ):
+            if _run_tok and _route in ("context", "llm-bridge"):
                 request["headers"]["X-Cinatra-Run-Token"] = _run_tok
             # #907/#1192: mint the per-node context-callback attestation for the
             # internal context-resolution ApiNodes. `self` IS the executing
@@ -1296,14 +1418,7 @@ def _patch_api_call_step_bridge_token() -> None:
             # server re-anchors nodeId against the run OAS structure, so the id
             # SHAPE is not trusted — only a genuine, uniquely-marked context node
             # for the claimed slot passes.
-            if (
-                attest_key
-                and _ctx_id
-                and (
-                    "context-resolve" in _ctx_url
-                    or "context-finalize" in _ctx_url
-                )
-            ):
+            if attest_key and _ctx_id and _route == "context":
                 _node_id = getattr(self, "id", "") or ""
                 if _node_id:
                     _expiry = int(time.time()) + _CONTEXT_ATTESTATION_TTL_SECONDS
@@ -1330,7 +1445,7 @@ def _patch_api_call_step_bridge_token() -> None:
             # id, attempt or mount binding, or the context id, the step id or
             # the attempt holds a line break or is longer than 512 characters,
             # the length the application's verifier accepts).
-            if "llm-bridge" in _ctx_url or _passthrough_step:
+            if _route in ("llm-bridge", "passthrough"):
                 for _hname in list(request["headers"].keys()):
                     if str(_hname).lower() in (
                         "x-cinatra-step-node",
@@ -1437,9 +1552,9 @@ def _patch_api_call_step_bridge_token() -> None:
         # that exact status and code stop; every other answer keeps WayFlow's
         # handling as before.
         _install_step_declared_failure_stop(request)
-        # The httpx.AsyncClient.send patch reads this, so a withheld call gets
-        # no bridge token there either (cinatra#5686).
-        _withheld_mark = _WAYFLOW_BRIDGE_TOKEN_WITHHELD.set(_withheld)
+        # The httpx.AsyncClient.send patch reads this, so a call this patch
+        # gave no bridge token gets none there either (cinatra#5686).
+        _withheld_mark = _WAYFLOW_BRIDGE_TOKEN_WITHHELD.set(not _is_internal)
         try:
             resp = await _original(self, request)
         except _StepDeclaredFailureAnswer as stop:
@@ -2183,7 +2298,7 @@ def _start_segment_conversation(
                 _regenerate_segment.REGENERATE_SEGMENT_INVALID,
                 "the mounted agent has no loader for its segment",
             )
-        flow = loader.load_json(_substitute_placeholders(json.dumps(derivation["doc"])))
+        flow, _ = _load_flow_text(loader, json.dumps(derivation["doc"]))
         cache[key] = flow
     print(
         f"[agent_loader] regenerate segment step={request['step']} "
@@ -5173,8 +5288,7 @@ def _mount_one_sync(
                 )
             )
 
-    substituted = _substitute_placeholders(raw_text)
-    agent = loader.load_json(substituted)
+    agent, substituted = _load_flow_text(loader, raw_text)
     source_binding = MappingProxyType({
         "sourceSha256": fingerprint,
         "executedSourceSha256": hashlib.sha256(substituted.encode("utf-8")).hexdigest(),

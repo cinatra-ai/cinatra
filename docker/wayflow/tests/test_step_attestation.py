@@ -27,6 +27,7 @@ test_context_attestation.py.
 import asyncio
 import hashlib
 import hmac
+import os
 import sys
 import time
 from types import MappingProxyType
@@ -131,6 +132,12 @@ def _install(
     return FakeApiCallStep, agent_loader
 
 
+def _as_written(url: str) -> str:
+    """`url` with the configured base URL written as `{{CINATRA_BASE_URL}}`."""
+    base = os.environ.get("CINATRA_BASE_URL", "http://host.docker.internal:3000")
+    return "{{CINATRA_BASE_URL}}" + url[len(base):] if url.startswith(base) else url
+
+
 def _drive(
     loader,
     FakeApiCallStep,
@@ -157,9 +164,10 @@ def _drive(
     )
     try:
         instance = FakeApiCallStep()
-        # The step's written url: a url with no run-time value renders as written
-        # (the passthrough step is read by its written url, cinatra#5686).
+        # As the loader records a node written `{{CINATRA_BASE_URL}}<path>`: the
+        # route of a call is read from the step's written url (cinatra#5686).
         instance.url = url
+        loader._record_written_url(instance, _as_written(url))
         request: Dict[str, Any] = {"url": url}
         if headers is not None:
             request["headers"] = dict(headers)

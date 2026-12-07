@@ -462,7 +462,7 @@ def test_the_loader_branches_before_any_conversation_and_signs_only_a_finished_s
     receipt = body.index("_regenerate_segment.attach_segment_receipt(")
     assert body.rfind("isinstance(status, FinishedStatus)", 0, receipt) > body.index("elif isinstance(status, FinishedStatus):")
     helper = _function_source("_start_segment_conversation")
-    assert helper.index("prepare_segment_run(") < helper.index("load_json(") < helper.index("start_conversation(")
+    assert helper.index("prepare_segment_run(") < helper.index("_load_flow_text(") < helper.index("start_conversation(")
     mount = _function_source("_mount_one_sync")
     assert '"_cinatra_working_doc"' in mount and '"_cinatra_spec_loader"' in mount
 

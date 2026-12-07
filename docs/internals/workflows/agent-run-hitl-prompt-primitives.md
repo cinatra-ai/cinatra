@@ -72,17 +72,17 @@ run id. That frame is what makes "derive the run from context" work off the
 LLM path.
 
 The flow service sends the bridge token, the context id and the signed step
-headers on a passthrough call only from a step whose written `url` is exactly
-`{{CINATRA_BASE_URL}}/api/agents/passthrough`, the one form core counts as a
-passthrough step (cinatra#5686). A step whose `url` reaches the passthrough
-path in any other way, such as a run-time value that resolves to that address
-or another written form, gets none of them, whatever its url resolves to; the
-call is sent as a call to another host is, and the route refuses it. The
-service compares the step's own `url` after its one fill of
-`{{CINATRA_BASE_URL}}` (`HOST_PASSTHROUGH_URL` in
-`docker/wayflow/agent_loader.py`). Stated limit: a flow that writes the base
-URL's literal value in place of the placeholder looks the same to the service
-at run time; core's compile check is the place for that form.
+headers on a passthrough call only from a step whose `url` the flow wrote as
+exactly `{{CINATRA_BASE_URL}}/api/agents/passthrough`, the one form core counts
+as a passthrough step (cinatra#5686). It reads the `url` as written in the flow
+text, before it fills in the base URL, and the call must be that form with the
+fill. A step written in any other form, such as the base URL's literal value,
+a template that renders to the path, or dot segments that resolve to it, gets
+none of them; the call is sent as a call to another host is, and the route
+refuses it. The model bridge, the context routes and the auditor routes follow
+the same rule with their own exact forms (`_HOST_ROUTE_WRITTEN_URLS` in
+`docker/wayflow/agent_loader.py`); any other call to the base host keeps the
+bridge token unless its path resolves to one of those routes.
 
 `agent_run_hitl_prompts_list` and `agent_run_hitl_prompts_exclude` are on the
 route's deterministic-dispatch allowlist.
