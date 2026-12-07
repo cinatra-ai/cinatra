@@ -339,9 +339,6 @@
     "packages/agents/src/__tests__/hitl-context-parked-on-produced-review.test.ts": {
       "@cinatra-ai/context-selection-agent": 1
     },
-    "packages/agents/src/__tests__/hitl-gate-submit.test.ts": {
-      "@cinatra-ai/email-outreach-agent": 2
-    },
     "packages/agents/src/__tests__/hitl-run-filter.test.ts": {
       "@cinatra-ai/email-outreach-agent": 1,
       "@cinatra-ai/email-test-delivery-agent": 4,
