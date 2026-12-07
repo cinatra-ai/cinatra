@@ -415,9 +415,19 @@ export async function syncCinatraDevExtensions({
     `- Dev extensions (${selected.length} selected${flags.pinned ? ", pinned to the committed lock shas" : ""}${flags.jobs > 1 ? `, --jobs ${flags.jobs} reserved` : ""}):`,
   );
   for (const { pkgName, spec, kind } of selected) {
+    const dest = destDirForExtension(pkgName, spec, targetRoot);
+    if (spec.skillFolder !== undefined) {
+      // A pinned skill folder (cinatra#5320) has no repository of its own to
+      // clone: it is acquired from its required-lock entry by the production
+      // acquisition's own per-entry road, in every mode. Imported lazily: that
+      // module imports `destDirForExtension` from this one.
+      const { acquireDevSkillFolderEntry } = await import("./prod-extension-acquisition.mjs");
+      const r = await acquireDevSkillFolderEntry({ repoRoot, targetRoot, pkgName, spec, dest, fetchImpl: deps?.fetchImpl, log });
+      results.push({ ...r, kind: "skill", dest });
+      continue;
+    }
     const url = env[extensionEnvOverrideVarFor(pkgName)] || spec.url;
     const branch = spec.branch || "main";
-    const dest = destDirForExtension(pkgName, spec, targetRoot);
     const r = syncOneRepo({
       pkgName,
       url,

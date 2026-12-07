@@ -97,7 +97,7 @@ export async function PermissionsAuthPage({
         {showBootstrapRegistration ? (
           <div className="grid gap-5">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.28em] text-muted-foreground">Setup</p>
+              <p className="text-xs font-semibold uppercase tracking-page-label text-muted-foreground">Setup</p>
               <h1 className="mt-3 text-2xl font-semibold tracking-tight text-foreground">Create the first account</h1>
               <p className="mt-2 text-sm leading-6 text-muted-foreground">
                 This workspace has no users yet. The first account registered here becomes the initial full-access admin automatically.
@@ -112,7 +112,7 @@ export async function PermissionsAuthPage({
         ) : showRegistrationClosedNotice ? (
           <div className="grid gap-5">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.28em] text-muted-foreground">Registration closed</p>
+              <p className="text-xs font-semibold uppercase tracking-page-label text-muted-foreground">Registration closed</p>
               <h1 className="mt-3 text-2xl font-semibold tracking-tight text-foreground">Registration is closed</h1>
               <p className="mt-2 text-sm leading-6 text-muted-foreground">
                 New account registration is closed on this instance. Contact your administrator to request access. Existing users can sign in below.
