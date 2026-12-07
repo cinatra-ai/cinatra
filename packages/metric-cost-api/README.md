@@ -10,7 +10,7 @@ queries used by the admin analytics screens and MCP primitives.
 
 - `createMetricsCostModule` — host module: registers capabilities, starts the subscriber.
 - `startUsageEventSubscriber` — subscribes to usage events and persists priced rows.
-- `computeLlmCostUsd` / `computeApolloCostUsd` — derive USD cost from usage.
+- `computeLlmCostUsd` — derive the USD cost of an LLM call from its usage.
 - `insertUsageEvent` — write a priced usage event.
 - `readCostSummary`, `readCostByProvider`, `readCostByAgent`, `readCostBySkill` — cost rollups.
 - `readCostTimeSeries`, `readRecentEvents` — cost over time and recent activity.
