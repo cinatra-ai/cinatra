@@ -769,7 +769,6 @@ describe("syncCinatraDevExtensions — a devExtensions entry naming a skillFolde
   }
 
   it("acquires the folder from the required-lock entry, never cloning the repository", async () => {
-    // red-first-expect: git must not run for a skill folder
     const { root, deps } = workspace("skills/sample-guide");
     await expect(
       syncCinatraDevExtensions({ repoRoot: root, targetRoot: root, argv: ["--pinned"], log: () => {}, deps }),
@@ -781,7 +780,6 @@ describe("syncCinatraDevExtensions — a devExtensions entry naming a skillFolde
   });
 
   it("refuses when the required lock pins another folder for the package", async () => {
-    // red-first-expect: git must not run for a skill folder
     const { root, deps } = workspace("skills/other-guide");
     await expect(
       syncCinatraDevExtensions({ repoRoot: root, targetRoot: root, argv: [], log: () => {}, deps }),
