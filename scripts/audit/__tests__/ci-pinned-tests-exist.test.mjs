@@ -2139,6 +2139,44 @@ describe("direction 3 — round-8 fail-open closures", () => {
     ).toEqual([]);
   });
 
+  it("reads a literal runs-on value label by label, never as one joined string", () => {
+    const job = (...value) => ["jobs:", "  a:", ...value.map((v, i) => (i === 0 ? "    runs-on: " + v : v)), "    steps:", "      - run: x"];
+    // A label that only CONTAINS the word is not a Linux label.
+    expect(jobRunsOnLinux(job("windows-linux-tools"), 4)).toBe(false);
+    expect(jobRunsOnLinux(job("[self-hosted, windows, windows-linux-tools]"), 4)).toBe(false);
+    expect(jobRunsOnLinux(job('["self-hosted", "windows-linux-tools"]'), 4)).toBe(false);
+    expect(jobRunsOnLinux(job("", "      - self-hosted", "      - windows-linux-tools"), 4)).toBe(false);
+    expect(jobRunsOnLinux(job("", "      group: ci-pool", "      labels: windows-linux-tools"), 4)).toBe(false);
+    // A group NAME is not a label either.
+    expect(jobRunsOnLinux(job("", "      group: linux-pool", "      labels: windows-8core"), 4)).toBe(false);
+    // The real Linux spellings keep their reading in every literal form.
+    expect(jobRunsOnLinux(job("ubuntu-latest"), 4)).toBe(true);
+    expect(jobRunsOnLinux(job("ubuntu-24.04"), 4)).toBe(true);
+    expect(jobRunsOnLinux(job("'ubuntu-latest'"), 4)).toBe(true);
+    expect(jobRunsOnLinux(job("[self-hosted, linux, x64, cinatra-ci]"), 4)).toBe(true);
+    expect(jobRunsOnLinux(job('["self-hosted","linux","x64","cinatra-ci"]'), 4)).toBe(true);
+    expect(jobRunsOnLinux(job("[self-hosted, windows, linux-arm64]"), 4)).toBe(true);
+    expect(jobRunsOnLinux(job("", "      - self-hosted", "      - linux"), 4)).toBe(true);
+    expect(jobRunsOnLinux(job("", "      group: ci-pool", "      labels: ubuntu-latest"), 4)).toBe(true);
+    expect(jobRunsOnLinux(job("", "      group: ci-pool", "      labels: [self-hosted, linux]"), 4)).toBe(true);
+    // Other labels without Linux stay refused.
+    expect(jobRunsOnLinux(job("windows-latest"), 4)).toBe(false);
+    expect(jobRunsOnLinux(job("macos-latest"), 4)).toBe(false);
+    // The expression forms the repository's workflows use keep their reading.
+    expect(
+      jobRunsOnLinux(
+        job("${{ inputs.cohort == 'large' && fromJSON('{\"group\":\"ci-build-trial-3316\",\"labels\":\"ci-build-trial-3316-8core\"}') || 'ubuntu-24.04' }}"),
+        4,
+      ),
+    ).toBe(false);
+    expect(
+      jobRunsOnLinux(
+        job("${{ (github.event_name != 'pull_request') && fromJSON(vars.CI_RUNNER_DEV_SMOKE || '\"ubuntu-latest\"') || 'ubuntu-latest' }}"),
+        4,
+      ),
+    ).toBe(false);
+  });
+
   it("READS the variable-driven fromJSON runs-on form by the expression's DEFAULT literal", () => {
     const job = (value) => ["jobs:", "  a:", "    runs-on: " + value, "    steps:", "      - run: x"];
     // The plain scalar is the reference classification every other spelling of

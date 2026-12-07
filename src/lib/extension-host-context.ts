@@ -35,7 +35,7 @@ import type {
 // The per-port ABI tier table — the canonical source for the fail-loud
 // "not-implemented" branch below (a granted `reserved`-tier port is
 // wired-but-unavailable until a future MINOR flips its tier to `stable`).
-import { HOST_PORT_TIER } from "@cinatra-ai/sdk-extensions";
+import { HOST_PORT_TIER, SDK_EXTENSIONS_ABI_VERSION } from "@cinatra-ai/sdk-extensions";
 // Manifest-declared env-override layer (cinatra#982): validates the RAW
 // `cinatra.envOverrides` pass-through carried on the loader record (the
 // namespaced-vs-legacy security guard) and splits it into per-port
@@ -124,11 +124,9 @@ import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
 // rationale (retires extension-side `node:fs` logging).
 import { captureExtensionLogEntry, resolveExtensionCaptureDirectory } from "@/lib/extension-log-capture";
 
-// Kept in lockstep with SDK_EXTENSIONS_ABI_VERSION (cinatra#981 bumped 2.2.0 ->
-// 2.3.0 for the additive `logger.capture`/`logger.captureDirectory` methods;
-// cinatra#1392 bumped 2.3.0 -> 2.4.0 for the additive `objects.resolveType`
-// edge-bound object-type consume method).
-const ABI_VERSION = "2.4.0";
+// `ctx.abiVersion` is the host's SDK ABI: the same constant the loader admits
+// an extension's `sdkAbiRange` against, so the two cannot drift (cinatra#5319).
+const ABI_VERSION = SDK_EXTENSIONS_ABI_VERSION;
 
 function makeLogger(packageName: string): HostLoggerPort {
   const tag = `[ext:${packageName}]`;
