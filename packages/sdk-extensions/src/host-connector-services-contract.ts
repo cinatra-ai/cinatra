@@ -1278,6 +1278,12 @@ export const CRM_PROVIDER_CAPABILITY = "crm-provider";
  *  external resolver from this capability — same shape as crm-provider. */
 export const PM_PROVIDER_CAPABILITY = "pm-provider";
 
+/** The blog-provider capability id concrete blog site connectors register
+ *  under. The host binds the SDK blog provider slot to this capability
+ *  (src/lib/register-blog-providers.ts), and the blog facade reads its site
+ *  connectors from it — same shape as crm-provider and pm-provider. */
+export const BLOG_PROVIDER_CAPABILITY = "blog-provider";
+
 /** The pm-work-store capability id concrete PM work-item STORE providers register
  *  under (the "PmConnector v2" typed CRUD surface; plane-connector today). A
  *  SEPARATE id from `pm-provider` so the trigger-mirror seam (`PmConnector`) and
