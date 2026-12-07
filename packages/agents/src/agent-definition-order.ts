@@ -1,8 +1,7 @@
 // The ONE place that decides which directory a by-slug / by-name read of an
 // agent definition takes (cinatra#4920). Used by the by-slug handlers
 // (mcp/agent-source-paths.ts) and by the compiler (oas-compiler.ts), which
-// pass their own vendor lists and legacy slug, so they cannot disagree about
-// the order.
+// pass their own vendor lists, so they cannot disagree about the order.
 //
 // Pure (node:fs and node:path only) so the compiler can import it without
 // pulling in the instance-identity store (agent-source-paths imports it hard;
@@ -11,7 +10,7 @@
 // Order, the one the retired four-rung probe had:
 //   1. for each vendor, in the order given (operator first, then first-party):
 //      <root>/<vendor>/<slug>/            (cinatra/oas.json; old: cinatra/agent.json)
-//   2. the legacy directory <root>/<legacySlug>/
+//   2. the flat directory <root>/<slug>/
 //                                         (old only: cinatra/agent.json, agent.json)
 // The FIRST directory that holds ANY definition file decides: a
 // `cinatra/oas.json` there is read; only an old-layout file there is the
@@ -41,17 +40,16 @@ export function findAgentDefinition(args: {
   root: string;
   vendors: string[];
   slug: string;
-  legacySlug: string;
 }): AgentDefinitionLookup | null {
   return selectAgentDefinition(args, existsSync);
 }
 
 /** The same order as `findAgentDefinition` over any "does this file exist" answer, so a caller that already walked the tree needs no second read. */
 export function selectAgentDefinition(
-  args: { root: string; vendors: readonly string[]; slug: string; legacySlug: string },
+  args: { root: string; vendors: readonly string[]; slug: string },
   exists: (file: string) => boolean,
 ): AgentDefinitionLookup | null {
-  const { root, vendors, slug, legacySlug } = args;
+  const { root, vendors, slug } = args;
   const old = (found: string, required: string): AgentDefinitionLookup => ({
     kind: "old",
     found,
@@ -64,11 +62,11 @@ export function selectAgentDefinition(
     const oldFile = join(root, vendor, slug, "cinatra", "agent.json");
     if (exists(oldFile)) return old(oldFile, oas);
   }
-  // The legacy directory holds old-layout files only; it names the first
+  // The flat directory holds old-layout files only; it names the first
   // vendor's `cinatra/oas.json` as the place to move the definition to.
   if (vendors.length > 0) {
     const required = agentOasPath(root, vendors[0], slug);
-    const legacyRoot = join(/* turbopackIgnore: true */ root, legacySlug);
+    const legacyRoot = join(/* turbopackIgnore: true */ root, slug);
     for (const found of [join(legacyRoot, "cinatra", "agent.json"), join(legacyRoot, "agent.json")]) {
       if (exists(found)) return old(found, required);
     }
