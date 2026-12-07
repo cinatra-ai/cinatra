@@ -61,7 +61,7 @@ vi.mock("@/lib/setup-provider-commit", () => ({
   }),
 }));
 vi.mock("@/components/connector-brand-icons", () => ({
-  connectorDeclaredIcon: () => null,
+  connectorBrandIcon: () => null,
 }));
 vi.mock("@/app/setup/model/readiness-state", () => ({
   SETUP_CREDENTIAL_SAVE_STEP_ID: "credential-save",
