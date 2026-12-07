@@ -941,9 +941,7 @@
       "@cinatra-ai/marketing-icp-artifact": 1
     },
     "packages/extensions/src/__tests__/artifact-handler-generic-vendor.test.ts": {
-      "@cinatra-ai/email-artifacts": 2,
-      "@cinatra-ai/linkedin-artifacts": 1,
-      "@cinatra-ai/marketing-icp-artifact": 1
+      "@cinatra-ai/email-artifacts": 1
     },
     "packages/extensions/src/__tests__/artifact-handler-list-active.test.ts": {
       "@cinatra-ai/contract-artifact": 3,
@@ -966,9 +964,6 @@
       "@cinatra-ai/blog-idea-artifact": 2,
       "@cinatra-ai/blog-post-artifact": 2,
       "@cinatra-ai/linkedin-artifacts": 1
-    },
-    "packages/extensions/src/__tests__/connector-handler-generic-vendor.test.ts": {
-      "@cinatra-ai/social-media-connector": 1
     },
     "packages/extensions/src/__tests__/connector-handler-list-active.test.ts": {
       "@cinatra-ai/apollo-connector": 5,
