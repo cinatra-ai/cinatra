@@ -161,9 +161,17 @@ describe("the kind comes from the archive's manifest, never from the name ending
           zipWith({ name, version: "1.0.0", ...madeUp[kind] }, [{ name: "dist/server.js", content: "export function register() {}" }]),
         );
         expect({ kind: preview.kind, packageName: preview.packageName }).toEqual({ kind, packageName: name });
-        await expect(
-          validateSuppliedPackageForKind({ kind: preview.kind, packageJson: preview.packageJson, resolveValidator: realValidator }),
-        ).resolves.toEqual({ ran: true });
+        // A refusal is kept as its message, so a refused name shows the
+        // validator's own reason in the comparison below.
+        const outcome = await validateSuppliedPackageForKind({
+          kind: preview.kind,
+          packageJson: preview.packageJson,
+          resolveValidator: realValidator,
+        }).then(
+          (verdict) => verdict,
+          (error: unknown) => ({ refused: error instanceof Error ? error.message : String(error) }),
+        );
+        expect(outcome).toEqual({ ran: true });
       });
     }
   }

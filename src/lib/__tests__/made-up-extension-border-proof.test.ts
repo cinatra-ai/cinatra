@@ -1624,7 +1624,6 @@ const POINTS: Record<string, () => Promise<void>> = {
   // package.json before any write (src/lib/archive-supplied-install.ts
   // `validateSuppliedPackageForKind`, with the product's resolver over the kind
   // handlers): a connector named without a kind ending.
-  // red-first-pin: kind-ending.upload-connector-validator — passes
   "kind-ending.upload-connector-validator": async () => {
     extensionRegistry.registerIfAbsent(createConnectorExtensionHandler());
     const verdict = await validateSuppliedPackageForKind({
@@ -1635,7 +1634,6 @@ const POINTS: Record<string, () => Promise<void>> = {
   },
 
   // (k2) The same road for an artifact named without a kind ending.
-  // red-first-pin: kind-ending.upload-artifact-validator — passes
   "kind-ending.upload-artifact-validator": async () => {
     extensionRegistry.registerIfAbsent(createArtifactExtensionHandler());
     const verdict = await validateSuppliedPackageForKind({
@@ -1648,7 +1646,6 @@ const POINTS: Record<string, () => Promise<void>> = {
   // (k3) A skill named without a kind ending, down the run-time road: the skill
   // packaging verdict runs in the pipeline's inert window
   // (src/lib/skill-packaging-install-gate.ts).
-  // red-first-pin: kind-ending.skill-packaging-verdict — passes
   "kind-ending.skill-packaging-verdict": async () => {
     // It ends as the made-up skill whose name ends in `-skill` ends: finalized,
     // with the same reason (a skill is not activated in process).
@@ -1660,7 +1657,6 @@ const POINTS: Record<string, () => Promise<void>> = {
 
   // (k4) The on-disk connector boundary: a connector at `<extensions>/<vendor>/<slug>`
   // must resolve to exactly that path (connector-handler.ts `checkConnectorRealpathMatch`).
-  // red-first-pin: kind-ending.on-disk-connector-path-match — passes
   "kind-ending.on-disk-connector-path-match": async () => {
     const root = await mkdtemp(path.join(workDir, "on-disk-"));
     const dir = path.join(root, ...BARE.slice(1).split("/"));
@@ -1675,7 +1671,6 @@ const POINTS: Record<string, () => Promise<void>> = {
 
   // (k5) The dev loader reads an on-disk package and names its kind
   // (src/lib/extensions-dev-watcher.ts `loadOnePackage`).
-  // red-first-pin: kind-ending.dev-loader-kind — passes
   "kind-ending.dev-loader-kind": async () => {
     const root = await mkdtemp(path.join(workDir, "dev-"));
     const dir = path.join(root, ...BARE.slice(1).split("/"));
