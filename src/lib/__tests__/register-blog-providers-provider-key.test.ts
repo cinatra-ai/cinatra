@@ -63,9 +63,25 @@ describe("register-blog-providers — the slot registers under the blog-provider
     expect(ids("blog-connector")).toEqual(["site-a"]);
   });
 
-  it("the facade at the pinned commit lists a slot connector once, though it stands under both keys", () => {
+  it("the facade at the pinned commit lists a connector registered under `blog-provider` only", () => {
+    activateBlogFacade();
+    registerCapabilityProvider("blog-provider", {
+      packageName: "blog-provider-slot:site-n",
+      impl: fakeBlogConnector("site-n"),
+    });
+    expect(listInstalledBlogConnectors().map((c) => c.definition.connectorId)).toContain("site-n");
+  });
+
+  it("the facade at the pinned commit lists a slot connector once, and on one id under both keys the `blog-provider` one wins", () => {
     activateBlogFacade();
     registerBlogConnectorViaProvider(fakeBlogConnector("site-c") as never);
     expect(listInstalledBlogConnectors().filter((c) => c.definition.connectorId === "site-c")).toHaveLength(1);
+
+    const current = { ...fakeBlogConnector("site-d"), definition: { ...fakeBlogConnector("site-d").definition, name: "current" } };
+    const older = { ...fakeBlogConnector("site-d"), definition: { ...fakeBlogConnector("site-d").definition, name: "older" } };
+    registerCapabilityProvider("blog-connector", { packageName: "@v/older-site-d", impl: older });
+    registerCapabilityProvider("blog-provider", { packageName: "@v/current-site-d", impl: current });
+    const listed = listInstalledBlogConnectors().filter((c) => c.definition.connectorId === "site-d");
+    expect(listed.map((c) => c.definition.name)).toEqual(["current"]);
   });
 });
