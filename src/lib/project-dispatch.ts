@@ -74,10 +74,9 @@ import { mintProjectDispatchAuthority } from "@/lib/org-write/agent-run-authorit
  *  instanceof, to avoid cross-bundle class-identity coupling (the documented
  *  site-level pattern; see packages/a2a/src/agent-executor.ts). */
 const OBO_CEILING_DISJOINT_CODE = "AGENT_OBO_CEILING_DISJOINT";
+import { itemNotReadyReason, indexItemStatusByKey } from "@cinatra-ai/agents/project-work-items";
 import {
   checkTemplateWorkerRefsAgainstDependencies,
-  itemNotReadyReason,
-  indexItemStatusByKey,
   templateWorkerAllowlist,
   PROJECT_TEMPLATE_NATURAL_KEY_SEPARATOR,
   type NotReadyReason,
