@@ -43,8 +43,9 @@ describe("core portlet kinds", () => {
     expect(vc("object-list", { typeId: "@cinatra-ai/assets:blog-project" })).toEqual([]);
   });
 
-  it("artifact-edit-text requires refSwapPrimitive + parentObjectField", () => {
-    expect(vc("artifact-edit-text", {})[0].code).toBe("port_edit_text_missing_refswap");
+  it("artifact-edit-text requires parentObjectField only; an old refSwapPrimitive still validates", () => {
+    expect(vc("artifact-edit-text", {})[0].code).toBe("port_edit_text_missing_field");
+    expect(vc("artifact-edit-text", { parentObjectField: "bodyArtifactId" })).toEqual([]);
     expect(vc("artifact-edit-text", { refSwapPrimitive: "blog_post_update", parentObjectField: "postArtifactId" })).toEqual([]);
   });
 

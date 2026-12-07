@@ -346,17 +346,16 @@ export function registerCorePortletKinds(): void {
     validateConfig: (p) => reqConfigString(p, "extensionPackageName", "port_artifact_list_missing_extension"),
   });
 
-  // artifact-edit-text — ref-swap inline text edit on a parent object.
+  // artifact-edit-text — ref-swap inline text edit on a parent object's
+  // configured field, through the generic object update. A config that still
+  // carries `refSwapPrimitive` validates; the value is ignored.
   registerPortletKind({
     kind: "artifact-edit-text",
     version: PORTLET_VERSION,
     scopePolicy: { scopeFrom: "session", resource: "artifact", op: "object.update" },
     inputKeys: ["parentObjectId"],
     outputKeys: [],
-    validateConfig: (p) => [
-      ...reqConfigString(p, "refSwapPrimitive", "port_edit_text_missing_refswap"),
-      ...reqConfigString(p, "parentObjectField", "port_edit_text_missing_refswap"),
-    ],
+    validateConfig: (p) => reqConfigString(p, "parentObjectField", "port_edit_text_missing_field"),
   });
 
   // artifact-version-history — parent object's ref-swap timeline.

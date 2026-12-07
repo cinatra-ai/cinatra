@@ -249,6 +249,37 @@ describe("getRecipientForJob", () => {
     expect(warnSpy).not.toHaveBeenCalled();
     warnSpy.mockRestore();
   });
+
+  // An extension job (`<package name>/<local name>`) is user-launched by its
+  // form: the package and job names below are made up and listed nowhere.
+  it("extension job: start, success and failure notify the person who queued it", () => {
+    const jobData = {
+      __actorContext: { principalType: "HumanUser", principalId: "u-42" },
+    };
+    for (const status of ["started", "completed", "failed"] as const) {
+      expect(
+        getRecipientForJob({ jobName: "@example-org/notes-pack/reindex-notes", jobData, status }),
+      ).toEqual({ kind: "user", userId: "u-42" });
+    }
+    expect(
+      getRecipientForJob({
+        jobName: "@example-org/notes-pack/reindex-notes",
+        jobData: { initiatorUserId: "u-43" },
+        status: "completed",
+      }),
+    ).toEqual({ kind: "user", userId: "u-43" });
+  });
+
+  it("extension job without an initiator notifies nobody (and is not an unknown job)", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    for (const status of ["started", "completed", "failed"] as const) {
+      expect(
+        getRecipientForJob({ jobName: "@example-org/notes-pack/reindex-notes", jobData: {}, status }),
+      ).toBeNull();
+    }
+    expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining("unknown job"));
+    warnSpy.mockRestore();
+  });
 });
 
 describe("resolveRecipientToUserIds", () => {

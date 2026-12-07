@@ -6,8 +6,8 @@
 // a client-supplied actor/scope), and gates EACH effect by the resource it
 // touches — object.update on the parent object. A tampered client input
 // therefore only ever resolves to a resource the session user is already
-// authorized for. Trusted refs (projectId/postId) are read from
-// the GATED parent object server-side, not from the client.
+// authorized for. The current artifact ref is read from the GATED parent
+// object server-side, not from the client.
 import {
   resolvePortletAuthz,
   resolvePortletPrimitiveActor,
@@ -17,7 +17,7 @@ import { getObjectById } from "@/lib/objects-store";
 import { enforceResourceAccess } from "@/lib/authz/enforce-resource-access";
 import { authorArtifact } from "@/lib/artifacts/artifact-authoring";
 import { getArtifact } from "@/lib/artifacts/artifact-service";
-import { createDeterministicBlogContentClient } from "@/lib/blog/mcp/client/deterministic-client";
+import { createSessionObjectsClient } from "@cinatra-ai/objects";
 import { createDeterministicAgentsClient } from "@cinatra-ai/agents/mcp-client";
 // The WordPress instance store is CONNECTOR-owned since cinatra#975 Wave 3 —
 // the typed-picker options loader resolves the relocated client lazily and
@@ -34,14 +34,15 @@ export type PortletActionResult<T = unknown> =
 
 // ---------------------------------------------------------------------------
 // Artifact-edit-text — author a NEW artifact then ref-swap the parent
-// object's pointer to it. Only `blog_post_update` is a live refSwapPrimitive
-// this phase. projectId/postId/extension/MIME are ALL derived server-side from
-// the gated parent object + its current artifact (never from the client).
+// object's pointer to it through the generic object update (`objects_update`),
+// for any object type. The extension and MIME are derived server-side from
+// the gated parent object's current artifact (never from the client).
+// `refSwapPrimitive` is accepted for configs that still carry it and ignored.
 // ---------------------------------------------------------------------------
 export async function editArtifactTextAction(args: {
   parentObjectId: string;
   parentObjectField: string;
-  refSwapPrimitive: string;
+  refSwapPrimitive?: string;
   title: string;
   content: string;
 }): Promise<PortletActionResult<{ artifactId: string }>> {
@@ -57,23 +58,14 @@ export async function editArtifactTextAction(args: {
   } catch {
     return { ok: false, code: "forbidden", message: "You cannot edit this object." };
   }
-  if (args.refSwapPrimitive !== "blog_post_update") {
-    return {
-      ok: false,
-      code: "port_edit_text_unsupported_refswap",
-      message: `Unsupported refSwapPrimitive "${args.refSwapPrimitive}".`,
-    };
-  }
   const data = (row.data ?? {}) as Record<string, unknown>;
-  const projectId = typeof data.projectId === "string" ? data.projectId : null;
-  const postId = typeof data.postId === "string" ? data.postId : null;
   const currentArtifactId =
     typeof data[args.parentObjectField] === "string" ? (data[args.parentObjectField] as string) : null;
-  if (!projectId || !postId || !currentArtifactId) {
+  if (!currentArtifactId) {
     return {
       ok: false,
       code: "port_edit_text_object_missing_refs",
-      message: "Parent object is missing projectId/postId/artifact ref.",
+      message: "Parent object is missing the artifact ref.",
     };
   }
   // Derive the extension + MIME from the CURRENT artifact (server-authoritative).
@@ -92,15 +84,21 @@ export async function editArtifactTextAction(args: {
   });
   if (!emitted.ok) return { ok: false, code: emitted.reason, message: emitted.message };
 
-  // Ref-swap the parent's pointer (refs-only; the blog handler re-gates).
-  const actor = await resolvePortletPrimitiveActor();
-  const blog = createDeterministicBlogContentClient({ actor });
-  await blog.post.update({
-    projectId,
-    postId,
-    postArtifactId: emitted.artifactId,
-    postRepresentationRevisionId: emitted.representationRevisionId,
-  });
+  // Ref-swap the parent's pointer through the generic object update: it runs
+  // its own object.update check, the retired-type, schema and draft-lock gates,
+  // and records the change set the version-history portlet reads.
+  try {
+    await createSessionObjectsClient(authz.actorContext).update({
+      objectId: row.id,
+      data: { [args.parentObjectField]: emitted.artifactId },
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      code: "port_edit_text_update_failed",
+      message: err instanceof Error ? err.message : "The object could not be updated.",
+    };
+  }
   return { ok: true, artifactId: emitted.artifactId };
 }
 

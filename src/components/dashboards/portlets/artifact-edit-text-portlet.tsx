@@ -2,9 +2,9 @@
 
 // artifact-edit-text portlet. Inline markdown edit via the canonical
 // ref-swap: the action authors a NEW artifact then swaps the parent object's
-// pointer (refSwapPrimitive). The new content is the ONLY trusted client input;
-// projectId/postId/extension/MIME are derived server-side from the gated parent
-// object. Only `blog_post_update` is a live refSwapPrimitive this phase.
+// configured field to it through the generic object update. The new content is
+// the ONLY trusted client input; extension/MIME are derived server-side from the
+// gated parent object.
 import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,15 +15,14 @@ import type { PortletComponentProps } from "./types";
 
 export function ArtifactEditTextPortlet({ config, inputs }: PortletComponentProps) {
   const parentObjectField = typeof config.parentObjectField === "string" ? config.parentObjectField : "";
-  const refSwapPrimitive = typeof config.refSwapPrimitive === "string" ? config.refSwapPrimitive : "";
   const parentObjectId = typeof inputs.parentObjectId === "string" ? inputs.parentObjectId : null;
 
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
   const [pending, start] = useTransition();
 
-  if (!parentObjectField || !refSwapPrimitive) {
-    return <p className="text-sm text-muted-foreground">Misconfigured: missing refSwap config.</p>;
+  if (!parentObjectField) {
+    return <p className="text-sm text-muted-foreground">Misconfigured: missing parentObjectField.</p>;
   }
   if (!parentObjectId) {
     return <p className="text-sm text-muted-foreground">Select an item to edit its content.</p>;
@@ -34,7 +33,6 @@ export function ArtifactEditTextPortlet({ config, inputs }: PortletComponentProp
       const res = await editArtifactTextAction({
         parentObjectId: parentObjectId!,
         parentObjectField,
-        refSwapPrimitive,
         title,
         content,
       });

@@ -2,7 +2,7 @@
  * Scope-leakage + gate-ordering guard for the MUTATING portlet actions
  * (edit-text, agent-launcher). Proves: the
  * actor is session-derived; the object.update gate runs BEFORE any effect and a
- * denied gate prevents the ref-swap; projectId/postId are derived from the
+ * denied gate prevents the ref-swap; the current artifact ref is read from the
  * GATED parent object (server), never from the client.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -26,7 +26,7 @@ const h = vi.hoisted(() => ({
     eligibleExtensions: [],
   })),
   authorSpy: vi.fn(async () => ({ ok: true, artifactId: "art-new", representationRevisionId: "rev-new", depth: 0, authoringStepId: "s1" })),
-  blogUpdateSpy: vi.fn(async () => ({ ok: true })),
+  objectsUpdateSpy: vi.fn(async () => ({ ok: true, changeSetId: "cs-1" })),
   agentRunSpy: vi.fn(async () => ({ runId: "run-1", status: "queued" })),
 }));
 
@@ -44,8 +44,9 @@ vi.mock("@/lib/objects-store", () => ({ getObjectById: h.getByIdSpy }));
 vi.mock("@/lib/authz/enforce-resource-access", () => ({ enforceResourceAccess: h.enforceSpy }));
 vi.mock("@/lib/artifacts/artifact-authoring", () => ({ authorArtifact: h.authorSpy }));
 vi.mock("@/lib/artifacts/artifact-service", () => ({ getArtifact: h.getArtifactSpy }));
-vi.mock("@/lib/blog/mcp/client/deterministic-client", () => ({
-  createDeterministicBlogContentClient: () => ({ post: { update: h.blogUpdateSpy } }),
+vi.mock("@cinatra-ai/objects", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@cinatra-ai/objects")>()),
+  createSessionObjectsClient: () => ({ update: h.objectsUpdateSpy }),
 }));
 vi.mock("@cinatra-ai/agents/mcp-client", () => ({
   createDeterministicAgentsClient: () => ({ agent: { run: h.agentRunSpy } }),
@@ -58,7 +59,8 @@ beforeEach(() => {
 });
 
 describe("editArtifactTextAction — gate before effect + server-derived refs", () => {
-  it("authors then ref-swaps using projectId/postId DERIVED FROM THE OBJECT (not the client)", async () => {
+  it("authors then ref-swaps the configured field through the generic object update", async () => {
+    // red-first-expect: readObjectsByType
     const res = await editArtifactTextAction({
       parentObjectId: "obj1",
       parentObjectField: "body",
@@ -73,13 +75,8 @@ describe("editArtifactTextAction — gate before effect + server-derived refs", 
     expect(h.authorSpy).toHaveBeenCalledWith(
       expect.objectContaining({ orgId: "sess-org", extension: "@cinatra-ai/blog-post-artifact", declaredMime: "text/markdown", content: "hello" }),
     );
-    // swap uses the object's projectId/postId, never a client value
-    expect(h.blogUpdateSpy).toHaveBeenCalledWith({
-      projectId: "proj-from-obj",
-      postId: "post-from-obj",
-      postArtifactId: "art-new",
-      postRepresentationRevisionId: "rev-new",
-    });
+    // swap writes only the configured field on the gated object
+    expect(h.objectsUpdateSpy).toHaveBeenCalledWith({ objectId: "obj1", data: { body: "art-new" } });
   });
 
   it("a DENIED object.update gate prevents authoring AND the ref-swap", async () => {
@@ -93,20 +90,7 @@ describe("editArtifactTextAction — gate before effect + server-derived refs", 
     });
     expect(res).toMatchObject({ ok: false, code: "forbidden" });
     expect(h.authorSpy).not.toHaveBeenCalled();
-    expect(h.blogUpdateSpy).not.toHaveBeenCalled();
-  });
-
-  it("an unsupported refSwapPrimitive is rejected AFTER the gate, before any effect", async () => {
-    const res = await editArtifactTextAction({
-      parentObjectId: "obj1",
-      parentObjectField: "body",
-      refSwapPrimitive: "evil_primitive",
-      title: "T",
-      content: "hello",
-    });
-    expect(res).toMatchObject({ ok: false, code: "port_edit_text_unsupported_refswap" });
-    expect(h.authorSpy).not.toHaveBeenCalled();
-    expect(h.blogUpdateSpy).not.toHaveBeenCalled();
+    expect(h.objectsUpdateSpy).not.toHaveBeenCalled();
   });
 });
 

@@ -125,7 +125,18 @@ function resolveOrganizationMemberUserIds(organizationId: string): string[] {
 //
 // User-launched jobs: notify the initiator when present, otherwise skip.
 // System jobs: success → no notification; failure → admins.
+// Extension jobs: user-launched, recognised by their name's form.
 // ---------------------------------------------------------------------------
+
+/**
+ * An extension package's job carries the name `<package name>/<local name>`;
+ * no core job name holds "/" (the same form the background-job dispatcher
+ * routes to the package-job dispatcher by). The package-job dispatcher runs
+ * such a job only as the person who queued it, so it is a user-launched job.
+ */
+function isExtensionJobName(jobName: string): boolean {
+  return jobName.includes("/");
+}
 
 const USER_INITIATED_JOBS = new Set<string>([
   // The retired blog text-generation jobs (idea / draft / linkedin-draft
@@ -220,7 +231,7 @@ const SYSTEM_JOBS = new Set<string>([
 // `started` is included so worker.on("active") can resolve a recipient for
 // the in-progress notification row using the same policy as terminal events.
 // Recipient resolution is identical for `started` and `completed` (user-init
-// → initiator; system → null; unknown → null) so users only see in-progress
+// or extension job → initiator; system → null; unknown → null) so users only see in-progress
 // rows for jobs whose terminal events they would also see.
 type JobStatus = "started" | "completed" | "failed";
 
@@ -257,7 +268,7 @@ export function getRecipientForJob(args: {
   status: JobStatus;
 }): NotificationRecipient | null {
   const jobName = args.jobName ?? "";
-  if (USER_INITIATED_JOBS.has(jobName)) {
+  if (USER_INITIATED_JOBS.has(jobName) || isExtensionJobName(jobName)) {
     const initiator = extractInitiatorUserId(args.jobData);
     if (initiator) {
       return { kind: "user", userId: initiator };
