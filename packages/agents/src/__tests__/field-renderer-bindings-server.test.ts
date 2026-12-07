@@ -174,16 +174,13 @@ describe("resolveRendererIdForKind", () => {
 });
 
 describe("buildA2UiMidRunTranslatorResolver", () => {
-  it("maps the four email :output gates to their translator kinds", () => {
+  it("maps the three email :output gates to their translator kinds", () => {
     const resolve = buildA2UiMidRunTranslatorResolver();
     expect(resolve("@cinatra-ai/email-recipient-selection-agent:output")).toBe(
       A2UI_MID_RUN_TRANSLATOR_KINDS["recipients-output"],
     );
     expect(resolve("@cinatra-ai/email-drafting-agent:output")).toBe(
       A2UI_MID_RUN_TRANSLATOR_KINDS["drafts-output"],
-    );
-    expect(resolve("@cinatra-ai/email-follow-up-agent:output")).toBe(
-      A2UI_MID_RUN_TRANSLATOR_KINDS["followups-output"],
     );
     expect(resolve("@cinatra-ai/email-delivery-agent:output")).toBe(
       A2UI_MID_RUN_TRANSLATOR_KINDS["send-output"],
@@ -194,5 +191,7 @@ describe("buildA2UiMidRunTranslatorResolver", () => {
     const resolve = buildA2UiMidRunTranslatorResolver();
     expect(resolve("@cinatra-ai/agent-builder:grouped-setup-form")).toBeUndefined();
     expect(resolve("@cinatra-ai/blog-pipeline-agent:idea-selection")).toBeUndefined();
+    // cinatra#5444: the follow-up agent no longer declares its unused `:output` binding.
+    expect(resolve("@cinatra-ai/email-follow-up-agent:output")).toBeUndefined();
   });
 });

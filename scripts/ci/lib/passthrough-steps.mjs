@@ -4,12 +4,11 @@
 
 /**
  * The one URL form the product counts as a call to the host's passthrough route: the exact string
- * `{{CINATRA_BASE_URL}}/api/agents/passthrough`, compared whole (PUBLISH_CALL_ROUTES and
- * checkPublishingCallRoutes in packages/agents/src/oas-compiler.ts:1754-1790: "Only the exact
- * template form counts: the loader sends the run's token and the step's signature only to the
- * CINATRA_BASE_URL host"). Any other URL (another origin, a relative path, a trailing slash, a query,
- * another case) is not counted: the product treats it as a call WayFlow makes itself, outside the
- * host route's checks.
+ * `{{CINATRA_BASE_URL}}/api/agents/passthrough`, compared whole (isHostPassthroughUrl in
+ * packages/agents/src/artifact-binding.ts, which the publish check, the artifact collectors and the
+ * runtime lint share; a test feeds this copy the same URL forms). Any other URL is not counted;
+ * the compile refuses a step that names the passthrough path in another form (a trailing slash, a
+ * query, another origin or case), so no compiled flow carries one.
  */
 export const HOST_PASSTHROUGH_URL = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
 
