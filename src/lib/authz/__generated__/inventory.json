@@ -522,7 +522,7 @@
       "primitiveName": "blog_connector_list",
       "file": "extensions/cinatra-ai/blog-connector/src/register.ts",
       "road": "register_ctx",
-      "line": 137
+      "line": 155
     },
     {
       "primitiveName": "blog_post_update",
@@ -1284,19 +1284,19 @@
       "primitiveName": "project_dispatch_worker",
       "file": "src/lib/project-seam-mcp.ts",
       "road": "mcp",
-      "line": 646
+      "line": 642
     },
     {
       "primitiveName": "project_instantiate",
       "file": "src/lib/project-seam-mcp.ts",
       "road": "mcp",
-      "line": 636
+      "line": 632
     },
     {
       "primitiveName": "project_tick_context",
       "file": "src/lib/project-seam-mcp.ts",
       "road": "mcp",
-      "line": 641
+      "line": 637
     },
     {
       "primitiveName": "projects_archive",
