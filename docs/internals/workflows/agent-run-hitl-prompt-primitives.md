@@ -71,6 +71,19 @@ context-id header — not author-writable), then invokes the named primitive
 run id. That frame is what makes "derive the run from context" work off the
 LLM path.
 
+The flow service sends the bridge token, the context id and the signed step
+headers on a passthrough call only from a step whose written `url` is exactly
+`{{CINATRA_BASE_URL}}/api/agents/passthrough`, the one form core counts as a
+passthrough step (cinatra#5686). A step whose `url` reaches the passthrough
+path in any other way, such as a run-time value that resolves to that address
+or another written form, gets none of them, whatever its url resolves to; the
+call is sent as a call to another host is, and the route refuses it. The
+service compares the step's own `url` after its one fill of
+`{{CINATRA_BASE_URL}}` (`HOST_PASSTHROUGH_URL` in
+`docker/wayflow/agent_loader.py`). Stated limit: a flow that writes the base
+URL's literal value in place of the placeholder looks the same to the service
+at run time; core's compile check is the place for that form.
+
 `agent_run_hitl_prompts_list` and `agent_run_hitl_prompts_exclude` are on the
 route's deterministic-dispatch allowlist.
 

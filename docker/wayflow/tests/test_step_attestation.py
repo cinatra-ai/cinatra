@@ -157,6 +157,9 @@ def _drive(
     )
     try:
         instance = FakeApiCallStep()
+        # The step's written url: a url with no run-time value renders as written
+        # (the passthrough step is read by its written url, cinatra#5686).
+        instance.url = url
         request: Dict[str, Any] = {"url": url}
         if headers is not None:
             request["headers"] = dict(headers)

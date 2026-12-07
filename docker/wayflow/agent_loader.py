@@ -155,6 +155,14 @@ _WAYFLOW_RUN_TOKEN: contextvars.ContextVar[str] = contextvars.ContextVar(
     "_WAYFLOW_RUN_TOKEN", default=""
 )
 
+#: cinatra#5686: True while the patched ApiCallStep._execute_request sends a
+#: call to the passthrough path from a step whose written `url` is not the
+#: exact passthrough form. The httpx.AsyncClient.send patch then adds no bridge
+#: token to that call either.
+_WAYFLOW_BRIDGE_TOKEN_WITHHELD: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_WAYFLOW_BRIDGE_TOKEN_WITHHELD", default=False
+)
+
 #: cinatra#4264: the step-snapshot recorder of the task executing in this
 #: asyncio task (None when the message lists no node). Set per leg in the
 #: patched run_task, read by the patched Step.invoke_async, reset after.
@@ -808,6 +816,12 @@ _ALLOWED_PLACEHOLDER = "CINATRA_BASE_URL"
 #: placeholders, and never matched.
 _PLACEHOLDER_FORM = re.compile(r"\{\{([A-Z_][A-Z0-9_]*)\}\}")
 
+#: The one written `url` of a flow step that calls the host passthrough route
+#: (cinatra#5686): this exact text, compared whole (no trimming, no case
+#: folding). It is core's form (HOST_PASSTHROUGH_URL in
+#: scripts/ci/lib/passthrough-steps.mjs; a test there compares this copy).
+HOST_PASSTHROUGH_URL = "{{CINATRA_BASE_URL}}/api/agents/passthrough"
+
 #: A refusal names at most this many placeholders, then the count of the rest.
 _MAX_LISTED_NAMES = 10
 
@@ -1167,6 +1181,14 @@ def _patch_api_call_step_bridge_token() -> None:
             "— host-anchored ApiNode credential/attestation injection will match NO "
             "host; internal callbacks will 403. Fix CINATRA_BASE_URL."
         )
+    # cinatra#5686: the written `url` of a passthrough step as the compiled step
+    # holds it. The loader fills `{{CINATRA_BASE_URL}}` in the flow text before
+    # it loads the flow (_substitute_placeholders), so the step's `url` is the
+    # exact form with that one fill; a run-time value of the flow is only put in
+    # when the step renders its request, never in `self.url`.
+    passthrough_step_url = HOST_PASSTHROUGH_URL.replace(
+        "{{" + _ALLOWED_PLACEHOLDER + "}}", base_url
+    )
 
     try:
         from wayflowcore.steps import ApiCallStep  # type: ignore[import-not-found]
@@ -1198,9 +1220,17 @@ def _patch_api_call_step_bridge_token() -> None:
         # internal → nothing injected (fail closed). Mirrors the sibling
         # httpx.AsyncClient.send patch's host gate.
         _req_host, _req_port = _effective_host_port(_ctx_url)
+        # cinatra#5686: only a step whose WRITTEN url is the exact passthrough
+        # form is a passthrough step. A step whose url reaches the passthrough
+        # path in any other way (a run-time value, another written form) gets
+        # no bridge token, no context id and no step proof, whatever its url
+        # resolves to; it is sent as a call to another host is.
+        _passthrough_step = getattr(self, "url", None) == passthrough_step_url
+        _withheld = "/agents/passthrough" in _ctx_url and not _passthrough_step
         # An unset token adds no header at all (token is None: never internal).
         _is_internal = (
             token is not None
+            and not _withheld
             and proxy_host is not None
             and _req_host is not None
             and _req_host == proxy_host
@@ -1226,7 +1256,7 @@ def _patch_api_call_step_bridge_token() -> None:
                 # header is set from a per-task ContextVar and is NOT writable by
                 # the OAS author, so it is a trustworthy "which run is running"
                 # statement.
-                or "/agents/passthrough" in _ctx_url
+                or _passthrough_step
                 or "/auditor/run-skills" in _ctx_url
                 or "/auditor/apply" in _ctx_url
             ):
@@ -1300,7 +1330,7 @@ def _patch_api_call_step_bridge_token() -> None:
             # id, attempt or mount binding, or the context id, the step id or
             # the attempt holds a line break or is longer than 512 characters,
             # the length the application's verifier accepts).
-            if "llm-bridge" in _ctx_url or "/agents/passthrough" in _ctx_url:
+            if "llm-bridge" in _ctx_url or _passthrough_step:
                 for _hname in list(request["headers"].keys()):
                     if str(_hname).lower() in (
                         "x-cinatra-step-node",
@@ -1407,10 +1437,15 @@ def _patch_api_call_step_bridge_token() -> None:
         # that exact status and code stop; every other answer keeps WayFlow's
         # handling as before.
         _install_step_declared_failure_stop(request)
+        # The httpx.AsyncClient.send patch reads this, so a withheld call gets
+        # no bridge token there either (cinatra#5686).
+        _withheld_mark = _WAYFLOW_BRIDGE_TOKEN_WITHHELD.set(_withheld)
         try:
             resp = await _original(self, request)
         except _StepDeclaredFailureAnswer as stop:
             raise stop.failure from None
+        finally:
+            _WAYFLOW_BRIDGE_TOKEN_WITHHELD.reset(_withheld_mark)
 
         # Actionable capability errors (engineering#417).
         #
@@ -1584,6 +1619,7 @@ def _patch_a2a_agent_bridge_token() -> None:
         if (
             (request.url.host or "").lower() == proxy_host
             and request.url.port == proxy_port
+            and not _WAYFLOW_BRIDGE_TOKEN_WITHHELD.get()
         ):
             request.headers["X-Cinatra-Bridge-Token"] = token
         return await _orig_send(self, request, **kwargs)

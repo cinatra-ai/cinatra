@@ -29,6 +29,12 @@ own ``httpx.AsyncClient`` gets a transport that counts the requests it receives:
     or not ``CINATRA_BRIDGE_TOKEN`` is set;
   - the error's text, and so every log line of the task runner, names only the
     escaped error code: the model's sentence reaches no log.
+
+The last part of this file (cinatra#5686) uses the same real ``ApiCallStep``:
+only a step whose written ``url`` is the exact passthrough form gets the bridge
+token and the context id on a passthrough call; a step whose url reaches the
+same address through a run-time value, or is written in another form, gets
+neither, from the step patch or from the httpx send patch.
 """
 
 from __future__ import annotations
@@ -782,3 +788,137 @@ def test_a_successful_answer_is_unchanged(
     assert len(bridge.requests) == 1
     assert result.outputs[step_class.HTTP_STATUS_CODE] == 200
     assert json.loads(result.outputs[step_class.HTTP_RESPONSE]) == bridge.body
+
+
+# ---------------------------------------------------------------------------
+# cinatra#5686: the passthrough token and headers go only to a step whose
+# WRITTEN url is the exact passthrough form. Both production patches are on:
+# the ApiCallStep patch and the httpx.AsyncClient.send patch.
+# ---------------------------------------------------------------------------
+
+CONTEXT_ID = "passthrough-written-url-ctx-5686"
+#: The exact written form after the loader's own `{{CINATRA_BASE_URL}}` fill.
+PASSTHROUGH_URL = f"{APP_BASE_URL}/api/agents/passthrough"
+
+
+def _patch_both(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Apply the ApiCallStep patch and the httpx send patch against APP_BASE_URL."""
+    import agent_loader
+
+    step_class = _patch_loader(monkeypatch, APP_BASE_URL)
+    # The `bridge` fixture put a factory in place of httpx.AsyncClient; the send
+    # patch wraps the real class, whose instances that factory returns.
+    real_client = httpx._client.AsyncClient
+    pristine_send = real_client.send
+    while getattr(pristine_send, "__cinatra_patched__", False):
+        pristine_send = pristine_send.__wrapped__
+    monkeypatch.setattr(real_client, "send", pristine_send)
+    factory = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", real_client)
+    agent_loader._patch_a2a_agent_bridge_token()
+    monkeypatch.setattr(httpx, "AsyncClient", factory)
+    assert getattr(real_client.send, "__cinatra_patched__", False)
+    return step_class
+
+
+def _send_passthrough(step_class: Any, inputs: Dict[str, Any], **step_kwargs: Any) -> None:
+    """Run one passthrough step to completion in a task that has a context id."""
+    import agent_loader
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        step = step_class(
+            method="POST",
+            data={"tool": "noop", "agent_run_id": "run-5686"},
+            allow_insecure_http=True,
+            store_response=True,
+            **step_kwargs,
+        )
+        mark = agent_loader._WAYFLOW_CONTEXT_ID.set(CONTEXT_ID)
+        try:
+            asyncio.run(step._invoke_step_async(inputs, None))
+        finally:
+            agent_loader._WAYFLOW_CONTEXT_ID.reset(mark)
+
+
+def _cinatra_headers(request: httpx.Request) -> List[str]:
+    return sorted(h for h in request.headers if h.lower().startswith("x-cinatra-"))
+
+
+def test_a_step_written_in_the_exact_passthrough_form_gets_the_token_and_the_context_id(
+    monkeypatch: pytest.MonkeyPatch, bridge: _CountingBridge
+) -> None:
+    import agent_loader
+
+    assert agent_loader.HOST_PASSTHROUGH_URL.replace("{{CINATRA_BASE_URL}}", APP_BASE_URL) == PASSTHROUGH_URL
+    step_class = _patch_both(monkeypatch)
+
+    _send_passthrough(step_class, {}, url=PASSTHROUGH_URL)
+
+    assert len(bridge.requests) == 1
+    sent = bridge.requests[0]
+    assert str(sent.url) == PASSTHROUGH_URL
+    assert sent.headers.get("X-Cinatra-Bridge-Token") == BRIDGE_TOKEN
+    assert sent.headers.get("X-Cinatra-A2A-Context-Id") == CONTEXT_ID
+
+
+@pytest.mark.parametrize(
+    ("step_kwargs", "inputs"),
+    [
+        (
+            {"url": APP_BASE_URL + "/api/{{ segment }}/passthrough"},
+            {"segment": "agents"},
+        ),
+        (
+            # WayFlow escapes a url value (`quote_plus`) before it renders it;
+            # the filters undo that, so the whole url is the run-time value.
+            {
+                "url": r"{{ target | replace('%3A', '\x3a') | replace('%2F', '\x2f') }}",
+                "url_allow_list": [APP_BASE_URL],
+            },
+            {"target": PASSTHROUGH_URL},
+        ),
+    ],
+    ids=["run-time path value", "run-time whole url"],
+)
+def test_a_step_whose_url_resolves_to_the_passthrough_at_run_time_gets_neither(
+    monkeypatch: pytest.MonkeyPatch,
+    bridge: _CountingBridge,
+    step_kwargs: Dict[str, Any],
+    inputs: Dict[str, Any],
+) -> None:
+    step_class = _patch_both(monkeypatch)
+
+    _send_passthrough(step_class, inputs, **step_kwargs)
+
+    assert len(bridge.requests) == 1
+    sent = bridge.requests[0]
+    # The call does reach the passthrough address, sent as an ordinary call.
+    assert str(sent.url) == PASSTHROUGH_URL
+    assert _cinatra_headers(sent) == []
+
+
+def test_a_step_written_with_a_trailing_slash_gets_neither(
+    monkeypatch: pytest.MonkeyPatch, bridge: _CountingBridge
+) -> None:
+    step_class = _patch_both(monkeypatch)
+
+    _send_passthrough(step_class, {}, url=PASSTHROUGH_URL + "/")
+
+    assert len(bridge.requests) == 1
+    assert bridge.requests[0].url.path == "/api/agents/passthrough/"
+    assert _cinatra_headers(bridge.requests[0]) == []
+
+
+def test_after_a_withheld_call_the_next_passthrough_step_gets_the_token_again(
+    monkeypatch: pytest.MonkeyPatch, bridge: _CountingBridge
+) -> None:
+    step_class = _patch_both(monkeypatch)
+
+    _send_passthrough(step_class, {"segment": "agents"}, url=APP_BASE_URL + "/api/{{ segment }}/passthrough")
+    _send_passthrough(step_class, {}, url=PASSTHROUGH_URL)
+
+    assert len(bridge.requests) == 2
+    assert _cinatra_headers(bridge.requests[0]) == []
+    assert bridge.requests[1].headers.get("X-Cinatra-Bridge-Token") == BRIDGE_TOKEN
+    assert bridge.requests[1].headers.get("X-Cinatra-A2A-Context-Id") == CONTEXT_ID
