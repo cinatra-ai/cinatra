@@ -1200,7 +1200,7 @@ export async function upsertSkill(input: {
     name: packageName,
     slug: packageSlug,
     description: isPersonal
-      ? "Personal skills saved by users for their agents."
+      ? "Personal skills saved by users."
       : input.type === "system"
         ? `System skills managed by the ${packageName} package.`
         : isInfraLevel

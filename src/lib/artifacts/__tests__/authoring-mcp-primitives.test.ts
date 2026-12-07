@@ -376,7 +376,7 @@ describe("artifact_extension_search description", () => {
     expect(search).toBeDefined();
     expect(search!.description).not.toMatch(/e\.g\./);
     expect(search!.description).toContain(
-      "by intent words (the words a person uses for the content they want)",
+      "by intent words, matched against each extension's short label",
     );
   });
 });

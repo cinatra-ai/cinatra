@@ -169,7 +169,7 @@ describe("cinatra#2398 — extension-registered catalog rows", () => {
       agentId: "agent-1",
     });
     const pkg = db.catalog.skillPackages.find((p) => p.packageId === "custom:personal-skills");
-    expect(pkg?.description).toBe("Personal skills saved by users for their agents.");
+    expect(pkg?.description).toBe("Personal skills saved by users.");
   });
 });
 

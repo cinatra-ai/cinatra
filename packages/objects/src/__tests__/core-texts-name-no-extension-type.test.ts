@@ -76,8 +76,10 @@ describe("cinatra#5375: the objects texts name no extension type", () => {
       for (const text of emitted) for (const id of text.match(TYPE_ID) ?? []) named.push(`${tool.name}: ${id}`);
     }
     expect(named).toEqual([]);
+    // objects_save names no other tool as a source of the types it accepts.
     const save = registered.find((t) => t.name === "objects_save")!;
-    expect(save.meta.description).toContain("'@<scope>/<package>:<type>'");
+    const others = registered.map((t) => t.name).filter((n) => n !== "objects_save");
+    expect(others.filter((n) => save.meta.description.includes(n))).toEqual([]);
   });
 
   it("the missing-provider error names no vendor", async () => {
