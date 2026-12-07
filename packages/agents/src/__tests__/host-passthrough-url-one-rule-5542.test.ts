@@ -36,8 +36,25 @@ const OTHER_FORMS = [
   "http://localhost:3000/api/agents/passthrough",
   "https://example-org.example/api/agents/passthrough",
   "/api/agents/passthrough",
+  "{{CINATRA_BASE_URL}}/api/agents/x/../passthrough",
+  "{{CINATRA_BASE_URL}}/api/agents/x/%2e%2e/passthrough",
+  "{{CINATRA_BASE_URL}}/api/agents/x/%252e%252e/passthrough",
+  "{{CINATRA_BASE_URL}}/api/agents%2fpassthrough",
+  "{{CINATRA_BASE_URL}}/api/agents%5cpassthrough",
+  "{{CINATRA_BASE_URL}}/api/agents//passthrough",
+  "{{CINATRA_BASE_URL}}/api/agents;x/passthrough",
+  "{{CINATRA_BASE_URL}}/api/agents/pass\tthrough",
+  "http://user@localhost:3000/api/agents/x/../passthrough",
+  "{{CINATRA_BASE_URL}}/api/agents/{{ x }}",
+  "{{CINATRA_BASE_URL}}/api/{{ seg }}/passthrough",
+  "{{CINATRA_BASE_URL}}/api/agents/passthrough-x/../other",
 ];
-const UNRELATED = ["{{CINATRA_BASE_URL}}/api/objects/save", "https://example-org.example/v2/posts"];
+const UNRELATED = [
+  "{{CINATRA_BASE_URL}}/api/objects/save",
+  "https://example-org.example/v2/posts",
+  "https://example-org.example/v2/posts/{{ id }}",
+  "{{CINATRA_BASE_URL}}/api/agents/other/../../objects/save",
+];
 const FORMS = [EXACT, ...OTHER_FORMS, ...UNRELATED];
 
 const stepAt = (url: string, data: unknown): Record<string, unknown> => ({
@@ -98,10 +115,17 @@ describe("cinatra#5542: the compile refuses every other form of the passthrough 
   });
   afterEach(() => rmSync(tempDir, { recursive: true, force: true }));
 
-  function flowCalling(url: string, data: Record<string, unknown> = {}): Record<string, unknown> {
-    const chain = [
+  function flowCalling(
+    url: string,
+    data: Record<string, unknown> = {},
+    callId = "call",
+    extra: Array<Record<string, unknown>> = [],
+    extraRefs: Record<string, unknown> = {},
+  ): Record<string, unknown> {
+    const chain: Array<Record<string, unknown>> = [
       { component_type: "StartNode", id: "start", name: "start", inputs: [], metadata: { cinatra: { required: [] } } },
-      { component_type: "ApiNode", id: "call", name: "call", url, http_method: "POST", data, outputs: [] },
+      { component_type: "ApiNode", id: callId, name: callId, url, http_method: "POST", data, outputs: [] },
+      ...extra,
       { component_type: "EndNode", id: "end", name: "end", outputs: [] },
     ];
     return {
@@ -113,15 +137,15 @@ describe("cinatra#5542: the compile refuses every other form of the passthrough 
       inputs: [],
       outputs: [],
       start_node: { $component_ref: "start" },
-      nodes: chain.map((n) => ({ $component_ref: n.id })),
+      nodes: chain.map((n) => ({ $component_ref: n.id as string })),
       control_flow_connections: chain.slice(1).map((n, i) => ({
         component_type: "ControlFlowEdge",
         name: `e${i}`,
-        from_node: { $component_ref: chain[i]!.id },
-        to_node: { $component_ref: n.id },
+        from_node: { $component_ref: chain[i]!.id as string },
+        to_node: { $component_ref: n.id as string },
       })),
       data_flow_connections: [],
-      $referenced_components: Object.fromEntries(chain.map((n) => [n.id, n])),
+      $referenced_components: { ...Object.fromEntries(chain.map((n) => [n.id, n])), ...extraRefs },
     };
   }
 
@@ -149,9 +173,23 @@ describe("cinatra#5542: the compile refuses every other form of the passthrough 
       flowCalling(EXACT),
       flowCalling(UNRELATED[1]!),
       flowCalling(UNRELATED[1]!, { input: { url: "https://example-org.example/api/agents/passthrough" } }),
+      flowCalling(EXACT, { tool: "objects_save", draft: { component_type: "ApiNode", id: "draft", url: "/api/agents/passthrough/" } }),
+      ...UNRELATED.map((url) => flowCalling(url)),
     ]) {
       const res = await compile(doc);
       expect(res.ok ? "" : res.error).not.toMatch(/^PASSTHROUGH_URL_FORM_REFUSED/);
+    }
+  });
+
+  it("refuses another form in a component nested in a subflow or in a nested $referenced_components", async () => {
+    const inner = { ...flowCalling(`${EXACT}?x=1`, {}, "inner_call"), id: "sub_flow", name: "sub_flow" };
+    const viaSubflow = flowCalling(EXACT, {}, "call", [{ component_type: "FlowNode", id: "sub", name: "sub", subflow: { $component_ref: "sub_flow" } }], { sub_flow: inner });
+    const viaRefs = flowCalling(EXACT, {}, "call", [], {
+      holder: { component_type: "Flow", id: "holder", $referenced_components: { deep: { component_type: "ApiNode", id: "deep", url: "/api/agents/x/../passthrough" } } },
+    });
+    for (const [doc, id] of [[viaSubflow, "inner_call"], [viaRefs, "deep"]] as const) {
+      const res = await compile(doc);
+      expect(res.ok ? "compiled" : res.error).toMatch(new RegExp(`^PASSTHROUGH_URL_FORM_REFUSED: [^\\n]*node "${id}"`));
     }
   });
 });
