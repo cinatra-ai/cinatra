@@ -15,7 +15,7 @@ import { cn } from "@cinatra-ai/sdk-ui/lib/utils";
 // ink for the workspace; the project stands on the surface. Every call site
 // consumes <ScopeBadge>; no call site re-applies these classes.
 export const scopeBadgeVariants = cva(
-  "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-badge-xs font-semibold uppercase tracking-[0.15em]",
+  "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-badge-xs font-semibold uppercase tracking-badge",
   {
     variants: {
       level: {

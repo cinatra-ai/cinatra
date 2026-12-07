@@ -2,25 +2,11 @@
   "note": "Shrink-only allow list (cinatra#886): files that still carry PRE-EXISTING arbitrary type values (text-[...] / tracking-[...]). eslint.config.mjs reads this list; the files keep every other JSX-layer ban but skip TYPE_BANS until migrated. NEVER add a file here for new code; migrate to the named tokens instead. The list may not grow against the base branch (cinatra#3832, checked by scripts/audit/toolbar-tokens.mjs).",
   "files": [
     "src/app/configuration/permissions/page.tsx",
-    "src/app/design-fixtures/primitive-row.tsx",
-    "src/app/design-fixtures/token-swatches.tsx",
-    "src/components/marketplace-readme-section.tsx",
-    "src/components/scope-badge.tsx",
-    "src/components/extension-card.tsx",
-    "src/components/visibility-badge.tsx",
-    "src/components/extensions/extensions-tab-select.tsx",
-    "packages/chat/src/chat-page.tsx",
-    "packages/chat/src/chat-messages-view.tsx",
-    "packages/mcp-server/src/index.tsx",
-    "packages/agents/src/campaign-recipients-review-renderer.tsx",
-    "packages/agents/src/upload-repository-link-form.tsx",
     "packages/permissions/src/user-impersonation-panel.tsx",
     "packages/permissions/src/impersonation-banner.tsx",
-    "packages/permissions/src/pages.tsx",
-    "packages/chat/src/markdown-render.ts"
+    "packages/permissions/src/pages.tsx"
   ],
   "notes": {
-    "packages/chat/src/chat-messages-view.tsx": "cinatra#918 moved the conversation renderer (and its pre-existing text-[15px]/text-[8px]/text-[0.8rem] sites) out of chat-page.tsx into the lazily-loaded view: the same grandfathered sites, new file. The normalization stays tracked in cinatra#886.",
-    "packages/chat/src/markdown-render.ts": ".ts template-literal HTML builder (chat markdown renderer): text-[0.8rem] code blocks and tracking-[0.1em] table headers; normalization decisions tracked in cinatra#886 like the JSX sites."
+    "**/permissions/**": "The last four entries (cinatra#886): the attribution gate's high-risk pattern `**/permissions/**` covers the configuration page under src/app and the three packages/permissions files, so their migration needs a maintainer-reviewed pull request of its own. Every other file was migrated onto the type tokens."
   }
 }

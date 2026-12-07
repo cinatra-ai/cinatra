@@ -27,7 +27,7 @@ const INK: Swatch[] = [
 function SwatchRow({ title, list }: { title: string; list: Swatch[] }) {
   return (
     <div className="flex flex-col gap-2">
-      <h4 className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">
+      <h4 className="text-xs font-semibold uppercase tracking-kicker text-muted-foreground">
         {title}
       </h4>
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
@@ -35,7 +35,7 @@ function SwatchRow({ title, list }: { title: string; list: Swatch[] }) {
           <div key={s.token} className="flex items-center gap-3 rounded-panel border border-line bg-surface-strong p-3">
             <div className={`${s.utility} h-12 w-16 rounded-chip`} aria-hidden />
             <div className="min-w-0 flex-1">
-              <p className="truncate font-mono text-[11px] uppercase tracking-[0.14em] text-muted-foreground">
+              <p className="truncate font-mono text-micro uppercase tracking-badge text-muted-foreground">
                 {s.token}
               </p>
               <p className="truncate text-sm text-foreground">{s.note}</p>

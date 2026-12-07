@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-06T06:15:18.572Z",
+  "generatedAt": "2026-12-06T18:05:06.848Z",
   "source": [
     "packages/design/src/tokens.css",
     "packages/design/src/theme.css"
@@ -418,6 +418,13 @@
       "--text-fact-line--letter-spacing": "0.04em",
       "--text-confirm-title": "15px",
       "--text-confirm-body": "13px",
+      "--text-hero-title": "38px",
+      "--text-hero-title--line-height": "var(--page-title-line-height)",
+      "--text-hero-title--letter-spacing": "var(--title-tracking-tight)",
+      "--text-message": "15px",
+      "--text-micro": "11px",
+      "--text-code-inline": "0.85em",
+      "--tracking-badge": "var(--badge-tracking)",
       "--tracking-title-tight": "var(--title-tracking-tight)",
       "--tracking-kicker": "var(--kicker-tracking)",
       "--tracking-kicker-wide": "var(--kicker-tracking-wide)",
