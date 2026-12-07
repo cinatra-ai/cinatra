@@ -1455,6 +1455,7 @@ describe("the generated display map imports through package exports, never a hos
   });
 
   it("the generated alias file carries exactly the emitted specifiers, each into its own package (cinatra#5318)", () => {
+    // red-first-expect: artifact-renderer-aliases.json
     const generated = JSON.parse(
       readFileSync(path.join(REPO_ROOT, "src/lib/generated/artifact-renderer-aliases.json"), "utf8"),
     ).tsconfigPaths;

@@ -108,6 +108,7 @@ describe("manifest", () => {
 
 describe("generate == committed (byte-exact)", () => {
   it("renders the committed tsconfig.json identically from the manifest", () => {
+    // red-first-expect: artifact-renderer-aliases.json
     const manifest = loadRenderedManifest();
     const current = readFileSync(TSCONFIG_PATH, "utf8");
     expect(renderTsconfig(current, manifest)).toBe(current);
@@ -129,6 +130,7 @@ describe("generate == committed (byte-exact)", () => {
 
 describe("--check fails on drift", () => {
   it("detects a hand-edited tsconfig paths region", () => {
+    // red-first-expect: artifact-renderer-aliases.json
     const root = makeIsolatedRoot();
     try {
       const tsconfigPath = join(root, "tsconfig.json");
@@ -160,6 +162,7 @@ describe("--check fails on drift", () => {
   });
 
   it("detects a drifted next.config.ts package list", () => {
+    // red-first-expect: artifact-renderer-aliases.json
     const root = makeIsolatedRoot();
     try {
       const nextConfigPath = join(root, "next.config.ts");
