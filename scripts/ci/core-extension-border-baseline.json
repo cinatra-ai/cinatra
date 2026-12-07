@@ -964,7 +964,7 @@
       "reason": "The standing host-side blog domain: generation, storage, projections and the WordPress road for a flow that belongs to the blog packs. It predates the border contract and is recorded file by file so it can only shrink. cinatra#4522 removes it.",
       "files": {
         "src/lib/blog/application/use-cases.ts": 180,
-        "src/lib/blog/generation.ts": 762,
+        "src/lib/blog/generation.ts": 761,
         "src/lib/blog/index.ts": 14,
         "src/lib/blog/integration/asset-blog-backfill.ts": 261,
         "src/lib/blog/integration/asset-blog-store-codec.ts": 181,
@@ -1204,11 +1204,6 @@
     {
       "rule": "pack-short-name-set-in-core",
       "key": "packages/metric-cost-api/src/screens.tsx::apollo, gemini, openai (object keys)",
-      "reason": "standing debt: a closed set of cost sources named by extension; cinatra#5066 removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
-      "key": "packages/metric-cost-api/src/store.ts::anthropic, apollo, gemini, openai (array literal)",
       "reason": "standing debt: a closed set of cost sources named by extension; cinatra#5066 removes it."
     },
     {
@@ -5214,11 +5209,6 @@
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/metric-contracts/src/index.ts::export ApolloUsageEvent carries apollo",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/metric-cost-api/src/index.ts::export computeApolloCostUsd carries apollo",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
     },
     {
