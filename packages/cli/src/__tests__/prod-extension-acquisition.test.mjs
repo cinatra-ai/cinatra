@@ -980,6 +980,7 @@ describe("a skillFolder lock entry", () => {
   const dest = (root) => path.join(root, "extensions/example-org/sample-guide-skill");
 
   it("acquires only the folder into skills/<slug>/ with a manifest derived from the lock entry; a re-run verifies in place", async () => {
+    // red-first-expect: promise rejected "Error: [prod-extension-acquisition]
     const gz = await repoArchive();
     const root = folderWorkspace();
     await expect(acquire(root, gz)).resolves.toMatchObject({
@@ -1065,6 +1066,7 @@ describe("a skillFolder lock entry", () => {
   });
 
   it("refuses an acquired slot that holds more than the pinned folder", async () => {
+    // red-first-expect: promise rejected "Error: [prod-extension-acquisition]
     const gz = await repoArchive();
     const root = folderWorkspace();
     await expect(acquire(root, gz)).resolves.toBeTruthy();

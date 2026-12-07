@@ -785,10 +785,6 @@ export async function acquireProdRequiredExtensions({
     }
   }
 
-  // Lazy: `tar` is a root workspace dependency, intentionally not resolvable
-  // in the standalone runtime image (the guard above returns first there).
-  const tar = await import("tar");
-
   const results = [];
   const retryBudget = { remainingMs: RETRY_TOTAL_PAUSE_BUDGET_MS }; // shared by every download below
   let downloaded = 0;
@@ -797,7 +793,7 @@ export async function acquireProdRequiredExtensions({
 
   for (const entry of lock.packages) {
     const dest = destDirForExtension(entry.packageName, {}, repoRoot);
-    const r = await acquireLockedEntry(entry, { repoRoot, dest, tar, fetchImpl, sleepImpl, retryBudget, log, seq: downloaded });
+    const r = await acquireLockedEntry(entry, { repoRoot, dest, fetchImpl, sleepImpl, retryBudget, log, seq: downloaded });
     results.push({ pkgName: entry.packageName, ...r, dest });
     if (r.changed) downloaded += 1;
     else verified += 1;
@@ -856,8 +852,11 @@ function verifyAcquiredSlot(dest, entry, label) {
  */
 export async function acquireLockedEntry(
   entry,
-  { repoRoot, dest, tar, fetchImpl = globalThis.fetch, sleepImpl, retryBudget, log = console.log, seq = 0 },
+  { repoRoot, dest, fetchImpl = globalThis.fetch, sleepImpl, retryBudget, log = console.log, seq = 0 },
 ) {
+  // Lazy: `tar` is a root workspace dependency, intentionally not resolvable
+  // in the standalone runtime image (the acquisition returns before any entry there).
+  const tar = await import("tar");
   const skillFolder = entry.skillFolder ?? null;
   const label =
     `${entry.packageName}@${entry.packageVersion} (${entry.repo}#${entry.resolvedSha.slice(0, 12)}` +
@@ -985,7 +984,6 @@ export async function acquireDevSkillFolderEntry({ repoRoot, targetRoot, pkgName
         `pins ${entry ? `skillFolder "${entry.skillFolder ?? ""}"` : "no entry"} for it — regenerate the lock.`,
     );
   }
-  const tar = await import("tar");
-  const r = await acquireLockedEntry(entry, { repoRoot: targetRoot, dest, tar, fetchImpl, log });
+  const r = await acquireLockedEntry(entry, { repoRoot: targetRoot, dest, fetchImpl, log });
   return { pkgName, ...r };
 }

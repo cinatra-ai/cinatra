@@ -90,6 +90,7 @@ afterEach(async () => {
 
 describe("a pinned skill folder behind an agent's required skill edge", () => {
   it("is acquired as a skill package and the agent's edge resolves to it", async () => {
+    // red-first-expect: promise rejected "Error: [prod-extension-acquisition]
     const gz = await upstreamArchive();
     await writeFile(path.join(tmpDir, "pnpm-workspace.yaml"), "packages: []\n");
     const treeSha256 = foldTreeHash([
