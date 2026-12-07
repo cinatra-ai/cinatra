@@ -3,6 +3,9 @@ import os from "node:os";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, symlinkSync, readdirSync, lstatSync } from "node:fs";
 import { describe, expect, it, afterAll } from "vitest";
+import * as tar from "tar";
+
+import { computeTreeSha256FromDir } from "../prod-extension-acquisition.mjs";
 
 import {
   deriveKindFromName,
@@ -643,5 +646,76 @@ describe("pruneToDeclaredCheckouts — a --shallow sync keeps only the declared 
     expect(pruneToDeclaredCheckouts({ extRoot: linked, declaredDests: [] })).toEqual(["."]);
     expect(existsSync(linked)).toBe(false);
     expect(existsSync(path.join(outside, "package.json"))).toBe(true);
+  });
+});
+
+describe("syncCinatraDevExtensions — a devExtensions entry naming a skillFolder (cinatra#5320)", () => {
+  const work = mkdtempSync(path.join(os.tmpdir(), "devext-skill-folder-"));
+  afterAll(() => rmSync(work, { recursive: true, force: true }));
+  const PKG = "@example-org/sample-guide-skill";
+  const SHA = "c".repeat(40);
+  const repoName = `example-skills-${SHA}`;
+
+  // A third-party repository with the skill in one folder, as a codeload archive.
+  function upstreamArchive() {
+    const src = path.join(work, "upstream");
+    const folder = path.join(src, repoName, "skills", "sample-guide");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(path.join(src, repoName, "README.md"), "# skills\n");
+    writeFileSync(path.join(folder, "SKILL.md"), "---\nname: sample-guide\n---\nGuide.\n");
+    const file = path.join(work, "upstream.tgz");
+    tar.c({ gzip: true, cwd: src, file, sync: true, portable: true }, [repoName]);
+    return { gz: readFileSync(file), treeSha256: computeTreeSha256FromDir(folder) };
+  }
+
+  function workspace(lockFolder) {
+    const { gz, treeSha256 } = upstreamArchive();
+    const root = mkdtempSync(path.join(work, "root-"));
+    writeFileSync(
+      path.join(root, "package.json"),
+      JSON.stringify({
+        cinatra: {
+          devExtensions: {
+            [PKG]: { url: "https://github.com/example-org/example-skills.git", skillFolder: "skills/sample-guide" },
+          },
+        },
+      }),
+    );
+    const entry = { packageName: PKG, repo: "example-org/example-skills", resolvedSha: SHA, packageVersion: "1.0.0", skillFolder: lockFolder, treeSha256 };
+    writeFileSync(path.join(root, REQUIRED_EXTENSIONS_LOCK_FILENAME), JSON.stringify({ schemaVersion: 1, packages: [entry] }));
+    writeFileSync(path.join(root, "cinatra-dev-extensions.lock.json"), JSON.stringify({ schemaVersion: 1, packages: [] }));
+    const fetchImpl = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      body: (async function* () {
+        yield gz;
+      })(),
+    });
+    const deps = {
+      fetchImpl,
+      git: () => {
+        throw new Error("git must not run for a skill folder");
+      },
+    };
+    return { root, deps };
+  }
+
+  it("acquires the folder from the required-lock entry, never cloning the repository", async () => {
+    const { root, deps } = workspace("skills/sample-guide");
+    await expect(
+      syncCinatraDevExtensions({ repoRoot: root, targetRoot: root, argv: ["--pinned"], log: () => {}, deps }),
+    ).resolves.toMatchObject({ results: [{ pkgName: PKG, action: "downloaded", kind: "skill" }] });
+    const dest = path.join(root, "extensions", "example-org", "sample-guide-skill");
+    expect(JSON.parse(readFileSync(path.join(dest, "package.json"), "utf8"))).toMatchObject({ name: PKG, cinatra: { kind: "skill" } });
+    expect(existsSync(path.join(dest, "skills", "sample-guide", "SKILL.md"))).toBe(true);
+    expect(existsSync(path.join(dest, "README.md"))).toBe(false);
+  });
+
+  it("refuses when the required lock pins another folder for the package", async () => {
+    const { root, deps } = workspace("skills/other-guide");
+    await expect(
+      syncCinatraDevExtensions({ repoRoot: root, targetRoot: root, argv: [], log: () => {}, deps }),
+    ).rejects.toThrow(/names skillFolder "skills\/sample-guide" but .* pins skillFolder "skills\/other-guide"/);
   });
 });

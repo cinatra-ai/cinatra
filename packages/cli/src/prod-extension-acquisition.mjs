@@ -93,6 +93,75 @@ const REPO_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const CONCRETE_VERSION_RE = /^\d+\.\d+\.\d+$/;
+const FOLDER_SEGMENT_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+const SKILL_SLUG_RE = /^[a-z0-9][a-z0-9._-]*$/;
+
+// Pinned skill folder (cinatra#5320). A lock entry MAY carry `skillFolder`: the
+// path of ONE folder inside `repo` at `resolvedSha` that is a plain skill (a
+// SKILL.md and its files), in a repository that carries no package manifest of
+// ours. Only that folder is acquired, into `skills/<slug>/` of the package slot
+// (`<slug>` is the folder's last segment), and the package manifest is derived
+// from the lock entry alone (`deriveSkillFolderManifest`). The form exists for
+// kind skill only: the derived manifest is the one place the package's kind and
+// entry points come from, and it names kind skill and no entry point, so a
+// folder can never carry program code into the host the way a connector or an
+// agent package does. `treeSha256` folds exactly the folder's files (paths
+// relative to the folder).
+
+/** Why `value` is not a usable skill folder path, or null when it is. */
+export function skillFolderDefect(value) {
+  if (typeof value !== "string" || value.length === 0) return "skillFolder must be a non-empty string";
+  const segments = value.split("/");
+  if (!segments.every((s) => FOLDER_SEGMENT_RE.test(s))) {
+    return "skillFolder must be a relative path of plain segments (no absolute path, no `.` or `..`, no leading dot)";
+  }
+  if (!SKILL_SLUG_RE.test(segments[segments.length - 1])) {
+    return "skillFolder must end in a lowercase skill slug";
+  }
+  return null;
+}
+
+/** The skill slug (the folder's last segment) of a skillFolder entry. */
+export function skillFolderSlug(entry) {
+  return entry.skillFolder.split("/").pop();
+}
+
+/** The package manifest of a skillFolder entry, derived from the lock entry alone. */
+export function deriveSkillFolderManifest(entry) {
+  const manifest = {
+    name: entry.packageName,
+    version: entry.packageVersion,
+    cinatra: { apiVersion: "cinatra.ai/v1", kind: "skill", dependencies: [] },
+  };
+  return `${JSON.stringify(manifest, null, 2)}\n`;
+}
+
+/**
+ * Refuse an inspected archive that does not hold the pinned skill folder as a
+ * plain skill: the folder is missing, carries no SKILL.md, or the repository
+ * carries a package manifest of ours (it is then pinned as a whole repository).
+ * Shared by the acquisition and the lock generator.
+ */
+export function checkSkillFolderArchive({ records, packageJsonRaw }, entry, label) {
+  if (records.length === 0) {
+    throw new Error(`[prod-extension-acquisition] ${label}: skill folder "${entry.skillFolder}" is missing from the archive`);
+  }
+  if (!records.some((r) => r.relPath === "SKILL.md")) {
+    throw new Error(`[prod-extension-acquisition] ${label}: skill folder "${entry.skillFolder}" carries no SKILL.md`);
+  }
+  let rootManifest = null;
+  try {
+    rootManifest = typeof packageJsonRaw === "string" ? JSON.parse(packageJsonRaw) : null;
+  } catch {
+    rootManifest = null; // not a manifest of ours
+  }
+  if (rootManifest && typeof rootManifest === "object" && "cinatra" in rootManifest) {
+    throw new Error(
+      `[prod-extension-acquisition] ${label}: the repository carries a package manifest of ours — pin it as a ` +
+        `whole repository, not as a skill folder`,
+    );
+  }
+}
 
 /**
  * Read + strictly validate the committed lock. Every entry must carry a
@@ -147,6 +216,10 @@ export function readRequiredExtensionsLock(lockPath) {
     }
     if (typeof p.treeSha256 !== "string" || !SHA256_RE.test(p.treeSha256)) {
       defects.push(`${tag}: treeSha256 must be a 64-hex lowercase sha256`);
+    }
+    if (p.skillFolder !== undefined) {
+      const defect = skillFolderDefect(p.skillFolder);
+      if (defect) defects.push(`${tag}: ${defect}`);
     }
   }
   if (defects.length > 0) {
@@ -430,11 +503,19 @@ export function classifyEntryPath(rawPath) {
  * written to disk; a violation list (never a silent drop) comes back to the
  * caller, which must treat ANY violation as fatal.
  */
-export async function inspectTarball(tarBuffer, { tar }) {
+//
+// With `skillFolder` (a skillFolder lock entry), only the entries under that
+// folder are checked, hashed (paths relative to the folder) and later
+// extracted; every other entry is ignored except the root `package.json`,
+// whose bytes are captured for `checkSkillFolderArchive`. A non-directory
+// (symlink, file) on the folder path itself is a violation. The path and mode
+// rules still hold for every entry of the archive.
+export async function inspectTarball(tarBuffer, { tar, skillFolder = null }) {
   const violations = [];
   const records = [];
   let entryCount = 0;
   let packageJsonRaw = null;
+  const folderPrefix = skillFolder === null ? null : `${skillFolder}/`;
 
   const parser = tar.t({
     onReadEntry: (entry) => {
@@ -470,6 +551,24 @@ export async function inspectTarball(tarBuffer, { tar }) {
         violations.push(`${entry.path}: non-directory entry at the archive root`);
         return;
       }
+      let relPath = stripped;
+      if (folderPrefix !== null) {
+        if (folderPrefix.startsWith(`${stripped}/`)) {
+          violations.push(`${entry.path}: the skill folder path must be plain directories (found "${entry.type}")`);
+          return;
+        }
+        if (!stripped.startsWith(folderPrefix)) {
+          if (stripped === "package.json" && entry.type === "File") {
+            const chunks = [];
+            entry.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+            entry.on("end", () => {
+              packageJsonRaw = Buffer.concat(chunks).toString("utf8");
+            });
+          }
+          return; // outside the pinned folder: neither hashed nor extracted
+        }
+        relPath = stripped.slice(folderPrefix.length);
+      }
       if (entry.type !== "File") {
         violations.push(`${entry.path}: forbidden entry type "${entry.type}" (symlink/hardlink/device/FIFO)`);
         return;
@@ -483,7 +582,7 @@ export async function inspectTarball(tarBuffer, { tar }) {
         return;
       }
       const contentHash = createHash("sha256");
-      const wantPackageJson = stripped === "package.json";
+      const wantPackageJson = folderPrefix === null && stripped === "package.json";
       const packageJsonChunks = wantPackageJson ? [] : null;
       entry.on("data", (chunk) => {
         contentHash.update(chunk);
@@ -491,7 +590,7 @@ export async function inspectTarball(tarBuffer, { tar }) {
       });
       entry.on("end", () => {
         records.push({
-          relPath: stripped,
+          relPath,
           executable: ((entry.mode ?? 0) & 0o100) !== 0,
           sha256: contentHash.digest("hex"),
         });
@@ -515,12 +614,15 @@ export async function inspectTarball(tarBuffer, { tar }) {
  * entry rules are enforced again as defense in depth (filter excludes; pass 1
  * is the authority that FAILS the run).
  */
-export async function extractVerifiedTarball(tarBuffer, destDir, { tar }) {
+// With `skillFolder`, only the folder's entries are extracted, with the folder
+// path stripped, so `destDir` receives the folder's contents.
+export async function extractVerifiedTarball(tarBuffer, destDir, { tar, skillFolder = null }) {
+  const folderPrefix = skillFolder === null ? null : `${skillFolder}/`;
   mkdirSync(destDir, { recursive: true });
   await new Promise((resolvePromise, reject) => {
     const extractor = tar.x({
       cwd: destDir,
-      strip: 1,
+      strip: folderPrefix === null ? 1 : 1 + skillFolder.split("/").length,
       // Never apply archive uid/gid: node-tar PRESERVES ownership when the
       // process runs as root (the Docker build does) unless told otherwise.
       preserveOwner: false,
@@ -535,6 +637,7 @@ export async function extractVerifiedTarball(tarBuffer, destDir, { tar }) {
       filter: (entryPath, entry) => {
         const { stripped, violation } = classifyEntryPath(entryPath);
         if (violation) return false;
+        if (folderPrefix !== null && !stripped.startsWith(folderPrefix)) return false;
         if (((entry.mode ?? 0) & 0o7000) !== 0) return false;
         if (entry.type === "Directory") return true;
         return entry.type === "File" && stripped !== "" && stripped !== ACQUISITION_MARKER_FILENAME;
@@ -694,107 +797,195 @@ export async function acquireProdRequiredExtensions({
 
   for (const entry of lock.packages) {
     const dest = destDirForExtension(entry.packageName, {}, repoRoot);
-    const label = `${entry.packageName}@${entry.packageVersion} (${entry.repo}#${entry.resolvedSha.slice(0, 12)})`;
-
-    if (existsSync(dest)) {
-      const marker = readMarker(dest);
-      if (!marker) {
-        throw new Error(
-          `[prod-extension-acquisition] ${dest} exists but is not acquisition-managed (no ` +
-            `${ACQUISITION_MARKER_FILENAME}). Refusing to overwrite — if this is a dev checkout, use the dev ` +
-            `setup flow; otherwise remove the directory and re-run.`,
-        );
-      }
-      if (marker.resolvedSha === entry.resolvedSha && marker.treeSha256 === entry.treeSha256) {
-        // Marker hit is a CLAIM, not proof — re-verify content before trusting.
-        const actualTreeSha = computeTreeSha256FromDir(dest);
-        if (actualTreeSha !== entry.treeSha256) {
-          throw new Error(
-            `[prod-extension-acquisition] ${label}: on-disk tree hash ${actualTreeSha} does not match the ` +
-              `locked treeSha256 ${entry.treeSha256} (content changed after acquisition). Remove ${dest} and re-run.`,
-          );
-        }
-        const manifestPath = path.join(dest, "package.json");
-        verifyPackageManifest(existsSync(manifestPath) ? readFileSync(manifestPath, "utf8") : "", entry, label);
-        results.push({ pkgName: entry.packageName, action: "verified-existing", changed: false, dest });
-        verified += 1;
-        continue;
-      }
-      // Acquisition-managed but pinned elsewhere: the lock moved — re-acquire.
-      // The stale tree is NOT removed yet: it stays in place until the
-      // replacement has been fully downloaded and verified, so a transient
-      // network/integrity failure cannot leave the slot empty.
-    }
-
-    const url = `https://codeload.github.com/${entry.repo}/tar.gz/${entry.resolvedSha}`;
-    log(`  - ${label}: downloading…`);
-    const gzBuffer = await downloadBounded(url, { fetchImpl, sleepImpl, retryBudget, log, label });
-    const tarBuffer = await gunzipBounded(gzBuffer);
-    const { records, packageJsonRaw, violations } = await inspectTarball(tarBuffer, { tar });
-    if (violations.length > 0) {
-      throw new Error(
-        `[prod-extension-acquisition] ${label}: unsafe archive from ${url}:\n  - ${violations.join("\n  - ")}`,
-      );
-    }
-    const treeSha = foldTreeHash(records);
-    if (treeSha !== entry.treeSha256) {
-      throw new Error(
-        `[prod-extension-acquisition] ${label}: tree hash mismatch for ${url}\n  expected ${entry.treeSha256}\n` +
-          `  actual   ${treeSha}\nThe pinned content changed or the response was tampered with — refusing to install.`,
-      );
-    }
-    verifyPackageManifest(packageJsonRaw, entry, label);
-
-    // Verified in memory — now (and only now) touch disk: extract to a temp
-    // sibling, RE-HASH what actually landed (closes any divergence between
-    // inspection and extraction), stamp the marker, then swap into place.
-    const tmpDir = path.join(repoRoot, "extensions", `.acquire-tmp-${process.pid}-${downloaded}`);
-    rmSync(tmpDir, { recursive: true, force: true });
-    try {
-      await extractVerifiedTarball(tarBuffer, tmpDir, { tar });
-      const extractedTreeSha = computeTreeSha256FromDir(tmpDir);
-      if (extractedTreeSha !== entry.treeSha256) {
-        throw new Error(
-          `[prod-extension-acquisition] ${label}: extracted tree hash ${extractedTreeSha} does not match the ` +
-            `locked treeSha256 ${entry.treeSha256} — refusing to install.`,
-        );
-      }
-      writeFileSync(
-        path.join(tmpDir, ACQUISITION_MARKER_FILENAME),
-        JSON.stringify(
-          { resolvedSha: entry.resolvedSha, treeSha256: entry.treeSha256, acquiredAt: new Date().toISOString() },
-          null,
-          2,
-        ) + "\n",
-      );
-      mkdirSync(path.dirname(dest), { recursive: true });
-      // Swap. The previously verified (now stale-pinned) tree is renamed
-      // ASIDE — not deleted — so a failed rename into place restores it: a
-      // failed replacement can never leave the slot empty. The aside dir is
-      // dot-prefixed (like the tmp dir) so workspace globs never see it as a
-      // package; it is removed once the new tree is in place.
-      const asideDir = path.join(repoRoot, "extensions", `.acquire-old-${process.pid}-${downloaded}`);
-      rmSync(asideDir, { recursive: true, force: true });
-      let movedOldAside = false;
-      if (existsSync(dest)) {
-        renameSync(dest, asideDir);
-        movedOldAside = true;
-      }
-      try {
-        renameSync(tmpDir, dest);
-      } catch (renameErr) {
-        if (movedOldAside) renameSync(asideDir, dest); // restore the old verified tree
-        throw renameErr;
-      }
-      if (movedOldAside) rmSync(asideDir, { recursive: true, force: true });
-    } catch (err) {
-      rmSync(tmpDir, { recursive: true, force: true });
-      throw err;
-    }
-    results.push({ pkgName: entry.packageName, action: "downloaded", changed: true, dest });
-    downloaded += 1;
+    const r = await acquireLockedEntry(entry, { repoRoot, dest, tar, fetchImpl, sleepImpl, retryBudget, log, seq: downloaded });
+    results.push({ pkgName: entry.packageName, ...r, dest });
+    if (r.changed) downloaded += 1;
+    else verified += 1;
   }
 
   log(`- Required-extension acquisition: OK (${downloaded} downloaded, ${verified} verified in place).`);
   return { results };
+}
+
+const SKILL_FOLDER_SLOT_ENTRIES = new Set(["package.json", "skills", ACQUISITION_MARKER_FILENAME, "node_modules"]);
+
+/**
+ * Re-verify an acquired slot against its lock entry (the marker-hit path). A
+ * whole-repository entry: the tree hash of the slot and its package.json. A
+ * skillFolder entry: the slot holds only the derived package.json (byte for
+ * byte), `skills/<slug>/` and the marker, and the tree hash of the skill
+ * folder matches.
+ */
+function verifyAcquiredSlot(dest, entry, label) {
+  const hashedDir = entry.skillFolder ? path.join(dest, "skills", skillFolderSlug(entry)) : dest;
+  if (entry.skillFolder) {
+    const extra = readdirSync(dest).filter((n) => !SKILL_FOLDER_SLOT_ENTRIES.has(n));
+    const skills = existsSync(path.join(dest, "skills")) ? readdirSync(path.join(dest, "skills")) : [];
+    if (extra.length > 0 || skills.length !== 1 || skills[0] !== skillFolderSlug(entry)) {
+      throw new Error(
+        `[prod-extension-acquisition] ${label}: ${dest} holds more than the pinned skill folder. Remove it and re-run.`,
+      );
+    }
+  }
+  const actualTreeSha = computeTreeSha256FromDir(hashedDir);
+  if (actualTreeSha !== entry.treeSha256) {
+    throw new Error(
+      `[prod-extension-acquisition] ${label}: on-disk tree hash ${actualTreeSha} does not match the ` +
+        `locked treeSha256 ${entry.treeSha256} (content changed after acquisition). Remove ${dest} and re-run.`,
+    );
+  }
+  const manifestPath = path.join(dest, "package.json");
+  const rawManifest = existsSync(manifestPath) ? readFileSync(manifestPath, "utf8") : "";
+  if (entry.skillFolder) {
+    if (rawManifest !== deriveSkillFolderManifest(entry)) {
+      throw new Error(
+        `[prod-extension-acquisition] ${label}: package.json differs from the manifest derived from the lock entry. ` +
+          `Remove ${dest} and re-run.`,
+      );
+    }
+  } else {
+    verifyPackageManifest(rawManifest, entry, label);
+  }
+}
+
+/**
+ * Acquire ONE lock entry into `dest`: the single implementation behind the
+ * production acquisition and the dev sync of a skillFolder entry. Returns
+ * `{ action, changed }`: "verified-existing" after a marker hit that
+ * re-verified, "downloaded" after a verified download swapped into place.
+ */
+export async function acquireLockedEntry(
+  entry,
+  { repoRoot, dest, tar, fetchImpl = globalThis.fetch, sleepImpl, retryBudget, log = console.log, seq = 0 },
+) {
+  const skillFolder = entry.skillFolder ?? null;
+  const label =
+    `${entry.packageName}@${entry.packageVersion} (${entry.repo}#${entry.resolvedSha.slice(0, 12)}` +
+    `${skillFolder ? `:${skillFolder}` : ""})`;
+
+  if (existsSync(dest)) {
+    const marker = readMarker(dest);
+    if (!marker) {
+      throw new Error(
+        `[prod-extension-acquisition] ${dest} exists but is not acquisition-managed (no ` +
+          `${ACQUISITION_MARKER_FILENAME}). Refusing to overwrite — if this is a dev checkout, use the dev ` +
+          `setup flow; otherwise remove the directory and re-run.`,
+      );
+    }
+    if (
+      marker.resolvedSha === entry.resolvedSha &&
+      marker.treeSha256 === entry.treeSha256 &&
+      (marker.skillFolder ?? null) === skillFolder
+    ) {
+      // Marker hit is a CLAIM, not proof — re-verify content before trusting.
+      verifyAcquiredSlot(dest, entry, label);
+      return { action: "verified-existing", changed: false };
+    }
+    // Acquisition-managed but pinned elsewhere: the lock moved — re-acquire.
+    // The stale tree is NOT removed yet: it stays in place until the
+    // replacement has been fully downloaded and verified, so a transient
+    // network/integrity failure cannot leave the slot empty.
+  }
+
+  const url = `https://codeload.github.com/${entry.repo}/tar.gz/${entry.resolvedSha}`;
+  log(`  - ${label}: downloading…`);
+  const gzBuffer = await downloadBounded(url, {
+    fetchImpl,
+    sleepImpl,
+    retryBudget: retryBudget ?? { remainingMs: RETRY_TOTAL_PAUSE_BUDGET_MS },
+    log,
+    label,
+  });
+  const tarBuffer = await gunzipBounded(gzBuffer);
+  const inspected = await inspectTarball(tarBuffer, { tar, skillFolder });
+  if (inspected.violations.length > 0) {
+    throw new Error(
+      `[prod-extension-acquisition] ${label}: unsafe archive from ${url}:\n  - ${inspected.violations.join("\n  - ")}`,
+    );
+  }
+  if (skillFolder) checkSkillFolderArchive(inspected, entry, label);
+  const treeSha = foldTreeHash(inspected.records);
+  if (treeSha !== entry.treeSha256) {
+    throw new Error(
+      `[prod-extension-acquisition] ${label}: tree hash mismatch for ${url}\n  expected ${entry.treeSha256}\n` +
+        `  actual   ${treeSha}\nThe pinned content changed or the response was tampered with — refusing to install.`,
+    );
+  }
+  if (!skillFolder) verifyPackageManifest(inspected.packageJsonRaw, entry, label);
+
+  // Verified in memory — now (and only now) touch disk: extract to a temp
+  // sibling, RE-HASH what actually landed (closes any divergence between
+  // inspection and extraction), stamp the marker, then swap into place.
+  const tmpDir = path.join(repoRoot, "extensions", `.acquire-tmp-${process.pid}-${seq}`);
+  rmSync(tmpDir, { recursive: true, force: true });
+  try {
+    const extractDir = skillFolder ? path.join(tmpDir, "skills", skillFolderSlug(entry)) : tmpDir;
+    await extractVerifiedTarball(tarBuffer, extractDir, { tar, skillFolder });
+    const extractedTreeSha = computeTreeSha256FromDir(extractDir);
+    if (extractedTreeSha !== entry.treeSha256) {
+      throw new Error(
+        `[prod-extension-acquisition] ${label}: extracted tree hash ${extractedTreeSha} does not match the ` +
+          `locked treeSha256 ${entry.treeSha256} — refusing to install.`,
+      );
+    }
+    if (skillFolder) writeFileSync(path.join(tmpDir, "package.json"), deriveSkillFolderManifest(entry));
+    writeFileSync(
+      path.join(tmpDir, ACQUISITION_MARKER_FILENAME),
+      JSON.stringify(
+        {
+          resolvedSha: entry.resolvedSha,
+          treeSha256: entry.treeSha256,
+          ...(skillFolder ? { skillFolder } : {}),
+          acquiredAt: new Date().toISOString(),
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    mkdirSync(path.dirname(dest), { recursive: true });
+    // Swap. The previously verified (now stale-pinned) tree is renamed
+    // ASIDE — not deleted — so a failed rename into place restores it: a
+    // failed replacement can never leave the slot empty. The aside dir is
+    // dot-prefixed (like the tmp dir) so workspace globs never see it as a
+    // package; it is removed once the new tree is in place.
+    const asideDir = path.join(repoRoot, "extensions", `.acquire-old-${process.pid}-${seq}`);
+    rmSync(asideDir, { recursive: true, force: true });
+    let movedOldAside = false;
+    if (existsSync(dest)) {
+      renameSync(dest, asideDir);
+      movedOldAside = true;
+    }
+    try {
+      renameSync(tmpDir, dest);
+    } catch (renameErr) {
+      if (movedOldAside) renameSync(asideDir, dest); // restore the old verified tree
+      throw renameErr;
+    }
+    if (movedOldAside) rmSync(asideDir, { recursive: true, force: true });
+  } catch (err) {
+    rmSync(tmpDir, { recursive: true, force: true });
+    throw err;
+  }
+  return { action: "downloaded", changed: true };
+}
+
+/**
+ * The dev sync's road for a `cinatra.devExtensions` entry that names a
+ * `skillFolder`: such a package has no repository of its own to clone, so it
+ * is acquired from its required-lock entry exactly as production acquires it.
+ * Fail-closed: the entry must be pinned in the required lock with the same
+ * skillFolder.
+ */
+export async function acquireDevSkillFolderEntry({ repoRoot, targetRoot, pkgName, spec, dest, fetchImpl, log = console.log }) {
+  const lock = readRequiredExtensionsLock(path.join(repoRoot, LOCK_FILENAME));
+  const entry = lock.packages.find((p) => p.packageName === pkgName);
+  if (!entry || entry.skillFolder !== spec.skillFolder) {
+    throw new Error(
+      `[prod-extension-acquisition] "${pkgName}" names skillFolder "${spec.skillFolder}" but ${LOCK_FILENAME} ` +
+        `pins ${entry ? `skillFolder "${entry.skillFolder ?? ""}"` : "no entry"} for it — regenerate the lock.`,
+    );
+  }
+  const tar = await import("tar");
+  const r = await acquireLockedEntry(entry, { repoRoot: targetRoot, dest, tar, fetchImpl, log });
+  return { pkgName, ...r };
 }
