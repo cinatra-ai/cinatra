@@ -28,6 +28,7 @@ import {
   checkExitCode,
   withGeneratedTsconfigPaths,
 } from "../generate-build-config.mjs";
+import { requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(HERE, "..", "..", "..");
@@ -36,6 +37,13 @@ const MANIFEST_PATH = join(REPO_ROOT, "config", "build-config.manifest.json");
 const TSCONFIG_PATH = join(REPO_ROOT, "tsconfig.json");
 const NEXT_CONFIG_PATH = join(REPO_ROOT, "next.config.ts");
 const GENERATED_PATHS_REL = join("src", "lib", "generated", "artifact-renderer-aliases.json");
+
+// The generated alias file lists the renderers of the extensions present on
+// disk, and the committed tsconfig.json is rendered from it in the full tree.
+// With only the required extensions present (cinatra#5323) the regenerated file
+// omits the absent packs while tsconfig.json keeps their aliases, so the two
+// committed-tree comparisons below skip there; the full-tree job runs them.
+const REQUIRED_ONLY = requiredOnlyTree();
 
 // No suite in this file may mutate REPO_ROOT/tsconfig.json or next.config.ts.
 // This file shares one `vitest run` invocation with
@@ -107,7 +115,7 @@ describe("manifest", () => {
 });
 
 describe("generate == committed (byte-exact)", () => {
-  it("renders the committed tsconfig.json identically from the manifest", () => {
+  it.skipIf(REQUIRED_ONLY)("renders the committed tsconfig.json identically from the manifest", () => {
     // red-first-expect: artifact-renderer-aliases.json
     const manifest = loadRenderedManifest();
     const current = readFileSync(TSCONFIG_PATH, "utf8");
@@ -120,7 +128,8 @@ describe("generate == committed (byte-exact)", () => {
     expect(renderNextConfig(current, manifest)).toBe(current);
   });
 
-  it("--check exits 0 against the committed tree", () => {
+  it.skipIf(REQUIRED_ONLY)("--check exits 0 against the committed tree", () => {
+    // red-first-expect: withGeneratedTsconfigPaths
     // Throws (non-zero exit) on drift; success = no throw.
     expect(() =>
       execFileSync("node", [GENERATOR, "--check"], { cwd: REPO_ROOT, stdio: "pipe" }),
