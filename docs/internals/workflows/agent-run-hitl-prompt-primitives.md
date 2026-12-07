@@ -75,8 +75,9 @@ The flow service sends the bridge token, the context id and the signed step
 headers on a passthrough call only from a step whose `url` the flow wrote as
 exactly `{{CINATRA_BASE_URL}}/api/agents/passthrough`, the one form core counts
 as a passthrough step (cinatra#5686). It reads the `url` as written in the flow
-text, before it fills in the base URL, and the call must be that form with the
-fill. A step written in any other form, such as the base URL's literal value,
+text, before it fills in the base URL, for a step it reaches through the keys
+that hold components (a copy of the product's nesting keys, never a step's
+payload), and the call must be that form with the fill. A step written in any other form, such as the base URL's literal value,
 a template that renders to the path, or dot segments that resolve to it, gets
 none of them; the call is sent as a call to another host is, and the route
 refuses it. The model bridge, the context routes and the auditor routes follow

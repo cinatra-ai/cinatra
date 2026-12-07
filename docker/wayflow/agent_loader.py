@@ -818,7 +818,7 @@ _PLACEHOLDER_FORM = re.compile(r"\{\{([A-Z_][A-Z0-9_]*)\}\}")
 #: The one written `url` of a flow step that calls the host passthrough route
 #: (cinatra#5686): this exact text, compared whole (no trimming, no case
 #: folding). It is core's form (HOST_PASSTHROUGH_URL in
-#: scripts/ci/lib/passthrough-steps.mjs; a test there compares this copy).
+#: scripts/ci/lib/passthrough-steps.mjs).
 HOST_PASSTHROUGH_URL = "{{CINATRA_BASE_URL}}/api/agents/passthrough"
 
 #: cinatra#5686: the host routes this service sends run credentials to, each by
@@ -845,6 +845,38 @@ _HOST_ROUTE_PATHS = frozenset(
 #: urls, or no string, is left out.
 _WRITTEN_API_NODE_URLS: contextvars.ContextVar[Optional[Dict[str, str]]] = (
     contextvars.ContextVar("_WRITTEN_API_NODE_URLS", default=None)
+)
+
+#: The keys through which a flow component holds other components, a copy of
+#: the product's nesting keys (NESTING_KEYS in
+#: packages/agents/src/validate-oas-runtime-invariants.ts). Every other key, a
+#: step's `data`, `metadata`, headers or query among them, is payload and is
+#: never entered. Stated limit: if the product adds a key, a step under it gets
+#: no host route until this copy follows, unless it reuses the id of a collected
+#: ApiNode: WayFlow builds one step per id, so that step is read by the
+#: collected node's written url.
+_NESTING_KEYS = (
+    "$referenced_components",
+    "start_node",
+    "nodes",
+    "control_flow_connections",
+    "data_flow_connections",
+    "from_node",
+    "to_node",
+    "source_node",
+    "destination_node",
+    "subflow",
+    "subflows",
+    "flow",
+    "agent",
+    "agents",
+    "tools",
+    "toolboxes",
+    "tool",
+    "workers",
+    "group_manager",
+    "first_agent",
+    "relationships",
 )
 
 #: A refusal names at most this many placeholders, then the count of the rest.
@@ -944,19 +976,28 @@ def _effective_host_port(url: str) -> Tuple[Optional[str], Optional[int]]:
 
 
 def _written_api_node_urls(raw_text: str) -> Dict[str, str]:
-    """The written `url` of each ApiNode id in flow text, before any fill."""
+    """The written `url` of each ApiNode id in flow text, before any fill,
+    reached only through `_NESTING_KEYS`."""
     seen: Dict[str, set] = {}
 
     def walk(node: Any) -> None:
-        if isinstance(node, dict):
-            if node.get("component_type") == "ApiNode" and isinstance(node.get("id"), str):
-                url = node.get("url")
-                seen.setdefault(node["id"], set()).add(url if isinstance(url, str) else None)
-            for value in node.values():
-                walk(value)
-        elif isinstance(node, list):
+        if isinstance(node, list):
             for value in node:
                 walk(value)
+            return
+        if not isinstance(node, dict):
+            return
+        if node.get("component_type") == "ApiNode" and isinstance(node.get("id"), str):
+            url = node.get("url")
+            seen.setdefault(node["id"], set()).add(url if isinstance(url, str) else None)
+        for key in _NESTING_KEYS:
+            child = node.get(key)
+            if key == "$referenced_components":
+                if isinstance(child, dict):
+                    for entry in child.values():
+                        walk(entry)
+            else:
+                walk(child)
 
     try:
         walk(json.loads(raw_text))
@@ -1001,8 +1042,9 @@ def _load_flow_text(loader: Any, raw_text: str) -> Tuple[Any, str]:
 
 
 def _resolved_path(url: str) -> Optional[str]:
-    """The path a server resolves `url` to, lower case: percent escapes decoded,
-    backslashes as slashes, empty and dot segments resolved, no trailing slash.
+    """The path of `url` as the token check compares it, lower case: percent
+    escapes decoded, backslashes as slashes, empty and dot segments resolved, no
+    trailing slash.
     None when the url does not parse."""
     try:
         path = _urlparse.urlsplit(re.sub(r"[\t\r\n]", "", url)).path

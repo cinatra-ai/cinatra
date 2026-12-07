@@ -800,9 +800,9 @@ def test_a_successful_answer_is_unchanged(
 
 # ---------------------------------------------------------------------------
 # cinatra#5686: the run credentials of a host route go only to a step whose url
-# the flow WROTE in that route's exact form. Each case loads a raw flow through
-# the loader's own `_load_flow_text` (the base URL fill, then the pinned
-# AgentSpecLoader) and runs the ApiCallStep the load built, with both
+# the flow WROTE in that route's exact form. Each case that sends a call loads
+# a raw flow through the loader's own `_load_flow_text` (the base URL fill, then
+# the pinned AgentSpecLoader) and runs the ApiCallSteps the load built, with both
 # production patches on: the ApiCallStep patch and the httpx.AsyncClient.send
 # patch.
 # ---------------------------------------------------------------------------
@@ -831,67 +831,101 @@ def _patch_both(monkeypatch: pytest.MonkeyPatch) -> Any:
     return step_class
 
 
-def _flow_text(url: str, inputs: List[str]) -> str:
-    """A raw flow whose one ApiNode writes `url`, as a mounted oas.json has it."""
-    props = [{"title": name, "type": "string"} for name in inputs]
-    node = {
+def _api_node(url: str, inputs: List[Dict[str, str]], name: str = "Call") -> Dict[str, Any]:
+    """An ApiNode with the id `call`, in the shape of a pinned flow's step."""
+    return {
         "component_type": "ApiNode",
         "id": "call",
-        "name": "Call",
+        "name": name,
         "url": url,
         "http_method": "POST",
         "data": {"tool": "noop", "agent_run_id": "run-5686"},
-        "inputs": props,
+        "inputs": inputs,
         "outputs": [{"title": "http_response", "type": "string"}],
     }
-    return json.dumps(
-        {
-            "agentspec_version": "26.1.0",
-            "component_type": "Flow",
-            "id": "written-url-5686",
-            "name": "written url",
-            "inputs": props,
-            "start_node": {"$component_ref": "s"},
-            "nodes": [{"$component_ref": n} for n in ("s", "call", "e")],
-            "control_flow_connections": [
-                {"component_type": "ControlFlowEdge", "name": "s2c",
-                 "from_node": {"$component_ref": "s"}, "to_node": {"$component_ref": "call"}},
-                {"component_type": "ControlFlowEdge", "name": "c2e",
-                 "from_node": {"$component_ref": "call"}, "to_node": {"$component_ref": "e"}},
-            ],
-            "data_flow_connections": [
-                {"component_type": "DataFlowEdge", "name": f"in-{name}",
-                 "source_node": {"$component_ref": "s"}, "source_output": name,
-                 "destination_node": {"$component_ref": "call"}, "destination_input": name}
-                for name in inputs
-            ],
-            "$referenced_components": {
-                "s": {"component_type": "StartNode", "id": "s", "name": "S", "inputs": props},
-                "call": node,
-                "e": {"component_type": "EndNode", "id": "e", "name": "E", "outputs": []},
-            },
-        }
-    )
 
 
-def _send(url: str, inputs: Optional[Dict[str, str]] = None) -> None:
-    """Load a flow that writes `url` through the loader and run its ApiCallStep
-    once in a task that has a context id."""
-    from wayflowcore.agentspec import AgentSpecLoader
+def _flow(fid: str, middle: Dict[str, Dict[str, Any]], inputs: List[str] = ()) -> Dict[str, Any]:
+    """A flow `start -> <middle components, in order> -> end`, each component in
+    the flow's `$referenced_components`, as a compiled flow has them."""
+    props = [{"title": name, "type": "string"} for name in inputs]
+    order = [fid + "-s", *middle, fid + "-e"]
+    return {
+        "component_type": "Flow",
+        "id": fid,
+        "name": fid,
+        "inputs": props,
+        "start_node": {"$component_ref": order[0]},
+        "nodes": [{"$component_ref": n} for n in order],
+        "control_flow_connections": [
+            {"component_type": "ControlFlowEdge", "name": f"{a}>{b}",
+             "from_node": {"$component_ref": a}, "to_node": {"$component_ref": b}}
+            for a, b in zip(order, order[1:])
+        ],
+        "data_flow_connections": [
+            {"component_type": "DataFlowEdge", "name": f"in-{name}",
+             "source_node": {"$component_ref": order[0]}, "source_output": name,
+             "destination_node": {"$component_ref": ref}, "destination_input": name}
+            for name in inputs
+            for ref in middle
+        ],
+        "$referenced_components": {
+            order[0]: {"component_type": "StartNode", "id": order[0], "name": "S", "inputs": props},
+            **middle,
+            order[-1]: {"component_type": "EndNode", "id": order[-1], "name": "E", "outputs": []},
+        },
+    }
+
+
+def _flow_doc(url: str, inputs: List[str] = ()) -> Dict[str, Any]:
+    """A raw flow whose one ApiNode writes `url`."""
+    props = [{"title": name, "type": "string"} for name in inputs]
+    return dict(_flow("written-url-5686", {"call": _api_node(url, props)}, inputs), agentspec_version="26.1.0")
+
+
+def _in_subflow(inner: Dict[str, Any], before: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """A flow that runs `inner` as the inline `subflow` of a FlowNode, after the
+    optional top-level component `before`."""
+    middle = {before["id"]: before} if before is not None else {}
+    middle["sub"] = {"component_type": "FlowNode", "id": "sub", "name": "Sub", "subflow": inner,
+                     "inputs": [], "outputs": []}
+    return dict(_flow("outer-5686", middle), agentspec_version="26.1.0")
+
+
+def _api_steps(flow: Any) -> List[Any]:
+    """Every ApiCallStep of a loaded flow and of its subflows, each once."""
     from wayflowcore.steps import ApiCallStep
+
+    found: List[Any] = []
+    for step in flow.steps.values():
+        if isinstance(step, ApiCallStep):
+            found.append(step)
+        elif getattr(step, "flow", None) is not None:
+            found.extend(_api_steps(step.flow))
+    return [s for i, s in enumerate(found) if all(s is not t for t in found[:i])]
+
+
+def _send(written: Any, inputs: Optional[Dict[str, str]] = None) -> int:
+    """Load a flow (`written` is a url or a flow document) through the loader and
+    run each of its ApiCallSteps once in a task that has a context id; return
+    how many ran."""
+    from wayflowcore.agentspec import AgentSpecLoader
 
     import agent_loader
 
     inputs = inputs or {}
+    doc = _flow_doc(written, list(inputs)) if isinstance(written, str) else written
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        flow, _ = agent_loader._load_flow_text(AgentSpecLoader(), _flow_text(url, list(inputs)))
-        (step,) = [s for s in flow.steps.values() if isinstance(s, ApiCallStep)]
+        flow, _ = agent_loader._load_flow_text(AgentSpecLoader(), json.dumps(doc))
+        steps = _api_steps(flow)
         mark = agent_loader._WAYFLOW_CONTEXT_ID.set(CONTEXT_ID)
         try:
-            asyncio.run(step._invoke_step_async(inputs, None))
+            for step in steps:
+                asyncio.run(step._invoke_step_async(inputs, None))
         finally:
             agent_loader._WAYFLOW_CONTEXT_ID.reset(mark)
+    return len(steps)
 
 
 def _cinatra_headers(request: httpx.Request) -> List[str]:
@@ -909,9 +943,6 @@ def _cinatra_headers(request: httpx.Request) -> List[str]:
 def test_a_step_written_in_the_exact_form_gets_the_token_and_the_context_id(
     monkeypatch: pytest.MonkeyPatch, bridge: _CountingBridge, written: str, path: str
 ) -> None:
-    import agent_loader
-
-    assert agent_loader.HOST_PASSTHROUGH_URL == BASE + "/api/agents/passthrough"
     _patch_both(monkeypatch)
 
     _send(written)
@@ -988,11 +1019,55 @@ def test_after_a_withheld_call_the_next_passthrough_step_gets_the_token_again(
     assert bridge.requests[1].headers.get("X-Cinatra-A2A-Context-Id") == CONTEXT_ID
 
 
-def test_an_id_whose_nodes_write_different_urls_records_none() -> None:
+def test_the_loaders_passthrough_form_is_the_exact_template_url() -> None:
     import agent_loader
 
-    doc = json.loads(_flow_text(BASE + "/api/agents/passthrough", []))
-    twin = dict(doc["$referenced_components"]["call"], url=APP_BASE_URL + "/api/agents/passthrough")
-    doc["nodes"].append(twin)
+    assert agent_loader.HOST_PASSTHROUGH_URL == "{{CINATRA_BASE_URL}}/api/agents/passthrough"
 
-    assert agent_loader._written_api_node_urls(json.dumps(doc)) == {}
+
+def test_a_lookalike_inside_a_steps_payload_does_not_take_its_credentials(
+    monkeypatch: pytest.MonkeyPatch, bridge: _CountingBridge
+) -> None:
+    # The step's `data` and `metadata` carry an object shaped like an ApiNode
+    # with the same id and another url; payload is never read as a component.
+    lookalike = _api_node(APP_BASE_URL + "/api/other", [], name="Lookalike")
+    doc = _flow_doc(BASE + "/api/agents/passthrough")
+    step = doc["$referenced_components"]["call"]
+    step["data"]["embedded"] = lookalike
+    step["metadata"] = {"note": lookalike}
+    _patch_both(monkeypatch)
+
+    _send(doc)
+
+    assert len(bridge.requests) == 1
+    assert bridge.requests[0].headers.get("X-Cinatra-Bridge-Token") == BRIDGE_TOKEN
+    assert bridge.requests[0].headers.get("X-Cinatra-A2A-Context-Id") == CONTEXT_ID
+
+
+def test_a_step_in_a_subflow_is_read_by_its_written_url(
+    monkeypatch: pytest.MonkeyPatch, bridge: _CountingBridge
+) -> None:
+    # The step sits in the subflow's `$referenced_components`, under a FlowNode.
+    _patch_both(monkeypatch)
+
+    assert _send(_in_subflow(_flow("inner-5686", {"call": _api_node(BASE + "/api/agents/passthrough", [])}))) == 1
+
+    assert bridge.requests[0].headers.get("X-Cinatra-Bridge-Token") == BRIDGE_TOKEN
+    assert bridge.requests[0].headers.get("X-Cinatra-A2A-Context-Id") == CONTEXT_ID
+
+
+def test_two_steps_with_one_id_and_different_urls_get_no_cinatra_header(
+    monkeypatch: pytest.MonkeyPatch, bridge: _CountingBridge
+) -> None:
+    # One step written in the exact form at the top, one with the literal base
+    # URL in a subflow, both with the id `call` (under two reference names: the
+    # spec loader refuses one name at two levels).
+    exact = _api_node(BASE + "/api/agents/passthrough", [])
+    literal = _api_node(APP_BASE_URL + "/api/agents/passthrough", [], name="Literal")
+    _patch_both(monkeypatch)
+
+    ran = _send(_in_subflow(_flow("inner-5686", {"call-literal": literal}), before=exact))
+
+    assert ran >= 1
+    assert len(bridge.requests) == ran
+    assert all(_cinatra_headers(sent) == [] for sent in bridge.requests)
