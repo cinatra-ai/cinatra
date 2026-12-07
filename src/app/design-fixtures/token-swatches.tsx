@@ -41,7 +41,7 @@ function SwatchRow({ title, list }: { title: string; list: Swatch[] }) {
         {list.map((s) => (
           <div key={s.token} className="flex items-center gap-3 rounded-panel border border-line bg-surface-strong p-3">
             <div
-              className={`${s.utility} flex h-12 w-16 items-center justify-center rounded-chip text-xs font-semibold`}
+              className={`${s.utility} flex h-12 w-16 items-center justify-center rounded-chip text-base font-semibold`}
               aria-hidden
             >
               {s.label}
