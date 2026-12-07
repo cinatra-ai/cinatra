@@ -54,6 +54,7 @@ import {
   validateFieldRendererDeclarations,
   mergeFieldRendererBindings,
   mergeRoleDeclarations,
+  mergeNewAgentReviewDeclarations,
   resolveRoleArtifactTypes,
 } from "./agent-binding-kinds.mjs";
 import { validateArtifactObjectTypeClaims } from "./artifact-objecttypes-claims.mjs";
@@ -2504,6 +2505,7 @@ export async function buildManifest() {
   const bindingErrors = [];
   const allFieldRendererEntries = [];
   const roleDeclarations = [];
+  const newAgentReviewDeclarations = [];
   for (const r of records) {
     const cin = readCinatraManifest(r.sourceDir);
     const { entries, errors } = validateFieldRendererDeclarations(r.packageName, cin.fieldRenderers);
@@ -2511,6 +2513,16 @@ export async function buildManifest() {
     allFieldRendererEntries.push(...entries);
     if (cin.roles !== undefined) {
       roleDeclarations.push({ packageName: r.packageName, roles: cin.roles });
+    }
+    // New-agent review declarations (cinatra#5378): an agent states that it
+    // takes part in the review of a newly created agent. Validated FAIL-CLOSED
+    // below; a package of another kind that carries it fails generation.
+    if (cin.newAgentReview !== undefined) {
+      newAgentReviewDeclarations.push({
+        packageName: r.packageName,
+        kind: cin.kind,
+        newAgentReview: cin.newAgentReview,
+      });
     }
     // objectTypes claims gate (cinatra#1432): a present `kind:"artifact"`
     // extension's manifest claims are validated FAIL-CLOSED at generation —
@@ -2546,6 +2558,9 @@ export async function buildManifest() {
   const { roles: agentRoleBindings, errors: roleErrors } =
     mergeRoleDeclarations(roleDeclarations);
   bindingErrors.push(...mergeErrors, ...roleErrors);
+  const { reviewers: newAgentReviewers, errors: newAgentReviewErrors } =
+    mergeNewAgentReviewDeclarations(newAgentReviewDeclarations);
+  bindingErrors.push(...newAgentReviewErrors);
   // The type each role's claimant owns (cinatra#4849): host code that needs
   // the claimant's TYPE reads it here instead of spelling a pack type id. A
   // claimed type-bearing role that does not resolve to exactly one type is a
@@ -2667,6 +2682,7 @@ export async function buildManifest() {
     fieldRendererComponents,
     agentRoleBindings,
     roleArtifactTypes,
+    newAgentReviewers,
   };
 }
 
@@ -3646,7 +3662,12 @@ function emitClient() {
 // and server code (role resolution, a2ui translator wiring). Validated
 // fail-closed at generation by the shared validator
 // (scripts/extensions/agent-binding-kinds.mjs).
-function emitAgentBindings(fieldRendererBindings, roleBindings, roleArtifactTypes = {}) {
+export function emitAgentBindings(
+  fieldRendererBindings,
+  roleBindings,
+  roleArtifactTypes = {},
+  newAgentReviewers = [],
+) {
   const script = "scripts/extensions/generate-extension-manifest.mjs";
   const entryLines = fieldRendererBindings
     .map((b) => {
@@ -3668,6 +3689,13 @@ function emitAgentBindings(fieldRendererBindings, roleBindings, roleArtifactType
   const roleTypeLines = Object.entries(roleArtifactTypes)
     .map(([role, type]) => `  ${JSON.stringify(role)}: ${JSON.stringify(type)},`)
     .join("\n");
+  const newAgentReviewerLines = newAgentReviewers
+    .map(
+      (r) =>
+        `  { lane: ${JSON.stringify(r.lane)}, packageName: ${JSON.stringify(r.packageName)}, ` +
+        `skipOneStepFlow: ${r.skipOneStepFlow === true} },\n`,
+    )
+    .join("");
   return (
     `${HEADER(script)}\n` +
     `// Agent UI bindings (cinatra#151 Stage 5): which x-renderer ID activates\n` +
@@ -3713,7 +3741,20 @@ function emitAgentBindings(fieldRendererBindings, roleBindings, roleArtifactType
     `// src/lib/extension-roles.ts instead of spelling a pack type id.\n` +
     `export const GENERATED_ROLE_ARTIFACT_TYPES: Readonly<Record<string, string>> = {\n` +
     `${roleTypeLines}\n` +
-    `};\n`
+    `};\n\n` +
+    `// The agents that review a newly created agent (cinatra#5378): each\n` +
+    `// PRESENT agent package that declares \`cinatra.newAgentReview\`, with\n` +
+    `// its lane id and whether it is skipped for a one-step flow, sorted by\n` +
+    `// lane. Validated fail-closed at generation (one declarer per lane, agent\n` +
+    `// packages only). Read through packages/agents/src/agent-roles.ts.\n` +
+    `export type GeneratedNewAgentReviewer = {\n` +
+    `  readonly lane: string;\n` +
+    `  readonly packageName: string;\n` +
+    `  readonly skipOneStepFlow: boolean;\n` +
+    `};\n\n` +
+    `export const GENERATED_NEW_AGENT_REVIEWERS: ReadonlyArray<GeneratedNewAgentReviewer> = [\n` +
+    `${newAgentReviewerLines}` +
+    `];\n`
   );
 }
 
@@ -3893,11 +3934,12 @@ async function main() {
     fieldRendererComponents,
     agentRoleBindings,
     roleArtifactTypes,
+    newAgentReviewers,
   } = await buildManifest();
   const files = [
     [OUT_SERVER, emitServer(records, connectorEntryModules, connectorMcpModules, connectorPrimitiveHandlers, externalMcpToolboxes, widgetStreamAgents, chatWidgetModules, devSetupModules)],    [OUT_SETUP, emitConnectorSetupPages(connectorSetupPages, connectorSettingsPages, connectorSkillsSettingsTabs)],
     [OUT_CLIENT, emitClient()],
-    [OUT_AGENT_BINDINGS, emitAgentBindings(agentFieldRendererBindings, agentRoleBindings, roleArtifactTypes)],
+    [OUT_AGENT_BINDINGS, emitAgentBindings(agentFieldRendererBindings, agentRoleBindings, roleArtifactTypes, newAgentReviewers)],
     [OUT_WIDGET_PATHS, emitWidgetStreamPublicPaths(widgetStreamAgents)],
     [OUT_WEBHOOKS_SERVER, emitWebhooksServer(webhookHooks)],
     [OUT_WEBHOOK_PATHS, emitWebhookPublicPaths(webhookHooks)],
