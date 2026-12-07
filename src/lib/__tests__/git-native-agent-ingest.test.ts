@@ -138,7 +138,7 @@ describe("ingestGitNativeAgentDefinitions", () => {
     { name: "operator canonical + first-party old", files: [`${OP}/${S}/cinatra/oas.json`, `${V}/${S}/cinatra/agent.json`], read: [`${OP}/${S}`], reported: [{ dir: `${V}/${S}`, found: ["cinatra/agent.json"], at: `${V}/${S}/cinatra/oas.json` }] },
     { name: "flat + scoped, same slug", files: [`${V}/${S}/cinatra/oas.json`, `${S}/agent.json`], read: [`${V}/${S}`], reported: [{ dir: `${S}`, found: ["agent.json"], at: `${V}/${S}/cinatra/oas.json` }], shadowed: { [`${S}`]: `${V}/${S}` } },
     { name: "operator, first-party and flat directories with one slug", files: [`${OP}/${S}/cinatra/oas.json`, `${V}/${S}/cinatra/oas.json`, `${S}/cinatra/oas.json`], read: [`${OP}/${S}`, `${V}/${S}`], reported: [{ dir: `${S}`, found: ["cinatra/oas.json"], at: `${V}/${S}/cinatra/oas.json`, also: "already holds a definition" }] },
-    { name: "legacy renamed slug", files: [`drupal-content-editor/cinatra/agent.json`], read: [], reported: [{ dir: `drupal-content-editor`, found: ["cinatra/agent.json"], at: `${V}/drupal-agent/cinatra/oas.json` }] },
+    { name: "a flat directory keeps its own name (no slug map)", files: [`drupal-content-editor/cinatra/agent.json`], read: [], reported: [{ dir: `drupal-content-editor`, found: ["cinatra/agent.json"], at: `${V}/drupal-content-editor/cinatra/oas.json` }] },
     { name: "any other vendor directory is walked", files: [`other-vendor/${S}/cinatra/oas.json`], read: [`other-vendor/${S}`] },
   ];
 
