@@ -1209,11 +1209,6 @@
     },
     {
       "rule": "pack-short-name-set-in-core",
-      "key": "packages/metric-cost-api/src/store.ts::anthropic, apollo, gemini, openai (array literal)",
-      "reason": "standing debt: a closed set of cost sources named by extension; cinatra#5066 removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
       "key": "packages/sdk-extensions/src/access-config.ts::anthropic, gemini, openai (object keys)",
       "reason": "standing debt: a closed set of extensions in an SDK contract; cinatra#5128 removes it."
     },
@@ -5235,11 +5230,6 @@
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/metric-contracts/src/index.ts::export ApolloUsageEvent carries apollo",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/metric-cost-api/src/index.ts::export computeApolloCostUsd carries apollo",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
     },
     {
