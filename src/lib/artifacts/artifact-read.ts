@@ -9,6 +9,166 @@ import {
 import { SEMANTIC_ARTIFACT_OBJECT_TYPE } from "@cinatra-ai/artifacts";
 import { readAdmissibleArtifactTypeIdsForOrg } from "./resolve-bound-artifact-type";
 import { artifactWriterWitnessExistsSql } from "./artifact-writer-witness";
+import type { ActorContext } from "@/lib/authz/actor-context";
+// Canonical `object.*` row authorization (cinatra#1428 RBAC matrix): the
+// artifact surface enforces the SAME object authorization the objects
+// surface routes through `enforceResourceAccess` — this sync core IS that
+// decision (single implementation, no drift) — plus its own surface gating.
+import {
+  decideResourceAccessForActorContext,
+  type ResourceForAccessCheck,
+} from "@/lib/authz/enforce-resource-access";
+import { normalizeOwnerLevel } from "@/lib/authz/resource-ref";
+import { getObjectById, type ObjectRecord } from "@/lib/objects-store";
+import {
+  objectTypeRegistry,
+  isDispositionGovernedType,
+  resolveTypeProjectionDisposition,
+} from "@cinatra-ai/objects/registry";
+import { registerAllObjectTypes } from "@/lib/register-all-object-types";
+
+// The artifact type set, the canonical `object.*` row gate and the authorised
+// row read of `getArtifact` (`./artifact-service`) live here, in a module that
+// reaches no artifact creation code, so a read that needs only the row can
+// take the same checks without the service (cinatra#4893).
+
+// The artifact object-types registry is populated only by
+// registerAllObjectTypes() through the artifact extension registration
+// bridge. The UI/MCP read paths don't transitively trigger it, so list/get
+// would see an empty registry in a fresh process. Idempotent (registry is
+// replace-by-id); guarded so it runs at most once per process.
+//
+// list/get filter on the generic SEMANTIC_ARTIFACT_OBJECT_TYPE (legacy rows,
+// until the #1785 A6 purge) PLUS every registered isArtifact pack type read
+// from the in-process registry — the A3 writer now stamps a row's EXACT
+// declared pack type (`pdf-artifact:document`, …) into `objects.type` instead
+// of the retired generic base, so a read filter pinned to the generic literal
+// alone would strand every pack-typed row (invisible in the library, 404 in
+// get/detail). Reading `objectTypeRegistry.listArtifacts()` keeps the surface
+// pluggable: a newly-installed artifact pack appears with zero per-type
+// branches here.
+let _artifactRegistryReady = false;
+export function ensureArtifactRegistry(): void {
+  if (_artifactRegistryReady) return;
+  registerAllObjectTypes();
+  _artifactRegistryReady = true;
+}
+
+// The admissible artifact object-type id set. Three sources, unioned:
+//   1. the generic base (legacy rows, retired by the A6 purge);
+//   2. every registered `isArtifact` pack type (the descriptor path — a
+//      `kind:"artifact"` extension's first-class type);
+//   3. every DISPOSITION-GOVERNED type whose type-driven projection resolves to
+//      `artifact-safe` — a claim-backed HOST type (e.g. `@cinatra-ai/email:body`)
+//      that ships an artifact-safe disposition WITHOUT an `isArtifact` descriptor
+//      (cinatra#1867). Under the #1854/#1785 claim-based model a type can be
+//      artifact-safe by DISPOSITION without being an artifact by DESCRIPTOR; the
+//      library keyed only on the descriptor, so a fully-materialized
+//      `email:body` row was library-invisible ("No artifacts yet"). This admits
+//      it through the SAME #1785 A1 seam (`isDispositionGovernedType` +
+//      `resolveTypeProjectionDisposition`) the projector / rebuild / recall use,
+//      so the library agrees with those four surfaces on exactly which types are
+//      artifact-safe/faceted. THIS disposition lane admits nothing more: a
+//      `none`-projection sensitive type (e.g. `email:recipient`) and a
+//      `raw`-projection data type are both excluded (only `"artifact-safe"`
+//      passes), and an ungoverned data object (no declared disposition) never
+//      enters. (Source 2 is independent: an `isArtifact` descriptor type stays
+//      admitted regardless of any disposition it also declares.) Admissibility
+//      is a TYPE filter only: every row it lets through still passes the
+//      unchanged per-row SQL ownership filter AND the canonical `object.read`
+//      kernel decision below, so the surface denies exactly what the objects
+//      surface denies.
+//
+// Warms the registry first (idempotent) so the set is complete in a fresh
+// process, and reads it at CALL time (never a frozen module-load snapshot) so a
+// hot-installed pack/claim is admitted immediately.
+export function artifactObjectTypeIds(): Set<string> {
+  ensureArtifactRegistry();
+  const ids = new Set<string>([SEMANTIC_ARTIFACT_OBJECT_TYPE]);
+  for (const def of objectTypeRegistry.listArtifacts()) ids.add(def.type);
+  for (const def of objectTypeRegistry.list()) {
+    if (
+      isDispositionGovernedType(def.type) &&
+      resolveTypeProjectionDisposition(def.type) === "artifact-safe"
+    ) {
+      ids.add(def.type);
+    }
+  }
+  return ids;
+}
+
+// ---------------------------------------------------------------------------
+// Canonical object authorization (cinatra#1428 RBAC matrix).
+//
+// A faceted (artifact-eligible) row is governed by canonical `object.*`
+// authorization: the artifact surface layers the SAME kernel decision the
+// objects surface enforces (`enforceResourceAccess` → shared sync core) on
+// top of the SQL ownership filter it already splices. Cross-surface
+// invariant: neither surface returns a row the other would deny.
+// ---------------------------------------------------------------------------
+
+/** Lift an objects row into the generic authz envelope (objects have no
+ *  co-owner table, so coOwnerUserIds is omitted — mirrors the objects MCP
+ *  surface's `buildObjectResourceCheck`). */
+function artifactRowResourceCheck(rec: ObjectRecord): ResourceForAccessCheck {
+  return {
+    resourceType: "object",
+    resourceId: rec.id,
+    organizationId: rec.orgId ?? null,
+    ownerLevel: normalizeOwnerLevel(rec.ownerLevel),
+    ownerId: rec.ownerId,
+    // Artifact rows may still carry composite visibility strings (the
+    // pre-#1428-vocabulary values); the kernel `can()` does not consult
+    // visibility, so pass null rather than coerce.
+    visibility: null,
+    projectId: rec.projectId,
+  };
+}
+
+/** Sync canonical `object.*` gate for an artifact row. `true` = allowed.
+ *  No actor (internal server-side callers) keeps today's trusted-path
+ *  semantics — the SQL ownership filter is also skipped for those. */
+export function actorPassesObjectAuthz(
+  rec: ObjectRecord,
+  actor: ActorContext | undefined,
+  op: "object.read" | "object.update" | "object.delete",
+): boolean {
+  if (!actor) return true;
+  return (
+    decideResourceAccessForActorContext(
+      artifactRowResourceCheck(rec),
+      actor,
+      op,
+    ) === null
+  );
+}
+
+/** One artifact row, actor-scoped: the row read (with the actor's ownership
+ *  filter), the artifact type check and the canonical `object.read` decision,
+ *  in that order. Null when the row is absent, not an artifact type or not
+ *  readable by the actor. */
+export function readArtifactRowForActor(input: {
+  artifactId: string;
+  orgId: string | null;
+  actor?: ActorContext;
+  allowDeleted?: boolean;
+}): ObjectRecord | null {
+  const rec = getObjectById(
+    input.artifactId,
+    { orgId: input.orgId },
+    input.actor,
+    { allowDeleted: input.allowDeleted },
+  );
+  if (!rec) return null;
+  ensureArtifactRegistry();
+  if (!artifactObjectTypeIds().has(rec.type)) return null;
+  // Canonical object authorization (cinatra#1428): the kernel `object.read`
+  // decision gates this surface exactly like the objects surface — including
+  // the `allowDeleted` pin-override branch, which is a tombstone-visibility
+  // carve-out, never an authorization backdoor.
+  if (!actorPassesObjectAuthz(rec, input.actor, "object.read")) return null;
+  return rec;
+}
 
 // Serve-side resolver. Tenant isolation is enforced HERE: a representation is
 // only resolvable when org_id + artifact_id + representation.id all match. Blob
