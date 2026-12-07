@@ -661,7 +661,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     tokens: 0,
     sites: [
       {
-        anchor: 'placeholder="e.g. Q3 outbound campaign"',
+        anchor: 'placeholder="e.g. Q3 product launch"',
         tag: "Input",
         drawn: "no checkbox",
         effect: "none",
