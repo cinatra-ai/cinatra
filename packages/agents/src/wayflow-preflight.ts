@@ -144,7 +144,11 @@ export function runtimeMountFailureReason(
  *  (`resolveWayflowUrl`). Shared with the Upload Extension road's card read
  *  (supplied-install-actions.ts), which asks only and never reloads. */
 export function wayflowAgentCardUrl(agentBaseUrl: string): string {
-  return `${agentBaseUrl.replace(/\/+$/, "")}/.well-known/agent-card.json`;
+  // Trailing slashes are cut by a scan from the end, in linear time: the base
+  // URL is derived from the package name, which an uploaded package controls.
+  let end = agentBaseUrl.length;
+  while (end > 0 && agentBaseUrl.charCodeAt(end - 1) === 47 /* "/" */) end--;
+  return `${agentBaseUrl.slice(0, end)}/.well-known/agent-card.json`;
 }
 
 /**
