@@ -277,8 +277,10 @@ export function declaredFormMimes(accepts, dashboardMime) {
 // Discovery — the shipped registry the review path resolves through.
 // ---------------------------------------------------------------------------
 
-/** The bundled-scan layout `registerArtifactExtensions` walks: a pack dir named
- * `*-artifact` / `*-artifacts`, at the root or under a vendor dir. */
+/** The pinned-lock reading of an artifact pack: the locks carry a package name
+ * and no kind, and an absent pack has no manifest to read, so the completeness
+ * check still names the expected packs by this ending (cinatra#5466). The
+ * discovery below reads each pack's kind from its manifest. */
 export function isArtifactExtensionDirName(name) {
   return name.endsWith("-artifact") || name.endsWith("-artifacts");
 }
@@ -288,21 +290,29 @@ export function isArtifactExtensionDirName(name) {
  * This is what the completeness check compares the pinned locks against. */
 export function discoverArtifactPackNames(root) {
   const names = new Set();
-  for (const dir of artifactPackDirs(root)) {
-    const manifestPath = join(dir, "package.json");
-    if (!existsSync(manifestPath)) continue;
-    try {
-      const name = JSON.parse(readFileSync(manifestPath, "utf8"))?.name;
-      if (typeof name === "string") names.add(name);
-    } catch {
-      throw new InfraError(`unreadable extension manifest: ${manifestPath}`);
-    }
+  for (const dir of packageDirs(root)) {
+    const pkg = readPackManifest(dir);
+    if (pkg?.cinatra?.kind !== "artifact") continue;
+    if (typeof pkg.name === "string") names.add(pkg.name);
   }
   return names;
 }
 
-function artifactPackDirs(root) {
+function readPackManifest(dir) {
+  const manifestPath = join(dir, "package.json");
+  try {
+    return JSON.parse(readFileSync(manifestPath, "utf8"));
+  } catch {
+    throw new InfraError(`unreadable extension manifest: ${manifestPath}`);
+  }
+}
+
+/** The bundled-scan layout `registerArtifactExtensions` walks: a package dir
+ * (one holding a `package.json`) at the root, or under a vendor dir (one holding
+ * none). The kind is read from the manifest, never from the dir's name. */
+function packageDirs(root) {
   if (!existsSync(root)) return [];
+  const isPackageDir = (dir) => existsSync(join(dir, "package.json"));
   const dirs = [];
   const scan = (dir) => {
     let entries;
@@ -312,27 +322,20 @@ function artifactPackDirs(root) {
       return;
     }
     for (const e of entries) {
-      if (e.isDirectory() && isArtifactExtensionDirName(e.name)) dirs.push(join(dir, e.name));
+      if (e.isDirectory() && isPackageDir(join(dir, e.name))) dirs.push(join(dir, e.name));
     }
   };
   scan(root);
   for (const e of readdirSync(root, { withFileTypes: true })) {
-    if (e.isDirectory() && !isArtifactExtensionDirName(e.name)) scan(join(root, e.name));
+    if (e.isDirectory() && !isPackageDir(join(root, e.name))) scan(join(root, e.name));
   }
   return dirs;
 }
 
 export function discoverArtifactPacks(root) {
   const packs = [];
-  for (const dir of artifactPackDirs(root)) {
-    const manifestPath = join(dir, "package.json");
-    if (!existsSync(manifestPath)) continue;
-    let pkg;
-    try {
-      pkg = JSON.parse(readFileSync(manifestPath, "utf8"));
-    } catch {
-      throw new InfraError(`unreadable extension manifest: ${manifestPath}`);
-    }
+  for (const dir of packageDirs(root)) {
+    const pkg = readPackManifest(dir);
     if (pkg?.cinatra?.kind !== "artifact") continue;
     const artifact = pkg.cinatra.artifact;
     // A manifest declaring no `objectTypes` mints NO type (the bridge's no-op
