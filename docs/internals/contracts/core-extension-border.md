@@ -440,6 +440,25 @@ extension's identity is declared as such).
 Next stage: the declared property of cinatra#5481 that marks a value as an extension identity, so the
 read positions follow the declaration instead of operand names.
 
+Stage 3 (cinatra#5481, stage 1, rule `vendor-short-name-decision-in-core-screen`) reads the literal
+instead of the operand: in a product file whose name ends in `.tsx`, an equality comparison (`===`,
+`==`, `!==`, `!=`) of a vendor short name (the same derived set) with ANY other value (a local such as
+`selected`, `modal` or `v`, a property, a call result, an optional chain), and a `case` label of such
+a string in a `switch` over any expression. No author has to declare or name the value for the place
+to be read. A place that stage 2 reports is left to stage 2, so a comparison is reported once. It
+landed with the comparisons core's screens held on LLM providers and one connector, each recorded
+with its removing issue.
+
+Stated limits of stage 3: `.ts` files are not read, because there core compares the short name
+`github` with the source kind of an installed package (`source.type`, `provenance.type`,
+`sourceKind`: where a package came from, core's own value), and the literal alone cannot tell that
+from a branch on the GitHub extension; `.includes(...)` and other call arguments, element access
+(`x["name"]`), object keys and names outside the vendor set are not read either.
+
+Next stage: the same reading in `.ts` files (core's branches on `stored`, `bound`, `providerRaw`, a
+call result and `event.source`), once a property of the position separates the install source kind
+from an extension identity without a word list.
+
 ### `unbounded-port-member` (cinatra#4872)
 
 A host port member that takes a FREE NAME together with an UNTYPED PAYLOAD, the shape
