@@ -29,7 +29,8 @@ import {
 // ---------------------------------------------------------------------------
 // Object-registry descriptor bridge.
 //
-// Scans `extensions/cinatra-ai/*-artifact/package.json`, reads the metadata-
+// Scans `extensions/<vendor>/<package>/package.json` for a manifest declaring
+// `cinatra.kind: "artifact"`, reads the metadata-
 // only `cinatra.artifact` descriptor, and registers `ObjectTypeDefinition`(s)
 // carrying `isArtifact`. The library / serving / MCP layers then consume
 // `objectTypeRegistry.listArtifacts()` GENERICALLY — a NEW artifact type
@@ -510,7 +511,7 @@ function registerSemanticRenderersForTypes(
  * directly at `dir`). Used by the production package-store rescan
  * (`extension-artifact-bridge-rescan.ts`), where each materialized store record
  * IS the package dir (`<dataRoot>/<kind>/<slug>/<digest>/`, cinatra#791), so the
- * `<root>/*-artifact` scan layout of `registerArtifactExtensions` does not
+ * `<root>/<vendor>/<package>` scan layout of `registerArtifactExtensions` does not
  * apply. Reuses the SAME manifest validation + provenance threading as the
  * bundled scan — never imports or executes the package's code (reads
  * `package.json` only). Returns true iff a valid `kind:"artifact"` package was
@@ -553,23 +554,22 @@ export function startArtifactPackStoreSurfacePass(onlyPackage?: string): () => v
   };
 }
 
-// An artifact-extension directory is named for its package slug, which ends in
-// either the SINGULAR `-artifact` (single-type pack) or the PLURAL `-artifacts`
-// (multi-type pack) suffix — both ratified by the plural-naming decision (epic
-// cinatra#1448 / cinatra#1453, merged #1769; the host name gate
-// `GENERIC_VENDOR_ARTIFACT_NAME_RE` is `-artifacts?`). The bundled-scan layout
-// mirrors the slug, so this predicate must accept both or a plural pack (e.g.
-// `email-artifacts`) is silently skipped at boot.
-function isArtifactExtensionDirName(name: string): boolean {
-  return name.endsWith("-artifact") || name.endsWith("-artifacts");
+// A package directory is one that holds a `package.json`; whether it is an
+// artifact extension is decided by its manifest's declared `cinatra.kind`
+// (`registerOneArtifactDir`), never by the ending of its name (cinatra#5466).
+// A directory without a `package.json` is a vendor directory and is scanned
+// one level down.
+function isPackageDir(dir: string): boolean {
+  return existsSync(path.join(dir, "package.json"));
 }
 
 function scanDirForArtifacts(dir: string): number {
   if (!existsSync(dir)) return 0;
   let n = 0;
   for (const dirent of readdirSync(dir, { withFileTypes: true })) {
-    if (!dirent.isDirectory() || !isArtifactExtensionDirName(dirent.name)) continue;
+    if (!dirent.isDirectory()) continue;
     const packDir = path.join(dir, dirent.name);
+    if (!isPackageDir(packDir)) continue;
     if (registerOneArtifactDir(packDir, { source: "bundled", dir: packDir })) n += 1;
   }
   return n;
@@ -577,18 +577,21 @@ function scanDirForArtifacts(dir: string): number {
 
 /**
  * Register every `kind:"artifact"` extension under `root`. Robust to caller
- * depth: scans BOTH `<root>/*-artifact(s)` AND `<root>/<vendor>/*-artifact(s)`,
- * so it is correct whether the caller passes the `extensions/` root (dev-watcher
- * / instrumentation) or the `extensions/cinatra-ai` vendor dir
- * (registerAllObjectTypes). Idempotent — the registry is replace-by-id.
+ * depth: scans BOTH the package dirs at `<root>/*` AND those at
+ * `<root>/<vendor>/*`, so it is correct whether the caller passes the
+ * `extensions/` root (dev-watcher / instrumentation) or the
+ * `extensions/cinatra-ai` vendor dir (registerAllObjectTypes). Each package's
+ * kind is read from its manifest. Idempotent — the registry is replace-by-id.
  * Returns the count registered.
  */
 export function registerArtifactExtensions(root: string): number {
   if (!existsSync(root)) return 0;
   let registered = scanDirForArtifacts(root);
   for (const dirent of readdirSync(root, { withFileTypes: true })) {
-    if (!dirent.isDirectory() || isArtifactExtensionDirName(dirent.name)) continue;
-    registered += scanDirForArtifacts(path.join(root, dirent.name));
+    if (!dirent.isDirectory()) continue;
+    const child = path.join(root, dirent.name);
+    if (isPackageDir(child)) continue;
+    registered += scanDirForArtifacts(child);
   }
   return registered;
 }
