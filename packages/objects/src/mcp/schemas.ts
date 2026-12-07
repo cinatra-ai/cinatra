@@ -53,7 +53,7 @@ export const objectsSaveSchema = z.object({
   // The legacy `payload` alias (of rawData) and top-level `type` alias
   // (of typeHint) are removed. Use `rawData` + `typeHint` only; no
   // compatibility wrapper is provided.
-  typeHint: z.string().optional().describe("Namespaced type identifier, e.g. '@cinatra-ai/campaigns:recipients'. Must be a type ID, not a description of the data."),
+  typeHint: z.string().optional().describe("Namespaced type identifier of the form '@<scope>/<package>:<type>'. Must be a type ID, not a description of the data."),
   parentId: z.string().optional(),
   // Optional explicit ownership inputs. The server re-derives defaults
   // from actor and rejects any client-supplied values that the actor cannot
