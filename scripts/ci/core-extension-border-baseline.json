@@ -4523,11 +4523,6 @@
     },
     {
       "rule": "vendor-short-name-decision-in-core",
-      "key": "src/lib/database-metadata.ts::nango vs connectorId (comparison)",
-      "reason": "Reading a connection's configuration makes a nango-specific exception when a secret cannot be decrypted and the secret key comes from the environment. cinatra#5480 removes it."
-    },
-    {
-      "rule": "vendor-short-name-decision-in-core",
       "key": "src/lib/dev-instance-provisioning/provision-provider-connection.ts::anthropic vs fence.commitment.provider (comparison)",
       "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
     },
