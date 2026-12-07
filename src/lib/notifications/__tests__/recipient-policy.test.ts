@@ -261,9 +261,34 @@ describe("getRecipientForJob", () => {
         getRecipientForJob({ jobName: "@example-org/notes-pack/reindex-notes", jobData, status }),
       ).toEqual({ kind: "user", userId: "u-42" });
     }
+  });
+
+  it("extension job: a payload initiatorUserId never names the recipient (the extension writes its payload)", () => {
+    // Queued by u-42 (host-attached actor); the payload names another person.
     expect(
       getRecipientForJob({
         jobName: "@example-org/notes-pack/reindex-notes",
+        jobData: {
+          initiatorUserId: "u-43",
+          __actorContext: { principalType: "HumanUser", principalId: "u-42" },
+        },
+        status: "failed",
+      }),
+    ).toEqual({ kind: "user", userId: "u-42" });
+    // No host-attached actor: the payload key alone notifies nobody.
+    for (const status of ["started", "completed", "failed"] as const) {
+      expect(
+        getRecipientForJob({
+          jobName: "@example-org/notes-pack/reindex-notes",
+          jobData: { initiatorUserId: "u-43" },
+          status,
+        }),
+      ).toBeNull();
+    }
+    // A core user job keeps reading its payload initiator.
+    expect(
+      getRecipientForJob({
+        jobName: "agent-builder-execution",
         jobData: { initiatorUserId: "u-43" },
         status: "completed",
       }),

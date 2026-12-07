@@ -347,15 +347,30 @@ export function registerCorePortletKinds(): void {
   });
 
   // artifact-edit-text — ref-swap inline text edit on a parent object's
-  // configured field, through the generic object update. A config that still
-  // carries `refSwapPrimitive` validates; the value is ignored.
+  // configured field, through the generic object update. The optional
+  // `parentRevisionField` names the field that holds the artifact's
+  // representation revision beside it; both are written in one update. A config
+  // that still carries `refSwapPrimitive` validates (the value is ignored); the
+  // action refuses it without a `parentRevisionField`, because that config was
+  // written for an object that pairs the two fields.
   registerPortletKind({
     kind: "artifact-edit-text",
     version: PORTLET_VERSION,
     scopePolicy: { scopeFrom: "session", resource: "artifact", op: "object.update" },
     inputKeys: ["parentObjectId"],
     outputKeys: [],
-    validateConfig: (p) => reqConfigString(p, "parentObjectField", "port_edit_text_missing_field"),
+    validateConfig: (p) => {
+      const errors = reqConfigString(p, "parentObjectField", "port_edit_text_missing_field");
+      const revisionField = p.config.parentRevisionField;
+      if (revisionField === undefined) return errors;
+      if (typeof revisionField !== "string" || revisionField.length === 0 || revisionField === p.config.parentObjectField) {
+        errors.push({
+          code: "port_edit_text_bad_revision_field",
+          message: "portlet config.parentRevisionField must be a non-empty string other than parentObjectField",
+        });
+      }
+      return errors;
+    },
   });
 
   // artifact-version-history — parent object's ref-swap timeline.

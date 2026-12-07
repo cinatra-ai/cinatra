@@ -36,12 +36,17 @@ export type PortletActionResult<T = unknown> =
 // Artifact-edit-text — author a NEW artifact then ref-swap the parent
 // object's pointer to it through the generic object update (`objects_update`),
 // for any object type. The extension and MIME are derived server-side from
-// the gated parent object's current artifact (never from the client).
-// `refSwapPrimitive` is accepted for configs that still carry it and ignored.
+// the gated parent object's current artifact (never from the client). When the
+// tile names a `parentRevisionField`, the new representation revision is
+// written there in the same update, so an artifact/revision pair never points
+// at two different artifacts. A config that still carries `refSwapPrimitive`
+// was written for an object that pairs the two fields: without a
+// `parentRevisionField` it is refused before any artifact is created.
 // ---------------------------------------------------------------------------
 export async function editArtifactTextAction(args: {
   parentObjectId: string;
   parentObjectField: string;
+  parentRevisionField?: string;
   refSwapPrimitive?: string;
   title: string;
   content: string;
@@ -57,6 +62,26 @@ export async function editArtifactTextAction(args: {
     await enforceResourceAccess(objectResourceCheck(row), authz.primitiveActor, "object.update", authz.roleHints);
   } catch {
     return { ok: false, code: "forbidden", message: "You cannot edit this object." };
+  }
+  const revisionField =
+    typeof args.parentRevisionField === "string" && args.parentRevisionField.length > 0
+      ? args.parentRevisionField
+      : null;
+  if (revisionField === args.parentObjectField) {
+    return {
+      ok: false,
+      code: "port_edit_text_bad_revision_field",
+      message: "The tile's parentRevisionField must differ from its parentObjectField.",
+    };
+  }
+  if (args.refSwapPrimitive !== undefined && !revisionField) {
+    return {
+      ok: false,
+      code: "port_edit_text_missing_revision_field",
+      message:
+        "This tile's configuration still names a refSwapPrimitive; add parentRevisionField " +
+        "(the field holding the representation revision) to its configuration to edit here.",
+    };
   }
   const data = (row.data ?? {}) as Record<string, unknown>;
   const currentArtifactId =
@@ -74,6 +99,16 @@ export async function editArtifactTextAction(args: {
   const extension = current.primaryExtension || current.eligibleExtensions[0];
   if (!extension) return { ok: false, code: "artifact_no_extension", message: "Current artifact has no resolvable extension." };
 
+  // A locked draft is refused before a new artifact is authored for it; the
+  // generic update checks the same lock again before it writes.
+  try {
+    const { assertDraftableWriteAllowed } = await import("@/lib/objects/draftable-lock-gate");
+    await assertDraftableWriteAllowed({ orgId: authz.orgId, objectTypeId: row.type, artifactId: row.id });
+  } catch (err) {
+    if ((err as { code?: unknown } | null)?.code !== "DRAFTABLE_LOCKED") throw err;
+    return { ok: false, code: "draft_locked", message: (err as Error).message };
+  }
+
   const emitted = await authorArtifact({
     orgId: authz.orgId,
     actor: authz.actorContext,
@@ -90,7 +125,10 @@ export async function editArtifactTextAction(args: {
   try {
     await createSessionObjectsClient(authz.actorContext).update({
       objectId: row.id,
-      data: { [args.parentObjectField]: emitted.artifactId },
+      data: {
+        [args.parentObjectField]: emitted.artifactId,
+        ...(revisionField ? { [revisionField]: emitted.representationRevisionId } : {}),
+      },
     });
   } catch (err) {
     return {

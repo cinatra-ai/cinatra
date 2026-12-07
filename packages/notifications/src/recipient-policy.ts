@@ -132,7 +132,8 @@ function resolveOrganizationMemberUserIds(organizationId: string): string[] {
  * An extension package's job carries the name `<package name>/<local name>`;
  * no core job name holds "/" (the same form the background-job dispatcher
  * routes to the package-job dispatcher by). The package-job dispatcher runs
- * such a job only as the person who queued it, so it is a user-launched job.
+ * such a job only as the person who queued it, so it is a user-launched job
+ * whose recipient is that person, read from the host-attached actor only.
  */
 function isExtensionJobName(jobName: string): boolean {
   return jobName.includes("/");
@@ -236,6 +237,27 @@ const SYSTEM_JOBS = new Set<string>([
 type JobStatus = "started" | "completed" | "failed";
 
 /**
+ * The human principal of the ActorContext the host attached to the job
+ * (`__actorContext`, set by `enqueueBackgroundJob`). Only HumanUser principals
+ * carry a real user id (see ActorContext spec).
+ */
+function extractHostActorUserId(jobData: unknown): string | undefined {
+  if (!jobData || typeof jobData !== "object") return undefined;
+  const actorContext = (jobData as Record<string, unknown>).__actorContext as
+    | { principalType?: string; principalId?: string }
+    | undefined;
+  if (
+    actorContext &&
+    actorContext.principalType === "HumanUser" &&
+    typeof actorContext.principalId === "string" &&
+    actorContext.principalId
+  ) {
+    return actorContext.principalId;
+  }
+  return undefined;
+}
+
+/**
  * Extract initiatorUserId from job.data if present. Worker callers should
  * include `initiatorUserId` at the top level of `job.data` for user-launched
  * jobs. Missing initiator on a user job means no notification; failures still
@@ -248,18 +270,7 @@ function extractInitiatorUserId(jobData: unknown): string | undefined {
     return data.initiatorUserId;
   // ActorContext is also attached by enqueueBackgroundJob — fall back to its
   // principalId when the principal is a User.
-  const actorContext = data.__actorContext as
-    | { principalType?: string; principalId?: string }
-    | undefined;
-  // Only HumanUser principals carry a real user id (see ActorContext spec).
-  if (
-    actorContext &&
-    actorContext.principalType === "HumanUser" &&
-    typeof actorContext.principalId === "string"
-  ) {
-    return actorContext.principalId;
-  }
-  return undefined;
+  return extractHostActorUserId(jobData);
 }
 
 export function getRecipientForJob(args: {
@@ -268,8 +279,13 @@ export function getRecipientForJob(args: {
   status: JobStatus;
 }): NotificationRecipient | null {
   const jobName = args.jobName ?? "";
-  if (USER_INITIATED_JOBS.has(jobName) || isExtensionJobName(jobName)) {
-    const initiator = extractInitiatorUserId(args.jobData);
+  const extensionJob = isExtensionJobName(jobName);
+  if (USER_INITIATED_JOBS.has(jobName) || extensionJob) {
+    // An extension writes its own job's payload, so a payload field never
+    // names the recipient of an extension job: only the host-attached actor.
+    const initiator = extensionJob
+      ? extractHostActorUserId(args.jobData)
+      : extractInitiatorUserId(args.jobData);
     if (initiator) {
       return { kind: "user", userId: initiator };
     }

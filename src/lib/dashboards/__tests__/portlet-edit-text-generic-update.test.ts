@@ -3,7 +3,8 @@
  * artifact, the action writes the configured field through the REAL generic
  * object update (`createSessionObjectsClient` → `objects_update` handler), which
  * runs its own object.update check and draft-lock gate and records a change
- * set. Only the storage layer, the session and the artifact authoring are
+ * set. A type that pairs an artifact field with a revision field gets both
+ * written in that one update. Only the storage layer, the session and the artifact authoring are
  * stubbed. The object type and the artifact extension are made up.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -38,8 +39,8 @@ const h = vi.hoisted(() => ({
     deletedAt: null,
   } as Record<string, unknown>,
   upsertSpy: vi.fn(),
-  draftLockSpy: vi.fn(async () => undefined),
-  authorSpy: vi.fn(async () => ({
+  draftLockSpy: vi.fn<(...args: unknown[]) => Promise<undefined>>(async () => undefined),
+  authorSpy: vi.fn<(input: unknown) => Promise<Record<string, unknown>>>(async () => ({
     ok: true,
     artifactId: "art-new",
     representationRevisionId: "rev-new",
@@ -99,7 +100,10 @@ vi.mock("@cinatra-ai/llm", () => ({
 
 import { editArtifactTextAction } from "../portlet-actions";
 
+const BASE_ROW = { ...h.row };
+
 beforeEach(() => {
+  h.row = { ...BASE_ROW };
   h.enforceSpy.mockReset();
   h.enforceSpy.mockResolvedValue(undefined);
   h.upsertSpy.mockReset();
@@ -109,7 +113,8 @@ beforeEach(() => {
     version: 2,
     changeSetId: "cs-note-1",
   }));
-  h.draftLockSpy.mockClear();
+  h.draftLockSpy.mockReset();
+  h.draftLockSpy.mockResolvedValue(undefined);
   h.authorSpy.mockClear();
 });
 
@@ -143,7 +148,7 @@ describe("artifact-edit-text writes through the generic object update", () => {
     expect(returned.changeSetId).toBe("cs-note-1");
   });
 
-  it("an old config that still carries refSwapPrimitive works and the value is ignored", async () => {
+  it("an old config that carries refSwapPrimitive and no revision field is refused before any artifact", async () => {
     const res = await editArtifactTextAction({
       parentObjectId: "note-1",
       parentObjectField: "bodyArtifactId",
@@ -151,9 +156,56 @@ describe("artifact-edit-text writes through the generic object update", () => {
       title: "New body",
       content: "# Hello",
     });
+    expect(res).toMatchObject({ ok: false, code: "port_edit_text_missing_revision_field" });
+    expect((res as { message: string }).message).toContain("parentRevisionField");
+    expect(h.authorSpy).not.toHaveBeenCalled();
+    expect(h.upsertSpy).not.toHaveBeenCalled();
+  });
+
+  it("a type that pairs an artifact field with a revision field: both move together and the pair reads the new text", async () => {
+    // The made-up type keeps the body as an artifact/revision pair. The read
+    // below stands for a read keyed on BOTH ids (revision id AND artifact id),
+    // which finds nothing when the pair points at two different artifacts.
+    h.row = {
+      ...h.row,
+      data: { heading: "Kept", bodyArtifactId: "art-current", bodyRevisionId: "rev-current" },
+    };
+    const authored = new Map<string, string>([["rev-current|art-current", "old text"]]);
+    h.authorSpy.mockImplementationOnce(async (input: unknown) => {
+      authored.set("rev-new|art-new", (input as { content: string }).content);
+      return { ok: true, artifactId: "art-new", representationRevisionId: "rev-new", depth: 0, authoringStepId: "s1" };
+    });
+    const readThroughPair = (data: Record<string, unknown>) =>
+      authored.get(`${String(data.bodyRevisionId)}|${String(data.bodyArtifactId)}`) ?? null;
+
+    const res = await editArtifactTextAction({
+      parentObjectId: "note-1",
+      parentObjectField: "bodyArtifactId",
+      parentRevisionField: "bodyRevisionId",
+      refSwapPrimitive: "blog_post_update",
+      title: "New body",
+      content: "new text",
+    });
     expect(res).toEqual({ ok: true, artifactId: "art-new" });
+    expect(h.upsertSpy).toHaveBeenCalledTimes(1);
     const written = h.upsertSpy.mock.calls[0][0] as { upsertInput: { data: Record<string, unknown> } };
-    expect(written.upsertInput.data.bodyArtifactId).toBe("art-new");
+    expect(written.upsertInput.data).toEqual({ heading: "Kept", bodyArtifactId: "art-new", bodyRevisionId: "rev-new" });
+    expect(readThroughPair(written.upsertInput.data)).toBe("new text");
+    // Without the revision field the pair would read nothing.
+    expect(readThroughPair({ bodyArtifactId: "art-new", bodyRevisionId: "rev-current" })).toBeNull();
+  });
+
+  it("a locked draft is refused before a new artifact is authored", async () => {
+    h.draftLockSpy.mockRejectedValueOnce(Object.assign(new Error("the draft is published"), { code: "DRAFTABLE_LOCKED" }));
+    const res = await editArtifactTextAction({
+      parentObjectId: "note-1",
+      parentObjectField: "bodyArtifactId",
+      title: "New body",
+      content: "# Hello",
+    });
+    expect(res).toMatchObject({ ok: false, code: "draft_locked" });
+    expect(h.authorSpy).not.toHaveBeenCalled();
+    expect(h.upsertSpy).not.toHaveBeenCalled();
   });
 
   it("a person without object.update is refused before any artifact is created", async () => {

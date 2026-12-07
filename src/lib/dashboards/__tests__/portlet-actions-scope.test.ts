@@ -44,6 +44,7 @@ vi.mock("@/lib/objects-store", () => ({ getObjectById: h.getByIdSpy }));
 vi.mock("@/lib/authz/enforce-resource-access", () => ({ enforceResourceAccess: h.enforceSpy }));
 vi.mock("@/lib/artifacts/artifact-authoring", () => ({ authorArtifact: h.authorSpy }));
 vi.mock("@/lib/artifacts/artifact-service", () => ({ getArtifact: h.getArtifactSpy }));
+vi.mock("@/lib/objects/draftable-lock-gate", () => ({ assertDraftableWriteAllowed: vi.fn(async () => undefined) }));
 vi.mock("@cinatra-ai/objects", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@cinatra-ai/objects")>()),
   createSessionObjectsClient: () => ({ update: h.objectsUpdateSpy }),
@@ -64,7 +65,6 @@ describe("editArtifactTextAction — gate before effect + server-derived refs", 
     const res = await editArtifactTextAction({
       parentObjectId: "obj1",
       parentObjectField: "body",
-      refSwapPrimitive: "blog_post_update",
       title: "T",
       content: "hello",
     });
@@ -84,7 +84,6 @@ describe("editArtifactTextAction — gate before effect + server-derived refs", 
     const res = await editArtifactTextAction({
       parentObjectId: "obj1",
       parentObjectField: "body",
-      refSwapPrimitive: "blog_post_update",
       title: "T",
       content: "hello",
     });

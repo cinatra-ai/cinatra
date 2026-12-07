@@ -2,9 +2,9 @@
 
 // artifact-edit-text portlet. Inline markdown edit via the canonical
 // ref-swap: the action authors a NEW artifact then swaps the parent object's
-// configured field to it through the generic object update. The new content is
-// the ONLY trusted client input; extension/MIME are derived server-side from the
-// gated parent object.
+// configured field (and the optional revision field) to it through the generic
+// object update. The new content is the ONLY trusted client input;
+// extension/MIME are derived server-side from the gated parent object.
 import { useState, useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,6 +15,9 @@ import type { PortletComponentProps } from "./types";
 
 export function ArtifactEditTextPortlet({ config, inputs }: PortletComponentProps) {
   const parentObjectField = typeof config.parentObjectField === "string" ? config.parentObjectField : "";
+  const parentRevisionField =
+    typeof config.parentRevisionField === "string" ? config.parentRevisionField : undefined;
+  const refSwapPrimitive = typeof config.refSwapPrimitive === "string" ? config.refSwapPrimitive : undefined;
   const parentObjectId = typeof inputs.parentObjectId === "string" ? inputs.parentObjectId : null;
 
   const [title, setTitle] = useState("");
@@ -33,6 +36,8 @@ export function ArtifactEditTextPortlet({ config, inputs }: PortletComponentProp
       const res = await editArtifactTextAction({
         parentObjectId: parentObjectId!,
         parentObjectField,
+        ...(parentRevisionField ? { parentRevisionField } : {}),
+        ...(refSwapPrimitive ? { refSwapPrimitive } : {}),
         title,
         content,
       });

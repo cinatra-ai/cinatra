@@ -101,6 +101,7 @@ import { getActorContext, withActorContext } from "@cinatra-ai/llm/actor-context
 import { POLICY_VERSION, type ActorContext } from "@/lib/authz/actor-context";
 import { __dispatchBackgroundJobForS2Tests as dispatch, BACKGROUND_JOB_NAMES } from "@/lib/background-jobs";
 import { createExtensionHostContext, createExtensionProbeHostContext } from "@/lib/extension-host-context";
+import { getRecipientForJob } from "@cinatra-ai/notifications/server";
 // The two boot modules are read when a test needs them, so this file still
 // loads on a tree that lacks them (the red-first gate runs it there).
 const loadJobAccess = () => import("../extension-job-access");
@@ -343,5 +344,40 @@ describe("a package job runs with the person's CURRENT standing (cinatra#5075)",
         actor: expect.objectContaining({ principalId: person.principalId, organizationId: person.organizationId }),
       },
     ]);
+  });
+});
+
+// cinatra#5577 — the notices of a package job go to the person the HOST attached
+// when the job was queued through the real jobs port, never to a person the
+// package names in its own payload.
+describe("a package job's notices go to the person who queued it (cinatra#5577)", () => {
+  beforeEach(() => {
+    queuedJobs.length = 0;
+  });
+
+  it("queued by a person with a payload naming another person: that person is never notified", async () => {
+    const ctx = createExtensionHostContext(PKG, ["jobs"]);
+    await withActorContext(person, () => ctx.jobs.enqueue(LOCAL, { initiatorUserId: "u-somebody-else" }));
+    expect(queuedJobs).toHaveLength(1);
+    const { name, data } = queuedJobs[0]!;
+    for (const status of ["started", "completed", "failed"] as const) {
+      expect(getRecipientForJob({ jobName: name, jobData: data, status })).toEqual({
+        kind: "user",
+        userId: person.principalId,
+      });
+    }
+  });
+
+  it("queued outside any person's frame: nobody is notified, whatever the payload says", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const ctx = createExtensionHostContext(PKG, ["jobs"]);
+    await ctx.jobs.enqueue(LOCAL, { initiatorUserId: "u-somebody-else" });
+    expect(queuedJobs).toHaveLength(1);
+    const { name, data } = queuedJobs[0]!;
+    expect(data.__actorContext).toBeUndefined();
+    for (const status of ["started", "completed", "failed"] as const) {
+      expect(getRecipientForJob({ jobName: name, jobData: data, status })).toBeNull();
+    }
+    warnSpy.mockRestore();
   });
 });

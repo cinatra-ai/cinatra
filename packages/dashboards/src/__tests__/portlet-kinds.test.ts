@@ -49,6 +49,19 @@ describe("core portlet kinds", () => {
     expect(vc("artifact-edit-text", { refSwapPrimitive: "blog_post_update", parentObjectField: "postArtifactId" })).toEqual([]);
   });
 
+  it("artifact-edit-text takes an optional parentRevisionField other than parentObjectField", () => {
+    expect(vc("artifact-edit-text", { parentObjectField: "bodyArtifactId", parentRevisionField: "bodyRevisionId" })).toEqual([]);
+    expect(vc("artifact-edit-text", { parentObjectField: "bodyArtifactId", parentRevisionField: "" })[0].code).toBe(
+      "port_edit_text_bad_revision_field",
+    );
+    expect(vc("artifact-edit-text", { parentObjectField: "bodyArtifactId", parentRevisionField: 7 })[0].code).toBe(
+      "port_edit_text_bad_revision_field",
+    );
+    expect(
+      vc("artifact-edit-text", { parentObjectField: "bodyArtifactId", parentRevisionField: "bodyArtifactId" })[0].code,
+    ).toBe("port_edit_text_bad_revision_field");
+  });
+
   it("the retired artifact-edit-binary-prompt kind is neither registered nor bundled", () => {
     expect(getPortletKindDescriptor("artifact-edit-binary-prompt", V)).toBeUndefined();
     expect(PORTLET_KINDS_WITH_BUNDLED_COMPONENT as readonly string[]).not.toContain("artifact-edit-binary-prompt");
