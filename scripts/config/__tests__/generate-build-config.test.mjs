@@ -129,7 +129,7 @@ describe("generate == committed (byte-exact)", () => {
   });
 
   it.skipIf(REQUIRED_ONLY)("--check exits 0 against the committed tree", () => {
-    // red-first-expect: withGeneratedTsconfigPaths
+    // red-first-expect: artifact-renderer-aliases.json
     // Throws (non-zero exit) on drift; success = no throw.
     expect(() =>
       execFileSync("node", [GENERATOR, "--check"], { cwd: REPO_ROOT, stdio: "pipe" }),
