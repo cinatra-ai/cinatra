@@ -25,6 +25,14 @@ import * as frameSession from "@/lib/embed/frame-widget-session.client";
 const SELF = "https://app.cinatra.test";
 const SELECTORS = { assistant: "wordpress", instanceId: "inst-1" };
 
+/**
+ * A bearer value: `cwu_` or `cit_` at the START of a value, that is at the start
+ * of a string (a JSON string value or a whole URL) or right after `=`, `/`, `?`,
+ * `&` or `#` in a URL. The same four letters in the middle of random base64url
+ * text are not a bearer value and must not match.
+ */
+const BEARER_AT_BOUNDARY = /(?:^|["=/?&#])(?:cwu_|cit_)/;
+
 /** A listener registry standing in for `window`. */
 function listener() {
   const handlers: Array<(e: MessageEvent) => void> = [];
@@ -242,6 +250,29 @@ describe("failure is neutral and fail-closed", () => {
   });
 });
 
+describe("the bearer pattern of the absence check", () => {
+  it("matches a credential at a value boundary and ignores a prefix inside random base64url text", () => {
+    const atBoundary = [
+      '{"userToken":"cwu_abc123"}',
+      '["cit_abc123"]',
+      "https://app.cinatra.test/widget-auth?token=cwu_abc123",
+      "https://app.cinatra.test/widget-auth?txn=1&t=cit_abc123",
+      "https://app.cinatra.test/widget-auth#cwu_abc123",
+      "https://app.cinatra.test/cit_abc123",
+      "cwu_abc123",
+    ];
+    for (const text of atBoundary) expect(BEARER_AT_BOUNDARY.test(text), text).toBe(true);
+    const insideRandomText = [
+      '{"state":"Qk3-cwu_Zz9xLm0Pq7Rt2Vw5Yb8Cd1Fg4Hj6Kn"}',
+      '{"codeVerifier":"Ab-9Zq_cit_Lm0Pq7Rt2Vw5Yb8Cd1Fg4Hj6Kn3"}',
+      "https://app.cinatra.test/widget-auth?state=Ab-cwu_9ZqLm0Pq7Rt2",
+      "https://app.cinatra.test/widget-auth#Xq9cit_Lm0Pq7Rt2",
+      "Xcwu_abc123",
+    ];
+    for (const text of insideRandomText) expect(BEARER_AT_BOUNDARY.test(text), text).toBe(false);
+  });
+});
+
 describe("the credential is FRAME-PRIVATE — proven as an absence", () => {
   it("after a successful run nothing was stored, put in a URL, or posted anywhere", async () => {
     const storage: Record<string, string> = {};
@@ -271,13 +302,32 @@ describe("the credential is FRAME-PRIVATE — proven as an absence", () => {
 
     expect(Object.keys(storage)).toHaveLength(0);
     expect(posts).toHaveLength(0);
-    // Nothing bearer-shaped in any URL this module navigated to.
-    for (const [url] of openPopup.mock.calls) {
-      expect(String(url)).not.toMatch(/cwu_|cit_/);
+    if (!result.ok) throw new Error("the ceremony did not complete");
+
+    // The credential this run was handed is a bearer value by the pattern below,
+    // so the absence checks cannot pass on a pattern that matches nothing.
+    const handedIn = [result.credential.userToken, result.credential.transportToken];
+    for (const value of handedIn) expect(BEARER_AT_BOUNDARY.test(value)).toBe(true);
+
+    const urls = openPopup.mock.calls.map(([url]) => String(url));
+    const sent = JSON.stringify(calls);
+    // The exact credential values appear in no URL this module navigated to and
+    // in no request it sent.
+    for (const value of handedIn) {
+      for (const url of urls) expect(url).not.toContain(value);
+      expect(sent).not.toContain(value);
     }
-    // …nor in any request body it sent.
-    expect(JSON.stringify(calls)).not.toContain("cwu_");
-    expect(JSON.stringify(calls)).not.toContain("cit_");
+    // Nor does any other value that starts with a bearer prefix. The PKCE values
+    // the frame minted itself are random base64url text that may hold `cwu_` or
+    // `cit_` by chance, so they are taken out first; the exact-value check above
+    // already covers them.
+    const init = calls.find((c) => c.url === FRAME_INIT_PATH)!.body;
+    const redeem = calls.find((c) => c.url === FRAME_TOKEN_PATH)!.body;
+    const mintedValues = [init.state, init.codeChallenge, redeem.codeVerifier].map(String);
+    for (const value of mintedValues) expect(value).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    const rest = mintedValues.reduce((text, value) => text.split(value).join(""), sent);
+    expect(rest).not.toMatch(BEARER_AT_BOUNDARY);
+    for (const url of urls) expect(url).not.toMatch(BEARER_AT_BOUNDARY);
 
     vi.unstubAllGlobals();
   });
