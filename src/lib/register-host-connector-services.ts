@@ -132,6 +132,7 @@ import { computeConnectorConfigEnvOverrides } from "@/lib/connector-config-env-o
 import {
   getGoogleOAuthStatus,
   googleApiFetch,
+  readGoogleOAuthConfigurationPresenceForPreflight,
   refreshGoogleOAuthAccessTokenIfNeeded,
 } from "@cinatra-ai/google-oauth-connection";
 import {
@@ -1095,6 +1096,11 @@ export function registerHostConnectorServices(): void {
     getStatus: getGoogleOAuthStatus,
     apiFetch: googleApiFetch,
     refreshAccessTokenIfNeeded: refreshGoogleOAuthAccessTokenIfNeeded,
+    // The same reader the connection preflight uses today, so a connector that
+    // registers it as its own `connection-configuration-presence` reader cannot
+    // answer differently (cinatra#5319). No argument, presence only. Looked up
+    // when called, never when this module loads.
+    readConfigurationPresence: () => readGoogleOAuthConfigurationPresenceForPreflight(),
   });
 
   register(svc.secretsCodec, { encryptSecret, decryptSecret });

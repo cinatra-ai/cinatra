@@ -121,7 +121,10 @@ vi.mock("@/lib/nango-system", () => ({ getNangoStatus: () => ({ status: "connect
 vi.mock("@/lib/instance-secrets", () => ({ encryptSecret: (v: string) => v, decryptSecret: (v: string) => v }));
 vi.mock("@/lib/mcp-self-client", () => ({ buildAppMcpSelfClientHeaders: () => ({}) }));
 vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: () => null }));
-vi.mock("@/lib/runtime-mode", () => ({ isAppDevelopmentMode: () => devBootState.dev }));
+vi.mock("@/lib/runtime-mode", () => ({
+  isAppDevelopmentMode: () => devBootState.dev,
+  getAppRuntimeMode: () => (devBootState.dev ? "development" : "production"),
+}));
 vi.mock("@/lib/notifications", () => ({ createNotification: async () => {} }));
 vi.mock("@/lib/openai-connection-store", () => ({
   readOpenAIConnection: () => ({}),
@@ -133,6 +136,7 @@ vi.mock("@cinatra-ai/google-oauth-connection", () => ({
   getGoogleOAuthStatus: async () => ({ status: "not_connected" }),
   googleApiFetch: async () => ({}),
   refreshGoogleOAuthAccessTokenIfNeeded: async () => ({}),
+  readGoogleOAuthConfigurationPresenceForPreflight: vi.fn(async () => ({ state: "absent" })),
 }));
 // No extension-package mocks: the binder imports NO extension package since
 // the transport-DI inversion (cinatra#151 Stage 3) — the transports self-bind
@@ -351,7 +355,12 @@ import {
   type HostRuntimeModeService,
   type HostOpenAIConnectionService,
   type HostAnthropicConnectionService,
+  type HostGoogleOAuthService,
+  type HostPortName,
+  runStaticBundleActivation,
 } from "@cinatra-ai/sdk-extensions";
+import { createExtensionHostContext } from "@/lib/extension-host-context";
+import { readGoogleOAuthConfigurationPresenceForPreflight } from "@cinatra-ai/google-oauth-connection";
 import {
   HOST_CONNECTOR_SERVICE_CAPABILITIES,
   NANGO_CONNECTION_MATERIALIZER_CAPABILITY,
@@ -2029,5 +2038,99 @@ describe("wordpress-mcp dev writers bind the dev owner host-side (cinatra#4720)"
     const { orgId: _o, runBy: _r, ...unbound } = handed;
     wordpressRows.push({ ...unbound, ...stamps });
     await expect(deriveAgentRunConnectorInstanceBinding(run)).rejects.toMatchObject({ reason: "instance_unbound" });
+  });
+});
+
+describe("google OAuth configuration presence through the host context (cinatra#5319)", () => {
+  // A made-up connector outside the host build, activated by the real loader
+  // driver with the real host context builder.
+  const EXAMPLE_PKG = "@example-org/presence-connector";
+  const PRESENCE = "connection-configuration-presence";
+  const presenceReader = vi.mocked(readGoogleOAuthConfigurationPresenceForPreflight);
+
+  const exampleModule = {
+    register(ctx: {
+      capabilities: {
+        registerProvider(capability: string, provider: { packageName: string; impl: unknown }): void;
+        resolveProviders(capability: string): Array<{ packageName: string; impl: unknown }>;
+      };
+    }) {
+      ctx.capabilities.registerProvider(PRESENCE, {
+        // A claimed identity is ignored: the host binds the package name.
+        packageName: "@example-org/claimed-owner",
+        impl: {
+          readPresence: async () => {
+            const svc = ctx.capabilities
+              .resolveProviders(HOST_CONNECTOR_SERVICE_CAPABILITIES.googleOAuth)
+              .find((p) => p.packageName === "@cinatra-ai/host")?.impl as HostGoogleOAuthService | undefined;
+            return svc?.readConfigurationPresence?.() ?? { state: "unknown" };
+          },
+        },
+      });
+    },
+  };
+
+  async function activate(ports: HostPortName[]) {
+    return runStaticBundleActivation(
+      [{ packageName: EXAMPLE_PKG, serverEntry: "./dist/server.mjs", sdkAbiRange: ">=2.8.0", requestedHostPorts: ports }],
+      {
+        importServerEntry: async () => exampleModule,
+        makeContext: (name, granted) => createExtensionHostContext(name, granted),
+        abiCompatible: () => true,
+      },
+    );
+  }
+
+  function exampleReaders() {
+    return resolveCapabilityProviders(PRESENCE).filter((p) => p.packageName === EXAMPLE_PKG);
+  }
+
+  afterEach(() => {
+    invalidateProvidersForPackage(EXAMPLE_PKG);
+    presenceReader.mockReset();
+  });
+
+  it("publishes readConfigurationPresence on the host Google OAuth service", () => {
+    const svc = resolveSingle<HostGoogleOAuthService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.googleOAuth);
+    expect(typeof svc.readConfigurationPresence).toBe("function");
+  });
+
+  it("granted: the connector's own reader answers what the preflight reader answers, bound to its package", async () => {
+    const results = await activate(["capabilities"]);
+    expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).not.toContain("failed");
+    const readers = exampleReaders();
+    expect(readers).toHaveLength(1);
+    expect(resolveCapabilityProviders(PRESENCE).some((p) => p.packageName === "@example-org/claimed-owner")).toBe(false);
+    const readPresence = (readers[0].impl as { readPresence(): Promise<unknown> }).readPresence;
+    for (const state of ["present", "absent"] as const) {
+      presenceReader.mockResolvedValue({ state });
+      const viaConnector = await readPresence();
+      const viaCore = await readGoogleOAuthConfigurationPresenceForPreflight();
+      expect(viaConnector).toEqual({ state });
+      expect(viaConnector).toEqual(viaCore);
+    }
+  });
+
+  it("not granted: the capabilities port refuses and no reader is registered", async () => {
+    expect(() =>
+      createExtensionHostContext(EXAMPLE_PKG, []).capabilities.resolveProviders(
+        HOST_CONNECTOR_SERVICE_CAPABILITIES.googleOAuth,
+      ),
+    ).toThrow(/NOT GRANTED/);
+    const results = await activate([]);
+    expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).toContain("failed");
+    expect(exampleReaders()).toHaveLength(0);
+  });
+
+  it("the answer carries presence only, never a stored value", async () => {
+    presenceReader.mockImplementation(async () => {
+      const stored = { clientId: "CLIENT_ID_SENTINEL", clientSecret: "CLIENT_SECRET_SENTINEL" };
+      return { state: stored.clientId && stored.clientSecret ? "present" : "absent" };
+    });
+    const svc = resolveSingle<HostGoogleOAuthService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.googleOAuth);
+    expect(typeof svc.readConfigurationPresence).toBe("function");
+    const result = await svc.readConfigurationPresence!();
+    expect(JSON.stringify(result)).toBe(JSON.stringify({ state: "present" }));
+    expect(JSON.stringify(result)).not.toMatch(/SENTINEL/);
   });
 });
