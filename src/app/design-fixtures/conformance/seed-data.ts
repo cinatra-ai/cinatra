@@ -272,8 +272,8 @@ export const SEEDED_ARTIFACT_LOGO_DATA_URI =
  * basename collides with a mapped connector slug — the exact hazard the
  * cinatra#1325 connector-only gate exists for (the gate must DENY it).
  */
-export const SEEDED_BRAND_GATE_CONNECTOR_BASENAME = "github-connector";
-export const SEEDED_BRAND_GATE_NON_CONNECTOR_BASENAME = "plane-connector";
+export const SEEDED_BRAND_GATE_CONNECTOR_BASENAME = "mcp-server-connector";
+export const SEEDED_BRAND_GATE_NON_CONNECTOR_BASENAME = "apify-connector";
 
 export type SeededGridCard = {
   packageName: string;
@@ -323,10 +323,10 @@ export type SeededGridCard = {
 //   CONTROL     agent quote-mill — no declared logo, no mapped slug: the kind
 //               emblem, unchanged. Proves the declared-logo tier is what moved
 //               the render, not some unrelated tile change.
-//   GATE-ALLOW  connector github-connector — no declared logo, its basename
+//   GATE-ALLOW  connector mcp-server-connector — no declared logo, its basename
 //               DERIVES a mapped slug: the client-icon brand mark still
 //               resolves for a CONNECTOR.
-//   GATE-DENY   skill plane-connector — no declared logo, its basename likewise
+//   GATE-DENY   skill apify-connector — no declared logo, its basename likewise
 //               derives a mapped slug: a non-connector must NOT borrow the
 //               brand mark; it falls to its kind emblem (the cinatra#1325
 //               gate, pinned here on the live surface rather than
