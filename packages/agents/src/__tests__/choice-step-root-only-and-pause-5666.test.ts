@@ -76,6 +76,7 @@ vi.mock("@cinatra-ai/a2a", async (orig) => {
 });
 
 import { handleWayflowTaskState } from "../execution";
+import { readPausedStepChoice } from "../orchestrator-gate-predicate";
 import { compileOasAgentJson, __resetRegistryCacheForTests } from "../oas-compiler";
 import { A2UiAdapter } from "@cinatra-ai/agent-ui-protocol/server";
 import type { A2UiMessage } from "@cinatra-ai/agent-ui-protocol";
@@ -286,6 +287,8 @@ describe("cinatra#5666 — a root gate's choice, published at its pause", () => 
   });
 });
 
+const sameIdError = 'INVALID_CHOICE_DECLARATION: InputMessageNode "pick_gate" metadata.cinatra.choice';
+
 describe("cinatra#5666 — a choice on a nested gate is a compile error in every nesting form", () => {
   const nestedError = 'INVALID_CHOICE_DECLARATION: InputMessageNode "pick_gate" metadata.cinatra.choice is on a nested gate';
   const forms: Array<[string, Record<string, unknown>]> = [
@@ -323,12 +326,13 @@ describe("cinatra#5666 — a choice on a nested gate is a compile error in every
     });
   }
 
-  it("a nested flow's own component named like the root gate does not refuse the root gate", async () => {
+  it("a nested flow's own component with the root gate's id refuses the root gate", async () => {
     const res = await compile(flow("root", "pick_gate", {
       pick_gate: gate("pick_gate", declaration),
       other_flow: flowNode("other_flow", flow("other_sub", "pick_gate", { pick_gate: gate("pick_gate", undefined) })),
     }));
-    expect(res.ok, res.ok ? "" : res.error).toBe(true);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toContain(`${sameIdError} in ${PACKAGE}: the component at $.$referenced_components.other_flow.subflow.$referenced_components.pick_gate has the same id`);
   });
 
   it("a nested gate without a choice still compiles", async () => {
@@ -356,5 +360,79 @@ describe("cinatra#5666 — a choice only on a gate whose pause takes the plain b
     const res = await compile(flow("root", "pick_gate", { pick_gate: gate("pick_gate", declaration, { cinatra: { artifactReview: { targetsInput: "candidates" } } }) }));
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.error).toContain(`${where} cannot be on a gate that declares metadata.cinatra.artifactReview`);
+  });
+});
+
+describe("cinatra#5666 — a choice gate's id is the only one of its kind the run can reach", () => {
+  const savedKey = process.env.CINATRA_CONTEXT_ATTEST_KEY;
+  beforeEach(() => {
+    process.env.CINATRA_CONTEXT_ATTEST_KEY = KEY;
+  });
+  afterEach(() => {
+    if (savedKey === undefined) delete process.env.CINATRA_CONTEXT_ATTEST_KEY;
+    else process.env.CINATRA_CONTEXT_ATTEST_KEY = savedKey;
+  });
+
+  /** The root flow: the choice gate, then a FlowNode or an AgentNode, each a node of the flow. */
+  function rootWith(second: string, refs: Record<string, unknown>): Record<string, unknown> {
+    const doc = flow("root", "pick_gate", { pick_gate: gate("pick_gate", declaration), ...refs });
+    doc.nodes = [{ $component_ref: "root-start" }, { $component_ref: "pick_gate" }, { $component_ref: second }, { $component_ref: "root-end" }];
+    doc.control_flow_connections = [edge("e1", "root-start", "pick_gate"), edge("e2", "pick_gate", second), edge("e3", second, "root-end")];
+    return doc;
+  }
+  /** An AgentNode whose agent has a tool flow that holds `inner`. */
+  const toolFlowRefs = (inner: string) => ({
+    writer: { component_type: "AgentNode", id: "writer", name: "writer", agent: { $component_ref: "writer_agent" } },
+    writer_agent: {
+      component_type: "Agent", id: "writer_agent", name: "writer_agent", system_prompt: "Write.",
+      tools: [{ component_type: "FlowTool", id: "write_tool", name: "write_tool", flow: flow("tool_sub", inner, { [inner]: gate(inner, undefined) }) }],
+    },
+  });
+  const collisions: Array<[string, Record<string, unknown>, string]> = [
+    ["a subflow embedded in a FlowNode", rootWith("other_flow", {
+      other_flow: flowNode("other_flow", flow("other_sub", "nested_gate", { nested_gate: gate("pick_gate", undefined) })),
+    }), "$.$referenced_components.other_flow.subflow.$referenced_components.nested_gate"],
+    ["a referenced component nested two levels down", rootWith("other_flow", {
+      other_flow: flowNode("other_flow", { $component_ref: "other_sub" }),
+      other_sub: flow("other_sub", "inner_flow", {
+        inner_flow: flowNode("inner_flow", flow("inner_sub", "nested_gate", { nested_gate: gate("pick_gate", undefined) })),
+      }),
+    }), "$.$referenced_components.other_sub.$referenced_components.inner_flow.subflow.$referenced_components.nested_gate"],
+    ["a tool flow of an agent", rootWith("writer", toolFlowRefs("pick_gate")),
+      "$.$referenced_components.writer_agent.tools[0].flow.$referenced_components.pick_gate"],
+    ["another kind of node of the root flow", rootWith("other_flow", {
+      other_flow: { ...flowNode("other_flow", flow("other_sub", "inner_gate", { inner_gate: gate("inner_gate", undefined) })), id: "pick_gate" },
+    }), "$.$referenced_components.other_flow"],
+  ];
+  for (const [form, doc, at] of collisions) {
+    it(`refuses the same id in ${form}`, async () => {
+      const res = await compile(doc);
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.error).toBe(`${sameIdError} in ${PACKAGE}: the component at ${at} has the same id, so a pause there would be read as this gate's`);
+    });
+  }
+
+  it("a component nothing reaches does not refuse the gate", async () => {
+    const res = await compile(flow("root", "pick_gate", { pick_gate: gate("pick_gate", declaration), spare: gate("pick_gate", undefined) }));
+    expect(res.ok, res.ok ? "" : res.error).toBe(true);
+  });
+
+  it("with unique ids it compiles, and the host finds the root choice by the root gate's node only", async () => {
+    const res = await compile(rootWith("writer", toolFlowRefs("tool_gate")));
+    expect(res.ok, res.ok ? "" : res.error).toBe(true);
+    if (!res.ok) return;
+    const steps = res.value.approvalPolicy.steps;
+    expect(readPausedStepChoice(steps, { node: "pick_gate" })).toEqual({ declaration, gateNode: "pick_gate" });
+    expect(readPausedStepChoice(steps, { node: "tool_gate" })).toBeUndefined();
+    const data = await publishedSurface(res.value.approvalPolicy, [agentText(gateMessage(listA), signedClaim("pick_gate"))]);
+    expect(data.rows).toEqual(listA);
+    expect(data.read).toBe("ok");
+  });
+
+  it("a claim a child agent's runtime signs for its own task never names the parent's gate", async () => {
+    // A child agent runs as its own task: its runtime signs over that task's id.
+    const childSig = createHmac("sha256", KEY).update(`g1\n${CTX}\ntask-child-1\npick_gate`).digest("hex");
+    const data = await publishedSurface(await compiledPolicy(declaration), [agentText(gateMessage(listB), { node: "pick_gate", attestation: `g1:${childSig}` })]);
+    expect(data).toEqual({ read: "failed", rows: [] });
   });
 });

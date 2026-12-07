@@ -595,26 +595,27 @@ const NESTING_KEYS = [
   "relationships",
 ] as const;
 
-function scanModelStepsOutsideRunSteps(parsed: Record<string, unknown>): ReviewFinding[] {
-  const read = new Set<object>();
-  const readIds = new Map<string, string>();
-  forEachRunStep(parsed, ({ node, path, id }) => {
-    read.add(node);
-    if (id !== null && isModelBridgeApiNode(node) && !readIds.has(id)) readIds.set(id, path);
-  });
+/** A component the graph can reach: where it is written, its holder, and its `$referenced_components` name if it has one. */
+export type ReachableComponent = { node: Record<string, unknown>; path: string; holder: string; name?: string };
 
+/**
+ * Every component the graph can reach, each once, in document order: written
+ * where NESTING_KEYS nest components (never a payload key), and reached from the
+ * root through those keys and through `$component_ref` into
+ * `$referenced_components` (every level of which is one registry).
+ */
+export function forEachReachableComponent(parsed: Record<string, unknown>, visit: (component: ReachableComponent) => void): void {
   // One walk of the nesting keys: the registry (every `$referenced_components`
-  // entry of every level, by its name) and each model step the run does not read,
-  // with where it is written.
+  // entry of every level, by its name) and each component, with where it is written.
   const registry = new Map<string, Record<string, unknown>[]>();
-  const unread: Array<{ node: Record<string, unknown>; path: string; holder: string }> = [];
-  function collect(value: unknown, path: string, holder: string): void {
+  const written: ReachableComponent[] = [];
+  function collect(value: unknown, path: string, holder: string, name?: string): void {
     if (Array.isArray(value)) {
       value.forEach((v, i) => collect(v, `${path}[${i}]`, holder));
       return;
     }
     if (!isPlainObject(value)) return;
-    if (isModelBridgeApiNode(value) && !read.has(value)) unread.push({ node: value, path, holder });
+    if (typeof value.component_type === "string") written.push({ node: value, path, holder, ...(name !== undefined ? { name } : {}) });
     for (const key of NESTING_KEYS) {
       if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
       const child = value[key];
@@ -624,7 +625,7 @@ function scanModelStepsOutsideRunSteps(parsed: Record<string, unknown>): ReviewF
         if (isPlainObject(child)) {
           for (const [name, entry] of Object.entries(child)) {
             if (isPlainObject(entry)) registry.set(name, [...(registry.get(name) ?? []), entry]);
-            collect(entry, `${childPath}.${name}`, childPath);
+            collect(entry, `${childPath}.${name}`, childPath, name);
           }
         }
       } else {
@@ -633,7 +634,6 @@ function scanModelStepsOutsideRunSteps(parsed: Record<string, unknown>): ReviewF
     }
   }
   collect(parsed, "$", "$");
-  if (unread.length === 0) return [];
 
   // One walk of the references: from the root, through the nesting keys, and
   // through a `$component_ref` into the registry. `$referenced_components` itself
@@ -659,10 +659,28 @@ function scanModelStepsOutsideRunSteps(parsed: Record<string, unknown>): ReviewF
     }
   }
   reach(parsed);
+  const visited = new Set<object>();
+  for (const component of written) {
+    if (!reached.has(component.node) || visited.has(component.node)) continue;
+    visited.add(component.node);
+    visit(component);
+  }
+}
+
+function scanModelStepsOutsideRunSteps(parsed: Record<string, unknown>): ReviewFinding[] {
+  const read = new Set<object>();
+  const readIds = new Map<string, string>();
+  forEachRunStep(parsed, ({ node, path, id }) => {
+    read.add(node);
+    if (id !== null && isModelBridgeApiNode(node) && !readIds.has(id)) readIds.set(id, path);
+  });
+  const unread: ReachableComponent[] = [];
+  forEachReachableComponent(parsed, (component) => {
+    if (isModelBridgeApiNode(component.node) && !read.has(component.node)) unread.push(component);
+  });
 
   const findings: ReviewFinding[] = [];
   for (const { node, path, holder } of unread) {
-    if (!reached.has(node)) continue;
     const id = typeof node.id === "string" && node.id !== "" ? node.id : null;
     const twin = id !== null ? readIds.get(id) : undefined;
     findings.push({

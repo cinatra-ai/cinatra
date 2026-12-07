@@ -63,6 +63,7 @@ import {
 import type { PersistedArtifactBindingDeclaration } from "./artifact-binding";
 import { readKeyList } from "./gate-keys-not-from-run-inputs";
 import { choiceDeclarationSchema, CONTEXT_SELECTOR_SIGNATURE_KEYS, type CompiledChoiceDeclaration } from "./orchestrator-gate-predicate";
+import { forEachReachableComponent, type ReachableComponent } from "./validate-oas-runtime-invariants";
 import {
   PUBLISH_ROW_COLUMNS_MAX,
   PUBLISH_ROW_FIELD_MAX,
@@ -2162,12 +2163,21 @@ export async function compileOasAgentJson(opts: {
     const rootGateKeys = new Map<unknown, string>();
     for (const id of inputMessageNodeIds) rootGateKeys.set(localRefs[id], id);
     const found = collectChoiceGates(parsed);
+    const reachable: ReachableComponent[] = [];
+    if (found.gates.length > 0) forEachReachableComponent(parsed, (c) => reachable.push(c));
     for (const gateNode of found.gates) {
       const key = rootGateKeys.get(gateNode);
       const gateId = typeof gateNode["id"] === "string" && gateNode["id"] !== "" ? gateNode["id"] : key;
       const where = `INVALID_CHOICE_DECLARATION: InputMessageNode "${String(gateId ?? "")}" metadata.cinatra.choice`;
       if (key === undefined || gateId === undefined || found.nestedTargets.has(gateNode)) {
         return { ok: false, error: `${where} is on a nested gate: only a gate of the flow's own nodes can declare a choice yet` };
+      }
+      // The runtime signs a pause with the bare id of the step that yields, at
+      // any depth of the document; a pause of another component with this id
+      // would be read as this gate's.
+      const twin = reachable.find((c) => c.node !== gateNode && (typeof c.node["id"] === "string" && c.node["id"] !== "" ? c.node["id"] : c.name) === gateId);
+      if (twin !== undefined) {
+        return { ok: false, error: `${where} in ${opts.packageName}: the component at ${twin.path} has the same id, so a pause there would be read as this gate's` };
       }
       const gateCinatra = (gateNode["metadata"] as { cinatra?: { choice?: unknown; surfaceGateInputs?: unknown } }).cinatra;
       const inputs = gateNode["inputs"];
