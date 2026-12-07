@@ -677,12 +677,6 @@ function mergeParentLeafCinatra(
 // Path resolution for the OAS source file (traversal guard)
 // ---------------------------------------------------------------------------
 
-// Legacy slug map for the two slugs whose older directory names differ from the slug.
-const OAS_COMPILER_LEGACY_SLUG_MAP: Record<string, string> = {
-  "drupal-agent": "drupal-content-editor",
-  "wordpress-agent": "wordpress-content-editor",
-};
-
 // Derive renderer and riskClass from a child agent's own OAS so parent FlowNodes
 // don't need to redeclare metadata that belongs to the child.
 // Scans the child's $referenced_components for the first InputMessageNode that
@@ -735,7 +729,6 @@ function resolveAgentJsonPath(packageName: string): Parameters<typeof findAgentD
     root: resolveDevExtensionSourceRoot(),
     vendors: compilerVendorDirCandidates(),
     slug,
-    legacySlug: OAS_COMPILER_LEGACY_SLUG_MAP[slug] ?? slug,
   };
 }
 

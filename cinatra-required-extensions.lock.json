@@ -54,9 +54,9 @@
     {
       "packageName": "@cinatra-ai/chat-assistant-core-skill",
       "repo": "cinatra-ai/chat-assistant-core-skill",
-      "resolvedSha": "ec584587d06dc33ca904dff91e6e369a4a847def",
-      "packageVersion": "0.1.2",
-      "treeSha256": "03a5b53570f4f2c713be324c625d689dcefa7d88ceb3966a4adbf305ad62cb3e"
+      "resolvedSha": "4e30d6ea3494e03b815cea08838b5d11484785d8",
+      "packageVersion": "0.1.4",
+      "treeSha256": "d790f1de30e453626f3ca260c8995291b6f165992ae33fa81e4ceb9fa08e3f4d"
     },
     {
       "packageName": "@cinatra-ai/code-reviewer-agent",

@@ -6,8 +6,6 @@
     "cinatra.agent_templates /package_name -> @cinatra-ai/drupal-assistant (not installed)": "cinatra#5467",
     "cinatra.agent_templates /package_name -> @cinatra-ai/wordpress-assistant (not installed)": "cinatra#5467",
     "cinatra.skill_revision_contents /content -> @cinatra-ai/blog-wordpress-publish-agent": "cinatra#5409",
-    "cinatra.skill_revision_contents /content -> @cinatra-ai/email-outreach-agent": "cinatra#5409",
-    "cinatra.skills /payload/content -> @cinatra-ai/blog-wordpress-publish-agent": "cinatra#5409",
-    "cinatra.skills /payload/content -> @cinatra-ai/email-outreach-agent": "cinatra#5409"
+    "cinatra.skills /payload/content -> @cinatra-ai/blog-wordpress-publish-agent": "cinatra#5409"
   }
 }

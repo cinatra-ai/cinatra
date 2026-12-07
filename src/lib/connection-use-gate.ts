@@ -551,6 +551,41 @@ export async function auditSentinelDeny(input: {
   });
 }
 
+// The one reading of a `connection-configuration-presence` answer. The
+// connection preflight below and the host service member that publishes a
+// presence reader to extensions both use it, so they cannot read the same
+// answer differently.
+
+export type ConnectionConfigurationPresenceState = "present" | "absent" | "unknown";
+
+/**
+ * The state of a presence reader's answer. Only a non-array object whose one
+ * own key is `state`, with the value `present`, `absent` or `unknown`, is read;
+ * every other answer is `unknown`.
+ */
+export function readConfigurationPresenceState(result: unknown): ConnectionConfigurationPresenceState {
+  if (!result || typeof result !== "object" || Array.isArray(result)) return "unknown";
+  const keys = Reflect.ownKeys(result);
+  if (keys.length !== 1 || keys[0] !== "state") return "unknown";
+  const observed = (result as { state: unknown }).state;
+  return observed === "present" || observed === "absent" ? observed : "unknown";
+}
+
+/**
+ * Calls a presence reader and returns a NEW object with the one key `state`.
+ * A throw or any answer `readConfigurationPresenceState` does not accept
+ * becomes `{ state: "unknown" }`, so no other field or error text passes on.
+ */
+export async function projectConfigurationPresence(
+  read: () => Promise<unknown>,
+): Promise<{ state: ConnectionConfigurationPresenceState }> {
+  try {
+    return { state: readConfigurationPresenceState(await read()) };
+  } catch {
+    return { state: "unknown" };
+  }
+}
+
 /** Unavailable evidence is not a confirmed missing connector. It carries no
  * upstream message, response, configuration value or connection id. */
 export class ConnectionAvailabilityUnknownError extends Error {
@@ -593,15 +628,8 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
         // Resolve the live owning reader on each call. Never import its vendor
         // implementation or treat an unwired/invalid provider as a known miss.
         const result: unknown = await (impl as { readPresence(): Promise<unknown> }).readPresence();
-        if (!result || typeof result !== "object" || Array.isArray(result)) {
-          throw new ConnectionAvailabilityUnknownError();
-        }
-        const keys = Reflect.ownKeys(result);
-        if (keys.length !== 1 || keys[0] !== "state") {
-          throw new ConnectionAvailabilityUnknownError();
-        }
-        const observed = (result as { state: unknown }).state;
-        if (observed !== "present" && observed !== "absent") {
+        const observed = readConfigurationPresenceState(result);
+        if (observed === "unknown") {
           throw new ConnectionAvailabilityUnknownError();
         }
         state = observed;
