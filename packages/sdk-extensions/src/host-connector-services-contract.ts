@@ -1037,6 +1037,19 @@ export type HostGoogleOAuthService = {
     options?: Record<string, unknown>,
   ): Promise<T>;
   refreshAccessTokenIfNeeded(opts?: unknown): Promise<unknown>;
+  /**
+   * Whether the application's Google OAuth client is configured (SDK ABI
+   * 2.8.0). It takes no argument, so a caller cannot name another
+   * configuration. The answer is always a new object with the one key
+   * `state`, never a client id, a secret or a stored value: `present` (a
+   * client is configured), `absent` (it is known that none is configured) or
+   * `unknown` (the sources could not be read, or answered in any other
+   * form). It is read the way the host's connection preflight reads it. A
+   * connector registers it as its own
+   * `connection-configuration-presence` reader (cinatra#5319). Optional:
+   * a host older than 2.8.0 does not publish it, so feature-detect it.
+   */
+  readConfigurationPresence?(): Promise<{ state: "present" | "absent" | "unknown" }>;
 };
 
 /** AES-256-GCM secret codec over the host instance key (storage stays in the
