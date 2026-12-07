@@ -47,44 +47,44 @@ describe("isContextSelectorInterruptPayload (#824)", () => {
     selectedRefs: ["a"],
   });
   it("accepts a payload with slotMeta (string slotId and resolutionMode), candidates[] and selectedRefs[]", () => {
-    // red-first-expect: isContextSelectorInterruptPayload is not a function
+    // red-first-expect: is not a function
     expect(isContextSelectorInterruptPayload(context())).toBe(true);
   });
   it("accepts empty candidates and selectedRefs arrays", () => {
-    // red-first-expect: isContextSelectorInterruptPayload is not a function
+    // red-first-expect: is not a function
     expect(isContextSelectorInterruptPayload({ ...context(), candidates: [], selectedRefs: [] })).toBe(true);
   });
   it("refuses a payload without slotMeta", () => {
-    // red-first-expect: isContextSelectorInterruptPayload is not a function
+    // red-first-expect: is not a function
     expect(isContextSelectorInterruptPayload(without(context(), "slotMeta"))).toBe(false);
     expect(isContextSelectorInterruptPayload({})).toBe(false);
   });
   it("refuses a slotMeta that is null or not an object", () => {
-    // red-first-expect: isContextSelectorInterruptPayload is not a function
+    // red-first-expect: is not a function
     expect(isContextSelectorInterruptPayload({ ...context(), slotMeta: null })).toBe(false);
     expect(isContextSelectorInterruptPayload({ ...context(), slotMeta: "slot-1" })).toBe(false);
   });
   it("refuses a non-string slotId", () => {
-    // red-first-expect: isContextSelectorInterruptPayload is not a function
+    // red-first-expect: is not a function
     expect(
       isContextSelectorInterruptPayload({ ...context(), slotMeta: { slotId: 1, resolutionMode: "select" } }),
     ).toBe(false);
     expect(isContextSelectorInterruptPayload({ ...context(), slotMeta: { resolutionMode: "select" } })).toBe(false);
   });
   it("refuses a non-string resolutionMode", () => {
-    // red-first-expect: isContextSelectorInterruptPayload is not a function
+    // red-first-expect: is not a function
     expect(
       isContextSelectorInterruptPayload({ ...context(), slotMeta: { slotId: "slot-1", resolutionMode: 2 } }),
     ).toBe(false);
     expect(isContextSelectorInterruptPayload({ ...context(), slotMeta: { slotId: "slot-1" } })).toBe(false);
   });
   it("refuses candidates that are not an array", () => {
-    // red-first-expect: isContextSelectorInterruptPayload is not a function
+    // red-first-expect: is not a function
     expect(isContextSelectorInterruptPayload({ ...context(), candidates: { 0: { id: "a" } } })).toBe(false);
     expect(isContextSelectorInterruptPayload(without(context(), "candidates"))).toBe(false);
   });
   it("refuses selectedRefs that are not an array", () => {
-    // red-first-expect: isContextSelectorInterruptPayload is not a function
+    // red-first-expect: is not a function
     expect(isContextSelectorInterruptPayload({ ...context(), selectedRefs: "a" })).toBe(false);
     expect(isContextSelectorInterruptPayload(without(context(), "selectedRefs"))).toBe(false);
   });
@@ -169,26 +169,26 @@ describe("readPausedStepChoice (cinatra#5666)", () => {
     { stepNumber: 3, choice: { ...declaration, question: "" }, choiceGateNode: "gate-3" },
   ];
   it("gives the declaration and its gate node for the step whose gate is the verified node", () => {
-    // red-first-expect: readPausedStepChoice is not a function
+    // red-first-expect: is not a function
     expect(readPausedStepChoice(steps, { node: "gate-2" })).toEqual({ declaration, gateNode: "gate-2" });
   });
   it("gives the declaration and its gate node for the step that the step number names", () => {
-    // red-first-expect: readPausedStepChoice is not a function
+    // red-first-expect: is not a function
     expect(readPausedStepChoice(steps, { stepNumber: 2 })).toEqual({ declaration, gateNode: "gate-2" });
   });
   it("gives nothing for a step without a declaration", () => {
-    // red-first-expect: readPausedStepChoice is not a function
+    // red-first-expect: is not a function
     expect(readPausedStepChoice(steps, { stepNumber: 1 })).toBeUndefined();
     expect(readPausedStepChoice([{ stepNumber: 1, choiceGateNode: "gate-1" }], { node: "gate-1" })).toBeUndefined();
   });
   it("gives nothing for a node or a step number that no step holds, or for a null step number", () => {
-    // red-first-expect: readPausedStepChoice is not a function
+    // red-first-expect: is not a function
     expect(readPausedStepChoice(steps, { node: "gate-9" })).toBeUndefined();
     expect(readPausedStepChoice(steps, { stepNumber: 9 })).toBeUndefined();
     expect(readPausedStepChoice(steps, { stepNumber: null })).toBeUndefined();
   });
   it("gives nothing when the stored declaration is invalid or its gate node is missing or empty", () => {
-    // red-first-expect: readPausedStepChoice is not a function
+    // red-first-expect: is not a function
     expect(readPausedStepChoice(steps, { node: "gate-3" })).toBeUndefined();
     expect(readPausedStepChoice(steps, { stepNumber: 3 })).toBeUndefined();
     expect(readPausedStepChoice([{ stepNumber: 4, choice: declaration }], { stepNumber: 4 })).toBeUndefined();
@@ -197,7 +197,7 @@ describe("readPausedStepChoice (cinatra#5666)", () => {
     ).toBeUndefined();
   });
   it("gives nothing when the steps are not an array, and skips null entries", () => {
-    // red-first-expect: readPausedStepChoice is not a function
+    // red-first-expect: is not a function
     expect(readPausedStepChoice(undefined, { stepNumber: 2 })).toBeUndefined();
     expect(readPausedStepChoice({ 0: steps[1] }, { stepNumber: 2 })).toBeUndefined();
     expect(readPausedStepChoice([null, steps[1]], { stepNumber: 2 })).toEqual({ declaration, gateNode: "gate-2" });
