@@ -106,10 +106,13 @@ function PairedConnectorLogo({ brand, icon }: { brand: string; icon: ReactNode }
     <div
       role="img"
       aria-label={`${brand} connects to Cinatra`}
-      className="inline-flex h-10 items-center gap-1.5 rounded-control border border-line bg-surface-strong px-2.5 text-foreground"
+      data-slot="connector-logo-tile"
+      className="inline-flex h-10 items-center gap-1.5 rounded-control border border-line bg-logo-tile px-2.5 text-brand-navy"
     >
       {icon}
-      <ArrowLeftRight className="size-4 text-muted-foreground" aria-hidden="true" />
+      {/* The arrow inks the tile's own navy, softened: on the white tile a
+          `text-muted-foreground` arrow would turn light in the dark palette. */}
+      <ArrowLeftRight className="size-4 text-brand-navy/60" aria-hidden="true" />
       {/* Cinatra mark renders in brand mustard (the app-icon treatment) rather
           than the default ink. `CinatraLogo` fills with currentColor, so the
           `text-brand-mustard` token is sufficient and stays scoped to the card. */}
@@ -246,6 +249,7 @@ export function ConnectorsClient({
                 which this system does not use for an idle control. */}
             <ToggleGroupItem
               value="all"
+              data-conformance-id="connector-connection-filter"
               className="rounded-none bg-foreground/10 text-foreground hover:bg-foreground/15 data-[state=on]:bg-foreground data-[state=on]:text-surface-strong data-[state=on]:hover:bg-foreground"
             >
               <LayoutGrid data-icon="inline-start" aria-hidden="true" />
@@ -469,6 +473,7 @@ export function ConnectorsClient({
         // count of zero cards would pass against a panel rendered ABOVE a
         // still-present empty grid.
         data-testid="connectors-grid-list"
+        data-conformance-id="connector-grid"
         className={cn(
           "no-scrollbar grid gap-4 overflow-auto pt-4 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5",
           filteredConnectors.length > 0 && "faded-bottom relative pb-4 md:pb-32",
@@ -493,7 +498,14 @@ export function ConnectorsClient({
                 {paired ? (
                   <PairedConnectorLogo brand={paired.brand} icon={paired.icon} />
                 ) : (
-                  <div className="flex h-10 w-10 items-center justify-center rounded-control border border-line bg-surface-strong text-foreground">
+                  // Spec §I: each connector's real brand logo sits "on a white
+                  // tile". `bg-logo-tile` stays white in both palettes, so a logo
+                  // declared in a fixed black stays visible in dark mode, and the
+                  // navy ink keeps a `currentColor` mark legible on that white.
+                  <div
+                    data-slot="connector-logo-tile"
+                    className="flex h-10 w-10 items-center justify-center rounded-control border border-line bg-logo-tile text-brand-navy"
+                  >
                     {connector.logo ? (
                       // eslint-disable-next-line @next/next/no-img-element -- bounded, sanitized inline-SVG data URI (no remote fetch); Next <Image> is unnecessary
                       // cinatra#1482: `object-contain` makes the aspect-ratio
