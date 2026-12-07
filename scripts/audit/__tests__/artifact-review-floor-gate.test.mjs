@@ -657,10 +657,44 @@ test("the semantic rung is TYPE-EXACT — a pack's renderer does not cover a typ
 // Materialization completeness.
 // ---------------------------------------------------------------------------
 
-test("the expected fleet is the pinned locks, narrowed to artifact packs", () => {
-  const expected = expectedArtifactPackNames(REPO_ROOT);
-  assert.ok(expected.size > 5);
-  for (const n of expected) assert.match(n, /-artifacts?$/);
+// cinatra#5466: the locks carry no kind today, so every pinned pack is expected
+// on disk; the ending of its name decides nothing.
+test("the expected fleet is every pinned lock entry that declares no kind, whatever its name ends in", () => {
+  const pinned = new Set();
+  for (const rel of ["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"]) {
+    for (const e of JSON.parse(src(rel)).packages ?? []) if (e.kind === undefined) pinned.add(e.packageName);
+  }
+  assert.deepEqual([...expectedArtifactPackNames(REPO_ROOT)].sort(), [...pinned].sort());
+});
+
+test("a lock entry's declared kind decides; one without a kind is checked for presence on disk (cinatra#5466)", () => {
+  const repo = mkdtempSync(join(tmpdir(), "floor-gate-lock-kind-"));
+  const tree = mkdtempSync(join(tmpdir(), "floor-gate-lock-tree-"));
+  try {
+    writeFileSync(
+      join(repo, "cinatra-required-extensions.lock.json"),
+      JSON.stringify({
+        packages: [
+          { packageName: "@example-org/vellith" },
+          { packageName: "@example-org/quill", kind: "artifact" },
+          { packageName: "@example-org/vellith-artifact", kind: "connector" },
+        ],
+      }),
+    );
+    const expected = expectedArtifactPackNames(repo);
+    assert.deepEqual([...expected].sort(), ["@example-org/quill", "@example-org/vellith"]);
+    // A present pack counts whatever kind its manifest declares; only the
+    // absent one is missing.
+    mkdirSync(join(tree, "example-org", "vellith"), { recursive: true });
+    writeFileSync(
+      join(tree, "example-org", "vellith", "package.json"),
+      JSON.stringify({ name: "@example-org/vellith", cinatra: { kind: "connector" } }),
+    );
+    assert.deepEqual(missingArtifactPacks(expected, floorGate.discoverPackNames(tree)), ["@example-org/quill"]);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(tree, { recursive: true, force: true });
+  }
 });
 
 test("a materialized pack that declares no objectTypes is PRESENT, not missing", () => {
