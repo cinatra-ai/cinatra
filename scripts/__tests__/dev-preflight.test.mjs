@@ -2690,6 +2690,42 @@ async function reserveClosedPort() {
   }
 }
 
+// The plan under test publishes each service on its own host port and derives
+// one more from them: the nango connect port follows the nango server port by
+// the offset the preflight table states (3009 - 3003 = 6). A plan that claims
+// the same host port twice, or a derived port above 65535, is refused. So a set
+// of fixture ports is usable only when no port, and no derived port, repeats
+// another, and the derived port is still a port.
+const NANGO_CONNECT_OFFSET = (() => {
+  const connect = PREFLIGHT_HOST_PORTS.find((spec) => spec.derivedFrom);
+  const server = PREFLIGHT_HOST_PORTS.find((spec) => spec.envVar === connect.derivedFrom);
+  return connect.defaultHostPort - server.defaultHostPort;
+})();
+const derivedNangoPorts = (ports) =>
+  ports.nango === undefined ? [] : [ports.nango + NANGO_CONNECT_OFFSET];
+
+/**
+ * Reserve one closed port per key such that the whole set, with the ports the
+ * plan derives from it and any `fixed` ports the same plan also claims, holds
+ * no repeat and no port above 65535. Draws again, up to `attempts` times, and
+ * throws when no draw holds.
+ */
+async function reserveDisjointPorts(
+  keys,
+  { source = reserveClosedPort, derive = derivedNangoPorts, fixed = [], attempts = 25 } = {},
+) {
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const ports = {};
+    for (const key of keys) ports[key] = await source();
+    const all = [...fixed, ...Object.values(ports), ...derive(ports)];
+    const usable = all.every((port) => Number.isInteger(port) && port >= 1 && port <= 65535);
+    if (usable && new Set(all).size === all.length) return ports;
+  }
+  throw new Error(
+    `no set of ${keys.length} fixture ports without a shared or derived port in common after ${attempts} draws`,
+  );
+}
+
 describe("closed-port fixture allocation", () => {
   it("does not reuse a port when the allocator immediately offers it again", async () => {
     // Model the OS returning a just-closed port again, without relying on a
@@ -2722,6 +2758,62 @@ describe("closed-port fixture allocation", () => {
   });
 });
 
+describe("reserveDisjointPorts", () => {
+  const stub = (draws) => {
+    let next = 0;
+    const source = async () => draws[next++];
+    source.drawn = () => next;
+    return source;
+  };
+  const KEYS = ["nango", "redis", "app"];
+
+  it("draws again when a derived port equals another fixture port", async () => {
+    // First draw: redis sits exactly on nango's derived port. Second draw: clean.
+    const source = stub([40000, 40000 + NANGO_CONNECT_OFFSET, 40100, 41000, 41100, 41200]);
+    const ports = await reserveDisjointPorts(KEYS, { source });
+    expect(ports).toEqual({ nango: 41000, redis: 41100, app: 41200 });
+    expect(source.drawn()).toBe(6);
+  });
+
+  it("draws again when the derived port is above 65535", async () => {
+    const source = stub([65535 - NANGO_CONNECT_OFFSET + 1, 40100, 40200, 41000, 41100, 41200]);
+    const ports = await reserveDisjointPorts(KEYS, { source });
+    expect(ports.nango).toBe(41000);
+  });
+
+  it("draws again when a fixed port of the same plan is hit by a port or a derived port", async () => {
+    const source = stub([
+      40000, 40100, 40200, // nango is fixed
+      41000 - NANGO_CONNECT_OFFSET, 41100, 41200, // derived port is fixed
+      42000, 42100, 42200,
+    ]);
+    const ports = await reserveDisjointPorts(KEYS, { source, fixed: [40000, 41000] });
+    expect(ports).toEqual({ nango: 42000, redis: 42100, app: 42200 });
+  });
+
+  it("draws again when two fixture ports are the same port", async () => {
+    const source = stub([40000, 40100, 40100, 41000, 41100, 41200]);
+    const ports = await reserveDisjointPorts(KEYS, { source });
+    expect(ports.nango).toBe(41000);
+  });
+
+  it("gives up after a bounded number of draws with a clear error", async () => {
+    const source = stub(Array.from({ length: 12 }, (_, i) => (i % 3 === 0 ? 40000 : i % 3 === 1 ? 40000 + NANGO_CONNECT_OFFSET : 40100)));
+    await expect(reserveDisjointPorts(KEYS, { source, attempts: 4 })).rejects.toThrow(
+      /no set of 3 fixture ports without a shared or derived port in common after 4 draws/,
+    );
+    expect(source.drawn()).toBe(12);
+  });
+
+  it("returns real closed ports that hold the property", async () => {
+    for (let round = 0; round < 25; round += 1) {
+      const ports = await reserveDisjointPorts(["nango", "redis", "app"]);
+      const all = [...Object.values(ports), ...derivedNangoPorts(ports)];
+      expect(new Set(all).size).toBe(all.length);
+    }
+  });
+});
+
 describe("dev-server.mjs preflight (end-to-end, fake docker)", () => {
   let dir;
   let dockerLog;
@@ -2730,7 +2822,9 @@ describe("dev-server.mjs preflight (end-to-end, fake docker)", () => {
   beforeAll(async () => {
     dir = mkdtempSync(path.join(tmpdir(), "cinatra-2839-dev-"));
     dockerLog = path.join(dir, "docker-calls.log");
-    closedPort = await reserveClosedPort();
+    // The plan derives the connect port from this one, and the lane states the
+    // other three below, so none of them may be the connect port.
+    closedPort = (await reserveDisjointPorts(["nango"], { fixed: [15434, 15435, 16379] })).nango;
 
     // Fake `docker`, first on PATH: record argv + the compose interpolation env,
     // then fail. Failing keeps the launcher's bounded-wait paths short and
@@ -5134,9 +5228,16 @@ describe("check-services.mjs, run against a fixture .env.local", () => {
     await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
     upPort = listener.address().port;
 
-    for (const key of ["redis", "redisAlt", "pg", "nango", "nangoDb", "graphiti", "wayflow", "app"]) {
-      closed[key] = await reserveClosedPort();
-    }
+    // One set, checked as a whole: the plan derives the nango connect port from
+    // the nango port, and refuses a fixture in which any port or derived port is
+    // another one's (the live listener's port included).
+    Object.assign(
+      closed,
+      await reserveDisjointPorts(
+        ["redis", "redisAlt", "pg", "nango", "nangoDb", "graphiti", "wayflow", "app"],
+        { fixed: [upPort] },
+      ),
+    );
   });
 
   afterAll(() => {
