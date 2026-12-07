@@ -17,7 +17,10 @@
 //     package name (record keys, literal import specifiers) nor the bare
 //     slug as a quoted map key. A leftover reference means the regeneration
 //     did not presence-filter the entry — exactly the #109/#110 fresh-clone
-//     build-failure class this check pins.
+//     build-failure class this check pins. The scope-free short-name file
+//     (extension-short-names.ts) is the one exception for the bare slug: there
+//     it is a leftover only under a kind whose short names, as the generator
+//     catalogues them now, lack it (another scope may rightly keep the name).
 //     PLUS survivor assertions (anti-vacuity — an empty or gutted emission
 //     must fail, not pass):
 //       * every root `cinatra.systemExtensions` package still appears in
@@ -47,6 +50,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { GENERATED_MANIFEST_FILES } from "../extensions/generated-manifest-files.mjs";
+import { buildManifest, extensionShortNamesByKind } from "../extensions/generate-extension-manifest.mjs";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -89,13 +93,52 @@ if (expectPresent) {
 }
 
 let failed = false;
+
+// The scope-free short-name file (cinatra#4519) lists each short name once per
+// kind, so a short name that another catalogued package of the same kind also
+// carries (`@vendor-a/x` kept, `@vendor-b/x` absent) rightly stays. The owners
+// are the generator's own catalogue of the present tree (its records, by the
+// kind it emits them under), never a raw disk scan: a package the generator
+// does not catalogue owns no short name.
+const SHORT_NAMES_FILE = "src/lib/generated/extension-short-names.ts";
+let catalogueShortNames = null;
+try {
+  const { records } = await buildManifest();
+  catalogueShortNames = new Map(extensionShortNamesByKind(records).map(({ kind, shortNames }) => [kind, new Set(shortNames)]));
+} catch (e) {
+  console.error(`[assert-generated-maps-omit] FAIL: the generator cannot catalogue the present tree: ${e?.message ?? e}`);
+  failed = true;
+}
+function shortNameListsOf(text) {
+  const start = text.indexOf("= {");
+  const end = text.lastIndexOf("};");
+  if (start < 0 || end < start) return null;
+  try {
+    return JSON.parse(text.slice(start + 2, end + 1).replace(/,(\s*[\]}])/g, "$1"));
+  } catch {
+    return null;
+  }
+}
+
 for (const rel of GENERATED_MANIFEST_FILES) {
   const text = read(rel);
+  const shortNameLists = rel === SHORT_NAMES_FILE ? shortNameListsOf(text) : undefined;
+  if (shortNameLists === null) {
+    console.error(`[assert-generated-maps-omit] FAIL: ${rel} cannot be read as a map of short-name lists.`);
+    failed = true;
+    continue;
+  }
   for (const pkg of pkgs) {
     const slugKey = slugKeyOf(pkg);
     const hits = [];
     if (text.includes(pkg)) hits.push(`package name "${pkg}"`);
-    if (text.includes(slugKey)) hits.push(`slug key ${slugKey}`);
+    if (shortNameLists) {
+      const slug = pkg.split("/")[1];
+      const orphanKinds = Object.entries(shortNameLists)
+        .filter(([kind, names]) => Array.isArray(names) && names.includes(slug) && !catalogueShortNames?.get(kind)?.has(slug))
+        .map(([kind]) => kind);
+      if (orphanKinds.length > 0) hits.push(`short name ${slugKey} under ${orphanKinds.join(", ")} with no catalogued owner`);
+    } else if (text.includes(slugKey)) hits.push(`slug key ${slugKey}`);
     if (hits.length > 0) {
       console.error(
         `[assert-generated-maps-omit] FAIL: ${rel} still references the absent package (${hits.join(", ")}).`,

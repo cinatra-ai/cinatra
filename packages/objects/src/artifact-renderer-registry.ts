@@ -274,6 +274,22 @@ export function representationMatchSpecificity(pattern: string, mime: string): n
   return -1;
 }
 
+// The forms that can RUN SCRIPT, which the host never serves inline, whoever
+// declares them (cinatra#4847). The host's safe-transport profile knows one such
+// class: HTML, which its inline allow-list (`PREVIEW_INLINE_MIME_ALLOWLIST`,
+// src/lib/artifacts/artifact-read.ts) keeps out because it "would execute
+// scripts even under the preview sandbox", in its two registered spellings
+// (`text/html` and XHTML). SVG is not in the class: the profile serves
+// `image/svg+xml` inline under the sandbox CSP and `nosniff`.
+const SCRIPT_CAPABLE_FORMS: ReadonlySet<string> = new Set(["text/html", "application/xhtml+xml"]);
+
+/** True iff `mime` (parameters, case and surrounding space ignored) is a form
+ * that can run script, so it never resolves at the inline `preview` slot. */
+export function isScriptCapableForm(mime: string): boolean {
+  const essence = (mime.split(";", 1)[0] ?? "").trim().toLowerCase();
+  return SCRIPT_CAPABLE_FORMS.has(essence);
+}
+
 function firstPartyKey(pattern: string, slot: ArtifactUiSlot): string {
   return `${pattern}${GENERATED_KEY_SEP}${slot}`;
 }
@@ -405,6 +421,12 @@ class RepresentationProviderRegistryImpl {
    * the always-effective first-party default (the host handler/floor).
    */
   resolve(orgId: string, mime: string, slot: ArtifactUiSlot): RepresentationResolution {
+    // The `preview` slot is the INLINE capability: it opens the preview byte
+    // route and the in-core inline preview. A form that can run script never
+    // resolves there, whichever package or default claims it (cinatra#4847). The
+    // `detail` slot and every other slot are unchanged, so a package's detail
+    // view still resolves and the bytes stay downloadable.
+    if (slot === "preview" && isScriptCapableForm(mime)) return null;
     type Candidate = {
       spec: number;
       tierRank: number; // 1 = extension, 0 = first-party
