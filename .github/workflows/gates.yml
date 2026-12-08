@@ -92,6 +92,7 @@ jobs:
               # local actions the job uses
               - 'scripts/ci/**'
               - 'scripts/extensions/**'
+              - 'scripts/build-authz-inventory.mjs'
               - '.github/actions/**'
               - 'vitest.config.ts'
               - 'vitest.placeholder-db-url.ts'
