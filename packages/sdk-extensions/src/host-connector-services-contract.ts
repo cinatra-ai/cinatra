@@ -1286,7 +1286,7 @@ export const SOCIAL_POST_CAPABILITY = "social-post";
 export const CRM_PROVIDER_CAPABILITY = "crm-provider";
 
 /** The pm-provider capability id concrete PM (project-management) providers
- *  register under (plane-connector today). The host PM bridge
+ *  register under (a PM provider extension). The host PM bridge
  *  (src/lib/register-pm-providers.ts) feeds the SDK PM provider registry's
  *  external resolver from this capability — same shape as crm-provider. */
 export const PM_PROVIDER_CAPABILITY = "pm-provider";
@@ -1298,7 +1298,7 @@ export const PM_PROVIDER_CAPABILITY = "pm-provider";
 export const BLOG_PROVIDER_CAPABILITY = "blog-provider";
 
 /** The pm-work-store capability id concrete PM work-item STORE providers register
- *  under (the "PmConnector v2" typed CRUD surface; plane-connector today). A
+ *  under (the "PmConnector v2" typed CRUD surface). A
  *  SEPARATE id from `pm-provider` so the trigger-mirror seam (`PmConnector`) and
  *  the work-item CRUD seam (`PmWorkStore`) evolve independently and a CRUD-only
  *  provider need not implement the mirror. The host store bridge
