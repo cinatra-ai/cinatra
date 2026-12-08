@@ -1566,13 +1566,13 @@
       "primitiveName": "social_media_publish",
       "file": "extensions/cinatra-ai/social-media-connector/src/mcp/module.ts",
       "road": "mcp",
-      "line": 47
+      "line": 55
     },
     {
       "primitiveName": "social_media_publish",
       "file": "extensions/cinatra-ai/social-media-connector/src/register.ts",
       "road": "register_ctx",
-      "line": 102
+      "line": 112
     },
     {
       "primitiveName": "trigger_config_delete",
