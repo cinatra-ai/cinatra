@@ -910,10 +910,9 @@
     },
     "packages/cli/src/__tests__/cinatra-dev-extensions.test.mjs": {
       "@cinatra-ai/anthropic-connector": 1,
-      "@cinatra-ai/chat-assistant-core-skill": 1,
-      "@cinatra-ai/email-outreach-agent": 4,
+      "@cinatra-ai/email-outreach-agent": 3,
       "@cinatra-ai/nango-connector": 5,
-      "@cinatra-ai/resend-connector": 20
+      "@cinatra-ai/resend-connector": 19
     },
     "packages/cli/src/__tests__/dev-repo-sync-marker-debris.test.mjs": {
       "@cinatra-ai/apollo-prospecting-agent": 1

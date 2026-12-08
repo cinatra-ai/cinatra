@@ -664,7 +664,7 @@ export function validateNonSkillExtensionPackage(input) {
       violation(
         "skill-md-in-non-skill-package",
         `${packageName} (kind:"${kind}") ships ${rel} — a non-skill extension must not embed a skill. ` +
-          `Extract it into a \`-skill\` extension and declare a dependency edge, or fold it into the ` +
+          `Extract it into an extension of kind skill (\`cinatra.kind: "skill"\`) and declare a dependency edge, or fold it into the ` +
           `extension's own configuration.`,
         rel,
       ),

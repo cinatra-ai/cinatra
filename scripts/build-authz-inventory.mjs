@@ -102,7 +102,8 @@ const check = args.includes("--check");
 // `--root <dir>` runs the builder on another tree (a test fixture).
 const rootArg = args.indexOf("--root");
 // The real path: TypeScript reports resolved modules by their real path.
-const ROOT = realpathSync(
+// `scanRegistrations` sets it for the duration of one scan of another tree.
+let ROOT = realpathSync(
   rootArg === -1 ? resolve(fileURLToPath(import.meta.url), "../..") : resolve(args[rootArg + 1] ?? ""),
 );
 const ROOTS = ["packages", "extensions", "src"];
@@ -678,6 +679,26 @@ function scanRegisterCtx() {
   return out;
 }
 
+/**
+ * The builder's scan of the tree at `root`: every row the builder reads, on
+ * every road, before anything is written (`[{ primitiveName, file, road, line }]`,
+ * `file` relative to `root`). A form the builder does not read throws, as it
+ * fails the builder. Other scripts (the tool-owner rule of
+ * scripts/audit/extension-produces-deps-gate.mjs) read owners from this scan.
+ * @param {string} root
+ */
+export function scanRegistrations(root) {
+  const previous = ROOT;
+  ROOT = realpathSync(resolve(root));
+  parsed.clear();
+  try {
+    return scan();
+  } finally {
+    ROOT = previous;
+    parsed.clear();
+  }
+}
+
 function emit() {
   const records = scan();
   const out = {
@@ -692,26 +713,30 @@ function emit() {
   return JSON.stringify(out, null, 2) + "\n";
 }
 
-let next;
-try {
-  next = emit();
-} catch (err) {
-  console.error(err instanceof Error ? err.message : String(err));
-  process.exit(1);
-}
-if (check) {
-  let current = "";
+// Importable (scanRegistrations) without running the CLI.
+const invokedDirectly = process.argv[1] && process.argv[1].endsWith("build-authz-inventory.mjs");
+if (invokedDirectly) {
+  let next;
   try {
-    current = readFileSync(OUT, "utf8");
-  } catch {
-    current = "";
-  }
-  if (current !== next) {
-    console.error("authz inventory drift: " + OUT + " is stale. Run `pnpm authz:inventory` to refresh.");
+    next = emit();
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
   }
-  console.log("authz inventory check: ok (" + JSON.parse(next).primitives.length + " primitives)");
-} else {
-  writeFileSync(OUT, next);
-  console.log("authz inventory: wrote " + OUT + " (" + JSON.parse(next).primitives.length + " primitives)");
+  if (check) {
+    let current = "";
+    try {
+      current = readFileSync(OUT, "utf8");
+    } catch {
+      current = "";
+    }
+    if (current !== next) {
+      console.error("authz inventory drift: " + OUT + " is stale. Run `pnpm authz:inventory` to refresh.");
+      process.exit(1);
+    }
+    console.log("authz inventory check: ok (" + JSON.parse(next).primitives.length + " primitives)");
+  } else {
+    writeFileSync(OUT, next);
+    console.log("authz inventory: wrote " + OUT + " (" + JSON.parse(next).primitives.length + " primitives)");
+  }
 }

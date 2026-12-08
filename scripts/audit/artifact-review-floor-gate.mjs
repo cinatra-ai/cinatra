@@ -277,12 +277,17 @@ export function declaredFormMimes(accepts, dashboardMime) {
 // Discovery — the shipped registry the review path resolves through.
 // ---------------------------------------------------------------------------
 
-/** The pinned-lock reading of an artifact pack: the locks carry a package name
- * and no kind, and an absent pack has no manifest to read, so the completeness
- * check still names the expected packs by this ending (cinatra#5466). The
- * discovery below reads each pack's kind from its manifest. */
-export function isArtifactExtensionDirName(name) {
-  return name.endsWith("-artifact") || name.endsWith("-artifacts");
+/** Every package the tree carries ON DISK, by the name its manifest declares,
+ * whatever its kind. The completeness check compares the pinned locks against
+ * this set: a pinned pack whose lock entry declares no kind can only be checked
+ * for presence, because an absent pack has no manifest to read its kind from. */
+export function discoverPackNames(root) {
+  const names = new Set();
+  for (const dir of packageDirs(root)) {
+    const pkg = readPackManifest(dir);
+    if (typeof pkg?.name === "string") names.add(pkg.name);
+  }
+  return names;
 }
 
 /** Every artifact-pack DIRECTORY the tree carries, by package name — including a
@@ -463,8 +468,12 @@ export function classifyDeclaredTypes(input) {
  * scan is not enough: a tree missing one companion repo would simply not see
  * that pack's types, and a floor type it introduces would be reported by
  * neither `added` nor `stale`. The expected set is the union of the two
- * committed clone-back locks, narrowed to the artifact-pack naming convention
- * the bridge's own scan uses.
+ * committed clone-back locks. The kind is never read from the ending of a name
+ * (cinatra#5466): an entry that declares a kind (`kind`) is expected only when
+ * it declares `artifact`; an entry that declares none is expected too, because
+ * an absent pack has no manifest to read its kind from. Such an entry is
+ * checked for presence on disk (`discoverPackNames`), whatever its kind: this is
+ * the stated limit of the check, and it fails closed.
  */
 export function expectedArtifactPackNames(repoRoot) {
   const names = new Set();
@@ -482,7 +491,7 @@ export function expectedArtifactPackNames(repoRoot) {
     for (const entry of lock?.packages ?? []) {
       const name = entry?.packageName;
       if (typeof name !== "string") continue;
-      if (isArtifactExtensionDirName(name)) names.add(name);
+      if (entry.kind === undefined || entry.kind === "artifact") names.add(name);
     }
   }
   if (!sawLock) throw new InfraError("no clone-back lock found — cannot verify the fleet is fully materialized");
@@ -653,11 +662,11 @@ export function main(argv = process.argv.slice(2)) {
     if (!argv.includes("--allow-partial-fleet")) {
       const missing = missingArtifactPacks(
         expectedArtifactPackNames(repoRoot),
-        discoverArtifactPackNames(extensionsRoot),
+        discoverPackNames(extensionsRoot),
       );
       if (missing.length > 0) {
         throw new InfraError(
-          `the companion extension tree is PARTIALLY materialized — ${missing.length} pinned artifact pack(s) are absent ` +
+          `the companion extension tree is PARTIALLY materialized — ${missing.length} pinned pack(s) are absent ` +
             `(${missing.join(", ")}). A partial fleet hides the floor types those packs declare; ` +
             `run the clone-extensions step (node scripts/ci/sync-dev-extensions.mjs --pinned) first.`,
         );
