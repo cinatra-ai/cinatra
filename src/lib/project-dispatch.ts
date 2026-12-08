@@ -75,8 +75,6 @@ import { mintProjectDispatchAuthority } from "@/lib/org-write/agent-run-authorit
  *  site-level pattern; see packages/a2a/src/agent-executor.ts). */
 const OBO_CEILING_DISJOINT_CODE = "AGENT_OBO_CEILING_DISJOINT";
 import {
-  checkTemplateWorkerRefsAgainstDependencies,
-  templateWorkerAllowlist,
   PROJECT_TEMPLATE_NATURAL_KEY_SEPARATOR,
   type MaterializeOptions,
   type MaterializedWorkItem,
@@ -378,6 +376,11 @@ export async function dispatchProjectWorker(
       };
     }
     const projectTemplate = templateResolution.template;
+    // The template rules are host logic in the install gate module, loaded
+    // lazily like the other gate modules (see the note at the imports).
+    const { checkTemplateWorkerRefsAgainstDependencies, templateWorkerAllowlist } = await import(
+      "@cinatra-ai/agents/project-template-install-gate"
+    );
     if (projectTemplate.id !== instance.templateId) {
       return {
         status: "rejected",

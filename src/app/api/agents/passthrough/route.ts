@@ -52,7 +52,7 @@ import {
   enforceAnsweredGateProvenance,
 } from "./answered-gate-provenance";
 import { shapeObjectsUpdateInput } from "./objects-update-seam";
-import { EXTENSION_SCOPED_TOOLS } from "@/lib/extension-scoped-tools";
+import { EXTENSION_SCOPED_TOOLS, shapeObjectsSaveManyInput } from "@/lib/extension-scoped-tools";
 import { EXTENSION_TOOL_REVIEW_TARGETS_KEY } from "@/lib/extension-tool-dispatch";
 import { EXTENSION_TOOL_STEP_UNPROVEN } from "@/lib/extension-scoped-tools-refusals";
 import { RUN_FOLDER_TOOLS } from "@/lib/run-folder-tools";
@@ -371,6 +371,10 @@ TOOL_INPUT_SHAPERS.artifact_image_generate = (raw) => shapeArtifactImageInput(ra
 // The page capture tool's seam shaper (cinatra#4223): pure module, flow
 // variables wire straight to {extension, title, url, node_id}.
 TOOL_INPUT_SHAPERS.artifact_page_capture = (raw) => shapeArtifactPageCaptureInput(raw);
+
+// cinatra#5668: a list of records a flow sends as JSON text is parsed before the
+// argument preparation below, which then holds it to that preparation's rules.
+TOOL_INPUT_SHAPERS.objects_save_many = (raw) => shapeObjectsSaveManyInput(raw);
 
 // email-test-delivery run_send input shaping (#1625) — the pure shaper
 // lives in ./test-delivery-seam (zero-dep, unit-tested). It JSON-parses the
@@ -945,6 +949,8 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
           verifiedStepId: verifiedStepId ?? null,
         },
         actor: alsActorContext,
+        // cinatra#5668: objects_save_many writes under the actor objects_save gets.
+        ...(tool === "objects_save_many" ? { saveActor: actor } : {}),
       });
       if (!outcome.ok) {
         return NextResponse.json(

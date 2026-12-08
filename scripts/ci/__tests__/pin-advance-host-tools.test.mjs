@@ -39,7 +39,7 @@ const passthroughNode = (id, data) => ({
 });
 
 describe("the allowlist reader over this tree's own route", () => {
-  it("returns exactly the twenty-six names the passthrough carries", () => {
+  it("returns exactly the twenty-seven names the passthrough carries", () => {
     const allowlist = readPassthroughAllowlist(REPO_ROOT);
     expect([...allowlist].sort()).toEqual([
       "agent_run_hitl_prompts_exclude",
@@ -61,6 +61,7 @@ describe("the allowlist reader over this tree's own route", () => {
       "objects_classify",
       "objects_read",
       "objects_save",
+      "objects_save_many",
       "objects_update",
       "run_decision_items_used",
       "run_folder_list",

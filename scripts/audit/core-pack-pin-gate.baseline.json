@@ -1223,10 +1223,6 @@
     "packages/sdk-extensions/src/__tests__/env-overrides.test.ts": {
       "@cinatra-ai/nango-connector": 8
     },
-    "packages/sdk-extensions/src/__tests__/project-template-contract.test.ts": {
-      "@cinatra-ai/blog-draft-writer-agent": 2,
-      "@cinatra-ai/blog-image-prompt-agent": 2
-    },
     "packages/sdk-extensions/src/__tests__/test-host-context.test.ts": {
       "@cinatra-ai/gmail-connector": 2
     },
