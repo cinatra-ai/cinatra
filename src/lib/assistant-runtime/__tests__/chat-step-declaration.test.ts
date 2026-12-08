@@ -246,3 +246,34 @@ describe("cinatra#5102: the runtime reads a registration's chat step first", () 
     expect(labels.get("acme_thing_run")).toBe("Acme · Acme_thing_run");
   });
 });
+
+describe("cinatra#5102: core's tables name no connector's tool", () => {
+  it("gives a made-up connector's tool its declared step and no step from core's tables", async () => {
+    const plan = await import("@cinatra-ai/mcp-server/capability-plan");
+    const stamp = plan.primitiveProvenanceStamp({
+      ownerPackage: "@example-org/mail-connector",
+      resolvedVersion: "1.0.0",
+    });
+    // Names the pinned connectors register. Core's tables gave them a label or
+    // hid them; now only the registration decides their chat step.
+    turn.registrations = [
+      { name: "gmail_email_send", config: { title: "gmail_email_send", ...stamp, chatStep: { label: "Mail queued" } } },
+      { name: "linkedin_post_publish", config: { title: "linkedin_post_publish", ...stamp } },
+      { name: "appointment_schedule_list", config: { title: "appointment_schedule_list", ...stamp } },
+    ];
+    turn.calls = [
+      { name: "gmail_email_send", result: "{}" },
+      { name: "linkedin_post_publish", result: "{}" },
+      { name: "appointment_schedule_list", result: "[]" },
+    ];
+
+    const { calls, results, labels } = await runTurn();
+
+    expect(plannedFor("gmail_email_send").ownerPackage).toBe("@example-org/mail-connector");
+    expect(plannedFor("gmail_email_send").declaredChatStep).toEqual({ label: "Mail queued", hidden: null });
+    expect(labels.get("gmail_email_send")).toBe("Mail queued");
+    expect(labels.get("linkedin_post_publish")).not.toBe("LinkedIn post published");
+    expect(calls).toContain("appointment_schedule_list");
+    expect(results).toContain("appointment_schedule_list");
+  });
+});

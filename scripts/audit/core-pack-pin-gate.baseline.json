@@ -978,7 +978,7 @@
       "@cinatra-ai/drupal-mcp-connector": 3
     },
     "packages/extensions/src/__tests__/connector-pins-4248.test.ts": {
-      "@cinatra-ai/linkedin-connector": 2,
+      "@cinatra-ai/linkedin-connector": 1,
       "@cinatra-ai/linkedin-oauth-connector": 2,
       "@cinatra-ai/nango-connector": 2
     },
