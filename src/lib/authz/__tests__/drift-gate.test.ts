@@ -13,15 +13,19 @@
  *      passthrough row is no MCP primitive).
  *   5. The generated inventory is up-to-date with the source tree (running
  *      the builder in `--check` mode produces no diff).
+ *   6. The inventory holds core rows and rows of the packs the required lock
+ *      pins only: a changed core or required tool without its row fails the
+ *      check, and an optional pack's tool produces no row (cinatra#5325).
  *
  * Coverage should also assert that every recorded carve-out has a matching
  * `requireAccess(..., { carveOut: ... })` call site in code. Until then we
  * check the carve-out side only.
  */
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 
 import { CLASSIFICATION_ENTRIES, lookupClassification, type Action } from "../registry";
 import { PRIMITIVE_CLASSIFICATIONS } from "../inventory-augment";
@@ -273,6 +277,105 @@ describe("authz invariant coverage", () => {
     const parsed = JSON.parse(readFileSync(INVENTORY_PATH, "utf8")) as Record<string, unknown>;
     const volatileKeys = Object.keys(parsed).filter((k) => /generatedat|timestamp|date|time/i.test(k));
     expect(volatileKeys).toEqual([]);
+  });
+
+  describe("the inventory holds core rows and rows of required packs only (cinatra#5325)", () => {
+    // A tree with a core tool, a pack the required lock pins and a pack it does
+    // not pin. The file is written with the optional pack absent, the way the
+    // required-only job sees the tree; the optional pack is added afterwards.
+    const SERVER_REGISTER = ["server", "registerTool"].join(".");
+    const CTX_REGISTER = ["ctx", "mcp", "registerTool"].join(".");
+    const SCOPE = "@example-org";
+    const REQUIRED_PACK = `extensions/${SCOPE}/fixture-required`;
+    const OPTIONAL_PACK = `extensions/${SCOPE}/fixture-optional`;
+    const CORE_FILE = "src/lib/fixture-mcp.ts";
+    const coreFile = (name: string) =>
+      [
+        "export function register(server: { registerTool: (...a: unknown[]) => void }) {",
+        `  ${SERVER_REGISTER}("${name}", {}, async () => ({}));`,
+        "}",
+        "",
+      ].join("\n");
+    const packFile = (name: string) =>
+      [
+        "type Ctx = { mcp: { registerTool: (tool: unknown) => void } };",
+        "export function register(ctx: Ctx): void {",
+        `  ${CTX_REGISTER}({ name: "${name}", handler: async () => ({}) });`,
+        "}",
+        "",
+      ].join("\n");
+    const BASE: Record<string, string> = {
+      "tsconfig.json": JSON.stringify({ compilerOptions: { target: "ES2022", module: "esnext", moduleResolution: "bundler" } }),
+      "cinatra-required-extensions.lock.json": JSON.stringify({
+        schemaVersion: 1,
+        packages: [{ packageName: `${SCOPE}/fixture-required` }],
+      }),
+      "src/app/api/agents/passthrough/route.ts": 'const ALLOWED_TOOLS = new Set(["fixture_route_tool"]);\n',
+      [CORE_FILE]: coreFile("fixture_core_tool"),
+      [`${REQUIRED_PACK}/package.json`]: JSON.stringify({ name: `${SCOPE}/fixture-required` }),
+      [`${REQUIRED_PACK}/src/register.ts`]: packFile("fixture_required_tool"),
+    };
+    const OPTIONAL: Record<string, string> = {
+      [`${OPTIONAL_PACK}/package.json`]: JSON.stringify({ name: `${SCOPE}/fixture-optional` }),
+      [`${OPTIONAL_PACK}/src/register.ts`]: packFile("fixture_optional_tool"),
+      [`${OPTIONAL_PACK}/src/mcp.ts`]: coreFile("fixture_optional_mcp_tool"),
+    };
+    const BUILDER = resolve(REPO_ROOT, "scripts/build-authz-inventory.mjs");
+    const dirs: string[] = [];
+    afterAll(() => {
+      for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+    });
+
+    function put(dir: string, files: Record<string, string>) {
+      for (const [rel, body] of Object.entries(files)) {
+        mkdirSync(dirname(join(dir, rel)), { recursive: true });
+        writeFileSync(join(dir, rel), body);
+      }
+    }
+    /** A tree whose committed inventory the builder wrote with the optional pack absent. */
+    function committedTree(): string {
+      const dir = mkdtempSync(join(tmpdir(), "authz-drift-required-"));
+      dirs.push(dir);
+      put(dir, BASE);
+      mkdirSync(join(dir, "src/lib/authz/__generated__"), { recursive: true });
+      execFileSync(process.execPath, [BUILDER, "--root", dir], { stdio: "pipe" });
+      put(dir, OPTIONAL);
+      return dir;
+    }
+    /** The builder's --check on `dir`: "" when it passes, else its stderr. */
+    function checkFailure(dir: string): string {
+      try {
+        execFileSync(process.execPath, [BUILDER, "--root", dir, "--check"], { stdio: "pipe" });
+        return "";
+      } catch (err) {
+        return String((err as { stderr?: Buffer }).stderr ?? "") || "failed";
+      }
+    }
+    const rowNames = (dir: string) =>
+      (JSON.parse(readFileSync(join(dir, "src/lib/authz/__generated__/inventory.json"), "utf8")) as InventoryFile).primitives
+        .map((p) => p.primitiveName)
+        .sort();
+
+    it("an optional pack's tool produces no row, so its presence does not change the file", () => {
+      const dir = committedTree();
+      expect(checkFailure(dir)).toBe("");
+      execFileSync(process.execPath, [BUILDER, "--root", dir], { stdio: "pipe" });
+      expect(rowNames(dir)).toEqual(["fixture_core_tool", "fixture_required_tool", "fixture_route_tool"]);
+    });
+
+    it("a changed core tool without its row fails the check", () => {
+      const dir = committedTree();
+      expect(checkFailure(dir)).toBe("");
+      put(dir, { [CORE_FILE]: coreFile("fixture_core_tool_renamed") });
+      expect(checkFailure(dir)).toContain("is stale");
+    });
+
+    it("a changed required pack's tool without its row fails the check", () => {
+      const dir = committedTree();
+      expect(checkFailure(dir)).toBe("");
+      put(dir, { [`${REQUIRED_PACK}/src/register.ts`]: packFile("fixture_required_tool_renamed") });
+      expect(checkFailure(dir)).toContain("is stale");
+    });
   });
 
   it("inventory file is up to date with the source tree (build script --check)", () => {

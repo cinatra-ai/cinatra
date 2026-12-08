@@ -285,48 +285,6 @@
       "line": 876
     },
     {
-      "primitiveName": "apollo_administration_get",
-      "file": "extensions/cinatra-ai/apollo-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 10
-    },
-    {
-      "primitiveName": "apollo_administration_logging",
-      "file": "extensions/cinatra-ai/apollo-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 14
-    },
-    {
-      "primitiveName": "apollo_people_search",
-      "file": "extensions/cinatra-ai/apollo-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 22
-    },
-    {
-      "primitiveName": "apollo_status",
-      "file": "extensions/cinatra-ai/apollo-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 5
-    },
-    {
-      "primitiveName": "apollo_validate",
-      "file": "extensions/cinatra-ai/apollo-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 18
-    },
-    {
-      "primitiveName": "appointment_schedule_add",
-      "file": "extensions/cinatra-ai/google-appointment-schedules-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 12
-    },
-    {
-      "primitiveName": "appointment_schedule_list",
-      "file": "extensions/cinatra-ai/google-appointment-schedules-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 35
-    },
-    {
       "primitiveName": "approvals_decide",
       "file": "src/lib/approvals/approvals-mcp.ts",
       "road": "mcp",
@@ -513,18 +471,6 @@
       "line": 939
     },
     {
-      "primitiveName": "blog_connector_list",
-      "file": "extensions/cinatra-ai/blog-connector/src/mcp/module.ts",
-      "road": "mcp",
-      "line": 28
-    },
-    {
-      "primitiveName": "blog_connector_list",
-      "file": "extensions/cinatra-ai/blog-connector/src/register.ts",
-      "road": "register_ctx",
-      "line": 155
-    },
-    {
       "primitiveName": "blog_post_update",
       "file": "src/lib/blog/mcp/registry.ts",
       "road": "mcp",
@@ -621,96 +567,6 @@
       "line": 255
     },
     {
-      "primitiveName": "crm_account_create",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "road": "mcp",
-      "line": 380
-    },
-    {
-      "primitiveName": "crm_account_get",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "road": "mcp",
-      "line": 371
-    },
-    {
-      "primitiveName": "crm_account_search",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "road": "mcp",
-      "line": 362
-    },
-    {
-      "primitiveName": "crm_account_update",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "road": "mcp",
-      "line": 393
-    },
-    {
-      "primitiveName": "crm_contact_create",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "road": "mcp",
-      "line": 324
-    },
-    {
-      "primitiveName": "crm_contact_find_by_email",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "road": "mcp",
-      "line": 351
-    },
-    {
-      "primitiveName": "crm_contact_get",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "road": "mcp",
-      "line": 315
-    },
-    {
-      "primitiveName": "crm_contact_search",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "road": "mcp",
-      "line": 306
-    },
-    {
-      "primitiveName": "crm_contact_update",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "road": "mcp",
-      "line": 338
-    },
-    {
-      "primitiveName": "crm_list_create",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "road": "mcp",
-      "line": 426
-    },
-    {
-      "primitiveName": "crm_list_get",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "road": "mcp",
-      "line": 417
-    },
-    {
-      "primitiveName": "crm_list_member_add",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "road": "mcp",
-      "line": 444
-    },
-    {
-      "primitiveName": "crm_list_member_remove",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "road": "mcp",
-      "line": 456
-    },
-    {
-      "primitiveName": "crm_list_members_get",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "road": "mcp",
-      "line": 435
-    },
-    {
-      "primitiveName": "crm_list_search",
-      "file": "extensions/cinatra-ai/crm-connector/src/mcp/module.ts",
-      "road": "mcp",
-      "line": 408
-    },
-    {
       "primitiveName": "dashboards_archive",
       "file": "packages/dashboards/src/mcp/registry.ts",
       "road": "mcp",
@@ -775,54 +631,6 @@
       "file": "packages/dashboards/src/mcp/registry.ts",
       "road": "mcp",
       "line": 45
-    },
-    {
-      "primitiveName": "drupal_content_editor_run",
-      "file": "extensions/cinatra-ai/drupal-mcp-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 112
-    },
-    {
-      "primitiveName": "drupal_instances_list",
-      "file": "extensions/cinatra-ai/drupal-mcp-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 82
-    },
-    {
-      "primitiveName": "drupal_node_create_draft_revision",
-      "file": "extensions/cinatra-ai/drupal-mcp-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 97
-    },
-    {
-      "primitiveName": "drupal_node_get",
-      "file": "extensions/cinatra-ai/drupal-mcp-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 87
-    },
-    {
-      "primitiveName": "drupal_node_list",
-      "file": "extensions/cinatra-ai/drupal-mcp-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 102
-    },
-    {
-      "primitiveName": "drupal_node_publish",
-      "file": "extensions/cinatra-ai/drupal-mcp-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 107
-    },
-    {
-      "primitiveName": "drupal_node_update",
-      "file": "extensions/cinatra-ai/drupal-mcp-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 92
-    },
-    {
-      "primitiveName": "drupal_status",
-      "file": "extensions/cinatra-ai/drupal-mcp-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 76
     },
     {
       "primitiveName": "email_outreach_initial_drafts_update",
@@ -969,36 +777,6 @@
       "line": 85
     },
     {
-      "primitiveName": "gmail_aliases_list",
-      "file": "extensions/cinatra-ai/gmail-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 21
-    },
-    {
-      "primitiveName": "gmail_aliases_refresh",
-      "file": "extensions/cinatra-ai/gmail-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 25
-    },
-    {
-      "primitiveName": "gmail_email_find_reply",
-      "file": "extensions/cinatra-ai/gmail-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 33
-    },
-    {
-      "primitiveName": "gmail_email_send",
-      "file": "extensions/cinatra-ai/gmail-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 29
-    },
-    {
-      "primitiveName": "gmail_status",
-      "file": "extensions/cinatra-ai/gmail-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 16
-    },
-    {
       "primitiveName": "lifecycle_bound_card_decide",
       "file": "src/lib/lifecycle/lent-action-mcp.ts",
       "road": "mcp",
@@ -1009,42 +787,6 @@
       "file": "src/lib/lifecycle/bound-screen-fill-mcp.ts",
       "road": "mcp",
       "line": 279
-    },
-    {
-      "primitiveName": "linkedin_accounts_list",
-      "file": "extensions/cinatra-ai/linkedin-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 20
-    },
-    {
-      "primitiveName": "linkedin_destinations_list",
-      "file": "extensions/cinatra-ai/linkedin-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 24
-    },
-    {
-      "primitiveName": "linkedin_post_publish",
-      "file": "extensions/cinatra-ai/linkedin-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 28
-    },
-    {
-      "primitiveName": "linkedin_status",
-      "file": "extensions/cinatra-ai/linkedin-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 15
-    },
-    {
-      "primitiveName": "media_feed_podcast_list",
-      "file": "extensions/cinatra-ai/media-feeds-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 22
-    },
-    {
-      "primitiveName": "media_feed_youtube_list",
-      "file": "extensions/cinatra-ai/media-feeds-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 16
     },
     {
       "primitiveName": "memory_promote_request",
@@ -1219,24 +961,6 @@
       "file": "packages/permissions/src/mcp/registry.ts",
       "road": "mcp",
       "line": 29
-    },
-    {
-      "primitiveName": "plane_instances_list",
-      "file": "extensions/cinatra-ai/plane-connector/src/mcp/module.ts",
-      "road": "mcp",
-      "line": 37
-    },
-    {
-      "primitiveName": "plane_projects_list",
-      "file": "extensions/cinatra-ai/plane-connector/src/mcp/module.ts",
-      "road": "mcp",
-      "line": 48
-    },
-    {
-      "primitiveName": "plane_status",
-      "file": "extensions/cinatra-ai/plane-connector/src/mcp/module.ts",
-      "road": "mcp",
-      "line": 26
     },
     {
       "primitiveName": "project_access_check",
@@ -1563,18 +1287,6 @@
       "line": 114
     },
     {
-      "primitiveName": "social_media_publish",
-      "file": "extensions/cinatra-ai/social-media-connector/src/mcp/module.ts",
-      "road": "mcp",
-      "line": 47
-    },
-    {
-      "primitiveName": "social_media_publish",
-      "file": "extensions/cinatra-ai/social-media-connector/src/register.ts",
-      "road": "register_ctx",
-      "line": 102
-    },
-    {
       "primitiveName": "trigger_config_delete",
       "file": "packages/trigger/src/mcp/registry.ts",
       "road": "mcp",
@@ -1599,40 +1311,10 @@
       "line": 96
     },
     {
-      "primitiveName": "twenty_instances_list",
-      "file": "extensions/cinatra-ai/twenty-connector/src/mcp/module.ts",
-      "road": "mcp",
-      "line": 33
-    },
-    {
-      "primitiveName": "twenty_status",
-      "file": "extensions/cinatra-ai/twenty-connector/src/mcp/module.ts",
-      "road": "mcp",
-      "line": 22
-    },
-    {
       "primitiveName": "verification_record_render",
       "file": "src/lib/lifecycle/lifecycle-pull-mcp.ts",
       "road": "mcp",
       "line": 461
-    },
-    {
-      "primitiveName": "wordpress_site_tool_call",
-      "file": "extensions/cinatra-ai/wordpress-mcp-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 32
-    },
-    {
-      "primitiveName": "wordpress_site_tool_write",
-      "file": "extensions/cinatra-ai/wordpress-mcp-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 37
-    },
-    {
-      "primitiveName": "wordpress_site_tools_list",
-      "file": "extensions/cinatra-ai/wordpress-mcp-connector/src/mcp/registry.ts",
-      "road": "mcp",
-      "line": 42
     }
   ]
 }
