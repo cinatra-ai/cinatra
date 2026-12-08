@@ -3,6 +3,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 
 import { Redis } from "ioredis";
+import { A2UI_FRAME_MAX_BYTES, a2uiSerialisedBytes } from "@cinatra-ai/agent-ui-protocol/a2ui-messages";
 
 // ---------------------------------------------------------------------------
 // Redis Streams durable per-run event log.
@@ -30,6 +31,21 @@ import { Redis } from "ioredis";
 // ---------------------------------------------------------------------------
 
 const STREAM_MAXLEN = 1000;
+
+// The A2UI publisher writes each frame as one entry whose `channel` key is
+// last (a2ui-adapter.ts), so an A2UI entry ends with this text.
+const A2UI_ENTRY_END = ',"channel":"a2ui"}';
+
+/**
+ * True for an A2UI entry above the frame byte bound (cinatra#5680): it is not
+ * parsed, and the reader skips it as it skips an entry that does not parse.
+ */
+function isA2UiEntryAboveBound(data: string): boolean {
+  return (
+    data.endsWith(A2UI_ENTRY_END) &&
+    a2uiSerialisedBytes(data, A2UI_FRAME_MAX_BYTES) > A2UI_FRAME_MAX_BYTES
+  );
+}
 const TERMINAL_TTL_SECONDS = 3600;
 const DEFAULT_INACTIVITY_MS = 5 * 60 * 1000;
 
@@ -178,7 +194,7 @@ export async function readRecentRunEventsReverse(
         break;
       }
     }
-    if (dataIdx < 0) continue;
+    if (dataIdx < 0 || isA2UiEntryAboveBound(fields[dataIdx])) continue;
     let event: Record<string, unknown>;
     try {
       event = JSON.parse(fields[dataIdx]) as Record<string, unknown>;
@@ -290,7 +306,7 @@ export async function* readRunEvents(
             break;
           }
         }
-        if (dataIdx < 0) {
+        if (dataIdx < 0 || isA2UiEntryAboveBound(fields[dataIdx])) {
           lastYieldedId = id;
           continue;
         }

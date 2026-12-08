@@ -306,6 +306,10 @@ export default defineConfig({
         root,
         "packages/agent-ui-protocol/src/a2ui-surface-reader.ts",
       ),
+      "@cinatra-ai/agent-ui-protocol/a2ui-messages": path.join(
+        root,
+        "packages/agent-ui-protocol/src/a2ui-messages.ts",
+      ),
       "@cinatra-ai/agent-ui-protocol": path.join(
         root,
         "packages/agent-ui-protocol/src/index.ts",
