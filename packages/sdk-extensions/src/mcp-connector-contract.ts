@@ -175,6 +175,22 @@ export type ExtensionToolOutwardDeclaration = {
   subject?: { artifactId: string; representationRevisionId: string };
 };
 
+/**
+ * How the chat shows a call of this tool as a step (cinatra#5102).
+ *
+ * `label` is the text the chat shows when a call completes. `hidden: true`
+ * gives a call no step in the chat. Both are presentation only: the model sees
+ * and calls the tool exactly as without this field, and the field grants and
+ * refuses nothing. An absent field, an absent member or a value the host cannot
+ * read leaves the host's own presentation in force. The host reads this field
+ * at the one choke point every `(name, config, handler)` registration passes
+ * through. This SDK declaration is the author-facing TYPE only.
+ */
+export type ExtensionToolChatStep = {
+  label?: string;
+  hidden?: boolean;
+};
+
 export type ExtensionMcpToolConfig = {
   title?: string;
   description?: string;
@@ -194,6 +210,11 @@ export type ExtensionMcpToolConfig = {
    * `ExtensionToolOutwardDeclaration`.
    */
   outward?: ExtensionToolOutwardDeclaration;
+  /**
+   * How the chat shows a call of this tool as a step. Optional and
+   * presentation only — see `ExtensionToolChatStep`.
+   */
+  chatStep?: ExtensionToolChatStep;
 };
 
 /**
