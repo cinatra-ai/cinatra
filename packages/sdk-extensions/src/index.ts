@@ -170,7 +170,7 @@ export type { CrmRequestActor, CrmRequestActorResolver } from "./crm-request-act
 
 // PM (project-management) connector→SDK decouple (cinatra#317): provider-agnostic
 // PM contract types + the host-shared provider registry, so the host PM bridge
-// and PM provider extensions (plane-connector) depend only on the SDK, not on
+// and PM provider extensions (a PM provider extension) depend only on the SDK, not on
 // each other. Same shape as the CRM provider registry above.
 export type {
   PmConnector,
