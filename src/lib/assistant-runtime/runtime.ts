@@ -270,9 +270,6 @@ const HIDDEN_TOOL_NAMES = new Set([
   "skills_installed_resolve_for_agent",
   "agent_run_list",
   "agent_run_messages_list",
-  "email_outreach_campaign_get_workflow_state",
-  "email_outreach_async_operation_status",
-  "email_outreach_campaign_async_operation_status",
   "appointment_schedule_list",
 ]);
 
@@ -311,9 +308,6 @@ const TOOL_ACTION_LABELS: Record<string, string> = {
   "agent_source_publish": "Agent source published",
   // Chat writes contacts + accounts via canonical `objects_save` /
   // `objects_update` / `objects_delete`.
-  "campaigns_create": "Campaign created",
-  "campaigns_update": "Campaign updated",
-  "campaigns_delete": "Campaign deleted",
   "blog_project_create": "Blog project created",
   "drupal_content_editor_run":     "Drupal node edited",
   "wordpress_content_editor_run":  "WordPress post edited",

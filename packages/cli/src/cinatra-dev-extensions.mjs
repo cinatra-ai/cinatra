@@ -33,25 +33,48 @@ import { defaultRepoSyncDeps, normalizeGitHubRemote, syncOneRepo } from "./dev-r
 // `installAfterExtensionSync` in index.mjs (the `setup dev` / `setup clone` flows).
 // ---------------------------------------------------------------------------
 
-const KIND_SUFFIXES = [
-  ["-agent", "agent"],
-  ["-connector", "connector"],
-  ["-artifact", "artifact"],
-  // The retired plural `-skills` suffix is deliberately NOT accepted: the
-  // ratified packaging contract (cinatra#2089/#2090) names skill packages
-  // with the SINGULAR `-skill`, and the last plural pack was consolidated.
-  ["-skill", "skill"],
-  ["-workflow", "workflow"],
-];
+// The kinds an extension may declare. The same list as `EXTENSION_KINDS` in
+// packages/extensions/src/canonical-types.ts, which this plain-node package
+// cannot import (TypeScript source, and no dependency edge to that package).
+const EXTENSION_KINDS = ["agent", "connector", "artifact", "skill", "workflow"];
 
-/** Derive the extension kind WITHOUT cloning — from a declared `kind` or the
- * package-name suffix (best-effort; null when unknown). `--kind` filtering must
- * not require a not-yet-cloned package.json. */
-export function deriveKindFromName(pkgName, declaredKind) {
-  if (declaredKind) return declaredKind;
-  const short = String(pkgName).replace(/^@[^/]+\//, "");
-  for (const [suffix, kind] of KIND_SUFFIXES) if (short.endsWith(suffix)) return kind;
-  return null;
+// An extension's kind is the one its config entry, its lock entry or its
+// manifest (`cinatra.kind`) declares, never the ending of its package name
+// (cinatra#5466). A declared kind outside EXTENSION_KINDS, or a manifest that
+// declares none, fails with the package and the place named.
+function checkedKind(pkgName, kind, where) {
+  if (typeof kind === "string" && EXTENSION_KINDS.includes(kind)) return kind;
+  const found = kind === undefined ? "declares no kind" : `declares the unknown kind ${JSON.stringify(kind)}`;
+  throw new Error(
+    `[cinatra dev-extensions] "${pkgName}": ${where} ${found}; expected one of ${EXTENSION_KINDS.join(", ")}. ` +
+      `The kind is never read from the package name.`,
+  );
+}
+
+/** The kind a `cinatra.devExtensions` entry or its lock entry declares, or
+ * undefined when neither declares one. An entry naming a `skillFolder` is a
+ * skill: its manifest is derived with kind skill (prod-extension-acquisition). */
+function declaredKindOf(pkgName, spec, pin) {
+  if (spec.kind !== undefined) return checkedKind(pkgName, spec.kind, "its cinatra.devExtensions entry");
+  if (pin?.kind !== undefined) return checkedKind(pkgName, pin.kind, `its ${pin.source} entry`);
+  if (spec.skillFolder !== undefined) return "skill";
+  return undefined;
+}
+
+/** The kind the checkout's manifest declares (`cinatra.kind` of `<dir>/package.json`). */
+function manifestKindOf(pkgName, dir, readFile = readFileSync) {
+  const manifestPath = path.join(dir, "package.json");
+  let pkg;
+  try {
+    pkg = JSON.parse(readFile(manifestPath, "utf8"));
+  } catch (err) {
+    const why = err?.code === "ENOENT" ? "has no checkout with a package.json there yet" : `is unreadable (${err.message})`;
+    throw new Error(
+      `[cinatra dev-extensions] "${pkgName}": its kind is read from ${manifestPath}, which ${why}. ` +
+        `The kind is never read from the package name.`,
+    );
+  }
+  return checkedKind(pkgName, pkg?.cinatra?.kind, `the cinatra.kind of ${manifestPath}`);
 }
 
 // A real scoped npm name: @scope/name with conservative segment chars — NO "/"
@@ -245,7 +268,7 @@ export function loadDevExtensionPins(repoRoot, readFile = readFileSync) {
 
   const pins = new Map();
   for (const p of required) {
-    pins.set(p.packageName, { sha: p.resolvedSha, repo: p.repo, source: REQUIRED_EXTENSIONS_LOCK_FILENAME });
+    pins.set(p.packageName, { sha: p.resolvedSha, repo: p.repo, source: REQUIRED_EXTENSIONS_LOCK_FILENAME, kind: p.kind });
   }
   for (const p of dev) {
     if (pins.has(p.packageName)) {
@@ -261,7 +284,7 @@ export function loadDevExtensionPins(repoRoot, readFile = readFileSync) {
           `cinatra.devExtensions entry — stale pin; regenerate the dev lock.`,
       );
     }
-    pins.set(p.packageName, { sha: p.resolvedSha, repo: p.repo, source: DEV_EXTENSIONS_LOCK_FILENAME });
+    pins.set(p.packageName, { sha: p.resolvedSha, repo: p.repo, source: DEV_EXTENSIONS_LOCK_FILENAME, kind: p.kind });
   }
 
   for (const [pkgName, spec] of Object.entries(config)) {
@@ -310,17 +333,36 @@ export function parseDevExtensionFlags(argv = []) {
   };
 }
 
-/** Apply `--select` / `--kind` / `--exclude` (match full or short name). */
-export function selectEntries(config, flags) {
+/**
+ * Apply `--select` / `--exclude` (match full or short name), then `--kind`.
+ * An entry's `kind` is the one its config entry or lock entry (`pins`)
+ * declares, else undefined until the sync reads its manifest. `--kind` decides
+ * before the sync, so an entry that declares no kind is read from the manifest
+ * of its existing checkout under `targetRoot`; with no checkout there is no
+ * manifest to read, and the selection fails with the package named.
+ */
+export function selectEntries(config, flags, { targetRoot, pins, readFile = readFileSync } = {}) {
   const entries = Object.entries(config).map(([pkgName, spec]) => {
     const normalized = spec && typeof spec === "object" ? spec : { url: String(spec) };
-    return { pkgName, spec: normalized, kind: deriveKindFromName(pkgName, normalized.kind) };
+    return { pkgName, spec: normalized, kind: declaredKindOf(pkgName, normalized, pins?.get(pkgName)) };
   });
   const matches = (set, e) => set.includes(e.pkgName) || set.includes(shortName(e.pkgName));
   return entries.filter((e) => {
     if (flags.select.length && !matches(flags.select, e)) return false;
     if (flags.exclude.length && matches(flags.exclude, e)) return false;
-    if (flags.kinds.length && (!e.kind || !flags.kinds.includes(e.kind))) return false;
+    if (flags.kinds.length) {
+      let kind = e.kind;
+      if (kind === undefined) {
+        if (!targetRoot) {
+          throw new Error(
+            `[cinatra dev-extensions] --kind: "${e.pkgName}" declares no kind in its cinatra.devExtensions or lock entry, ` +
+              `and no checkout root was given to read its manifest from.`,
+          );
+        }
+        kind = manifestKindOf(e.pkgName, destDirForExtension(e.pkgName, e.spec, targetRoot), readFile);
+      }
+      if (!flags.kinds.includes(kind)) return false;
+    }
     return true;
   });
 }
@@ -394,7 +436,8 @@ export async function syncCinatraDevExtensions({
       detachedRepinPins = null;
     }
   }
-  const selected = selectEntries(config, flags);
+  const readFile = deps?.readFile ?? readFileSync;
+  const selected = selectEntries(config, flags, { targetRoot, pins: pins ?? detachedRepinPins, readFile });
   if (selected.length === 0) {
     log("- Dev extensions: nothing matched the --select/--kind/--exclude filters.");
     return { results: [] };
@@ -445,7 +488,8 @@ export async function syncCinatraDevExtensions({
       forceFlagHint: "--force",
       stashLabel: "cinatra setup --force (devExtensions)",
     });
-    results.push({ ...r, kind, dest });
+    // A kind no entry declares is read from the checkout the sync just made.
+    results.push({ ...r, kind: kind ?? manifestKindOf(pkgName, dest, readFile), dest });
   }
   return { results };
 }

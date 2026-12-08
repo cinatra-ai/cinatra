@@ -343,10 +343,16 @@ describe("toolbar-tokens — the type allow list may not grow against the base",
     const pinnedRun = run(root, { ...PULL_REQUEST_RUN, TYPE_ALLOWLIST_BASE: pinnedSha });
     expect(pinnedRun.ok, text(pinnedRun)).toBe(true);
     expect(text(pinnedRun)).toContain(`does not grow against the base "${pinnedSha}"`);
-    // Without the event's base the live tip is read: the unchanged entry looks like growth.
+    // Without the event's base the live tip is read: the list is unchanged since
+    // the merge base, so it is judged against the merge base and passes (cinatra#5743).
     const tip = run(root, PULL_REQUEST_RUN);
-    expect(tip.ok).toBe(false);
-    expect(text(tip)).toContain("files src/old.tsx");
+    expect(tip.ok, text(tip)).toBe(true);
+    expect(text(tip)).toContain(`does not grow against the merge base ${pinnedSha.slice(0, 12)}`);
+    // An entry the change adds still fails against the live tip.
+    const added = movedTip({ pinned: ["src/old.tsx"], live: [], head: ["src/old.tsx", "src/new.tsx"] });
+    const grew = run(added.root, PULL_REQUEST_RUN);
+    expect(grew.ok).toBe(false);
+    expect(text(grew)).toContain("src/new.tsx");
   });
 
   it("merge group: growth against the group's base commit fails, and an unchanged list passes", () => {
