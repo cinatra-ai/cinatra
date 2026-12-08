@@ -5,7 +5,7 @@
 // value beside each override. Both read the two baselines the design gates
 // already keep in step with `packages/design/src/tokens.css`:
 //
-//   - scripts/design/baselines/token-names.json    the 202 pinned names
+//   - scripts/design/baselines/token-names.json    the 211 pinned names
 //   - scripts/design/baselines/tokens-snapshot.json the value of every token
 //                                                    per scope (`pnpm design:tokens:check`)
 //
