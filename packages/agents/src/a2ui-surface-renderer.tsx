@@ -3,8 +3,8 @@
 // A general A2UI surface renderer (cinatra#5670). It draws what the surface
 // reader accepts (Column, Text, ChoicePicker, Button) with the product's
 // primitives and reports a pressed button's action as the reader resolves it.
-// Every text is drawn as a text node, never as markup. It is mounted nowhere
-// yet: the run panel mounts it in a later pull request of cinatra#5290.
+// Every text is drawn as a text node, never as markup. It is mounted by the
+// run panel for a gate's choice surface (cinatra#5785).
 //
 // A surface the reader refuses, and a surface whose action the reader refuses
 // to resolve, are drawn as the product's line for a view that cannot be drawn;
@@ -36,7 +36,79 @@ export type A2UiSurfaceRendererProps = {
   onAction: (action: A2UiSurfaceAction) => void;
   /** Disables every option and every button. */
   disabled: boolean;
+  /**
+   * The design spec anchor of the reading the caller draws (cinatra#5785). It
+   * is put on the drawn surface only, never on the line for a view that cannot
+   * be drawn.
+   */
+  conformanceId?: string;
 };
+
+const CHOICE_SURFACE_COMPONENTS = new Set(["Column", "Text", "ChoicePicker", "Button"]);
+
+function plainObject(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+/**
+ * Whether the frames of a gate's surface are a choice surface as core's choice
+ * translator publishes it (cinatra#5785): every component it defines is one of
+ * the choice surface's kinds (Column, Text, ChoicePicker, Button), and its
+ * latest whole data model states the choice's read (`read` "ok" or "failed")
+ * over a list of `rows`. Any other surface published for a gate (a form, a
+ * table, a review of an output) is not, and the gate keeps its own screen.
+ */
+export function isA2UiChoiceSurface(frames: unknown): boolean {
+  if (!Array.isArray(frames)) return false;
+  let data: Record<string, unknown> | null = null;
+  let components = 0;
+  for (const frame of frames) {
+    const message = plainObject(plainObject(frame)?.message);
+    if (message === null) return false;
+    const update = plainObject(message.updateComponents);
+    if (update !== null) {
+      if (!Array.isArray(update.components)) return false;
+      for (const c of update.components) {
+        const kind = plainObject(c)?.component;
+        if (typeof kind !== "string" || !CHOICE_SURFACE_COMPONENTS.has(kind)) return false;
+        components += 1;
+      }
+    }
+    const model = plainObject(message.updateDataModel);
+    if (model !== null && (model.path === undefined || model.path === "/")) data = plainObject(model.value);
+  }
+  return components > 0 && data !== null && (data.read === "ok" || data.read === "failed") && Array.isArray(data.rows);
+}
+
+/** The list step anchors of the artifact review spec (section I) a choice surface draws. */
+export type ChoiceSurfaceListStepAnchor = "run-list-step-multi-pick" | "run-list-step-error";
+
+/**
+ * The list step anchor a choice surface's frames draw (cinatra#5785), or null:
+ * "run-list-step-error" when its latest whole data model states a failed read,
+ * "run-list-step-multi-pick" when its read is "ok" and it defines a
+ * ChoicePicker that takes several picks. A one-pick picker, an empty list and
+ * any frames that are not a choice surface draw no list step anchor.
+ */
+export function choiceSurfaceListStepAnchor(frames: unknown): ChoiceSurfaceListStepAnchor | null {
+  if (!isA2UiChoiceSurface(frames)) return null;
+  let read: unknown = null;
+  let multiple = false;
+  for (const frame of frames as unknown[]) {
+    const message = plainObject(plainObject(frame)?.message);
+    const update = plainObject(message?.updateComponents);
+    if (update !== null && Array.isArray(update.components)) {
+      for (const c of update.components) {
+        const component = plainObject(c);
+        if (component?.component === "ChoicePicker" && component.variant === "multipleSelection") multiple = true;
+      }
+    }
+    const model = plainObject(message?.updateDataModel);
+    if (model !== null && (model.path === undefined || model.path === "/")) read = plainObject(model.value)?.read;
+  }
+  if (read === "failed") return "run-list-step-error";
+  return read === "ok" && multiple ? "run-list-step-multi-pick" : null;
+}
 
 type Picker = Extract<A2UiSurfaceNode, { component: "ChoicePicker" }>;
 
@@ -66,7 +138,7 @@ function Unavailable() {
   );
 }
 
-export function A2UiSurfaceRenderer({ frames, onAction, disabled }: A2UiSurfaceRendererProps) {
+export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId }: A2UiSurfaceRendererProps) {
   const read = useMemo(() => readA2UiSurface(frames), [frames]);
   // The person's picks per picker id; until a first pick, the model's selection.
   // A Map, so that an id such as `constructor` or `__proto__` reads nothing inherited.
@@ -115,20 +187,29 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled }: A2UiSurfaceR
           onAction({ name: result.name, context: Object.fromEntries(result.context.map((e) => [e.key, e.value])) });
         };
         return (
-          <Button key={node.id} type="button" className="self-start" variant={BUTTON_VARIANT[node.variant]} disabled={disabled || short} onClick={press}>
-            {draw(node.child, true)}
-          </Button>
+          // The control floor every gate page draws: right-aligned over a hairline.
+          <div key={node.id} className="flex justify-end border-t border-line pt-3">
+            <Button type="button" variant={BUTTON_VARIANT[node.variant]} disabled={disabled || short} onClick={press}>
+              {draw(node.child, true)}
+            </Button>
+          </div>
         );
       }
       case "ChoicePicker": {
         const selected = selectionOf(node);
         const optionId = (i: number) => `${elementId}/option-${i}`;
         const detailId = (i: number) => `${optionId(i)}/detail`;
+        // Each option is a row card; a picked row takes the primary border.
         const option = (o: Picker["options"][number], i: number, control: ReactNode) => (
-          <div key={o.value} className="flex items-start gap-2">
+          <div
+            key={o.value}
+            className={`flex items-start gap-2.5 rounded-control border px-3 py-2.5 ${selected.includes(o.value) ? "border-primary bg-primary/5" : "border-line bg-surface-strong"}`}
+          >
             {control}
-            <div className="flex flex-col gap-1">
-              <Label htmlFor={optionId(i)}>{o.label}</Label>
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <Label htmlFor={optionId(i)} className="font-semibold text-foreground">
+                {o.label}
+              </Label>
               {o.detail === null ? null : (
                 <span id={detailId(i)} className="text-xs text-muted-foreground">
                   {o.detail}
@@ -140,13 +221,13 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled }: A2UiSurfaceR
         const described = (o: Picker["options"][number], i: number) => (o.detail === null ? undefined : detailId(i));
         if (!node.multiple) {
           return (
-            <RadioGroup key={node.id} aria-label={node.label ?? undefined} value={selected[0] ?? ""} onValueChange={(v) => pick(node, [v])} disabled={disabled}>
+            <RadioGroup key={node.id} className="gap-2" aria-label={node.label ?? undefined} value={selected[0] ?? ""} onValueChange={(v) => pick(node, [v])} disabled={disabled}>
               {node.options.map((o, i) => option(o, i, <RadioGroupItem id={optionId(i)} value={o.value} aria-describedby={described(o, i)} />))}
             </RadioGroup>
           );
         }
         return (
-          <div key={node.id} role="group" aria-label={node.label ?? undefined} className="grid gap-3">
+          <div key={node.id} role="group" aria-label={node.label ?? undefined} className="grid gap-2">
             {node.options.map((o, i) =>
               option(
                 o,
@@ -166,5 +247,9 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled }: A2UiSurfaceR
     }
   };
 
-  return <div data-a2ui-surface="drawn">{draw(model.root, false)}</div>;
+  return (
+    <div data-a2ui-surface="drawn" data-conformance-id={conformanceId}>
+      {draw(model.root, false)}
+    </div>
+  );
 }

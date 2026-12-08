@@ -140,6 +140,15 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/**
+ * The id of the surface a paused gate of a run publishes (a2ui-adapter.ts), so
+ * the browser finds a gate's surface among the run's by the same rule
+ * (cinatra#5785).
+ */
+export function a2uiGateSurfaceId(runId: string, reviewTaskId: string): string {
+  return `${runId}:hitl:${reviewTaskId}`;
+}
+
 export function readA2UiFrame(value: unknown, runId: string): A2UiFrame | null {
   if (!isPlainObject(value)) return null;
   const kinds = A2UI_MESSAGE_TYPES.filter((kind) => kind in value);

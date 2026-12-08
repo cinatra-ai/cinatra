@@ -53,6 +53,7 @@ export type {
 
 export {
   A2UI_MESSAGE_TYPES,
+  a2uiGateSurfaceId,
   readA2UiFrame,
 } from "./a2ui-messages";
 
