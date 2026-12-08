@@ -46,9 +46,8 @@ export type ConnectorCardData = {
   name: string;
   /**
    * Sanitized inline-SVG data URI from the extension's own manifest
-   * (`cinatra.logo`). When null the card falls back to the host `ICON_BY_SLUG`
-   * map, so a bundled connector keeps its existing icon and a marketplace
-   * connector can render its own logo with no host edit.
+   * (`cinatra.logo`). When null the card falls back to `iconForSlug` (the map
+   * of connectors that declare no logo yet, else a neutral plug).
    */
   logo?: string | null;
   connected: boolean;
@@ -93,7 +92,7 @@ type SortOrder = "asc" | "desc";
 // ---------------------------------------------------------------------------
 // Paired logos — the bidirectional assistant connectors render
 // `[brand] ⇄ [Cinatra]` in the card's logo area instead of the single brand
-// mark. (The plain MCP connectors keep their single mark via ICON_BY_SLUG.)
+// mark. (The plain MCP connectors draw their single declared logo.)
 // ---------------------------------------------------------------------------
 
 const PAIRED_BRAND_BY_SLUG = new Map<string, { brand: string; icon: ReactNode }>([
