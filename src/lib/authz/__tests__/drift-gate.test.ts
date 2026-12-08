@@ -381,6 +381,7 @@ describe("authz invariant coverage", () => {
   it("inventory file is up to date with the source tree (build script --check)", () => {
     // Running the builder under --check exits 0 if the file matches; any
     // drift produces exit 1 + a stderr line that the test surfaces.
+    let failure: string | null = null;
     try {
       execFileSync(process.execPath, [resolve(REPO_ROOT, "scripts/build-authz-inventory.mjs"), "--check"], {
         stdio: ["ignore", "pipe", "pipe"],
@@ -390,9 +391,8 @@ describe("authz invariant coverage", () => {
       const e = err as { stderr?: Buffer | string; stdout?: Buffer | string };
       const stderr = (e.stderr ?? "").toString();
       const stdout = (e.stdout ?? "").toString();
-      throw new Error(
-        `authz inventory is stale. Run \`pnpm authz:inventory\` to refresh.\nstdout=${stdout}\nstderr=${stderr}`,
-      );
+      failure = `authz inventory is stale. Run \`pnpm authz:inventory\` to refresh.\nstdout=${stdout}\nstderr=${stderr}`;
     }
+    expect(failure).toBeNull();
   });
 });
