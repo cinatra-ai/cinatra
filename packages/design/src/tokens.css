@@ -205,7 +205,9 @@
      attention digit is always white on the brand red that never flips
      (cinatra#2460); the brand navy, the retro light ink, washes an extension
      card on hover at five percent in BOTH palettes (app-extensions §IV.3,
-     cinatra#2851), so it cannot follow `--foreground`.
+     cinatra#2851), so it cannot follow `--foreground`; a connector's brand
+     logo sits on a white tile in both palettes (app-connectors §I), so a
+     logo drawn in a fixed black stays visible on a dark page.
      They are declared in each pack block, never in `:root`, so the core holds
      no colour; `src/lib/notifications/__tests__/bell-badge-spec-treatment.test.ts`
      and `packages/agents/src/__tests__/schedule-card-chosen-row-indigo-3279.test.tsx`
@@ -216,6 +218,7 @@
   --attention-foreground: #ffffff;
   --indigo-ink-foreground: #ffffff;
   --brand-navy: #15213a;
+  --logo-tile: #ffffff;
   --accent-foreground: var(--foreground);
 }
 
@@ -352,7 +355,9 @@
      attention digit is always white on the brand red that never flips
      (cinatra#2460); the brand navy, the retro light ink, washes an extension
      card on hover at five percent in BOTH palettes (app-extensions §IV.3,
-     cinatra#2851), so it cannot follow `--foreground`.
+     cinatra#2851), so it cannot follow `--foreground`; a connector's brand
+     logo sits on a white tile in both palettes (app-connectors §I), so a
+     logo drawn in a fixed black stays visible on a dark page.
      They are declared in each pack block, never in `:root`, so the core holds
      no colour; `src/lib/notifications/__tests__/bell-badge-spec-treatment.test.ts`
      and `packages/agents/src/__tests__/schedule-card-chosen-row-indigo-3279.test.tsx`
@@ -363,6 +368,7 @@
   --attention-foreground: #ffffff;
   --indigo-ink-foreground: #ffffff;
   --brand-navy: #15213a;
+  --logo-tile: #ffffff;
   /* Brand chrome, the same in both modes (cinatra#5160 owns the gold). */
   --brand-mustard: #c79545;
   /* The mid stripe is drawn by no utility in the product (see --stripe-light
@@ -377,8 +383,8 @@
    root with no pack or an unknown one; the third a nested light frame.
    Every colour, radius and shadow name is declared, so no retro default
    leaks through; the names the map keeps (`--indigo-ink` and its ink, the
-   rating stars, `--attention-foreground`, `--brand-navy`) are written here
-   at their one value.
+   rating stars, `--attention-foreground`, `--brand-navy`, `--logo-tile`)
+   are written here at their one value.
    ===================================================================== */
 :root[data-theme="neutral"]:not([data-mode="dark"]),
 :root:not([data-theme="retro"]):not([data-mode="dark"]),
@@ -457,7 +463,9 @@
      attention digit is always white on the brand red that never flips
      (cinatra#2460); the brand navy, the retro light ink, washes an extension
      card on hover at five percent in BOTH palettes (app-extensions §IV.3,
-     cinatra#2851), so it cannot follow `--foreground`.
+     cinatra#2851), so it cannot follow `--foreground`; a connector's brand
+     logo sits on a white tile in both palettes (app-connectors §I), so a
+     logo drawn in a fixed black stays visible on a dark page.
      They are declared in each pack block, never in `:root`, so the core holds
      no colour; `src/lib/notifications/__tests__/bell-badge-spec-treatment.test.ts`
      and `packages/agents/src/__tests__/schedule-card-chosen-row-indigo-3279.test.tsx`
@@ -468,6 +476,7 @@
   --attention-foreground: #ffffff;
   --indigo-ink-foreground: #ffffff;
   --brand-navy: #15213a;
+  --logo-tile: #ffffff;
 }
 
 /* =====================================================================
@@ -550,7 +559,9 @@
      attention digit is always white on the brand red that never flips
      (cinatra#2460); the brand navy, the retro light ink, washes an extension
      card on hover at five percent in BOTH palettes (app-extensions §IV.3,
-     cinatra#2851), so it cannot follow `--foreground`.
+     cinatra#2851), so it cannot follow `--foreground`; a connector's brand
+     logo sits on a white tile in both palettes (app-connectors §I), so a
+     logo drawn in a fixed black stays visible on a dark page.
      They are declared in each pack block, never in `:root`, so the core holds
      no colour; `src/lib/notifications/__tests__/bell-badge-spec-treatment.test.ts`
      and `packages/agents/src/__tests__/schedule-card-chosen-row-indigo-3279.test.tsx`
@@ -561,4 +572,5 @@
   --attention-foreground: #ffffff;
   --indigo-ink-foreground: #ffffff;
   --brand-navy: #15213a;
+  --logo-tile: #ffffff;
 }
