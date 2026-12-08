@@ -95,4 +95,7 @@ export type GeneratedNewAgentReviewer = {
 };
 
 export const GENERATED_NEW_AGENT_REVIEWERS: ReadonlyArray<GeneratedNewAgentReviewer> = [
+  { lane: "code-reviewer", packageName: "@cinatra-ai/code-reviewer-agent", skipOneStepFlow: false },
+  { lane: "planner", packageName: "@cinatra-ai/planner-agent", skipOneStepFlow: true },
+  { lane: "security-reviewer", packageName: "@cinatra-ai/security-reviewer-agent", skipOneStepFlow: false },
 ];

@@ -27,24 +27,21 @@ import {
   type ReviewFinding,
 } from "./validate-agent-json";
 
-export type ReviewLaneSource =
-  | "agent-lint-policy"
-  | "agent-security-reviewer"
-  | "agent-code-reviewer"
-  | "agent-planner";
+/** A lane's stamped source: the lint-policy lane or `agent-<lane>` of a
+ * declared reviewer lane. */
+export type ReviewLaneSource = "agent-lint-policy" | `agent-${string}`;
 
 export type PerLaneFindings = {
   lintFindings: ReviewFinding[];
-  securityFindings: ReviewFinding[];
-  codeFindings: ReviewFinding[];
-  plannerFindings: ReviewFinding[];
+  /** One findings array per advisory lane, in the caller's lane order. */
+  advisoryFindings: ReviewFinding[][];
 };
 
 export type MergedReviewReport = {
   blockers: ReviewFinding[];
   warnings: ReviewFinding[];
   suggestions: ReviewFinding[];
-  /** Canonical full list in lint -> security -> code -> planner order. */
+  /** Canonical full list: lint first, then each advisory lane in order. */
   findings: ReviewFinding[];
 };
 
@@ -69,12 +66,7 @@ export function restampLaneSource(
  * order matches the canonical reviewer order documented in `/api/review/merge`.
  */
 export function mergeReviewLanes(perLane: PerLaneFindings): MergedReviewReport {
-  const combined = [
-    ...perLane.lintFindings,
-    ...perLane.securityFindings,
-    ...perLane.codeFindings,
-    ...perLane.plannerFindings,
-  ];
+  const combined = [...perLane.lintFindings, ...perLane.advisoryFindings.flat()];
   const normalized = normalizeReviewFindings(combined);
 
   const blockers: ReviewFinding[] = [];

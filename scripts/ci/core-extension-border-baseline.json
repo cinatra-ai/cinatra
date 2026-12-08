@@ -884,11 +884,6 @@
     },
     {
       "rule": "pack-short-name-set-in-core",
-      "key": "packages/agents/src/agent-creation-review.ts::code-reviewer, planner, security-reviewer (object keys)",
-      "reason": "standing debt: a closed set of reviewer agents in core's agent-creation review; cinatra#5378 removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
       "key": "packages/agents/src/build-agent-template-seed.ts::anthropic, gemini, openai (union type)",
       "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
     },
@@ -1131,16 +1126,6 @@
       "rule": "pack-short-name-set-in-core",
       "key": "packages/skills/src/injection/index.ts::anthropic, gemini, openai (object keys)",
       "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
-      "key": "packages/skills/src/injection/index.ts::code-reviewer, planner, security-reviewer (array literal)",
-      "reason": "standing debt: a closed set of reviewer agents in core's agent-creation review; cinatra#5378 removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
-      "key": "packages/skills/src/injection/ports.ts::code-reviewer, planner, security-reviewer (union type)",
-      "reason": "standing debt: a closed set of reviewer agents in core's agent-creation review; cinatra#5378 removes it."
     },
     {
       "rule": "pack-short-name-set-in-core",

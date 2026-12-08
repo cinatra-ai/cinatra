@@ -152,9 +152,7 @@ export async function POST(req: Request): Promise<Response> {
 
   const merged = mergeReviewLanes({
     lintFindings,
-    securityFindings,
-    codeFindings,
-    plannerFindings,
+    advisoryFindings: [securityFindings, codeFindings, plannerFindings],
   });
 
   return NextResponse.json({

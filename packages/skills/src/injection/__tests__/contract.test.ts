@@ -196,7 +196,7 @@ describe("explicit-purpose intents", () => {
       {
         kind: "explicit-purpose",
         purpose: "agent-creation-review",
-        subject: { candidateAgentRef: "candidate-agent", reviewerLane: "security-reviewer" },
+        subject: { candidateAgentRef: "candidate-agent", reviewerLane: "example-lane" },
       },
       {
         authorizeCreationReview: async () => ({ ok: true }),
@@ -206,11 +206,11 @@ describe("explicit-purpose intents", () => {
         },
       },
     );
-    expect(asked).toEqual(["security-reviewer"]);
-    expect(injectedCatalogSkillIds(set)).toEqual(["security-reviewer:methodology"]);
+    expect(asked).toEqual(["example-lane"]);
+    expect(injectedCatalogSkillIds(set)).toEqual(["example-lane:methodology"]);
   });
 
-  it("agent-creation-review refuses a lane outside the closed enum", async () => {
+  it("agent-creation-review refuses a lane that is not a lane id", async () => {
     await expect(
       resolveInjectedSkillSet(
         {
@@ -218,8 +218,8 @@ describe("explicit-purpose intents", () => {
           purpose: "agent-creation-review",
           subject: {
             candidateAgentRef: "candidate",
-            // Deliberately outside the enum — a payload-shaped lane must refuse.
-            reviewerLane: "attacker-lane",
+            // Not a kebab-case lane id — a payload-shaped lane must refuse.
+            reviewerLane: "Attacker Lane!",
           },
         } as unknown as InjectionIntent,
         {
