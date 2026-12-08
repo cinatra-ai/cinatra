@@ -176,6 +176,17 @@ describe("the run panel draws a paused gate's choice surface", () => {
     await waitFor(() => expect(surfaceRegion()?.querySelector('[data-conformance-id="run-list-step-error"]')).toBeTruthy());
     const error = surfaceRegion()!.querySelector('[data-conformance-id="run-list-step-error"]')!;
     expect(error.textContent).toContain("This list could not be read.");
+    // The message is an alert (the spec's red-bordered box), not plain text.
+    const alert = error.querySelector<HTMLElement>('[role="alert"]');
+    expect(alert).toBeTruthy();
+    expect(alert!.textContent).toContain("This list could not be read.");
+    // Continue is drawn, unavailable, outside the alert; the step declares no
+    // way to ask again, so no Try again is drawn.
+    const buttons = Array.from(error.querySelectorAll("button"));
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]!.textContent).toBe("Continue");
+    expect(buttons[0]!.disabled).toBe(true);
+    expect(alert!.contains(buttons[0]!)).toBe(false);
     expect(surfaceRegion()!.querySelector('[data-conformance-id="run-list-step-multi-pick"]')).toBeNull();
     expect(gateSend.approveReviewTask).not.toHaveBeenCalled();
   });

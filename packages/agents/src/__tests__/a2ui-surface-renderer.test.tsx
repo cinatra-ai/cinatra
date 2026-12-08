@@ -6,7 +6,7 @@
 
 import { createElement, type ComponentType } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { translateChoiceGateToA2Ui, type ChoiceGateInput } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import { readA2UiFrame } from "@cinatra-ai/agent-ui-protocol";
 import type * as Renderer from "../a2ui-surface-renderer";
@@ -101,15 +101,19 @@ describe("the choice surface in its states, drawn from the translator's own outp
 
   it("failed read with a retry: the error text and a retry button that reports an empty context", async () => {
     const { onAction } = await draw(framesOf({ ...base, read: "failed" }));
-    expect(screen.getByText("The zorbels could not be read.")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("The zorbels could not be read.");
+    expect(within(screen.getByRole("alert")).getByRole("button", { name: "Again" })).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Again" }));
     expect(onAction).toHaveBeenCalledWith({ name: "evt-retry", context: {} });
   });
 
-  it("failed read without a retry: the error text and no button", async () => {
+  it("failed read without a retry: the error text in an alert and only a disabled Continue", async () => {
     await draw(framesOf({ ...base, retryAction: undefined, read: "failed" }));
-    expect(screen.getByText("The zorbels could not be read.")).toBeTruthy();
-    expect(screen.queryAllByRole("button")).toHaveLength(0);
+    expect(screen.getByRole("alert").textContent).toContain("The zorbels could not be read.");
+    const buttons = screen.getAllByRole("button") as HTMLButtonElement[];
+    expect(buttons.map((b) => b.textContent)).toEqual(["Continue"]);
+    expect(buttons[0]!.disabled).toBe(true);
   });
 });
 

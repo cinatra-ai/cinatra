@@ -19,6 +19,8 @@ import {
   type A2UiJsonValue,
   type A2UiSurfaceNode,
 } from "@cinatra-ai/agent-ui-protocol/surface-reader";
+import { ArrowRight, CircleAlert } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
@@ -26,6 +28,14 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 
 /** The product's line for a view that cannot be drawn (src/app/artifacts/[id]/error.tsx). */
 export const A2UI_SURFACE_UNAVAILABLE_TEXT = "This view could not be rendered";
+
+/**
+ * The label of the disabled Continue a failed read draws under its alert
+ * (artifact review spec, section I, run-list-step-error). A failed read's
+ * surface carries no submit action, so the control the step would have is
+ * drawn unavailable, in the host's own word for it.
+ */
+export const A2UI_FAILED_READ_CONTINUE_TEXT = "Continue";
 
 export type A2UiSurfaceAction = { name: string; context: Record<string, A2UiJsonValue> };
 
@@ -154,17 +164,45 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
   const selectionOf = (p: Picker) => (picks.get(p.id) ?? p.selected).filter((v) => p.options.some((o) => o.value === v));
   const pick = (p: Picker, next: string[]) => setPicks((prev) => new Map(prev).set(p.id, next));
 
-  const draw = (node: A2UiSurfaceNode, inline: boolean): ReactNode => {
+  const failedRead = model.data.read === "failed";
+
+  const draw = (node: A2UiSurfaceNode, inline: boolean, inAlert = false): ReactNode => {
     // The component id is encoded and every part is joined with "/", which the
     // encoding never leaves, so no two components or options share an element id.
     const elementId = `${domId}/${encodeURIComponent(node.id)}`;
     switch (node.component) {
-      case "Column":
+      case "Column": {
+        if (failedRead && node === model.root) {
+          // A list that could not be read (spec: run-list-step-error): the
+          // question, then the host's message as an alert in the empty message's
+          // place (any retry the step declares inside it), then Continue
+          // unavailable over a hairline.
+          const [question, ...rest] = node.children;
+          return (
+            <div key={node.id} className="flex flex-col gap-3">
+              {question === undefined ? null : draw(question, false)}
+              <Alert variant="destructive">
+                <CircleAlert aria-hidden="true" />
+                <AlertDescription className="flex flex-wrap items-start justify-between gap-3 text-foreground">
+                  <span className="min-w-0 flex-1">{rest.filter((c) => c.component === "Text").map((c) => draw(c, true))}</span>
+                  {rest.filter((c) => c.component === "Button").map((c) => draw(c, false, true))}
+                </AlertDescription>
+              </Alert>
+              <div className="flex justify-end border-t border-line pt-3">
+                <Button type="button" variant="default" disabled>
+                  {A2UI_FAILED_READ_CONTINUE_TEXT}
+                  <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            </div>
+          );
+        }
         return (
           <div key={node.id} className="flex flex-col gap-3">
             {node.children.map((child) => draw(child, false))}
           </div>
         );
+      }
       case "Text": {
         const level = HEADING_LEVEL[node.variant];
         const Tag = inline ? "span" : "p";
@@ -186,12 +224,17 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
           }
           onAction({ name: result.name, context: Object.fromEntries(result.context.map((e) => [e.key, e.value])) });
         };
+        const control = (
+          <Button key={node.id} type="button" size={inAlert ? "sm" : undefined} variant={BUTTON_VARIANT[node.variant]} disabled={disabled || short} onClick={press}>
+            {draw(node.child, true)}
+          </Button>
+        );
+        // A button inside the failed read's alert is its Try again, drawn small.
+        if (inAlert) return control;
         return (
           // The control floor every gate page draws: right-aligned over a hairline.
           <div key={node.id} className="flex justify-end border-t border-line pt-3">
-            <Button type="button" variant={BUTTON_VARIANT[node.variant]} disabled={disabled || short} onClick={press}>
-              {draw(node.child, true)}
-            </Button>
+            {control}
           </div>
         );
       }
