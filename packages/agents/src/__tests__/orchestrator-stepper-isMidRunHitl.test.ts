@@ -7,8 +7,12 @@
  * are matched only by strict equality against the full namespaced renderer ID.
  */
 import { describe, it, expect, beforeAll } from "vitest";
+import { GENERATED_FIELD_RENDERER_BINDINGS } from "@/lib/generated/agent-bindings";
 import { classifyMidRunHitl } from "../orchestrator-mid-run-hitl";
-import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
+import {
+  ensureDefaultFieldRenderersRegistered,
+  registerFieldRendererBindings,
+} from "../register-default-renderers";
 
 // The strict slice is registry-driven (cinatra#151 Stage 5): the flagged IDs
 // come from each agent's manifest `midRunHitl: true` declaration via the
@@ -46,8 +50,6 @@ describe("classifyMidRunHitl — strict-equality renderer IDs", () => {
     // Pre-existing suffix matchers are retained for now; narrowing those
     // is a separate audit. Spot-check a representative set so a refactor
     // accidentally dropping them gets caught.
-    expect(classifyMidRunHitl("@cinatra/whatever:output")).toBe(true);
-    expect(classifyMidRunHitl("@cinatra/whatever:contacts-output")).toBe(true);
     // :contact-source-selector retired with the lists_* / segment surface.
     expect(classifyMidRunHitl("@cinatra/whatever:list-picker")).toBe(true);
     expect(classifyMidRunHitl("@cinatra/whatever:scrape-schema-review")).toBe(true);
@@ -59,5 +61,39 @@ describe("classifyMidRunHitl — strict-equality renderer IDs", () => {
     expect(classifyMidRunHitl("@cinatra-ai/agent-builder:schema-field-fallback")).toBe(false);
     expect(classifyMidRunHitl("")).toBe(false);
     expect(classifyMidRunHitl("random-string")).toBe(false);
+  });
+});
+
+// cinatra#5444: an email OUTPUT step is found by its declared binding (an A2UI
+// mid-run translator), never by an id that ends in `:output` or `-output`.
+describe("classifyMidRunHitl — output steps by their declared binding (#5444)", () => {
+  beforeAll(() => {
+    registerFieldRendererBindings([
+      {
+        id: "@example-org/review-agent:review",
+        kind: "email-drafts-review",
+        priority: 80,
+        a2uiTranslator: "drafts-output",
+      },
+      { id: "@example-org/review-agent:output", kind: "email-drafts-review", priority: 80 },
+      { id: "@example-org/review-agent:contacts-output", kind: "email-drafts-review", priority: 80 },
+    ]);
+  });
+
+  it("a step whose id lacks the suffix but whose binding declares the translator is mid-run", () => {
+    expect(classifyMidRunHitl("@example-org/review-agent:review")).toBe(true);
+  });
+
+  it("a step whose id ends in the suffix but whose binding declares nothing is not", () => {
+    expect(classifyMidRunHitl("@example-org/review-agent:output")).toBe(false);
+    expect(classifyMidRunHitl("@example-org/review-agent:contacts-output")).toBe(false);
+    expect(classifyMidRunHitl("@example-org/unregistered-agent:output")).toBe(false);
+  });
+
+  it("every built-in binding that declares a translator keeps its mid-run classification", () => {
+    const declared = GENERATED_FIELD_RENDERER_BINDINGS.filter((b) => b.a2uiTranslator !== undefined);
+    for (const b of declared) {
+      expect(classifyMidRunHitl(b.id), b.id).toBe(true);
+    }
   });
 });

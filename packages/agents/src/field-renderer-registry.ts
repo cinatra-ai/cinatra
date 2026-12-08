@@ -56,6 +56,14 @@ export type FieldRendererEntry = {
    */
   midRunHitl?: boolean;
   /**
+   * The A2UI mid-run translator kind the binding's `cinatra.fieldRenderers`
+   * entry declares (`a2uiTranslator`), when it declares one (cinatra#5444).
+   * A binding that declares one is a mid-run OUTPUT step; the HITL surfaces
+   * read this through orchestrator-mid-run-hitl.ts instead of an id suffix.
+   * Absent for host-internal entries and bindings without a translator.
+   */
+  a2uiTranslator?: string;
+  /**
    * MAY THIS RENDERER BE MOUNTED WHERE THE READER HAS NO COOKIE SESSION?
    * (cinatra#2930, lifecycle-b W3; convergence.)
    *

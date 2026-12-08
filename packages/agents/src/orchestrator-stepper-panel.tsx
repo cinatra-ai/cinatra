@@ -70,7 +70,7 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { LoadingSpinner } from "@cinatra-ai/sdk-ui";
 
-import { classifyMidRunHitl } from "./orchestrator-mid-run-hitl";
+import { classifyMidRunHitl, hasMidRunOutputBinding } from "./orchestrator-mid-run-hitl";
 import { useRuntimeFieldRendererBindings } from "./use-runtime-field-renderer-bindings";
 import { useRunWindowScreen } from "./run-window-screen-context";
 import { useRunWindowConversation } from "./use-run-window-conversation";
@@ -949,9 +949,9 @@ function HitlApprovalCard({
   // excluding input forms. Drives the `data-hitl-output` attribute on the
   // HitlApprovalCard root Card element, which AgentPageLayout's outer wrapper
   // matches via `:has()` to widen the shell symmetrically.
-  const isOutputHitl =
-    interruptContext.xRenderer.endsWith(":output") ||
-    interruptContext.xRenderer.endsWith("-output");
+  // cinatra#5444: read off the binding's declared A2UI output translator, not
+  // an id suffix.
+  const isOutputHitl = hasMidRunOutputBinding(interruptContext.xRenderer);
   const isGroupedSetup = isGroupedSetupRenderer(interruptContext.xRenderer, {
     includeSetupFormSuffix: true,
   });
