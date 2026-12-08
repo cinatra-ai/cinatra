@@ -3,8 +3,8 @@
 // A general A2UI surface renderer (cinatra#5670). It draws what the surface
 // reader accepts (Column, Text, ChoicePicker, Button) with the product's
 // primitives and reports a pressed button's action as the reader resolves it.
-// Every text is drawn as a text node, never as markup. It is mounted nowhere
-// yet: the run panel mounts it in a later pull request of cinatra#5290.
+// Every text is drawn as a text node, never as markup. It is mounted by the
+// run panel for a gate's choice surface (cinatra#5785).
 //
 // A surface the reader refuses, and a surface whose action the reader refuses
 // to resolve, are drawn as the product's line for a view that cannot be drawn;
@@ -115,20 +115,29 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled }: A2UiSurfaceR
           onAction({ name: result.name, context: Object.fromEntries(result.context.map((e) => [e.key, e.value])) });
         };
         return (
-          <Button key={node.id} type="button" className="self-start" variant={BUTTON_VARIANT[node.variant]} disabled={disabled || short} onClick={press}>
-            {draw(node.child, true)}
-          </Button>
+          // The control floor every gate page draws: right-aligned over a hairline.
+          <div key={node.id} className="flex justify-end border-t border-line pt-3">
+            <Button type="button" variant={BUTTON_VARIANT[node.variant]} disabled={disabled || short} onClick={press}>
+              {draw(node.child, true)}
+            </Button>
+          </div>
         );
       }
       case "ChoicePicker": {
         const selected = selectionOf(node);
         const optionId = (i: number) => `${elementId}/option-${i}`;
         const detailId = (i: number) => `${optionId(i)}/detail`;
+        // Each option is a row card; a picked row takes the primary border.
         const option = (o: Picker["options"][number], i: number, control: ReactNode) => (
-          <div key={o.value} className="flex items-start gap-2">
+          <div
+            key={o.value}
+            className={`flex items-start gap-2.5 rounded-control border px-3 py-2.5 ${selected.includes(o.value) ? "border-primary bg-primary/5" : "border-line bg-surface-strong"}`}
+          >
             {control}
-            <div className="flex flex-col gap-1">
-              <Label htmlFor={optionId(i)}>{o.label}</Label>
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <Label htmlFor={optionId(i)} className="font-semibold text-foreground">
+                {o.label}
+              </Label>
               {o.detail === null ? null : (
                 <span id={detailId(i)} className="text-xs text-muted-foreground">
                   {o.detail}
@@ -140,13 +149,13 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled }: A2UiSurfaceR
         const described = (o: Picker["options"][number], i: number) => (o.detail === null ? undefined : detailId(i));
         if (!node.multiple) {
           return (
-            <RadioGroup key={node.id} aria-label={node.label ?? undefined} value={selected[0] ?? ""} onValueChange={(v) => pick(node, [v])} disabled={disabled}>
+            <RadioGroup key={node.id} className="gap-2" aria-label={node.label ?? undefined} value={selected[0] ?? ""} onValueChange={(v) => pick(node, [v])} disabled={disabled}>
               {node.options.map((o, i) => option(o, i, <RadioGroupItem id={optionId(i)} value={o.value} aria-describedby={described(o, i)} />))}
             </RadioGroup>
           );
         }
         return (
-          <div key={node.id} role="group" aria-label={node.label ?? undefined} className="grid gap-3">
+          <div key={node.id} role="group" aria-label={node.label ?? undefined} className="grid gap-2">
             {node.options.map((o, i) =>
               option(
                 o,
