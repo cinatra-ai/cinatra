@@ -206,9 +206,9 @@ test("connector brand gate ALLOWS a connector: the brand mark still resolves", a
   const cardTile = tile(page, seed.displayName);
   await expect(cardTile).toBeVisible();
   await expect(cardTile.locator("img")).toHaveCount(0);
-  // The host brand mark (react-icons carries an accessible <title>), not the
-  // generic connector kind emblem.
-  await expect(cardTile.locator("svg title")).toHaveText("GitHub");
+  // The host brand mark (the MCP mark, drawn on its own 180-unit viewBox), not
+  // the generic connector kind emblem.
+  await expect(cardTile.locator('svg[viewBox="0 0 180 180"]')).toHaveCount(1);
   await expect(cardTile.locator("svg.lucide-plug-connector-kind")).toHaveCount(0);
 
   await testInfo.attach("brand-gate-allow-connector-card", {
