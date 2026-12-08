@@ -46,9 +46,11 @@ vi.mock("@cinatra-ai/agents", () => {
   ) => findings.map((f) => ({ ...f, source: laneSource }));
   const mergeReviewLanes = (perLane: {
     lintFindings: Array<{ severity: string; source: string; [k: string]: unknown }>;
-    advisoryFindings: Array<Array<{ severity: string; source: string; [k: string]: unknown }>>;
+    advisoryFindings?: Array<Array<{ severity: string; source: string; [k: string]: unknown }>>;
   }) => {
-    const combined = [...perLane.lintFindings, ...perLane.advisoryFindings.flat()];
+    // A route that does not pass `advisoryFindings` merges no advisory lane, so
+    // the assertions on the advisory findings fail.
+    const combined = [...perLane.lintFindings, ...(perLane.advisoryFindings ?? []).flat()];
     const normalized = normalizeReviewFindings(combined);
     const blockers: typeof normalized = [];
     const warnings: typeof normalized = [];

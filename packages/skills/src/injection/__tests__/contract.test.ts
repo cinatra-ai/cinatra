@@ -192,7 +192,8 @@ describe("assistant intent", () => {
 describe("explicit-purpose intents", () => {
   it("agent-creation-review delivers THAT LANE's methodology, not the candidate's", async () => {
     const asked: string[] = [];
-    const set = await resolveInjectedSkillSet(
+    // A declared lane id is a bound reviewer lane: the resolver must not refuse it.
+    const outcome = await resolveInjectedSkillSet(
       {
         kind: "explicit-purpose",
         purpose: "agent-creation-review",
@@ -205,9 +206,13 @@ describe("explicit-purpose intents", () => {
           return [{ skillId: `${reviewerLane}:methodology` }];
         },
       },
+    ).then(
+      (set) => ({ set, refusal: null }),
+      (err: unknown) => ({ set: null, refusal: err instanceof Error ? err.message : String(err) }),
     );
+    expect(outcome.refusal).toBeNull();
     expect(asked).toEqual(["example-lane"]);
-    expect(injectedCatalogSkillIds(set)).toEqual(["example-lane:methodology"]);
+    expect(outcome.set ? injectedCatalogSkillIds(outcome.set) : []).toEqual(["example-lane:methodology"]);
   });
 
   it("agent-creation-review refuses a lane that is not a lane id", async () => {
