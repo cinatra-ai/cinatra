@@ -166,8 +166,8 @@ export function readA2UiFrame(value: unknown, runId: string): A2UiFrame | null {
 // details of 2000 ASCII characters each is about 0.8 MiB, and one parse of
 // 1 MiB in the browser stays cheap.
 //
-// Entry for a package below this one (the run log reader):
-// `@cinatra-ai/agent-ui-protocol/a2ui-messages`; this file imports nothing.
+// The run log reader (a2a) is below this package and imports nothing from it:
+// its callers here pass this bound to it (ag-ui-subscriber.ts).
 // ---------------------------------------------------------------------------
 
 /** The most UTF-8 bytes of one serialised A2UI frame. */

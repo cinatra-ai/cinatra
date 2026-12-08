@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { A2UI_FRAME_MAX_BYTES } from "../../../agent-ui-protocol/src/a2ui-messages";
 import { readRecentRunEventsReverse, readRunEvents } from "../event-log";
 
 // cinatra#5680: the run log reader does not parse an A2UI entry above the
-// frame byte bound; it skips it as it skips an entry that does not parse.
+// byte bound its caller gives; it skips it as it skips an entry that does not
+// parse. Without the option it bounds nothing.
+
+const BOUND = 4096;
+const opts = { maxA2uiEntryBytes: BOUND };
 
 const h = vi.hoisted(() => ({ entries: [] as Array<[string, string[]]>, reads: 0 }));
 
@@ -36,9 +39,9 @@ function a2uiEntryOfBytes(bytes: number): string {
 
 const END = JSON.stringify({ type: "END", channel: "ag-ui" });
 
-async function readAll(runId: string): Promise<string[]> {
+async function readAll(runId: string, bounded = true): Promise<string[]> {
   const ids: string[] = [];
-  for await (const { id } of readRunEvents(runId, { inactivityMs: 50 })) {
+  for await (const { id } of readRunEvents(runId, { inactivityMs: 50, ...(bounded ? opts : {}) })) {
     ids.push(id);
     if (id === "3-0") break;
   }
@@ -51,23 +54,30 @@ beforeEach(() => {
 
 describe("cinatra#5680 — the run log reader bounds an A2UI entry before parsing it", () => {
   it("reads an A2UI entry of exactly the bound", async () => {
-    const entry = a2uiEntryOfBytes(A2UI_FRAME_MAX_BYTES);
-    expect(entry.length).toBe(A2UI_FRAME_MAX_BYTES);
+    const entry = a2uiEntryOfBytes(BOUND);
+    expect(entry.length).toBe(BOUND);
     h.entries = [["1-0", ["data", entry]], ["3-0", ["data", END]]];
     expect(await readAll("run-l")).toEqual(["1-0", "3-0"]);
-    const recent = await readRecentRunEventsReverse("run-l");
+    const recent = await readRecentRunEventsReverse("run-l", 200, opts);
     expect(recent.map((e) => e.id)).toEqual(["3-0", "1-0"]);
     expect(recent[1].event.channel).toBe("a2ui");
   });
 
   it("skips an A2UI entry one byte above the bound without parsing it", async () => {
-    const entry = a2uiEntryOfBytes(A2UI_FRAME_MAX_BYTES + 1);
-    expect(entry.length).toBe(A2UI_FRAME_MAX_BYTES + 1);
+    const entry = a2uiEntryOfBytes(BOUND + 1);
+    expect(entry.length).toBe(BOUND + 1);
     h.entries = [["2-0", ["data", entry]], ["3-0", ["data", END]]];
     const parse = vi.spyOn(JSON, "parse");
     expect(await readAll("run-l")).toEqual(["3-0"]);
-    expect((await readRecentRunEventsReverse("run-l")).map((e) => e.id)).toEqual(["3-0"]);
+    expect((await readRecentRunEventsReverse("run-l", 200, opts)).map((e) => e.id)).toEqual(["3-0"]);
     expect(parse).not.toHaveBeenCalledWith(entry);
     parse.mockRestore();
+  });
+
+  it("bounds nothing when the caller gives no bound", async () => {
+    const entry = a2uiEntryOfBytes(BOUND + 1);
+    h.entries = [["2-0", ["data", entry]], ["3-0", ["data", END]]];
+    expect(await readAll("run-l", false)).toEqual(["2-0", "3-0"]);
+    expect((await readRecentRunEventsReverse("run-l")).map((e) => e.id)).toEqual(["3-0", "2-0"]);
   });
 });
