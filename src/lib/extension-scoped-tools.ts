@@ -39,7 +39,7 @@ import {
 import { ExtensionToolModuleRefusal } from "@/lib/extension-tool-module-loader";
 import { ExtensionToolOriginRefusal, ORIGIN_CODES, resolveExtensionToolOrigin } from "@/lib/extension-tool-origin";
 import { INSTALL_BINDING_CODES } from "@/lib/extension-tool-install-binding";
-import { createExtensionObjectsPort } from "@/lib/extension-objects-port";
+import { ExtensionObjectsSaveManyWriteFailure, createExtensionObjectsPort, createExtensionObjectsSaveMany, type ExtensionObjectsPortInput } from "@/lib/extension-objects-port";
 import { attributionFields, type ExtensionToolAttribution } from "@/lib/extension-tool-attribution";
 import type { AuditEventInput } from "@/lib/authz/audit";
 import {
@@ -54,7 +54,7 @@ import {
 } from "@/lib/artifacts/extension-artifact-reads";
 import { ArtifactCursorRefusal } from "@/lib/artifacts/artifact-service";
 import {
-  PASSTHROUGH_UNEXPECTED_ERROR,
+  PASSTHROUGH_UNEXPECTED_ERROR, passthroughFailureText,
   passthroughFixedFailureText,
 } from "@/lib/passthrough-refusal";
 import { logFixedLine } from "@/lib/failure-log";
@@ -85,7 +85,28 @@ export const EXTENSION_SCOPED_TOOLS = new Set<string>([
   // whether an outward call used it. A read of the run's own record; it writes
   // and consumes nothing.
   "run_decision_items_used",
+  // MANY RECORDS OF ONE DECLARED TYPE FROM A FLOW STEP (cinatra#5668): the
+  // objects port's single save once per record, every record checked before
+  // the first write, each written under the actor the route built for
+  // `objects_save`.
+  "objects_save_many",
 ]);
+
+/**
+ * The route's input shaper for `objects_save_many`: a flow fills placeholders
+ * only inside text values, so a list it builds at run time arrives as JSON
+ * TEXT. It is parsed here, before the route's argument preparation, so the
+ * parsed list meets that preparation's rules exactly as a list sent as one
+ * does. Text that does not parse stays text and is refused as no list.
+ */
+export function shapeObjectsSaveManyInput(raw: Record<string, unknown>): Record<string, unknown> {
+  if (typeof raw.items !== "string") return raw;
+  try {
+    return { ...raw, items: JSON.parse(raw.items) as unknown };
+  } catch {
+    return raw;
+  }
+}
 
 export type ExtensionScopedToolRun = {
   id: string;
@@ -133,6 +154,8 @@ export async function dispatchExtensionScopedTool(input: {
   input: Record<string, unknown>;
   run: ExtensionScopedToolRun;
   actor?: ActorContext;
+  /** The primitive actor the route built for `objects_save`; `objects_save_many` writes under it. */
+  saveActor?: ExtensionObjectsPortInput["saveActor"];
 }): Promise<ExtensionScopedToolOutcome> {
   // ONE `extension_tool.dispatch` EVENT PER CALL (cinatra#4154), allowed and
   // refused alike. The dispatch reads `input.tool` and `input.run` exactly as
@@ -346,6 +369,7 @@ async function dispatchScopedTool(
     input: Record<string, unknown>;
     run: ExtensionScopedToolRun;
     actor?: ActorContext;
+    saveActor?: ExtensionObjectsPortInput["saveActor"];
   },
   trail: DispatchTrail,
 ): Promise<ExtensionScopedToolOutcome> {
@@ -385,6 +409,10 @@ async function dispatchScopedTool(
     if (seenTool(trail, input.tool) === "run_decision_items_used") {
       trail.branched = true;
       return { ok: true, result: await runDecisionItemsUsed(input) };
+    }
+    if (seenTool(trail, input.tool) === "objects_save_many") {
+      trail.branched = true;
+      return await runObjectsSaveMany(context, input);
     }
     trail.branched = true;
     return { ok: true, result: await runArtifactRead(context, input) };
@@ -645,6 +673,44 @@ async function runObjectsRead(
     );
   }
   return { objectId: read.objectId, type: read.type, data: read.data };
+}
+
+/**
+ * MANY RECORDS OF ONE DECLARED TYPE, saved for a flow step (cinatra#5668), by
+ * the objects port built exactly as `runObjectsRead` builds it, writing under
+ * the actor the route built for `objects_save`. A refused record refuses the
+ * call before anything is written (403, its sentence). A write that fails is
+ * answered as the route answers a failed `objects_save` (500, that text), and
+ * names the item and how many records before it were written.
+ */
+async function runObjectsSaveMany(
+  context: Awaited<ReturnType<typeof resolveRunExtensionContext>> & object,
+  input: { input: Record<string, unknown>; run: ExtensionScopedToolRun; actor?: ActorContext; saveActor?: ExtensionObjectsPortInput["saveActor"] },
+): Promise<ExtensionScopedToolOutcome> {
+  if (!input.saveActor) {
+    throw new ExtensionToolRefusal("objects_save_many: the run carries no actor to save under");
+  }
+  const raw = isPlainObject(input.input) ? input.input : {};
+  const saveMany = createExtensionObjectsSaveMany({
+    packageName: context.packageName,
+    packageVersion: context.packageVersion,
+    cinatra: context.cinatra,
+    run: input.run,
+    actor: input.actor,
+    saveActor: input.saveActor,
+  });
+  try {
+    return { ok: true, result: await saveMany({ type: raw.type, items: raw.items }) };
+  } catch (e) {
+    if (!(e instanceof ExtensionObjectsSaveManyWriteFailure)) throw e;
+    const where = { ...diagnosticFields({ tool: "objects_save_many", run: input.run }), stage: "tool call" };
+    const text = passthroughFailureText(e.failure, where);
+    return {
+      ok: false,
+      status: 500,
+      error: `objects_save_many: item ${e.index} was not saved, the ${e.saved.length} before it were: ${text}`,
+    };
+  }
 }
 
 /**

@@ -1167,6 +1167,12 @@
       "line": 97
     },
     {
+      "primitiveName": "objects_save_many",
+      "file": "src/lib/extension-scoped-tools.ts",
+      "road": "passthrough",
+      "line": 92
+    },
+    {
       "primitiveName": "objects_types_list",
       "file": "packages/objects/src/mcp/registry.ts",
       "road": "mcp",
