@@ -478,6 +478,8 @@ export type {
   // The typed delegated-chat declaration carried by BOTH registration paths
   // (cinatra#2771). Narrow-only; never authorization on its own.
   DelegatedChatToolClass,
+  // How the chat shows a call of a tool as a step (cinatra#5102). Presentation only.
+  ExtensionToolChatStep,
 } from "./mcp-connector-contract";
 
 // The SEMANTIC-ARTIFACT manifest contract (the `./artifact-contract` subpath) so
