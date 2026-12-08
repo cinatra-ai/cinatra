@@ -15,7 +15,6 @@ import {
   translateSetupGroupToA2UiMessages,
   translateRecipientsOutputToA2Ui,
   translateDraftsOutputToA2Ui,
-  translateFollowupsOutputToA2Ui,
   translateSendOutputToA2Ui,
 } from "./a2ui-translator";
 
@@ -41,7 +40,6 @@ const GROUPED_SETUP_FORM_RENDERER_ID = "@cinatra-ai/agent-builder:grouped-setup-
 export const A2UI_MID_RUN_TRANSLATOR_KINDS: Readonly<Record<string, MidRunTranslator>> = {
   "recipients-output": translateRecipientsOutputToA2Ui,
   "drafts-output": translateDraftsOutputToA2Ui,
-  "followups-output": translateFollowupsOutputToA2Ui,
   "send-output": translateSendOutputToA2Ui,
 };
 
