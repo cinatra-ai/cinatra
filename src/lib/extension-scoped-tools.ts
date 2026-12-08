@@ -154,7 +154,7 @@ export async function dispatchExtensionScopedTool(input: {
   input: Record<string, unknown>;
   run: ExtensionScopedToolRun;
   actor?: ActorContext;
-  /** The primitive actor the route built for `objects_save`; `objects_save_many` writes under it. */
+  /** The primitive actor the route built for `objects_save`; `objects_save_many` and a module's `objects.save` write under it. */
   saveActor?: ExtensionObjectsPortInput["saveActor"];
 }): Promise<ExtensionScopedToolOutcome> {
   // ONE `extension_tool.dispatch` EVENT PER CALL (cinatra#4154), allowed and
@@ -563,6 +563,7 @@ async function runExtensionTool(
     input: Record<string, unknown>;
     run: ExtensionScopedToolRun;
     actor?: ActorContext;
+    saveActor?: ExtensionObjectsPortInput["saveActor"];
   },
   trail: DispatchTrail,
 ): Promise<unknown> {
@@ -614,6 +615,9 @@ async function runExtensionTool(
       cinatra: context.cinatra,
       run: input.run,
       actor: input.actor,
+      // cinatra#5694: a module's save writes under the actor the route built
+      // for `objects_save`, its org role and the run's OBO ceiling included.
+      ...(input.saveActor ? { saveActor: input.saveActor } : {}),
       attribution,
     }),
   };
