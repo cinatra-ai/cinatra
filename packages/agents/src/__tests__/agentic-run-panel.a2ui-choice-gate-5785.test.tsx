@@ -183,14 +183,8 @@ describe("the run panel draws a paused gate's choice surface", () => {
 });
 
 // The same surface id also carries the surfaces the adapter publishes for other
-// gates (a presentation hint, a form, an output's review). Those gates keep
-// their own screen and their own Continue.
-const IDEA_RENDERER_ID = "@cinatra-ai/blog-pipeline-agent:idea-selection";
-const IDEAS = [
-  { artifactId: "idea-a", representationRevisionId: "rev-a", title: "First idea", text: "First idea\n\nOne." },
-  { artifactId: "idea-b", representationRevisionId: "rev-b", title: "Second idea", text: "Second idea\n\nTwo." },
-];
-
+// gates. A gate that carries a presentation hint gets the hint's surface there,
+// and keeps its own screen: the hint drawn by the panel and its one Continue.
 function hintFrames(reviewTaskId: string, hint: unknown) {
   const surfaceId = `${RUN}:hitl:${reviewTaskId}`;
   const create = { version: "v0.9", createSurface: { surfaceId, catalogId: "cinatra-default", sendDataModel: true } };
@@ -199,25 +193,21 @@ function hintFrames(reviewTaskId: string, hint: unknown) {
 
 describe("a gate whose surface is not a choice surface keeps its own screen", () => {
   it.each([
-    ["a table hint", { type: "contacts_table", columns: ["name"], rows: [{ name: "Ada" }] }],
-    ["a text hint", { type: "text_sections", sections: [{ heading: "Heading", body: "Body" }] }],
-  ])("%s at the gate's surface id leaves the gate's rows and its Continue in place", async (_label, hint) => {
+    ["a card list hint", { type: "card_list", title: "Quill cards", items: [{ title: "Quill card one", description: "Plinth" }] }, "Quill card one"],
+    ["a text hint", { type: "text_sections", title: "Quill notes", sections: [{ heading: "Quill heading", body: "Plinth body" }] }, "Quill heading"],
+  ])("%s at the gate's surface id leaves the gate's own hint and its Continue in place", async (_label, hint, shown) => {
     const reviewTaskId = "gate-5785-other";
     stream.current = {
-      ...gateStream({ reviewTaskId, xRenderer: IDEA_RENDERER_ID, stepNumber: 1, frames: hintFrames(reviewTaskId, hint) }),
+      ...gateStream({ reviewTaskId, xRenderer: "@example/zorbel:output", stepNumber: 1, frames: hintFrames(reviewTaskId, hint) }),
       interruptContext: {
-        xRenderer: IDEA_RENDERER_ID,
-        schema: {
-          type: "object",
-          "x-renderer": IDEA_RENDERER_ID,
-          properties: { selectedIdeaJson: { type: "string", title: "Selected idea (JSON)" } },
-        },
-        values: { stepNumber: 1, ideas: IDEAS },
+        xRenderer: "@example/zorbel:output",
+        schema: { type: "object", properties: { approved: { type: "boolean" } } },
+        values: { presentation: hint },
         reviewTaskId,
       },
     };
     await mountPanel();
-    await waitFor(() => expect(document.querySelectorAll('[role="radio"]').length).toBe(IDEAS.length));
+    await waitFor(() => expect(document.body.textContent).toContain(shown));
     expect(surfaceRegion()).toBeNull();
     expect(document.querySelector('[data-a2ui-surface="unavailable"]')).toBeNull();
     const continues = Array.from(document.querySelectorAll("button")).filter((b) => /^continu/i.test((b.textContent ?? "").trim()));
