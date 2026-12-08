@@ -160,3 +160,46 @@ export function readA2UiFrame(value: unknown, runId: string): A2UiFrame | null {
   if (surfaceId !== runId && !surfaceId.startsWith(`${runId}:`)) return null;
   return { kind, surfaceId, message: value };
 }
+
+// ---------------------------------------------------------------------------
+// The byte bound of one serialised A2UI frame (cinatra#5680). A parsed value
+// cannot be bounded by its size, so the bound sits on the serialised text,
+// before it is parsed. The publisher refuses to write a frame above it (it
+// measures the run log entry: the frame with its channel), the run log reader
+// does not parse an A2UI entry above it, and the browser run stream hook
+// drops an `a2ui` event above it. The browser receives that entry without its
+// channel, so a frame the publisher wrote is never above the bound there.
+//
+// 1 MiB: the frames core publishes today are a few kilobytes; a choice
+// surface at the surface reader's option bound (200 rows) with titles and
+// details of 2000 ASCII characters each is about 0.8 MiB, and one parse of
+// 1 MiB in the browser stays cheap.
+//
+// The run log reader (a2a) is below this package and imports nothing from it:
+// its callers here pass this bound to it (ag-ui-subscriber.ts).
+// ---------------------------------------------------------------------------
+
+/** The most UTF-8 bytes of one serialised A2UI frame. */
+export const A2UI_FRAME_MAX_BYTES = 1024 * 1024;
+
+/**
+ * The UTF-8 byte length of `text`, counted from its UTF-16 code units without
+ * encoding it. Counting stops at the first byte past `stopAbove` and then
+ * returns `stopAbove + 1`; a text of more code units than `stopAbove` has more
+ * bytes than that, so it is not read at all.
+ */
+export function a2uiSerialisedBytes(text: string, stopAbove: number): number {
+  if (text.length > stopAbove) return stopAbove + 1;
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    if (unit < 0x80) bytes += 1;
+    else if (unit < 0x800) bytes += 2;
+    else if (unit >= 0xd800 && unit <= 0xdbff && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      bytes += 4;
+      i++;
+    } else bytes += 3;
+    if (bytes > stopAbove) return stopAbove + 1;
+  }
+  return bytes;
+}
