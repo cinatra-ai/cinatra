@@ -68,6 +68,10 @@
      (app-extensions §IV.3); `--foreground` flips in the dark palette and
      this one does not. */
   --color-brand-navy: var(--brand-navy);
+  /* Logo tile utility: bg-logo-tile. The white tile a connector's brand logo
+     sits on (app-connectors §I), white in both palettes; `--surface-strong`
+     goes dark in the dark palette and this one does not. */
+  --color-logo-tile: var(--logo-tile);
   /* Mustard INK utility: text-mustard-ink / bg-mustard-ink / border-mustard-ink.
      The drawing names this colour by itself and it has no counterpart among the
      status tokens — `--warning` is the TINT it is read on, never the reading. */
