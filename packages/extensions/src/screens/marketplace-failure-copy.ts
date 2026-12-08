@@ -87,9 +87,27 @@ export type MarketplaceInstallFailureResult = {
 /**
  * What a marketplace lifecycle FORM action returns to the client on FAILURE.
  * A success never returns (it `redirect()`s), so a returned value always means
- * the operation did not take.
+ * the operation did not take. The install action alone may also return
+ * `MarketplaceInstallWarningResult` (see `MarketplaceInstallFormActionResult`).
  */
 export type MarketplaceInstallActionResult = MarketplaceInstallFailureResult;
+
+/**
+ * cinatra#5586 — what the install FORM action returns when the install
+ * SUCCEEDED but an agent it installed is not loaded by the flow runtime. The
+ * install stands; each warning carries the runtime's reason and is shown as a
+ * warning toast. Every other success still `redirect()`s.
+ */
+export type MarketplaceInstallWarningResult = {
+  ok: true;
+  warnings: string[];
+};
+
+/** What the install FORM action returns: a failure, or a success with
+ *  warnings (cinatra#5586). */
+export type MarketplaceInstallFormActionResult =
+  | MarketplaceInstallActionResult
+  | MarketplaceInstallWarningResult;
 
 /**
  * TS mirror of `InstallFailureTaxonomy::MAP` — public coarse code → the PHP

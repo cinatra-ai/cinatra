@@ -46,7 +46,7 @@ import {
 import type { SuppliedPackageKind } from "@cinatra-ai/extension-types";
 import { adminFacingSuppliedInstallRefusal } from "./supplied-install-refusal-copy";
 import type { ReloadResult } from "./wayflow-reload-client";
-import { runtimeMountFailureReason } from "./wayflow-preflight";
+import { agentRuntimeNotLoaded, withoutServerPaths } from "./wayflow-preflight";
 
 // ---------------------------------------------------------------------------
 // Result shapes. Deliberately serializable and message-only: a thrown message is
@@ -923,11 +923,10 @@ async function installAtScope(
 }
 
 /**
- * Ask the flow runtime to reload and read its report for THIS agent, with the
- * agent import road's own verdict (`runtimeMountFailureReason`), and, where the
- * report names nothing for it, with the agent's own card (see
- * `notServedReason`). The verdict never depends on this install's row: a
- * re-anchored install has a new row for an agent the runtime already serves.
+ * Ask the flow runtime to reload and read its report for THIS agent with the
+ * shared reading (`agentRuntimeNotLoaded`, wayflow-preflight.ts). The verdict
+ * never depends on this install's row: a re-anchored install has a new row for
+ * an agent the runtime already serves.
  * Best-effort, as on the batch saga and `agent_source_publish`: a reload that
  * is not delivered, that throws, or that reports this agent as not mounted
  * never fails the install. The server log gets the reason and the result
@@ -948,70 +947,19 @@ async function withRuntimeReload(
       detail: reloadErr instanceof Error ? reloadErr.message : String(reloadErr),
     };
   }
-  // `wasReinstall: true` turns off only the shared verdict's rule that a fresh
-  // mount must be named in `added`, which this road cannot decide from its row;
-  // the card read below takes that question instead.
-  const unmounted =
-    runtimeMountFailureReason(reload, packageName, true) ??
-    (await notServedReason(reload, packageName));
+  const unmounted = await agentRuntimeNotLoaded(reload, packageName);
   if (!unmounted) return result;
   // eslint-disable-next-line no-console
   console.warn(
     "[supplied-install-actions] %s is installed, but the flow runtime has not loaded it: %s",
     packageName,
-    unmounted,
+    unmounted.reason,
   );
   if (!result.ok) return result;
   return {
     ...result,
-    warnings: [
-      ...(result.warnings ?? []),
-      `The agent is installed, but the flow runtime has not loaded it (${withoutServerPaths(unmounted)}), so it may not run until the runtime reloads or restarts.`,
-    ],
+    warnings: [...(result.warnings ?? []), unmounted.warning],
   };
-}
-
-/**
- * Why the runtime is not serving THIS agent when its reload report names
- * nothing for it, or null when it is. Read only after the shared verdict found
- * no failure in the report.
- */
-async function notServedReason(
-  reload: ReloadResult,
-  packageName: string,
-): Promise<string | null> {
-  if (!reload.ok) return null;
-  const label = packageName.startsWith("@") ? packageName.slice(1) : packageName;
-  // Named as mounted by this reload: newly (`added`) or with new bytes
-  // (`changed`). `failed` and `removed` were judged by the shared verdict.
-  if (reload.report.added.includes(label) || reload.report.changed.includes(label)) {
-    return null;
-  }
-  // NO DELTA FOR IT. Either the runtime already serves these exact bytes (an
-  // unchanged mount is in no list), or the loader skipped the folder without a
-  // word: a folder whose published marker is not valid and that was never
-  // mounted is a silent skip (docker/wayflow/agent_loader.py, the reload
-  // discovery). The report carries only a count of mounted agents, not their
-  // labels, so the agent's own card answers instead: the runtime routes it only
-  // for a mounted agent. The chat preflight reads the same card at the same
-  // address, but on a 404 it reloads by itself; this read only asks, so the
-  // upload sends exactly one reload. A 404 means not mounted; any other answer
-  // means mounted, as the preflight reads it.
-  const [{ resolveWayflowUrl }, { wayflowAgentCardUrl, WAYFLOW_PREFLIGHT_TIMEOUT_MS }] =
-    await Promise.all([import("./wayflow-url"), import("./wayflow-preflight")]);
-  let status: number;
-  try {
-    const res = await fetch(wayflowAgentCardUrl(resolveWayflowUrl(packageName)), {
-      method: "GET",
-      signal: AbortSignal.timeout(WAYFLOW_PREFLIGHT_TIMEOUT_MS),
-    });
-    status = res.status;
-  } catch (probeErr) {
-    return `the runtime's card for ${label} could not be read: ${
-      probeErr instanceof Error ? probeErr.message : String(probeErr)
-    }`;
-  }
-  return status === 404 ? `the runtime does not serve ${label} after the reload` : null;
 }
 
 /**
@@ -1020,16 +968,6 @@ async function notServedReason(
  * the package-scoped uninstall, a workspace-anchored (org-NULL) row through the
  * row-scoped inverse the org-pinned resolver cannot address.
  */
-/**
- * An operator's answer never carries a server filesystem path (convergence
- * finding, cinatra#3534). The agent loader reads a pack by absolute path, so
- * its own refusals — a missing document, an unreadable one — quote that path in
- * the message this road passes on. The full text still goes to the server log.
- */
-function withoutServerPaths(message: string): string {
-  return message.replace(/(?:\/[\w.@+-]+){2,}\/?/g, "a path on the server");
-}
-
 async function rollbackFreshSuppliedInstall(input: {
   identity: {
     organizationId: string | null;

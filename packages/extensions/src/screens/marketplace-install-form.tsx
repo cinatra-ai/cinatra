@@ -36,7 +36,7 @@ import {
 } from "./marketplace-failure-copy";
 import type {
   MarketplaceFailureOperation,
-  MarketplaceInstallActionResult,
+  MarketplaceInstallFormActionResult,
 } from "./marketplace-failure-copy";
 
 type MarketplaceInstallFormProps = {
@@ -47,7 +47,7 @@ type MarketplaceInstallFormProps = {
    * production masking, so the classified cause reaches us where a thrown
    * message would not (cinatra#685).
    */
-  action: () => Promise<MarketplaceInstallActionResult | void>;
+  action: () => Promise<MarketplaceInstallFormActionResult | void>;
   /**
    * The lifecycle operation this form performs, and the extension's display
    * name — the two inputs the classified failure copy is a PURE function of
@@ -83,7 +83,14 @@ export function MarketplaceInstallForm({
         // server log. The reference carries no technical detail itself.
         toast.error(appendDiagnosticReference(base, result.reference));
       }
-      // Success returns undefined (the action redirect()s, which throws below).
+      // cinatra#5586: the install succeeded, but the flow runtime has not
+      // loaded an agent it installed. Each warning carries the runtime's
+      // reason, as on the Upload Extension screen; React escapes the text.
+      if (result && result.ok === true) {
+        for (const warning of result.warnings) toast.warning(warning);
+      }
+      // Any other success returns undefined (the action redirect()s, which
+      // throws below).
     } catch (error) {
       // Success path: redirect() sentinel — re-throw so Next.js navigates.
       if (isRedirectError(error)) throw error;

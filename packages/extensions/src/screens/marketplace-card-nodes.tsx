@@ -26,7 +26,10 @@ import { MarketplaceCardInstallShell } from "./marketplace-card-shell";
 import type { MarketplaceCardData } from "./marketplace-card-model";
 import { resolveMarketplaceCardCta, workspaceReachLabel } from "./marketplace-card-model";
 import { MarketplaceDetailModal } from "./marketplace-detail-modal";
-import type { MarketplaceInstallActionResult } from "./marketplace-failure-copy";
+import type {
+  MarketplaceInstallActionResult,
+  MarketplaceInstallFormActionResult,
+} from "./marketplace-failure-copy";
 import { MarketplaceInstallForm, MarketplaceInstallSubmit } from "./marketplace-install-form";
 import { MarketplaceListingCard } from "./marketplace-listing-card";
 
@@ -60,7 +63,7 @@ export type BuildMarketplaceCardNodesArgs = {
   installAction: (input: {
     packageName: string;
     packageVersion: string;
-  }) => Promise<MarketplaceInstallActionResult | void>;
+  }) => Promise<MarketplaceInstallFormActionResult | void>;
   updateAction: (input: {
     packageName: string;
     packageVersion: string;
