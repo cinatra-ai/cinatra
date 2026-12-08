@@ -311,3 +311,89 @@ describe("resolveRoleArtifactTypes + the artifact-dashboard-twin role", () => {
     expect(resolve({}, {})).toEqual({ types: {}, errors: [] });
   });
 });
+
+// cinatra#5378: an agent declares in its own manifest that it reviews a newly
+// created agent. Proven with made-up agents of scope example-org only.
+describe("mergeNewAgentReviewDeclarations (cinatra.newAgentReview)", () => {
+  const merge = (decls) => {
+    expect(bindingKinds.mergeNewAgentReviewDeclarations).toBeTypeOf("function");
+    return bindingKinds.mergeNewAgentReviewDeclarations(decls);
+  };
+  const STYLE = "@example-org/style-check-agent";
+  const COST = "@example-org/cost-check-agent";
+
+  it("lists a declared agent with its lane and its one-step flag", () => {
+    expect(
+      merge([{ packageName: STYLE, kind: "agent", newAgentReview: { lane: "style-check", skipOneStepFlow: true } }]),
+    ).toEqual({
+      reviewers: [{ lane: "style-check", packageName: STYLE, skipOneStepFlow: true }],
+      errors: [],
+    });
+  });
+
+  it("reads an absent skipOneStepFlow as false", () => {
+    expect(
+      merge([{ packageName: STYLE, kind: "agent", newAgentReview: { lane: "style-check" } }]).reviewers,
+    ).toEqual([{ lane: "style-check", packageName: STYLE, skipOneStepFlow: false }]);
+  });
+
+  it("lists two declaring agents, both, sorted by lane whatever the input order", () => {
+    const decls = [
+      { packageName: STYLE, kind: "agent", newAgentReview: { lane: "style-check" } },
+      { packageName: COST, kind: "agent", newAgentReview: { lane: "cost-check", skipOneStepFlow: true } },
+    ];
+    const expected = [
+      { lane: "cost-check", packageName: COST, skipOneStepFlow: true },
+      { lane: "style-check", packageName: STYLE, skipOneStepFlow: false },
+    ];
+    expect(merge(decls)).toEqual({ reviewers: expected, errors: [] });
+    expect(merge([...decls].reverse())).toEqual({ reviewers: expected, errors: [] });
+  });
+
+  it("gives an empty list when no package declares it", () => {
+    expect(merge([])).toEqual({ reviewers: [], errors: [] });
+    expect(merge([{ packageName: STYLE, kind: "agent", newAgentReview: undefined }])).toEqual({
+      reviewers: [],
+      errors: [],
+    });
+  });
+
+  it.each([
+    ["not an object", "style-check", /cinatra\.newAgentReview: must be an object/],
+    ["null", null, /cinatra\.newAgentReview: must be an object/],
+    ["an array", [{ lane: "style-check" }], /cinatra\.newAgentReview: must be an object/],
+    ["no lane", {}, /lane must be kebab-case/],
+    ["a lane with capitals", { lane: "Style-Check" }, /lane must be kebab-case/],
+    ["a lane that is a package name", { lane: "@example-org/style-check-agent" }, /lane must be kebab-case/],
+    ["a lane of 65 characters", { lane: `a${"b".repeat(64)}` }, /lane must be kebab-case/],
+    ["a non-boolean skipOneStepFlow", { lane: "style-check", skipOneStepFlow: "yes" }, /skipOneStepFlow must be a boolean/],
+    ["an unknown key", { lane: "style-check", order: 1 }, /unknown key\(s\) order/],
+  ])("refuses a malformed declaration: %s", (_label, newAgentReview, message) => {
+    const { reviewers, errors } = merge([{ packageName: STYLE, kind: "agent", newAgentReview }]);
+    expect(reviewers).toEqual([]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain(`${STYLE} cinatra.newAgentReview`);
+    expect(errors[0]).toMatch(message);
+  });
+
+  it.each(["connector", "artifact", "skill", undefined])(
+    "refuses the declaration on a package of kind %s",
+    (kind) => {
+      const { reviewers, errors } = merge([
+        { packageName: "@example-org/style-check-thing", kind, newAgentReview: { lane: "style-check" } },
+      ]);
+      expect(reviewers).toEqual([]);
+      expect(errors.join("\n")).toMatch(/only a package of kind "agent" may declare it/);
+    },
+  );
+
+  it("refuses one lane declared by two agents, naming both", () => {
+    const { errors } = merge([
+      { packageName: STYLE, kind: "agent", newAgentReview: { lane: "style-check" } },
+      { packageName: COST, kind: "agent", newAgentReview: { lane: "style-check" } },
+    ]);
+    expect(errors.join("\n")).toMatch(
+      /lane "style-check" declared by BOTH @example-org\/style-check-agent and @example-org\/cost-check-agent/,
+    );
+  });
+});

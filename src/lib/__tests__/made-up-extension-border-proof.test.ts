@@ -299,11 +299,6 @@ const SYSTEM_OWNED = (() => {
 // ---------------------------------------------------------------------------
 // BEGIN EXPECTED-FAILURES
 const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
-  "kind-ending.upload-connector-validator": "cinatra#5466",
-  "kind-ending.upload-artifact-validator": "cinatra#5466",
-  "kind-ending.skill-packaging-verdict": "cinatra#5466",
-  "kind-ending.on-disk-connector-path-match": "cinatra#5466",
-  "kind-ending.dev-loader-kind": "cinatra#5466",
   "family.llm-provider-adapter": "cinatra#5116",
   "llm-provider.offered": "cinatra#5115",
   "llm-provider.default-choice": "cinatra#5115",
@@ -321,17 +316,6 @@ const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
 const EXPECTED_FAILURE_REASONS: Readonly<Record<string, RegExp>> = {
   // Every pattern matches text the PRODUCT produced (a thrown message, a returned
   // reason, a returned value), never the wording of an assertion in this file.
-  // The kind-ending rules (cinatra#5362): each road's own refusal of a made-up
-  // name without a kind ending.
-  "kind-ending.upload-connector-validator":
-    /did not pass the connector validator: package name "@quorvane\/vellith" does not match the kind-at-end convention \(expected [^)]*\)\. Nothing was written\.$/,
-  "kind-ending.upload-artifact-validator":
-    /did not pass the artifact validator: package name "@quorvane\/vellith-notes" does not match the kind-at-end convention \(expected [^)]*\)\. Nothing was written\.$/,
-  "kind-ending.skill-packaging-verdict":
-    /^finalized: false; reason: pipeline-threw:\[skill-packaging\] refusing to install @quorvane\/vellith-lore [\s\S]*\[package-suffix\] package name must be SINGULAR/,
-  "kind-ending.on-disk-connector-path-match": /^package name "@quorvane\/vellith" does not match the generic-vendor connector regex \(wanted: valid\)$/,
-  // The dev loader answers `unknown` for a connector the boundary refuses.
-  "kind-ending.dev-loader-kind": /^the dev loader reads "@quorvane\/vellith" as: unknown \(wanted: /,
   // The ctx.capabilities port throws its own guard message: the made-up package
   // is not a first-party host-build extension (src/lib/extension-host-context.ts).
   "family.llm-provider-adapter": /not a first-party host-build extension\) may not register the host-internal system capability/,
@@ -1640,7 +1624,6 @@ const POINTS: Record<string, () => Promise<void>> = {
   // package.json before any write (src/lib/archive-supplied-install.ts
   // `validateSuppliedPackageForKind`, with the product's resolver over the kind
   // handlers): a connector named without a kind ending.
-  // red-first-pin: kind-ending.upload-connector-validator — fails as listed
   "kind-ending.upload-connector-validator": async () => {
     extensionRegistry.registerIfAbsent(createConnectorExtensionHandler());
     const verdict = await validateSuppliedPackageForKind({
@@ -1651,7 +1634,6 @@ const POINTS: Record<string, () => Promise<void>> = {
   },
 
   // (k2) The same road for an artifact named without a kind ending.
-  // red-first-pin: kind-ending.upload-artifact-validator — fails as listed
   "kind-ending.upload-artifact-validator": async () => {
     extensionRegistry.registerIfAbsent(createArtifactExtensionHandler());
     const verdict = await validateSuppliedPackageForKind({
@@ -1664,15 +1646,17 @@ const POINTS: Record<string, () => Promise<void>> = {
   // (k3) A skill named without a kind ending, down the run-time road: the skill
   // packaging verdict runs in the pipeline's inert window
   // (src/lib/skill-packaging-install-gate.ts).
-  // red-first-pin: kind-ending.skill-packaging-verdict — fails as listed
   "kind-ending.skill-packaging-verdict": async () => {
+    // It ends as the made-up skill whose name ends in `-skill` ends: finalized,
+    // with the same reason (a skill is not activated in process).
     const r = installResults.get(BARE_SKILL);
-    expectObserved(`finalized: ${r?.finalized}; reason: ${r?.reason ?? "none"}`, "finalized: true; reason: none");
+    const named = installResults.get(SKILL);
+    expect(named?.finalized, "control: the `-skill` named skill finalizes").toBe(true);
+    expect({ finalized: r?.finalized, reason: r?.reason }).toEqual({ finalized: true, reason: named?.reason });
   },
 
   // (k4) The on-disk connector boundary: a connector at `<extensions>/<vendor>/<slug>`
   // must resolve to exactly that path (connector-handler.ts `checkConnectorRealpathMatch`).
-  // red-first-pin: kind-ending.on-disk-connector-path-match — fails as listed
   "kind-ending.on-disk-connector-path-match": async () => {
     const root = await mkdtemp(path.join(workDir, "on-disk-"));
     const dir = path.join(root, ...BARE.slice(1).split("/"));
@@ -1682,12 +1666,11 @@ const POINTS: Record<string, () => Promise<void>> = {
       packageRealpath: await realpath(dir),
       extensionsRootRealpath: await realpath(root),
     });
-    expectObserved(verdict.valid ? "valid" : verdict.reason, "valid");
+    expect(verdict).toEqual({ valid: true });
   },
 
   // (k5) The dev loader reads an on-disk package and names its kind
   // (src/lib/extensions-dev-watcher.ts `loadOnePackage`).
-  // red-first-pin: kind-ending.dev-loader-kind — fails as listed
   "kind-ending.dev-loader-kind": async () => {
     const root = await mkdtemp(path.join(workDir, "dev-"));
     const dir = path.join(root, ...BARE.slice(1).split("/"));
@@ -1699,7 +1682,7 @@ const POINTS: Record<string, () => Promise<void>> = {
       await writeFile(path.join(dir, f.name), f.content);
     }
     const loaded = await loadOneDevPackage(await realpath(dir));
-    expectObserved(`the dev loader reads "${BARE}" as: ${loaded.kind}`, `the dev loader reads "${BARE}" as: connector`);
+    expect(`the dev loader reads "${BARE}" as: ${loaded.kind}`).toBe(`the dev loader reads "${BARE}" as: connector`);
   },
 
   // (k6) The dev-extension CLI selects the `cinatra.devExtensions` entries it

@@ -3,7 +3,7 @@
   "routes": {
     "/sign-in": 167,
     "/api/mcp": 1337,
-    "/chat": 1442,
+    "/chat": 1443,
     "/api/a2a": 1345,
     "/api/llm-bridge": 1355
   },
@@ -27,9 +27,9 @@
       "pr": 0
     },
     "/chat": {
-      "from": 1441,
-      "to": 1442,
-      "reason": "Issue 3745 (the guarded outward run action) lets an outward tool call on an agent run's frame through once the person's recorded decision is consumed. The host's guarded action (src/lib/extension-host-context.ts, reached from enforceMcpBoundary in src/lib/authz/mcp-boundary.ts) calls the single-use consumption, which the agents store subpath now exports (packages/agents/src/store.ts). That adds exactly one core module to this route: packages/agents/src/run-action-decision-consumption.ts (its own imports were already reached). The consumption is the admission's own step and runs in the request that serves the call, so no import form keeps it off this route; the growth is additive and no module leaves the route. Measured by scripts/audit/route-graph-ratchet.mjs with the extensions cloned on this change against origin/main: +1 over the main ceiling of 1441.",
+      "from": 1442,
+      "to": 1443,
+      "reason": "Issue 5666 (a flow step declares a choice, and core publishes it as an A2UI choice surface) adds exactly one core module to this route: packages/agent-ui-protocol/src/a2ui-choice-translator.ts. The A2UI adapter (packages/agent-ui-protocol/src/a2ui-adapter.ts), which the route already reaches through the run execution, builds the choice surface with it when a step that declares a choice pauses. The route graph follows static and dynamic imports alike, so no import form keeps it off this route; with that import made type-only the route equals main, so nothing else in the change grows it. /api/mcp, /api/a2a and /api/llm-bridge reach the same module but stay within their existing ceilings (main measures one below each). Measured by scripts/audit/route-graph-ratchet.mjs with the extensions cloned pinned on this change against origin/main: +1 over the main ceiling of 1442.",
       "pr": 0
     },
     "/sign-in": {

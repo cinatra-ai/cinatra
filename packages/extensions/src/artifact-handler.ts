@@ -144,30 +144,19 @@ const artifactDescriptorSchema = z
 //     bridge, not a bundle rebuild — so there is nothing to throw about.
 //
 // validate(): real validation — confirms the package declares
-//   `cinatra.kind === "artifact"`, matches the `@<vendor>/<slug>-artifact(s)`
-//   kind-at-end naming convention (VENDOR-AGNOSTIC since cinatra#1425; the
-//   singular `-artifact` or plural `-artifacts` suffix both accepted since
-//   cinatra#1453 — the old first-party-only pattern made a third-vendor
-//   artifact package unregistrable; ids keep their vendor scope), and does
-//   NOT carry an agent payload
+//   `cinatra.kind === "artifact"` (the manifest is the only source of the
+//   kind, cinatra#5466; the ending of the name decides nothing), has a
+//   well-formed scoped name `@<vendor>/<slug>` of any vendor (ids keep their
+//   vendor scope), and does NOT carry an agent payload
 //   (`cinatra.oas` / agent-only manifest fields) — an artifact extension is
 //   metadata-only and must never be mountable by WayFlow's agent loader.
 // ---------------------------------------------------------------------------
 
-// Vendor-agnostic kind-at-end convention (cinatra#1425 multi-vendor fix —
-// the old first-party-only pattern made a third-vendor `kind:"artifact"`
-// package unregistrable). Structurally follows GENERIC_VENDOR_CONNECTOR_NAME_RE
-// (vendor segment `@[a-z0-9][a-z0-9-]*`, kind-at-end slug), but the artifact
-// slug suffix is `-artifacts?`: BOTH the singular `-artifact` (single-type
-// pack) and the plural `-artifacts` (multi-type pack) forms are accepted per
-// the ratified naming decision (epic cinatra#1448 / cinatra#1453 — the plural
-// suffix is used when a pack holds, or is expected to grow to, more than one
-// type; the singular stays valid for single-type packs). The KIND convention
-// stays enforced; the VENDOR is not. Exported for the policy-boundary tests
-// (the connector-handler precedent).
-export const GENERIC_VENDOR_ARTIFACT_NAME_RE =
-  /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*-artifacts?$/;
-const ARTIFACT_NAME_RE = GENERIC_VENDOR_ARTIFACT_NAME_RE;
+// The shape of a scoped package name `@<vendor>/<slug>`, for any vendor
+// (cinatra#1425). Each segment starts with a lowercase alphanumeric, hyphens
+// allowed after; no `.`, no nested `/`, no uppercase. The shape says nothing
+// about the kind: that is the manifest's `cinatra.kind` (cinatra#5466).
+const SCOPED_PACKAGE_NAME_RE = /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
 
 export function createArtifactExtensionHandler(): ExtensionTypeHandler {
   return {
@@ -283,10 +272,10 @@ export function createArtifactExtensionHandler(): ExtensionTypeHandler {
       }
       if (typeof s.name !== "string") {
         errors.push("package.json is missing `name`");
-      } else if (!ARTIFACT_NAME_RE.test(s.name)) {
+      } else if (!SCOPED_PACKAGE_NAME_RE.test(s.name)) {
         errors.push(
-          `package name "${s.name}" does not match the kind-at-end convention ` +
-            `(expected @<vendor>/<slug>-artifact or @<vendor>/<slug>-artifacts)`,
+          `package name "${s.name}" is not a well-formed scoped package name ` +
+            `(expected @<vendor>/<slug>)`,
         );
       }
       const cinatra = s.cinatra as
