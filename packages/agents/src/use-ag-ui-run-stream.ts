@@ -7,7 +7,12 @@ import {
   readLifecycleInterruptInteraction,
   type LifecycleInterruptInteraction,
 } from "@cinatra-ai/agent-ui-protocol/renderable-views/lifecycle-cards";
-import { readA2UiFrame, type A2UiFrame } from "@cinatra-ai/agent-ui-protocol";
+import {
+  A2UI_FRAME_MAX_BYTES,
+  a2uiSerialisedBytes,
+  readA2UiFrame,
+  type A2UiFrame,
+} from "@cinatra-ai/agent-ui-protocol";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
 
 // ---------------------------------------------------------------------------
@@ -124,6 +129,9 @@ export type AgUiRunStreamResult = {
    * checked, its `message` is not. The renderer that will draw a surface
    * validates the message against the component types before use (a later
    * pull request of cinatra#5290). Nothing draws these yet.
+   * An `a2ui` event above the frame byte bound is dropped before it is parsed
+   * (cinatra#5680); every surface live at that moment then gets a frame with
+   * no message, so it reads as "cannot be shown" until its next createSurface.
    */
   a2uiSurfaces: Record<string, A2UiFrame[]>;
 };
@@ -156,6 +164,8 @@ type SharedRunStream = {
   a2uiListeners: Set<A2UiFrameListener>;
   /** Both kinds in arrival order, so a later listener replays them in order. */
   history: Array<{ event: RunStreamEvent } | { frame: A2UiFrame }>;
+  /** The surfaces created and not deleted, by the frames kept so far. */
+  liveSurfaces: Set<string>;
   closed: boolean;
 };
 
@@ -180,6 +190,7 @@ function subscribeToRunStream(
       listeners: new Set(),
       a2uiListeners: new Set(),
       history: [],
+      liveSurfaces: new Set(),
       closed: false,
     };
     runStreams.set(runId, shared);
@@ -203,8 +214,24 @@ function subscribeToRunStream(
     // sends them so `onmessage` never sees them). Data that does not parse,
     // or that readA2UiFrame refuses (no object, no single known kind, no
     // surface of this run), is dropped; the message itself stays unjudged.
+    const keep = (frame: A2UiFrame) => {
+      shared.history.push({ frame });
+      for (const subscriber of [...shared.a2uiListeners]) subscriber(frame);
+    };
     source.addEventListener("a2ui", (message: MessageEvent<string>) => {
       if (shared.closed) return;
+      // cinatra#5680: data above the frame byte bound is dropped unparsed. Its
+      // surface id is inside the frame, and the SSE envelope carries only the
+      // log entry id, so the hook cannot tell which surface lost it: every
+      // live surface gets a frame with no message, which the surface reader
+      // refuses, so each reads as "cannot be shown" rather than drawing
+      // without the lost frame. A later createSurface starts a surface again.
+      if (a2uiSerialisedBytes(message.data, A2UI_FRAME_MAX_BYTES) > A2UI_FRAME_MAX_BYTES) {
+        for (const surfaceId of shared.liveSurfaces) {
+          keep({ kind: "updateDataModel", surfaceId, message: null });
+        }
+        return;
+      }
       let parsed: unknown;
       try {
         parsed = JSON.parse(message.data);
@@ -213,8 +240,9 @@ function subscribeToRunStream(
       }
       const frame = readA2UiFrame(parsed, runId);
       if (!frame) return;
-      shared.history.push({ frame });
-      for (const subscriber of [...shared.a2uiListeners]) subscriber(frame);
+      if (frame.kind === "createSurface") shared.liveSurfaces.add(frame.surfaceId);
+      if (frame.kind === "deleteSurface") shared.liveSurfaces.delete(frame.surfaceId);
+      keep(frame);
     });
     // EventSource reconnects itself on transient errors. Only a terminal
     // event or the final subscriber leaving closes the shared transport.

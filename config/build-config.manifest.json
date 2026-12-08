@@ -505,6 +505,7 @@
     { "alias": "@cinatra-ai/agent-ui-protocol/conformance", "target": "./packages/agent-ui-protocol/src/conformance-entry.ts" },
     { "alias": "@cinatra-ai/agent-ui-protocol/choice-translator", "target": "./packages/agent-ui-protocol/src/a2ui-choice-translator.ts" },
     { "alias": "@cinatra-ai/agent-ui-protocol/surface-reader", "target": "./packages/agent-ui-protocol/src/a2ui-surface-reader.ts" },
+    { "alias": "@cinatra-ai/agent-ui-protocol/a2ui-messages", "target": "./packages/agent-ui-protocol/src/a2ui-messages.ts" },
     { "alias": "@cinatra-ai/objects", "target": "./packages/objects/src/index.ts" },
     { "alias": "@cinatra-ai/memory/secret-scan", "target": "./packages/memory/src/secret-scan.ts" },
     { "alias": "@cinatra-ai/artifacts", "target": "./packages/artifacts/src/index.ts" },

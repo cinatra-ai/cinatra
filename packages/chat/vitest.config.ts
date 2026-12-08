@@ -59,6 +59,11 @@ export default defineConfig({
         root,
         "packages/agent-ui-protocol/src/handshake.ts",
       ),
+      // The run log reader's frame byte bound (cinatra#5680), above the bare key.
+      "@cinatra-ai/agent-ui-protocol/a2ui-messages": path.join(
+        root,
+        "packages/agent-ui-protocol/src/a2ui-messages.ts",
+      ),
       // The bare protocol barrel (AG_UI_EVENT_TYPES etc.) — light leaves only.
       "@cinatra-ai/agent-ui-protocol": path.join(
         root,

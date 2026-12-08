@@ -59,6 +59,14 @@ export default defineConfig({
       // instead of being rewritten to `<stub>.ts/actor-context`.
       "@cinatra-ai/llm/actor-context": llmStub,
       "@cinatra-ai/llm": llmStub,
+      // The frame byte bound of the run log reader (cinatra#5680); the file imports nothing.
+      "@cinatra-ai/agent-ui-protocol/a2ui-messages": path.join(
+        __dirname,
+        "..",
+        "agent-ui-protocol",
+        "src",
+        "a2ui-messages.ts",
+      ),
       // Ensure @a2a-js/sdk sub-path exports resolve correctly in worktree runs
       // where the local node_modules is empty.
       "@a2a-js/sdk/server": path.join(a2aSdkRoot, "dist", "server", "index.js"),
