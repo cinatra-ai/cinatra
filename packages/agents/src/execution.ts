@@ -551,7 +551,7 @@ import {
   buildA2UiMidRunTranslatorResolver,
   resolveRendererIdForKind,
 } from "./field-renderer-bindings.server";
-import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry } from "./orchestrator-gate-predicate";
+import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, isContextSelectorInterruptPayload } from "./orchestrator-gate-predicate";
 import {
   GATE_KEYS_NOT_FROM_RUN_INPUTS,
   readStoredKeyList,
@@ -1798,30 +1798,11 @@ export async function finalizeExternalA2ARun(args: {
 // idx=0 for every resume and the setup-form to re-appear instead of advancing.
 // ---------------------------------------------------------------------------
 
-// #824: does the active interrupt's parsed output carry the FULL context-selector
-// signature? That exact shape (slotMeta.{slotId,resolutionMode} + candidates[] +
-// selectedRefs[]) is emitted ONLY by the context-selection-agent's
-// emit_context_payload node, so it unambiguously identifies a context gate at
-// runtime — the "describe the actual gate that paused" signal. Renderer
-// resolution for context gates is driven by this shape, NOT by the policy gate
-// index (context steps carry no xRenderer, so an index-based mapping misroutes
-// them to the next xRenderer-bearing step). Shape-only, no substring/package
-// reliance. A hypothetical false match would merely render a selection UI.
-function isContextSelectorInterruptPayload(
-  parsed: Record<string, unknown>,
-): boolean {
-  const slotMeta = parsed["slotMeta"] as
-    | { slotId?: unknown; resolutionMode?: unknown }
-    | undefined;
-  return (
-    !!slotMeta &&
-    typeof slotMeta === "object" &&
-    typeof slotMeta.slotId === "string" &&
-    typeof slotMeta.resolutionMode === "string" &&
-    Array.isArray(parsed["candidates"]) &&
-    Array.isArray(parsed["selectedRefs"])
-  );
-}
+// #824: a context ask is told by the full context-selector signature of its
+// parsed output (isContextSelectorInterruptPayload, orchestrator-gate-predicate):
+// that exact shape is emitted ONLY by the context-selection-agent's
+// emit_context_payload node. Renderer resolution for context gates is driven by
+// this shape, NOT by the policy gate index (context steps carry no xRenderer).
 
 async function resolveWayflowXRenderer(
   runId: string,
@@ -2693,6 +2674,38 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       wayflowArtifactReviewTargetsInput = null;
       wayflowSurfaceGateInputKeys = templateGateKeys;
     }
+    // cinatra#5666 — the choice the step this pause resolved to declares, if
+    // any; none for a context ask or a pause that resolved to no step.
+    // A verified node picks the step by its gate, whatever the position read.
+    const signedPauseNode = verifyGateNodeClaim({
+      key: process.env.CINATRA_CONTEXT_ATTEST_KEY,
+      contextId: task.contextId ?? run.a2aContextId,
+      taskId: task.id,
+      claim: gateNodeClaim,
+    });
+    const pauseChoice = readPausedStepChoice(
+      pauseTemplate?.approvalPolicy?.steps,
+      signedPauseNode !== null ? { node: signedPauseNode } : { stepNumber: wayflowStepNumber },
+    );
+    // The choice's rows come ONLY from the gate's own message: the runtime
+    // renders a surfacing gate's inputs as its JSON message and signs the
+    // pausing node on it (docker/wayflow/agent_loader.py). Any other message,
+    // model text that looks alike included, gives no rows (the failed read).
+    // The template renders every falsy value as null: no rows.
+    const pauseChoiceRows: unknown = (() => {
+      if (!pauseChoice || historyText === undefined) return undefined;
+      if (signedPauseNode === null || signedPauseNode !== pauseChoice.gateNode) return undefined;
+      let gateMessage: unknown;
+      try {
+        gateMessage = JSON.parse(historyText);
+      } catch {
+        return undefined;
+      }
+      if (gateMessage === null || typeof gateMessage !== "object" || Array.isArray(gateMessage)) return undefined;
+      if (!Object.prototype.hasOwnProperty.call(gateMessage, pauseChoice.declaration.rowsFrom)) return undefined;
+      const value = (gateMessage as Record<string, unknown>)[pauseChoice.declaration.rowsFrom];
+      return value === null ? [] : value;
+    })();
     // ------------------------------------------------------------------------
     // cinatra#1796 (epic #1620 S13) — MARKED artifact-review gate: pin + route.
     //
@@ -2711,6 +2724,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // degrades to a normal gate rather than a dead-ended run; the happy path pins
     // then routes and returns before the legacy envelope synthesis runs.
     if (
+      !pauseChoice &&
       typeof wayflowArtifactReviewTargetsInput === "string" &&
       wayflowArtifactReviewTargetsInput.length > 0
     ) {
@@ -3178,6 +3192,12 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         reviewTaskId: wayflowGateId,
       }),
       emitInterrupt: (artifact) => {
+        if (pauseChoice) {
+          // cinatra#5666: a step that declares a choice also gets its surface,
+          // with the rows of the gate's own signed message (pauseChoiceRows).
+          adapter.onInterrupt(artifact.schema, artifact.xRenderer, artifact.values, artifact.reviewTaskId, undefined, { declaration: pauseChoice.declaration, rows: pauseChoiceRows });
+          return;
+        }
         adapter.onInterrupt(
           artifact.schema,
           artifact.xRenderer,

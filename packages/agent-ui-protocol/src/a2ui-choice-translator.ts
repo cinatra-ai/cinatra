@@ -223,3 +223,63 @@ export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[]
     { version: VERSION, updateDataModel: { surfaceId: input.surfaceId, path: "/", value: dataModel } },
   ];
 }
+
+/** The choice a flow step declares (cinatra#5666), as the compiler checked it. */
+export type ChoiceStepDeclaration = {
+  rowsFrom: string;
+  selection: "one" | "several";
+  minSelected: number;
+  question: string;
+  submitLabel: string;
+  emptyText: string;
+  errorText: string;
+};
+
+/** A paused choice step: its declaration and the value of the input it names. */
+export type ChoiceStepPause = {
+  declaration: ChoiceStepDeclaration;
+  rows: unknown;
+};
+
+/** Event name of the submit button on a step's choice surface. */
+export const CHOICE_SUBMIT_EVENT = "submit";
+
+/** The rows of a step input, or null (a failed read) for anything but a list of rows with distinct ids. */
+function readStepRows(value: unknown): ChoiceRow[] | null {
+  if (!Array.isArray(value)) return null;
+  const rows: ChoiceRow[] = [];
+  const ids = new Set<string>();
+  for (const item of value) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) return null;
+    const { id, title, detail } = item as Record<string, unknown>;
+    if (typeof id !== "string" || typeof title !== "string" || ids.has(id)) return null;
+    if (detail !== undefined && typeof detail !== "string") return null;
+    ids.add(id);
+    rows.push(detail === undefined ? { id, title } : { id, title, detail });
+  }
+  return rows;
+}
+
+/**
+ * Translate a paused choice step into the choice surface: the rows are the
+ * value of the input its declaration names. A value that is no list of rows
+ * (an absent input included) is a failed read. So is a list with fewer rows
+ * than the minimum: checkChoice refuses a picker that can never be submitted,
+ * and the step then shows its error text instead of nothing.
+ */
+export function translateChoiceStepToA2Ui(surfaceId: string, pause: ChoiceStepPause): A2UiMessage[] {
+  const { declaration } = pause;
+  const listed = readStepRows(pause.rows);
+  const rows = listed !== null && listed.length > 0 && declaration.minSelected > listed.length ? null : listed;
+  return translateChoiceGateToA2Ui({
+    surfaceId,
+    question: declaration.question,
+    rows: rows ?? [],
+    selection: declaration.selection,
+    minSelected: declaration.minSelected,
+    emptyText: declaration.emptyText,
+    errorText: declaration.errorText,
+    read: rows === null ? "failed" : "ok",
+    submitAction: { name: CHOICE_SUBMIT_EVENT, label: declaration.submitLabel },
+  });
+}

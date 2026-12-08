@@ -245,7 +245,7 @@
     {
       "packageName": "@cinatra-ai/gmail-connector",
       "repo": "cinatra-ai/gmail-connector",
-      "resolvedSha": "8badd37a4631a71e8d984575709217b54e12acf7"
+      "resolvedSha": "15fcb88e70f51b64a2806160cd279f1d4bb25d01"
     },
     {
       "packageName": "@cinatra-ai/google-appointment-schedules-connector",
@@ -270,7 +270,7 @@
     {
       "packageName": "@cinatra-ai/linkedin-connector",
       "repo": "cinatra-ai/linkedin-connector",
-      "resolvedSha": "43469ef082b3548e6b58285cbcfef3841d6244ff"
+      "resolvedSha": "09be4c778fd42c929cc2b0483c0c245948a71342"
     },
     {
       "packageName": "@cinatra-ai/linkedin-oauth-connector",

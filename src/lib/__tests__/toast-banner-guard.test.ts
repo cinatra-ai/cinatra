@@ -417,10 +417,11 @@ describe("toast-banner-scan - the baseline may not grow against the base", () =>
     fixtureGit(root, ["checkout", "-q", "--detach", headSha]);
     expect(runScan(root, { ...PULL_REQUEST_RUN, TOAST_BANNER_BASE: pinned }).out).toMatch(/does not grow against/);
     expect(runScan(root, { GITHUB_EVENT_NAME: "merge_group", TOAST_BANNER_BASE: pinned }).out).toMatch(/does not grow against/);
-    // Without the event's base the live tip is read: the unchanged entry looks like growth.
+    // Without the event's base the live tip is read: the change does not touch the floor, so it is
+    // judged against its merge base, where the unchanged entry is no growth.
     const live = runScan(root, PULL_REQUEST_RUN);
-    expect(live.status).toBe(1);
-    expect(live.out).toMatch(/GREW against/);
+    expect(live.out).toMatch(/does not grow against the merge base [0-9a-f]+ of this change/);
+    expect(live.out).not.toMatch(/GREW against/);
   });
 
   it("a merge group with no base named fails closed instead of passing as no-base", () => {
