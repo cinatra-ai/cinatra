@@ -395,7 +395,7 @@
     {
       "packageName": "@cinatra-ai/social-media-connector",
       "repo": "cinatra-ai/social-media-connector",
-      "resolvedSha": "441ef2bf7f1394c7beffc400b6e7fe14f715c60d"
+      "resolvedSha": "ffcd75734250d7d86f702ad7f97ab062f484a112"
     },
     {
       "packageName": "@cinatra-ai/tailscale-connector",
