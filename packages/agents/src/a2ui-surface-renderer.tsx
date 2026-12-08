@@ -38,6 +38,42 @@ export type A2UiSurfaceRendererProps = {
   disabled: boolean;
 };
 
+const CHOICE_SURFACE_COMPONENTS = new Set(["Column", "Text", "ChoicePicker", "Button"]);
+
+function plainObject(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+/**
+ * Whether the frames of a gate's surface are a choice surface as core's choice
+ * translator publishes it (cinatra#5785): every component it defines is one of
+ * the choice surface's kinds (Column, Text, ChoicePicker, Button), and its
+ * latest whole data model states the choice's read (`read` "ok" or "failed")
+ * over a list of `rows`. Any other surface published for a gate (a form, a
+ * table, a review of an output) is not, and the gate keeps its own screen.
+ */
+export function isA2UiChoiceSurface(frames: unknown): boolean {
+  if (!Array.isArray(frames)) return false;
+  let data: Record<string, unknown> | null = null;
+  let components = 0;
+  for (const frame of frames) {
+    const message = plainObject(plainObject(frame)?.message);
+    if (message === null) return false;
+    const update = plainObject(message.updateComponents);
+    if (update !== null) {
+      if (!Array.isArray(update.components)) return false;
+      for (const c of update.components) {
+        const kind = plainObject(c)?.component;
+        if (typeof kind !== "string" || !CHOICE_SURFACE_COMPONENTS.has(kind)) return false;
+        components += 1;
+      }
+    }
+    const model = plainObject(message.updateDataModel);
+    if (model !== null && (model.path === undefined || model.path === "/")) data = plainObject(model.value);
+  }
+  return components > 0 && data !== null && (data.read === "ok" || data.read === "failed") && Array.isArray(data.rows);
+}
+
 type Picker = Extract<A2UiSurfaceNode, { component: "ChoicePicker" }>;
 
 function pickersOf(node: A2UiSurfaceNode): Picker[] {

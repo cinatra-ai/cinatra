@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { translateChoiceGateToA2Ui, type ChoiceGateInput } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 import { readA2UiFrame } from "@cinatra-ai/agent-ui-protocol";
+import { translateHintToA2UiMessages } from "../../../agent-ui-protocol/src/a2ui-translator";
 
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
@@ -160,17 +161,66 @@ describe("the run panel draws a paused gate's choice surface", () => {
     expect(second.payload.selected).toEqual(first.payload.selected);
   });
 
-  it("a surface that cannot be shown says so, sends nothing, and leaves the panel drawn", async () => {
+  it("a choice surface that cannot be shown says so, sends nothing, and leaves the panel drawn", async () => {
+    // The choice surface with its root naming a component it never defines.
+    const frames = translateChoiceGateToA2Ui(choiceInput(`${RUN}:hitl:gate-5785-bad`)).map((m) => {
+      if (!("updateComponents" in m)) return readA2UiFrame(m, RUN);
+      const components = m.updateComponents.components.map((c) => (c.id === "root" ? { ...c, children: ["question", "nowhere"] } : c));
+      return readA2UiFrame({ ...m, updateComponents: { ...m.updateComponents, components } }, RUN);
+    });
     stream.current = gateStream({
       reviewTaskId: "gate-5785-bad",
       xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID,
       stepNumber: 3,
-      frames: [{ kind: "updateComponents", surfaceId: `${RUN}:hitl:gate-5785-bad`, message: { nonsense: true } }],
+      frames,
     });
     await mountPanel();
     await waitFor(() => expect(surfaceRegion()?.querySelector('[data-a2ui-surface="unavailable"]')).toBeTruthy());
     expect(surfaceRegion()!.textContent).toContain("This view could not be rendered");
     expect(document.querySelector("[data-run-progress-panel]")).toBeTruthy();
     expect(gateSend.approveReviewTask).not.toHaveBeenCalled();
+  });
+});
+
+// The same surface id also carries the surfaces the adapter publishes for other
+// gates (a presentation hint, a form, an output's review). Those gates keep
+// their own screen and their own Continue.
+const IDEA_RENDERER_ID = "@cinatra-ai/blog-pipeline-agent:idea-selection";
+const IDEAS = [
+  { artifactId: "idea-a", representationRevisionId: "rev-a", title: "First idea", text: "First idea\n\nOne." },
+  { artifactId: "idea-b", representationRevisionId: "rev-b", title: "Second idea", text: "Second idea\n\nTwo." },
+];
+
+function hintFrames(reviewTaskId: string, hint: unknown) {
+  const surfaceId = `${RUN}:hitl:${reviewTaskId}`;
+  const create = { version: "v0.9", createSurface: { surfaceId, catalogId: "cinatra-default", sendDataModel: true } };
+  return [create, ...translateHintToA2UiMessages(surfaceId, hint)].map((m) => readA2UiFrame(m, RUN));
+}
+
+describe("a gate whose surface is not a choice surface keeps its own screen", () => {
+  it.each([
+    ["a table hint", { type: "contacts_table", columns: ["name"], rows: [{ name: "Ada" }] }],
+    ["a text hint", { type: "text_sections", sections: [{ heading: "Heading", body: "Body" }] }],
+  ])("%s at the gate's surface id leaves the gate's rows and its Continue in place", async (_label, hint) => {
+    const reviewTaskId = "gate-5785-other";
+    stream.current = {
+      ...gateStream({ reviewTaskId, xRenderer: IDEA_RENDERER_ID, stepNumber: 1, frames: hintFrames(reviewTaskId, hint) }),
+      interruptContext: {
+        xRenderer: IDEA_RENDERER_ID,
+        schema: {
+          type: "object",
+          "x-renderer": IDEA_RENDERER_ID,
+          properties: { selectedIdeaJson: { type: "string", title: "Selected idea (JSON)" } },
+        },
+        values: { stepNumber: 1, ideas: IDEAS },
+        reviewTaskId,
+      },
+    };
+    await mountPanel();
+    await waitFor(() => expect(document.querySelectorAll('[role="radio"]').length).toBe(IDEAS.length));
+    expect(surfaceRegion()).toBeNull();
+    expect(document.querySelector('[data-a2ui-surface="unavailable"]')).toBeNull();
+    const continues = Array.from(document.querySelectorAll("button")).filter((b) => /^continu/i.test((b.textContent ?? "").trim()));
+    expect(continues).toHaveLength(1);
   });
 });

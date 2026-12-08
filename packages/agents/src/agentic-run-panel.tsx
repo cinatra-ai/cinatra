@@ -153,6 +153,7 @@ import { a2uiGateSurfaceId } from "@cinatra-ai/agent-ui-protocol";
 import {
   A2UI_SURFACE_UNAVAILABLE_TEXT,
   A2UiSurfaceRenderer,
+  isA2UiChoiceSurface,
   type A2UiSurfaceAction,
 } from "./a2ui-surface-renderer";
 import { DispatchRenderer, type PresentationHint } from "./result-renderers";
@@ -1592,10 +1593,15 @@ export function AgenticRunPanel({
   const choiceSurfaceId = effectiveHitlContext
     ? a2uiGateSurfaceId(runId, effectiveHitlContext.reviewTaskId)
     : null;
-  const choiceSurfaceFrames =
+  // Only a choice surface takes the gate over: the same id also carries the
+  // surfaces of other gates (a form, a table, an output's review), and those
+  // gates keep their own screen and Continue.
+  const gateSurfaceFrames =
     choiceSurfaceId !== null && Object.prototype.hasOwnProperty.call(a2uiSurfaces, choiceSurfaceId)
       ? a2uiSurfaces[choiceSurfaceId]
       : undefined;
+  const choiceSurfaceFrames =
+    gateSurfaceFrames !== undefined && isA2UiChoiceSurface(gateSurfaceFrames) ? gateSurfaceFrames : undefined;
 
   // cinatra#2566 — the SERVER-MINTED opaque ref a marked review gate carries.
   // It is the only handle the run card has on the gate: the run panel never
