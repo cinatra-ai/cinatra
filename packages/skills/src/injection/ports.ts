@@ -14,12 +14,12 @@
  */
 
 /**
- * Re-declared as a literal union rather than imported from `./index`: the
- * contract module imports THESE types, so importing back would be a cycle. The
- * canonical vocabulary (and its runtime guard) lives in `./index`; this is the
- * same shape, and a drift is a compile error at every port implementation.
+ * Re-declared rather than imported from `./index`: the contract module imports
+ * THESE types, so importing back would be a cycle. A reviewer lane is the lane
+ * id an agent declares (`cinatra.newAgentReview`); its runtime guard lives in
+ * `./index`.
  */
-type ReviewerLane = "security-reviewer" | "code-reviewer" | "planner";
+type ReviewerLane = string;
 
 /**
  * The outcome of a server-side authorization check. A refusal is EXPLICIT:
