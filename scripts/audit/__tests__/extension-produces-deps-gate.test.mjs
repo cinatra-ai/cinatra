@@ -397,10 +397,40 @@ const EMPTY_TOOL_CLASSES = {
   undeclaredToolOwnerDeps: {},
 };
 
-/** A minimal repo root: extensions/<vendor>/<name>, the authz inventory
- *  (empty unless given) and the baseline location. */
-function makeFixtureRoot({ extensions, baseline, inventory = { primitives: [] } }) {
+/** Write source files that register `rows` (`{ primitiveName, file, road? }`)
+ *  in the forms the authz inventory builder reads: a `register_ctx` row as
+ *  `ctx.mcp.registerTool({ name })` in `export function register(ctx)`, any
+ *  other row as `server.registerTool("<name>", ...)`. */
+function writeRegistrations(root, rows) {
+  const byFile = new Map();
+  for (const row of rows) {
+    const entry = byFile.get(row.file) ?? { mcp: [], ctx: [] };
+    (row.road === "register_ctx" ? entry.ctx : entry.mcp).push(row.primitiveName);
+    byFile.set(row.file, entry);
+  }
+  for (const [file, { mcp, ctx }] of byFile) {
+    const lines = mcp.map((name) => `server.registerTool(${JSON.stringify(name)}, {});`);
+    if (ctx.length > 0) {
+      lines.push("export function register(ctx) {");
+      for (const name of ctx) lines.push(`  ctx.mcp.registerTool({ name: ${JSON.stringify(name)} });`);
+      lines.push("}");
+    }
+    mkdirSync(join(root, file, ".."), { recursive: true });
+    writeFileSync(join(root, file), lines.join("\n") + "\n");
+  }
+}
+
+/** A minimal repo root: extensions/<vendor>/<name>, the authz inventory file
+ *  (empty unless given), the baseline location, and the tree the inventory
+ *  builder scans: a tsconfig, the passthrough route with an empty allow list,
+ *  and a source file for each row of `registrations` (the inventory's rows
+ *  unless given). */
+function makeFixtureRoot({ extensions, baseline, inventory = { primitives: [] }, registrations = inventory?.primitives ?? [] }) {
   const root = mkdtempSync(join(tmpdir(), "produces-deps-gate-"));
+  writeJson(join(root, "tsconfig.json"), { compilerOptions: {} });
+  mkdirSync(join(root, "src", "app", "api", "agents", "passthrough"), { recursive: true });
+  writeFileSync(join(root, "src", "app", "api", "agents", "passthrough", "route.ts"), "const ALLOWED_TOOLS = new Set<string>([]);\n");
+  writeRegistrations(root, registrations);
   for (const [name, { packageJson, oasJson }] of Object.entries(extensions)) {
     const dir = join(root, "extensions", "example-org", name);
     mkdirSync(dir, { recursive: true });
@@ -1081,7 +1111,7 @@ test("the install-blocking reading mirrors the dependency closure and the valida
   assert.ok(consumes.includes("if (seen.has(c.primitive)) {"));
 });
 
-test("live: an unreadable manifest, flow, consumes entry or inventory is reported, never skipped", () => {
+test("live: an unreadable manifest, flow, consumes entry or registration is reported, never skipped", () => {
   const cases = [
     {
       name: "manifest",
@@ -1116,17 +1146,22 @@ test("live: an unreadable manifest, flow, consumes entry or inventory is reporte
       rmSync(root, { recursive: true, force: true });
     }
   }
-  const noInventory = makeFixtureRoot({
+  // The owners come from the inventory builder's scan of the tree: a
+  // registration it does not read fails the gate as a scanner error.
+  const unread = makeFixtureRoot({
     extensions: { "consumer-agent": { packageJson: consumerPkg([]) } },
     baseline: NO_PRODUCES_FINDINGS,
-    inventory: null,
   });
   try {
-    const res = runGate(noInventory);
+    writeFileSync(
+      join(unread, "extensions", "example-org", "consumer-agent", "register.ts"),
+      "export function register(ctx) {\n  const { registerTool } = ctx.mcp;\n}\n",
+    );
+    const res = runGate(unread);
     assert.equal(res.status, 2, res.out);
-    assert.match(res.out, /the authz inventory src\/lib\/authz\/__generated__\/inventory\.json is missing/);
+    assert.match(res.out, /extensions\/example-org\/consumer-agent\/register\.ts:2: a destructured `registerTool`: form not read yet/);
   } finally {
-    rmSync(noInventory, { recursive: true, force: true });
+    rmSync(unread, { recursive: true, force: true });
   }
 });
 
@@ -1248,6 +1283,41 @@ test("the gate decides owners from the inventory and its code names no pack and 
   const toolNames = new Set(inventory.primitives.map((p) => p.primitiveName));
   assert.deepEqual(literals.filter((l) => toolNames.has(l)), []);
   assert.deepEqual(literals.filter((l) => /^@[\w-]+\/[\w-]+$/.test(l)), []);
+});
+
+test("live: the owner comes from the live tree, so a use of a tool whose row the committed inventory lacks still fails", () => {
+  // A made-up pack registers a tool in its own tree; the committed inventory
+  // file has no row for it. A made-up consumer uses the tool.
+  const ownerOfTool = { ...ownerPkg, name: "@example-org/gadget-connector" };
+  const make = (deps) =>
+    makeFixtureRoot({
+      extensions: {
+        "consumer-agent": {
+          packageJson: { ...consumerPkg(deps, [consume("gadget_send")]), name: "@example-org/consumer-agent" },
+        },
+        "gadget-connector": { packageJson: ownerOfTool },
+      },
+      baseline: NO_PRODUCES_FINDINGS,
+      inventory: { primitives: [] },
+      registrations: [{ primitiveName: "gadget_send", file: "extensions/example-org/gadget-connector/src/register.ts", road: "register_ctx" }],
+    });
+  const undeclared = make([]);
+  const declared = make([{ ...ownerEdge, packageName: "@example-org/gadget-connector" }]);
+  try {
+    const res = runGate(undeclared);
+    assert.equal(res.status, 1, res.out);
+    assert.match(
+      res.out,
+      /\[undeclaredToolOwnerDeps\] NEW @example-org\/consumer-agent :: gadget_send — .*registered by @example-org\/gadget-connector \(extensions\/example-org\/gadget-connector\/src\/register\.ts\)/,
+    );
+    assert.doesNotMatch(res.out, /owner not recorded/);
+    const ok = runGate(declared);
+    assert.equal(ok.status, 0, ok.out);
+    assert.match(ok.out, /tool-owner rule: 1 declared tool uses, 0 undeclaredToolOwnerDeps;/);
+  } finally {
+    rmSync(undeclared, { recursive: true, force: true });
+    rmSync(declared, { recursive: true, force: true });
+  }
 });
 
 // ---------------------------------------------------------------------------

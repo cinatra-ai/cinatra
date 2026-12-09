@@ -917,6 +917,14 @@ function logToken(value: string, max: number): string {
 }
 
 /**
+ * The label of a media-input call that names no agent (`agent_id` absent).
+ * It names what core does here, the media road of this route, and is used for
+ * the usage record, the provider log label and the declared-failure log line.
+ * A call that names its agent keeps that name.
+ */
+const UNNAMED_MEDIA_CALLER_LABEL = "llm-bridge-media";
+
+/**
  * A step's answer that ends the step FAILED, or null.
  *
  * A bridge step answers a failure in its own declared `error` output: an object
@@ -1416,8 +1424,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     const dispatchRequestedProvider = dispatch.requestedProvider;
     // What the metering seam cannot infer for this branch: which agent is
     // spending, and which provider the dispatcher resolved.
+    const mediaCallerLabel = body.agent_id ?? UNNAMED_MEDIA_CALLER_LABEL;
     const mediaUsageAttribution = {
-      agentLabel: body.agent_id ?? "media-transcript-agent",
+      agentLabel: mediaCallerLabel,
       skillLabel: null,
       // Passed through UNCHANGED. A caller that set `capabilityRequired`
       // without `preferredProvider` expressed no preference, and defaulting the
@@ -1461,7 +1470,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       const youTubeFailure = declaredStepFailureBody(
         youTubeText,
         body.completed_error_codes,
-        body.agent_id ?? "media-transcript-agent",
+        mediaCallerLabel,
       );
       if (youTubeFailure) return NextResponse.json(youTubeFailure, { status: 422 });
       return NextResponse.json({ text: youTubeText });
@@ -1587,14 +1596,14 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
           mediaFileUri: fileRef.id,
           mimeType,
           model: dispatchPreferredModel,
-          logLabel: body.agent_id ?? "media-transcript-agent",
+          logLabel: mediaCallerLabel,
         }),
       );
       const fileText = result.text ?? "";
       const fileFailure = declaredStepFailureBody(
         fileText,
         body.completed_error_codes,
-        body.agent_id ?? "media-transcript-agent",
+        mediaCallerLabel,
       );
       if (fileFailure) return NextResponse.json(fileFailure, { status: 422 });
       return NextResponse.json({ text: fileText });

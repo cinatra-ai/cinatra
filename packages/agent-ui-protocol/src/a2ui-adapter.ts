@@ -2,14 +2,14 @@ import "server-only";
 import { Redis } from "ioredis";
 import { xaddRunEvent } from "@cinatra-ai/a2a";
 import type { AgentUIAdapter } from "./adapter";
-import type { A2UiMessage } from "./a2ui-messages";
+import { A2UI_FRAME_MAX_BYTES, a2uiSerialisedBytes, type A2UiMessage } from "./a2ui-messages";
 import type { MidRunTranslator } from "./a2ui-translator";
+import { translateChoiceStepToA2Ui, type ChoiceStepPause } from "./a2ui-choice-translator";
 import {
   translateHintToA2UiMessages,
   translateSetupGroupToA2UiMessages,
   translateRecipientsOutputToA2Ui,
   translateDraftsOutputToA2Ui,
-  translateFollowupsOutputToA2Ui,
   translateSendOutputToA2Ui,
 } from "./a2ui-translator";
 
@@ -36,7 +36,6 @@ const HITL_SURFACE_PREFIX = ":hitl:";
 export const A2UI_MID_RUN_TRANSLATOR_KINDS: Readonly<Record<string, MidRunTranslator>> = {
   "recipients-output": translateRecipientsOutputToA2Ui,
   "drafts-output": translateDraftsOutputToA2Ui,
-  "followups-output": translateFollowupsOutputToA2Ui,
   "send-output": translateSendOutputToA2Ui,
 };
 
@@ -67,6 +66,19 @@ function getA2UiPublisher(): Redis {
   return sharedA2UiPublisher;
 }
 
+/** The run log entry of a frame: the frame with its channel. */
+function a2uiLogEntry(message: A2UiMessage): Record<string, unknown> {
+  return {
+    ...(message as unknown as Record<string, unknown>),
+    channel: "a2ui",   // always last — cannot be overwritten by message fields
+  };
+}
+
+/** True when the run log entry of `message` is above A2UI_FRAME_MAX_BYTES (cinatra#5680). */
+function isA2UiFrameAboveBound(message: A2UiMessage): boolean {
+  return a2uiSerialisedBytes(JSON.stringify(a2uiLogEntry(message)), A2UI_FRAME_MAX_BYTES) > A2UI_FRAME_MAX_BYTES;
+}
+
 /**
  * Publish a single A2UI v0.9 message to the Redis channel for `runId`.
  *
@@ -75,15 +87,18 @@ function getA2UiPublisher(): Redis {
  * live delivery.
  *
  * XADD is best-effort (non-fatal). Redis pub/sub still runs regardless.
+ * A frame above the byte bound is refused (rejects) and nothing is written.
  */
 export async function publishA2UiEvent(
   runId: string,
   message: A2UiMessage,
 ): Promise<void> {
-  await xaddRunEvent(runId, {
-    ...(message as unknown as Record<string, unknown>),
-    channel: "a2ui",   // always last — cannot be overwritten by message fields
-  }).catch((err) => {
+  // cinatra#5680: a frame whose run log entry is above the byte bound is
+  // refused before anything is written, on the log and on the live channel.
+  if (isA2UiFrameAboveBound(message)) {
+    throw new Error(`[a2ui-adapter] refused an A2UI frame above ${A2UI_FRAME_MAX_BYTES} bytes for run ${runId}`);
+  }
+  await xaddRunEvent(runId, a2uiLogEntry(message)).catch((err) => {
     console.error("[a2ui-adapter] XADD failed for run %s: %o", runId, err);
   });
 
@@ -165,6 +180,8 @@ export class A2UiAdapter implements AgentUIAdapter {
     xRenderer: string,
     values: Record<string, unknown>,
     reviewTaskId: string,
+    _fieldName?: string,
+    choice?: ChoiceStepPause,
   ): void {
     // The translator emits `createSurface` on every invocation. If this adapter
     // is asked to emit for the same (runId, reviewTaskId) pair twice (resume
@@ -172,6 +189,27 @@ export class A2UiAdapter implements AgentUIAdapter {
     // the idempotency contract in translateSetupGroupToA2UiMessages docstring.
     // The adapter itself does not dedupe: fire-and-forget is intentional.
     const surfaceId = `${this.runId}${HITL_SURFACE_PREFIX}${reviewTaskId}`;
+
+    // cinatra#5666: a step that declares a choice gets the choice surface over
+    // the rows carried with the choice, published in order. For a declaration
+    // the compiler accepted, every rows value gives one of the picker, empty or
+    // error surfaces (translateChoiceStepToA2Ui); a step without a choice goes
+    // on below. A surface with a frame above the byte bound (cinatra#5680) is
+    // refused whole, and the step shows its error surface (a failed read).
+    if (choice) {
+      void (async () => {
+        const surface = translateChoiceStepToA2Ui(surfaceId, choice);
+        const messages = surface.some(isA2UiFrameAboveBound)
+          ? translateChoiceStepToA2Ui(surfaceId, { declaration: choice.declaration, rows: null })
+          : surface;
+        for (const msg of messages) {
+          await this.publish(msg);
+        }
+      })().catch((err) => {
+        console.error("[a2ui-adapter] choice surface publish failed", err instanceof Error ? err.message : String(err));
+      });
+      return;
+    }
 
     // ---------------------------------------------------------------------------
     // Presentation-first dispatch.

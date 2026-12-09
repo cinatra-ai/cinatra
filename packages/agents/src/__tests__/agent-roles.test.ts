@@ -9,6 +9,8 @@
 import { describe, it, expect } from "vitest";
 import { requireAgentRole, agentRoleDirSlug, type KnownAgentRole } from "../agent-roles";
 import { GENERATED_AGENT_ROLE_BINDINGS } from "@/lib/generated/agent-bindings";
+import * as agentBindings from "@/lib/generated/agent-bindings";
+import * as agentRoles from "../agent-roles";
 
 const REQUIRED_ROLES: KnownAgentRole[] = [
   "agent-security-reviewer",
@@ -51,5 +53,13 @@ describe("requireAgentRole — fail-loud", () => {
 describe("agentRoleDirSlug", () => {
   it.each(REQUIRED_ROLES)("derives the install-dir slug from the %s package name", (role) => {
     expect(agentRoleDirSlug(role)).toBe(requireAgentRole(role).split("/")[1]);
+  });
+});
+
+describe("declaredNewAgentReviewers — the committed generated list (cinatra#5378)", () => {
+  it("returns exactly what the generator wrote", () => {
+    expect(agentRoles.declaredNewAgentReviewers).toBeTypeOf("function");
+    expect(Array.isArray(agentBindings.GENERATED_NEW_AGENT_REVIEWERS)).toBe(true);
+    expect(agentRoles.declaredNewAgentReviewers()).toEqual(agentBindings.GENERATED_NEW_AGENT_REVIEWERS);
   });
 });

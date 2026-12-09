@@ -369,6 +369,22 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     ],
   },
   {
+    file: "packages/agents/src/a2ui-surface-renderer.tsx",
+    tokens: 3,
+    sites: [
+      {
+        anchor: "checked={selected.includes(o.value)}",
+        tag: "Checkbox",
+        drawn: "checkbox",
+        effect: "confirmed",
+        reading:
+          "one option of a several-pick choice on an A2UI surface: a tick only marks the option in the renderer's local selection, and the surface's button sends the picks",
+        tagIncludes: ["onCheckedChange={(on) => pick(node, on === true ? [...selected, o.value] : selected.filter((v) => v !== o.value))}"],
+        fileIncludes: ["const press = () => {", "onClick={press}"],
+      },
+    ],
+  },
+  {
     file: "packages/agents/src/context-selector-renderer.tsx",
     tokens: 3,
     sites: [
