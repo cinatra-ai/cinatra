@@ -10,7 +10,6 @@
     "./materialize-agent-package": "./src/materialize-agent-package.ts",
     "./agent-runtime-mount": "./src/agent-runtime-mount.ts",
     "./wayflow-reload-client": "./src/wayflow-reload-client.ts",
-    "./wayflow-preflight": "./src/wayflow-preflight.ts",
     "./installed-oas-path": "./src/installed-oas-path.ts",
     "./agent-source-dirs": "./src/agent-source-dirs.ts",
     "./read-llm-requirement-from-mount": "./src/read-llm-requirement-from-mount.ts",

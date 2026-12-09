@@ -345,7 +345,7 @@ export type InstallBatchSagaDeps = {
    * cinatra#5586 — read the reload's report for ONE installed agent: null when
    * the runtime serves it, otherwise the log reason and the person's warning.
    * Defaults to the shared reading `agentRuntimeNotLoaded` from
-   * @cinatra-ai/agents/wayflow-preflight, the one the Upload Extension road uses.
+   * @cinatra-ai/agents/agent-runtime-mount, the one the Upload Extension road uses.
    */
   agentRuntimeNotLoaded: (
     reload: ReloadResult,
@@ -805,7 +805,7 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
       return triggerWayflowReload();
     },
     agentRuntimeNotLoaded: async (reload, packageName) => {
-      const { agentRuntimeNotLoaded } = await import("@cinatra-ai/agents/wayflow-preflight");
+      const { agentRuntimeNotLoaded } = await import("@cinatra-ai/agents/agent-runtime-mount");
       return agentRuntimeNotLoaded(reload, packageName);
     },
     plan: (input) => planDependencyInstall(input, planDeps),
