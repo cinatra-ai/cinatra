@@ -391,6 +391,9 @@ export async function installExtensionPackage(
   error?: string;
   failureCategory?: MarketplaceFailureCategory;
   reference?: string;
+  /** cinatra#5586 — the batch's warnings for an installed agent the flow
+   *  runtime has not loaded. Only on success; the install stands. */
+  warnings?: string[];
 }> {
   "use server";
   await requireAdminSession();
@@ -418,7 +421,7 @@ export async function installExtensionPackage(
     const { installExtensionWithDependencies } = await import(
       "@/lib/extension-install-batch"
     );
-    await installExtensionWithDependencies({
+    const batch = await installExtensionWithDependencies({
       packageName,
       version: packageVersion,
       actor,
@@ -426,7 +429,9 @@ export async function installExtensionPackage(
       // the batch derives its established default (byte-identical plan).
       ...(rowOwnership ? { rowOwnership } : {}),
     });
-    return { success: true };
+    return batch.warnings && batch.warnings.length > 0
+      ? { success: true, warnings: batch.warnings }
+      : { success: true };
   } catch (err) {
     // Classify from the REAL error object here, BEFORE it is stringified — this
     // is the only place that still has the `cause` chain / MarketplaceMcpError
@@ -917,6 +922,10 @@ export async function installExtensionPackageFormAction(input: {
     }
   }
 
+  // cinatra#5586 — the batch's warnings for an installed agent the flow runtime
+  // has not loaded. Kept from the install call and sent to the person only when
+  // the whole action succeeds (a refused or rolled-back install warns nothing).
+  let runtimeWarnings: string[] = [];
   if (accessTarget && orgId) {
     // -------------------------------------------------------------------------
     // Install + install-time access as ONE unit under the per-package install
@@ -980,6 +989,7 @@ export async function installExtensionPackageFormAction(input: {
           // cinatra#2696: the write path installs AT the chosen anchor.
           rowOwnership,
         );
+        runtimeWarnings = result.warnings ?? [];
         if (!result.success) {
           // cinatra#685: RETURN the classified category (see legacy path note).
           const category = result.failureCategory ?? "unrecoverable";
@@ -1154,6 +1164,7 @@ export async function installExtensionPackageFormAction(input: {
           input.packageVersion,
           actor,
         );
+        runtimeWarnings = result.warnings ?? [];
         if (!result.success) {
           // cinatra#685: RETURN the classified category instead of throwing. A
           // thrown server-action message is masked in production (digest only) so
@@ -1287,7 +1298,40 @@ export async function installExtensionPackageFormAction(input: {
     }
   }
 
+  await notifyRuntimeWarnings(input.packageName, runtimeWarnings);
   redirect("/configuration/extensions");
+}
+
+/**
+ * cinatra#5586 — tell the person who installed that the flow runtime has not
+ * loaded an agent the install brought in. The install redirects on success, so
+ * a returned value would never reach the screen; each warning goes to the
+ * person's notifications instead (the bell and the notifications page), with
+ * the runtime's reason. Best-effort: a failed write is logged and never fails
+ * the install that already succeeded.
+ */
+async function notifyRuntimeWarnings(
+  packageName: string,
+  warnings: readonly string[],
+): Promise<void> {
+  if (warnings.length === 0) return;
+  try {
+    const { createNotification } = await import("@/lib/notifications");
+    for (const warning of warnings) {
+      await createNotification({
+        title: `${packageName} is installed, but an agent is not loaded`,
+        body: warning,
+        kind: "warning",
+        href: "/configuration/extensions",
+      });
+    }
+  } catch (err) {
+    console.warn(
+      "[extension-install] the runtime warning for %s could not be sent to the person:",
+      packageName,
+      err instanceof Error ? err.message : String(err),
+    );
+  }
 }
 
 export async function updateExtensionPackageFormAction(input: {

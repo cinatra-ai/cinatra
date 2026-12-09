@@ -288,6 +288,8 @@ export type {
 // WayFlow hot-reload client.
 export { triggerWayflowReload } from "./wayflow-reload-client";
 export type { ReloadResult, ReloadReport } from "./wayflow-reload-client";
+// The shared reading of a reload report for one installed agent (cinatra#5586).
+export { agentRuntimeNotLoaded } from "./wayflow-preflight";
 // Install-time disk materialization.
 export {
   materializeAgentPackageToDisk,
