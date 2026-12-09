@@ -1699,26 +1699,6 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "src/app/api/llm-bridge/route.ts::media-transcript-agent (@cinatra-ai/media-transcript-agent)",
-      "reason": "The LLM bridge falls back to the transcript agent's unscoped package name as the agent label and id. It stood in core when this rule landed. cinatra#4516 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "src/app/api/llm-bridge/route.ts::media-transcript-agent (@cinatra-ai/media-transcript-agent) (occurrence 2)",
-      "reason": "The LLM bridge falls back to the transcript agent's unscoped package name as the agent label and id. It stood in core when this rule landed. cinatra#4516 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "src/app/api/llm-bridge/route.ts::media-transcript-agent (@cinatra-ai/media-transcript-agent) (occurrence 3)",
-      "reason": "The LLM bridge falls back to the transcript agent's unscoped package name as the agent label and id. It stood in core when this rule landed. cinatra#4516 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "src/app/api/llm-bridge/route.ts::media-transcript-agent (@cinatra-ai/media-transcript-agent) (occurrence 4)",
-      "reason": "The LLM bridge falls back to the transcript agent's unscoped package name as the agent label and id. It stood in core when this rule landed. cinatra#4516 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "src/app/campaigns/actions.ts::mcp-server-connector (@cinatra-ai/mcp-server-connector)",
       "reason": "The campaign actions name connector packages by their unscoped names, also as the fallback setup path. It stood in core when this rule landed. cinatra#4519 removes it."
     },
@@ -5439,37 +5419,7 @@
     },
     {
       "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/actions.ts::export fetchGitHubSkillRepoMetadata carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/actions.ts::export FetchGitHubSkillRepoMetadataResult carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/actions.ts::export installGitHubSkillExtension carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/actions.ts::export InstallGitHubSkillExtensionInput carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/actions.ts::export InstallGitHubSkillExtensionResult carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
       "key": "packages/skills/src/github.ts::export cloneConfiguredGitHubSkillRepository carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/github.ts::export fetchGitHubRepoMetadata carries github",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
     },
     {
@@ -5490,16 +5440,6 @@
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/skills/src/github.ts::export GitHubConnectionStatus carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/github.ts::export GitHubRepoMetadata carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/skills/src/github.ts::export GitHubRepoReleaseSummary carries github",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5069 removes it."
     },
     {

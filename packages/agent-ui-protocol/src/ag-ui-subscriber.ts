@@ -3,7 +3,7 @@ import "server-only";
 import { readRecentRunEventsReverse, readRunEvents } from "@cinatra-ai/a2a";
 
 import type { AgUiEvent } from "./events";
-import { readA2UiFrame, type A2UiFrame } from "./a2ui-messages";
+import { A2UI_FRAME_MAX_BYTES, readA2UiFrame, type A2UiFrame } from "./a2ui-messages";
 
 /**
  * Does this INTERRUPT declare a typed lifecycle interaction (cinatra#2568)?
@@ -61,7 +61,9 @@ export type LatestAgUiInterrupt = {
 export async function readLatestAgUiInterrupt(
   runId: string,
 ): Promise<LatestAgUiInterrupt | null> {
-  const events = await readRecentRunEventsReverse(runId, 300);
+  const events = await readRecentRunEventsReverse(runId, 300, {
+    maxA2uiEntryBytes: A2UI_FRAME_MAX_BYTES,
+  });
 
   for (const { event } of events) {
     if ((event as { channel?: string }).channel !== "ag-ui") continue;
@@ -214,6 +216,7 @@ async function* readRunStream(
     fromId: options.fromId,
     signal: options.signal,
     inactivityMs,
+    maxA2uiEntryBytes: A2UI_FRAME_MAX_BYTES,
   })) {
     // Filter - unified stream also carries A2A-channel events from the
     // same run (e.g. when both producers emit during a single run).

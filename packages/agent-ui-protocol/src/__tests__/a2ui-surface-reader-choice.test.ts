@@ -170,22 +170,37 @@ describe("the entry", () => {
     expect(viaPublic.resolveA2UiAction).toBe(own.resolveA2UiAction);
   });
 
-  it("no module of the application or the packages imports the reader", async () => {
+  // The renderer (cinatra#5670) is the reader's one importer. A package's own
+  // test config may map the subpath to the reader's source (a package whose
+  // tests load the renderer needs that alias); any other line naming the
+  // reader in the application or the packages fails this test.
+  it("only the surface renderer and package test aliases name the reader", async () => {
     const { readA2UiSurface } = await load();
     expect(typeof readA2UiSurface).toBe("function");
     const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
     const importers: string[] = [];
+    const lineMatches = (rel: string, source: string) =>
+      source.split("\n").flatMap((line) => (/surface-reader/.test(line) ? [`${rel}: ${line.trim()}`] : []));
     const walk = (dir: string) => {
       for (const e of readdirSync(dir, { withFileTypes: true })) {
         if (e.name === "node_modules" || e.name === "__tests__") continue;
         const full = path.join(dir, e.name);
         if (path.relative(repo, full) === "packages/agent-ui-protocol/src/a2ui-surface-reader.ts") continue;
         if (e.isDirectory()) walk(full);
-        else if (/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(e.name) && /surface-reader/.test(readFileSync(full, "utf8"))) importers.push(path.relative(repo, full));
+        else if (/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(e.name)) importers.push(...lineMatches(path.relative(repo, full), readFileSync(full, "utf8")));
       }
     };
     walk(path.join(repo, "src"));
     for (const pkg of readdirSync(path.join(repo, "packages"))) walk(path.join(repo, "packages", pkg));
-    expect(importers).toEqual([]);
+    const isTestAlias = (entry: string) =>
+      /^packages\/[^/]+\/vitest\.config\.ts: /.test(entry) &&
+      (entry.endsWith(': "@cinatra-ai/agent-ui-protocol/surface-reader": path.join(') ||
+        entry.endsWith(': "packages/agent-ui-protocol/src/a2ui-surface-reader.ts",'));
+    expect(importers.filter((entry) => !isTestAlias(entry)).sort()).toEqual([
+      'packages/agents/src/a2ui-surface-renderer.tsx: } from "@cinatra-ai/agent-ui-protocol/surface-reader";',
+    ]);
+    expect(importers.filter(isTestAlias)).toContain(
+      'packages/agents/vitest.config.ts: "@cinatra-ai/agent-ui-protocol/surface-reader": path.join(',
+    );
   });
 });

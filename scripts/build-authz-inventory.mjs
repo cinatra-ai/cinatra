@@ -83,6 +83,17 @@
  * of the set that holds the entry (the route or a spread set), never the
  * module of an imported constant the entry names.
  *
+ * Which rows the file holds (cinatra#5325): every core row, and the rows of a
+ * pack whose `package.json` name the required lock
+ * (`cinatra-required-extensions.lock.json`, its `packages[].packageName`)
+ * pins. A row of any other pack is left out, so the file is the same whichever
+ * optional packs are present. The required lock that cannot be read, a row
+ * under `extensions/` outside a pack folder, or a pack without a readable
+ * `package.json` name fails the builder. The scan itself (`scanRegistrations`)
+ * still returns the rows of every pack present. At run time an optional pack's
+ * tool is classified as before (src/lib/authz/mcp-boundary.ts); this file is
+ * not read there.
+ *
  * Hand-augmentation of classification per primitive lives in:
  *   src/lib/authz/inventory-augment.ts
  *
@@ -102,7 +113,8 @@ const check = args.includes("--check");
 // `--root <dir>` runs the builder on another tree (a test fixture).
 const rootArg = args.indexOf("--root");
 // The real path: TypeScript reports resolved modules by their real path.
-const ROOT = realpathSync(
+// `scanRegistrations` sets it for the duration of one scan of another tree.
+let ROOT = realpathSync(
   rootArg === -1 ? resolve(fileURLToPath(import.meta.url), "../..") : resolve(args[rootArg + 1] ?? ""),
 );
 const ROOTS = ["packages", "extensions", "src"];
@@ -678,8 +690,82 @@ function scanRegisterCtx() {
   return out;
 }
 
+/**
+ * The builder's scan of the tree at `root`: every row the builder reads, on
+ * every road, before anything is written (`[{ primitiveName, file, road, line }]`,
+ * `file` relative to `root`). A form the builder does not read throws, as it
+ * fails the builder. Other scripts (the tool-owner rule of
+ * scripts/audit/extension-produces-deps-gate.mjs) read owners from this scan.
+ * @param {string} root
+ */
+export function scanRegistrations(root) {
+  const previous = ROOT;
+  ROOT = realpathSync(resolve(root));
+  parsed.clear();
+  try {
+    return scan();
+  } finally {
+    ROOT = previous;
+    parsed.clear();
+  }
+}
+
+/** The lock of the required packs, relative to the root. */
+const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
+
+/** The package names the required lock pins. */
+function requiredPackNames() {
+  let doc;
+  try {
+    doc = JSON.parse(readFileSync(join(ROOT, REQUIRED_LOCK), "utf8"));
+  } catch (err) {
+    fail(`cannot read ${REQUIRED_LOCK} (${err instanceof Error ? err.message : String(err)})`);
+  }
+  if (!doc || !Array.isArray(doc.packages)) fail(`${REQUIRED_LOCK} has no \`packages\` list`);
+  const names = new Set();
+  for (const row of doc.packages) {
+    if (typeof row?.packageName !== "string" || row.packageName === "") fail(`${REQUIRED_LOCK} has a package without a name`);
+    names.add(row.packageName);
+  }
+  return names;
+}
+
+/**
+ * The owner of a row's file: null for core, else the `package.json` name of
+ * its pack folder `extensions/<scope>/<pack>/`.
+ * @param {string} file relative to the root
+ * @param {Map<string, string>} names pack folder -> package name, filled as read
+ */
+function packOf(file, names) {
+  const segments = file.split(/[\\/]/);
+  if (segments[0] !== "extensions") return null;
+  if (segments.length < 4) fail(`${file}: a file under extensions/ outside a pack folder`);
+  const dir = segments.slice(0, 3).join("/");
+  let name = names.get(dir);
+  if (name === undefined) {
+    try {
+      name = JSON.parse(readFileSync(join(ROOT, dir, "package.json"), "utf8")).name;
+    } catch {
+      name = undefined;
+    }
+    if (typeof name !== "string" || name === "") fail(`${file}: the pack ${dir} has no readable package.json name`);
+    names.set(dir, name);
+  }
+  return name;
+}
+
+/** The rows the file holds: core rows and rows of the packs the required lock pins. */
+function committedRows() {
+  const required = requiredPackNames();
+  const names = new Map();
+  return scan().filter((r) => {
+    const pack = packOf(r.file, names);
+    return pack === null || required.has(pack);
+  });
+}
+
 function emit() {
-  const records = scan();
+  const records = committedRows();
   const out = {
     // NO generatedAt / timestamp here: this file is byte-compared by `--check`,
     // so any volatile field makes the gate fail the day after it was committed
@@ -692,26 +778,30 @@ function emit() {
   return JSON.stringify(out, null, 2) + "\n";
 }
 
-let next;
-try {
-  next = emit();
-} catch (err) {
-  console.error(err instanceof Error ? err.message : String(err));
-  process.exit(1);
-}
-if (check) {
-  let current = "";
+// Importable (scanRegistrations) without running the CLI.
+const invokedDirectly = process.argv[1] && process.argv[1].endsWith("build-authz-inventory.mjs");
+if (invokedDirectly) {
+  let next;
   try {
-    current = readFileSync(OUT, "utf8");
-  } catch {
-    current = "";
-  }
-  if (current !== next) {
-    console.error("authz inventory drift: " + OUT + " is stale. Run `pnpm authz:inventory` to refresh.");
+    next = emit();
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
   }
-  console.log("authz inventory check: ok (" + JSON.parse(next).primitives.length + " primitives)");
-} else {
-  writeFileSync(OUT, next);
-  console.log("authz inventory: wrote " + OUT + " (" + JSON.parse(next).primitives.length + " primitives)");
+  if (check) {
+    let current = "";
+    try {
+      current = readFileSync(OUT, "utf8");
+    } catch {
+      current = "";
+    }
+    if (current !== next) {
+      console.error("authz inventory drift: " + OUT + " is stale. Run `pnpm authz:inventory` to refresh.");
+      process.exit(1);
+    }
+    console.log("authz inventory check: ok (" + JSON.parse(next).primitives.length + " primitives)");
+  } else {
+    writeFileSync(OUT, next);
+    console.log("authz inventory: wrote " + OUT + " (" + JSON.parse(next).primitives.length + " primitives)");
+  }
 }

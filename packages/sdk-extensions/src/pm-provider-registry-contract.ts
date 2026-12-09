@@ -3,7 +3,7 @@
 // Hosting the Map in the SDK lets BOTH the host PM bridge (which looks providers
 // up) and the provider extensions (which register) depend only on
 // @cinatra-ai/sdk-extensions, avoiding an sdkOnly coupling edge where every PM
-// provider extension (plane-connector) would import a host facade by name to
+// provider extension (a PM provider extension) would import a host facade by name to
 // self-register. Same design as crm-provider-registry-contract.ts.
 //
 // The host wiring is ADDITIVE: src/lib/register-pm-providers.ts binds this

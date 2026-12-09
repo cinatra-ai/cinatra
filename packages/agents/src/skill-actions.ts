@@ -7,17 +7,40 @@ import {
 } from "@cinatra-ai/mcp-client";
 import { deriveSkillRegistration } from "@cinatra-ai/skills";
 import { createSkillsPrimitiveHandlers } from "@cinatra-ai/skills/mcp-handlers";
+import { getAuthSession } from "@/lib/auth-session";
 
 const ACTOR: PrimitiveActorContext = { actorType: "human", source: "ui" };
 
 type SkillItem = { id: string; name: string; description: string; packageName?: string };
 
-async function callSkills<T>(primitiveName: string, input: Record<string, unknown>): Promise<T> {
+/**
+ * The signed-in caller as the actor of a skills read (cinatra#5313).
+ *
+ * The access check of the read decides per user, so the actor must carry the
+ * caller's user id: without it the check sees no user and hides every skill a
+ * member may read. The id comes from the session only, never from a caller.
+ * No session (or a session read that fails) keeps the actor without a user,
+ * which the check treats as before.
+ */
+async function sessionActor(): Promise<PrimitiveActorContext> {
+  try {
+    const userId = (await getAuthSession())?.user?.id;
+    return typeof userId === "string" && userId.length > 0 ? { ...ACTOR, userId } : ACTOR;
+  } catch {
+    return ACTOR;
+  }
+}
+
+async function callSkills<T>(
+  primitiveName: string,
+  input: Record<string, unknown>,
+  actor: PrimitiveActorContext = ACTOR,
+): Promise<T> {
   const transport = createInProcessPrimitiveTransport(createSkillsPrimitiveHandlers());
   return invokePrimitive<Record<string, unknown>, T>(transport, {
     primitiveName,
     input,
-    actor: ACTOR,
+    actor,
     mode: "deterministic",
   });
 }
@@ -67,7 +90,11 @@ export async function fetchSkillsBySlug(slug: string, packageSlug?: string): Pro
   const skillId = stepSkillId(slug, packageSlug);
   if (!skillId) return [];
   try {
-    const result = await callSkills<Record<string, unknown>>("skills_installed_get", { skillId });
+    const result = await callSkills<Record<string, unknown>>(
+      "skills_installed_get",
+      { skillId },
+      await sessionActor(),
+    );
     if (!result?.id) return [];
     return [{
       id: String(result.id),

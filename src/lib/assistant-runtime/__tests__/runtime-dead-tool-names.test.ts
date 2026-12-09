@@ -45,7 +45,14 @@ const DEAD_HIDDEN_NAMES = [
   "email_outreach_campaign_async_operation_status",
 ];
 
-const DEAD_LABEL_NAMES = ["campaigns_create", "campaigns_update", "campaigns_delete"];
+const DEAD_LABEL_NAMES = [
+  "campaigns_create",
+  "campaigns_update",
+  "campaigns_delete",
+  // The Drupal connector keeps this name off registerTool, and no production
+  // caller or function-tool offer delivers it to the chat stream (cinatra#5102).
+  "drupal_content_editor_run",
+];
 
 describe("runtime tool-name tables carry no dead name", () => {
   it("reads both tables", () => {
