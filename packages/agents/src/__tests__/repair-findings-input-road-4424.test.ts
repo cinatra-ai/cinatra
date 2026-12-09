@@ -60,10 +60,11 @@ type LockEntry = { packageName: string; resolvedSha: string };
 const DECLARED = { repairCapable: true, repairFindingsInput: { input: "instructions" } };
 // cinatra#4737 moved both pins to commits whose package.json still declares DECLARED;
 // cinatra#4889 moved the WordPress pin to 53f641b0, which still declares it;
-// the Drupal pin moved to 158d9a11, which still declares it.
+// the Drupal pin moved to 158d9a11, which still declares it;
+// cinatra#3828 moved both pins to the commits that carry the conformance caller; their package.json is unchanged.
 const CMS_AGENTS = [
-  { packageName: "@cinatra-ai/drupal-agent", dir: "drupal-agent", sha: "158d9a11419aa2c8448620f2865aa4a7d7233387" },
-  { packageName: "@cinatra-ai/wordpress-agent", dir: "wordpress-agent", sha: "53f641b0b447912fe2739a6032a441c2eba02a3c" },
+  { packageName: "@cinatra-ai/drupal-agent", dir: "drupal-agent", sha: "099e6e64af86a514853b2a429dfa7e9e0828efb5" },
+  { packageName: "@cinatra-ai/wordpress-agent", dir: "wordpress-agent", sha: "60886db7b82646399ec5914a2f2ca18e01be2bfc" },
 ] as const;
 
 function devLock(): LockEntry[] {

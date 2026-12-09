@@ -540,9 +540,19 @@ const REGISTER_REFUSED: Array<{ form: string; files: Record<string, string>; fil
 
 type Row = { primitiveName: string; file: string; line: number; road?: string };
 
+/** The fixture packs: each named in the tree's required lock, so its rows stay in the file (cinatra#5325). */
+const FIXTURE_PACKS = ["@example-org/fixture-pack", "@example-org/fixture-built"];
+const PACK_FILES: Record<string, string> = {
+  "cinatra-required-extensions.lock.json": JSON.stringify({
+    schemaVersion: 1,
+    packages: FIXTURE_PACKS.map((packageName) => ({ packageName })),
+  }),
+  ...Object.fromEntries(FIXTURE_PACKS.map((name) => [`extensions/${name}/package.json`, JSON.stringify({ name })])),
+};
+
 function writeTree(files: Record<string, string>, at?: string): string {
   const dir = at ?? mkdtempSync(join(tmpdir(), "authz-inventory-roads-"));
-  for (const [rel, body] of Object.entries({ "tsconfig.json": TSCONFIG, ...files })) {
+  for (const [rel, body] of Object.entries({ "tsconfig.json": TSCONFIG, ...PACK_FILES, ...files })) {
     mkdirSync(dirname(join(dir, rel)), { recursive: true });
     writeFileSync(join(dir, rel), body);
   }

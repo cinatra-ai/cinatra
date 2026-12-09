@@ -499,6 +499,20 @@ export type PlannedOutwardBind = {
   readonly revisionText: string | null;
 };
 
+/**
+ * How the chat shows a call of a tool as a step, as the plan carries it
+ * (cinatra#5102): the label of a completed call (`null`: none stated) and
+ * whether a call gets no step (`null`: not stated). Presentation only; nothing
+ * that decides admission or what the model sees reads it.
+ */
+export type PlannedChatStep = {
+  readonly label: string | null;
+  readonly hidden: boolean | null;
+};
+
+/** The longest chat step label the plan carries. */
+const CHAT_STEP_LABEL_MAX = 120;
+
 /** The most arguments a bind may fill, and the longest name or input it may hold. */
 const OUTWARD_BIND_MAX_ARGUMENTS = 16;
 const OUTWARD_BIND_MAX_NAME = 256;
@@ -544,6 +558,13 @@ export type PlannedPrimitive = {
    * tool server's boundary reads it from this entry.
    */
   readonly declaredOutward: PlannedOutwardDeclaration | null;
+  /**
+   * What this registration declared with `chatStep` (cinatra#5102), read once
+   * with `readDeclaredChatStep` when the registration happened. Absent or
+   * `null`: it declared nothing readable, and the chat keeps its own
+   * presentation for the tool.
+   */
+  readonly declaredChatStep?: PlannedChatStep | null;
   /** The package that owns the primitive. `null` when identity failed. */
   readonly ownerPackage: string | null;
   /** The EXACT resolved package version. `null` when identity failed. */
@@ -806,6 +827,31 @@ export function readDeclaredOutward(config: unknown): PlannedOutwardDeclaration 
 }
 
 /**
+ * Read a registration's `chatStep` (cinatra#5102), or null when it declares
+ * nothing readable. `label` counts only as a non-empty string of at most
+ * `CHAT_STEP_LABEL_MAX` characters after trimming; `hidden` only as a boolean.
+ * A member of any other kind reads as not stated, and a field with no readable
+ * member, a non-plain object or a throwing accessor reads as null. Each
+ * property is read once. The result is a frozen copy.
+ */
+export function readDeclaredChatStep(config: unknown): PlannedChatStep | null {
+  if (typeof config !== "object" || config === null) return null;
+  try {
+    const chatStep: unknown = (config as { chatStep?: unknown }).chatStep;
+    if (!isPlainObject(chatStep)) return null;
+    const rawLabel: unknown = (chatStep as { label?: unknown }).label;
+    const rawHidden: unknown = (chatStep as { hidden?: unknown }).hidden;
+    const trimmed = typeof rawLabel === "string" ? rawLabel.trim() : "";
+    const label = trimmed.length > 0 && trimmed.length <= CHAT_STEP_LABEL_MAX ? trimmed : null;
+    const hidden = typeof rawHidden === "boolean" ? rawHidden : null;
+    if (label === null && hidden === null) return null;
+    return Object.freeze({ label, hidden });
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Read an outward declaration's `bind` (cinatra#4860), or null when it cannot be
  * read. A plain object with only `fromRow` and `revisionText`, at least one
  * argument in all. `fromRow` is a plain object whose every own key is a tool
@@ -907,6 +953,7 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
   const registrationDeclaredClass = readDeclaredDelegatedChatClass(input.config);
   const declarationMalformed = readDeclarationIsMalformed(input.config);
   const declaredOutward = readDeclaredOutward(input.config);
+  const declaredChatStep = readDeclaredChatStep(input.config);
   const provenance = readPrimitiveProvenance(input.config);
 
   if (provenance.kind === "failed") {
@@ -917,6 +964,7 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
       declaredClass: registrationDeclaredClass,
       declarationMalformed,
       declaredOutward,
+      declaredChatStep,
       ownerPackage: null,
       resolvedVersion: null,
       capabilityKey: null,
@@ -946,6 +994,7 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
       declaredClass: registrationDeclaredClass,
       declarationMalformed,
       declaredOutward,
+      declaredChatStep,
       ownerPackage: null,
       resolvedVersion: null,
       capabilityKey: null,
@@ -998,6 +1047,7 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
     declaredClass,
     declarationMalformed,
     declaredOutward,
+    declaredChatStep,
     ownerPackage,
     resolvedVersion,
     capabilityKey,

@@ -170,10 +170,11 @@ describe("the entry", () => {
     expect(viaPublic.resolveA2UiAction).toBe(own.resolveA2UiAction);
   });
 
-  // The renderer (cinatra#5670) is the reader's one importer, and the agents
-  // package's test config maps the subpath to it; any other line naming the
+  // The renderer (cinatra#5670) is the reader's one importer. A package's own
+  // test config may map the subpath to the reader's source (a package whose
+  // tests load the renderer needs that alias); any other line naming the
   // reader in the application or the packages fails this test.
-  it("only the surface renderer and its package's test alias name the reader", async () => {
+  it("only the surface renderer and package test aliases name the reader", async () => {
     const { readA2UiSurface } = await load();
     expect(typeof readA2UiSurface).toBe("function");
     const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
@@ -191,10 +192,15 @@ describe("the entry", () => {
     };
     walk(path.join(repo, "src"));
     for (const pkg of readdirSync(path.join(repo, "packages"))) walk(path.join(repo, "packages", pkg));
-    expect(importers.sort()).toEqual([
+    const isTestAlias = (entry: string) =>
+      /^packages\/[^/]+\/vitest\.config\.ts: /.test(entry) &&
+      (entry.endsWith(': "@cinatra-ai/agent-ui-protocol/surface-reader": path.join(') ||
+        entry.endsWith(': "packages/agent-ui-protocol/src/a2ui-surface-reader.ts",'));
+    expect(importers.filter((entry) => !isTestAlias(entry)).sort()).toEqual([
       'packages/agents/src/a2ui-surface-renderer.tsx: } from "@cinatra-ai/agent-ui-protocol/surface-reader";',
-      'packages/agents/vitest.config.ts: "@cinatra-ai/agent-ui-protocol/surface-reader": path.join(',
-      'packages/agents/vitest.config.ts: "packages/agent-ui-protocol/src/a2ui-surface-reader.ts",',
     ]);
+    expect(importers.filter(isTestAlias)).toContain(
+      'packages/agents/vitest.config.ts: "@cinatra-ai/agent-ui-protocol/surface-reader": path.join(',
+    );
   });
 });

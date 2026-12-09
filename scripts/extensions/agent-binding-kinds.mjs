@@ -41,7 +41,6 @@ export const KNOWN_FIELD_RENDERER_KINDS = Object.freeze([
 
 export const KNOWN_A2UI_TRANSLATOR_KINDS = Object.freeze([
   "drafts-output",
-  "followups-output",
   "recipients-output",
   "send-output",
 ]);
