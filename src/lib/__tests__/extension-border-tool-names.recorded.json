@@ -91,7 +91,6 @@
     { "file": "src/lib/authz/mcp-boundary.ts", "name": "email_send", "issue": "cinatra#4515" },
     { "file": "src/lib/authz/mcp-boundary.ts", "name": "gmail_email_send", "issue": "cinatra#4515" },
     { "file": "src/lib/authz/mcp-boundary.ts", "name": "linkedin_post_publish", "issue": "cinatra#4515" },
-    { "file": "src/lib/authz/mcp-boundary.ts", "name": "social_media_publish", "issue": "cinatra#4515" },
     { "file": "src/lib/objects/surface-inventory.ts", "name": "crm_account_get", "issue": "cinatra#4515" },
     { "file": "src/lib/objects/surface-inventory.ts", "name": "crm_account_search", "issue": "cinatra#4515" },
     { "file": "src/lib/objects/surface-inventory.ts", "name": "crm_contact_find_by_email", "issue": "cinatra#4515" },

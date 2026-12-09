@@ -182,7 +182,7 @@
     "src/lib/__tests__/dev-auto-setup-twenty-hook-owner-4112.test.ts",
     "src/lib/__tests__/extension-tool-origin-blog-pipeline-development.test.ts"
   ],
-  "ceiling": 59,
+  "ceiling": 58,
   "skippedInBothTrees": {
     "src/lib/__tests__/agent-templates-schema.test.ts": "needs a real SUPABASE_DB_URL; no root unit job has a database",
     "src/lib/__tests__/connector-instance-invoker-live-scale-smoke.test.ts": "needs WP_BASE_URL and WP_MCP_BASIC_AUTH (a live WordPress)",
@@ -248,7 +248,6 @@
     "src/lib/artifacts/__tests__/seed-pack-content-matcher.test.ts": "cinatra#4853",
     "src/lib/artifacts/__tests__/seed-pack-gtm-matcher.test.ts": "cinatra#4853",
     "src/lib/artifacts/__tests__/w3-byte-road-contract.test.ts": "cinatra#4853",
-    "src/lib/assistant-runtime/__tests__/hosted-mcp-wire-gate.test.ts": "cinatra#4853",
-    "src/lib/authz/__tests__/drift-gate.test.ts": "cinatra#5325"
+    "src/lib/assistant-runtime/__tests__/hosted-mcp-wire-gate.test.ts": "cinatra#4853"
   }
 }
