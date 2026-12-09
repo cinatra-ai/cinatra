@@ -449,7 +449,7 @@ describe("mid-run HITL classification parity", () => {
     expect(classifyMidRunHitl("@cinatra-ai/anything:output")).toBe(true);
     // The setup form step is found by its declared kind, not by the id's end (cinatra#5445).
     expect(classifyMidRunHitl("@cinatra-ai/anything:setup-form")).toBe(false);
-    // red-first-expect: noteFieldRendererBindingKinds is not a function
+    // red-first-expect: noteFieldRendererBindingKinds) is not a function
     noteFieldRendererBindingKinds([{ id: "@example-org/intake-agent:intake", kind: "wayflow-setup-form" }]);
     expect(classifyMidRunHitl("@example-org/intake-agent:intake")).toBe(true);
     expect(classifyMidRunHitl("@cinatra-ai/anything:unrelated")).toBe(false);

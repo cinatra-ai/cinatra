@@ -8,7 +8,7 @@
  *
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/hitl-gate-submit.test.ts
  */
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeEach } from "vitest";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 
 import * as gateSubmit from "../hitl-gate-submit";
@@ -39,11 +39,11 @@ const NOW = "2026-01-02T03:04:05.000Z";
 // A made-up agent whose binding declares the setup form kind on an id that does
 // not end in `:setup-form`, noted on the road a runtime binding takes
 // (cinatra#5445). An id that only ends in `:setup-form` declares nothing here.
-// red-first-expect: noteFieldRendererBindingKinds is not a function
 const DECLARED_SETUP = "@example-org/intake-agent:intake";
 const UNDECLARED_SUFFIX = "@example-org/intake-agent:setup-form";
 const OTHER_KIND_SUFFIX = "@example-org/other-agent:setup-form";
-beforeAll(() => {
+beforeEach(() => {
+  // red-first-expect: noteFieldRendererBindingKinds) is not a function
   noteFieldRendererBindingKinds([
     { id: DECLARED_SETUP, kind: "wayflow-setup-form" },
     { id: OTHER_KIND_SUFFIX, kind: "cta" },
