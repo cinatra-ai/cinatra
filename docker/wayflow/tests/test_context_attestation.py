@@ -22,6 +22,7 @@ installed in the unit env), mirroring test_bridge_token.py.
 import asyncio
 import hashlib
 import hmac
+import os
 import sys
 import time
 from typing import Any, Dict, Optional, Tuple
@@ -96,6 +97,12 @@ def _drive(loader, FakeApiCallStep, url: str, *, ctx_id: str) -> Dict[str, Any]:
     token = loader._WAYFLOW_CONTEXT_ID.set(ctx_id)
     try:
         instance = FakeApiCallStep()
+        # As the loader records a node written `{{CINATRA_BASE_URL}}<path>`
+        # (cinatra#5686); a url on another host records none.
+        instance.url = url
+        base = os.environ.get("CINATRA_BASE_URL", "http://host.docker.internal:3000")
+        if url.startswith(base):
+            loader._record_written_url(instance, "{{CINATRA_BASE_URL}}" + url[len(base):])
         request: Dict[str, Any] = {"url": url}
         asyncio.run(instance._execute_request(request))
         return request
