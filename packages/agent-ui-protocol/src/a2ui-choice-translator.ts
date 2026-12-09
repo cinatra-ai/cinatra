@@ -146,7 +146,9 @@ function actionButton(
  * the retry Button's context is empty. Both are the spec's DataBinding form.
  * With a picker the minimum is data (`/minSelected`); the consumer enforces it.
  * Data model: with a picker `{ selection, minSelected, read, selected: [], rows }`;
- * with no picker (no rows, or a failed read) only `{ read, rows: [] }`.
+ * with no picker (no rows, or a failed read) only `{ selection, read, rows: [] }`:
+ * the step's selection stays so the host words its waiting pill for one pick or
+ * several, and it is not a requirement (cinatra#5785).
  */
 export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[] {
   checkChoice(input);
@@ -191,7 +193,8 @@ export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[]
 
   // The translator builds each row object itself from the checked values, so
   // no caller text becomes a key of the data model. Without a picker the model
-  // states no requirement: no minimum, no selection.
+  // states no requirement: no minimum, no picks. The step's selection mode is
+  // kept: the host words its waiting pill from it (one pick or several).
   const dataModel: Record<string, unknown> = drawsPicker
     ? {
         selection: input.selection,
@@ -202,7 +205,7 @@ export function translateChoiceGateToA2Ui(input: ChoiceGateInput): A2UiMessage[]
           row.detail === undefined ? { id: row.id, title: row.title } : { id: row.id, title: row.title, detail: row.detail },
         ),
       }
-    : { read: input.read, rows: [] };
+    : { selection: input.selection, read: input.read, rows: [] };
 
   return [
     {

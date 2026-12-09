@@ -25,6 +25,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { StatusPill } from "@/components/ui/status-pill";
 
 /** The product's line for a view that cannot be drawn (src/app/artifacts/[id]/error.tsx). */
 export const A2UI_SURFACE_UNAVAILABLE_TEXT = "This view could not be rendered";
@@ -36,6 +37,15 @@ export const A2UI_SURFACE_UNAVAILABLE_TEXT = "This view could not be rendered";
  * drawn unavailable, in the host's own word for it.
  */
 export const A2UI_FAILED_READ_CONTINUE_TEXT = "Continue";
+
+/**
+ * The waiting pill a choice surface draws beside its question (artifact review
+ * spec, section I: run-list-step-multi-pick and run-list-step-error draw
+ * "Awaiting your picks", the one-pick step "Awaiting your pick"). The wording
+ * follows the step's selection, which the surface's data model states.
+ */
+export const A2UI_CHOICE_WAITING_ONE_TEXT = "Awaiting your pick";
+export const A2UI_CHOICE_WAITING_SEVERAL_TEXT = "Awaiting your picks";
 
 export type A2UiSurfaceAction = { name: string; context: Record<string, A2UiJsonValue> };
 
@@ -165,6 +175,23 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
   const pick = (p: Picker, next: string[]) => setPicks((prev) => new Map(prev).set(p.id, next));
 
   const failedRead = model.data.read === "failed";
+  // The reading of a choice surface (the translator's `read` "ok" or "failed"):
+  // only its question row, detail lines and Continue take the list step's drawing.
+  const choiceSurface = model.data.read === "ok" || failedRead;
+  const severalPicks = model.data.selection === "several" || pickers.some((p) => p.multiple);
+
+  // The list step's question row: the declared question in bold 14px with the
+  // waiting pill beside it (spec: the `rundetail` header of run-list-step-*).
+  const questionRow = (question: Extract<A2UiSurfaceNode, { component: "Text" }>): ReactNode => (
+    <div key={`${question.id}-row`} className="flex flex-wrap items-center gap-2.5" data-a2ui-question-row="">
+      <span id={`${domId}/${encodeURIComponent(question.id)}`} className="font-sans text-sm font-bold text-foreground">
+        {question.text}
+      </span>
+      <StatusPill status="hold" glyph="dot" className="font-sans text-xs">
+        {severalPicks ? A2UI_CHOICE_WAITING_SEVERAL_TEXT : A2UI_CHOICE_WAITING_ONE_TEXT}
+      </StatusPill>
+    </div>
+  );
 
   const draw = (node: A2UiSurfaceNode, inline: boolean, inAlert = false): ReactNode => {
     // The component id is encoded and every part is joined with "/", which the
@@ -180,7 +207,7 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
           const [question, ...rest] = node.children;
           return (
             <div key={node.id} className="flex flex-col gap-3">
-              {question === undefined ? null : draw(question, false)}
+              {question === undefined ? null : question.component === "Text" ? questionRow(question) : draw(question, false)}
               <Alert variant="destructive">
                 <CircleAlert aria-hidden="true" />
                 <AlertDescription className="flex flex-wrap items-start justify-between gap-3 text-foreground">
@@ -194,6 +221,15 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
                   <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" />
                 </Button>
               </div>
+            </div>
+          );
+        }
+        if (choiceSurface && node === model.root && node.children[0]?.component === "Text") {
+          const [question, ...rest] = node.children;
+          return (
+            <div key={node.id} className="flex flex-col gap-3">
+              {questionRow(question as Extract<A2UiSurfaceNode, { component: "Text" }>)}
+              {rest.map((child) => draw(child, false))}
             </div>
           );
         }
@@ -227,6 +263,7 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
         const control = (
           <Button key={node.id} type="button" size={inAlert ? "sm" : undefined} variant={BUTTON_VARIANT[node.variant]} disabled={disabled || short} onClick={press}>
             {draw(node.child, true)}
+            {choiceSurface && !inAlert ? <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" /> : null}
           </Button>
         );
         // A button inside the failed read's alert is its Try again, drawn small.
@@ -254,7 +291,7 @@ export function A2UiSurfaceRenderer({ frames, onAction, disabled, conformanceId 
                 {o.label}
               </Label>
               {o.detail === null ? null : (
-                <span id={detailId(i)} className="text-xs text-muted-foreground">
+                <span id={detailId(i)} className="font-mono text-fact-line text-muted-foreground">
                   {o.detail}
                 </span>
               )}
