@@ -337,7 +337,6 @@ const TOOL_ACTION_LABELS: Record<string, string> = {
   "agent_source_publish": "Agent source published",
   // Chat writes contacts + accounts via canonical `objects_save` /
   // `objects_update` / `objects_delete`.
-  "blog_project_create": "Blog project created",
   "wordpress_content_editor_run":  "WordPress post edited",
 };
 
