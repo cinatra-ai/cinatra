@@ -8,7 +8,7 @@
  *
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/hitl-gate-submit.test.ts
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeAll } from "vitest";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 
 import * as gateSubmit from "../hitl-gate-submit";
@@ -27,6 +27,7 @@ import {
   setupFieldRendererValue,
 } from "../hitl-gate-submit";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "../agent-builder-ids";
+import { noteFieldRendererBindingKinds } from "../field-renderer-registry";
 import {
   GENERIC_FIELD_LABEL,
   HITL_PLACEHOLDER_FIELD_NAME,
@@ -34,6 +35,20 @@ import {
 } from "../humanize-field-name";
 
 const NOW = "2026-01-02T03:04:05.000Z";
+
+// A made-up agent whose binding declares the setup form kind on an id that does
+// not end in `:setup-form`, noted on the road a runtime binding takes
+// (cinatra#5445). An id that only ends in `:setup-form` declares nothing here.
+// red-first-expect: noteFieldRendererBindingKinds is not a function
+const DECLARED_SETUP = "@example-org/intake-agent:intake";
+const UNDECLARED_SUFFIX = "@example-org/intake-agent:setup-form";
+const OTHER_KIND_SUFFIX = "@example-org/other-agent:setup-form";
+beforeAll(() => {
+  noteFieldRendererBindingKinds([
+    { id: DECLARED_SETUP, kind: "wayflow-setup-form" },
+    { id: OTHER_KIND_SUFFIX, kind: "cta" },
+  ]);
+});
 
 const ATTACHMENT: LlmAttachmentRef = {
   artifactId: "art-1",
@@ -58,15 +73,13 @@ describe("gate classification", () => {
     expect(isGroupedSetupRenderer("@cinatra-ai/other:setup-form")).toBe(false);
   });
 
-  it("isGroupedSetupRenderer includes ':setup-form' suffixes only when opted in (orchestrator semantics)", () => {
-    expect(
-      isGroupedSetupRenderer("@cinatra-ai/email-outreach-agent:setup-form", {
-        includeSetupFormSuffix: true,
-      }),
-    ).toBe(true);
-    expect(
-      isGroupedSetupRenderer("@cinatra-ai/email-outreach-agent:setup-form"),
-    ).toBe(false);
+  it("isGroupedSetupRenderer includes a declared setup form binding only when opted in (orchestrator semantics)", () => {
+    expect(isGroupedSetupRenderer(DECLARED_SETUP, { includeSetupFormSuffix: true })).toBe(true);
+    expect(isGroupedSetupRenderer(DECLARED_SETUP)).toBe(false);
+    // The end of the id decides nothing (cinatra#5445): undeclared, or declared
+    // with another kind, a `:setup-form` id is no grouped setup form.
+    expect(isGroupedSetupRenderer(UNDECLARED_SUFFIX, { includeSetupFormSuffix: true })).toBe(false);
+    expect(isGroupedSetupRenderer(OTHER_KIND_SUFFIX, { includeSetupFormSuffix: true })).toBe(false);
     // The base grouped-setup id must NOT be treated as a `:setup-form`
     // suffix match (its own last segment merely CONTAINS "setup-form").
     expect(
@@ -378,19 +391,23 @@ describe("liftRendererApprovalNote", () => {
     });
   });
 
-  it(":setup-form lifts the three sender fields (undefined keys dropped by JSON)", () => {
+  it("a declared setup form lifts the three sender fields (undefined keys dropped by JSON)", () => {
     const lift = liftRendererApprovalNote(
-      "@cinatra-ai/x:setup-form",
+      DECLARED_SETUP,
       { offeringCompanyWebsite: "https://x.io", callToAction: "Book", senderName: "Ada" },
       NOW,
     );
+    expect(lift).not.toBeNull();
     expect(JSON.parse(lift!.approvalNote)).toEqual({
       offeringCompanyWebsite: "https://x.io",
       callToAction: "Book",
       senderName: "Ada",
     });
-    const sparse = liftRendererApprovalNote("@cinatra-ai/x:setup-form", {}, NOW);
+    const sparse = liftRendererApprovalNote(DECLARED_SETUP, {}, NOW);
     expect(JSON.parse(sparse!.approvalNote)).toEqual({});
+    // An id that only ends in `:setup-form` lifts nothing (cinatra#5445).
+    expect(liftRendererApprovalNote(UNDECLARED_SUFFIX, { callToAction: "Book" }, NOW)).toBeNull();
+    expect(liftRendererApprovalNote(OTHER_KIND_SUFFIX, { callToAction: "Book" }, NOW)).toBeNull();
   });
 
   it(":scrape-schema-review lifts instructions/outputSchema/seedUrls with defaults", () => {
@@ -862,8 +879,9 @@ describe("applyRendererApprovalNote (cinatra#3562)", () => {
   it("merges every other renderer's lift as before, its userResponse kept", () => {
     const apply = gateSubmit.applyRendererApprovalNote;
     expect(typeof apply).toBe("function");
-    const SETUP = "@cinatra-test/pack-agent:setup-form";
+    const SETUP = DECLARED_SETUP;
     const lift = liftRendererApprovalNote(SETUP, { callToAction: "Book" }, NOW);
+    expect(lift).not.toBeNull();
     const out = apply(SETUP, { userResponse: "keep", approved: true }, lift);
     expect(out).toMatchObject({ userResponse: "keep", approvalNote: lift!.approvalNote });
   });
