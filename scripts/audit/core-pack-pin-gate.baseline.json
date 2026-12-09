@@ -1227,7 +1227,7 @@
       "@cinatra-ai/gmail-connector": 2
     },
     "packages/skills/src/__tests__/extension-handler-supplied-anchor.test.ts": {
-      "@cinatra-ai/web-research-skill": 4
+      "@cinatra-ai/web-research-skill": 3
     },
     "packages/skills/src/__tests__/manifest-identity.test.ts": {
       "@cinatra-ai/blog-linkedin-writer-agent": 3,
