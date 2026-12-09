@@ -87,7 +87,7 @@ describe("the skill handler installs at the PLANNED anchor", () => {
  * The discriminator is therefore whether the ref is SUPPLIED (declared
  * provenance carrying a content digest), never the provenance's type.
  */
-const SUPPLIED_REPOSITORY_SHA = "58b073bc7a2a4ac9626b07e41ecee5e3218d87a2";
+const SUPPLIED_REPOSITORY_SHA = "adc1d93d2b7c892ebd713ca3bc49c431900c0f02";
 
 const suppliedRepositoryRef = {
   registryUrl: "supplied:package",
