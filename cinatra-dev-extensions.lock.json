@@ -245,12 +245,12 @@
     {
       "packageName": "@cinatra-ai/gmail-connector",
       "repo": "cinatra-ai/gmail-connector",
-      "resolvedSha": "15fcb88e70f51b64a2806160cd279f1d4bb25d01"
+      "resolvedSha": "87243899037ea7818a68ada8d981298d44fc6fb0"
     },
     {
       "packageName": "@cinatra-ai/google-appointment-schedules-connector",
       "repo": "cinatra-ai/google-appointment-schedules-connector",
-      "resolvedSha": "040c4dfeb42079d26ca12942cd08564e8211eccc"
+      "resolvedSha": "fb594c78b9de36c4e3d1a6b49ade856b0bdb1255"
     },
     {
       "packageName": "@cinatra-ai/google-calendar-connector",
@@ -270,7 +270,7 @@
     {
       "packageName": "@cinatra-ai/linkedin-connector",
       "repo": "cinatra-ai/linkedin-connector",
-      "resolvedSha": "09be4c778fd42c929cc2b0483c0c245948a71342"
+      "resolvedSha": "312da4c32a1ed31b96dd9dc3186252c74a7c205f"
     },
     {
       "packageName": "@cinatra-ai/linkedin-oauth-connector",
@@ -395,7 +395,7 @@
     {
       "packageName": "@cinatra-ai/social-media-connector",
       "repo": "cinatra-ai/social-media-connector",
-      "resolvedSha": "441ef2bf7f1394c7beffc400b6e7fe14f715c60d"
+      "resolvedSha": "ffcd75734250d7d86f702ad7f97ab062f484a112"
     },
     {
       "packageName": "@cinatra-ai/tailscale-connector",
