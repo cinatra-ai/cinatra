@@ -236,6 +236,15 @@ function hold(): void {
 
 beforeEach(() => {
   fieldRendererRegistry.clear();
+  // The gate is a MID-RUN output step by its binding's declared A2UI
+  // translator, not by an id suffix (cinatra#5444).
+  fieldRendererRegistry.register({
+    id: RENDERER,
+    priority: 0,
+    condition: () => false,
+    renderer: () => null,
+    a2uiTranslator: "drafts-output",
+  });
   fieldRendererRegistry.register({
     id: "@cinatra-ai/test:session-free-4375",
     priority: 90,
