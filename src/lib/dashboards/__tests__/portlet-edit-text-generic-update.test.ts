@@ -104,7 +104,8 @@ vi.mock("@cinatra-ai/llm", () => ({
 }));
 
 import { editArtifactTextAction } from "../portlet-actions";
-import { registerRefSwapPrimitive, unregisterRefSwapPrimitivesForPackage } from "../ref-swap-primitives";
+// The primitives module is loaded inside the tests, so a tree without it loads this file and fails each test.
+const loadRefSwap = () => import("../ref-swap-primitives");
 
 const PACKAGE = "@example-org/notes";
 const PAIR_PRIMITIVE = `${PACKAGE}/body-swap`;
@@ -127,8 +128,8 @@ beforeEach(() => {
   h.authorSpy.mockClear();
 });
 
-afterEach(() => {
-  unregisterRefSwapPrimitivesForPackage(PACKAGE);
+afterEach(async () => {
+  (await loadRefSwap()).unregisterRefSwapPrimitivesForPackage(PACKAGE);
 });
 
 describe("artifact-edit-text writes through the generic object update", () => {
@@ -177,6 +178,7 @@ describe("artifact-edit-text writes through the generic object update", () => {
   });
 
   it("a field the declared primitive does not list is refused before any artifact", async () => {
+    const { registerRefSwapPrimitive } = await loadRefSwap();
     registerRefSwapPrimitive({
       name: PAIR_PRIMITIVE,
       sourcePackageName: PACKAGE,
@@ -194,7 +196,8 @@ describe("artifact-edit-text writes through the generic object update", () => {
     expect(h.upsertSpy).not.toHaveBeenCalled();
   });
 
-  it("a package may declare a primitive only under its own name", () => {
+  it("a package may declare a primitive only under its own name", async () => {
+    const { registerRefSwapPrimitive } = await loadRefSwap();
     expect(() =>
       registerRefSwapPrimitive({ name: "objects_update", sourcePackageName: PACKAGE }),
     ).toThrow(/must be named/);
@@ -204,6 +207,7 @@ describe("artifact-edit-text writes through the generic object update", () => {
   });
 
   it("a declared primitive that pairs an artifact field with a revision field: both move together and the pair reads the new text", async () => {
+    const { registerRefSwapPrimitive } = await loadRefSwap();
     registerRefSwapPrimitive({
       name: PAIR_PRIMITIVE,
       sourcePackageName: PACKAGE,
