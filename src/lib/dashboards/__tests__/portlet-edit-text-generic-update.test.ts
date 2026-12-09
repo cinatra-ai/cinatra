@@ -268,3 +268,40 @@ describe("artifact-edit-text writes through the generic object update", () => {
     expect(h.upsertSpy).not.toHaveBeenCalled();
   });
 });
+
+describe("a stored tile that names the legacy alias (shrink-only, leaves with cinatra#4522)", () => {
+  it("still saves and writes the artifact AND its revision in one update", async () => {
+    h.row = {
+      ...h.row,
+      data: { heading: "Kept", postArtifactId: "art-current", postRepresentationRevisionId: "rev-current" },
+    };
+    const res = await editArtifactTextAction({
+      parentObjectId: "note-1",
+      parentObjectField: "postArtifactId",
+      refSwapPrimitive: "blog_post_update",
+      title: "New body",
+      content: "new text",
+    });
+    expect(res).toEqual({ ok: true, artifactId: "art-new" });
+    expect(h.upsertSpy).toHaveBeenCalledTimes(1);
+    const written = h.upsertSpy.mock.calls[0][0] as { upsertInput: { data: Record<string, unknown> } };
+    expect(written.upsertInput.data).toEqual({
+      heading: "Kept",
+      postArtifactId: "art-new",
+      postRepresentationRevisionId: "rev-new",
+    });
+  });
+
+  it("refuses any other field before an artifact is created", async () => {
+    const res = await editArtifactTextAction({
+      parentObjectId: "note-1",
+      parentObjectField: "bodyArtifactId",
+      refSwapPrimitive: "blog_post_update",
+      title: "New body",
+      content: "new text",
+    });
+    expect(res).toMatchObject({ ok: false, code: "port_edit_text_undeclared_field" });
+    expect(h.authorSpy).not.toHaveBeenCalled();
+    expect(h.upsertSpy).not.toHaveBeenCalled();
+  });
+});

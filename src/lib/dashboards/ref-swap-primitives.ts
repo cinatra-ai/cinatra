@@ -168,3 +168,12 @@ export function resolveRefSwap(refSwapPrimitive: unknown, parentObjectField: unk
 }
 
 registerRefSwapPrimitive({ name: CORE_REF_SWAP_PRIMITIVE });
+
+// LEGACY ALIAS, shrink-only: a tile stored before cinatra#5577 names the old
+// primitive `blog_post_update`, which wrote the post's artifact AND its
+// representation revision. The alias keeps that pair write through the generic
+// update. No new tile may use it; it leaves with cinatra#4522.
+registerRefSwapPrimitive({
+  name: "blog_post_update",
+  fields: { postArtifactId: "postRepresentationRevisionId" },
+});
