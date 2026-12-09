@@ -949,8 +949,9 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
           verifiedStepId: verifiedStepId ?? null,
         },
         actor: alsActorContext,
-        // cinatra#5668: objects_save_many writes under the actor objects_save gets.
-        ...(tool === "objects_save_many" ? { saveActor: actor } : {}),
+        // cinatra#5668, cinatra#5694: objects_save_many and a tool module's
+        // objects.save write under the actor objects_save gets.
+        ...(tool === "objects_save_many" || tool === "extension_tool" ? { saveActor: actor } : {}),
       });
       if (!outcome.ok) {
         return NextResponse.json(

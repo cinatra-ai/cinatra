@@ -270,7 +270,6 @@ const HIDDEN_TOOL_NAMES = new Set([
   "skills_installed_resolve_for_agent",
   "agent_run_list",
   "agent_run_messages_list",
-  "appointment_schedule_list",
 ]);
 
 /**
@@ -324,8 +323,6 @@ function formatServerLabel(serverLabel: string): string {
 }
 
 const TOOL_ACTION_LABELS: Record<string, string> = {
-  "gmail_email_send": "Email sent",
-  "linkedin_post_publish": "LinkedIn post published",
   // The generic, per-instance governed forwarding primitives (cinatra#2022) —
   // `toolName` alone doesn't carry which underlying site ability a call
   // dispatched, so these labels stay ability-agnostic on purpose.
@@ -341,7 +338,6 @@ const TOOL_ACTION_LABELS: Record<string, string> = {
   // Chat writes contacts + accounts via canonical `objects_save` /
   // `objects_update` / `objects_delete`.
   "blog_project_create": "Blog project created",
-  "drupal_content_editor_run":     "Drupal node edited",
   "wordpress_content_editor_run":  "WordPress post edited",
 };
 
