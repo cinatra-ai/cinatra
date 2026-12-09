@@ -1043,6 +1043,28 @@ export function labelNamesLinux(label) {
   return /^(?:ubuntu|linux)(?:[-_.]|$)/i.test(String(label).trim());
 }
 
+// The labels of a literal `runs-on` value, as text: a scalar (`ubuntu-latest`),
+// a flow list (`[self-hosted, linux]`), a block list (its `- ` lines joined by
+// spaces), or a group object (`group:` plus `labels:`). Keys, list dashes,
+// brackets and quotes are dropped, and so is a group's NAME, which is not a
+// runner label.
+export function runsOnLiteralLabels(value) {
+  const tokens = String(value).split(/[\s,[\]{}]+/).filter(Boolean);
+  const labels = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t === "-") continue;
+    const key = t.match(/^["']?([\w-]+)["']?:$/);
+    if (key) {
+      if (key[1] === "group") i++; // skip the group name
+      continue;
+    }
+    const label = t.replace(/^["']+|["']+$/g, "");
+    if (label) labels.push(label);
+  }
+  return labels;
+}
+
 export function runsOnExpressionDefaultLabels(value) {
   const m = value.match(/^\$\{\{\s*fromJSON\(\s*vars\.(CI_RUNNER_[A-Z0-9_]+)\s*\|\|\s*'([^']*)'\s*\)\s*\}\}$/);
   if (!m) return null;
@@ -1058,7 +1080,7 @@ export function runsOnExpressionDefaultLabels(value) {
 }
 
 // Does the job holding the `run:` at `runIdx` run on a LINUX runner? Reads the
-// job's `runs-on` (a scalar, a list, or a variable-driven
+// job's `runs-on` (a scalar, a list or group object read label by label, or a variable-driven
 // `${{ fromJSON(vars.X || '<default>') }}` expression, classified by its default
 // literal). Only a value that clearly names ubuntu/linux counts; an unreadable
 // or absent one is refused, because the runner decides the default shell and
@@ -1104,7 +1126,7 @@ export function jobRunsOnLinux(lines, runIdx) {
     // `${{ inputs.runner }}` — can resolve to anything, so an expansion with no
     // readable default is not a demonstrable Linux runner.
     if (hasUnquotedExpansion(value)) return false;
-    return /ubuntu|linux/i.test(value);
+    return runsOnLiteralLabels(value).some(labelNamesLinux);
   }
   return false;
 }

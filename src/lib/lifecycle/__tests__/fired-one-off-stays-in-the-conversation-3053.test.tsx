@@ -130,7 +130,32 @@ describe("the reference the schedule moment is opened with", () => {
 
   it("is still sealed — the stamp is not a field a caller can set", () => {
     expect(STEP_REF).not.toContain(RUN_ID);
-    expect(decodeScheduleRunRef(`${STEP_REF.slice(0, -2)}xx`)).toBeNull();
+
+    // Each case decodes the reference, flips ONE bit inside one part of its
+    // bytes and encodes it again, so the bytes always differ from the sealed
+    // ones. (Replacing the last characters of the text with fixed letters is
+    // not a change when the text already ends in them, or when the last letter
+    // carries bits that the decoder drops.) The reference is the 12-byte IV,
+    // the ciphertext, then the 16-byte authentication tag.
+    const sealed = Buffer.from(STEP_REF, "base64url");
+    const IV_BYTES = 12;
+    const TAG_BYTES = 16;
+    const flipBit = (byteIndex: number, bit: number): string => {
+      const copy = Buffer.from(sealed);
+      copy[byteIndex] ^= 1 << bit;
+      return copy.toString("base64url");
+    };
+    const tampered = {
+      "first byte of the IV": flipBit(0, 0),
+      "first byte of the ciphertext": flipBit(IV_BYTES, 0),
+      "last byte of the ciphertext": flipBit(sealed.length - TAG_BYTES - 1, 7),
+      "first byte of the tag": flipBit(sealed.length - TAG_BYTES, 3),
+      "last byte of the tag": flipBit(sealed.length - 1, 0),
+    };
+    for (const [part, ref] of Object.entries(tampered)) {
+      expect(Buffer.from(ref, "base64url").equals(sealed), part).toBe(false);
+      expect(decodeScheduleRunRef(ref), part).toBeNull();
+    }
   });
 });
 

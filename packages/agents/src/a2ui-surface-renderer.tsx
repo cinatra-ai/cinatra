@@ -1,0 +1,170 @@
+"use client";
+
+// A general A2UI surface renderer (cinatra#5670). It draws what the surface
+// reader accepts (Column, Text, ChoicePicker, Button) with the product's
+// primitives and reports a pressed button's action as the reader resolves it.
+// Every text is drawn as a text node, never as markup. It is mounted nowhere
+// yet: the run panel mounts it in a later pull request of cinatra#5290.
+//
+// A surface the reader refuses, and a surface whose action the reader refuses
+// to resolve, are drawn as the product's line for a view that cannot be drawn;
+// a refused action is not reported.
+//
+// Public entry: `@cinatra-ai/agents/a2ui-surface-renderer`.
+
+import { useId, useMemo, useState, type ReactNode } from "react";
+import {
+  readA2UiSurface,
+  resolveA2UiAction,
+  type A2UiJsonValue,
+  type A2UiSurfaceNode,
+} from "@cinatra-ai/agent-ui-protocol/surface-reader";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+
+/** The product's line for a view that cannot be drawn (src/app/artifacts/[id]/error.tsx). */
+export const A2UI_SURFACE_UNAVAILABLE_TEXT = "This view could not be rendered";
+
+export type A2UiSurfaceAction = { name: string; context: Record<string, A2UiJsonValue> };
+
+export type A2UiSurfaceRendererProps = {
+  /** The unchecked frames of one surface, in order (the run stream hook's `a2uiSurfaces[id]`). */
+  frames: unknown;
+  /** Called with a pressed button's action name and its context, each binding resolved. */
+  onAction: (action: A2UiSurfaceAction) => void;
+  /** Disables every option and every button. */
+  disabled: boolean;
+};
+
+type Picker = Extract<A2UiSurfaceNode, { component: "ChoicePicker" }>;
+
+function pickersOf(node: A2UiSurfaceNode): Picker[] {
+  if (node.component === "ChoicePicker") return [node];
+  if (node.component === "Column") return node.children.flatMap(pickersOf);
+  return node.component === "Button" ? pickersOf(node.child) : [];
+}
+
+const TEXT_CLASS = {
+  h1: "text-xl font-semibold",
+  h2: "text-lg font-semibold",
+  h3: "text-base font-semibold",
+  h4: "text-sm font-semibold",
+  h5: "text-sm font-semibold",
+  caption: "text-xs text-muted-foreground",
+  body: "text-sm",
+} as const;
+const HEADING_LEVEL = { h1: 1, h2: 2, h3: 3, h4: 4, h5: 5, caption: null, body: null } as const;
+const BUTTON_VARIANT = { primary: "default", default: "outline", borderless: "ghost" } as const;
+
+function Unavailable() {
+  return (
+    <p className="text-sm text-muted-foreground" data-a2ui-surface="unavailable">
+      {A2UI_SURFACE_UNAVAILABLE_TEXT}
+    </p>
+  );
+}
+
+export function A2UiSurfaceRenderer({ frames, onAction, disabled }: A2UiSurfaceRendererProps) {
+  const read = useMemo(() => readA2UiSurface(frames), [frames]);
+  // The person's picks per picker id; until a first pick, the model's selection.
+  // A Map, so that an id such as `constructor` or `__proto__` reads nothing inherited.
+  const [picks, setPicks] = useState<ReadonlyMap<string, string[]>>(() => new Map());
+  // The frames whose action the reader refused; new frames draw again.
+  const [refusedFrames, setRefusedFrames] = useState<unknown>(undefined);
+  const domId = useId();
+
+  if (!read.ok || (refusedFrames !== undefined && refusedFrames === frames)) return <Unavailable />;
+  const model = read.model;
+  const pickers = pickersOf(model.root);
+  // Picks no longer among the options (the rows changed) are dropped.
+  const selectionOf = (p: Picker) => (picks.get(p.id) ?? p.selected).filter((v) => p.options.some((o) => o.value === v));
+  const pick = (p: Picker, next: string[]) => setPicks((prev) => new Map(prev).set(p.id, next));
+
+  const draw = (node: A2UiSurfaceNode, inline: boolean): ReactNode => {
+    // The component id is encoded and every part is joined with "/", which the
+    // encoding never leaves, so no two components or options share an element id.
+    const elementId = `${domId}/${encodeURIComponent(node.id)}`;
+    switch (node.component) {
+      case "Column":
+        return (
+          <div key={node.id} className="flex flex-col gap-3">
+            {node.children.map((child) => draw(child, false))}
+          </div>
+        );
+      case "Text": {
+        const level = HEADING_LEVEL[node.variant];
+        const Tag = inline ? "span" : "p";
+        return (
+          <Tag key={node.id} id={elementId} className={TEXT_CLASS[node.variant]} {...(level === null ? {} : { role: "heading", "aria-level": level })}>
+            {node.text}
+          </Tag>
+        );
+      }
+      case "Button": {
+        // The pickers whose selection this button's action reads.
+        const bound = pickers.flatMap((p) => (p.valuePath !== null && node.action.context.some((e) => e.path === p.valuePath) ? [{ p, path: p.valuePath }] : []));
+        const short = bound.some(({ p }) => selectionOf(p).length < p.minSelected);
+        const press = () => {
+          const result = resolveA2UiAction(model, node.id, bound.map(({ p, path }) => ({ path, selected: selectionOf(p) })));
+          if (!result.ok) {
+            setRefusedFrames(frames);
+            return;
+          }
+          onAction({ name: result.name, context: Object.fromEntries(result.context.map((e) => [e.key, e.value])) });
+        };
+        return (
+          <Button key={node.id} type="button" className="self-start" variant={BUTTON_VARIANT[node.variant]} disabled={disabled || short} onClick={press}>
+            {draw(node.child, true)}
+          </Button>
+        );
+      }
+      case "ChoicePicker": {
+        const selected = selectionOf(node);
+        const optionId = (i: number) => `${elementId}/option-${i}`;
+        const detailId = (i: number) => `${optionId(i)}/detail`;
+        const option = (o: Picker["options"][number], i: number, control: ReactNode) => (
+          <div key={o.value} className="flex items-start gap-2">
+            {control}
+            <div className="flex flex-col gap-1">
+              <Label htmlFor={optionId(i)}>{o.label}</Label>
+              {o.detail === null ? null : (
+                <span id={detailId(i)} className="text-xs text-muted-foreground">
+                  {o.detail}
+                </span>
+              )}
+            </div>
+          </div>
+        );
+        const described = (o: Picker["options"][number], i: number) => (o.detail === null ? undefined : detailId(i));
+        if (!node.multiple) {
+          return (
+            <RadioGroup key={node.id} aria-label={node.label ?? undefined} value={selected[0] ?? ""} onValueChange={(v) => pick(node, [v])} disabled={disabled}>
+              {node.options.map((o, i) => option(o, i, <RadioGroupItem id={optionId(i)} value={o.value} aria-describedby={described(o, i)} />))}
+            </RadioGroup>
+          );
+        }
+        return (
+          <div key={node.id} role="group" aria-label={node.label ?? undefined} className="grid gap-3">
+            {node.options.map((o, i) =>
+              option(
+                o,
+                i,
+                <Checkbox
+                  id={optionId(i)}
+                  checked={selected.includes(o.value)}
+                  disabled={disabled}
+                  aria-describedby={described(o, i)}
+                  onCheckedChange={(on) => pick(node, on === true ? [...selected, o.value] : selected.filter((v) => v !== o.value))}
+                />,
+              ),
+            )}
+          </div>
+        );
+      }
+    }
+  };
+
+  return <div data-a2ui-surface="drawn">{draw(model.root, false)}</div>;
+}

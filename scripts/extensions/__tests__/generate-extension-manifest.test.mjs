@@ -1645,6 +1645,38 @@ describe("the artifact-dashboard-twin role's type is generated, not spelled by c
   });
 });
 
+describe("the agents that review a new agent are generated from their own declarations (cinatra#5378)", () => {
+  it("writes each declaring agent, in the given lane order, into the bindings file", async () => {
+    const generator = await import("../generate-extension-manifest.mjs");
+    expect(generator.emitAgentBindings).toBeTypeOf("function");
+    const emitted = generator.emitAgentBindings([], {}, {}, [
+      { lane: "cost-check", packageName: "@example-org/cost-check-agent", skipOneStepFlow: true },
+      { lane: "style-check", packageName: "@example-org/style-check-agent", skipOneStepFlow: false },
+    ]);
+    expect(emitted).toContain(
+      "export const GENERATED_NEW_AGENT_REVIEWERS: ReadonlyArray<GeneratedNewAgentReviewer> = [\n" +
+        '  { lane: "cost-check", packageName: "@example-org/cost-check-agent", skipOneStepFlow: true },\n' +
+        '  { lane: "style-check", packageName: "@example-org/style-check-agent", skipOneStepFlow: false },\n' +
+        "];\n",
+    );
+  });
+
+  it("writes an empty list when no agent declares it", async () => {
+    const generator = await import("../generate-extension-manifest.mjs");
+    expect(generator.emitAgentBindings).toBeTypeOf("function");
+    expect(generator.emitAgentBindings([], {}, {}, [])).toContain(
+      "export const GENERATED_NEW_AGENT_REVIEWERS: ReadonlyArray<GeneratedNewAgentReviewer> = [\n];\n",
+    );
+  });
+
+  it("the committed bindings file carries what the pinned packages declare", async () => {
+    const generated = await import("../../../src/lib/generated/agent-bindings.ts");
+    const manifest = await buildManifest();
+    expect(Array.isArray(manifest.newAgentReviewers)).toBe(true);
+    expect(manifest.newAgentReviewers).toEqual(generated.GENERATED_NEW_AGENT_REVIEWERS);
+  });
+});
+
 describe("artifact kind labels — bounded declared type migration (#3527)", () => {
   const records = [
     { packageName: "@cinatra-ai/linkedin-artifacts", kind: "artifact", displayName: "  LinkedIn post  ", artifactObjectTypes: [{ type: "@cinatra-ai/linkedin:post-draft", claim: "dedicated" }] },
