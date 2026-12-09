@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
-import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { createBlogContentPrimitiveHandlers } from "./handlers";
 import * as schemas from "./schemas";
 
