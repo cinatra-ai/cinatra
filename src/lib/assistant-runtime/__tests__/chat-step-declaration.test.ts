@@ -277,3 +277,24 @@ describe("cinatra#5102: core's tables name no connector's tool", () => {
     expect(results).toContain("appointment_schedule_list");
   });
 });
+
+describe("cinatra#5102: a completed call of a name no table knows", () => {
+  it("gets core's default step, not a label drawn for a connector's tool", async () => {
+    // Neither name is in core's label table, and neither registration declares
+    // a step. `drupal_content_editor_run` once had a table label (the Drupal
+    // connector registers no such tool, so it was dead).
+    turn.registrations = [];
+    turn.calls = [
+      { name: "drupal_content_editor_run", result: "{}" },
+      { name: "acme_report_publish", result: "{}" },
+    ];
+
+    const { calls, results, labels } = await runTurn();
+
+    expect(calls).toContain("drupal_content_editor_run");
+    expect(results).toContain("drupal_content_editor_run");
+    expect(labels.get("drupal_content_editor_run")).not.toBe("Drupal node edited");
+    expect(labels.get("drupal_content_editor_run")).toBe("Content Editor runed");
+    expect(labels.get("acme_report_publish")).toBe("Report published");
+  });
+});

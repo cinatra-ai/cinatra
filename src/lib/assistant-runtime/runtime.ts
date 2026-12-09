@@ -338,7 +338,6 @@ const TOOL_ACTION_LABELS: Record<string, string> = {
   // Chat writes contacts + accounts via canonical `objects_save` /
   // `objects_update` / `objects_delete`.
   "blog_project_create": "Blog project created",
-  "drupal_content_editor_run":     "Drupal node edited",
   "wordpress_content_editor_run":  "WordPress post edited",
 };
 
