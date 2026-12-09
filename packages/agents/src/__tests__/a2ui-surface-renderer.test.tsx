@@ -99,6 +99,7 @@ describe("the choice surface in its states, drawn from the translator's own outp
     expect(screen.queryAllByRole("checkbox").length + screen.queryAllByRole("radio").length + screen.queryAllByRole("button").length).toBe(0);
   });
 
+  // red-first-expect: Unable to find an accessible element with the role "alert"
   it("failed read with a retry: the error text and a retry button that reports an empty context", async () => {
     const { onAction } = await draw(framesOf({ ...base, read: "failed" }));
     expect(screen.getByRole("alert").textContent).toContain("The zorbels could not be read.");
