@@ -149,7 +149,7 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
 
   it("a renamed variable inside an existing renderer-id comparison passes", () => {
     reset();
-    edit(MID_RUN, ".some((e) => e.midRunHitl === true && e.id === xRenderer);", ".some((entry) => entry.midRunHitl === true && entry.id === xRenderer);");
+    edit(MID_RUN, ".find((e) => e.id === xRenderer);", ".find((entry) => entry.id === xRenderer);");
     expect(gate.checkStepKindGrowth(repo, base)).toEqual([]);
   });
 
@@ -161,7 +161,7 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
 
   it("a removed renderer-id comparison passes: the count may fall", () => {
     reset();
-    edit(MID_RUN, ".some((e) => e.midRunHitl === true && e.id === xRenderer);", ".some((e) => e.midRunHitl === true);");
+    edit(MID_RUN, "list().find((e) => e.id === xRenderer);", "list()[0];");
     expect(gate.checkStepKindGrowth(repo, base)).toEqual([]);
   });
 
@@ -181,8 +181,6 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
       `id-case :: ${SUBMIT} :: endsWith ":final-list-review"`,
       `id-case :: ${SUBMIT} :: !endsWith ":list-picker"`,
       `id-count :: ${MID_RUN} :: == #1`,
-      `id-case :: ${MID_RUN} :: endsWith ":output"`,
-      `id-case :: ${MID_RUN} :: endsWith "-output"`,
       `id-case :: ${MID_RUN} :: endsWith ":list-picker"`,
       `id-case :: ${MID_RUN} :: endsWith ":scrape-schema-review"`,
       `id-case :: ${MID_RUN} :: endsWith ":final-list-review"`,

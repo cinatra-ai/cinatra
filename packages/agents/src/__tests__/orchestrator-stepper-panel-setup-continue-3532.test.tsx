@@ -399,6 +399,7 @@ beforeEach(() => {
   });
   fieldRendererRegistry.register({
     id: MID_RUN_RENDERER_ID,
+    a2uiTranslator: "drafts-output",
     priority: 100,
     condition: (_fieldName, schema) =>
       (schema as { "x-renderer"?: unknown })["x-renderer"] === MID_RUN_RENDERER_ID,

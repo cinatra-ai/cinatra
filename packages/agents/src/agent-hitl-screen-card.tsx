@@ -135,7 +135,7 @@ import {
 } from "./agent-hitl-screen";
 import { getAgentHitlScreenStateAction } from "./agent-hitl-screen-actions";
 import { continueAwaitsAPick, fieldRendererRegistry, type FieldRendererContext } from "./field-renderer-registry";
-import { hasMidRunHitlBinding } from "./orchestrator-mid-run-hitl";
+import { hasMidRunHitlBinding, hasMidRunOutputBinding } from "./orchestrator-mid-run-hitl";
 import { RendererFloorReportContext, useGateRendererFloor } from "./schema-field-renderer";
 import { DispatchRenderer, type PresentationHint } from "./result-renderers";
 import { approveReviewTask } from "./hitl-actions";
@@ -526,8 +526,8 @@ export function useAgentHitlScreenState(params: {
  *
  * A first version branched on the VALUE the renderer handed back — an object
  * buffered, a primitive submitted — and that is not the rule the panel applies.
- * The panel decides by the gate's RENDERER: a mid-run gate (an `:output`
- * renderer, or one whose manifest declares `midRunHitl`) buffers into the outer
+ * The panel decides by the gate's RENDERER: a mid-run gate (an output step,
+ * or one whose manifest declares `midRunHitl`) buffers into the outer
  * Continue, and everything else takes the setup-loop path, where the value is
  * wrapped under the gate's own field name and submitted. An OBJECT-typed setup
  * field is exactly where the two disagree: the panel submits it as
@@ -542,13 +542,18 @@ export function useAgentHitlScreenState(params: {
  * here keeps the setup-loop path it had. Moving it belongs with the later
  * work that holds this card's Continues, which do not read a renderer's
  * validity report yet.
+ *
+ * An output step is one whose binding declares an A2UI mid-run translator
+ * (cinatra#5444), never one whose id ends in `:output`. The run panel still
+ * reads that suffix until its own stage of #5444; every first-party output
+ * binding declares the translator, so the two agree on today's agents.
  */
 function classifyHitlGate(gate: AgentHitlScreenGate): {
   isMidRun: boolean;
   isGroupedSetup: boolean;
 } {
   return {
-    isMidRun: gate.xRenderer.endsWith(":output") || hasMidRunHitlBinding(gate.xRenderer),
+    isMidRun: hasMidRunOutputBinding(gate.xRenderer) || hasMidRunHitlBinding(gate.xRenderer),
     isGroupedSetup: isGroupedSetupRenderer(gate.xRenderer),
   };
 }

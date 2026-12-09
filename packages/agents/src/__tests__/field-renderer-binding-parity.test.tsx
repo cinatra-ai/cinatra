@@ -440,8 +440,8 @@ describe("mid-run HITL classification parity", () => {
     expect(hasMidRunHitlBinding("@cinatra-ai/email-outreach-agent:setup-form")).toBe(false);
   });
 
-  it("suffix fallbacks are preserved (endsWith :output et al.)", () => {
-    expect(classifyMidRunHitl("@cinatra-ai/anything:output")).toBe(true);
+  it("suffix fallbacks are preserved (endsWith :setup-form et al.); :output no longer decides (#5444)", () => {
+    expect(classifyMidRunHitl("@cinatra-ai/anything:output")).toBe(false);
     expect(classifyMidRunHitl("@cinatra-ai/anything:setup-form")).toBe(true);
     expect(classifyMidRunHitl("@cinatra-ai/anything:unrelated")).toBe(false);
   });
